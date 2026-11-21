@@ -2,12 +2,14 @@
 corpus row or by a held scaffold) or when the guard lists the scan itself, and refuses tables it was not bound to."""
 
 import hashlib
+import json
 
 import polars as pl
 import pytest
 
 from casmi.data import held_panels
 from casmi.data.held_panels import HeldSource, exclusion
+from casmi.receipt import file_digest
 
 
 def _write(df: pl.DataFrame, path) -> tuple:
@@ -30,7 +32,8 @@ def corpus(tmp_path):
     pl.DataFrame({"spec_id": pl.Series(range(8), dtype=pl.UInt32),
                   "mol_id": pl.Series([0, 1, 1, 2, 3, 3, 4, 0], dtype=pl.UInt32)}
                  ).write_parquet(root / "spectra_store/meta.parquet")
-    pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32), "key": ["K0", "K1", "K2", "K3", "K4"]}
+    pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32), "key": ["K0", "K1", "K2", "K3", "K4"],
+                  "formula": ["C6H6", "C3H8", "C6H6", "C5H5N", "C4H8"]}
                  ).write_parquet(root / "structures.parquet")
     return root
 
@@ -123,13 +126,15 @@ def test_several_scan_tables_are_unioned(corpus, guard, tmp_path, monkeypatch):
 
 
 def test_the_bound_series_guard_tables_are_the_ones_on_disk():
-    paths = [t for src in held_panels.PANELS.values() for t in (*src.corpus, *src.scans, *src.scaffolds)]
+    paths = [t for src in held_panels.PANELS.values()
+             for t in (*src.corpus, *src.scans, *src.scaffolds, *src.keys, *src.identity_formulas)]
+    paths.extend(src.manifest for src in held_panels.PANELS.values() if src.manifest is not None)
     paths.append(held_panels.SCAFFOLDS)
     if not all(path.exists() for path, _ in paths):
         pytest.skip("series guard tables are not present")
     for path, sha in paths:
         assert held_panels._bound(path, sha) == path
-    assert held_panels.SERIES in held_panels.PANELS
+    assert all(name in held_panels.PANELS for name in held_panels.CLEAN_SERIES)
 
 
 def test_listed_scans_are_found_by_store_row_and_checked_against_both_identities(corpus, guard, tmp_path,
@@ -149,6 +154,45 @@ def test_listed_scans_are_found_by_store_row_and_checked_against_both_identities
     assert ex(_scans([6, 9], [106, 999], [4, 4])).spectra.tolist() == [False, True, True, False, True, True, True, False]
     for bad in (_scans([6], [6], [4]),  # the physical row as if it were the release ID (wpack2's spec_id)
                 _scans([6], [106], [3]),  # another owner
+                _scans([6], [None], [4]),  # an unresolved release identity
+                _scans([7], [107], [0]).with_columns(spectrum_row=pl.lit(-1)),  # negative index names no row
                 _scans([9], [106], [4])):  # past the end, yet in the store
         with pytest.raises(ValueError, match="spectrum_row|past the store"):
             ex(bad)
+
+
+def test_whole_source_guard_holds_keys_and_copies_with_formula_aliases_for_identity_only(corpus, guard, tmp_path,
+                                                                                      monkeypatch):
+    benched = tmp_path / "bench"
+    benched.mkdir()
+    measured = _write(pl.DataFrame({"mol_id": pl.Series([4], dtype=pl.UInt32), "key": ["K4"]}), benched / "owners.pq")
+    keys = _write(pl.DataFrame({"key": ["K2", "KX"]}), benched / "keys.pq")
+    formulas = _write(pl.DataFrame({"formula": ["C6H6"]}), benched / "identity-formulas.pq")
+    scans = _write(_scans([0], [0], [0]), benched / "copies.pq")
+    name = held_panels.WHOLE_SOURCE
+    path = benched / "manifest.json"
+    manifest = {
+        "format": 1,
+        "guard": name,
+        "formula_veto": False,
+        "outputs": {p.name: file_digest(p) for p, _ in (measured, keys, formulas, scans)},
+        "release": {f"corpus/{f}": file_digest(corpus / f) for f in ("spectra_store/meta.parquet", "structures.parquet")},
+    }
+    path.write_text(json.dumps(manifest))
+    whole = HeldSource(corpus=(measured,), scans=(scans,), keys=(keys,), identity_formulas=(formulas,),
+                       manifest=(path, file_digest(path)["sha256"]))
+    old = held_panels.PANELS["g"]
+    monkeypatch.setattr(held_panels, "PANELS", {held_panels.SERIES: old, name: whole})
+    old, clean = exclusion(corpus=corpus), exclusion(held_panels.CLEAN_SERIES, corpus=corpus)
+    assert old.spectra.tolist() == [False, True, True, False, True, True, True, False]
+    assert old.identity_formulas.is_empty()
+    # K0 shares K2's formula, but only its listed copy is held. KX is retained as an external metric key.
+    assert clean.spectra.tolist() == [True, True, True, True, True, True, True, False]
+    assert clean.mols.tolist() == [1, 2, 3, 4]
+    assert sorted(clean.keys) == ["K1", "K2", "K3", "K4", "KX"]
+    assert clean.identity_formulas.to_list() == ["C6H6"]
+
+    meta = corpus / "spectra_store/meta.parquet"
+    pl.read_parquet(meta).with_columns(pl.col("spec_id") + 1).write_parquet(meta)
+    with pytest.raises(ValueError, match="sha256"):
+        exclusion((name,), corpus=corpus)
