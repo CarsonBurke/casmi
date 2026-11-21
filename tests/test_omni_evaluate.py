@@ -100,6 +100,29 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
         assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * cfg.cands
 
 
+def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa: F811
+    """Per table row: score = ll + r_cell + r_list; the per-spectrum log-likelihood's max/mean/min and count over its
+    query's spectra; the network's prior of its molecule; null for an unscored row (and one past the last read
+    cell)."""
+    store, ps, _, _ = toy
+    t = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["a", "b", "c", "d"], "row": [0, 1, 2, 3],
+                      "ok": [True, True, True, False]}, schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 2], [1]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    rs = odata.QueryReadSet("table", store, ps, ev.read_cells(t, q), 4)
+    ll = np.arange(len(rs.i_cell), dtype=np.float32)
+    r = {"score": np.array([10.0, 20.0, 30.0]), "r_cell": np.array([1.0, 2.0, 3.0]), "r_list": np.array([0.5, 0.0, -1.0]),
+         "ll": ll, "prior": {0: -1.0, 1: -2.0, 2: -3.0}}
+    out = ev.channels(t, rs, r)
+    assert out["score"].to_list()[:3] == [10.0, 20.0, 30.0] and out["score"][3] is None
+    assert out["ll"].to_list()[:3] == [8.5, 18.0, 28.0]
+    assert out["prior"].to_list() == [-1.0, -2.0, -3.0, None]
+    for cell in range(3):
+        mine = ll[rs.i_cell == cell]
+        assert out["spec_max"][cell] == mine.max() and out["spec_min"][cell] == mine.min()
+        assert out["spec_mean"][cell] == pytest.approx(mine.mean()) and out["n_spec"][cell] == len(mine)
+    assert out["n_spec"].to_list()[:3] == [2, 2, 1] and out["n_spec"][3] is None
+
+
 def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_path, monkeypatch):
     """A run's recorded config (`asdict`, through JSON) back as its `OConfig`. The run ran in snapshot `a`, since
     pruned; it is read from the tree and from another snapshot `b` (whose ROOT is `.snap/b`, as a job's is), each
@@ -178,10 +201,12 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
     t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
     t.graphs(run.net, run.pool)
-    got, over, lists = t()
-    assert over == 0 and lists is None  # no list term in this arm
+    r = t()
+    got = r["score"]
+    assert r["over"] == 0 and r["lists"] is None  # no list term in this arm
     ids = np.unique(own.cell)
     assert np.isfinite(got[ids]).all()
+    assert not r["r_list"].any()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
 
 

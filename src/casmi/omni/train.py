@@ -980,8 +980,9 @@ class QueryLayout:
 
     def _run_q(self, name: str, fwds: list, glob_rows: np.ndarray | None = None) -> dict:
         """Every batch of set `name` (collated in place by `cfg.workers` processes: `BatchRing`) by `fwds` (a graph a
-        read shape): per instance (the set's order) its log-likelihood and gate; per cell id its score (NaN for ids
-        not in the set); per store row its prior and,
+        read shape): per instance (the set's order) its log-likelihood and gate; per cell id its score and the
+        score's R parts, "r_cell" and "r_list" (NaN and 0 for ids not in the set; the rest of the score is the
+        rho-weighted log-likelihood); per store row its prior and,
         for `glob_rows`, its state; the overflow count. Outputs stay on the device until the pass ends.
 
         With R's list term the graphs' scores carry R_cell alone: each batch's list inputs ("list_*") go to a
@@ -990,7 +991,7 @@ class QueryLayout:
         is its diagnostic per query (query, cells, sd, sd shuffled; `ListReads`), else None."""
         rs, C = self.qsets[name], self.cfg.cands
         nb = len(rs.ends)
-        lls, gates, scores, mol_ids, priors, want_ids, globs = [], [], [], [], [], [], []
+        lls, gates, scores, rs_, mol_ids, priors, want_ids, globs = [], [], [], [], [], [], [], []
         over = torch.zeros((), dtype=torch.int64, device=self.device)
         collates = self.qcollate[name]
         sizes = np.array([collates[k].nbytes for k in rs.buckets[:nb].tolist()], np.int64)
@@ -1016,6 +1017,7 @@ class QueryLayout:
             lls.append(out["spec_ll"][: ie - ia].float().clone())
             gates.append(out["gate"][: ie - ia].float().clone())
             scores.append((out["cell_ll"] + out["cell_r"])[: (e - a) * C].clone())
+            rs_.append(out["cell_r"][: (e - a) * C].clone())
             mol_ids.append(mols)
             priors.append(out["prior"][: len(mols)].float().clone())
             if glob_rows is not None:
@@ -1034,19 +1036,22 @@ class QueryLayout:
             over += out["edge_overflow"].long() + out["hit_overflow"].long()
         ll = torch.cat(lls).cpu().numpy() if lls else np.zeros(0, np.float32)
         gate = torch.cat(gates).cpu().numpy() if gates else np.zeros(0, np.float32)
-        grid = [x.cpu().numpy() for x in scores]
+        grid, rgrid = [x.cpu().numpy() for x in scores], [x.cpu().numpy() for x in rs_]
         score = np.full(int(rs.cell.max()) + 1 if len(rs.cell) else 0, np.nan, np.float64)
+        r_cell, r_list = np.full_like(score, np.nan), np.zeros_like(score)
         for b in range(nb):
             ids, pos = rs.cells_of(b)
             score[ids] = grid[b][pos]
+            r_cell[ids] = rgrid[b][pos]
         diag = None
         if lists is not None:
-            ids, r_list, diag = (x.cpu().numpy() for x in lists.result())
-            score[ids] += r_list
+            ids, listed, diag = (x.cpu().numpy() for x in lists.result())
+            score[ids] += listed
+            r_list[ids] = listed
         prior = dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)) if priors else {}
         glob = dict(zip(np.concatenate(want_ids).tolist(), torch.cat(globs).cpu().numpy(), strict=True)) if globs else {}
-        return {"ll": ll, "gate": gate, "score": score, "prior": prior, "glob": glob, "over": int(over), "lists": diag,
-                "loader_wait_s": ring.waited}
+        return {"ll": ll, "gate": gate, "score": score, "r_cell": r_cell, "r_list": r_list, "prior": prior, "glob": glob,
+                "over": int(over), "lists": diag, "loader_wait_s": ring.waited}
 
 
 class QueryReader(QueryLayout, Reader):

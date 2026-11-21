@@ -3,6 +3,7 @@ that every ladder arm is also read against W1 on the evaluation cells (`docs/his
 the competition's metric beside S1's sel.
 
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
+    python -m casmi.omni.evaluate build --all-formulas --out data/e2s/omni/w1-all      # CPU: every formula's rows
     python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
     python -m casmi.omni.evaluate degrade --source DIR --out DIR-floor01 --floor 0.01     # CPU: fewer weak peaks
     python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
@@ -85,10 +86,21 @@ UNSCORED = 2  # `casmi.molstore` status of a structure without a record
 # ------------------------------------------------------------------------------------------------------ build
 
 
-def table() -> pl.DataFrame:
-    """W1's truth-present formula groups (qid, ik14, formula, is_true, fwd_ll, fwd_readout) with their SMILES."""
-    smiles = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "smiles"])
-    t = e2s_eval.formula_rows("W1").join(smiles, on=KEYS, how="left", maintain_order="left")
+def table(all_formulas: bool = False) -> pl.DataFrame:
+    """W1's truth-present formula groups (qid, ik14, formula, is_true, fwd_ll, fwd_readout) with their SMILES; with
+    `all_formulas` every row of the shortlist, all formulas, as stage 2 ranks them (a ranker over omni's scores
+    needs the rows of every formula hypothesis, not the truth's alone)."""
+    if all_formulas:
+        t = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "formula", "smiles"])
+        truth = (pl.scan_parquet(e2s_eval.SERVED).select(*KEYS, "is_true")
+                 .join(t.lazy().select(KEYS), on=KEYS, how="semi").collect(engine="streaming"))
+        t = t.join(truth, on=KEYS, how="left", validate="1:1", maintain_order="left")
+        for name, path in e2s_eval.W1_FORWARD.items():
+            t = t.join(pl.read_parquet(path, columns=[*KEYS, name]), on=KEYS, how="left", maintain_order="left")
+        assert t["is_true"].null_count() == 0, "a shortlist row W1's served table lacks"
+    else:
+        smiles = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "smiles"])
+        t = e2s_eval.formula_rows("W1").join(smiles, on=KEYS, how="left", maintain_order="left")
     assert t["smiles"].null_count() == 0, "a shortlist row without its SMILES"
     return t
 
@@ -109,13 +121,13 @@ def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
     return q.select(pl.col("qid").cast(pl.UInt32), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
-def build(out: Path, workers: int = 8) -> None:
+def build(out: Path, workers: int = 8, all_formulas: bool = False) -> None:
     """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`)."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
 
-    t = table()
+    t = table(all_formulas)
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
     q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
@@ -323,11 +335,35 @@ class TableReader(otrain.QueryLayout):
         self._fit(cfg)
 
     @torch.no_grad()
-    def __call__(self) -> tuple[np.ndarray, int, np.ndarray | None]:
+    def __call__(self) -> dict:
+        """`train.QueryLayout._run_q`'s result over the table's read set."""
         (name,) = self.qsets
         r = self._run_q(name, self.bf16)
         self.loader_wait = r["loader_wait_s"]  # the pass's seconds waiting on collation (`BatchRing`)
-        return r["score"], r["over"], r["lists"]
+        return r
+
+
+def channels(t: pl.DataFrame, rs: odata.QueryReadSet, r: dict) -> pl.DataFrame:
+    """Per table row (qid, ik14) the score and its parts, for readouts that learn over them: `ll` the rho-weighted
+    log-likelihood summed over the query's spectra, `r_cell` and `r_list` R's two terms (score = ll + r_cell +
+    r_list), `prior` the network's structure prior of the row's molecule (not in the score: the decision rule adds
+    it), and per spectrum the unweighted log-likelihood's max, mean and min over the query's spectra and their count.
+    Null where the row is unscored."""
+    n = t.height
+    pad = lambda x: np.concatenate([x, np.full(n - len(x), np.nan)])  # noqa: E731  (ids past the last read cell)
+    score, r_cell, r_list = pad(r["score"]), pad(r["r_cell"]), pad(r["r_list"])
+    per = (pl.DataFrame({"cell": rs.i_cell[: len(r["ll"])], "x": r["ll"].astype(np.float64)})
+           .group_by("cell").agg(spec_max=pl.col("x").max(), spec_mean=pl.col("x").mean(), spec_min=pl.col("x").min(),
+                                 n_spec=pl.len()))
+    prior = pl.DataFrame({"row": np.fromiter(r["prior"], np.int64, len(r["prior"])),
+                          "prior": np.fromiter(r["prior"].values(), np.float64, len(r["prior"]))})
+    out = (t.select(*KEYS, "row", "ok").with_row_index("cell")
+           .with_columns(score=score, ll=score - r_cell - r_list, r_cell=r_cell, r_list=r_list)
+           .join(per.with_columns(pl.col("cell").cast(pl.UInt32)), on="cell", how="left", maintain_order="left")
+           .join(prior, on="row", how="left", maintain_order="left"))
+    return (out.with_columns(pl.when("ok").then(pl.col("prior")).alias("prior"))
+            .select(*KEYS, "score", "ll", "r_cell", "r_list", "prior", "spec_max", "spec_mean", "spec_min", "n_spec")
+            .with_columns(pl.selectors.float().fill_nan(None)))
 
 
 def in_tree(path: str) -> str:
@@ -468,13 +504,15 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
                 net.inverse.out.bias.zero_()
             record = record | {"inverse_dropped": True}
         r0 = time.monotonic()
-        by_cell, over, lists = reader()
+        r = reader()
         t3 = time.monotonic()
-        assert over == 0, "a read batch overflowed"
-        s = np.full(t.height, np.nan)
-        s[: len(by_cell)] = by_cell
+        assert r["over"] == 0, "a read batch overflowed"
+        lists = r["lists"]
         (out / "scores").mkdir(exist_ok=True)
-        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{read_name}.parquet")
+        parts = channels(t, rs, r)
+        parts.write_parquet(out / "scores" / f"{read_name}_channels.parquet")
+        parts.select(*KEYS, "score").write_parquet(out / "scores" / f"{read_name}.parquet")
+        s = parts["score"].to_numpy()
         res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
                                              "readout_list": cfg.readout_list,
                                              "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
@@ -644,6 +682,8 @@ def main() -> None:
     ap.add_argument("--source", type=Path, help="degrade: the build whose spectra --out reads degraded")
     ap.add_argument("--floor", type=float, help="degrade: drop peaks under this fraction of the base peak")
     ap.add_argument("--cap", type=int, help="degrade: keep each spectrum's strongest peaks, at most this many")
+    ap.add_argument("--all-formulas", action="store_true",
+                    help="build: every shortlist row, all formulas (with --out elsewhere than the default)")
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
     ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
@@ -659,7 +699,9 @@ def main() -> None:
         if args.panel is not None:
             build_panel(args.out, args.shortlist, args.panel, args.workers)
         else:
-            build(args.out, args.workers)
+            if args.all_formulas and args.out == OUT:
+                ap.error("an all-formula table goes elsewhere than the truth-formula one (--out)")
+            build(args.out, args.workers, args.all_formulas)
     elif args.stage == "degrade":
         if args.source is None or args.out == OUT:
             ap.error("degrade reads --source into a new --out")
