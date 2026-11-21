@@ -21377,6 +21377,15 @@ score.
   - Staged release: `data/kaggle/casmi-writer-c2-insert-probe-nphead`. Its `src` and checkpoint are byte-identical
     to the .510 release; only the header, `w1.py` and `compile_cache.py` differ. Kernel directory:
     `data/tmp/kaggle_20261120/kernel-probe-nphead`.
+- Submitted 2026-11-21 02:00 UTC as 58645536, with the pre-registered message. Score pending.
+  - Full T4 commit: "probe np_head: 0 of 400 queries answered", as predicted for the visible rehearsal. Submission
+    written at 12,596 s.
+  - Its W1 lists before the writer (`writer/plain.csv`) match v4's on 304 of 400 molecules. The other 96 differ from
+    rank 2 at the earliest, and no rank-1 answer differs. This run had the same 400-molecule composition as v4. So T4
+    gives different lists from run to run with no change of batch composition, which settles the parity cause in the
+    `rows_not_pubchem` entry below.
+  - The bound for this probe is the same as there: the head (rank 1) never moved, and the mask keys on the head.
+    Answered queries carry only the rank ≥ 2 jitter.
 
 **What would make the board sharper.** Variants with high ρ (changes confined to queries where the evidence says
 they help) need far fewer touched molecules. Subset probes, which split .510's credit along a runtime-observable
@@ -21546,7 +21555,8 @@ Probe kinds:
     - W1's `score_joint` neural stage, replayed on the same saved inputs on one local GPU, is not exact
       (`data/tmp/pipefast_20261120/baseline/gpu-activity/stages.jsonl`: `inverse_replay_parity`, `"exact": false`, 3
       of 3). This matches the BF16 atomic-add reductions diagnosed in the FCP export entry (2026-10-14).
-    - The commit's different batch composition (40 queries against 400) may add to it, but is not needed to explain it.
+    - The commit's different batch composition (40 queries against 400) is not needed to explain it. The np_head
+      probe's full 400-molecule T4 run also differs from v4's (96 of 400 W1 lists, never at rank 1).
   - So probe parity with the frozen release cannot be exact: every run of it, .510's scoring included, is one draw.
     Exact parity would need deterministic kernels in W1, which would change the scored release. Probe reads carry a
     run-to-run term instead, bounded as below. The same term applies to any resubmission of .510.
