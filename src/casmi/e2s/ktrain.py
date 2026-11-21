@@ -1393,18 +1393,28 @@ def _unlimited(budget: int) -> np.ndarray:
 # ------------------------------------------------------------------------------------------------------ prepare
 
 
-class CountBatches(IterableDataset):
-    def __init__(self, i_mol, i_spec, ends, collate):
+class CountBatches:
+    """Keys [a, e) a batch (`ends`), each collated by `collate` (it takes `out=`) in a worker into a slot of a
+    `casmi.batchring.BatchRing` bound for `device`: iterating yields (a, e, host buffer), in order. The buffer is
+    the ring's, valid until the item after next (`BatchRing`)."""
+
+    def __init__(self, i_mol, i_spec, ends, collate, workers: int, device: torch.device):
+        from casmi.batchring import BatchRing
+
         self.i_mol, self.i_spec, self.ends, self.collate = i_mol, i_spec, ends, collate
+        self.starts = np.r_[0, ends[:-1]].astype(np.int64)
+        self.ring = BatchRing(np.full(len(ends), collate.nbytes, np.int64), self._fill, max(workers, 1), device)
+
+    def _fill(self, b: int, buf: np.ndarray) -> None:
+        a, e = int(self.starts[b]), int(self.ends[b])
+        self.collate(self.i_mol[a:e], self.i_spec[a:e], buf)
 
     def __len__(self) -> int:
         return len(self.ends)
 
     def __iter__(self):
-        info = get_worker_info()
-        for b, (a, e) in enumerate(zip(np.r_[0, self.ends[:-1]], self.ends, strict=True)):
-            if info is None or b % info.num_workers == info.id:
-                yield a, e, self.collate(self.i_mol[a:e], self.i_spec[a:e])["buf"]
+        for b, buf in self.ring:
+            yield int(self.starts[b]), int(self.ends[b]), buf
 
 
 def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tuple[np.ndarray, int]:
@@ -1434,9 +1444,7 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     ends = pack_instances(costs, ragged)
     shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
-    loader = DataLoader(CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape)), batch_size=None,
-                        num_workers=cfg.workers, pin_memory=True,
-                        prefetch_factor=4 if cfg.workers else None)
+    loader = CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape), cfg.workers, torch.device("cuda"))
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))

@@ -95,6 +95,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
+from casmi.batchring import BatchRing
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
 from casmi.e2s import kread, ktrain
@@ -856,23 +857,6 @@ class QueryRead(OmniRead):
         return res
 
 
-class QueryBatches(torch.utils.data.IterableDataset):
-    """A `data.QueryReadSet`'s batches `bs`, round-robin over workers (`ktrain.ReadBatches`' order), each with its
-    shape's index and its distinct molecules (store rows, the collator's order)."""
-
-    def __init__(self, rs: odata.QueryReadSet, collates: list[odata.QueryReadCollator], bs: np.ndarray):
-        self.rs, self.collates, self.bs = rs, collates, bs
-
-    def __iter__(self):
-        info = torch.utils.data.get_worker_info()
-        for j, b in enumerate(self.bs.tolist()):
-            if info is None or j % info.num_workers == info.id:
-                k = int(self.rs.buckets[b])
-                ia, ie = self.rs.instances(b)
-                mols, _ = odata.first_unique(self.rs.i_mol[ia:ie])
-                yield b, k, mols, self.collates[k](self.rs, b)["buf"]
-
-
 class QueryLayout:
     """The per-query read machinery over named read sets (`qsets`: `data.QueryReadSet`s, each with its cost tables in
     `cts`), for a subclass that sets them and `cfg`, `hits`, `device` and `raw_peaks`: one unit shape fitted over
@@ -977,7 +961,8 @@ class QueryLayout:
         return read, compile_counted(read, self.cfg.compile_mode)
 
     def _run_q(self, name: str, fwds: list, glob_rows: np.ndarray | None = None) -> dict:
-        """Every batch of set `name` by `fwds` (a graph a read shape): per instance (the set's order) its
+        """Every batch of set `name` (collated in place by `cfg.workers` processes: `BatchRing`) by `fwds` (a graph a
+        read shape): per instance (the set's order) its
         log-likelihood and gate; per cell id its score and the score's R parts, "r_cell" and "r_list" (NaN and 0 for
         ids not in the set; the rest of the score is the rho-weighted log-likelihood); per store row its prior and,
         for `glob_rows`, its state; the overflow count. Outputs stay on the device until the pass ends.
@@ -990,19 +975,27 @@ class QueryLayout:
         nb = len(rs.ends)
         lls, gates, scores, rs_, mol_ids, priors, want_ids, globs = [], [], [], [], [], [], [], []
         over = torch.zeros((), dtype=torch.int64, device=self.device)
-        loader = DataLoader(QueryBatches(rs, self.qcollate[name], np.arange(nb)), batch_size=None,
-                            num_workers=self.cfg.workers, pin_memory=True, prefetch_factor=4 if self.cfg.workers else None)
+        collates = self.qcollate[name]
+        sizes = np.array([collates[k].nbytes for k in rs.buckets[:nb].tolist()], np.int64)
+
+        def fill(b: int, buf: np.ndarray) -> None:
+            collates[int(rs.buckets[b])](rs, b, buf)
+
+        def ahead(b: int) -> None:
+            ia, ie = rs.instances(b)
+            collates[int(rs.buckets[b])].base.read_ahead(rs.i_mol[ia:ie], rs.i_spec[ia:ie])
+
+        ring = BatchRing(sizes, fill, max(self.cfg.workers, 1), self.device, ahead=ahead)
         lists = None if self.list_head is None else ListReads(self.list_head)
         if lists is not None:
             dev = lambda x: torch.from_numpy(np.asarray(x, np.int64)).to(self.device)  # noqa: E731
             i_query = np.repeat(rs.u_query, np.diff(rs.item_off))
             past = int(rs.u_query.max()) + 1 if len(rs) else 0  # after the last batch every query is complete
-        order = []
-        for b, k, mols, buf in loader:
-            out = fwds[k](buf)
+        for b, buf in ring:
+            out = fwds[int(rs.buckets[b])](buf)
             ia, ie = rs.instances(b)
             a, e = rs.batch(b)
-            order.append(b)
+            mols, _ = odata.first_unique(rs.i_mol[ia:ie])
             lls.append(out["spec_ll"][: ie - ia].float().clone())
             gates.append(out["gate"][: ie - ia].float().clone())
             scores.append((out["cell_ll"] + out["cell_r"])[: (e - a) * C].clone())
@@ -1023,7 +1016,6 @@ class QueryLayout:
                           log_mass=out["list_log_mass"][live], explained=out["list_explained"][live],
                           own=out["list_own"][live], w=out["list_w"][live])
             over += out["edge_overflow"].long() + out["hit_overflow"].long()
-        assert order == list(range(nb)), "read batches arrived out of order"
         ll = torch.cat(lls).cpu().numpy() if lls else np.zeros(0, np.float32)
         gate = torch.cat(gates).cpu().numpy() if gates else np.zeros(0, np.float32)
         grid, rgrid = [x.cpu().numpy() for x in scores], [x.cpu().numpy() for x in rs_]
@@ -1041,7 +1033,7 @@ class QueryLayout:
         prior = dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)) if priors else {}
         glob = dict(zip(np.concatenate(want_ids).tolist(), torch.cat(globs).cpu().numpy(), strict=True)) if globs else {}
         return {"ll": ll, "gate": gate, "score": score, "r_cell": r_cell, "r_list": r_list, "prior": prior, "glob": glob,
-                "over": int(over), "lists": diag}
+                "over": int(over), "lists": diag, "loader_wait_s": ring.waited}
 
 
 class QueryReader(QueryLayout, Reader):
@@ -2870,9 +2862,8 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
     shape = OmniShape(**asdict(base), lattice=-(-int(per.max()) // 64) * 64, lattice_sample=lc.sample)
     em = Emission(adducts or corpus_adducts(), lattice=True, table=False).cuda()
     t0 = time.monotonic()
-    loader = DataLoader(ktrain.CountBatches(i_mol, i_spec, ends, odata.ReadCollator(store, spectra, shape)),
-                        batch_size=None, num_workers=cfg.workers, pin_memory=True,
-                        prefetch_factor=4 if cfg.workers else None)
+    loader = ktrain.CountBatches(i_mol, i_spec, ends, odata.ReadCollator(store, spectra, shape), cfg.workers,
+                                 torch.device("cuda"))
     edges, widest = ktrain.count_pass(shape, loader, len(keys), log, out.name, lambda v: em.edge_rows(v, shape))
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
