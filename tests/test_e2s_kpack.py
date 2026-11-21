@@ -34,6 +34,8 @@ from casmi.e2s.kpack import (
     PackedStore,
     RaggedCollator,
     RaggedShape,
+    _grow_npy,
+    append_store,
     copy_runs,
     first_fit,
     first_unique,
@@ -491,3 +493,36 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     ps.read_ahead(specs)
     PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
+
+
+def test_append_store_equals_packing_everything_at_once(packed, tmp_path):
+    """Packing some records then appending the rest, in place, gives the store packing them all at once, file by
+    file and byte for byte; the rows returned are the appended ones."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0)]
+    pack_store(refs, tmp_path / "whole")
+    pack_store(refs[:3], tmp_path / "grown")
+    rows = append_store(tmp_path / "grown", refs[3:], tmp_path / "scratch")
+    assert rows.tolist() == list(range(3, len(refs))) and not (tmp_path / "scratch").exists()
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
+    assert len(PackedStore(tmp_path / "grown")) == len(refs)
+
+
+def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp_path):
+    """Columns and offsets grown past the committed rows (status grows last) are cut back before an append, so a
+    retry after a crash gives the store packing everything at once, byte for byte."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))]
+    pack_store(refs, tmp_path / "whole")
+    pack_store(refs[:2], tmp_path / "grown")
+    pack_store(refs[2:3], tmp_path / "dead")  # the dead attempt: some columns and an offset array grown, no status
+    g = tmp_path / "grown"
+    _grow_npy(g / "atom_feat.npy", np.load(tmp_path / "dead/atom_feat.npy"))
+    _grow_npy(g / "bonds.npy", np.load(tmp_path / "dead/bonds.npy"))
+    _grow_npy(g / "atom_off.npy", np.load(tmp_path / "dead/atom_off.npy")[1:] + np.load(g / "atom_off.npy")[-1])
+    with open(g / "frag_lo.npy", "ab") as f:  # bytes written, header not yet rewritten
+        f.write(b"\0" * 24)
+    append_store(g, refs[2:], tmp_path / "scratch")
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (g / f.name).read_bytes(), f.name

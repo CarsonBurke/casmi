@@ -20,7 +20,9 @@ included (counted once per instance: `casmi.e2s.gpumatch.count_edges`), so a bat
 
 from __future__ import annotations
 
+import io
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -259,6 +261,106 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
     for v in arrays.values():
         v.flush()
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
+
+
+def _grow_npy(path: Path, extra: np.ndarray) -> None:
+    """Appends `extra` along the first axis of the .npy at `path`, in place: its bytes at the end, then the header's
+    first dimension rewritten. numpy pads a header so that dimension can grow without moving the data
+    (`numpy.lib.format.GROWTH_AXIS_MAX_DIGITS`); a header without that room raises rather than rewrite the file."""
+    from numpy.lib import format as npf
+
+    with open(path, "r+b") as f:
+        assert npf.read_magic(f) == (1, 0), f"{path}: not a version 1.0 .npy"
+        shape, fortran, dtype = npf.read_array_header_1_0(f)
+        start = f.tell()
+        assert not fortran and dtype == extra.dtype and shape[1:] == extra.shape[1:], f"{path}: another layout"
+        header = io.BytesIO()
+        npf.write_array_header_1_0(header, {"descr": npf.dtype_to_descr(dtype), "fortran_order": False,
+                                            "shape": (shape[0] + len(extra), *shape[1:])})
+        if header.tell() != start:
+            raise ValueError(f"{path}: its header has no room to grow")
+        assert f.seek(0, io.SEEK_END) == start + int(np.prod(shape)) * dtype.itemsize, f"{path}: truncated"
+        f.write(np.ascontiguousarray(extra).tobytes())
+        f.flush()
+        os.fsync(f.fileno())
+        f.seek(0)
+        f.write(header.getvalue())  # the magic string, the header's length, the header
+
+
+def _fit_npy(path: Path, rows: int) -> None:
+    """Cuts the .npy at `path` back to its first `rows` rows (at most its header's), bytes past them included: what
+    an append that died part way left."""
+    from numpy.lib import format as npf
+
+    with open(path, "r+b") as f:
+        npf.read_magic(f)
+        shape, fortran, dtype = npf.read_array_header_1_0(f)
+        start = f.tell()
+        assert rows <= shape[0], f"{path}: {shape[0]} rows, fewer than the {rows} the store holds"
+        size = start + rows * int(np.prod(shape[1:], dtype=np.int64)) * dtype.itemsize
+        if rows == shape[0] and f.seek(0, io.SEEK_END) == size:
+            return
+        header = io.BytesIO()
+        npf.write_array_header_1_0(header, {"descr": npf.dtype_to_descr(dtype), "fortran_order": fortran,
+                                            "shape": (rows, *shape[1:])})
+        assert header.tell() == start
+        f.seek(0)
+        f.write(header.getvalue())
+        f.truncate(size)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _write_json(path: Path, obj: dict) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(obj) + "\n")
+    tmp.replace(path)
+
+
+def roll_back(out: Path) -> int:
+    """Returns the packed store at `out` to the rows its status holds (`append_store` grows status last: the
+    commit point), cutting every column and offset array an append that died part way grew past them; returns
+    that row count. A consistent store is left as it is."""
+    n = len(np.load(out / "status.npy", mmap_mode="r"))
+    _fit_npy(out / "status.npy", n)
+    columns = {g: list(cols) for g, cols in GROUPS.items() if g is not None} | {CODE_GROUP: ["code"]}
+    for g, cols in columns.items():
+        _fit_npy(out / f"{g}.npy", n + 1)
+        total = int(np.load(out / f"{g}.npy", mmap_mode="r")[n])
+        for name in cols:
+            _fit_npy(out / f"{name}.npy", total)
+    info = json.loads((out / "packed.json").read_text())
+    if info.get("molecules") != n:
+        _write_json(out / "packed.json", info | {"molecules": n})
+    return n
+
+
+def append_store(out: Path, refs: list[tuple[MolStore, int]], scratch: Path) -> np.ndarray:
+    """Appends records `refs` to the packed store at `out`, in place, as rows `len(out)` on (their order), and
+    returns those rows: packed as `pack_store` packs (formulas by mass, pair codes) into `scratch` (a directory it
+    creates and removes), then each column's entries and each offset array's (shifted by `out`'s totals) appended
+    to `out`'s files, the molecule-level ones (offsets, status) last: status is the commit point, and an append that
+    died before it is rolled back first (`roll_back`). Rows already in the store keep their ids and
+    bytes, so every count and plan over them stays valid. One appender at a time (the caller locks); a reader
+    opened before an append keeps its view of the rows it had."""
+    import shutil
+
+    scratch.mkdir(parents=True)
+    try:
+        n = roll_back(out)
+        pack_store(refs, scratch)
+        offs = [g for g in GROUPS if g is not None] + [CODE_GROUP]
+        columns = [name for g, cols in GROUPS.items() if g is not None for name in cols] + ["code"]
+        for name in columns:
+            _grow_npy(out / f"{name}.npy", np.load(scratch / f"{name}.npy", mmap_mode="r"))
+        for g in offs:
+            base = np.load(out / f"{g}.npy", mmap_mode="r")[-1]
+            _grow_npy(out / f"{g}.npy", np.load(scratch / f"{g}.npy")[1:] + base)
+        _grow_npy(out / "status.npy", np.load(scratch / "status.npy"))
+        _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(refs)})
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return np.arange(n, n + len(refs))
 
 
 @njit(cache=True, nogil=True)
