@@ -22492,28 +22492,33 @@ Predictions:
 
 ### 2026-11-21 · ranker: the release train's integration harness · method
 
-`scripts/ranker/lab.py` now takes component scores into a stage-2 refit (new-lines.md, "Release train", step 2).
+`scripts/ranker/lab.py` refits stage 2 (S2o-nbL's matrices) over a component's inputs (new-lines.md, "Release train",
+step 2). A *variant* is a full prep over other inputs, written to `data/tmp/ranker_20261121/variants/<name>/`:
 
-**Delivering a component.**
-- Format: a parquet keyed like S2o-nbL's rows: `qid` (u32), `ik14` (the shortlist row's InChIKey-14), plus one or more
-  numeric score columns. (qid, ik14) is unique over the 1,371,319 shortlist rows. A row the file lacks reads as
-  missing.
-- Strictness: scores on bench v3 dev must be out of fold for the query, under stage 2's guards (HELD_EXCLUDE; no
-  training on the query's truth or its family).
-- Each score column becomes the six features stage 2 derives for its own model scores: raw, gap to the query's best,
-  within-query percentile, gap to the formula's best, the formula's best against the query's, and the formula's mean.
-- Parity: registering S2o-nbL's own `inv_mean` as a component (source shuffled) reproduces the matrix's six `inv_mean*`
-  columns exactly (max |Δ| 0, NaN pattern identical).
+    lab.py variant NAME [--neighbour TABLE] [--extra SCORES.parquet [--extra-train SCORES_TRAIN.parquet]]
+    lab.py fit RECIPE:NAME          # e.g. inc:NAME (the current stage 2's recipe), fam-m1:NAME
+    lab.py read RECIPE:NAME@K --ref RECIPE@K
 
-**Running it.**
-- `lab.py component NAME PATH` stores the features with the file's sha256 and per-pool coverage (rows, truths).
-- `lab.py fit BASE:NAME[:NAME...]` refits arm BASE with them, OOF on the same folds. A cleared copy carries its source
-  row's component scores, since they are spectral, not NP annotations.
-- fit.json records each component's sha256.
-- Read the result with `lab.py read BASE:NAME@K --ref BASE@K` (per population, both spellings reads).
+- `--neighbour`: a replacement neighbour-analog table, through `readout.candidates(neighbour=...)` (e.g. omni-full's
+  anb_mk). The rows must be the base's, in order, with the same held rows.
+- `--extra`: a component's per-candidate scores. Format: qid (u32), ik14 (the shortlist row's InChIKey-14; (qid, ik14)
+  is unique over the 1,371,319 rows), numeric score columns; a missing row reads as missing. Dev scores must be strict:
+  out of fold for the query, under stage 2's guards. Each column becomes `<name>.<col>` plus the five context features
+  stage 2 derives for its own scores. These are computed per table as stage 2 does: over the full list for scoring
+  rows, over the held-filtered list for training rows. Cleared copies keep them, since they are spectral.
+- `--extra-train`: the component's training copy, read on the training rows in place of `--extra` (as readout's
+  guarded LR).
+- prep.json records each input's sha256, per-pool coverage (rows, truths) and both SHAs; fit.json carries the inputs.
 
-**Base.** The base arm for integration reads is the current stage 2 recipe: `inc` until a ranker recipe is adopted.
-Both are read, so a component's gain is never confounded with the recipe change.
+Parity: a variant whose `--extra` is S2o-nbL's own `inv_mean` (source shuffled) reproduces the base exactly, on all
+three matrices (scoring, training, copies). The 184 base columns are identical, and the six extra columns equal the
+matrix's `inv_mean*` columns. A prep takes about 30-60 s of wall time and writes about 3 GB.
+
+This replaces a13c676's component path. That path derived the context on the full list and reused it for training
+rows, which differs from stage 2 for the training rows' query-relative features.
+
+The base for integration reads is the current stage 2 recipe, `inc`, until a ranker recipe is adopted. The adopted
+recipe is read too, so a component's gain is never confounded with the recipe change.
 
 ### 2026-11-21 · ranker: guided-generation features (lead's priority arm) · pre-registration
 

@@ -16,7 +16,8 @@ HELD_EXCLUDE). This lab refits it under other training procedures, all else fixe
 
 Stages (CPU; agents.slice, at most 8 threads):
     python scripts/ranker/lab.py prep              # feature matrices, query table, families; once
-    python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder
+    python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P]]  # a component's matrices
+    python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder (ARM:VARIANT)
     python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
     python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
 
@@ -124,49 +125,125 @@ def family_folds(fam: np.ndarray, trained: np.ndarray) -> np.ndarray:
     return fold_of[inv]
 
 
-def prep() -> None:
+VARIANTS = LAB / "variants"
+CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
+
+
+def context(block: pl.DataFrame, cols: list[str]) -> np.ndarray:
+    """The six features stage 2 derives for each of its model scores (`casmi.rank.feature_exprs`: raw, gap to the
+    query's best, within-query percentile, gap to the formula's best, the formula's best against the query's, the
+    formula's mean), for score columns `cols` of `block` (whole queries); missing stays missing."""
+    exprs = []
+    for c in cols:
+        x = pl.col(c).cast(pl.Float64).fill_nan(None)
+        exprs += [x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
+                  x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
+                  x.mean().over("qid", "formula")]
+    return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
+
+
+def with_extra(cands: pl.DataFrame, path: Path, name: str) -> tuple[pl.DataFrame, list[str]]:
+    """`cands` with the score columns of parquet `path` (qid, ik14, numeric scores; (qid, ik14) unique; a row it lacks
+    is missing) joined in as `<name>.<column>`."""
+    src = pl.read_parquet(path)
+    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
+    if not cols or not {"qid", "ik14"} <= set(src.columns):
+        raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
+    src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String),
+                     *(pl.col(c).alias(f"{name}.{c}") for c in cols))
+    if src.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
+        raise ValueError(f"{path}: (qid, ik14) must be unique")
+    return cands.join(src, on=["qid", "ik14"], how="left", maintain_order="left"), [f"{name}.{c}" for c in cols]
+
+
+def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path | None = None,
+         extra_train: Path | None = None) -> None:
     """Feature matrices (scoring rows: every shortlist row; training rows: the held-row-filtered list, whose
     query-relative features `fit_boosters` computes without the held rows; cleared copies of the member-truth training
-    queries), the query table and the families."""
-    LAB.mkdir(parents=True, exist_ok=True)
+    queries), and for the base (variant None) the row and query tables and the families.
+
+    A variant (the release train's integration read, new-lines.md "Release train") is the same over other inputs,
+    written to VARIANTS/<variant>: `neighbour` a replacement neighbour-analog table (`readout.candidates`); `extra` a
+    component's per-candidate scores (`with_extra`; strict on bench v3 dev: out of fold for the query, under stage 2's
+    guards), each column adding the six `context` features, computed per table exactly as stage 2's own scores are
+    (over the full list for scoring rows, the held-filtered list for training rows); `extra_train` the component's
+    training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`)."""
+    out = LAB if variant is None else VARIANTS / variant
+    out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     import lightgbm as lgb
 
     names = lgb.Booster(model_file=str(INCUMBENT) + "_fold0.txt").feature_name()
-    cands = R.candidates(NET)
+    cands = R.candidates(NET) if neighbour is None else R.candidates(NET, neighbour=neighbour)
     b = R.bench()
     held = R.held_rows(b, cands)
     queries = read_queries(DATA / "splits/queries.parquet")
     # (bench queries are in qid order, as the shortlist is)
     assert (b.queries["qid"].to_numpy() == np.arange(b.queries.height)).all()
+    if variant is not None:  # a variant scores the base's rows, in its order
+        base = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "held"])
+        assert (cands["qid"] == base["qid"]).all() and (cands["ik14"] == base["ik14"]).all()
+        assert (held == base["held"].to_numpy()).all()
+    extra_cols: list[str] = []
+    train_cands = cands
+    if extra is not None:
+        cands, extra_cols = with_extra(cands, extra, variant)
+        train_cands = cands if extra_train is None else with_extra(cands.drop(extra_cols), extra_train, variant)[0]
+    all_names = names + [f"{c}{s}" for c in extra_cols for s in CONTEXT]
 
-    def write(path: Path, table: pl.DataFrame, select: np.ndarray | None = None) -> int:
-        n = int(len(table) if select is None else select.sum())
-        x = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=(n, len(names)))
+    def blocks(table: pl.DataFrame, select: np.ndarray | None = None):
+        for rows, block, m in rank.feature_blocks(table, names, select):
+            yield rows, block, m, (context(block, extra_cols) if extra_cols else None)
+
+    def write(path: Path, table: pl.DataFrame) -> int:
+        x = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=(table.height, len(all_names)))
         k = 0
-        for _, _, m in rank.feature_blocks(table, names, select):
-            x[k:k + len(m)] = m
+        for _, _, m, e in blocks(table):
+            x[k:k + len(m), :len(names)] = m
+            if e is not None:
+                x[k:k + len(m), len(names):] = e
             k += len(m)
-        assert k == n
+        assert k == table.height
         x.flush()
-        return n
+        return k
 
-    write(LAB / "X_full.npy", cands)
-    train = cands.filter(~pl.Series(held))
-    write(LAB / "X_train.npy", train)
-    # Cleared copies: the training table's member-truth queries with their truths' NP annotations cleared.
+    write(out / "X_full.npy", cands)
+    train = train_cands.filter(~pl.Series(held))
+    write(out / "X_train.npy", train)
+    # Cleared copies: the training table's member-truth queries with their truths' NP annotations cleared (a
+    # component's scores are spectral and stay as they are).
     member = np.isin(train["qid"].to_numpy(), rank.member_truth_queries(train))
     cleared = [n for n in rank.np_features(train) if n in names]
-    xa = np.lib.format.open_memmap(LAB / "X_aug.npy", mode="w+", dtype=np.float32, shape=(int(member.sum()), len(names)))
+    xa = np.lib.format.open_memmap(out / "X_aug.npy", mode="w+", dtype=np.float32,
+                                   shape=(int(member.sum()), len(all_names)))
     k = 0
-    for rows, block, m in rank.feature_blocks(train, names, member):
+    for rows, block, m, e in blocks(train, member):
         rank.clear_np(block, m, np.ones(len(rows), bool), names, cleared)
-        xa[k:k + len(m)] = m
+        xa[k:k + len(m), :len(names)] = m
+        if e is not None:
+            xa[k:k + len(m), len(names):] = e
         k += len(m)
     assert k == member.sum()
     xa.flush()
 
     full_rows = np.flatnonzero(~held)
+    if variant is not None:
+        assert (pl.read_parquet(LAB / "rows_train.parquet")["aug"].to_numpy() == member).all()
+        spec = {"neighbour": neighbour, "extra": extra, "extra_train": extra_train}
+        cov = {}
+        if extra_cols:
+            q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+            c = (cands.select("qid", "is_true", extra_cols[0]).join(q, on="qid").group_by("pool")
+                 .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
+                      truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
+            cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
+        rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols, "coverage": cov,
+               "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
+                          for k, v in spec.items() if v is not None},
+               "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
+        (out / "prep.json").write_text(json.dumps(rec, indent=1) + "\n")
+        print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
+        return
     mkey = np.empty(cands.height, dtype="S14")
     listed, idx = R.shortlist_index(b)
     mkey[idx] = b.rows["key"][listed]
@@ -187,7 +264,7 @@ def prep() -> None:
     q = q.with_columns(family=pl.Series(fam), fold_family=pl.Series(family_folds(fam, trained)))
     q.write_parquet(LAB / "queries.parquet")
     sizes = np.bincount(fam)
-    rec = {"names": names, "rows_full": cands.height, "rows_train": int(len(full_rows)), "rows_aug": int(member.sum()),
+    rec = {"names": all_names, "rows_full": cands.height, "rows_train": int(len(full_rows)), "rows_aug": int(member.sum()),
            "held_rows": int(held.sum()), "families": int(len(sizes)), "largest_family": int(sizes.max()),
            "family_sizes_top10": np.sort(sizes)[::-1][:10].tolist(),
            "trained_per_family_fold": np.bincount(q["fold_family"].to_numpy()[trained], minlength=FOLDS).tolist(),
@@ -217,7 +294,7 @@ class Arm:
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
     features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
-    components: tuple = ()  # registered component scores added as features (`component`; arm name "BASE:NAME:...")
+    variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -309,64 +386,14 @@ def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
     return dict(w.select("qid", "w").iter_rows())
 
 
-COMPONENTS = LAB / "components"
-CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
-
-
-def component(name: str, path: Path) -> dict:
-    """Register a component's per-candidate scores for the release train's integration read (new-lines.md, "Release
-    train"). `path` is a parquet keyed like S2o-nbL's rows: qid (u32) and ik14 (the shortlist row's InChIKey-14;
-    (qid, ik14) is unique over the shortlist), plus one or more numeric score columns; a row it lacks is missing.
-    Scores on bench v3 dev must be strict: out of fold for the query, under the same guards as stage 2 (HELD_EXCLUDE,
-    no training on the query's truth or its family). Each score column becomes the six features stage 2 derives for
-    its own model scores (`CONTEXT`: raw, gap to the query's best, within-query percentile, gap to the formula's best,
-    the formula's best against the query's, the formula's mean), stored over the shortlist rows in row order."""
-    rows = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "formula", "is_true"])
-    src = pl.read_parquet(path)
-    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
-    if not cols or not {"qid", "ik14"} <= set(src.columns):
-        raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
-    src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String), *cols)
-    if src.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
-        raise ValueError(f"{path}: (qid, ik14) must be unique")
-    t = rows.join(src, on=["qid", "ik14"], how="left", maintain_order="left")
-    t = t.with_columns(pl.col(c).cast(pl.Float64).fill_nan(None) for c in cols)
-    exprs, names = [], []
-    for c in cols:
-        x = pl.col(c)
-        context = (x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
-                   x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
-                   x.mean().over("qid", "formula"))
-        for suffix, e in zip(CONTEXT, context, strict=True):
-            exprs.append(e.cast(pl.Float32).alias(f"{name}.{c}{suffix}"))
-            names.append(f"{name}.{c}{suffix}")
-    X = t.select(exprs).to_numpy().astype(np.float32)  # nulls -> NaN
-    COMPONENTS.mkdir(parents=True, exist_ok=True)
-    np.save(COMPONENTS / f"{name}.npy", X)
-    q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
-    cov = (t.join(q, on="qid").group_by("pool")
-           .agg(rows=pl.col(cols[0]).is_not_null().mean(), truths=pl.col(cols[0]).filter("is_true").is_not_null().mean())
-           .sort("pool"))
-    rec = {"name": name, "path": str(Path(path).resolve()), "columns": cols, "names": names,
-           "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(),
-           "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in cov.iter_rows(named=True)}}
-    (COMPONENTS / f"{name}.json").write_text(json.dumps(rec, indent=1) + "\n")
-    return rec
-
-
 def arm_of(name: str) -> Arm:
-    """A defined arm, or "BASE:COMP[:COMP...]": the arm BASE with the registered components added as features."""
-    base, *comps = name.split(":")
-    arm = ARMS[base]
-    for c in comps:
-        if not (COMPONENTS / f"{c}.npy").exists():
-            raise FileNotFoundError(f"component {c} is not registered (lab.py component {c} PATH)")
-    return replace(arm, components=arm.components + tuple(comps)) if comps else arm
-
-
-def with_components(x: np.ndarray, rows: np.ndarray, comps: list[np.ndarray]) -> np.ndarray:
-    """`x` with the component features of shortlist rows `rows` appended."""
-    return np.concatenate([x, *(c[rows] for c in comps)], axis=1) if comps else x
+    """A defined arm, or "BASE:VARIANT": arm BASE on a prepared variant's feature matrices (`prep`)."""
+    base, _, variant = name.partition(":")
+    if not variant:
+        return ARMS[base]
+    if not (VARIANTS / variant / "prep.json").exists():
+        raise FileNotFoundError(f"variant {variant} is not prepared (lab.py variant {variant} ...)")
+    return replace(ARMS[base], variant=variant)
 
 
 def fit(name: str) -> None:
@@ -383,7 +410,8 @@ def fit(name: str) -> None:
         q = pl.read_parquet(LAB / "queries.parquet")
         rows_full = pl.read_parquet(LAB / "rows_full.parquet")
         rt = pl.read_parquet(LAB / "rows_train.parquet")
-        names = json.loads((LAB / "prep.json").read_text())["names"]
+        src = LAB if arm.variant is None else VARIANTS / arm.variant
+        names = json.loads((src / "prep.json").read_text())["names"]
         fold_q = q[f"fold_{arm.folds}"].to_numpy()
         w = arm_weights(q, arm)
         weight_q = np.zeros(q.height)
@@ -402,12 +430,9 @@ def fit(name: str) -> None:
         aug_t = rt["aug"].to_numpy()
         keep_t = trained_q[qid_t]
         aug_keep = keep_t[aug_t] & copied_q[qid_t[aug_t]]
-        X_train = np.load(LAB / "X_train.npy", mmap_mode="r")
-        X_aug = np.load(LAB / "X_aug.npy", mmap_mode="r")
+        X_train = np.load(src / "X_train.npy", mmap_mode="r")
+        X_aug = np.load(src / "X_aug.npy", mmap_mode="r")
         aug_index = np.flatnonzero(aug_t)  # training-table rows of the copies, in order
-        # component features per shortlist row; a cleared copy carries its source row's (spectral, not NP) scores
-        comps = [np.load(COMPONENTS / f"{c}.npy", mmap_mode="r") for c in arm.components]
-        comp_names = [n for c in arm.components for n in json.loads((COMPONENTS / f"{c}.json").read_text())["names"]]
 
         params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
         custom = arm.objective != "lambdarank"
@@ -429,8 +454,7 @@ def fit(name: str) -> None:
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
             x, view_names = feature_view(x, names, arm.features)
-            x = with_components(x, np.concatenate([full_row[tr], full_row[aug_index[ag]]]), comps)
-            ds = rank._dataset(x, view_names + comp_names, label, qids, weight, params)
+            ds = rank._dataset(x, view_names, label, qids, weight, params)
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -459,15 +483,14 @@ def fit(name: str) -> None:
         ladder = [k for k in LADDER if k <= arm.rounds]
         if arm.rounds not in ladder:
             ladder.append(arm.rounds)
-        X_full = np.load(LAB / "X_full.npy", mmap_mode="r")
+        X_full = np.load(src / "X_full.npy", mmap_mode="r")
         qid_f = rows_full["qid"].to_numpy()
         fold_f = fold_q[qid_f]
         oof = np.zeros((len(ladder), len(qid_f)), np.float32)
         acc = np.zeros(len(qid_f))
         for start in range(0, len(qid_f), 1 << 18):
             sl = slice(start, min(start + (1 << 18), len(qid_f)))
-            x = with_components(feature_view(np.asarray(X_full[sl]), names, arm.features)[0],
-                                np.arange(sl.start, sl.stop), comps)
+            x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
             for f in range(FOLDS):
                 sel = np.flatnonzero(fold_f[sl] == f)
                 if not len(sel):
@@ -483,7 +506,7 @@ def fit(name: str) -> None:
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
            "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
            "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
-           "components": {c: json.loads((COMPONENTS / f"{c}.json").read_text())["sha256"] for c in arm.components},
+           "variant_inputs": json.loads((src / "prep.json").read_text()).get("inputs", {}),
            "usage": scope.report()}
     (out / "fit.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
     print(json.dumps(rec, default=str), flush=True)
@@ -649,18 +672,21 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataF
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "fit", "read", "curve", "component"))
+    ap.add_argument("stage", choices=("prep", "variant", "fit", "read", "curve"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--scope", default="all", choices=("all", "known"))
+    ap.add_argument("--neighbour", type=Path, help="variant: replacement neighbour-analog table")
+    ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
+    ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
-    elif args.stage == "component":  # lab.py component NAME PATH
-        name, path = args.arms
-        print(json.dumps({k: v for k, v in component(name, Path(path)).items() if k != "names"}, indent=1))
+    elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P]]
+        (name,) = args.arms
+        prep(name, args.neighbour, args.extra, args.extra_train)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
