@@ -23902,3 +23902,15 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
   - NP-like truths lose to unrelated structures under clean, correctly labelled spectra, across a contrastive, a kinetic and a forward model. That is neither a public-record fault, which would also corrupt training, nor omni-kin2's calibration.
   - It is shared model ignorance of mid-size NP-like chemistry against same-formula rivals that are themselves mostly NP-like (68% of rivals beating all three are NP-like, against 52% of non-beating ones).
   - Separately, low-quality spectra (unexplained intensity: contamination or co-isolation) and small molecules cost every model in both chemistries. Those same spectra are in training, so a training-side quality weight is a chemistry-neutral lever worth testing.
+
+**Pre-registration: librival's lib_lr as an additive fusion term on S2o-nbL** (`lrfuse.py`; librival's frozen table `data/tmp/librival_20261121/continuous/evidence/bench_lr.parquet`, sha256 970229bc…, LR fitted on training opportunities only). cq-llr gated q's weight and was null. Its diagnosis was that 73-99% of library rivals above the truth are already above on raw s, so no reweighting of q can move them. An additive term can.
+- Fusion: z(s) + 2 z(q) + w · L within each (query, formula) group, reordered as served. L is the row's lib_lr by (qid, corpus metric key), and 0 (no evidence) where the table has no row.
+- Arms:
+  - w = 1, the LR's natural scale, unfitted (primary);
+  - w cross-fitted over the readout's 5 formula folds from {0, .25, .5, 1, 2} on the class-mix objective, np and pub only, as cq.
+- Regime: strict HELD_EXCLUDE, bench v3 dev, OOF S2o-nbL (guarded fit, 95d7a99). Paired stratified bootstrap against S2o-nbL + 2q.
+- **Predictions.**
+  - C2 gains on np and pub of +.01 to +.03 (librival's covered-rival oracle is +.040 / .037).
+  - C1 ≥ -.005, since library truths carry large LRs (53% above 10).
+  - Board mix > 0, with an interval above zero.
+  - e180 within ±.005 (few library rows).
