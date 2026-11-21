@@ -903,6 +903,9 @@ def fresh(nbytes: int) -> np.ndarray:
     return np.zeros(nbytes, np.uint8)
 
 
+PACK_THREADS = 8  # the build's concurrent reads: the host rule's worker cap (common.md a694b98), not kpack's 16
+
+
 class StepPack:
     """A run's records in the order its steps read them (`train.pack`): step s's distinct store rows, ascending, are
     the pack's rows off[s]:off[s + 1], each byte for byte the store's record (rows a later step reads again are
@@ -943,10 +946,10 @@ class StepPack:
         by_row = np.argsort(flat, kind="stable")
         pack_store([], part / "sorted")
         tally = {"gather": {}, "permute": {}}
-        append_store(part / "sorted", store, flat[by_row], log=tally["gather"].update)
+        append_store(part / "sorted", store, flat[by_row], threads=PACK_THREADS, log=tally["gather"].update)
         to_step = np.empty(len(flat), np.int64)
         to_step[by_row] = np.arange(len(flat))  # step order's record j is the sorted store's record to_step[j]
-        permute_store(part / "sorted", part / "packed", to_step, log=tally["permute"].update)
+        permute_store(part / "sorted", part / "packed", to_step, threads=PACK_THREADS, log=tally["permute"].update)
         shutil.rmtree(part / "sorted")
         np.save(part / "off.npy", np.r_[0, np.cumsum([len(r) for r in rows])].astype(np.int64))
         np.save(part / "rows.npy", flat)
