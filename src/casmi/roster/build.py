@@ -594,7 +594,7 @@ def edit_seeds() -> pl.DataFrame:
     return seeds.drop("formula").with_row_index("seed").with_columns(seed_row=pl.Series(row))
 
 
-EDIT_SLICE = 50_000  # tasks per cache part: a crash loses at most this much, and the cache lock is held no longer
+EDIT_SLICE = 50_000  # tasks per cache part: a crash loses at most this much
 PRODUCT_CHUNK = 2_000_000  # product identities per part
 
 
