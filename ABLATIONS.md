@@ -23914,3 +23914,23 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
   - C1 ≥ -.005, since library truths carry large LRs (53% above 10).
   - Board mix > 0, with an interval above zero.
   - e180 within ±.005 (few library rows).
+
+**Results: lib_lr as an additive fusion term** (`lrfuse.py`, registered d952b89). Regime: strict HELD_EXCLUDE, bench v3 dev, OOF guarded S2o-nbL, paired stratified bootstrap against S2o-nbL + 2q. lib_lr covers 10,596 scored rows. Host: 60 CPU-s, 1 GiB.
+
+| Δ against S2o-nbL + 2q | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 | e180 | Board mix |
+|---|---|---|---|---|---|---|---|---|
+| w = 1 (registered primary) | -.071 [-.129, -.021] | -.076 [-.110, -.044] | -.035 | +.003 | -.015 [-.024, -.008] | -.004 | ≤ .001 | -.034 [-.046, -.023] |
+| w = .5 | -.004 | -.040 | -.020 | +.006 | -.012 | -.006 | ≤ .001 | -.015 |
+| w = 2 | -.113 | -.102 | -.043 | -.010 | -.024 | -.005 | ≤ .002 | -.049 |
+| Offset c for unsupported, cross-fitted (post hoc) | -.017 [-.050, .000] | +.019 [.003, .038] | +.007 | -.047 [-.075, -.022] | +.013 [.008, .018] | +.004 | 0 | +.001 [-.005, +.008] |
+
+- The registered cross-fit chose w = 0 in all five folds, so it is the served fusion.
+- In the post-hoc offset arm, (w, c) = (.25, 3) was chosen in every fold.
+- **Every prediction fails at the registered fill**: C2 -.076 (np) and -.015 (pub) against +.01 to +.03; C1 -.071 (np) against ≥ -.005; board -.034.
+- **Diagnosis: 0 is not neutral for an unsupported row.**
+  - C2 and C3 truths are by definition outside the library, so they never carry lib_lr and take the fill.
+  - Among np C2 library rivals, 33% have lib_lr > 0 and 14% above ln 10 (pub C2: 12% and 0.5%). librival's held-out test had 2% of rivals above ln 10. Same-formula measured isomers resemble the query, so their LR runs high exactly where the truth is absent, and the additive term promotes them over it.
+  - Where both are supported (C1), lib_lr puts the truth above every supported rival in 77% (np) and 71% (pub) of queries. Within the library the LR ranks well. The failure is the comparison across support.
+- **The post-hoc offset** (unsupported rows at c = 3, i.e. supported rows are demoted unless their LR exceeds e^3) turns C2 positive. It costs C1 as much, leaving the board flat.
+  - This is the library-rival veto trade-off in a milder form (librival's frozen veto: C2 +.018 / +.029, C1 -.50 / -.27).
+  - A linear term in lib_lr cannot both demote moderate-LR library rivals and keep high-LR library truths, so the response has to be nonlinear and conditioned on the candidate's support. That is the matched ranker refit librival is running, not a fusion term.
