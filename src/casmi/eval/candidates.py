@@ -20,6 +20,7 @@ import numpy as np
 import polars as pl
 
 from casmi import chem
+from casmi.cache import CACHE
 from casmi.chem import parse_adduct, parse_formula
 from casmi.data.library import reference_structures
 from casmi.exclusions import Exclusions
@@ -28,6 +29,9 @@ from casmi.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
+# The parquet key cache that `metric_keys` read until 2026-11-21, superseded by `chem.MetricKeys` (which holds its rows).
+# Only scripts that record its parts as provenance or extend it directly still name it; new code calls `metric_keys`.
+LEGACY_KEY_CACHE = CACHE / "metric_keys_nostereo"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
