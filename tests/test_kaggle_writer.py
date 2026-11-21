@@ -50,7 +50,7 @@ ap.add_argument("--workers", type=int)
 args = ap.parse_args()
 assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
-assert t.columns == ["qid", "ik14", "smiles", "formula", "score"]
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
 pl.concat([out, new]).head(ROWS(out.height + 2)).write_parquet(args.out)

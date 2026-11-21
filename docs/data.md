@@ -172,6 +172,22 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `seeds` | 1.9G | 2,187,858 library spectra **V** | ms-entropy flash index (positive/negative) | `python -m casmi.e2s.seeds build` **I** | the serving cascade's generation stage (reach seeds; `seeds.analog_seeds`); e2s/serve and kaggle/e2s/build retired 2026-11-12 **I** | current |
 | `top_analogs` | 6M | 3 parts **V** | owner analog lists | no builder in the repo (`/var/tmp/e2s_top_scratch`) **I** | none in the repo | retired staged-judge pipeline (lead.md) **I** |
 
+## `data/roster/` (the served roster; `casmi.roster` package, branch `roster`)
+
+This is one candidate object for every population: training bags, the Enveda and NP series panels, the internal
+eval (`eval_lists/v1`) and the local Kaggle rehearsal. Each population is built the way serving builds its pool.
+Design and parity table: `data/tmp/roster_20261120/DESIGN.md`. A bag's catalogue roster is two row ranges of the
+isomer store (its ±10 ppm window and its truth formula), not materialised rows. The pairs total 1.35G (training
+bag, formula identity) and 2.93G (bag, window row). There is no top-500 cut.
+
+| path | size | rows, key | contents | builder | consumers | status |
+|---|---|---|---|---|---|---|
+| `roster/v1/queries.parquet` | 26M | 314,659 bags: train 307,509 (252,232 owners, 1,833,686 scans), enveda 2,000, np 2,000, eval 2,750, test 400; `qid` 0..n-1 **V** | Per bag: scans (corpus store rows; test: `test/spectra_store` rows); lib, domain, mode (positive, negative or mixed); served `query_mass` and the window centre `mass` (`mass_shift`, `mass_perturbed`). Bags of libraries other than enveda-180 and enveda-np-examples get truth × (1 + e), e an enveda-180 bag error, unless their precursor is > 10 ppm off; eval copies the served pool's mass. Window groups and rows (inclusive); truth formula group and row ranges; `truth_row` and `truth_status`; `truth_in_window`; `lib_other` / `truth_in_library` (C1 as serving sees it, per bag); `legacy_heldout`; `rehearsal_copy`; `cls`; `kgroup` / `kgroup_held`. Training bags are owner × lib × domain over high-res scans. They exclude series-guard scans, Enveda-external owners, and eval-held scans (C1 query scans and mirror copies of any eval-held scan: 2,621) **V** | `python -m casmi.roster.build core --out data/roster/v1 --workers 4` (nice 19). Measured: 185 CPU-s, anon peak 1.87 GB (cgroup 5.8 GB with page cache) **V** | `casmi.roster.Roster` (`queries`, `catalogue`, `sampler`, `library_rows`) | current; isomer build `a8aca4…` (checked on open) |
+| `roster/v1/roles.npy` | 182M | 90,821,723 u16, one per isomer row; each bit set on every row of an identity **V** | Bits: GUARD 13,504 rows; EMBARGO 379,004; MEASURED 241,128; PANEL_TRUTH 7,597; LEGACY 3,975; C3_ABSENT 1,247; LIBRARY 259,405; LIBRARY_TRAIN 242,659; C2_PRIOR 8,450,952; LIBRARY_EVAL 255,625 (`casmi.roster` constants) **V** | core stage | samplers (default exclusion GUARD\|EMBARGO\|LEGACY\|C3_ABSENT), `Catalogue.in_library` | labels and exclusions, not model input |
+| `roster/v1/library.parquet` | 0.6M | 16,630 library-only structures (no DB row shares their ik14), by mass **V** | lib_mol_id, key, smiles, formula, mono, group, ident_row, sid, guard, legacy, in_prior | core stage | `Roster.library_rows` | current |
+| `roster/v1/test/` | 7M | 1,213 rehearsal scans, 400 bags **V** | `casmi.data.test_set.convert` output, plus `copies.parquet` (scan, lib_row): the library record each scan copies (all 1,213, all of the truth's owner) | core stage | test bags | current |
+| `roster/v1/writes/c2-served/` | 18M | 620,137 writes on 3,826 bags **V** | `rows.parquet` (qid, source, smiles, sid, metric_key, write_logp, rank, cond_scans, listed, group, ident_row, in_window, in_truth_formula, is_truth, in_prior) and `exposure.parquet` (qid, exposure scan/spectra/structure/analogue/unseen, scans_trained, nn) of the served c2 (`runs/aligned/c2/best.pt`, no hold-out). Sources: eval_lists v1 written rows, hardneg c2_own first128 + add_0128_1024 (953 of 1,024 bags placed), bench Enveda pilot. Every training and pilot write is `scan`-exposed; eval: structure 1,596, analogue 601, unseen 545, scan 3 (mirror copies of their scans trained c2) **V** | `python -m casmi.roster.build writes --out data/roster/v1 --workers 4`. Measured: 327 CPU-s, anon peak 1.34 GB **V** | `Roster.writes` | in-sample only; an out-of-fold writer adds `writes/<name>/` with the same code |
+
 ## `data/aligned/` (the aligned writer; `casmi.aligned` package, worktree `.worktrees/aligned`)
 
 | Store | Size | Rows | Content | Builder | Consumers | Status |
@@ -1715,6 +1731,20 @@ bindings. [Builder](../src/casmi/bench/build.py) ·
 [Reader](../src/casmi/bench/__main__.py) ·
 [Usage and split contract](bench.md).
 
+`data/bench/series-guard/wfsr-tuebingen-v2` is the extra whole-source
+guard used by `casmi.data.held_panels.CLEAN_SERIES` for new clean
+refits. It binds all 1,289 release metric keys, 622 additional
+measured direct Morgan r2/2048 analogue keys at Tanimoto ≥ .70,
+and 8,989 physical serving copy rows. The published owner table
+and exact scan joins add 80,731 corpus scans to the existing series
+guard. `identity-formulas.parquet` carries 1,161 source formula or alias
+strings for exact identity lookup. It has no training mask role. The
+separate Zenodo formula embargo remains in each eligible recipe.
+The historical `SERIES` guard resolves to its original masks.
+[Guard implementation](../src/casmi/data/held_panels.py) ·
+[Publication and pricing builder](../scripts/bench/publish_whole_source_guard.py) ·
+[Whole-source manifest](../data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
+
 `data/bench/fresh/v1/{fresh-massbank,fresh-enveda}.parquet` holds signed
 prospective identities, exact catalogue witnesses, source accession,
 instrument, adduct, energy and uncapped release peaks. MassBank has
@@ -1731,3 +1761,70 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/gate_20261120/` (about 104 MB) holds the write-gate study (`casmi.gate`, ABLATIONS 2026-11-20 "Write
+gate"). `run2/` and `run3/` hold held-out log P per bench v3 dev row for each variant (`scores_*.npy`, row-aligned
+to the pack, NaN outside the release's ordered rows), per-query RR/gate/NLL (`per_query.parquet`), contrasts,
+coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/adapt.json`) and official
+`casmi.bench` reads (`run2/bench_*`). Built by `python -m casmi.gate.run` and `python -m casmi.gate.adapt` from
+`data/bench/v3` and `data/eval_lists/v1/rows.parquet`. The consumer is `casmi.gate.scorer:load`.
+[Result](../data/tmp/gate_20261120/RESULT.md)
+
+`data/tmp/writer_20261120/` (about 150 MB) holds the absent-truth study (`casmi.absent`, ABLATIONS 2026-11-20
+"writer, absent-truth system"):
+- `reach_v3/`: the v3 dev C3 reach ceiling, built by `python -m casmi.absent.v3`.
+  - `reach.parquet`: per (qid, source), the best direct, one-edit and two-edit rank, the one-edit hit's seed,
+    product and edit, and the metric-key and derivative flags. Written by the pre-rename code, so the one-edit
+    edit name is in `edit_name`; the current code calls it `edit1_name`.
+  - `summary.json`: reach@k by pool and by pool × nn_lib band, and the unions.
+  - `truths_novelty.parquet`: per C3 truth, `train_nn`/`prior_nn` from `aligned/novelty.parquet`, the Murcko and
+    generic scaffold counts among wpack2 training molecules, and the BRICS fragment exposure (`n_frags`,
+    `frags_seen`, `min_frag_train`).
+  - `train_scaffolds.parquet` and `train_brics_counts.parquet`: the training molecules' scaffolds and BRICS
+    fragment counts. Built by `scaffold_exposure.py` and `fragment_exposure.py` in the directory.
+- `reach_np/`: the np-series reach with the truth deleted and with the whole series deleted (`seeds.parquet`,
+  `reach.parquet`, `summary.json`), built by `python -m casmi.absent.npseries`.
+- `place/`: the placement study, built by `python -m casmi.absent.place` (`--hybrid-only` re-reads `slot_fill`).
+  - `scores_*.npy`: held-out log P per bench v3 dev row for each variant, row-aligned to the pack, NaN outside the
+    release's ordered rows.
+  - `scores_hybrid_*.npy`: the release's values refilled in each model's hypothesis order.
+  - `per_query.parquet`, `result.json` and `hybrid.json`: the per-query reads and the contrasts.
+- `decomp.py` and `decomp.parquet`: single-score and z-fusion RR on hypothesis-only lists.
+- `reach_np/seeds_{truth,series}.parquet`: each regime's analogue seeds, persisted before the edit stage and reused
+  on a rerun.
+- `place/shift.json`: the uniform channel shift read in whole slots (`shift.py`).
+- `reach_novel/`: the series-absent reach on the novel_z hold-out (1,424 queries), built by
+  `python -m casmi.absent.novel`.
+  - `truths.parquet`: per query, the held structure, pool, clean flag, lib, np_like, nn_train and ik14.
+  - `seeds.parquet`: A's archived 512 draws (`az`), plus `seeds_lib.parquet`, the library analogues with every held
+    structure and twin withheld from the index (`lib`).
+  - `reach.parquet` and `summary.json`: reach by source, pool and clean, and the unions.
+  - `distance.parquet`, `fragments.parquet` (each truth's unseen BRICS fragments) and `recombine.parquet`, by
+    `novel_distance.py`, `novel_fragments.py` and `novel_recombine.py`.
+  - `crossover.parquet`: per query, x1@{10,64,512} (truth = a join of single-cut pieces of A's draws),
+    `pairs512` (formula-matched pairs) and `n_pieces`, with A's direct and two-edit flags. Built by
+    `novel_crossover.py`.
+- `xover/`: the crossover proposer read on clean z (`casmi.absent.crossover`).
+  - `proposals.parquet` and `build.json`: A's distinct draws plus up to 20,000 crossover products per query in
+    donor order (qid, ik14, smiles, source, rank, key_hi, key_lo, is_true).
+  - `proposals_<N>.parquet`: the scored cap, less the bucket's members.
+  - `cands_<N>/`: its candidate store (`aligned.score cands --lists proposals`).
+  - `a_<N>/` and `f_<N>/`: A's and F's scores.
+  - `read_<N>.{parquet,json}`: the read.
+  - `f_queries.parquet`: the hold-out F read's (qid, spec_id), from `runs/one/forward/f0/holdout_bucket/rows.parquet`.
+- `place_v2/`: the slot-fill placement read after the s_gap and coverage fixes, built by
+  `python -m casmi.absent.place` (variants `indep`, `indep_noa`, `indep_nof0`). It holds the same file kinds as
+  `place/`.
+  - `weights_<variant>.json`: the serving scorer (`casmi.absent.slotfill.Weights`), fitted on every dev query by
+    `python -m casmi.absent.place --fit <variant>`. `weights_indep.json` is the ship candidate and reads F0 and A′.
+  - `fit_<variant>.json`: that fit's l2, coefficients and model-against-serve parity.
+- `f0_step4737.pt` (258 MB): F0's EMA weights alone, from `runs/one/forward/f0/step4737/last.pt` (sha256 `ade3f2e6…`),
+  written by `python -m casmi.one.fserve export`. They are what a slot-fill release ships as `f0/f0.pt`.
+- `serve_parity/`: the slot fill's inputs read through the serve path, to compare with the archived offline
+  evidence.
+  - `parity.py`: A′ and c2's prior through `casmi.aligned.serve.likelihoods`. It writes
+    `{aprime,c2}_{bf16,fp16}.parquet` (qid, drawing_id, writer[, prior]), `rows.parquet` (the pairs and their
+    canonical spellings) and `spell/`. `compare.py` writes `compare.json`.
+  - `f0.py`: F0 through `casmi.one.fserve` for the dev queries with qid % 6 == 0. `f0_work/` holds the graphs,
+    packed spectra, instances and `table.parquet`. `f0_ll_{bf16,fp16}.npy` hold the instance log-likelihoods,
+    `f0_filled_*.npy` the dev slot fills, and `f0_{prepare,gpu,compare}.json` the reports.
