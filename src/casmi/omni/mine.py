@@ -4,11 +4,14 @@ importance-weighted (`docs/history/omni-model-2026-11-15.md` C4; agent omni-scal
 
     python -m casmi.omni.mine draw --out DIR                         # CPU: per training group, a sample of its pool
     python -m casmi.omni.mine store --out DIR --store data/e2s/kmine  # CPU: one store holding every sampled record
-    python -m casmi.omni.mine table --out DIR --store data/e2s/kmine --spectra data/e2s/kgroups512 --name t512
-    python -m casmi.omni.evaluate score --out DIR/t512 --ckpt <omni ema_*.pt> --name r1          # GPU, each round
-    python -m casmi.omni.mine lists --out DIR --store data/e2s/kmine --table t512 --name r1        # CPU, each round
-    python -m casmi.omni.train prepare ... --groups data/e2s/kmine512 --mined data/e2s/kmine/universe.parquet ...
-    python -m casmi.omni.train train ... --groups data/e2s/kmine512 --mined data/e2s/kmine/lists_r1.parquet ...
+    python -m casmi.omni.mine table --out DIR --store data/e2s/kmine --spectra data/e2s/kgroups --name t128 \
+        --edges-base data/e2s/omni/edges_kinetics.npz
+    python -m casmi.omni.evaluate score --out DIR/t128 --ckpt <omni ema_*.pt> --name r0          # GPU, each round
+    python -m casmi.omni.mine lists --out DIR --store data/e2s/kmine --table t128 --name r0        # CPU, each round
+    python -m casmi.omni.train prepare ... --groups data/e2s/kmine --mined data/e2s/kmine/universe.parquet ...
+    python -m casmi.omni.train train ... --groups data/e2s/kmine --mined data/e2s/kmine/lists_r0.parquet ...
+
+(At 128 peaks: omni-p512, trained at 512 from a 128 start, gained nothing on W1 or Enveda; ABLATIONS, omni2.)
 
 Why. Every scorer here was trained on lists unlike the ones it serves. kgroups' lists are a group's truths and at
 most 64 rows (nearest isomers, natural products, generated rows, a uniform share). The served decision ranks the
