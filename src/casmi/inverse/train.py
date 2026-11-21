@@ -16,11 +16,14 @@ clipping, optimisers, EMA) runs as one CUDA graph (casmi.cuda_graph), as does th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
 import time
 import uuid
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -174,6 +177,7 @@ class InverseTrainConfig:
     min_peaks: int = 2
     high_res_only: bool = True
     workers: int = 12
+    staged_batches: str = ""  # signed, losslessly compressed contrastive training inputs
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -199,7 +203,7 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
-                      "npx_spectra_per_mol": 0}
+                      "npx_spectra_per_mol": 0, "staged_batches": ""}
 
 
 def canonical_objective_config(config: dict | None):
@@ -225,6 +229,8 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         raise ValueError("cross-only mined decoys are not implemented for the supervised objectives")
     if cfg.objective not in ("contrastive", "lists"):
         raise ValueError(f"unknown objective {cfg.objective}")
+    if cfg.staged_batches and (cfg.objective != "contrastive" or cfg.refresh_steps):
+        raise ValueError("staged inputs require statically sampled contrastive batches")
     if cfg.objective == "lists":
         if supervised_enabled(cfg) or cfg.hard or cfg.mined or cfg.foreign:
             raise ValueError("the list objective samples its own rivals; contrastive options do not apply")
@@ -459,6 +465,68 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
                         formula_metadata=bool(cfg.iso_infonce_weight or cfg.sigreg_weight))
 
 
+def staged_batch_recipe(cfg: InverseTrainConfig) -> dict:
+    """The native batch recipe apart from input delivery settings."""
+    recipe = asdict(cfg)
+    for key in ("workers", "staged_batches"):
+        recipe.pop(key)
+    return recipe
+
+
+class StagedContrastiveInputs:
+    """Read the native flat buffers produced before a GPU lease."""
+
+    def __init__(self, directory: Path, cfg: InverseTrainConfig, shape: InverseShape, binding: dict,
+                 steps_per_epoch: int):
+        self.directory = directory
+        encoded = (directory / "manifest.json").read_bytes()
+        manifest = json.loads(encoded)
+        self.digest = hashlib.sha256(encoded).hexdigest()
+        self.start, self.stop = manifest["start_step"], manifest["stop_step"]
+        self.target = manifest.get("target_stop_step", self.stop)
+        self.steps_per_epoch = steps_per_epoch
+        self.batch_bytes = shape.layout()[1]
+        expected = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": self.batch_bytes,
+                    "binding": binding, "recipe": staged_batch_recipe(cfg), "steps_per_epoch": steps_per_epoch}
+        if any(manifest.get(key) != value for key, value in expected.items()):
+            raise ValueError("staged inputs describe a different training recipe, split or shape")
+        self.files = manifest["outputs"]
+        if not 0 <= self.start < self.stop <= self.target or set(self.files) != {
+            f"{i:08d}.lz4" for i in range(self.start, self.stop)
+        }:
+            raise ValueError("staged inputs have missing or extra batch indices")
+
+    def read(self, step: int) -> torch.Tensor:
+        import pyarrow as pa
+
+        from casmi.inverse.provenance import file_stat
+
+        name = f"{step:08d}.lz4"
+        if name not in self.files:
+            raise ValueError(f"staged input is missing for update {step}")
+        recorded = self.files[name]
+        relative = Path(recorded.get("path", name))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"staged input path leaves the spool: {relative}")
+        path = self.directory / relative
+        if file_stat(path) != recorded["stat"]:
+            raise ValueError(f"staged input changed: {path}")
+        compressed = path.read_bytes()
+        decoded = pa.decompress(compressed, decompressed_size=self.batch_bytes, codec="lz4")
+        return torch.frombuffer(decoded, dtype=torch.uint8)
+
+    def batches(self, start: int, stop: int, workers: int):
+        """Read in order with bounded background decoding in the trainer process."""
+        width = min(max(workers, 1), 2)
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            pending = deque(pool.submit(self.read, i) for i in range(start, min(start + width, stop)))
+            for i in range(start, stop):
+                buffer = pending.popleft().result()
+                if i + width < stop:
+                    pending.append(pool.submit(self.read, i + width))
+                yield {"index": i % self.steps_per_epoch, "buf": buffer}
+
+
 class ContrastiveBatches(IterableDataset):
     """Shuffles training molecules each epoch into batches of `batch_mols`, each molecule with one
     sampled spectrum and up to `decoys` sampled same-formula decoys (`mined` of them its mined decoys, `hard`
@@ -481,6 +549,7 @@ class ContrastiveBatches(IterableDataset):
         self.epoch = 0
         self.skip = 0
         self.stop: int | None = None
+        self.staged: StagedContrastiveInputs | None = None
         self._order: tuple[int, np.ndarray] | None = None
 
     def __len__(self) -> int:
@@ -1029,6 +1098,7 @@ def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, 
     # of the worker count. Prefetch concurrency can change when resuming.
     if previous is not None and cfg.objective == "contrastive":
         previous["workers"] = cfg.workers
+        previous["staged_batches"] = cfg.staged_batches
     if previous != asdict(cfg):
         raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
     if state.get("shape") != shape.record():
@@ -1162,6 +1232,11 @@ def main(argv: list[str] | None = None) -> None:
         cursor = restore_training_checkpoint(ckpt, model, opts, hook, ema, cfg, shape, binding)
         step, best, ds.epoch, in_epoch = cursor["step"], cursor["best"], cursor["epoch"], cursor["in_epoch"]
         attempt = cursor.get("attempt", attempt)
+    if cfg.staged_batches:
+        ds.staged = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
+        if ds.staged.target != total or not ds.staged.start <= step < ds.staged.stop:
+            raise ValueError("the staged prefix must contain the next durable update and bind the complete schedule")
+        print(f"staged inverse inputs [{ds.staged.start}, {ds.staged.stop}) {ds.staged.digest}", flush=True)
     checkpointer = Checkpointer(
         ckpt, lambda: training_checkpoint(model, opts, hook, ema, cfg, shape, binding,
                                           {"step": step, "best": best, "epoch": ds.epoch,
@@ -1259,6 +1334,18 @@ def main(argv: list[str] | None = None) -> None:
         ds.rivals = list_objective.Rivals.latest(run, attempt, step)
     t0 = time.time()
     while step < total:
+        if cfg.staged_batches and step == ds.staged.stop:
+            previous_stage = ds.staged
+            following_stage = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
+            if (following_stage.start != previous_stage.start or following_stage.target != total
+                    or following_stage.stop < previous_stage.stop
+                    or any(following_stage.files.get(k) != v for k, v in previous_stage.files.items())):
+                raise ValueError("an already published staged input changed")
+            if following_stage.stop == previous_stage.stop:
+                pause(f"session paused at staged input boundary {step}/{total}")
+                return
+            ds.staged = following_stage
+            print(f"extended staged inverse inputs to {ds.staged.stop} {ds.staged.digest}", flush=True)
         if refresh and (ds.rivals is None or step % refresh == 0 and ds.rivals.step != step):
             if cfg.session_minutes > 0 and step > 0 and \
                     time.monotonic() - session_start + 60 * cfg.session_eval_reserve_minutes >= 60 * cfg.session_minutes:
@@ -1279,8 +1366,12 @@ def main(argv: list[str] | None = None) -> None:
         ds.skip = in_epoch
         ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
                                  refresh - step % refresh if refresh else total)
-        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
-                            **({"prefetch_factor": 2} if cfg.workers else {}))
+        if cfg.staged_batches:
+            ds.stop = min(ds.stop, in_epoch + ds.staged.stop - step)
+            loader = ds.staged.batches(step, step + ds.stop - ds.skip, cfg.workers)
+        else:
+            loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
+                                **({"prefetch_factor": 2} if cfg.workers else {}))
         for item in loader:
             next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
             elapsed = time.monotonic() - session_start

@@ -1544,6 +1544,19 @@ The historical `SERIES` guard resolves to its original masks.
 [Publication and pricing builder](../scripts/bench/publish_whole_source_guard.py) ·
 [Whole-source manifest](../data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
 
+The clean inverse restart under `data/tmp/bench_20261120/refit/whole-source-v2`
+uses a signed NVMe `inverse-spool-v1` of LZ4-compressed flat native
+training buffers. Parts seal contiguous update ranges starting at the
+verified step-239 cursor. Each buffer has shape, recipe, physical split
+and file bindings and the first 192 updates have full byte controls.
+The growing manifest and immutable prefix snapshots support later
+leases while staged parts continue to publish. Training takes available
+batches in native order and checkpoints at a staging boundary if the
+next part is still building. Expect about 37.6 GB for the full spool.
+Keep its receipts and remove the compressed payloads after the fit.
+[Builder](../scripts/bench/stage_inverse_batches.py) ·
+[CPU delivery profile](../scripts/bench/profile_inverse_loader.py)
+
 `data/bench/series-guard/confirmation-v1` (39 KiB) registers the holdback for
 shipping selection within the two existing arms. The joint family map
 closes the `weights-v3` components with exact key, scaffold, registered

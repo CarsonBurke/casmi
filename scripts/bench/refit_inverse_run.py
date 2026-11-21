@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from casmi import receipt, usage
@@ -38,6 +39,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
     signature = receipt.file_digest(prepared / "manifest.json")
     info = check_prepared(prepared, require_whole_source=True)
     run_path = Path(info["run"])
+    recipe = json.loads((prepared / "config.json").read_text())
+    stage = Path(recipe["staged_batches"]) / "manifest.json" if recipe.get("staged_batches") else None
     out.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
     total = 0.0
@@ -61,6 +64,21 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                 raise RuntimeError("remaining approved GPU budget is shorter than a normal inverse slice")
             name = f"casmi-bench-clean-inverse-{i:02d}"
             previous = status(run_path)
+            staged = None
+            if stage is not None:
+                while True:
+                    if stage.is_file():
+                        encoded = stage.read_bytes()
+                        staged_inputs = json.loads(encoded)
+                        if (staged_inputs["prepared"] != info["implementation"]["base"]
+                                or staged_inputs["start_step"] > previous["step"]
+                                or ("total_steps" in previous and staged_inputs["target_stop_step"] != previous["total_steps"])):
+                            raise ValueError("the inverse spool belongs to different native inputs")
+                        if staged_inputs["stop_step"] > previous["step"]:
+                            staged = {"sha256": hashlib.sha256(encoded).hexdigest(),
+                                      "stop_step": staged_inputs["stop_step"]}
+                            break
+                    time.sleep(5)
             launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True)
             command_id = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:12]
             call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}-{command_id}", "submit", "--json",
@@ -69,6 +87,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                     "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *launch]
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             entry = {"inputs": signature, "job": job, "first_step": previous["step"], "limit_s": limit}
+            if staged is not None:
+                entry["staged"] = staged
             receipt.write(job_log, entry)
         if "leased_gpu_s" in entry:
             if not entry["valid"]:

@@ -16,20 +16,25 @@ MODULES = ("model", "train", "data")
 
 
 def seal(base: Path, patch: Path, out: Path, *, modules: tuple[str, ...] = ("model",),
-         loader_workers: int | None = None) -> None:
+         loader_workers: int | None = None, staged_batches: Path | None = None) -> None:
     original = check_prepared(base)
     sources = {f"runtime/src/casmi/inverse/{module}.py" for module in modules}
     allowed = set(sources)
+    config_overrides = {}
     if loader_workers is not None:
+        config_overrides["workers"] = loader_workers
+    if staged_batches is not None:
+        config_overrides["staged_batches"] = str(staged_batches)
+    if config_overrides:
         allowed.add("config.json")
     with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
         stage = Path(tmp) / "prepared"
         stage.mkdir()
         with usage.Scope(whole=True) as scope:
             for path in base.iterdir():
-                if path.name == "config.json" and loader_workers is not None:
+                if path.name == "config.json" and config_overrides:
                     config = json.loads(path.read_text())
-                    receipt.write(stage / path.name, config | {"workers": loader_workers})
+                    receipt.write(stage / path.name, config | config_overrides)
                     continue
                 if path.name not in ("manifest.json", "runtime"):
                     (stage / path.name).symlink_to(path, target_is_directory=path.is_dir())
@@ -66,11 +71,13 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--module", choices=MODULES, action="append")
     p.add_argument("--loader-workers", type=int, choices=range(1, 13))
+    p.add_argument("--staged-batches", type=Path)
     a = p.parse_args()
     base, patch, out = a.base.resolve(), a.patch.resolve(), a.out.resolve()
     if out.exists():
         raise FileExistsError(out)
-    seal(base, patch, out, modules=tuple(a.module or ["model"]), loader_workers=a.loader_workers)
+    seal(base, patch, out, modules=tuple(a.module or ["model"]), loader_workers=a.loader_workers,
+         staged_batches=a.staged_batches.resolve() if a.staged_batches is not None else None)
 
 
 if __name__ == "__main__":

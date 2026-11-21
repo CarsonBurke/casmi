@@ -20893,3 +20893,42 @@ refaults under concurrent host load. Benchmark random-access advice
 on the same signed maps. Write sparse matched bits directly into the
 zeroed output and broadcast identical formulas. Both changes preserve
 the CPU buffer format, checkpoint shape and original model inputs.
+
+The online feeder profiles delivered .368 and .967 batches/s with one
+and two native workers. Random-only mapping advice reduced file reads
+and delivered .200/s. The sparse pack plus selected-span prefetch
+delivered .673/s with two workers, with exact byte parity on all six
+sampled full buffers. Host conditions varied during the comparisons.
+The optimized collation and changed loader width passed a CPU update,
+selection write and restore in 44.99 CPU-s and 1.972 GiB anon. The
+resident target is 5.87 batches/s. [Native baseline](data/tmp/bench_20261120/refit/whole-source-v2/inverse-loader-profile-v1/manifest.json) ·
+[Random advice](data/tmp/bench_20261120/refit/whole-source-v2/inverse-loader-madv-random-v1/manifest.json) ·
+[Combined feeder](data/tmp/bench_20261120/refit/whole-source-v2/inverse-loader-combined-v1/manifest.json) ·
+[CPU restore](data/tmp/bench_20261120/refit/whole-source-v2/inverse-loader-cpu-proof/manifest.json)
+
+Two lossless LZ4 rounds shrank 81.62 MB buffers to about 5.75 MB.
+The qualification stage published 192 separate native updates beginning
+at the durable cursor. It matches all 16 full-byte controls and covers
+1.112 GB. Production used 145.04 CPU-s and 2.142 GiB anon. The warm
+producer price for all 6,488 remaining updates is about 65 CPU-min
+plus setup and final checks, and about 37.6 GB staged. Replay at .17046 s
+per update reads 34 MB/s compressed and moves 479 MB/s decoded.
+Two multiprocessing decoder workers delivered 4.99 batches/s with
+22 target-window overruns and 1.76 GB of cgroup swap writes. Test two
+bounded decoding threads in the trainer process to avoid the shared
+memory copy. The bulk stage appends signed parts in fit order while
+CPU replay qualifies the reader. [First staged part](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-239-431-v1/manifest.json) ·
+[Process loader delivery](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-paced-v1/manifest.json)
+
+Two decoder threads delivered **5.886 batches/s** with zero missed
+resident update windows at .17046 s, a .057 ms median next-buffer wait,
+and .507 ms at p95. All 16 full-buffer controls matched. The CPU replay
+read 1.017 GB and wrote .711 GB to swap during the measured interval.
+The GPU lease still has to measure device and resident host throughput
+together. It was submitted from the durable step 239 under P3, cap 1,
+with 1,216 signed updates through step 1455 already available. The
+remaining device-step projection is 18.43 GPU-min based on the resident
+profile. The 28 leased min forecast adds validation, warmup, checkpoint
+writes, and a pause if the producer falls behind. [Thread reader delivery](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-threaded-paced-v1/workers-2.json) ·
+[Published prefix](data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/snapshots/00001455.json) ·
+[Staged lease](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-leases/01.json)

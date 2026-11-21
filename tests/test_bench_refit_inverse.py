@@ -82,6 +82,72 @@ def test_prior_preparation_cannot_admit_a_new_fit(tmp_path: Path):
         check_prepared(tmp_path, require_whole_source=True)
 
 
+def test_staged_native_batch_checks_shape_and_restores_bytes(tmp_path: Path):
+    import pyarrow as pa
+
+    from casmi.inverse.data import InverseShape
+    from casmi.inverse.provenance import file_stat
+    from casmi.inverse.train import InverseTrainConfig, StagedContrastiveInputs, staged_batch_recipe
+
+    cfg = InverseTrainConfig(batch_mols=2, decoys=0)
+    shape = InverseShape(spectra=2, rows=2, row_len=4, peaks=2, mols=3, entries=16, ce_values=1)
+    nbytes = shape.layout()[1]
+    payload = np.random.default_rng(0).integers(0, 256, nbytes, dtype=np.uint8)
+    packed = tmp_path / "00000003.lz4"
+    packed.write_bytes(pa.compress(payload, codec="lz4", asbytes=True))
+    report = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": nbytes, "binding": {},
+              "recipe": staged_batch_recipe(cfg), "steps_per_epoch": 6, "start_step": 3, "stop_step": 4,
+              "outputs": {packed.name: {"stat": file_stat(packed)}}}
+    index = tmp_path / "manifest.json"
+    index.write_text(json.dumps(report))
+    source = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
+    np.testing.assert_array_equal(source.read(3).numpy(), payload)
+    item, = source.batches(3, 4, workers=2)
+    assert item["index"] == 3
+    np.testing.assert_array_equal(item["buf"].numpy(), payload)
+    with pytest.raises(ValueError, match="missing for update"):
+        source.read(4)
+    packed.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="staged input changed"):
+        source.read(3)
+    with pytest.raises(ValueError, match="different training recipe, split or shape"):
+        StagedContrastiveInputs(tmp_path, cfg, shape, {"other": True}, 6)
+
+
+def test_staged_native_batch_reads_appended_part_in_epoch_order(tmp_path: Path):
+    import pyarrow as pa
+
+    from casmi.inverse.data import InverseShape
+    from casmi.inverse.provenance import file_stat
+    from casmi.inverse.train import InverseTrainConfig, StagedContrastiveInputs, staged_batch_recipe
+
+    cfg = InverseTrainConfig(batch_mols=2, decoys=0)
+    shape = InverseShape(spectra=2, rows=2, row_len=4, peaks=2, mols=3, entries=16, ce_values=1)
+    nbytes = shape.layout()[1]
+    index = tmp_path / "manifest.json"
+    manifest = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": nbytes, "binding": {},
+                "recipe": staged_batch_recipe(cfg), "steps_per_epoch": 6, "start_step": 5, "stop_step": 5,
+                "target_stop_step": 7, "outputs": {}}
+    for step in (5, 6):
+        block = tmp_path / f"part-{step}"
+        block.mkdir()
+        frame = block / f"{step:08d}.lz4"
+        frame.write_bytes(pa.compress(bytes([step]) * nbytes, codec="lz4", asbytes=True))
+        manifest["outputs"][frame.name] = {"path": str(frame.relative_to(tmp_path)), "stat": file_stat(frame)}
+        manifest["stop_step"] = step + 1
+        index.write_text(json.dumps(manifest))
+        if step == 5:
+            prefix = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
+
+    extended = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
+    assert prefix.stop == 6
+    assert prefix.files["00000005.lz4"] == extended.files["00000005.lz4"]
+    assert extended.target == 7
+    items = list(extended.batches(5, 7, workers=2))
+    assert [item["index"] for item in items] == [5, 0]
+    assert [item["buf"].numpy().tobytes() for item in items] == [bytes([step]) * nbytes for step in (5, 6)]
+
+
 def test_selection_mask_is_signed_separately(tmp_path: Path):
     owners, table = tmp_path / "owners.npy", tmp_path / "decoy.parquet"
     train, select = tmp_path / "train.npy", tmp_path / "select.npy"

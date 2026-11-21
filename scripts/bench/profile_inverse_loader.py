@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
-from time import perf_counter, process_time
+from time import perf_counter, process_time, sleep
 from unittest.mock import patch
 
 import numpy as np
@@ -68,8 +68,10 @@ def snapshot(prepared: Path) -> tuple[native.ContrastiveBatches, dict]:
     cfg.model.n_adducts = len(spectra.adducts)
     previous = native.canonical_objective_config(saved_config)
     if info.get("implementation", {}).get("loader_workers") == cfg.workers and previous is not None:
-        # The alternate sealed native restore permits only the worker count to change.
+        # The alternate native restore excludes the delivery recipe from the objective.
         previous["workers"] = cfg.workers
+        if hasattr(cfg, "staged_batches"):
+            previous["staged_batches"] = cfg.staged_batches
     if previous != asdict(cfg):
         raise ValueError("the durable checkpoint uses another signed training recipe")
     if native.kept_from(cfg) != binding:
@@ -119,12 +121,14 @@ def operators() -> dict:
             (native.ContrastiveBatches, ("plan", "build")),
             (native.MoleculeData, ("batch", "fp_lengths", "formula_of")),
             (data.InverseShape, ("collate", "_cross_queries", "_fragments")),
-            (data, ("pack_spectra", "pack_graphs", "annotate_spectrum", "molecule_fragments", "match_fragments", "unpack_atoms")),
+            (data, ("pack_spectra", "pack_graphs", "annotate_spectrum", "molecule_fragments", "match_fragments",
+                    "unpack_atoms", "_scatter_fragment_atoms")),
             (native.GraphStore, ("gather",)),
         ):
             for name in names:
-                label = f"{owner.__name__.split('.')[-1]}.{name}"
-                stack.enter_context(patch.object(owner, name, timed(label, getattr(owner, name))))
+                if hasattr(owner, name):
+                    label = f"{owner.__name__.split('.')[-1]}.{name}"
+                    stack.enter_context(patch.object(owner, name, timed(label, getattr(owner, name))))
         yield parts
 
 
@@ -269,10 +273,14 @@ def compression_probe(samples: list[tuple[int, torch.Tensor]]) -> list[dict]:
 
 
 def throughput(ds: native.ContrastiveBatches, workers: int, steps: int, warmup: int, reference: dict | None,
-               out: Path, compress_samples: bool = False) -> dict:
+               out: Path, compress_samples: bool = False, pace: float | None = None) -> dict:
     started = perf_counter()
-    loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=False, prefetch_factor=2,
-                        worker_init_fn=low_priority)
+    if ds.staged is None:
+        loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=False, prefetch_factor=2,
+                            worker_init_fn=low_priority)
+    else:
+        start = ds.epoch * len(ds) + ds.skip
+        loader = ds.staged.batches(start, start + steps, workers)
     worker_hashes = {}
     parity_indices = (set(np.linspace(ds.skip, ds.skip + steps - 1, min(16, steps), dtype=int))
                       if reference is None else {int(k) for k in reference if ds.skip <= int(k) < ds.skip + steps})
@@ -282,15 +290,21 @@ def throughput(ds: native.ContrastiveBatches, workers: int, steps: int, warmup: 
     compression_offsets = set(np.linspace(warmup, steps - 1, min(2, steps - warmup), dtype=int)) if compress_samples else set()
     samples = []
     waits = []
+    overruns = []
     with usage.Scope() as scope:
         before_iter = perf_counter()
         iterator = iter(loader)
-        pids = [worker.pid for worker in iterator._workers]
+        pids = [worker.pid for worker in iterator._workers] if ds.staged is None else []
         iter_s = perf_counter() - before_iter
         for i in range(steps):
+            if pace is not None and i >= warmup:
+                due = steady_start + (i - warmup) * pace
+                sleep(max(0.0, due - perf_counter()))
             wait = perf_counter()
             item = next(iterator)
             waits.append(perf_counter() - wait)
+            if pace is not None and i >= warmup:
+                overruns.append(max(0.0, perf_counter() - due - pace))
             index, buf = item["index"], item["buf"]
             if index != ds.skip + i or buf.device.type != "cpu" or buf.dtype != torch.uint8 or buf.numel() != buffer_bytes:
                 raise ValueError("native DataLoader produced a different ordinal or buffer layout")
@@ -304,6 +318,8 @@ def throughput(ds: native.ContrastiveBatches, workers: int, steps: int, warmup: 
             if i == 0:
                 first_delivery = perf_counter() - started
             if i + 1 == warmup:
+                if ds.staged is not None:
+                    pids = [int(thread.name) for thread in Path("/proc/self/task").iterdir()]
                 worker_nice = {pid: os.getpriority(os.PRIO_PROCESS, pid) for pid in pids}
                 if set(worker_nice.values()) != {19}:
                     raise ValueError(f"unexpected native loader worker priority: {worker_nice}")
@@ -328,6 +344,8 @@ def throughput(ds: native.ContrastiveBatches, workers: int, steps: int, warmup: 
             "batches_per_s": rate, "fraction_resident_rate": rate * RESIDENT_S,
             "median_next_wait_s": statistics.median(waits[warmup:]),
             "p95_next_wait_s": float(np.quantile(waits[warmup:], .95)), "buffer_sha256": worker_hashes,
+            "pace_s": pace, "missed_deadlines": sum(overrun > 0 for overrun in overruns),
+            "max_overrun_s": max(overruns, default=0.0),
             "steady_resources": resources, "phase_scope": scope.report(), "codec_samples": compression_probe(samples)}
 
 
@@ -343,14 +361,20 @@ def main() -> None:
     p.add_argument("--baseline-prepared", type=Path, help="signed original runtime for an alternate implementation")
     p.add_argument("--selected-span-readahead", action="store_true", help="also prefetch the next worker batch's exact pages")
     p.add_argument("--compress-samples", action="store_true", help="round-trip two already delivered buffers in memory")
+    p.add_argument("--staged-inputs", type=Path, help="profile native delivery from signed LZ4 buffers")
+    p.add_argument("--pace-resident", action="store_true", help="pace staged delivery at the resident GPU step rate")
     a = p.parse_args()
     low_priority()
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
         p.error("set CUDA_VISIBLE_DEVICES to the empty string for this CPU-only profile")
     if not 1 <= a.warmup < a.steps or a.operator_steps < 1:
         p.error("choose positive warm-up and operator counts below the run length")
-    if a.selected_span_readahead and not a.matched_baseline:
+    if a.selected_span_readahead and (not a.matched_baseline or a.staged_inputs):
         p.error("selected-span comparisons require the original baseline")
+    if a.staged_inputs and not a.matched_baseline:
+        p.error("staged delivery needs the exact native baseline hashes")
+    if a.pace_resident and not a.staged_inputs:
+        p.error("resident pacing is for the staged delivery check")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     a.out.mkdir(parents=True, exist_ok=False)
@@ -377,11 +401,18 @@ def main() -> None:
             completed, partial = json.loads(first.read_text()), json.loads(second.read_text())
             if not set(a.workers) <= {1, 2} or completed["warmup"] != a.warmup or partial["workers"] != 2:
                 raise ValueError("the matched baseline requires its original one/two-worker comparison")
-            counts = {w: {1: completed["steps"], 2: partial["delivered"]}[w] for w in a.workers}
             controls = completed["buffer_sha256"]
             baseline = {path.name: receipt.file_digest(path) for path in (first, second, home / "setup.json")}
-            setup["madv_random"] = advise_random_mmaps(ds)
-            setup["selected_span_readahead"] = a.selected_span_readahead
+            if a.staged_inputs:
+                stage = a.staged_inputs.resolve()
+                ds.staged = native.StagedContrastiveInputs(stage, ds.cfg, ds.shape, native.kept_from(ds.cfg), len(ds))
+                if (ds.staged.start, ds.staged.stop) != (setup["cursor"]["step"], setup["cursor"]["step"] + a.steps):
+                    raise ValueError("staged inputs do not match the selected CPU profiling window")
+                setup["staged_inputs"] = receipt.file_digest(stage / "manifest.json")
+            else:
+                counts = {w: {1: completed["steps"], 2: partial["delivered"]}[w] for w in a.workers}
+                setup["madv_random"] = advise_random_mmaps(ds)
+                setup["selected_span_readahead"] = a.selected_span_readahead
         if ds.skip + max(*counts.values(), a.operator_steps + 1) > len(ds):
             raise ValueError("the sampled window crosses an epoch boundary")
         receipt.write(a.out / "setup.json", setup)
@@ -390,7 +421,7 @@ def main() -> None:
             receipt.write(a.out / "operators.json", direct_profile(ds, a.operator_steps))
             outputs.append("operators.json")
             print("parent operator timing complete", flush=True)
-        elif not a.selected_span_readahead:
+        elif not (a.selected_span_readahead or a.staged_inputs):
             receipt.write(a.out / "graph-visits.json", graph_visits(ds, max(counts.values()), a.operator_steps))
             outputs.append("graph-visits.json")
         rates = []
@@ -399,7 +430,8 @@ def main() -> None:
                 delivery.enter_context(patch.object(native.ContrastiveBatches, "__iter__", prefetch_one))
             for workers in a.workers:
                 ds.stop = ds.skip + counts[workers]
-                found = throughput(ds, workers, counts[workers], a.warmup, controls, a.out, a.compress_samples)
+                found = throughput(ds, workers, counts[workers], a.warmup, controls, a.out, a.compress_samples,
+                                   RESIDENT_S if a.pace_resident else None)
                 name = f"workers-{workers}.json"
                 receipt.write(a.out / name, found)
                 outputs.append(name)
