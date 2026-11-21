@@ -22067,6 +22067,15 @@ carry W1's stage 2 beside it, or are refitted.
   - Without the 30 queries whose formula moves: A +.0095, B +.0072, C +.0090.
   - 1,620 of S2o-nbL's 814,621 hypothesis rows have no W1 features under B: the twins kept differ between the two
     orders.
+  - Review (subagent; nothing changes the decision):
+    - Those 1,620 rows score −inf under B and drop to the bottom; B should have used their twins' features. In
+      query 631 the truth falls from place 2 to 511. This accounts for +.0002 of A − B, so A − B is about +.0021.
+    - Rebuild ties are broken by metric key, serving's by ik14. S2o-nbL's OOF scores have 34.5k tied rows, but none
+      of the 2,142 top-25 truth rows ties with a row of another key.
+    - C's training features are OOF scores whose boosters saw C's test queries: a second-order leak that could
+      flatter C, not A.
+    - It confirmed that serving computes read A (`slot_fill_rows` takes `s` and the release from the fused S2o-nbL
+      stage).
 - **Decision for kaggle.** Ship `weights_indep.json` unchanged. Give the writer stage S2o-nbL's plain score, with
   `FLAGS`, as the ranking. The stage fuses 2q itself, so it must get the score before fusion, not `score_oof_2q`.
   `slot_fill_rows` already takes `s` from the ranking's fused score and the rank from the release, which is read A.
