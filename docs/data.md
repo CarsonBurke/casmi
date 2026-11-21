@@ -1786,3 +1786,8 @@ scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
 
 The same run's `eligibility_audit.json` records the metric-key versus standard-ik14
 guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.
+
+`data/tmp/librival_20261121/continuous/external_guarded.json` stores the
+paired C1/C2/C3 comparisons against omni-full's held-negative
+S2o-nbL vector, by pool, fusion and shortlist scope (about 16 KiB).
+[Reader](../scripts/librival/guarded_compare.py).

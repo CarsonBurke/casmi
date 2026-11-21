@@ -22112,3 +22112,22 @@ from the 679,638 eligible librival fit rows. This includes zero rows in positive
 zero additional positives. The completed fits already satisfy the union on this roster. Omni-full's
 upstream fix remains relevant to its former query-only eligibility. Audit cost 2.50 CPU-s, .436 GiB
 peak anonymous and .628 GiB process RSS. [Count and usage](data/tmp/librival_20261121/continuous/eligibility_audit.json).
+
+**External guarded incumbent comparison, registered before read.** Omni-full 95d7a99 published its
+own held-negative S2o-nbL under the same formula folds and shortlist. Compare frozen librival LR
+and matched LIB against the new external score, carrying forward the archived paired query scopes.
+Keep the original matched contrast as the channel ablation, since omni-full's fit mask differs.
+Predict fused LR minus external guarded S2o-nbL within ±.015 on public/e180 C2 and between −.025
+and +.010 on NP C2. Report C1 separately and preserve all/known and raw/fused scopes. One aligned
+RR read of four vectors and paired intervals. Expect <15 CPU-s, .9 GiB peak anonymous, zero GPU.
+
+**External guarded incumbent comparison, results.** Same complete shortlist and expected key RR@25,
+late +2q, bench v3 dev. LR minus omni-full's guarded S2o-nbL is NP C2 +.0011 [−.0153, +.0177], pub C2
+−.0044 [−.0114, +.0029], and e180 C2 +.0019 [−.0044, +.0082], within the registered ranges. C1 deltas
+are NP −.0021 [−.0063, .0000] and pub +.0066 [−.0125, +.0253]. The strict nonnegative C1 point rule
+would fail NP under this external fit. Known-only fused C2 deltas are +.0012, −.0049 and +.0047 on
+NP, pub and e180. The NP C2 sign changes compared with librival's matched contrast because the matched
+LIB control is +.0133 [−.0059, +.0339] over the external guarded score. Its NP C3 difference is
++.0227 [+.0020, +.0466]. The external comparison mixes different guard masks and fitting populations,
+so keep the matched contrast to judge the channel. No ranking decision changes. 6.12 CPU-s,
+.761 GiB peak anonymous, 1.070 GiB RSS and zero GPU. [External paired results](data/tmp/librival_20261121/continuous/external_guarded.json).
