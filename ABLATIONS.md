@@ -20979,3 +20979,86 @@ selections, 140–220 for startup and capture, and 5–20 for writes.
 [Selection proof](data/tmp/bench_20261120/refit/whole-source-v2/inverse-selection-proof/manifest.json) ·
 [Checkpoint handoff](data/tmp/bench_20261120/refit/whole-source-v2/inverse-selection-handoff.json) ·
 [Continuation lease](data/tmp/bench_20261120/refit/whole-source-v2/inverse-ema-leases/01.json)
+
+The fit completed all 6,727 updates. Lease 22450 used 631.12 leased
+seconds and selected the EMA at step 4805 with native `val_mrr` .77795.
+The final EMA at step 6727 scored .76895. Logged evaluation events
+followed the last train-rate samples by 7.13 and 9.38 seconds,
+including five and 27 updates respectively. The full fit used
+44.21 leased minutes including the recovered first online slice.
+The guarded checkpoint, complete sliced receipts and logs remain
+available. The authorized cleanup retired 37.85 GB of compressed
+buffers. [Complete fit](data/tmp/bench_20261120/refit/whole-source-v2/inverse-fit-leases/complete.json) ·
+[Retired payload receipt](data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/payload-retired.json)
+
+### Clean inverse on shared truth-formula rosters
+
+Roster v2 supplies the canonical representatives and raw scan lists.
+Enveda has 5,355,519 candidates and 21,981,017 candidate–scan cells.
+NP has 2,248,402 candidates and 14,377,581 cells. This read conditions
+on the truth formula. The measured mass-window results remain a
+separate retrieval read. Retain all representative rows and report
+unsupported scores. Freeze the top 64 by descending W1
+`joint_mean`, then ascending physical isomer row. Publish global
+roster `qid` and version-stable `(pop, local, isomer_row)`.
+
+The archived full-query reader rate of 67–112k cells/s projects
+5.4–9.0 warm GPU-min before startup and write costs. Its measured
+matrix lower bound for the full read is about 58 GPU-s. The bulk
+host pair payload is at least 69.4 GB without graph tower buffers.
+Use bounded candidate-axis parts and retain every candidate's complete
+scan reduction. At 64,000 cells per block, pair tensors need at most
+about .12 GB per worker before tower buffers. Start with two 384k-cell
+Enveda parts to cover at least six native blocks in each. The archive
+projects about 303 CPU-s and 4.5 GB of staged files for those parts,
+with 6 GiB as the initial cgroup host envelope for the streaming
+two-worker packer. Stage only the canary parts before examining the
+measured loader and kernel gaps. GPU execution requires the terminal
+clean checkpoint and the sealed reader gate. Match a single-part
+reference before accepting the grouped reader's top 64.
+
+The compact signed plan has 40 candidate-axis parts and verifies all
+4,000 bags against the released answer-to-input identifier bridge.
+`local` is the answer-table query ID. `input_qid` is the native reader
+query ID. Both are carried alongside roster v2's `qid`. The first
+Enveda pack holds 383,997 cells and 90,400 candidate rows in seven
+native blocks. It occupies 1.468 GB and used 92.72 CPU-s at
+2.49 GiB peak anon. The scope's 6 GiB total includes file cache.
+[Signed row plan](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/plan/manifest.json) ·
+[First canary pack](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/packs/0000/manifest.json)
+
+The first GPU lease uses both prepared packs. It traces the first
+part, reads the second, repeats the first unprofiled in that process
+and compares the first to a separately loaded one-part reference.
+The gate requires identical physical rows, score arrays and top 64.
+The 123-second lease cap covers about 23 seconds of archived minimum
+observed throughput on the four reads, 46 seconds for two cold
+starts, and 54 seconds for tracing, pack I/O and startup variation.
+
+Lease 22452 reached its cap after the traced, second, and warm-repeat
+paths wrote signed outputs. The traced path used 18.00 s to restore the
+weights and 83.99 s in the profiled score call. Unprofiled warm reads
+took 7.51 and 4.31 s for the two 384k-cell parts, with a 9.72 GB
+reserved peak. Traced and repeated part 0 had identical top 64 and
+support. All max scores were exact. The inverse, cross, and joint mean
+features changed in 1,020, 1,029, and 705 cells, with a maximum
+absolute drift of 7.63e-6. The score path reduced scans with unordered
+floating-point atomics. The lead retained the native reduction and
+set the release gate to exact maxima and top 64, plus absolute and
+relative tolerances of 1e-5 on means. [Partial parity and trace](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/canary-partial-22452/partial-comparison.json)
+
+The trace spans 191,996 pairs with 96.65% pack-wide pair-slot occupancy.
+It spent 2.79 of 4.71 s on pageable H2D, with 719.3 MB transferred.
+Benchmark bounded pinned prefetch on the same sealed packs against an
+isolated pageable reference. The 237-second cap covers the observed
+124-second stopped run, 18 seconds for the reference restore, 51 for
+its first block, and 44 for remaining blocks and variation.
+
+The all-formula raw-mass catalogue alone has 28,186,134 rows and
+149,409,907 candidate–scan cells. The workload is 4.11 times the
+truth-formula count, with 79,532,616 cells on Enveda and 69,877,291 on
+NP. The observed warm rates project 28–49 GPU-min before startup and
+about 9–10 CPU-h of packing. Edit routes and the full panel write
+provenance are still pending. Keep this read on the truth formula, and
+price the separable inverse tower or weighted other-formula sampling
+for cascade recall after the guarded forward fit is admitted.
