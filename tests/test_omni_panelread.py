@@ -105,3 +105,43 @@ def test_fuse_reads_a_row_one_score_leaves_unscored_at_that_scores_mean():
 def test_reads_using_an_incumbent_are_leaky():
     assert pr.leaky("F") and pr.leaky("omni+wq") and pr.leaky("F+wq")
     assert not pr.leaky("omni") and not pr.leaky("kin2")
+
+
+def _roster(n_formula, scores, hard=None):
+    """One query's served-roster rows: the truth first (score 0), then its sampled rivals."""
+    n = len(scores) + 1
+    t = pl.DataFrame({"qid": [0] * n, "is_true": [True] + [False] * (n - 1), "n_formula": [n_formula] * n,
+                      "key": [f"K{i}" for i in range(n)]})
+    if hard is not None:
+        t = t.with_columns(hard=pl.Series([False, *hard]))
+    return t, np.array([0.0, *scores])
+
+
+def test_an_exhaustive_roster_sample_reads_as_the_list_itself():
+    t, s = _roster(5, [1.0, -1.0, 2.0, -3.0])  # every identity of the formula: weights 1
+    assert pr.roster_rr(t, s) == pytest.approx(pr.grouped_rr(np.array([0]), t["is_true"].to_numpy(), s))
+    assert pr.roster_rr(t, s)[0] == pytest.approx(1 / 3)
+
+
+def test_uniform_rows_stand_for_their_share_of_the_formula():
+    t, s = _roster(201, [1.0] + [-1.0] * 99)  # 1 of 100 draws above, of 200 others: 2 identities above
+    assert pr.roster_rr(t, s)[0] == pytest.approx(1 / 3)
+    t, s = _roster(1001, [1.0, -1.0, -1.0, -1.0])  # 1 of 4 above, of 1000: 250 above, past rank 25
+    assert pr.roster_rr(t, s)[0] == 0.0
+
+
+def test_hard_rows_count_once_and_leave_the_uniform_share_of_the_rest():
+    # 2 hard rows (1 above), 4 uniform outside them (1 above) of the 101 - 1 - 2 = 98 others: 1 + 98 / 4 above.
+    t, s = _roster(101, [5.0, -5.0, 1.0, -1.0, -1.0, -1.0], hard=[True, True, False, False, False, False])
+    h = lambda x: sum(1 / r for r in range(1, int(x) + 1))  # noqa: E731
+    assert pr.roster_weights(t).tolist() == [0.0, 1.0, 1.0, 24.5, 24.5, 24.5, 24.5]
+    assert pr.roster_rr(t, s)[0] == pytest.approx(0.0)  # 25.5 identities above: past rank 25
+    t, s = _roster(9, [5.0, -5.0, 1.0, -1.0], hard=[True, True, False, False])  # 1 + 6 / 2 = 4 above
+    assert pr.roster_rr(t, s)[0] == pytest.approx(h(5) - h(4))
+
+
+def test_an_unscored_truth_is_a_miss_and_unscored_rivals_rank_below():
+    t, s = _roster(3, [np.nan, -1.0])
+    assert pr.roster_rr(t, s)[0] == pytest.approx(1.0)
+    s[0] = np.nan
+    assert pr.roster_rr(t, s)[0] == 0.0
