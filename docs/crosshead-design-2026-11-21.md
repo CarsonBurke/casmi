@@ -248,17 +248,22 @@ A kill ends this arm with a diagnosis (§7), not a verdict on the idea.
 ## 6. Prices
 
 - **Training (GPU, mlq).**
-  - omni-m1 on the same lists was loader-bound (loader_wait about .94, 125-230 ms a step), so freezing the core
-    buys little wall time: the predicted step is 170 ms [125, 260] for X and 150 ms for C.
-  - 3 unit epochs is about 8.5k steps: X about 24 min [18, 37], C about 21 min, plus compiles (about 3 min each)
+  - omni-m1 on the same lists runs at 84 ms a step once its records come from a step pack (loader_wait .006); read
+    record by record from the 106 GB store (60 GB RAM), it was loader-bound and was killed GPU-idle. The head's
+    run therefore reads a step pack too. With the core frozen, S, E and Q's trunk run forward only, and the head is
+    added. The predicted step is 110 ms [75, 180] for X and 70 ms [55, 100] for C.
+  - 3 unit epochs is about 8.5k steps: X about 16 min [11, 26], C about 10 min, plus compiles (about 3 min each)
     and the final full read (about 4 min each). Checkpoints every ≤ 5 min.
   - Peak memory is 14 GB [9, 24]. The frozen core keeps no activations.
-- **Edge counts.** lists_r0's counts exist (edges_m1, edges_m1b): no new count.
+- **Step pack (CPU, disk).** One pack serves X and C (same plan). m1's one-epoch pack is 37 GB and gathered in
+  690 s, so 3 epochs is about 110 GB of disk and about 35 min of IO-bound CPU. It is deleted after the runs.
+- **Edge counts.** count_scope plan: 3 epochs and the WFSR exclusion draw instances edges_m1b lacks, so a `prepare`
+  over edges_m1b counts them (GPU, about 3 min; data/tmp/crosshead_20261121/edges.npz).
 - **Reads (GPU).**
   - W1 tables (w1, w1-rest, w1-fix): {X, C} at fp16, about 2 min each plus compiles: about 15 min.
   - Donor-bank swap tables: one per W1 table, about 2 x the queries; X only: about 10 min.
   - np-roster panel: X and C, about 5 min.
-- **Total GPU:** about 100 min [75, 120], under the 2 GPU-h pre-approval. A diagnosed rerun needs a new approval.
+- **Total GPU:** about 80 min [60, 115], under the 2 GPU-h pre-approval. A diagnosed rerun needs a new approval.
 - **CPU.** The swap tables are a CPU rebuild of queries.parquet (spectrum lists remapped) plus edge counts on the
   new pairs. The delivery parquet is a join onto cands_omni-kin2.parquet. Under .3 CPU-h. The integration fit is
   omni-full's.

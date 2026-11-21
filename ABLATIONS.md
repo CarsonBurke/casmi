@@ -27751,4 +27751,5 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 - **Spectrum-free gain.** +f_hat's lower end is above 0, or +x_minus_f keeps under half of the gain.
 - **Noise.** +x_perm's interval excludes 0.
 
-Price: about 100 GPU-min (X about 24, C about 21, reads about 30, compiles), under the 2 GPU-h pre-approval.
+Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
+2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
