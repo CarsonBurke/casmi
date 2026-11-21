@@ -13,7 +13,8 @@ whose values also depend on our own code carries that code's identity in its nam
 
 All are append-only sets of immutable parquet parts. A part is written under a temporary name and
 renamed into place, so a reader (which takes no lock) sees whole parts only, and a crash leaves at
-most a stray temporary file. Writers serialise on a lock file.
+most a stray temporary file. `cached_values` writers take no lock (concurrent duplicates resolve to the
+oldest part); index and array writers serialise on a lock file.
 """
 
 from __future__ import annotations
@@ -135,14 +136,17 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     time (`_lookup`), one row per key."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
-    with locked(root / "lock"):
-        found = _lookup(root, schema, key, want[key])
-        todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
-        if todo:
-            rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
-            new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
-            write_part(new, root / f"{time.time_ns():020d}.parquet")
-            found = pl.concat([found, new])
+    # No lock: parts are renamed into place whole, so lookups see complete parts only, and a key that two
+    # concurrent runs both compute lands in two parts, which `_lookup` resolves to the oldest. A lock held
+    # across `compute` would serialise every run extending this cache behind the slowest one.
+    root.mkdir(parents=True, exist_ok=True)
+    found = _lookup(root, schema, key, want[key])
+    todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
+    if todo:
+        rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
+        new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
+        write_part(new, root / f"{time.time_ns():020d}.parquet")
+        found = pl.concat([found, new])
     return found
 
 
