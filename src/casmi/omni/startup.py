@@ -146,9 +146,7 @@ class Cache:
         path = self.path / group
         with locked(path.with_suffix(".lock")):
             if path.exists():
-                warmup = self.open_batches(group)
-                for name in warmup.records:
-                    warmup.check_file(name)
+                self.open_batches(group)
                 return
             with TemporaryDirectory(prefix=".warm-", dir=self.path) as temp:
                 stage = Path(temp)
@@ -164,10 +162,16 @@ class Cache:
 
     def open_batches(self, group: str) -> Warmup:
         path = self.path / group
-        meta = json.loads((path / "manifest.json").read_text())
+        try:
+            meta = json.loads((path / "manifest.json").read_text())
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"missing Omni startup group {path}; run prepare-startup for this cursor") from exc
         if meta["plan_key"] != self.path.name or meta["group"] != group:
             raise ValueError("Omni warmup cache belongs to a different plan, graph group or resume cursor")
-        return Warmup(path, meta["batches"])
+        warmup = Warmup(path, meta["batches"])
+        for name in warmup.records:
+            warmup.check_file(name)
+        return warmup
 
 
 class Warmup:
@@ -191,6 +195,11 @@ class Warmup:
 def phases(cfg, cursor: int = 0):
     return [("A", max(0, cursor), cfg.boundary, cfg.arm == "full"),
             ("B", max(cfg.boundary, cursor), cfg.steps, False)]
+
+
+def checkpoint_cursor(path: Path) -> int:
+    """Read the cursor on the host without paging in the weight and optimizer tensors."""
+    return int(torch.load(path, weights_only=False, map_location="cpu", mmap=True)["state"]["step"])
 
 
 def warm_steps(plan, start, stop, with_rank):

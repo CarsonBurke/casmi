@@ -827,7 +827,12 @@ class OmniReader(Reader):
                     break
 
     def warm_inputs(self, warmup: startup.Warmup | None = None) -> list[tuple[GraphedForward, torch.Tensor]]:
-        return [((self.fp32 if fp32 else self.bf16)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
+        inputs = []
+        for fp32, k, buf in self.warm_buffers(warmup):
+            graph = (self.fp32 if fp32 else self.bf16)[k]
+            assert graph is not None, f"missing graph for reader bucket {k}, fp32={fp32}"
+            inputs.append((graph, buf))
+        return inputs
 
     def _compiled(self, net: OmniModel, shape):
         read = OmniRead(net, shape, self.hits)
@@ -960,7 +965,12 @@ class QueryLayout:
                     break
 
     def warm_inputs(self, warmup: startup.Warmup | None = None) -> list[tuple[GraphedForward, torch.Tensor]]:
-        return [((self.fp32 if fp32 else self.amp)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
+        inputs = []
+        for fp32, k, buf in self.warm_buffers(warmup):
+            graph = (self.fp32 if fp32 else self.amp)[k]
+            assert graph is not None, f"missing graph for reader bucket {k}, fp32={fp32}"
+            inputs.append((graph, buf))
+        return inputs
 
     def _compiled(self, net: OmniModel, shape):
         read = QueryRead(net, shape, self.hits)
@@ -1355,7 +1365,7 @@ def prepare_startup(cfg: OConfig, root: Path, cursor: int | None = None) -> None
     cache = startup.Cache(root, cfg)
     if cursor is None and cfg.resume:
         path = Path(cfg.run_dir or RUNS / cfg.name) / "ckpt.pt"
-        cursor = int(torch.load(path, weights_only=False, map_location="cpu", mmap=True)["state"]["step"])
+        cursor = startup.checkpoint_cursor(path)
     cursor = 0 if cursor is None else cursor
     inp = inputs(cfg, cache=cache, stage_startup=True)
     if not 0 <= cursor < inp.cfg.steps:
@@ -1668,12 +1678,20 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     # Everything that can refuse the run is checked before its directory exists.
     if cfg.read_layout == "instance":
         OmniReader.check(cfg)
-    cache = startup.Cache(startup_cache, cfg) if startup_cache is not None else None
-    # Opened before any GPU work: a deferred reader warmup would otherwise find a missing group at the first read,
-    # after training steps it would lose.
-    read_warmup = cache.open_batches("readers") if cache is not None else None
+    cache = read_warmup = warmup = staged_cursor = None
+    if startup_cache is not None:
+        start = time.perf_counter()
+        cache = startup.Cache(startup_cache, cfg)
+        log(f"startup cache binding: {time.perf_counter() - start:.3f}s")
     inp = inputs(cfg, log, cache=cache) if cache is not None else inputs(cfg, log)
     cfg, plan = inp.cfg, inp.plan
+    if cache is not None:
+        staged_cursor = startup.checkpoint_cursor(out / "ckpt.pt") if cfg.resume else 0
+        if not 0 <= staged_cursor <= cfg.steps:
+            raise ValueError(f"Omni checkpoint cursor {staged_cursor} is outside the training plan")
+        if staged_cursor < cfg.steps:
+            warmup = cache.open_batches(f"train-{staged_cursor}")
+        read_warmup = cache.open_batches("readers")
     if cfg.read_layout == "query":
         reader = QueryReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
     else:
@@ -1734,7 +1752,11 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     try:
         run = Run(cfg, inp, device)
         if cfg.resume:  # before any capture: every tensor a graph reads is loaded in place
-            state = run.load(torch.load(out / "ckpt.pt", map_location=device, weights_only=False))
+            saved = torch.load(out / "ckpt.pt", map_location=device, weights_only=False)
+            if staged_cursor is not None and saved["state"]["step"] != staged_cursor:
+                raise ValueError("Omni checkpoint cursor changed after startup cache validation")
+            state = run.load(saved)
+            del saved
             state.setdefault("cull", json.loads(json.dumps(CULL_STATE)))
             if "trail" not in state["cull"]:  # a checkpoint from before the cull's trends: its reads rebuild it
                 state["cull"]["trail"] = cull_trail(out, cfg, state["step"], index, fast, reader.fast_q)
@@ -1903,8 +1925,6 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         todo = [(phase, max(start, first), stop, with_rank) for phase, start, stop, with_rank in run.phases()]
         reader.graphs(run.net, run.pool)
         reader_inputs = () if defer_read_warmup else reader.warm_inputs(read_warmup)
-        warmup = (cache.open_batches(f"train-{first}")
-                  if cache is not None and any(start < stop for _, start, stop, _ in todo) else None)
         log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs, warmup=warmup) | {'compile': compile_record()})}")
         if run.init is not None and not cfg.resume:
             # The warm start before any update, against the base read: the shift the init itself makes (the library
