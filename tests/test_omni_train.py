@@ -964,15 +964,15 @@ def test_wsd_schedules():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU (the toy's prepare)")
-def test_a_floors_run_trains_on_the_floor_pack_and_reads_on_the_source(kdirs, monkeypatch, tmp_path):  # noqa: F811
-    """With the floors on (`casmi.omni.floors`), training collates read the floor pack, its raw counts and the draw;
-    the reads keep the source pack's counts, one per spectrum of the spectra they read (Q's shapes carry them)."""
+def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, tmp_path):  # noqa: F811
+    """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
+    spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""
+    import json
     from types import SimpleNamespace
 
-    from casmi.omni import floors as fl
+    from casmi.omni import acquire as aq
     from casmi.omni import train as otrain
 
-    monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
     root, base = _toy_base(kdirs)
     _, groups, _, _ = kdirs
     edges = root / "omni_edges.npz"
@@ -988,15 +988,17 @@ def test_a_floors_run_trains_on_the_floor_pack_and_reads_on_the_source(kdirs, mo
     src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
     src.mkdir()
     np.save(src / "peak_off.npy", np.asarray(ps.off))
-    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / fl.PEAK_POWER)).astype(np.float32))
-    fl.build(groups / "spectra", tmp_path / "floors", src, log=lambda _: None)
-    cfg = OConfig(**whole | {"floors": str(tmp_path / "floors"), "floor_none": 0.25})
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
+    aq.build(groups / "spectra", tmp_path / "acq", src, log=lambda _: None)
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps({"log10_rmin": {"0.1": -3.0, "0.9": -1.0}, "peaks": {"0.1": 10, "0.9": 100}}))
+    cfg = OConfig(**whole | {"acquire": str(tmp_path / "acq"), "acquire_target": str(target), "acquire_broad": 0.25})
     inp = otrain.inputs(cfg, log=lambda _: None)
-    n = len(ps.off) - 1
-    assert cfg.query and len(inp.raw_peaks) == n and len(inp.spectra.off) == n + 1  # the reads'
-    assert len(inp.floors.raw_peaks) == len(inp.floors.spectra.off) - 1 == n * (1 + len(fl.FLOORS))
+    assert inp.acquire.prior.broad == 0.25 and inp.acquire.prior.floor == {0.1: -3.0, 0.9: -1.0}
+    assert inp.acquire.curve.shape == (len(ps.off) - 1, len(aq.GRID))
     shapes = (*([inp.plan.nll_shape] if inp.plan.nll_shape is not None else []), *inp.plan.comb_shapes)
     for c in otrain.Run.collates(SimpleNamespace(inp=inp, cfg=inp.cfg), shapes):
-        assert c.spectra is inp.floors.spectra and c.raw is inp.floors.raw_peaks and c.floors is inp.floors.draw
-    with pytest.raises(ValueError, match="floor_none"):
-        OConfig(**whole | {"floor_none": -0.5})
+        assert c.acquire is inp.acquire and c.spectra is inp.spectra and c.raw is inp.raw_peaks
+    for bad in ({"acquire_target": str(target)}, {"acquire": "x", "acquire_broad": 1.5}, {"acquire": "x", "lattice": True}):
+        with pytest.raises(ValueError):
+            OConfig(**whole | bad)

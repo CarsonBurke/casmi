@@ -118,7 +118,7 @@ from casmi.e2s.ktrain import (
 from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, cell_sum
-from casmi.omni.floors import FloorPack
+from casmi.omni.acquire import Acquire
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
@@ -220,10 +220,12 @@ class OConfig(KConfig):
     # The acquisition dropout per bit (domain, adduct; rung 2's `cond_dropout` is .2): 0, both are known at test, and a
     # Q trunk trained to do without the domain learns to recover the dataset from the acquisition (`casmi.omni.query`).
     cond_dropout: float = 0.0
-    # Detection-floor augmentation (`casmi.omni.floors`): a floor pack built from `groups`' spectra ("" off), and the
-    # share of spectra a step reads as recorded; the rest each read through a floor drawn per step.
-    floors: str = ""
-    floor_none: float = 0.5
+    # Acquisition augmentation (`casmi.omni.acquire`): the count curves of `groups`' spectra ("" off), the target set
+    # the prior matches training to (FILE[:SET], a JSON of its quantiles, `acq_stats.py`'s, "" training itself: no
+    # matched floor or cap), and the share drawn from the broad prior instead.
+    acquire: str = ""
+    acquire_target: str = ""
+    acquire_broad: float = 0.25
     # The kinetics emission's own per-peak gate (`PeakNoise`, Q off), rung 2's `KConfig` sizes: with them the model
     # config is rung 2's kinetics run's field for field (the head, its adducts and the library aside, `GATE_FIELDS`).
     noise_dim: int = 64
@@ -319,8 +321,12 @@ class OConfig(KConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if not 0 <= self.floor_none <= 1:
-            raise ValueError(f"floor_none {self.floor_none}: the share of spectra read as recorded, in [0, 1]")
+        if self.acquire_target and not self.acquire:
+            raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
+        if self.acquire and self.lattice:
+            raise ValueError("lattice rows read the pack's peaks: acquisition variants would contradict them")
+        if not 0 <= self.acquire_broad <= 1:
+            raise ValueError(f"acquire_broad {self.acquire_broad}: a share in [0, 1]")
         if min(self.unit_epochs, self.read_epochs, self.cull_epochs) < 0:
             raise ValueError("unit_epochs, read_epochs and cull_epochs are nonnegative")
         group = self.arm == "full" and self.units == "group"
@@ -1311,9 +1317,8 @@ class Inputs:
     # run's reads are also reported without those queries, where it pairs with unguarded runs (theirs: `kread
     # --held-free`).
     s1_held: np.ndarray | None = None
-    # The detection-floor pack and draw (`OConfig.floors`): what training collates read in place of `spectra` and
-    # `raw_peaks`, which the reads keep.
-    floors: FloorPack | None = None
+    # The acquisition augmentation (`OConfig.acquire`): training collates apply it; the reads read as recorded.
+    acquire: Acquire | None = None
 
     @property
     def reads(self) -> Groups:
@@ -1344,13 +1349,12 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
     raw = odata.store_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
-    floors = None
-    if cfg.floors:  # every block bounds by the base pack's costs: the plan above stands
-        pack = Path(cfg.floors)
-        floors = FloorPack.load(pack, groups / "spectra", raw is not None, cfg.floor_none, cfg.seed)
-        info = json.loads((pack / "floors.json").read_text())
-        log(f"floors: {info['floors']}, read as recorded {cfg.floor_none}; peaks a spectrum {info['peaks_mean']}")
-    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, floors)
+    acquire = None
+    if cfg.acquire:  # a variant only removes peaks: the plan above bounds every batch
+        acquire = Acquire.load(Path(cfg.acquire), groups / "spectra", cfg.acquire_target or None,
+                               broad=cfg.acquire_broad, seed=cfg.seed)
+        log(f"acquire: {cfg.acquire}, target {cfg.acquire_target or 'training'}, prior {json.dumps(acquire.prior.summary())}")
+    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire)
 
 
 class Run:
@@ -1525,10 +1529,9 @@ class Run:
                 "pairs_cap": max(sh.pairs for sh in plan.comb_shapes) if plan.comb_shapes else plan.nll_shape.pairs}
 
     def collates(self, shapes) -> list[odata.OmniCollator]:
-        i, cfg, f = self.inp, self.cfg, self.inp.floors
-        spectra, raw = (i.spectra, i.raw_peaks) if f is None else (f.spectra, f.raw_peaks)
-        return [odata.OmniCollator(i.store, spectra, sh, i.g, i.lists, raw_peaks=raw, dropout=cfg.cond_dropout,
-                                   seed=cfg.seed, floors=None if f is None else f.draw) for sh in shapes]
+        i, cfg = self.inp, self.cfg
+        return [odata.OmniCollator(i.store, i.spectra, sh, i.g, i.lists, raw_peaks=i.raw_peaks,
+                                   dropout=cfg.cond_dropout, seed=cfg.seed, acquire=i.acquire) for sh in shapes]
 
     def phases(self) -> list[tuple[str, int, int, bool]]:
         cfg = self.cfg
@@ -1654,7 +1657,7 @@ def train(cfg: OConfig) -> None:
         schedule = ("steps", "phase_b", "read_every", "full_read_every", "schedule", "decay_share")
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
-        same = ("seed", "cond_dropout", "floors", "floor_none", "qce_weight", "alphas", "likelihood")
+        same = ("seed", "cond_dropout", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"

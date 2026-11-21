@@ -865,32 +865,38 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)
 
 
-def test_floored_steps_read_each_spectrum_through_its_drawn_block_of_the_floor_pack(kg, tmp_path):
-    """With the floors on (`casmi.omni.floors`), a step drawn wholly as recorded is the base pack's step byte for byte,
-    and a step drawn wholly floored is its batches collated through their drawn blocks, which thin some spectra."""
-    from casmi.omni import floors as fl
+def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_path):
+    """With the augmentation on (`casmi.omni.acquire`), a prior that loses nothing leaves a step byte for byte; a
+    floored one thins its spectra (never past the base pack's peaks: the plan's capacities stand), draws a step's
+    variants from the step alone, and reads each spectrum alike in every slot."""
+    from casmi.omni import acquire as aq
 
     store, ps, g, lists, us, nll, sh = unit_batch(kg)
     ps.save(tmp_path / "spectra")
-    n = len(ps.off) - 1
     src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
     src.mkdir()
     np.save(src / "peak_off.npy", np.asarray(ps.off))
-    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / fl.PEAK_POWER)).astype(np.float32))
-    fl.build(tmp_path / "spectra", tmp_path / "floors", src, log=lambda _: None)
-    pack = PackedSpectra.load(tmp_path / "floors")
-    plan = SimpleNamespace(nll=SimpleNamespace(batch=lambda s: nll), rank=SimpleNamespace(batch=lambda s: us),
-                           comb_bucket=np.zeros(8, np.int64))
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
+    aq.build(tmp_path / "spectra", tmp_path / "acq", src, chunk=5, log=lambda _: None)
+    ps = PackedSpectra.load(tmp_path / "spectra")
 
-    def steps(collator, a=0, e=4):
-        return [x["buf"].numpy().tobytes() for _, _, x in odata.OmniStepBatches(plan, [collator], a, e, True)]
+    def collate(prior, step=2):
+        acq = None if prior is None else aq.Acquire.load(tmp_path / "acq", tmp_path / "spectra", **prior)
+        return OmniCollator(store, ps, sh, g, lists, acquire=acq)(nll, us, step=step)["buf"].numpy()
 
-    recorded = fl.FloorDraw(n, len(fl.FLOORS), none=1.0)
-    assert steps(OmniCollator(store, pack, sh, g, lists, floors=recorded)) == steps(OmniCollator(store, ps, sh, g, lists))
-    floored = fl.FloorDraw(n, len(fl.FLOORS), none=0.0)
-    (got,) = steps(OmniCollator(store, pack, sh, g, lists, floors=floored), 2, 3)
-    hand = OmniCollator(store, pack, sh, g, lists)(*floored.batches((nll, us), 2), step=2)["buf"].numpy()
-    assert got == hand.tobytes()
-    base = sh.views(OmniCollator(store, ps, sh, g, lists)(nll, us, step=2)["buf"].numpy())
-    thin = sh.views(hand)
-    assert (thin["s_peaks"] <= base["s_peaks"]).all() and thin["s_peaks"].sum() < base["s_peaks"].sum()
+    none = {"broad": 1.0, "floor_range": (1e-30, 1e-30), "cap_range": (1e9, 1e9), "width_max": 0.0, "scatter_max": 0.0}
+    base = collate(None)
+    assert collate(none).tobytes() == base.tobytes()
+    hard = {"broad": 1.0, "floor_range": (0.05, 0.05), "scatter_max": 0.0}
+    thin, again, other = collate(hard), collate(hard), collate(hard, step=3)
+    assert thin.tobytes() == again.tobytes() and thin.tobytes() != other.tobytes()
+    b, t = sh.views(base), sh.views(thin)
+    assert (t["s_peaks"] <= b["s_peaks"]).all() and t["s_peaks"].sum() < b["s_peaks"].sum()
+    off = np.r_[0, np.cumsum(t["s_peaks"])]
+    seen = {}
+    for s in range(int((b["s_peaks"] > 0).sum())):
+        key = b["p_mz"][np.r_[0, np.cumsum(b["s_peaks"])][s]:][: b["s_peaks"][s]].tobytes()
+        got = (t["p_mz"][off[s]:off[s + 1]].tobytes(), t["p_w"][off[s]:off[s + 1]].tobytes())
+        assert seen.setdefault(key, got) == got
+    with pytest.raises(ValueError, match="step"):
+        collate(hard, step=-1)

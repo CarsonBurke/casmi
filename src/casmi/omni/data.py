@@ -900,9 +900,9 @@ class OmniCollator:
 
     def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: OmniShape, g: Groups,
                  lists: Lists | None = None, prior: tuple[np.ndarray, np.ndarray] | None = None,
-                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, floors=None):
+                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, acquire=None):
         self.k = KCollator(store, spectra, shape, g)
-        self.floors = floors  # `casmi.omni.floors.FloorDraw`: spectra are a floor pack's, read through `floored`
+        self.acquire = acquire  # `casmi.omni.acquire.Acquire`: each step's spectra read as another acquisition
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
         self.nbytes = self.base.nbytes
         if shape.prior_inputs and prior is None:
@@ -912,14 +912,9 @@ class OmniCollator:
             raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.prior, self.raw, self.dropout, self.seed = prior, raw_peaks, dropout, seed
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
-        # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer.
-        self.extras = bool(set(self.base.layout) - set(ktrain.KShape(**{
+        # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer (an augmented one rewrites its peaks).
+        self.extras = acquire is not None or bool(set(self.base.layout) - set(ktrain.KShape(**{
             f: getattr(shape, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]))
-
-    def floored(self, batches: tuple, step: int) -> tuple:
-        """A step's batches with each spectrum read through the block the step draws for it (`FloorDraw`), before
-        both its read-ahead and its collation; as given without floors."""
-        return batches if self.floors is None else self.floors.batches(batches, step)
 
     def read_ahead(self, nll: tuple, units=None) -> None:
         """Starts reading what collating this step will read into the page cache (`KCollator.read_ahead`; a
@@ -931,13 +926,16 @@ class OmniCollator:
         self.base.read_ahead(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec])
 
     def __call__(self, nll: tuple, units=None, out: np.ndarray | None = None, step: int = -1) -> dict:
-        """Step `step`'s batch (the step seeds the dropout bits: a shape with `drop` needs it). Without `out`, into a
-        zeroed buffer (`fresh`), but for rung 1's own batches (`KCollator`'s, byte for byte)."""
+        """Step `step`'s batch (the step seeds the dropout bits and the acquisition variants: a shape with `drop`, a
+        lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`), but for rung 1's
+        own batches (`KCollator`'s, byte for byte)."""
         sh = self.shape
+        if self.acquire is not None and sh.lattice:
+            raise ValueError("lattice rows read the pack's peaks: an acquisition variant would contradict them")
         if out is None and (self.extras or isinstance(units, UnitStream)):
             out = fresh(self.nbytes)
-        if (sh.drop or sh.lattice) and step < 0:
-            raise ValueError("a dropout or lattice batch is drawn for its step")
+        if (sh.drop or sh.lattice or self.acquire is not None) and step < 0:
+            raise ValueError("a dropout, lattice or augmented batch is drawn for its step")
         n_items = len(nll[0])
         if units is None or isinstance(units, tuple):
             res = self.k(nll, units, out)
@@ -1037,6 +1035,8 @@ class OmniCollator:
         if self.has_raw:
             v["s_raw_peaks"][:] = 0
             v["s_raw_peaks"][: len(slot_spec)] = self.raw[slot_spec]
+        if self.acquire is not None:
+            self.acquire(v, slot_spec, step, self.has_raw)
         if sh.drop:  # rung 2's draw (`ktrain.KCollator`, rung 2): every slot of the shape, padding too
             bits = np.random.default_rng((self.seed, 2, step)).random((sh.uspectra, len(DROP_BITS))) < self.dropout
             v["s_drop"][:] = bits @ np.array(list(DROP_BITS.values()), np.uint8)
@@ -1308,11 +1308,7 @@ def store_peak_counts(spectra: PackedSpectra, store: Path | None = None) -> np.n
 
 class OmniStepBatches(StepBatches):
     """`ktrain.StepBatches` (its order and read-ahead) with each step's index handed to its collation (the dropout
-    bits' generator), and its spectra read through the step's floors (`OmniCollator.floored`)."""
-
-    def step(self, s: int) -> tuple[int, tuple]:
-        b, batches = super().step(s)
-        return b, self.collates[b].floored(batches, s)
+    bits' and the acquisition variants' generator)."""
 
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches, step=s)
