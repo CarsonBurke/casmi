@@ -21565,6 +21565,19 @@ Probe kinds:
   - The local dry run in `probe_checks.DRY` (2026-11-17) predates the scored release, and its lists share nothing with
     v4's. Its visible-set checks stand as checks of the mask arithmetic only.
 - Pre-registered prediction: eval-like .12-.17; a ≈ .1-.2 with eval-like RR_a implies .035-.07.
+- **Read (2026-11-21 05:35 UTC): .063.** Board SD about .03 (.026-.032 by mix), plus the ≲ .002 run-to-run term.
+  - Inside the macro range (.035-.07), and 2-3.5 SD below eval-like (.12-.17). The board carries about half the absent
+    credit eval would at any of its mixes.
+  - Absent credit a·RR_a = .063, 90% interval about [.015, .11]. So a ≥ .063 whenever RR_a ≤ 1, and a ≈ .15
+    [.04, .26] if hidden absent truths rank like eval's simulated deletions (RR_a ≈ .42).
+  - Present credit .510 − .063 = .447 = (1 − a)·RR_p, so RR_p ≈ .53 at a = .15. That is below eval's present-truth RR
+    at the pub and native mixes, so the present truths carry a ranking or zero-share deficit. This is the macro
+    fork's "a ≈ .15 with degraded catalogue ranking" branch. The other branch (a ≈ .38, eval-like ranking) needs
+    RR_a ≈ .17, i.e. hidden absent truths 2.5x harder than eval's deletions. That is not excluded, but it needs a
+    reason eval lacks. The np_head read (pending) bears on it: an Enveda-like board makes harder absent truths
+    plausible.
+  - For the ship track, the absent stratum the writer and slot_fill target is worth about .06 of the board under .510.
+    Gains there are bounded by how much of the remaining (a − .063) absent mass can be moved into the top 25.
 
 **`rows_library` pre-registered (design only, not submitted; it needs the lead's approval after the two pending
 reads).** Sized by `scripts/kaggle/library_probe.py` (`data/tmp/kaggle_20261120/population/library_probe.json`).
