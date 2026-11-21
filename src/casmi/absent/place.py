@@ -12,7 +12,8 @@ hypothesis, or neither. It differs from the write gate (`casmi.gate`) in two way
    score and sample rank), and c2 prefers its own writes. Here each hypothesis also carries evidence no proposer
    produced: the forward model F0's full-bag log-likelihood (`data/eval_lists/v1/f0_step4737`), the alternate
    series-held-out writer A′'s teacher-forced log-likelihood (`q_aprime_step15000`), and c2's spectrum-specific part,
-   PMI = q - q(formula alone) (`data/aligned/c2tables/v1/eval` tok column 1). Every feature is a within-query gap to
+   PMI = q - q(formula alone) (`data/aligned/c2tables/v1/eval` tok column 1). The prior and A′ are kept on the rows
+   serving reads them on: W1's formula and the writes. Every feature is a within-query gap to
    the best of the query's rows, so absolute levels that move with the lab do not enter. Kind-specific terms let
    the fit price c2's self-preference on its own writes instead of trusting q at face value.
 
@@ -41,11 +42,23 @@ import polars as pl
 from threadpoolctl import threadpool_limits
 
 from casmi import receipt, usage
+from casmi.absent import slotfill
 from casmi.bench import Bench
 from casmi.gate import model
 from casmi.gate.data import GROUPS, MANIFEST, Items, load
-from casmi.gate.run import (Reader, _threads, auc, calibration, choose_l2, lists_for, paired, row_scores,
-                            SPLITS, WORKER_THREADS, WORKERS)
+from casmi.gate.run import (
+    SPLITS,
+    WORKER_THREADS,
+    WORKERS,
+    Reader,
+    _threads,
+    auc,
+    calibration,
+    choose_l2,
+    lists_for,
+    paired,
+    row_scores,
+)
 
 F0 = Path("eval_lists/v1/f0_step4737/scores.parquet")
 APRIME = Path("eval_lists/v1/q_aprime_step15000/scores.parquet")
@@ -59,6 +72,7 @@ HYP = {
     "w1": ("s_gap", "log_rank_w1"),
     "indep": ("f0_gap", "f0_rank", "f0_missing", "a_gap", "a_rank", "a_missing"),
     "f0": ("f0_gap", "f0_rank", "f0_missing"),
+    "aprime": ("a_gap", "a_rank", "a_missing"),
 }
 INDEP_QUERY = ("i_f0_margin", "i_a_margin", "i_pmi_margin", "i_f0_head", "i_a_head")
 NOMEM = tuple(c for name, g in GROUPS.items() if name != "membership" for c in g)
@@ -69,13 +83,15 @@ VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "writer_only": (("kind", "writer", "w1"), NOMEM),
     "indep": (("kind", "writer", "pmi", "w1", "indep"), NOMEM + INDEP_QUERY),
     "indep_noc2": (("kind", "w1", "indep"), NOWRITER + ("i_f0_margin", "i_a_margin", "i_f0_head", "i_a_head")),
-    # what serving needs: F0 is in the pipeline, A′ is not
+    # which independent scorer serving needs: each alone beside c2's own evidence
     "indep_noa": (("kind", "writer", "pmi", "w1", "f0"), NOMEM + ("i_f0_margin", "i_pmi_margin", "i_f0_head")),
+    "indep_nof0": (("kind", "writer", "pmi", "w1", "aprime"), NOMEM + ("i_a_margin", "i_pmi_margin", "i_a_head")),
 }
 TASKS = [(v, s) for v in VARIANTS for s in ("formula", "panel")]
 CONTRASTS = (*((f"{v}{s}", "release") for v in VARIANTS for s in ("", "_lopo")),
              ("indep", "writer_only"), ("indep_lopo", "writer_only_lopo"), ("indep", "indep_noc2"),
-             ("indep_lopo", "indep_noc2_lopo"), ("indep", "indep_noa"), ("indep_lopo", "indep_noa_lopo"), ("no_insert", "release"))
+             ("indep_lopo", "indep_noc2_lopo"), ("indep", "indep_noa"), ("indep_lopo", "indep_noa_lopo"), ("indep", "indep_nof0"),
+             ("indep_lopo", "indep_nof0_lopo"), ("no_insert", "release"))
 
 
 def evidence(bench: Bench, data: Path) -> pl.DataFrame:
@@ -90,7 +106,8 @@ def evidence(bench: Bench, data: Path) -> pl.DataFrame:
     }).filter(pl.Series(keep))
     manifest = pl.scan_parquet(data / MANIFEST)
     listed = (manifest.filter(pl.col("source") == "listed")
-              .select("qid", "prow", "generated", member=pl.col("in_pubchem") | pl.col("in_coconut") | pl.col("in_lotus"))
+              .select("qid", "prow", "generated", "in_chosen_formula",
+                      member=pl.col("in_pubchem") | pl.col("in_coconut") | pl.col("in_lotus"))
               .with_columns(pl.col("qid").cast(pl.Int64), pl.col("member").fill_null(False)).collect())
     written = (manifest.filter((pl.col("source") == "written") & pl.col("admitted50"))
                .select("qid", "drawing_id", "w_rank", "sampled").with_columns(pl.col("qid").cast(pl.Int64)).collect())
@@ -101,7 +118,8 @@ def evidence(bench: Bench, data: Path) -> pl.DataFrame:
     tok = np.load(data / C2TABLES / "tok.npy", mmap_mode="r")
     off = np.load(data / C2TABLES / "tok_off.npy")
     prior = -np.add.reduceat(np.asarray(tok[:, 1], dtype=np.float64), off[:-1])
-    pairs = pairs.with_columns(pl.col("qid").cast(pl.Int64), prior=pl.Series(prior)).unique(["qid", "drawing_id"])
+    pairs = pairs.with_columns(pl.col("qid").cast(pl.Int64), prior=pl.Series(prior)).unique(
+        ["qid", "drawing_id"], keep="first", maintain_order=True)
 
     e = (frame.join(listed, on=["qid", "prow"], how="left").join(written, on=["qid", "drawing_id"], how="left")
          .join(f0, on=["qid", "drawing_id"], how="left").join(ap, on=["qid", "drawing_id"], how="left")
@@ -112,30 +130,14 @@ def evidence(bench: Bench, data: Path) -> pl.DataFrame:
         raise ValueError("listed bench rows missing from the manifest")
     if e.filter(pl.col("written"))["w_rank"].null_count():
         raise ValueError("written bench rows missing from the manifest's admitted writes")
-    e = e.with_columns(
-        q=pl.when(pl.col("q").is_nan()).then(None).otherwise(pl.col("q")),
-        member=pl.col("member").fill_null(False), generated=pl.col("generated").fill_null(False).cast(pl.Float64),
-    ).with_columns(pmi=pl.col("q") - pl.col("prior"))
-    e = e.sort("qid", "release", descending=[False, True]).with_columns(
-        rank=pl.int_range(1, pl.len() + 1).over("qid"), s1=pl.col("s").first().over("qid"))
-
-    def gap(c: str) -> pl.Expr:
-        return pl.col(c) - pl.col(c).max().over("qid")
-
-    def rank(c: str) -> pl.Expr:  # log of the 1-based rank among the query's scored rows
-        return pl.col(c).rank("min", descending=True).over("qid").cast(pl.Float64).log()
-
-    e = e.with_columns(
-        is_write=pl.col("written").cast(pl.Float64),
-        q_gap=gap("q"), pmi_gap=gap("pmi"), f0_gap=gap("f0"), a_gap=gap("a"), f0_rank=rank("f0"), a_rank=rank("a"),
-        sampled_gap=pl.when(pl.col("written")).then(pl.col("sampled") - pl.col("sampled").max().over("qid")),
-        log_w_rank=pl.when(pl.col("written")).then(pl.col("w_rank").cast(pl.Float64).log()),
-        s_gap=pl.when(~pl.col("written")).then(pl.col("s") - pl.col("s1")),
-        log_rank_w1=pl.when(~pl.col("written")).then(pl.col("rank").cast(pl.Float64).log()),
-        f0_missing=pl.col("f0").is_null().cast(pl.Float64), a_missing=pl.col("a").is_null().cast(pl.Float64),
-        pmi_missing=pl.col("pmi").is_null().cast(pl.Float64),
-    )
-    return e
+    # Coverage as serving has it: c2's prior and A′ on rows of W1's formula and on writes (all written under it).
+    # c2tables also holds the truth formula's rows where it is not W1's (50 dev queries), which would make
+    # `pmi_missing` mark the truth's formula.
+    served_formula = pl.col("written") | pl.col("in_chosen_formula").fill_null(False)
+    e = e.with_columns(pl.col("member", "generated").fill_null(False),
+                       prior=pl.when(served_formula).then("prior"), a=pl.when(served_formula).then("a"))
+    # the bench stores W1's fused score as NaN on writes; `features` reads NaN as missing
+    return slotfill.features(e)
 
 
 def query_margins(e: pl.DataFrame, nq: int) -> pl.DataFrame:
@@ -163,7 +165,7 @@ def build(bench: Bench, data: Path) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
     truth = np.asarray(bench.queries["truth_key"].fill_null("").to_numpy(), dtype="S14")
     e = e.with_columns(y=pl.Series(bench.rows["key"][e["bench_row"].to_numpy()] == truth[e["qid"].to_numpy()]))
     cat = e.filter(pl.col("member") & ~pl.col("written")).sort("qid", "rank")
-    hyp = e.filter(~pl.col("member") | pl.col("written")).sort("qid", "rank")
+    hyp = e.filter("hyp").sort("qid", "rank")
     # The catalogue channel keeps the release's order among members: score gap to the members' head, log member rank.
     cat = cat.with_columns(m_rank=pl.int_range(1, pl.len() + 1).over("qid"),
                            m_s1=pl.col("s").first().over("qid")).with_columns(
@@ -178,8 +180,7 @@ def build(bench: Bench, data: Path) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
 
 def with_features(items: Items, hyp: pl.DataFrame, families: tuple[str, ...]) -> tuple[Items, tuple[str, ...]]:
     names = tuple(c for f in families for c in HYP[f])
-    x = hyp.select([pl.col(c).cast(pl.Float64).fill_nan(None).fill_null(0.0) for c in names]).to_numpy()
-    return replace(items, w_x=x), names
+    return replace(items, w_x=slotfill.design(hyp, names)), names
 
 
 def heldout(items: Items, hyp_names: tuple[str, ...], columns: tuple[str, ...], splits: str) -> dict:
@@ -214,20 +215,61 @@ def run_task(items: Items, hyp: pl.DataFrame, variant: str, splits: str) -> dict
 
 
 def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.ndarray:
-    """The release's slots with the hypothesis slots refilled in model order.
+    """The release's slots with the hypothesis slots refilled in model order (`slotfill.refill`).
 
     Which positions of a query's list hold a catalogue member and which a hypothesis stays the release's; the
     hypotheses (`hyp`: bench_row, qid) take those positions in the order of `scores`. Only the within-hypothesis
     order changes, so the channel split, which a placement model fitted on other labs does not transfer, is kept."""
-    h = hyp.select("bench_row", "qid").with_columns(
-        release=pl.Series(release[hyp["bench_row"].to_numpy()]),
-        m=pl.Series(scores[hyp["bench_row"].to_numpy()]).fill_nan(-np.inf))
-    slots = h.sort("qid", "release", descending=[False, True]).with_columns(i=pl.int_range(pl.len()).over("qid"))
-    order = h.sort("qid", "m", descending=[False, True]).with_columns(i=pl.int_range(pl.len()).over("qid"))
-    filled = order.select("qid", "i", "bench_row").join(slots.select("qid", "i", value="release"), on=["qid", "i"])
+    rows = hyp["bench_row"].to_numpy()
     out = release.copy()
-    out[filled["bench_row"].to_numpy()] = filled["value"].to_numpy()
+    out[rows] = slotfill.refill(hyp["qid"].to_numpy(), release[rows], np.ones(len(rows), bool), scores[rows])
     return out
+
+
+def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, variant: str,
+                reader: Reader) -> tuple[slotfill.Weights, dict]:
+    """The ship fit: `variant` on every dev query, L2 by the formula folds, exported as `slotfill.Weights`. Parity:
+    the model's own hypothesis log-probabilities and `slotfill.serve` on the raw evidence must give the same slot
+    fill, row for row."""
+    families, columns = VARIANTS[variant]
+    items, names = with_features(items, hyp, families)
+    folds = items.queries["fold"].to_numpy()
+    every = np.ones(len(folds), bool)
+    lists = lists_for(items, columns, every)
+    l2, inner = choose_l2(lists, folds, every)
+    p, info = model.fit(lists, l2)
+    w_x = items.w_x
+    wmu, wsd = w_x.mean(0), w_x.std(0)
+    raw = e.select(*slotfill.RAW, "bench_row").with_columns(pl.col("generated").cast(pl.Boolean))
+    w = slotfill.Weights.of(variant, names, p.theta_w, wmu, wsd, l2,
+                            {"bench": str(bench.path), "queries": int(len(folds)), "hypotheses": int(len(items.w_q)),
+                             "inner_nll": inner, "fit": info, "columns": list(columns)})
+    release = bench.rows["release"]
+    lp = model.log_probs(p, lists)
+    model_scores = row_scores(items, len(release), np.full(len(items.cat_q), np.nan), lp.w)
+    via_model = slot_fill(release, hyp, model_scores)
+    served = slotfill.serve(raw, w)
+    via_serve = release.copy()
+    via_serve[served["bench_row"].to_numpy()] = served["slot_fill"].to_numpy()
+    rows = e["bench_row"].to_numpy()
+    m_serve = np.full(len(release), np.nan)
+    m_serve[served["bench_row"].to_numpy()] = served["m"].fill_null(np.nan).to_numpy()
+    h = hyp["bench_row"].to_numpy()
+    # per query, the model's logit and the served score differ by a constant: check it
+    d = pl.DataFrame({"qid": hyp["qid"], "d": lp.w - m_serve[h]}).group_by("qid").agg(spread=pl.col("d").max() - pl.col("d").min())
+    differs = via_model[rows] != via_serve[rows]
+    if differs.any() or not d["spread"].max() < 1e-6:
+        raise AssertionError(f"slot fill: the served weights disagree with the fitted model ({int(differs.sum())} rows; "
+                             f"logit less score varies by up to {d['spread'].max():.3g} within a query)")
+    rr_model, rr_serve = reader.rr(via_model), reader.rr(via_serve)
+    report = {"variant": variant, "l2": l2, "names": list(names), "coef": dict(zip(names, w.coef, strict=True)),
+              "theta_w": dict(zip(names, w.theta_w, strict=True)),
+              "parity": {"rows": int(len(rows)), "slot_fill_differs": int((via_model[rows] != via_serve[rows]).sum()),
+                         "queries_differing": int(len(np.unique(e["qid"].to_numpy()[via_model[rows] != via_serve[rows]]))),
+                         "logit_minus_score_spread_max": float(d["spread"].max()),
+                         "rr_model": float(rr_model.mean()), "rr_serve": float(rr_serve.mean())},
+              "in_sample": {"rr_release": float(reader.rr(release).mean()), "rr_slot_fill": float(rr_serve.mean())}}
+    return w, report
 
 
 def hybrid_read(out: Path, bench: Bench, hyp: pl.DataFrame, cells: pl.DataFrame, reader: Reader) -> dict:
@@ -253,7 +295,23 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--tasks", nargs="+", help="variant:formula|panel subset of TASKS (default: all)")
     ap.add_argument("--hybrid-only", action="store_true", help="only re-read the saved scores through slot_fill")
+    ap.add_argument("--fit", nargs="+", metavar="VARIANT", help="fit VARIANT on every dev query and export its serving "
+                    "weights (weights_VARIANT.json) with a parity read (fit_VARIANT.json)")
     args = ap.parse_args()
+    if args.fit:
+        threadpool_limits(8)
+        args.out.mkdir(parents=True, exist_ok=True)
+        data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
+        bench = Bench(args.pack / "dev", data)
+        items, hyp, e = build(bench, data)
+        reader = Reader(bench)
+        for variant in args.fit:
+            with usage.Scope() as scope:
+                w, report = fit_weights(items, hyp, e, bench, variant, reader)
+            w.save(args.out / f"weights_{variant}.json")
+            receipt.write(args.out / f"fit_{variant}.json", report | {"usage": scope.report()})
+            print(json.dumps(report["parity"] | report["in_sample"]), flush=True)
+        return
     if args.hybrid_only:
         data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
         bench = Bench(args.pack / "dev", data)
