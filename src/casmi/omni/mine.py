@@ -127,7 +127,7 @@ class ServedPool:
         from casmi.structure.digests import skeletons
 
         bags = self.roster.queries("train").filter(pl.col("kgroup").is_in(pl.Series(groups).implode())
-                                                   & ~pl.col("kgroup_held")).select("qid", group="kgroup")
+                                                   & ~pl.col("kgroup_held")).select("qid", group=pl.col("kgroup").cast(pl.Int64))
         w = (self.roster.writes(self.writer).join(bags, on="qid")
              .filter(pl.col("in_truth_formula") & ~pl.col("is_truth") & pl.col("metric_key").is_not_null()
                      & (pl.col("metric_key") != ""))
@@ -216,7 +216,7 @@ def own_keys(groups: Path) -> pl.DataFrame:
 
     c = pl.read_parquet(groups / "cands.parquet", columns=["group", "row", "key"])
     structure = c.select("group", "row").join(list_keys(groups), on="row", how="left").select("group", "key")
-    return (pl.concat([c.select("group", "key"), structure])
+    return (pl.concat([c.select("group", "key"), structure]).with_columns(pl.col("group").cast(pl.Int64))
             .filter(pl.col("key").is_not_null() & (pl.col("key") != "")).unique())
 
 
