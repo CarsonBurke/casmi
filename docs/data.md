@@ -1764,3 +1764,8 @@ baseline receipt. It holds development-only aggregates for the static
 priors and guarded inverse on the NP and Enveda series truth-formula
 catalogue rosters, with archive signatures and compute use. Its consumer
 is the prior2 M1 ABLATIONS entry. [Reader](../scripts/prior2/series_start.py).
+
+`data/tmp/prior2_20261121/v3_np_start.json` is the 3 KiB matched
+bench-v3 NP C2 baseline receipt. It binds the signed strict bench
+inverse and eval_v2g pool ordinals to prior/inverse aggregates on
+known and all-row truth-formula scopes. [Reader](../scripts/prior2/v3_np_start.py).
