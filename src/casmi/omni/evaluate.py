@@ -85,12 +85,10 @@ UNSCORED = 2  # `casmi.molstore` status of a structure without a record
 # ------------------------------------------------------------------------------------------------------ build
 
 
-def table(all_formulas: bool = False, scored: Path | None = None) -> pl.DataFrame:
+def table(all_formulas: bool = False) -> pl.DataFrame:
     """W1's truth-present formula groups (qid, ik14, formula, is_true, fwd_ll, fwd_readout) with their SMILES; with
     `all_formulas` every row of the shortlist, all formulas, as stage 2 ranks them (a ranker over omni's scores
-    needs the rows of every formula hypothesis, not the truth's alone). `scored`: a table whose scored rows are left
-    out (its scores join the complement's; exact only for a network whose row scores do not depend on the list's
-    other rows: no R list term)."""
+    needs the rows of every formula hypothesis, not the truth's alone)."""
     if all_formulas:
         t = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "formula", "smiles"])
         truth = (pl.scan_parquet(e2s_eval.SERVED).select(*KEYS, "is_true")
@@ -99,9 +97,6 @@ def table(all_formulas: bool = False, scored: Path | None = None) -> pl.DataFram
         for name, path in e2s_eval.W1_FORWARD.items():
             t = t.join(pl.read_parquet(path, columns=[*KEYS, name]), on=KEYS, how="left", maintain_order="left")
         assert t["is_true"].null_count() == 0, "a shortlist row W1's served table lacks"
-        if scored is not None:
-            t = t.join(pl.read_parquet(scored / "table.parquet", columns=[*KEYS, "ok"]).filter("ok"), on=KEYS,
-                       how="anti", maintain_order="left")
     else:
         smiles = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "smiles"])
         t = e2s_eval.formula_rows("W1").join(smiles, on=KEYS, how="left", maintain_order="left")
@@ -125,19 +120,35 @@ def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
     return q.select(pl.col("qid").cast(pl.UInt32), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
-def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: Path | None = None) -> None:
-    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`)."""
+def complement(t: pl.DataFrame, q: pl.DataFrame, scored: list[Path]) -> pl.DataFrame:
+    """`t` without the rows a table of `scored` already scores through the very spectra `q` reads its query through
+    (a table built under another spectrum filter keeps its rows here, to be read again alike). Their scores join
+    this table's exactly only for a network whose row scores do not depend on the list's other rows (no R list
+    term: `score` refuses one)."""
+    for path in scored:
+        same = (pl.read_parquet(path / "queries.parquet").join(q, on="qid", suffix="_now")
+                .filter(pl.col("spectra") == pl.col("spectra_now")).select("qid"))
+        done = pl.read_parquet(path / "table.parquet", columns=[*KEYS, "ok"]).filter("ok").join(same, on="qid", how="semi")
+        t = t.join(done, on=KEYS, how="anti", maintain_order="left")
+    return t
+
+
+def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: tuple[Path, ...] = ()) -> None:
+    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`); with `scored`, its
+    `complement`."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
 
-    t = table(all_formulas, scored)
+    t = table(all_formulas)
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
     q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
     inputs = {"shortlist": e2s_eval.W1_SHORT, "served": e2s_eval.SERVED, "queries": e2s_eval.SPLIT_QUERIES}
-    if scored is not None:
-        inputs["complement"] = scored / "table.parquet"
+    if scored:
+        t = complement(t, q, list(scored))
+        q = q.filter(pl.col("qid").is_in(t["qid"].unique().implode()))
+        inputs |= {f"complement{i}": path / "table.parquet" for i, path in enumerate(scored)}
     pack(out, t, q, spectra, fwd_cfg, inputs, workers)
 
 
@@ -380,7 +391,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     t = pl.read_parquet(out / "table.parquet")
     store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
     queries = pl.read_parquet(out / "queries.parquet")
-    if cfg.readout_list and "complement" in json.loads((out / "build.json").read_text())["inputs"]:
+    if cfg.readout_list and any(k.startswith("complement") for k in json.loads((out / "build.json").read_text())["inputs"]):
         raise ValueError(f"{out} completes another table's rows: R's list term would read a partial list")
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
@@ -579,8 +590,9 @@ def main() -> None:
     ap.add_argument("--panel", type=Path, help="build: the panel's input directory (input-v1: answers, input/)")
     ap.add_argument("--all-formulas", action="store_true",
                     help="build: every shortlist row, all formulas (with --out elsewhere than the default)")
-    ap.add_argument("--complement", type=Path,
-                    help="build --all-formulas: leave out the rows this table scores (its scores complete the read)")
+    ap.add_argument("--complement", type=Path, action="append", default=[],
+                    help="build --all-formulas: leave out the rows this table scores through the same spectra "
+                         "(repeatable; their scores complete the read)")
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
     ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
@@ -598,9 +610,9 @@ def main() -> None:
         else:
             if args.all_formulas and args.out == OUT:
                 ap.error("an all-formula table goes elsewhere than the truth-formula one (--out)")
-            if args.complement is not None and not args.all_formulas:
+            if args.complement and not args.all_formulas:
                 ap.error("--complement completes an --all-formulas table")
-            build(args.out, args.workers, args.all_formulas, args.complement)
+            build(args.out, args.workers, args.all_formulas, tuple(args.complement))
     elif args.stage == "score":
         if len(args.name) != 1:
             ap.error("score takes one --name")

@@ -59,7 +59,9 @@ from casmi.queries import read_queries  # noqa: E402
 DATA = M / "data"
 S2 = DATA / "tmp/anatomy_20261120/s2"
 # Omni's all-formula read: W1's truth-formula table and its complement (`casmi.omni.evaluate build --complement`).
-OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest")
+# Later tables take precedence: w1-fix re-reads the W1 table's rows of the 49 queries that table read through fewer
+# spectra (an older filter) than the rest of their lists.
+OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest", DATA / "e2s/omni/w1-fix")
 REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
 CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
 OUT = DATA / "tmp/omnifull_20261120/readout"
@@ -120,7 +122,7 @@ def assemble(omni: str | None) -> Path:
     else:
         cands = pl.read_parquet(assemble(None))
         ch = (pl.concat([pl.read_parquet(t / "scores" / f"{omni}_channels.parquet") for t in OMNI_TABLES])
-              .filter(pl.col("score").is_not_null())
+              .filter(pl.col("score").is_not_null()).unique(rank.KEYS, keep="last", maintain_order=True)
               .select("qid", "ik14", *[pl.col(k).cast(pl.Float64).alias(v) for k, v in OMNI_CHANNELS.items()]))
         cands = cands.join(ch, on=rank.KEYS, how="left", validate="1:1", maintain_order="left")
         missing = cands["omni_total"].is_null().mean()

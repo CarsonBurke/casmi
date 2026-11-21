@@ -123,6 +123,22 @@ def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa:
     assert out["n_spec"].to_list()[:3] == [2, 2, 1] and out["n_spec"][3] is None
 
 
+def test_complement_leaves_out_rows_scored_through_the_same_spectra(tmp_path):
+    """A row another table scored is left out only if that table read its query through the spectra this build
+    reads; an unscored row there, or a query read through other spectra (an older filter), stays to be read here."""
+    old = tmp_path / "old"
+    old.mkdir()
+    pl.DataFrame({"qid": [1, 1, 2, 3], "ik14": ["a", "b", "c", "d"], "ok": [True, False, True, True]},
+                 schema_overrides={"qid": pl.UInt32}).write_parquet(old / "table.parquet")
+    pl.DataFrame({"qid": [1, 2, 3], "spectra": [[5, 6], [7], []]},
+                 schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)}).write_parquet(old / "queries.parquet")
+    t = pl.DataFrame({"qid": [1, 1, 1, 2, 3], "ik14": ["a", "b", "e", "c", "d"]}, schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [1, 2, 3], "spectra": [[5, 6], [7, 8], [9]]},
+                     schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    out = ev.complement(t, q, [old])
+    assert out["ik14"].to_list() == ["b", "e", "c", "d"]
+
+
 def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_path, monkeypatch):
     """A run's recorded config (`asdict`, through JSON) back as its `OConfig`. The run ran in snapshot `a`, since
     pruned; it is read from the tree and from another snapshot `b` (whose ROOT is `.snap/b`, as a job's is), each
