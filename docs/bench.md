@@ -412,8 +412,16 @@ precision at those variances.
 
 Use the joint training guard for both arms. Apply its key,
 neighbourhood, specific-scaffold and reference-scan exclusions to
-positive training, negative candidates, auxiliary or synthetic
-supervision and checkpoint selection. The active guard in
+positive training, auxiliary or synthetic supervision and checkpoint
+selection. Roster v2 defaults to `TRAIN_EXCLUDE` for catalogue
+negatives, so held structures remain eligible as structure-only
+negatives except under the explicit embargo. This measures the
+competition regime where hidden truth identities are unknown during
+training. The staged inverse and rebuilt W1 ranker use the strict
+identity/family negative exclusion. Compare against those incumbents
+with `HELD_EXCLUDE` on discriminative learners or report paired
+results separately for each regime. State the policy for every result.
+The active guard in
 `data/bench/series-guard/v2` covers all truths and measured corpus
 keys at Morgan radius 2, 2,048-bit Tanimoto ≥.70 to any truth.
 It also covers measured members of specific held scaffolds with at
