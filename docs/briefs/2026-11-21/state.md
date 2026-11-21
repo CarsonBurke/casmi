@@ -420,3 +420,10 @@ guard-clean channels there should be expected to transfer.
 
 The test: bench's clean full stack (guarded F, then guard-clean c2 and rankers) on the same panel. If the clean stack
 reads well above about .56 there, either the board deficit has another cause or the hypothesis is wrong.
+
+Caveat on the proxy (same day): on bench v3 eval np C2 (113 queries, out of fold), omni-full reads W1's inverse
+channels at about .16 RR@25 standalone. Inverse plus the explicit prior reads .83, and the full stack .89. The "GUID"
+term turned out to be the prior route, not a leak. Bench's .51 is a different model (the clean refit), a different
+panel (np-series dev) and a different candidate set (the full truth-formula catalogue). Until the two are reconciled
+on one scope, the proxy hypothesis above is unconfirmed. Also on NP: with GUID removed, fwd/omni add +.19, so the
+spectral lever exists there but is masked by what the prior already credits.
