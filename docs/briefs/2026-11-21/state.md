@@ -404,7 +404,7 @@ them is a cheap CPU step. The constrained arms test directly whether tree intera
 - macro-1's process claims (29% of lease-minutes failed, lead bash counts): transcript only.
 - "Public notebooks put the C3 share near .39" (macro-1): marked underived at the source.
 
-## A clean panel proxy matches the board (lead, 2026-11-21)
+## RETRACTED: "a clean panel proxy matches the board" (lead, 2026-11-21; refuted the same day, see the end of this section)
 
 Bench mixed the clean inverse's standalone RR@25 at the posterior's population weights (e180-like .14, NP-like .86):
 .554 (.534-.584 across e = .08-.23), or .557 with in-window NP dev. The board's implied present-truth RR for .510's whole
@@ -427,3 +427,22 @@ term turned out to be the prior route, not a leak. Bench's .51 is a different mo
 panel (np-series dev) and a different candidate set (the full truth-formula catalogue). Until the two are reconciled
 on one scope, the proxy hypothesis above is unconfirmed. Also on NP: with GUID removed, fwd/omni add +.19, so the
 spectral lever exists there but is masked by what the prior already credits.
+
+Refuted (same day). Bench scored its clean refit inverse (f844f216, EMA 4805) on omni-full's exact scope: the same 113
+strict bench-v3 C2 NP bags, the same pool, stereo-free tautomer-canonical keys, expected ties. Job 22532; data in
+data/tmp/bench_20261120/refit/whole-source-v2/matched-inverse/np/result.json.
+
+| Score (joint mean) | Catalogued keys | All keys |
+|---|---|---|
+| inv_v3 (W1's inverse) | .324 | .152 |
+| refit f844f216 | .259 | .089 |
+| refit - inv_v3, paired | -.065 [-.112, -.021] | -.063 [-.103, -.027] |
+
+The XE-mean readout gives the same direction with intervals touching zero. So bench's .508 on np-series dev is a panel
+effect: np-series is much easier than bench v3 np, and the refit is no better than inv_v3, worse on the joint mean.
+On a matched NP scope the clean inverse alone reads about .26-.32 over catalogued keys and .09-.15 over all keys, far
+below the board's implied present-truth RR of about .56. The .554 match was a coincidence of an easy panel, and
+np-series dev numbers do not stand for the board's NP. What closes the gap on the board is still unknown: the prior,
+c2 and the rankers are the candidates (inverse plus the explicit prior reads .83 out of fold, full stack .89, neither
+guard-clean). Why np-series is easier (catalogue width, formula overlap, family selection) is open; bench's
+formula-overlap stratum shows median catalogue widths of 992 against 39.
