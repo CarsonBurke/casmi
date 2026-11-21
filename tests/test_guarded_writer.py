@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 import torch
 
+from casmi import receipt
 from casmi.aligned.wdata import SynthStore
 from casmi.aligned.writer import Writer, WriterConfig
 from casmi.aligned.wtrain import Recipe, starting_states
@@ -12,6 +13,7 @@ from casmi.checkpoint import save_atomic
 from casmi.denovo.tokens import Vocab
 from scripts.bench import refit_writer_prepare
 from scripts.bench.refit_writer_run import kept_endpoint
+from scripts.bench.refit_writer_synth import graph_slice
 
 
 def synthetic_projection(path, rows):
@@ -87,3 +89,56 @@ def test_scaffold_lookup_uses_exact_fallback_after_live_graph_append(tmp_path, m
     veto, stats = refit_writer_prepare.scaffold_block(candidates, graphs, mapped, np.zeros(1, np.uint64), guard, 1)
     np.testing.assert_array_equal(veto, [14, 18])
     assert stats == {"screened": 1, "cache_lookups": 2, "matched": 1, "unresolved": 1}
+
+
+def test_graph_substitutions_address_physical_worklist_positions(tmp_path):
+    path = tmp_path / "graph-overrides.npy"
+    np.save(path, np.array([[1, 300, 8900], [4, 200, 539]], np.uint32))
+    receipt.write(tmp_path / "graph-guard.json", {"overrides": receipt.file_digest(path)})
+    native = np.array([100, 300, 80, 5, 200], np.uint32)
+    np.testing.assert_array_equal(graph_slice(tmp_path, native, 1, 4), [8900, 80, 5])
+    np.testing.assert_array_equal(graph_slice(tmp_path, native, 2, 4), [80, 5])
+    np.testing.assert_array_equal(graph_slice(tmp_path, native, 4, 5), [539])
+    native[4] = 201
+    with pytest.raises(ValueError, match="physical source rows"):
+        graph_slice(tmp_path, native, 4, 5)
+
+
+def key_part(path, smiles, keys):
+    pl.DataFrame({"smiles": smiles, "key": keys}, schema={"smiles": pl.String, "key": pl.String}).write_parquet(path)
+
+
+def test_drawing_audit_uses_consistent_full_hits_without_locking(tmp_path, monkeypatch):
+    key_part(tmp_path / "01.parquet", ["C", "O"], ["VNWKTOKETHGBQD", None])
+    key_part(tmp_path / "02.parquet", ["C"], ["VNWKTOKETHGBQD"])
+    monkeypatch.setattr(refit_writer_prepare, "metric_keys", lambda *_, **__: pytest.fail("locked fallback called"))
+    found = refit_writer_prepare.audit_metric_keys(["C", "O", "C"], 2, cache=tmp_path)
+    assert dict(found.iter_rows()) == {"C": "VNWKTOKETHGBQD", "O": None}
+
+
+@pytest.mark.parametrize("reason", ["missing", "conflicting", "changed"])
+def test_drawing_audit_falls_back_on_incomplete_or_unstable_parts(tmp_path, monkeypatch, reason):
+    key_part(tmp_path / "01.parquet", ["C"], ["VNWKTOKETHGBQD"])
+    if reason == "missing":
+        want = ["C", "O"]
+    else:
+        want = ["C"]
+        if reason == "conflicting":
+            key_part(tmp_path / "02.parquet", ["C"], ["XLYOFNOQVPJJNP"])
+        else:
+            lookup = refit_writer_prepare._lookup
+
+            def append_part(*args, **kwargs):
+                out = lookup(*args, **kwargs)
+                key_part(tmp_path / "02.parquet", ["O"], ["XLYOFNOQVPJJNP"])
+                return out
+
+            monkeypatch.setattr(refit_writer_prepare, "_lookup", append_part)
+    expected = pl.DataFrame({"smiles": want, "key": ["frozen"] * len(want)})
+
+    def locked(smiles, workers, *, cache):
+        assert smiles == want and workers == 2 and cache == tmp_path
+        return expected
+
+    monkeypatch.setattr(refit_writer_prepare, "metric_keys", locked)
+    assert refit_writer_prepare.audit_metric_keys(want, 2, cache=tmp_path).equals(expected)

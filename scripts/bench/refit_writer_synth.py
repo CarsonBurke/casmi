@@ -61,11 +61,13 @@ def open_plan(prepared: Path, *, require_drawing_audit: bool = True) -> tuple[di
         audit_path = prepared / "graph-guard.json"
         audit = json.loads(audit_path.read_text())
         if (audit["format"] != 1 or audit["writer_plan"] != signed or audit["graph"] != expected
-                or audit["native_drawings"] != plan["forward"]["drawings"]):
+                or audit["native_drawings"] != plan["forward"]["drawings"] or audit["rejections"]):
             raise ValueError("the native forward drawing audit does not match this writer plan")
         for name, expected_stamp in audit["isomer_heap"].items():
             if stamp(data / "e2s/isomers" / name) != expected_stamp:
                 raise ValueError(f"the audited forward drawing heap changed: {name}")
+        if "overrides" in audit:
+            verify(prepared / "graph-overrides.npy", audit["overrides"])
         signed = {"plan": signed, "graph_guard": receipt.file_digest(audit_path)}
     return plan, signed
 
@@ -136,6 +138,23 @@ def selected_conditions(data: Path, prepared: Path, first: int, last: int) -> tu
     return ns, np.r_[0, np.cumsum(ns[:-1])], acquisitions, ads
 
 
+def graph_slice(prepared: Path, graphs: np.ndarray, first: int, last: int) -> np.ndarray:
+    raw = graphs[first:last]
+    audit = json.loads((prepared / "graph-guard.json").read_text())
+    if "overrides" not in audit:
+        return raw
+    overrides = np.load(verify(prepared / "graph-overrides.npy", audit["overrides"]), mmap_mode="r", allow_pickle=False)
+    a, b = np.searchsorted(overrides[:, 0], [first, last])
+    if a == b:
+        return raw
+    local = overrides[a:b, 0].astype(np.int64) - first
+    if not np.array_equal(raw[local], overrides[a:b, 1]):
+        raise ValueError("guarded graph overrides do not address the expected physical source rows")
+    out = np.array(raw)
+    out[local] = overrides[a:b, 2]
+    return out
+
+
 def record_part(model, cfg, dataset, adducts, workers: int, out: Path, conditions: int) -> dict:
     mz = np.lib.format.open_memmap(out / ION_FILES[0], "w+", np.float32, (conditions, IONS))
     logp = np.lib.format.open_memmap(out / ION_FILES[1], "w+", np.float16, (conditions, IONS))
@@ -175,7 +194,8 @@ def run_part(prepared: Path, forward: Path, run: Path, root: Path, index: int, w
         t0 = time.monotonic()
         rows, graphs = load_arrays(prepared, ("rows", "graph"))
         formula = np.load(prepared / "wpack2/prior_formula.npy", mmap_mode="r", allow_pickle=False)
-        source = synth.GraphRecords(graph_cache(data / "cache").root, graphs[first:last], formula, rows[first:last])
+        source = synth.GraphRecords(graph_cache(data / "cache").root, graph_slice(prepared, graphs, first, last),
+                                    formula, rows[first:last])
         source(np.empty(0, dtype=np.int64))
         n, starts, acquisitions, adducts = selected_conditions(data, prepared, first, last)
         model, cfg = synth.load(best)

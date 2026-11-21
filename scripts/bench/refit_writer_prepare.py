@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
 import pyarrow.parquet as pq
 from numba import njit, prange
 
@@ -23,6 +24,7 @@ from casmi.aligned.synth import (
     I_O,
     adduct_lines,
     draw_conditions,
+    graph_record,
     precursor_mz,
     save_whole,
 )
@@ -36,13 +38,15 @@ from casmi.aligned.wdata import (
     spectra_counts,
 )
 from casmi.aligned.writer import WriterConfig
-from casmi.cache import cached_values
+from casmi.cache import _lookup, cached_values
 from casmi.chem import ELEMENT_MASSES
 from casmi.data.domains import DOMAIN_INDEX
+from casmi.eval.candidates import metric_keys
 from casmi.forward.refit import stamp
 from casmi.spectra import LIB_INDEX, SpectrumStore
 from casmi.structure.graph import MAX_ATOMS, graph_cache
 from scripts.bench.refit_rank_data import (
+    REASONS,
     RING_LABEL,
     CandidateGuard,
     guard_paths,
@@ -79,12 +83,34 @@ def candidate_guard(data: Path, held: Protection) -> CandidateGuard:
                    held_formulas=pl.concat([guard.held_formulas, heavy]).unique())
 
 
-def exact_drawing_status(guard: CandidateGuard, smiles: pl.Series, workers: int) -> pl.DataFrame:
+def audit_metric_keys(smiles: list[str], workers: int, *, cache: Path) -> pl.DataFrame:
+    """Reuse a complete, consistent committed read without waiting for a cache append."""
+    schema = {"smiles": pl.String, "key": pl.String}
+    want = pl.Series("smiles", smiles, dtype=pl.String).unique()
+
+    def parts() -> tuple:
+        return tuple((p.name, stamp(p)) for p in sorted(cache.glob("*.parquet")))
+
+    try:
+        before = parts()
+        found = _lookup(cache, schema, "smiles", want, deduplicate=False)
+        complete = found.group_by("smiles").agg(pl.col("key").n_unique())
+        if len(complete) == len(want) and (complete["key"] == 1).all() and parts() == before:
+            return found.unique("smiles", keep="first", maintain_order=True)
+    except (OSError, pa.ArrowInvalid):
+        pass  # A concurrently replaced part is read through the original locked implementation.
+    return metric_keys(smiles, workers, cache=cache)
+
+
+def exact_drawing_status(guard: CandidateGuard, smiles: pl.Series, workers: int, *, audit: bool = False) -> pl.DataFrame:
     schema = {"parsed_scaffold": pl.String, "parsed_hill": pl.String}
     fields = cached_values(guard.cache / "murcko_stereo_free_v1", smiles.unique().to_list(), structure_chunk,
                            schema, workers)
     known = fields.filter(pl.col("parsed_scaffold").is_not_null() & pl.col("parsed_hill").is_not_null())
-    status = replace(guard, held_drawings=None).assess(known.select("smiles", formula="parsed_hill"), workers)
+    source = replace(guard, held_drawings=None)
+    drawings = known.select("smiles", formula="parsed_hill")
+    status = (source.resolve(source.prepare(drawings, workers), workers, key_lookup=audit_metric_keys)
+              if audit else source.assess(drawings, workers))
     return status.join(known.select("smiles", "parsed_scaffold"), on="smiles", validate="1:1").with_columns(
         series_scaffold=pl.col("series_scaffold") | pl.col("parsed_scaffold").is_in(guard.core_held.implode()))
 
@@ -370,7 +396,8 @@ def audit_graph_drawings(data: Path, prepared: Path, workers: int) -> dict:
         raise ValueError("drawing audit must use the writer plan's released stores")
     corpus = bound(data / SOURCE, SOURCE_SHA)
     source_manifest = json.loads((corpus.parent / "manifest.json").read_text())
-    mined = bound(data / "tmp/mined/db.parquet", source_manifest["sources"]["mined"]["sha256"])
+    source_sha = source_manifest["sources"]["mined"]["sha256"]
+    mined = bound(data / "tmp/mined/db.parquet", source_sha)
     source_graph = Path(plan["graph"]["path"]) / "database.json"
     isomer = data / "e2s/isomers"
     store = json.loads((isomer / "meta.json").read_text())
@@ -385,21 +412,26 @@ def audit_graph_drawings(data: Path, prepared: Path, workers: int) -> dict:
     selected = pl.DataFrame({"row": rows[:base], "graph": graph[:base]})
     ordinals = (pl.scan_parquet(corpus).filter(~pl.col("excluded")).select("erow", "ik14").with_row_index("row")
                 .join(selected.lazy(), on="row", how="inner", validate="1:1").collect(engine="streaming").sort("erow"))
-    if len(ordinals) != base or not ordinals["erow"].is_unique() or (graph >= db["rows"]).any():
+    if len(ordinals) != base or ordinals["erow"].n_unique() != base or (graph >= db["rows"]).any():
         raise ValueError("selected writer drawings do not bind one mined source row and one native graph each")
     erow, mapped = ordinals["erow"].to_numpy(), ordinals["graph"].to_numpy()
+    prior_rows = ordinals["row"].to_numpy()
     original_keys = ordinals["ik14"]
     guard = candidate_guard(data, protection(data))
     checked = 0
+    failures = []
 
-    def require_clear(literals: list[str]) -> None:
+    def classify_drawings(literals: list[tuple[int, int, str]]) -> None:
         nonlocal checked
         if not literals:
             return
-        unique = pl.Series(literals, dtype=pl.String).unique()
-        status = exact_drawing_status(guard, unique, workers)
-        if len(status) != len(unique) or status.filter(veto()).height:
-            raise ValueError("an actual native F drawing was unresolved or forbidden by the writer holdout")
+        needed = pl.DataFrame(literals, schema={"prior_row": pl.UInt32, "native_graph": pl.UInt32, "smiles": pl.String},
+                              orient="row")
+        status = exact_drawing_status(guard, needed["smiles"], workers, audit=True)
+        marked = needed.join(status, on="smiles", how="left", validate="m:1")
+        failed = marked.with_columns(unresolved=pl.col("unresolved").fill_null(True)).filter(veto())
+        if len(failed):
+            failures.append(failed.select("prior_row", "native_graph", *REASONS))
         checked += len(literals)
 
     offset = 0
@@ -413,18 +445,74 @@ def audit_graph_drawings(data: Path, prepared: Path, workers: int) -> dict:
             native = [heap[int(graph_id)] for graph_id in mapped[a:b]]
             # The guarded original writer spelling is RDKit canonicalization after stereo removal of this
             # literal. It already certifies the key and typed stereo-free scaffold when the raw drawing agrees.
-            pending.extend(actual for actual, raw in zip(native, batch["smiles"], strict=True) if actual != raw)
+            pending.extend((int(row), int(graph_id), actual) for row, graph_id, actual, raw in
+                           zip(prior_rows[a:b], mapped[a:b], native, batch["smiles"], strict=True) if actual != raw)
             if len(pending) >= 1 << 17:
-                require_clear(pending)
+                classify_drawings(pending)
                 pending.clear()
         offset += len(arrow)
     if (erow >= offset).any():
         raise ValueError("the mined source does not contain every sampled original drawing")
-    pending.extend(heap[int(graph_id)] for graph_id in graph[base:])
-    require_clear(pending)
+    pending.extend((int(row), int(graph_id), heap[int(graph_id)]) for row, graph_id in zip(rows[base:], graph[base:], strict=True))
+    classify_drawings(pending)
+    rejections = {}
+    if failures:
+        rejected = pl.concat(failures).sort("prior_row")
+        rejected.write_parquet(prepared / "graph-audit-rejected.parquet")
+        rejections = {"rows": len(rejected), "by_reason": rejected.select(pl.col(*REASONS).sum()).row(0, named=True),
+                      "receipt": receipt.file_digest(prepared / "graph-audit-rejected.parquet")}
     return {"format": 1, "writer_plan": binding, "native_drawings": len(rows), "same_mined_literal": len(rows) - checked,
-            "exact_drawing_lookups": checked, "mined": receipt.file_digest(mined), "graph": plan["graph"],
+            "exact_drawing_lookups": checked, "mined": {"sha256": source_sha, "bytes": mined.stat().st_size},
+            "graph": plan["graph"], "source": receipt.file_digest(Path(__file__)),
+            "rejections": rejections,
             "isomer_heap": {name: stamp(isomer / name) for name in ("meta.json", "smiles_heap.npy", "smiles_off.npy")}}
+
+
+def use_guarded_prior_drawings(data: Path, prepared: Path, workers: int) -> dict:
+    """Replace rejected database representatives with their exact guarded writer literals."""
+    from scripts.bench.refit_writer_synth import load_arrays, open_plan, verify
+
+    plan, binding = open_plan(prepared, require_drawing_audit=False)
+    blocker = prepared / "graph-audit-blocked.json"
+    audit = json.loads(blocker.read_text())
+    if (Path(plan["data"]) != data or audit["writer_plan"] != binding or audit["graph"] != plan["graph"]
+            or not audit["rejections"]):
+        raise ValueError("the native graph exceptions do not belong to this guarded writer plan")
+    errors = pl.read_parquet(verify(prepared / "graph-audit-rejected.parquet", audit["rejections"]["receipt"]))
+    rows, original = load_arrays(prepared, ("rows", "graph"))
+    ids = errors["prior_row"].to_numpy()
+    loc = np.searchsorted(rows, ids)
+    if (len(ids) != audit["rejections"]["rows"] or (loc >= len(rows)).any() or (loc[1:] <= loc[:-1]).any()
+            or not np.array_equal(rows[loc], ids) or not np.array_equal(original[loc], errors["native_graph"].to_numpy())):
+        raise ValueError("the graph exceptions do not address unique physical worklist rows")
+    pack = WriterPack(prepared / "wpack2")
+    literals = pl.Series("smiles", [pack.vocab.decode(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]) for r in ids])
+    guard = candidate_guard(data, protection(data))
+    status = exact_drawing_status(guard, literals, workers, audit=True)
+    if literals.n_unique() != len(status) or status.filter(veto()).height:
+        raise ValueError("one original prior spelling is itself unresolved or held and needs replanning")
+    graphs = graph_cache(data / "cache")
+    generation = graphs.generation()
+    if generation != plan["graph"]["generation"]:
+        raise ValueError("the writer's graph store changed before its guarded drawing substitutions")
+    replacements = graphs.rows(literals, workers=workers, chunk=128).astype(np.uint32)
+    columns = graphs.columns()
+    ao, bo = columns["atom_off"], columns["bond_off"]
+    if (replacements >= min(len(ao), len(bo)) - 1).any():
+        raise ValueError("the substituted drawings did not commit to the bound graph generation")
+    for prior, graph in zip(ids, replacements, strict=True):
+        a, b = slice(ao[graph], ao[graph + 1]), slice(bo[graph], bo[graph + 1])
+        record, _ = graph_record(columns["atom"][a], columns["bond"][b], columns["bond_feat"][b], pack.prior_formula[prior])
+        if record is None:
+            raise ValueError("a replacement drawing differs in formula or has unusable native fragments")
+    effective = np.array(original)
+    effective[loc] = replacements
+    if np.unique(effective).size != len(effective):
+        raise ValueError("replacement graphs require a new cross-drawing condition deduplication plan")
+    path = prepared / "graph-overrides.npy"
+    save_whole(path, np.column_stack((loc, original[loc], replacements)).astype(np.uint32))
+    return audit | {"rejections": {}, "database_rejections": receipt.file_digest(blocker), "repaired_drawings": len(ids),
+                    "overrides": receipt.file_digest(path), "replacement_source": receipt.file_digest(Path(__file__))}
 
 
 def acquisition(inputs: Path, out: Path, ids: np.ndarray, role: np.ndarray, pack: WriterPack,
@@ -546,10 +634,13 @@ def main() -> None:
     parser.add_argument("--price-scaffolds", action="store_true", help="price the actual classifier on every 64th prior row")
     parser.add_argument("--scaffolds", type=Path, help="reuse the exact original-prior checkpoint from an interrupted plan")
     parser.add_argument("--audit-graphs", action="store_true", help="verify the actual F drawings in an existing plan")
+    parser.add_argument("--repair-graphs", action="store_true", help="use verified legal prior spellings for DB-only exceptions")
     args = parser.parse_args()
     with usage.Scope(whole=True) as scope:
         data = args.data.resolve()
-        if args.audit_graphs:
+        if args.repair_graphs:
+            report = use_guarded_prior_drawings(data, args.out.resolve(), args.workers)
+        elif args.audit_graphs:
             report = audit_graph_drawings(data, args.out.resolve(), args.workers)
         elif args.price_scaffolds:
             args.out.mkdir()
@@ -563,8 +654,13 @@ def main() -> None:
         else:
             report = prepare(data, args.out.resolve(), args.workers, args.scaffolds and args.scaffolds.resolve())
     report["scope"] = scope.report()
-    receipt.write(args.out / ("graph-guard.json" if args.audit_graphs else "manifest.json"), report)
+    name = "manifest.json"
+    if args.audit_graphs or args.repair_graphs:
+        name = "graph-audit-blocked.json" if report["rejections"] else "graph-guard.json"
+    receipt.write(args.out / name, report)
     print(json.dumps(report, indent=2))
+    if args.audit_graphs and report["rejections"]:
+        raise SystemExit("the graph audit found unresolved or forbidden native F drawings")
 
 
 if __name__ == "__main__":

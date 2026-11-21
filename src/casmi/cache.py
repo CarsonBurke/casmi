@@ -79,7 +79,7 @@ def _parts(root: Path, schema: dict) -> pl.LazyFrame:
     return pl.scan_parquet(parts) if parts else pl.LazyFrame(schema=schema)
 
 
-def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame:
+def _lookup(root: Path, schema: dict, key: str, want: pl.Series, *, deduplicate: bool = True) -> pl.DataFrame:
     """The parts' rows whose `key` is in `want`, read one record batch at a time, so the peak is one batch plus the
     found rows (a polars join over the scanned parts held +3.5 GB for 67k of the 20M metric keys). Membership is
     built once: the wanted keys' sorted 64-bit hashes, binary-searched per batch (a per-batch `is_in` rebuilds its
@@ -100,7 +100,8 @@ def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame
         return pl.DataFrame(schema=schema)
     # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
     # oldest part, so callers joining on `key` get one row a key.
-    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
+    matches = pl.concat(found).filter(pl.col(key).is_in(want.implode()))
+    return matches.unique(key, keep="first", maintain_order=True) if deduplicate else matches
 
 
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
