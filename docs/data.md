@@ -1820,6 +1820,10 @@ coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/
   - `weights_<variant>.json`: the serving scorer (`casmi.absent.slotfill.Weights`), fitted on every dev query by
     `python -m casmi.absent.place --fit <variant>`. `weights_indep.json` is the ship candidate and reads F0 and A′.
   - `fit_<variant>.json`: that fit's l2, coefficients and model-against-serve parity.
+- `place_v3/`: `place_v2` refitted with the serve path's A′ and prior filling the archived gaps (`--gaps
+  serve_parity/gaps.parquet`), all five variants under both splits, plus `weights_<variant>.json` and
+  `fit_<variant>.json` for `indep`, `indep_noa` and `indep_nof0`. `weights_indep.json` replaces `place_v2`'s as
+  the ship candidate.
 - `f0_step4737.pt` (258 MB): F0's EMA weights alone, from `runs/one/forward/f0/step4737/last.pt` (sha256 `ade3f2e6…`),
   written by `python -m casmi.one.fserve export`. They are what a slot-fill release ships as `f0/f0.pt`.
 - `serve_parity/`: the slot fill's inputs read through the serve path, to compare with the archived offline
@@ -1827,6 +1831,15 @@ coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/
   - `parity.py`: A′ and c2's prior through `casmi.aligned.serve.likelihoods`. It writes
     `{aprime,c2}_{bf16,fp16}.parquet` (qid, drawing_id, writer[, prior]), `rows.parquet` (the pairs and their
     canonical spellings) and `spell/`. `compare.py` writes `compare.json`.
-  - `f0.py`: F0 through `casmi.one.fserve` for the dev queries with qid % 6 == 0. `f0_work/` holds the graphs,
-    packed spectra, instances and `table.parquet`. `f0_ll_{bf16,fp16}.npy` hold the instance log-likelihoods,
-    `f0_filled_*.npy` the dev slot fills, and `f0_{prepare,gpu,compare}.json` the reports.
+  - `f0.py`: F0 through `casmi.one.fserve` for the dev queries with qid % 6 == 0. `f0_work/` holds the packed
+    spectra and `instances.npz` (molecule-cache row, spectrum). `f0_table.parquet` is the per-row table (cache row,
+    supported, spec_id, archived score, n_views). `f0_ll_{bf16,fp16}.npy` hold the instance log-likelihoods,
+    `f0_filled_*.npy` the dev slot fills, and `f0_{prepare,gpu,margins,compare}.json` the reports.
+  - `f0_tree/` (about 10 GB, disposable): the notebook's layout. `src-writer/` is a copy of the worktree's `src/`
+    (`f0.py` re-syncs it on every run), so `casmi.cache.ROOT` is `f0_tree/`. `data/cache/…/molstore_*` is the fresh
+    molecule cache holding the 304,179 structures' records, featurised there.
+  - `fit_coverage.py`: the fit evidence's A′, prior and F0 gaps against serving coverage (`coverage.json`,
+    `missing.parquet`; with the gaps file, `coverage_filled.json`).
+  - `gaps.parquet`: the serve path's bf16 A′ and c2 prior (qid, drawing_id, a, prior) on the rows the archived
+    tables lack, written by `compare.py`. `python -m casmi.absent.place --gaps` reads it.
+  - `diag_steps.py`, `diag_steps.log`, `diag_mem.log`: the replay that found the prepare's OOM (ABLATIONS).

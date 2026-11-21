@@ -76,15 +76,20 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
     have = have.with_columns(supported=pl.Series(supported(MolStore(mol_cache()), have["graph"].to_numpy())))
     # F reads a spectrum of a known adduct only. Every dev query's spectra were (`f0_step4737`'s n_views is the
     # query's count); a served query's other spectra are left out of its sum.
-    known = pl.Series(np.flatnonzero(np.asarray(spectra.adduct_id) >= 0)).implode()
+    # Membership is a lookup in a per-spectrum mask over the flat ids: an `is_in` against the store's known ids inside
+    # `list.eval` evaluates that literal (2.2M ids) once per query's list, 8 GB at 459 queries
+    known = np.asarray(spectra.adduct_id) >= 0
     q = queries.select(pl.col("qid").cast(rows.schema["qid"]), spec_id=pl.col("spectra").cast(pl.List(pl.Int64)))
-    unknown = int(q["spec_id"].list.len().sum()) - int(q["spec_id"].list.eval(pl.element().is_in(known)).list.sum().sum())
-    q = q.with_columns(pl.col("spec_id").list.eval(pl.element().filter(pl.element().is_in(known))))
+    flat = q.explode("spec_id", empty_as_null=False).drop_nulls("spec_id")
+    flat = flat.filter(pl.Series(known[flat["spec_id"].to_numpy()]))
+    unknown = int(q["spec_id"].list.len().sum()) - flat.height
+    q = q.select("qid").join(flat.group_by("qid", maintain_order=True).agg("spec_id"), on="qid", how="left",
+                             maintain_order="left").with_columns(pl.col("spec_id").fill_null([]))
     t = (rows.select(*KEYS, "smiles").join(have, on="smiles", how="left", maintain_order="left")
          .join(q, on="qid", how="left", maintain_order="left").with_columns(pl.col("supported").fill_null(False)))
     if t["spec_id"].null_count():
         raise ValueError("a served row's query has no spectra")
-    ids = np.unique(np.concatenate([np.asarray(x, np.int64) for x in q["spec_id"].to_list()] + [np.zeros(0, np.int64)]))
+    ids = np.unique(flat["spec_id"].to_numpy())
     packed = PackedSpectra.build(spectra, ids, max_peaks=MAX_PEAKS, power=POWER)
     # The molecule-cache read takes each spectrum's peak features from the pack: fdata's own, computed once here
     # (as `challenge_f0_score.prepare` stores them), at the offsets of their m/z
