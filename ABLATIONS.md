@@ -23022,6 +23022,8 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
 - Registered rule triggered (N1-g .158 ≤ .60). Every INV-built number on np carries the guided prior route. The numbers are not inflated against a board where the prior is legitimate, since stage 1 is out of fold and serves the same way. What is wrong is attributing them to the inverse:
   - On np C2 the inverse is worth about .16, and guided generation about .51. Per the addendum, all of that .51 is the prior: the explicit prior gives .67 over the inverse, and GUID adds nothing on top of it.
   - In the nested leakage bound, every arm that reads INV needs a -g twin before its NP gain can be called spectral.
+- **Rule (adopted with the lead, 2026-11-21): any NP gain called spectral needs its -g twin.** An arm that reads INV is compared with its twin without GUID, or a gain is credited to spectra only when its twin shows it too. GUID is the prior route (addendum below), so an INV arm's NP gain over a prior-free baseline is otherwise prior.
+- Correction to (1) (see the chemistry-or-acquisition entry): np's query spectra are Enveda timsTOF acquisitions like e180's, not public ones. The confound named above is between catalogued-NP chemistry and the Enveda lab/instrument on one side, and public acquisition on the other. np shares e180's acquisition.
 
 **Host cost.**
 - N1-g fit: 558 CPU-s, 1.48 GB peak. N2-g fit: 1,305 CPU-s, 2.92 GB.
@@ -23186,3 +23188,66 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, npspec's population (C1/C2 with the t
   - If R1 shows a split of at least .15, public acquisition is a second cause on pub.
 
 **Price.** CPU. About 1,600 truths against 262k fingerprints: about 2-3 GB, a few minutes.
+
+### 2026-11-21 · omni-full: why omni is weak on NP, chemistry or acquisition · results
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, npspec's population (C2 np 113, pub 769, e180 517), omni_total untrained. Intervals are 95% query bootstraps. Script `data/tmp/omnifull_20261120/omnidom.py`, outputs `omnidom/{queries.parquet, report.json}`, log `omnidom.log`. Exploratory follow-ups: `omnidom_rival.py` and `omnidom_nne.py`, each with its log.
+
+**R1, within pub** (C2):
+- By instrument: orbitrap .33 [.29, .37] (421 queries), qtof .24 [.20, .28] (342).
+- By library: GNPS .34, Pluskal .32, Spectraverse .32, MassBank .27, MoNA .25, RIKEN .14 [.09, .19].
+- By max CE: unknown .31, ≤ 25 eV .24, 25-50 .30, > 50 .18 [.12, .25].
+- By majority adduct: [M+H]+ .30, other .26.
+
+**R2, np against e180 at matched acquisition:**
+- e180 reweighted to np's CE bin × ion mode: .751 [.692, .808].
+- Jointly with peak tercile: .736 [.666, .801], covering 97% of np's weight.
+- np reads .276.
+
+**R3, nearest training neighbour** (Morgan r2/2048 Tanimoto of the truth to omni's 262k training members), medians:
+
+| pool | to any member | to e180-flagged members | to other members |
+|---|---|---|---|
+| np | .70 | .26 | .70 |
+| pub | .72 | .29 | .72 |
+| e180 | .64 | .64 | .46 |
+
+- Omni's RR by NN tercile (pooled edges .61 / .754):
+  - np: .41 / .32 / .14, falling;
+  - pub: .28 / .31 / .28;
+  - e180: .74 / .79 / .78.
+- e180 reweighted to np's NN terciles: .769, so the gap does not close.
+
+**Against the registration:**
+- R1: instrument within .10 (.09, hit). Libraries spread .20 (RIKEN .14 against GNPS .34) and CE > 50 against unknown .13, both outside ±.10 (miss). No library above .45 (hit).
+- R2: e180 at np's acquisition .74-.75, at least .70, and the gap at least .40 (hit).
+- R3: np's NN median is *above* e180's (.70 against .64), not .15 below (miss). The within-pool top-bottom difference of at least +.15 misses in all three pools (e180 +.04, pub .00, np -.27). Reweighting closes nothing (miss).
+- Reading rule: R1's library split is at least .15 on RIKEN, so public acquisition is a second, smaller factor on pub. R3 closes less than a quarter. By the rule: NP chemistry is hard for omni beyond nearest-neighbour coverage, or np-examples differs in protocol.
+
+**Exploratory, after seeing R3 (not registered):**
+- Omni's winning rival is not its own training molecule. On failures it is a training member in 3% (np C2), 4% (pub C2) and 7% (e180 C2) of cases, against base rates of 1-3%. Omni does not memorise its training spectra the way c2_q does with library molecules.
+- What tracks omni is similarity to the *e180-flagged* training members, not to the rest:
+  - pub C2 by nn_e180 (≤ .35 / .35-.5 / .5-.65 / > .65): .21 (542) / .45 (181) / .56 [.43, .68] (41) / .52 (5).
+  - pub by nn_other: .29 / .29 / .31 / .27, flat.
+  - np by nn_e180: .25 (90) / .34 (21) / .75 (2).
+  - Within e180, 517 of 518 truths have nn_e180 above .35, and omni is flat (.76-.78).
+  - pub reweighted to e180's nn_e180 distribution reads .535, but 46% of that weight rests on 5 queries.
+- Within np, the falling trend with any-member NN is confounded. The closest-neighbour tercile also has the sparsest spectra (90 peaks against 167-211) and the fewest catalogued isomers. I do not read it as a mechanism.
+
+**Reading.**
+- Acquisition is not what makes omni weak on NP:
+  - np is measured by the same lab on the same instrument as e180, and e180 held to np's acquisition mix stays at .74-.75.
+  - pub's public spectra read .45-.56 when the truth is near the e180 family.
+  - Inside pub, acquisition moves omni by up to .2 (RIKEN, high CE), against a pub-e180 gap of .48.
+- Raw chemical coverage is not it either. np and pub truths have *closer* training neighbours than e180's truths, among the 86k non-e180 members.
+- What carries omni is coverage by the e180 family: the 176k members (67% of its training) that share the e180 library's chemistry.
+  - Truths near them read well whatever their acquisition: pub .21 → .56 as nn_e180 rises.
+  - Truths near only the other members do not: flat at .29.
+  - My guess at why, untested: the e180 members carry Enveda's multi-energy, peak-rich spectra and dominate the loss, so omni learned their chemistry's fragmentation and little else.
+- That is the answer to the lead's either/or, with the caveat that it rests on an exploratory split: **more NP training chemistry, measured richly**. Close public neighbours exist already, so it is not more NP chemistry of the kind omni already has. Acquisition modelling would also miss: np already has e180's acquisition.
+- Tests that would firm this up:
+  - Omni's loss or fit on held kgroups members by e180 flag and chemistry class.
+  - Re-running R3's split with fragmentation-relevant similarity (ring-system or scaffold match) instead of Morgan.
+- Board relevance: np (Enveda's NP examples on timsTOF) is the closest pool to an NP-like hidden board. Omni's .28 there is the number to move, and the analysis says its training set, not its acquisition handling, is the bottleneck.
+
+**Host cost.** CPU only, all under 2 GB: omnidom wall 34 s, 51 CPU-s, 1.64 GB (262k fingerprints, 1,559 truths); the rival check 4 CPU-s, 0.9 GB; the npspec catalogue-scope scan streamed lazily, 49 CPU-s, 6.4 GB. GPU: none.
