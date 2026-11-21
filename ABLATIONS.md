@@ -21961,6 +21961,22 @@ Price:
   finishes and assembles them with a streaming sort, so memory is one query's, a stopped build resumes, and it
   logs progress.
 
+- **P12 result (build done: 25,017 CPU-s, anon peak 2.06 GB; `xover/build.json`, `xover/p12.json`).** On clean z
+  (688):
+  - Reach (truth among draws or products): .279, against .27-.28. Holds: draws .180, products another .103.
+  - Distinct products per query: median 5,191, against 6,000-10,000. Wrong, low. The ceiling script's ~14,000 was
+    joins, not distinct sanitised products; 2.8% of queries hit the 20,000 cap.
+  - Donor-order rank of crossover-only truths (71): median 335, 80% within 2,326, against about 2,000 and 8,000.
+    Wrong, and in the good direction. Joins of the best-ranked draws' pieces make the truth more often than
+    joins of low draws, so donor order is already a ranker. The prediction treated it as arbitrary.
+  - Cells: z_np reach .170 (products .094 of it, more than its draws' .082), z_other .315, z_series .346, z_mate
+    .752 (draws .696, products .068).
+  - N = 2,770 by the fixed rule (90% of clean z's crossover truths), before any scoring. `cap` keeps 2,405,449
+    rows: 182,102 draws and 2,223,347 products; 3,446 were dropped as already in the bucket.
+  - The rows are half the 4.3M priced. GPU: A two passes about 210 GPU-s (221 s per 2.53M rows), F about 5.8M
+    instances at 2.4 spectra a query: about 590 GPU-s at the measured 9.8k/s (minimum about 195 s at 30k/s).
+    Total about 13.3 GPU-min, minimum about 6.7.
+
 **Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
 in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
 on a hold-out structure.
@@ -22007,6 +22023,56 @@ direct .180).**
 
 What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
 against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
+
+**slot_fill on S2o-nbL's ranking (kaggle's question; planned, CPU; `data/tmp/writer_20261121/s2o_slotfill/`).**
+`weights_indep` reads W1 stage 2's fused score (`s_gap`) and the row's place in W1's release (`log_rank_w1`). If
+kaggle ships S2o-nbL as the ranking under the writer stage, the weights either read S2o-nbL's score (substitute),
+carry W1's stage 2 beside it, or are refitted.
+- Base: S2o-nbL's served release rebuilt on dev (`rebuild.py`). Its OOF score (omni-full `parity_nbl_dev`) is fused
+  with 2q within formula. c2's admitted writes are inserted by the INSERT rule against S2o-nbL's own group scores,
+  and the list is deduplicated by metric key. The rebuild run on W1's score gives the bench's release RR on every
+  query: 99.8% of places are identical, and the rest are score ties outside the best 25, broken by ik14 there and
+  by metric key here. The fused score equals omni-full's `score_oof_2q` exactly.
+- The S2o-nbL release reads .6803 against W1's .6636 (seen before the predictions). Writes and A′/prior coverage stay
+  under W1's formula. In 30 queries S2o-nbL's top formula differs, and c2 wrote under W1's formula only. Rebuilding
+  with S2o-nbL's own formula reads .6806.
+- Reads, each slotted into S2o-nbL's hypothesis positions: A substitutes S2o-nbL's score and release rank; B carries
+  W1's; C refits `indep` on S2o-nbL's features. Each is held out by truth-formula folds and by panel. A and B apply
+  W1-fitted folds, C S2o-nbL-fitted ones. The ship reads apply `weights_indep` in sample.
+- Known before predicting: the two fused scores have the same within-query scale (median SD 1.00 vs 0.99, top-25
+  span 4.08 vs 4.24) and a median within-query Spearman of .97.
+- Predictions:
+  - P27: the harness reproduces place_v3's W1 hybrid reads exactly (+.0190 / +.0091, 0 queries differing).
+  - P28: A panel held out − S2o-nbL release is +.004 to +.009. It shrinks from W1's +.0091 only by what
+    S2o-nbL already fixed among hypotheses.
+  - P29: |A − B| ≤ .002 (panel held out). So carrying W1's stage 2 buys nothing.
+  - P30: |C − A| ≤ .003 (panel held out). So no refit is needed.
+- **Result (`result.json`, `per_query.parquet`; 1,589 CPU-s, 4.7 GB peak, 13 min wall on 4 workers).** Δ RR against
+  the S2o-nbL release (.6803), with 95% paired query bootstraps:
+
+  | read | formula folds | panel held out | panel held out: C2 / C3 / e180 C3 |
+  |---|---|---|---|
+  | A substitute | +.0195 | **+.0098 [+.0055, +.0142]** | +.0002 / +.0232 / +.0549 |
+  | B carry W1 | +.0174 | +.0075 [+.0028, +.0122] | +.0002 / +.0177 / +.0526 |
+  | C refit | +.0196 | +.0092 [+.0049, +.0135] | +.0002 / +.0218 / +.0513 |
+  | `weights_indep` in sample, A / B | +.0197 / +.0182 | | |
+
+  - P27 holds: W1's hybrid reads are +.0190 / +.0091, the same as place_v3 on all 2,750 queries.
+  - P28 is just over its band (+.0098 against +.004 to +.009). S2o-nbL fixed nothing among the hypotheses:
+    slot fill adds what it adds on W1 (+.0091).
+  - P29 is wrong in size, in the substitution's favour. A − B is +.0023 [−.0002, +.0048] with the panel held out and
+    +.0022 [+.0004, +.0040] with formula folds. Carrying W1's score puts a second ranking's opinion in the hypothesis
+    order. It loses most on pub and np C3 (B −.005 / −.012 against A +.002 / −.001).
+  - P30 holds: C − A is −.0006 [−.0015, +.0002].
+  - Without the 30 queries whose formula moves: A +.0095, B +.0072, C +.0090.
+  - 1,620 of S2o-nbL's 814,621 hypothesis rows have no W1 features under B: the twins kept differ between the two
+    orders.
+- **Decision for kaggle.** Ship `weights_indep.json` unchanged. Give the writer stage S2o-nbL's plain score, with
+  `FLAGS`, as the ranking. The stage fuses 2q itself, so it must get the score before fusion, not `score_oof_2q`.
+  `slot_fill_rows` already takes `s` from the ranking's fused score and the rank from the release, which is read A.
+  So no W1 stage 2 is needed in that notebook and no code changes.
+  - Stacked, held out by panel: S2o-nbL release + slot fill reads .6901, against W1 release + slot fill .6727.
+    That is +.0174, all from S2o-nbL's own ranking (B_lopo − W1 hybrid +.0150 [+.0088, +.0208]).
 
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
