@@ -582,7 +582,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             fold_map: pl.DataFrame | None = None,
             artifact: RankerArtifact | None = None,
             train_folds: tuple[int, ...] | None = None,
-            factorize: Factorization | None = None) -> list[lgb.Booster | None]:
+            factorize: Factorization | None = None,
+            query_scale: pl.DataFrame | None = None) -> list[lgb.Booster | None]:
     """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
@@ -603,7 +604,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     the ensemble incomplete, so one fit can be spread over several bounded invocations of the same receipt; the
     boosters of untrained folds are returned as None. Each fold keeps its thread share (`num_threads // folds`),
     so the boosters are those of a single invocation. `factorize` fits spectral-evidence and prior trees apart
-    as it describes (`factorized_constraints`).
+    as it describes (`factorized_constraints`). `query_scale` (qid, scale) multiplies those queries' weights (a
+    reweighting the caller normalises; queries it leaves out keep theirs).
     """
     wall, cpu = monotonic(), process_time()
     if folds < 2 or rounds < 1:
@@ -640,6 +642,10 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     label = cands["is_true"].cast(pl.Int32).to_numpy()
     popularity = truth_popularity(cands) if popularity is None else popularity
     w = dict(query_weights(queries, popularity, pools=pools, class_mix=class_mix).iter_rows())
+    if query_scale is not None:
+        for q, k in query_scale.iter_rows():
+            if q in w:
+                w[q] *= k
     # Per query (`uq`, `qi` its index per row): fold, weight, whether trained on, whether its truth is a member.
     uq, qi = np.unique(qids, return_inverse=True)
     fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]

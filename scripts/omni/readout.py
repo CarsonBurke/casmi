@@ -212,11 +212,14 @@ OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", "LIB", "FORM")
 class Arm:
     """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family),
     "evidence|prior" (each tree reads `EVIDENCE` alone or the other families alone: a prior term beside an evidence
-    term) or a pair of families no tree may combine; `objective` LightGBM's; `pools` the training pools."""
+    term) or a pair of families no tree may combine; `objective` LightGBM's; `pools` the training pools; `balance`
+    the training queries reweighted so the truth's catalogue membership and popularity carry no signal
+    (`membership_scale`)."""
     keep: tuple[str, ...]
     constraints: str | tuple[str, str] | None = None
     objective: str = "lambdarank"
     pools: dict = field(default_factory=lambda: dict(STAGE2_POOLS))
+    balance: bool = False
 
 
 E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
@@ -243,6 +246,11 @@ ARMS = {
     "P": Arm(("PRIOR", "LIB", "FORM")),
     # The same learner on each forward model's outputs alone (forensics' omni-vs-fwd_readout read, recipe-matched):
     # omni (O), fwd-v2's raw likelihood (F), and with its own learned readout (Fr)
+    # Membership-balanced training (dataidea #1): the truth's (COCONUT/LOTUS, popularity) cell weighted to its
+    # same-formula rivals' distribution, so "catalogued or popular, so right" is not learnable from the weights
+    "S2b": Arm(STAGE2, balance=True),
+    "Eb": Arm(("OMNI", "PMI", "FORM"), balance=True),
+    "A2b": Arm(("OMNI", "OMNIP", "PRIOR", "LIB", "FORM"), balance=True),
     "F": Arm(("FWD", "FORM")),
     "Fr": Arm(("FWD", "FWDR", "FORM")),
     "Pe": Arm(("PRIOR", "LIB", "FORM"), pools=E180),
@@ -277,6 +285,39 @@ def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
     return drop, params
 
 
+def membership_cell(cands: pl.DataFrame) -> pl.Expr:
+    """A row's (catalogue membership, popularity bin) cell: COCONUT or LOTUS member x `popularity_bin`."""
+    from casmi.eval.report import POPULARITY_EDGES, popularity_bin, prior_score
+
+    member = (pl.col("in_coconut") | pl.col("in_lotus")).fill_null(False).cast(pl.Int32)
+    return member * len(POPULARITY_EDGES) + popularity_bin(prior_score())
+
+
+def membership_scale(cands: pl.DataFrame, queries: pl.DataFrame, pools: dict) -> pl.DataFrame:
+    """(qid, scale) per training query: p_rival(cell) / p_truth(cell) of its truth's `membership_cell`, p_truth over
+    the training truths, p_rival over their same-formula rivals with each query counting once (its rivals' cell
+    shares), both with one pseudo-count per cell; then rescaled so each class's total base weight
+    (`casmi.eval.report.query_weights` on the full candidate set's popularity, as `fit` passes) is unchanged. The weighted truths' cells then match the rivals'."""
+    from casmi.eval.report import POPULARITY_EDGES, query_weights
+
+    cells = 2 * len(POPULARITY_EDGES)
+    t = (cands.select("qid", "formula", "is_true", cell=membership_cell(cands))
+         .filter(pl.col("qid").is_in(queries["qid"].implode())))
+    truth = t.filter("is_true").group_by("qid").agg(pl.col("cell").max(), pl.col("formula").first())
+    rivals = (t.filter(~pl.col("is_true")).join(truth.select("qid", "formula"), on=["qid", "formula"])
+              .group_by("qid", "cell").len().with_columns(share=pl.col("len") / pl.col("len").sum().over("qid")))
+    p_truth = np.bincount(truth["cell"].to_numpy(), minlength=cells) + 1.0
+    p_rival = np.bincount(rivals["cell"].to_numpy(), rivals["share"].to_numpy(), minlength=cells) + 1.0
+    ratio = (p_rival / p_rival.sum()) / (p_truth / p_truth.sum())
+    base = query_weights(queries, pl.read_parquet(S2 / "popularity.parquet"), pools=pools, class_mix=CLASS_MIX)
+    q = (truth.select("qid", scale=pl.col("cell").map_elements(lambda c: float(ratio[c]), return_dtype=pl.Float64))
+         .join(base, on="qid").join(queries.select("qid", "cls"), on="qid"))
+    q = q.with_columns(scale=pl.col("scale") * pl.col("w").sum().over("cls") / (pl.col("w") * pl.col("scale")).sum().over("cls"))
+    print("membership cells (member x popularity): p_truth", np.round(p_truth / p_truth.sum(), 3).tolist(),
+          "p_rival", np.round(p_rival / p_rival.sum(), 3).tolist(), flush=True)
+    return q.select("qid", "scale")
+
+
 def fit(omni: str, name: str) -> None:
     """Arm `name`'s boosters and OOF scores over the shortlist (`OUT/<network>/<name>.npy`, its record beside; an
     arm without omni's families under `base`, shared by every network)."""
@@ -294,16 +335,19 @@ def fit(omni: str, name: str) -> None:
         ok = b.queries["qid"].filter(pl.Series(trainable(b)))
         queries = read_queries(DATA / "splits/queries.parquet")
         drop, params = arm_features(arm, rank.features(cands.head(0))[1])
+        train_q = queries.filter(pl.col("qid").is_in(ok.implode()))
+        scale = membership_scale(cands, train_q, arm.pools) if arm.balance else None
         boosters = rank.fit_boosters(
-            cands, queries.filter(pl.col("qid").is_in(ok.implode())), FOLDS, 600, params=params, max_neg=2000,
+            cands, train_q, FOLDS, 600, params=params, max_neg=2000,
             drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
-            popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=CLASS_MIX, fold_map=folds)
+            popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=CLASS_MIX, fold_map=folds,
+            query_scale=scale)
         oof, _ = rank.score_oof(cands, boosters, fold_map=folds)
     np.save(out / f"{name}.npy", oof)
     for f, booster in enumerate(boosters):
         booster.save_model(str(out / f"{name}_fold{f}.txt"))
     rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
-                                 "pools": arm.pools},
+                                 "pools": arm.pools, "balance": arm.balance},
            "features": boosters[0].feature_name(), "trained_queries": int(ok.len()), "wall_s": time.time() - t0,
            "usage": scope.report()}
     (out / f"{name}.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
