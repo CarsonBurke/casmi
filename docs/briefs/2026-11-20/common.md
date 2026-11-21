@@ -457,12 +457,21 @@ exposure. Within pub: orbitrap .33, qtof .24.
 ones, so like-for-like np against e180 is .13 against .77. Split every np read by truth multiplicity.
 Source: omni-full ABLATIONS eba2af9.
 
-## Run bulk CPU jobs at niceness 0 or higher, not the -4 agents inherit (lead, 2026-11-21)
+## The desktop must stay responsive: all agent work runs in agents.slice, with sized worker pools (lead, 2026-11-21)
 
-cagents runs agent sessions at niceness -4, and every process an agent starts directly inherits it. A bulk CPU job
-launched from an agent shell therefore outranks other lines' jobs started at 0 through systemd or mlq. On 11-21 this
-starved the writer's spelling job at load 90-150 while bench's and omni-full's -4 workers ran ahead. Launch every bulk
-CPU job (anything above about a CPU-minute, or with worker pools) at an absolute niceness of 0 or higher: through
-`systemd-run --user -p Nice=0 ...` (which also gives you MemoryMax and MemoryPeak accounting), mlq, or
-`nice -n 4 <cmd>` from an agent shell. Keep -4 for the agent process itself only. Lower priority (Nice=10-19) for work
-that is not on anyone's critical path.
+The user's machine froze repeatedly on 11-21: load 90-150 on 24 CPUs, 15 GB in swap, kswapd busy, and memory and I/O
+stalls. Every job and agent session was its own unit in app.slice beside the user's terminal and browser, each with
+equal CPU weight, so about 40 of ours left the desktop roughly 1/40 of the machine. Agent shells also run at niceness
+-4, which their children inherit. Rules from now on:
+- **Slice.** ~/.config/systemd/user/agents.slice caps all agent work together: CPUWeight 20, IOWeight 20,
+  MemoryHigh 42G, MemoryMax 48G, MemorySwapMax 6G. Unnamed `systemd-run --user` scopes and services (run-*) and new
+  cagents sessions land there automatically. A NAMED unit (`--unit=foo`) does not: pass `--slice=agents.slice` with it.
+  mlqd runs at CPUWeight 20 and IOWeight 20. Never launch bulk work outside these.
+- **Worker pools are a share, not the machine.** Never size a pool to os.cpu_count(). Six to ten lines run at once on 24
+  CPUs, so a line's bulk CPU job defaults to 4 workers, at most 8. Ask the lead before going above 8.
+- **Niceness.** Launch bulk CPU jobs at niceness 0 or higher (systemd-run does this; from an agent shell use
+  `nice -n 4` or more). Use Nice=10-19 for work nobody is waiting on.
+- **Memory.** The per-job cap and the 8 GB design line stand. The slice's MemoryHigh means a job over budget gets
+  throttled, and the whole slice slows. Fix the design rather than raise the cap.
+- **CPU is a cost, like GPU.** Price bulk CPU work in CPU-s before running it, as you do GPU-min. If a job is 10x its
+  price, stop it and find out why. The writer did this with tautomer enumeration.
