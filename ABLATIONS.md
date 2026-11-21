@@ -21449,7 +21449,8 @@ restore).
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
-changes in, after-cost pending; C3 reach traced (amendment 3).** Full design with
+after-cost measured (187 s against 615 s), molecule-tower parity short of bitwise and under diagnosis; C3 reach
+traced (amendment 3); edit-product dilution measured (amendment 4).** Full design with
 reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
 
 ### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
@@ -21601,8 +21602,22 @@ a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the
   pre-training and the probe (all collate through `pack_graphs`). (2) `prepare` stages the non-catalogue rows' cache
   records (`other_records.npz`), so the lease does no random cache reads. (3) Embeddings return without a host sync
   and are written from a thread (`RowWriter`, pwrite, commits after fdatasync), overlapping the next item.
-- After: pending (re-embed of B0's identical staged inputs into `data/tmp/recall_20261121/b0_gpu`, one slice; then
-  `scripts/recall/compare_embeddings.py` for row-by-row equality, predicted bitwise on >= 99.99% of rows).
+- After, job 22525 (head db103d0: the changes above plus the BatchRing loader below; same staged inputs, one slice;
+  22519 died at launch on a malformed command, 0 GPU-s): **187 s wall against 615 s**. Catalogue loop 178 s (530),
+  tower 168 s (158; the in-graph pair build), loader wait 3.4 s (158), writes overlapped (7.4 s blocked), other rows
+  0.46 s (47.4), spectra 2.7 s; 431 CPU-s, 3.2 GB anon. The tower is now within 6% of the whole catalogue loop.
+- Parity, B0 against after (`compare_embeddings.py`, `data/tmp/recall_20261121/compare_b0_gpu.json`). The spectrum
+  tower is bitwise equal (23,873 of 23,873). The molecule tower is not: 21,262,538 of 22,231,916 catalogue rows
+  (95.64%) and 4,241 of 4,452 other rows. **The prediction (>= 99.99% bitwise) failed.** The differing rows have min
+  cosine .999984 (median 1 - cos 2.7e-6). About half of each such row's components move, so these aren't output
+  rounding flips but a small upstream perturbation. They're spread over all 5,690 chunks (1.6-15% each) and every
+  slot position (so not packing), at a rate rising smoothly with size (3.2% at 10-20 atoms to 5.8% at 30-40; 3.4% to
+  6.2% from 0 to 7 rings). Consequence, the truth's rank among its window's catalogue representatives: 83 of 3,999
+  bags move, by at most 3 places; recall @25 to @1k is identical; @1 moves by -3 (enveda) and -1 (np)
+  (`b0_vs_after_window_ranks.parquet`). Cause not yet separated: (a) CUDA pair codes differing from the host's for
+  some pairs (the CPU build matches the host on the differing molecules themselves, compiled too:
+  `pair_parity.py --positions ... --compile`); (b) a numerics change from building the codes inside the compiled
+  graph, or run-to-run nondeterminism. A CUDA pair-parity slice plus a second after-run is asked for.
 - Restructure for a fixed-slot ring (BatchRing), before the after run: `prepare` plans the catalogue's tower chunks
   from the export's graph headers and fingerprint offsets (`score.chunk_plan`, the same greedy as `molecule_chunks`;
   5,690 chunks, bound to the export sha256) and the loader serves one chunk per item collated into a given buffer.
