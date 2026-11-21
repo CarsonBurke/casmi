@@ -12,8 +12,10 @@ known-only or all rows, single- or multi-truth for np. Report each finished mile
 
 ## What the board looks like (why these lines)
 
-- The hidden test is Enveda timsTOF (20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan): 400 molecules, and NP/pub-like
-  rather than Enveda-180-like. The e180-like share is .14 [.08, .23].
+- The private test set's acquisition and chemistry are unprofiled. The local test.parquet (timsTOF, 20/40/60 eV, about
+  79% [M+H]+, about 230 peaks) is a bit-for-bit copy of Enveda-180 training records, a rehearsal file, not the private
+  set (data/tmp/hidden_20261120/RESULT.md). Board probes give an e180-like share of .14 [.08, .23]. Whether the rest is
+  NP-like or pub-like isn't identified (its posterior equals its prior), so "the board is NP" is a working assumption.
 - The present-truth ranking deficit is about 30% against eval. The absent share is .20-.27, and absent truths read RR
   about .24-.32.
 - On NP, our gains over the raw inverse come mostly from the explicit prior (+.16 raw) and c2. Neither is guard-clean.
@@ -65,7 +67,7 @@ features.
 
 ## joint: rank the hidden queries jointly, not one at a time
 
-The hidden test is 400 molecules from one lab's NP screening. Molecules from the same extracts are likely related:
+The hidden test is 400 molecules. If it comes from one lab's screening, molecules from the same extracts are likely related:
 shared scaffolds, glycosylation and methylation series, biotransformation mass differences. We rank each query
 independently today. Goal: find out whether joint inference over the test set adds RR, and build it if it does.
 

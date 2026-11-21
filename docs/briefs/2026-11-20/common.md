@@ -397,13 +397,13 @@ Result: omni's W1 read went from 215 s (182 s of it waiting on the loader) to 44
   - The prior and c2 gains on internal panels should be treated as non-transferring until a guard-clean panel shows
     otherwise.
 
-## The NP panel carries a precursor-precision recall cap the board doesn't have (lead, 2026-11-21)
+## The NP panel carries a precursor-precision recall cap (the board's is unknown) (lead, 2026-11-21)
 
 72 np-series truths (49 in dev) fall outside the 10 ppm window because their public-library spectra (riken, gnps, mona,
 massbank) report precursor m/z to 1-2 decimals: 87% of their scans, against 38% of in-window bags. Under 500 Da that is
-10-25 ppm, and the bag median takes the rounded majority. The Kaggle test is timsTOF: 379 of 400 molecules have a
-4-decimal precursor scan, and 20 more have a 3-decimal one. So report every NP-series number on all bags and on
-in-window bags. Absolute NP numbers understate what transfers to the board by about 3.5 points; arm comparisons are
+10-25 ppm, and the bag median takes the rounded majority. The local Kaggle test file has 4-decimal precursors (379 of 400
+molecules), but that file is the Enveda-180 rehearsal copy, not the private set (correction, same day), so whether the
+board shares this cap is unknown. Report every NP-series number on all bags and on in-window bags; arm comparisons are
 mostly unaffected. Source: the recall line's ABLATIONS amendment.
 
 The other recall results:
