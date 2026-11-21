@@ -71,6 +71,8 @@ from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
     Costs,
+    CountCollator,
+    CountShape,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
@@ -1428,10 +1430,11 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     `rows`: `count_edges`' (the kinetics head's isotope sub-rows)."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
-    shape = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
-    ends = pack_instances(costs, shape)
+    ragged = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
+    ends = pack_instances(costs, ragged)
+    shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
-    loader = DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
+    loader = DataLoader(CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape)), batch_size=None,
                         num_workers=cfg.workers, pin_memory=True,
                         prefetch_factor=4 if cfg.workers else None)
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)

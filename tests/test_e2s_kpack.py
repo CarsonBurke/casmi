@@ -20,6 +20,7 @@ from casmi.e2s.gpumatch import (
     _search,
     _windows,
     count_edges,
+    count_rows,
     expand,
     match,
     peak_edges,
@@ -27,6 +28,8 @@ from casmi.e2s.gpumatch import (
 from casmi.e2s.kpack import (
     COSTS,
     Costs,
+    CountCollator,
+    CountShape,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
@@ -40,8 +43,8 @@ from casmi.e2s.kpack import (
     ranges,
     runs,
     same_graphs,
-    source_rows,
     size_class,
+    source_rows,
     within,
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
@@ -220,6 +223,27 @@ def test_count_edges_per_instance(packed):
         assert 0 < widest.item() <= 16 and trimmed.item() == 0
 
 
+
+def test_count_batch_matches_the_ragged_batch(packed):
+    """A `CountShape` batch of the same instances: `count_rows` gives `expand`'s matching fields bitwise (what the
+    isotope and lattice rows read too), so the same counts, from a fraction of the bytes."""
+    store, _ = packed
+    for items in batches(packed):
+        _, rs, *_, new, _, _ = collate_both(packed, items)
+        cs = CountShape(rs)
+        ps = PackedSpectra.build(packed[1], max_peaks=64, power=0.5)
+        buf = CountCollator(store, ps, cs)(*instances(sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1]
+                                                                                     - store.atom_off[it[0]]))))["buf"]
+        b, x = expand(rs.views(new["buf"]), rs)
+        got = count_rows(cs.views(buf), cs)
+        assert set(got) <= set(b | x)
+        for k, t in got.items():
+            torch.testing.assert_close(t, (b | x)[k], rtol=0, atol=0, equal_nan=True, msg=k)
+        for c, r in zip(count_edges(cs.views(buf), cs), count_edges(rs.views(new["buf"]), rs), strict=True):
+            torch.testing.assert_close(c, r, rtol=0, atol=0)
+        assert cs.layout()[1] < rs.layout()[1] / 2
+
+
 def test_peak_edges_is_exact_inside_the_search_widening(packed):
     """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
     above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""
@@ -274,6 +298,13 @@ def test_graphed_edge_count_equals_eager(packed):
         assert trimmed.item() == 0
         widest = max(widest, w.item())
     assert counter.graph is not None and counter.widest_max.item() == widest and counter.trimmed_total.item() == 0
+    # The count's own batch, through its own graph: the same counts.
+    cs = CountShape(rs)
+    compact, collate_c = EdgeCount(cs, torch.device("cuda")), CountCollator(store, ps, cs)
+    for items in (batches(packed)[2], [(1, [3, 5]), (4, [6]), (1, [0])], batches(packed)[2], [(5, [0, 1])]):
+        ref = counter(collate(*instances(items))["buf"].cuda()).clone()
+        torch.testing.assert_close(compact(collate_c(*instances(items))["buf"].cuda()).clone(), ref, rtol=0, atol=0)
+    assert compact.graph is not None and compact.trimmed_total.item() == 0
 
 
 def test_edge_overflow_is_counted(packed):
