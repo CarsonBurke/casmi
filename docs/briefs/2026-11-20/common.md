@@ -284,3 +284,10 @@ Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't 
 - Correction to the target-architecture note: omni-full's A1 readout numbers are retracted (missing-PMI leak); the clean
   Enveda-block readout A2e (omni + explicit prior + library + formula, no c2) reads .947 vs omni-kin2 .795 and leaky
   stage 2 .956; arms that split it are queued.
+
+## Judge reads novel series better; the inverse reads familiar ones (judge, ABLATIONS 4046253; strict, series-guard v2)
+Judge v2 base R2 misses its registration overall (.275 vs .39; judge - inverse -.069 [-.100, -.039]), but the gap is
+graded by the truth's nearest training-owner Tanimoto: <.4 +.069 [-.034, +.170]; .4-.6 +.007; .6-.8 -.091; >=.8 -.106.
+Judge's own RR falls as the neighbour nears while the inverse's holds, so the inverse (and omni's donor-centred matching)
+carry a near-series channel judge lacks; origin adds little within a band. Since hidden truths are likely less familiar
+than eval's, judge is a candidate reader for novel series, read as a fusion member by band before any new judge arm.
