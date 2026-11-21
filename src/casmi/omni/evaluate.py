@@ -310,16 +310,38 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
     return cfg, net, record
 
 
-def count(out: Path, cfg: otrain.OConfig, keys: np.ndarray, log) -> dict:
+def count(out: Path, cfg: otrain.OConfig, keys: np.ndarray, log, base: Path | None = None) -> dict:
     """The edges of every (row, spectrum) the table reads (`edges.npz`), under the kinetics emission's isotope rows
-    (`train.isotope_counter`), counted once for every network that reads it."""
+    (`train.isotope_counter`), counted once for every network that reads it. `base`: a kinetics count over the same
+    store rows and spectra pack at the same window cap (build.json's "edges_base"), whose instances are taken from
+    it rather than counted again."""
     if cfg.emission != "kinetics":
         raise ValueError("the table's edges are counted under the kinetics emission's rows")
     path, done = out / "edges.npz", out / "count.json"
     if not done.exists():  # written last: a count it does not record is redone
-        res = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"), keys,
-                             replace(cfg, count_hits=COUNT_HITS), path, log, otrain.isotope_counter(torch.device("cuda")))
-        done.write_text(json.dumps(res, indent=1) + "\n")
+        edges, widest, res = np.zeros(len(keys), np.int64), 0, {"instances": len(keys)}
+        missing = np.ones(len(keys), bool)
+        if base is not None:
+            have = np.load(base)
+            assert int(have["hits"]) == COUNT_HITS, f"{base} was counted at another window cap"
+            pos = np.minimum(np.searchsorted(have["keys"], keys), len(have["keys"]) - 1)
+            missing = have["keys"][pos] != keys
+            edges[~missing] = have["edges"][pos[~missing]]
+            widest = int(have["widest"])
+            res |= {"base": str(base), "from_base": int((~missing).sum())}
+            log(f"{int((~missing).sum())} of {len(keys)} instances from {base}")
+        if missing.any():
+            part = out / "edges_new.npz"
+            res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
+                                          keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
+                                          otrain.isotope_counter(torch.device("cuda")))
+            new = np.load(part)
+            edges[missing] = new["edges"]
+            widest = max(widest, int(new["widest"]))
+        np.savez(path, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(COUNT_HITS))
+        if missing.any():
+            part.unlink()
+        done.write_text(json.dumps(res | {"widest": widest}, indent=1) + "\n")
     have = np.load(path)
     assert np.array_equal(have["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
     return json.loads((out / "count.json").read_text())
@@ -339,9 +361,11 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
     queries = pl.read_parquet(out / "queries.parquet")
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
-    counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
+    build = json.loads((out / "build.json").read_text())
+    base = build.get("edges_base")
+    counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, Path(base) if base else None)
     # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
-    store = json.loads((out / "build.json").read_text()).get("store")
+    store = build.get("store")
     raw_peaks = odata.store_peak_counts(spectra, Path(store) if store else None)
     reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", raw_peaks)
     log(f"{len(rs.cell)} cells; layout {reader.layout}")

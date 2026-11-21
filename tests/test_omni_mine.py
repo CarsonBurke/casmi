@@ -82,7 +82,13 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
     assert q0["row"].to_list() == [10, 100, 101, 102, 200, 201, 300, 301, 302, 303]
     assert q0["is_true"].to_list() == [True] + [False] * 9 and t["ok"].all() and t.height == 20
     assert pl.read_parquet(d / "queries.parquet").columns == ["qid", "spectra"]
-    assert (d / "packed").resolve() == (dest / "packed").resolve() and "store" in json.loads((d / "build.json").read_text())
+    build = json.loads((d / "build.json").read_text())
+    assert (d / "packed").resolve() == (dest / "packed").resolve() and "store" in build and "edges_base" not in build
+    assert build["instances"] == 10 * 2 + 10 * 1  # each query's rows through each of its spectra
+    d = table(out, dest, tmp_path / "spec", "t1", members=1, per_query=1, edges_base=tmp_path / "e.npz")
+    build = json.loads((d / "build.json").read_text())
+    assert pl.read_parquet(d / "queries.parquet")["spectra"].to_list() == [[1]] and build["instances"] == 10
+    assert build["edges_base"] == str(tmp_path / "e.npz")
 
 
 def test_tanimoto_max_over_uint64_words():

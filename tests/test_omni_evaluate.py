@@ -219,3 +219,19 @@ def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monke
     assert ev.w1_view(cache)[0]["qid"].to_list() == [1] and len(built) == 1
     files["SERVED"].write_bytes(b"other")
     assert ev.w1_view(cache)[0]["qid"].to_list() == [2]
+
+
+def test_count_takes_every_instance_its_base_holds(tmp_path):
+    """A table whose instances a base count holds (build.json's edges_base) counts none again: its edges are the
+    base's, aligned to its own keys, at the base's widest window."""
+    from types import SimpleNamespace
+
+    from casmi.omni.evaluate import COUNT_HITS, count
+
+    base = tmp_path / "base.npz"
+    np.savez(base, keys=np.array([1, 3, 5, 7, 9]), edges=np.array([10, 30, 50, 70, 90]), widest=np.int64(4),
+             hits=np.int64(COUNT_HITS))
+    res = count(tmp_path, SimpleNamespace(emission="kinetics"), np.array([3, 7, 9]), print, base)
+    z = np.load(tmp_path / "edges.npz")
+    assert z["keys"].tolist() == [3, 7, 9] and z["edges"].tolist() == [30, 70, 90] and int(z["widest"]) == 4
+    assert res["from_base"] == 3 and res["widest"] == 4 and "count" not in res

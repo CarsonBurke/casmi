@@ -347,15 +347,19 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     return summary
 
 
-def table(out: Path, dest: Path, spectra: Path, name: str) -> Path:
+def table(out: Path, dest: Path, spectra: Path, name: str, members: int = MEMBERS, per_query: int = SPECTRA,
+          edges_base: Path | None = None) -> Path:
     """A scoring directory `out`/`name` over the store at `dest` and the spectra pack of the groups directory
-    `spectra`: per query its truth, then every featurised candidate of its group."""
+    `spectra`: per query its truth, then every featurised candidate of its group. Of the draw's queries, each
+    group's first `members`, each read through its first `per_query` spectra. `edges_base`: a kinetics count over
+    kgroups' rows on that spectra pack (`evaluate.count`), so only the sampled rows' instances are counted."""
     from casmi.spectra import SpectrumStore
 
     d = out / name
     d.mkdir()
     pool = pl.read_parquet(dest / "pool.parquet").filter("featurised")
-    q = pl.read_parquet(out / "queries.parquet")
+    q = (pl.read_parquet(out / "queries.parquet").filter(pl.int_range(pl.len()).over("group") < members)
+         .with_columns(pl.col("spectra").list.head(per_query)))
     truth = q.select("qid", "group", cand=pl.lit(-1, pl.Int64), row="truth_row", ik14=pl.lit(""),
                      is_true=pl.lit(True))
     rest = q.select("qid", "group").join(pool.select("group", "cand", "row", ik14="key"), on="group").with_columns(
@@ -365,8 +369,11 @@ def table(out: Path, dest: Path, spectra: Path, name: str) -> Path:
     q.select("qid", "spectra").write_parquet(d / "queries.parquet")
     (d / "packed").symlink_to((dest / "packed").resolve(), target_is_directory=True)
     (d / "spectra").symlink_to((spectra / "spectra").resolve(), target_is_directory=True)
-    (d / "build.json").write_text(json.dumps({"store": str(SpectrumStore().path), "rows": t.height,
-                                              "queries": q.height, "spectra": str(spectra)}, indent=1) + "\n")
+    build = {"store": str(SpectrumStore().path), "rows": t.height, "queries": q.height, "spectra": str(spectra),
+             "instances": int(t.group_by("qid").len().join(q.select("qid", s=pl.col("spectra").list.len()), on="qid")
+                              .select(pl.col("len") * pl.col("s")).sum().item()),
+             "members": members, "per_query": per_query} | ({"edges_base": str(edges_base)} if edges_base else {})
+    (d / "build.json").write_text(json.dumps(build, indent=1) + "\n")
     return d
 
 
@@ -455,6 +462,7 @@ def main() -> None:
     ap.add_argument("--members", type=int, default=MEMBERS)
     ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
+    ap.add_argument("--edges-base", type=Path, help="table: a kinetics count over kgroups' rows on --spectra's pack")
     ap.add_argument("--workers", type=int, default=6)
     a = ap.parse_args()
     if a.stage == "draw":
@@ -462,7 +470,7 @@ def main() -> None:
     elif a.stage == "store":
         store(a.out, a.store, a.groups, workers=a.workers)
     elif a.stage == "table":
-        print(table(a.out, a.store, a.spectra, a.name))
+        print(table(a.out, a.store, a.spectra, a.name, a.members, a.spectra_per_query, a.edges_base))
     else:
         lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share)
 
