@@ -22693,7 +22693,7 @@ NP-series QTOF read exists for these refits.
 ### 2026-11-21 · kaggle: pre-registered public-board prediction for casmi-w1-writer v5 (S2o-nbL bundle), against .510 · CPU only, written before the commit run's score is visible
 
 `scripts/kaggle/prereg_bundle.py`; outputs `data/tmp/kaggle_20261121/prereg_bundle/` (`prereg.json`, `parts.csv`,
-`cells.csv`). Written about 22:10 UTC on 2026-11-21. The v5 commit run was still queued; nothing scored.
+`cells.csv`). Written 21:35 UTC on 2026-11-21. The v5 commit run was still queued; nothing scored.
 
 **Prediction: public .516, 90% interval .49–.55** (Δ against .510: +.006 [−.02, +.04]). The board's paired SD
 for this change is .017 (30% of queries touched), so one submission resolves about ±.027. The expected gain sits
