@@ -600,11 +600,12 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         log(f"{path}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; layout {reader.layout}")
         setup = time.monotonic() - n0
         for read in (r for r in reads if (r.path, r.kin) == (path, kin)):
-            g0 = time.monotonic()
+            g0, c0 = time.monotonic(), otrain.compile_record()
             torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
             reader.graphs(net, lambda: handle, read.amp)
             otrain.prewarm(reader.warm_inputs())
-            graphs = time.monotonic() - g0
+            graphs, compiled = time.monotonic() - g0, otrain.compile_record(c0)
+            log(f"{read.name}: graphs {graphs:.1f} s, compile {json.dumps(compiled)}")
             if without_inverse and net.inverse is None:
                 raise ValueError(f"{path}: its network has no J to drop")
             for drop in (False, True) if without_inverse else (False,):
@@ -621,9 +622,10 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
                                "loader_wait": r["loader_wait_s"]}
                     name = f"{read.name}-noJ" if drop else read.name
                     write_read(out, name, t, queries, sets[str(out)][0], r, reader, cfg,
-                               record | ({"inverse_dropped": True} if drop else {}), counted[out], seconds,
-                               [str(o) for o in outs], log)
+                               record | {"compile": compiled} | ({"inverse_dropped": True} if drop else {}),
+                               counted[out], seconds, [str(o) for o in outs], log)
                     graphs = setup = 0.0  # paid once, recorded on the first table read
+                    compiled = {}
                 if kept is not None:
                     with torch.no_grad():
                         net.inverse.out.weight.copy_(kept[0])

@@ -307,6 +307,46 @@ def test_graphed_edge_count_equals_eager(packed):
     assert compact.graph is not None and compact.trimmed_total.item() == 0
 
 
+def test_wider_match_windows_match_the_same_edges_in_the_same_order(packed):
+    """`RaggedModel` rounds its window rows up to a size class (a graph constant shared across datasets): rows past
+    a window's end match nothing, so every field, padding and order included, is the narrower windows' own."""
+    for items in batches(packed):
+        _, rs, _, _, new, _, _ = collate_both(packed, items)
+        assert [RaggedModel(torch.nn.Identity(), rs, h).hits for h in (4, 8, 13, 20)] == [4, 8, 16, 24]
+        b, x = expand(rs.views(new["buf"]), rs)
+        narrow, wide = match(b | x, rs.edges, 4), match(b | x, rs.edges, 11)
+        assert narrow[1]["hit_overflow"].item() == 0 and narrow[1]["edges"].item() > 0
+        for k, t in narrow[0].items():
+            torch.testing.assert_close(wide[0][k], t, rtol=0, atol=0, msg=k)
+        assert all(wide[1][k].item() == t.item() for k, t in narrow[1].items())
+
+
+def test_canonical_shapes_are_size_classes_at_or_above_the_fitted():
+    """`canonical`: each snapped capacity (and the units) the least size class at or above the fitted, a multiple of
+    64; what it does not snap kept; a canonical shape its own canonical shape."""
+    from dataclasses import fields, replace
+
+    from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, canonical
+    from casmi.e2s.ktrain import KShape
+
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        caps = {f.name: int(rng.integers(1, 3_000_000)) for f in fields(RaggedShape) if f.type in ("int", int)}
+        sh = KShape(**caps | {"units": int(rng.integers(1, 200))})
+        for dims in ((), READ_SNAPPED):
+            got = canonical(sh, dims) if dims else canonical(sh)
+            snapped = dims or ("mols", "bonds", "formulas", "uspectra", "upeaks", "spectra", "item_rows", "peaks", "edges")
+            assert got.units == size_class(sh.units, SIZE_BITS["units"])
+            for f in fields(sh):
+                x, y = getattr(sh, f.name), getattr(got, f.name)
+                if f.name in snapped:
+                    assert y >= x and y % 64 == 0 and y == -(-size_class(x, SIZE_BITS[f.name]) // 64) * 64, f.name
+                elif f.name != "units":
+                    assert y == x, f.name
+            assert canonical(got, dims or snapped) == got
+    assert canonical(replace(KShape(**dict.fromkeys(caps, 64)), units=0)).units == 0
+
+
 def test_edge_overflow_is_counted(packed):
     items = batches(packed)[0]
     _, rs, a, _, new, _, _ = collate_both(packed, items)

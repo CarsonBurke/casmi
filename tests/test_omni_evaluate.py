@@ -80,9 +80,9 @@ def test_read_cells_are_rows_against_their_querys_spectra():
     assert [spectra[int(qq)] for qq in c.query] == [[1, 2], [1, 2], [5]]
 
 
-def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
-    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
-    the layout fitted without a GPU."""
+def toy_tables(toy, tmp_path):  # noqa: F811
+    """Two toy tables (`toy` store): three queries (one longer than a unit's columns), and the later two alone; per
+    table its cells and its (read set, edges, raw peaks), and the config."""
     store, ps, _, _ = toy
     spec = {0: [0, 2], 1: [1], 2: [2, 3]}
     rows = {0: [0, 1], 1: [2, 3, 4, 0, 5, 1, 3, 2, 4, 5], 2: [1]}
@@ -92,12 +92,20 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
     rs = odata.QueryReadSet("table", store, ps, cells, cfg.cands)
     keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
     np.savez(tmp_path / "edges.npz", keys=keys, edges=np.full(len(keys), 3, np.int32))
-    # A second table: the first's later queries alone, read beside it under the one shape family.
     part = odata.QueryCells.of_terms(*(np.array(x, np.int64) for x in zip(*(x for x in terms if x[1] > 0), strict=True)))
     other = odata.QueryReadSet("part", store, ps, part, cfg.cands)
     edges = tmp_path / "edges.npz"
-    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {"table": (rs, edges, None), "part": (other, edges, None)})
+    return cfg, {"table": (cells, (rs, edges, None)), "part": (part, (other, edges, None))}
+
+
+def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
+    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
+    a second table, the first's later queries alone, read beside it under the one shape family; the layout fitted
+    without a GPU."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
     assert reader.raw_peaks_of("part") is None
+    (cells, (rs, _, _)), (part, (other, _, _)) = tables["table"], tables["part"]
     for rs_, ids in ((rs, cells.cell), (other, part.cell)):
         seen = np.concatenate([rs_.cells_of(b)[0] for b in range(len(rs_.ends))])
         assert np.sort(seen).tolist() == np.sort(ids).tolist()
@@ -106,6 +114,35 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
             _, pos = rs_.cells_of(b)
             a, e = rs_.batch(b)
             assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * rs_.cands
+
+
+def test_table_reader_lays_the_fitted_batches_out_in_size_classes(toy, tmp_path, monkeypatch):  # noqa: F811
+    """`QueryLayout._fit` packs under the fitted shape and lays the batches out in its size classes
+    (`kpack.canonical`): the batches and their cells are the fitted layout's (bits past any count: each value its
+    own class), each shape's snapped capacities, token rows and chunks a size class at or above the fitted, and
+    each batch in a shape that holds it."""
+    from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, size_class
+
+    cfg, tables = toy_tables(toy, tmp_path)
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    snapped = {n: (rs.ends.copy(), rs.buckets.copy()) for n, (_, (rs, _, _)) in tables.items()}
+    for d in SIZE_BITS:
+        monkeypatch.setitem(SIZE_BITS, d, 63)
+    cfg, tables = toy_tables(toy, tmp_path)
+    fitted = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    monkeypatch.undo()
+    for n, (_, (rs, _, _)) in tables.items():
+        assert snapped[n][0].tolist() == rs.ends.tolist()
+        for b, k in enumerate(snapped[n][1].tolist()):  # raises past any capacity
+            odata.QueryReadCollator(rs.store, rs.spectra, reader.shapes[k], None)(rs, b)
+    top = fitted.shapes[-1]
+    for sh in reader.shapes:
+        for d in (*READ_SNAPPED, "units"):
+            x = getattr(sh, d)
+            assert x >= getattr(top, d) and size_class(x, SIZE_BITS[d]) <= x + 63, (d, x)
+        assert size_class(sh.rows, SIZE_BITS["rows"]) == sh.rows and size_class(sh.chunks, SIZE_BITS["chunks"]) == sh.chunks
+        assert sh.atoms == sh.rows * sh.row_len and sh.queries == fitted.shapes[0].queries
+    assert max(sh.rows for sh in reader.shapes) >= top.rows and max(sh.chunks for sh in reader.shapes) >= top.chunks
 
 
 @pytest.mark.parametrize(("spec", "want"), [

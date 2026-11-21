@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -672,6 +672,34 @@ def size_class(x, bits: int):
     step = np.left_shift(np.int64(1), np.maximum(np.frexp(a)[1] - bits, 0))  # frexp's exponent: the bit length
     out = -(-a // step) * step
     return int(out) if out.ndim == 0 else out
+
+
+# Significant binary digits each fitted capacity of a static shape keeps (`size_class`, `canonical`): finer where
+# padding costs a step, coarser where it is free or the fitted values scatter across datasets. Measured (job 20920,
+# the omni plan's first bucket, each group grown 20%): the instance side (spectra, item rows, peaks, edges) .45 ms a
+# step per 1%, token rows ~.12, chunks ~.1, the rest (molecules, bonds, formulas, the query slots and their peaks)
+# within the noise (+-.1). Fragments, pair codes and pairs are a read's alone (a training plan derives the first two
+# from its chunks and rows and budgets the third); `hits` is the match's window rows (`gpumatch.RaggedModel`), `lattice`
+# a lattice read's cells a batch (`omni.train.OmniReader`).
+SIZE_BITS = {"mols": 3, "bonds": 3, "formulas": 3, "uspectra": 2, "upeaks": 2, "queries": 2, "units": 3, "spectra": 4,
+             "item_rows": 4, "peaks": 4, "edges": 4, "rows": 3, "chunks": 4, "frags": 4, "codes": 4, "pairs": 4,
+             "hits": 2, "lattice": 3}
+# The capacities every canonical shape snaps (`canonical`); a read's add `READ_SNAPPED`'s.
+SNAPPED = ("mols", "bonds", "formulas", "uspectra", "upeaks", "spectra", "item_rows", "peaks", "edges")
+READ_SNAPPED = (*SNAPPED, "frags", "codes", "pairs")
+
+
+def canonical(sh, dims: tuple[str, ...] = SNAPPED):
+    """`sh` (a `RaggedShape`) with capacities `dims` and, where it has any, its units rounded up to their size classes
+    (`SIZE_BITS`; counts kept the multiples of 64 `RaggedShape.from_caps` makes them). Every compiled graph bakes its
+    shape in, so a shape fitted to its data alone compiles anew for each dataset; snapped, the datasets whose fits
+    differ by a little lay their batches out in one shape and share its graphs from the persistent caches. Pack under
+    the fitted shape and lay out in this one: the batches are the fitted ones, only their padding grows (inert). Not
+    the token rows and fragment chunks (the atoms they hold), which a fit sets per bucket (`size_class` of the
+    batches' needs, then `ktrain.bucket_caps`)."""
+    snap = lambda d: size_class(getattr(sh, d), SIZE_BITS[d])  # noqa: E731
+    units = {"units": snap("units")} if getattr(sh, "units", 0) else {}
+    return replace(sh, **units, **{d: -(-snap(d) // 64) * 64 for d in dims})
 
 
 def fit_caps(totals: np.ndarray, single: np.ndarray, budget_dim: int, budget: int, quantile: float) -> np.ndarray:

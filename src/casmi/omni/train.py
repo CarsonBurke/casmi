@@ -99,7 +99,7 @@ from casmi.batchring import BatchRing
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
 from casmi.e2s import kread, ktrain
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, PackedSpectra, PackedStore, canonical, size_class
 from casmi.e2s.ktrain import (
     CostTables,
     Groups,
@@ -793,7 +793,8 @@ class OmniReader(Reader):
                 n = (s1 if name.startswith("s1") else kg)(rs.i_mol, rs.i_spec)
                 per = np.add.reduceat(n, np.r_[0, rs.ends[:-1]]) if len(rs.ends) else np.zeros(0, np.int64)
                 for b, x in zip(rs.buckets.tolist(), per.tolist(), strict=True):
-                    caps[b] = max(caps[b], -(-int(max(x, 1)) // 64) * 64)
+                    caps[b] = max(caps[b], int(max(x, 1)))
+            caps = [-(-size_class(c, SIZE_BITS["lattice"]) // 64) * 64 if c else 0 for c in caps]  # as `canonical`
             self.layout["lattice"] = caps
         sample = kg.sample if cfg.lattice else OmniShape.lattice_sample
         if cfg.lattice:
@@ -870,29 +871,31 @@ class QueryLayout:
 
     def _fit(self, cfg: OConfig) -> None:
         """One unit shape over every set (`ktrain.stream_caps` at `eval_pairs`; the token rows any one unit needs),
-        each set packed under it, then `read_shapes` shapes bucketed by fragment chunks (`Reader`'s)."""
+        each set packed under it, then `read_shapes` shapes bucketed by fragment chunks (`Reader`'s). The batches are
+        packed under the fitted shape and laid out in its size classes (`kpack.canonical`; each bucket's chunks and
+        rows `size_class`es of its batches' needs), so read sets whose fits differ by a little (another fold, a
+        rebuilt table, a sibling arm's) compile the same graphs and reuse them from the caches."""
         up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
         caps = np.maximum.reduce([stream_caps(self.cts[n], [rs.parts()], cfg.eval_pairs, cfg.shape_quantile)
                                   for n, rs in self.qsets.items()])
         units = int(caps[-1])
-        shape = OmniShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, units=units, cands=cfg.cands,
-                                    members=1, queries=up(units) if cfg.query else 0,
-                                    raw_peaks=cfg.emission == "kinetics")
+        fitted = OmniShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, units=units, cands=cfg.cands,
+                                     members=1, queries=up(units) if cfg.query else 0,
+                                     raw_peaks=cfg.emission == "kinetics")
         rows = max(odata.unit_rows_of(rs.row, rs.u_off, self.cts[n], cfg.row_len) for n, rs in self.qsets.items())
-        if rows > shape.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
-            shape = replace(shape, rows=rows, atoms=rows * cfg.row_len, chunks=shape.chunks + rows - shape.rows)
-        self.shape = shape
+        if rows > fitted.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
+            fitted = replace(fitted, rows=rows, atoms=rows * cfg.row_len, chunks=fitted.chunks + rows - fitted.rows)
         need = {}
         for n, rs in self.qsets.items():
             ct = self.cts[n]
-            ends, _, over = pack_items(ct, *rs.parts(), shape.unit_limits(), shape.rows, cfg.row_len)
+            ends, _, over = pack_items(ct, *rs.parts(), fitted.unit_limits(), fitted.rows, cfg.row_len)
             assert not over.any(), f"a unit of read set {n} alone exceeds the read shape"
             rs.ends = ends
             nu = len(rs)
             z = np.zeros(0, np.int64)
             need[n] = ktrain._combined_layout(np.zeros(len(ends), np.int64), z, ends, np.arange(nu), np.arange(nu),
                                               rs.u_off, rs.row, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
-                                              shape.rows + 64)
+                                              fitted.rows + 64)
             assert (need[n][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
         # Slots are per (query, spectrum) (`data.write_slots`), the packer's spectra distinct ones: the shape holds
         # the most any batch needs of either.
@@ -906,17 +909,21 @@ class QueryLayout:
                 key = np.unique((uq << 32) | rs.i_spec[ia:ie]) if cfg.query else np.unique(rs.i_spec[ia:ie])
                 sp = key & 0xFFFFFFFF
                 slots, peaks = max(slots, len(sp)), max(peaks, int(npk[sp].sum()))
-        if slots > shape.uspectra or peaks > shape.upeaks:
-            shape = replace(shape, uspectra=max(shape.uspectra, -(-slots // 64) * 64),
-                            upeaks=max(shape.upeaks, -(-peaks // 256) * 256))
-        every = np.concatenate(list(need.values()))
-        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every[:, 1])
+        shape = canonical(replace(fitted, uspectra=max(fitted.uspectra, slots), upeaks=max(fitted.upeaks, peaks)),
+                          READ_SNAPPED)
+        if cfg.query:
+            shape = replace(shape, queries=up(size_class(shape.units, SIZE_BITS["queries"])))
+        self.shape = shape
+        classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
+        every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
+        chunks = bucket_caps(every_class, cfg.read_shapes)
+        bucket = np.searchsorted(chunks, every_class)
         self.shapes = tuple(replace(shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+            chunks, (size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"]) for b in range(len(chunks))),
+            strict=True))
         for n, rs in self.qsets.items():
-            rs.buckets = np.searchsorted(chunks, need[n][:, 1])
-        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": units,
+            rs.buckets = np.searchsorted(chunks, classed[n])
+        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": shape.units,
                        "batches": {n: len(rs.ends) for n, rs in self.qsets.items()},
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean())}
 
@@ -2493,9 +2500,11 @@ def profile_graph(run: Run, phase_steps: tuple[int, int], with_rank: bool, repla
 
 
 # Dynamo's compile stages a record keeps (`compile_times`' names): the whole compile, tracing, AOTAutograd (which
-# a cache hit skips into), inductor's lowering and its kernels' compile, the guards.
+# a cache hit skips into), inductor's lowering and its kernels' compile, the guards, and the kernels' autotuning
+# (Triton configs benchmarked on their first run, after the compile: outside "total").
 COMPILE_STAGES = {"total": "_compile.compile_inner", "trace": "bytecode_tracing", "aot": "create_aot_dispatcher_function",
-                  "inductor": "compile_fx_inner", "kernels": "async_compile.wait", "guards": "build_guards"}
+                  "inductor": "compile_fx_inner", "kernels": "async_compile.wait", "guards": "build_guards",
+                  "autotune": "CachingAutotuner.benchmark_all_configs"}
 
 
 class _Above(logging.Handler):
@@ -2543,17 +2552,21 @@ class _Bypasses(logging.Handler):
         return mine[0]
 
 
-def compile_record() -> dict:
+def compile_record(since: dict | None = None) -> dict:
     """The process's compiles so far: seconds by compile stage (Dynamo's `compile_times`, summed over calls) and
-    the persistent caches' hits and misses (inductor's FX graph cache, AOTAutograd's), which a warm start reads."""
+    the persistent caches' hits and misses (inductor's FX graph cache, AOTAutograd's), which a warm start reads.
+    `since`: an earlier record, for the compiles between the two alone (a process that compiles several networks)."""
     from torch._dynamo.utils import compile_times, counters
 
     names, values = compile_times(repr="csv", aggregate=True)
     seconds = dict(zip(names, map(float, values), strict=True))
     caches = {k: v for k, v in (*counters["inductor"].items(), *counters["aot_autograd"].items())
               if k.startswith(("fxgraph_cache", "autograd_cache"))}
-    return {"seconds": {k: seconds[n] for k, n in COMPILE_STAGES.items() if n in seconds}, "caches": caches,
-            "aot_bypass_reasons": dict(_Bypasses.installed().reasons)}
+    out = {"seconds": {k: seconds[n] for k, n in COMPILE_STAGES.items() if n in seconds}, "caches": caches,
+           "aot_bypass_reasons": dict(_Bypasses.installed().reasons)}
+    if since is not None:
+        out = {part: {k: d for k, v in now.items() if (d := v - since[part].get(k, 0))} for part, now in out.items()}
+    return out
 
 
 def profile_reads(cfg: OConfig, inp: Inputs, run: Run, *, cache_only: bool = False) -> dict:
