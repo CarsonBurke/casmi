@@ -200,6 +200,9 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
                           "seed_np_likeness": 0.0, "seed_organisms": 0, "seed_literature": 0}).with_row_index(
         "seed").with_columns(seed_row=pl.lit(-1, pl.Int64))
     monkeypatch.setattr(build, "edit_seeds", lambda: seeds)
+    monkeypatch.setattr(build, "EDIT_SLICE", 1)  # every task its own slice: the edit's part streams from several
+    monkeypatch.setattr("casmi.generate.pipeline.EDIT_CACHE", tmp_path / "cache/edits")
+    monkeypatch.setattr("casmi.generate.pipeline.IDENTITY_CACHE", tmp_path / "cache/identities")
     monkeypatch.setattr(build, "c3_exclusions", lambda out, s, w: pl.DataFrame(
         {"qid": [], "seed": []}, schema={"qid": pl.Int64, "seed": pl.UInt32}).write_parquet(
         out / "edits/c3_excluded.parquet") or 0)

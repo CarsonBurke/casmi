@@ -660,14 +660,28 @@ def build_edits(out: Path, workers: int) -> dict:
             reached = seeds[used].select("seed", "seed_smiles")
             tasks = reached.select("seed_smiles").unique().sort("seed_smiles").with_columns(
                 task=pl.concat_str(pl.lit(str(e)), pl.col("seed_smiles"), separator="\t"))
-            done = pl.concat([
-                cached_values(EDIT_CACHE, tasks["task"][i:i + EDIT_SLICE].to_list(), _products,
-                              {"products": pl.List(pl.String)}, workers, chunk=64, key="task")
-                for i in range(0, max(tasks.height, 1), EDIT_SLICE)])  # an edit no bag reaches: one empty call
-            prod = (tasks.join(done, on="task").select("seed_smiles", pl.col("products").alias("smiles"))
-                    .explode("smiles", empty_as_null=True))
-            write_part(reached.join(prod, on="seed_smiles").select(
-                pl.col("seed").cast(pl.UInt32), pl.lit(e, pl.UInt8).alias("edit"), "smiles"), part)
+            # One slice's products in memory at a time (a move edit's whole output is several GB of strings): each
+            # slice's routes go to their own file, streamed into the edit's part at the end.
+            slices = tmp / f"edit_{e:02d}.slices"
+            slices.mkdir(exist_ok=True)
+            for i in range(0, max(tasks.height, 1), EDIT_SLICE):  # an edit no bag reaches: one empty call
+                piece = slices / f"{i:09d}.parquet"
+                if piece.exists():
+                    continue
+                t = tasks.slice(i, EDIT_SLICE)
+                done = cached_values(EDIT_CACHE, t["task"].to_list(), _products, {"products": pl.List(pl.String)},
+                                     workers, chunk=64, key="task")
+                prod = (t.join(done, on="task").select("seed_smiles", pl.col("products").alias("smiles"))
+                        .explode("smiles", empty_as_null=True))
+                write_part(reached.join(prod, on="seed_smiles").select(
+                    pl.col("seed").cast(pl.UInt32), pl.lit(e, pl.UInt8).alias("edit"), "smiles"), piece)
+                del done, prod
+            staging = part.with_name(f".{part.name}.tmp")
+            pl.scan_parquet(sorted(slices.glob("*.parquet"))).sink_parquet(staging)
+            staging.rename(part)
+            for f in slices.iterdir():
+                f.unlink()
+            slices.rmdir()
         n = pl.scan_parquet(part).select(pl.len(), pl.col("smiles").null_count()).collect().row(0)
         report["edits"][edit.name] = {"seeds_reached": int(len(used)), "route_rows": n[0], "unproductive": n[1]}
         print(f"edit {e} {edit.name}: {len(used)} seeds, {n[0]} rows", flush=True)
@@ -739,14 +753,27 @@ def build_edits(out: Path, workers: int) -> dict:
     con.execute(f"""COPY (SELECT r.edit, r.seed, p.product FROM read_parquet('{parts}') r
                  JOIN read_parquet('{names}') p USING (smiles) ORDER BY r.edit, r.seed, p.product)
                  TO '{tmp / "routes.parquet"}' (FORMAT parquet)""")
-    routes = pl.read_parquet(tmp / "routes.parquet")
     # The route table as CSR over (edit, seed): seed s's products under edit e are
-    # route_product[off[e * n_seeds + s] : off[e * n_seeds + s + 1]].
-    flat = routes["edit"].to_numpy().astype(np.int64) * seeds.height + routes["seed"].to_numpy()
-    np.save(d / "route_off.npy", np.searchsorted(flat, np.arange(len(EDITS) * seeds.height + 1)).astype(np.int64))
-    np.save(d / "route_product.npy", routes["product"].to_numpy().astype(np.uint32))
-    n_routes = routes.height
-    del routes, flat
+    # route_product[off[e * n_seeds + s] : off[e * n_seeds + s + 1]]. Offsets from per-(edit, seed) counts, products
+    # copied a record batch at a time: no step holds the table.
+    counts = con.execute(f"SELECT edit, seed, count(*) AS n FROM read_parquet('{tmp / 'routes.parquet'}') "
+                         "GROUP BY edit, seed").pl()
+    flat = counts["edit"].to_numpy().astype(np.int64) * seeds.height + counts["seed"].to_numpy().astype(np.int64)
+    off = np.zeros(len(EDITS) * seeds.height + 1, np.int64)
+    np.add.at(off, flat + 1, counts["n"].to_numpy())
+    np.cumsum(off, out=off)
+    np.save(d / "route_off.npy", off)
+    n_routes = int(off[-1])
+    del counts, flat
+    product = open_memmap(d / "route_product.npy", "w+", np.uint32, (n_routes,))
+    at = 0
+    for batch in pq.ParquetFile(tmp / "routes.parquet").iter_batches(columns=["product"], batch_size=1 << 22):
+        product[at:at + batch.num_rows] = batch.column(0).to_numpy()
+        at += batch.num_rows
+    if at != n_routes:
+        raise ValueError(f"routes.parquet holds {at} routes, its counts {n_routes}")
+    product.flush()
+    del product
     report["c3_seed_exclusions"] = c3_exclusions(out, seeds, workers)
     ik14 = np.load(d / "product_ik14.npy", mmap_mode="r")
     cat = np.load(d / "product_cat_row.npy", mmap_mode="r")
