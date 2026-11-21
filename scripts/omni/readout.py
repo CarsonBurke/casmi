@@ -68,8 +68,8 @@ from casmi.queries import read_queries  # noqa: E402
 DATA = M / "data"
 S2 = DATA / "tmp/anatomy_20261120/s2"
 # Omni's all-formula read: W1's truth-formula table and its complement (`casmi.omni.evaluate build --complement`).
-# Later tables take precedence: w1-fix re-reads the W1 table's rows of the 49 queries that table read through fewer
-# spectra (an older filter) than the rest of their lists.
+# Later tables take precedence: w1-fix re-reads the rows of both that were read through spectra other than their
+# query's current set (376 queries; among them the 49 whose truth-formula rows W1 read through an older filter).
 OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest", DATA / "e2s/omni/w1-fix")
 REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
 CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
