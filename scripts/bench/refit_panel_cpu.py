@@ -77,7 +77,7 @@ def attach(args, out: Path) -> dict:
         metrics = json.loads(manifest.read_text())
         if (metrics["roster"], metrics["donors"], metrics["part"]) != (binding["roster"], binding["donors"], part):
             raise ValueError("an inverse score slice addresses another roster")
-        if any(origin[k] != metrics[k] for k in ("checkpoint", "scorer")):
+        if any(origin.get(k) != metrics.get(k) for k in ("checkpoint", "scorer", "runtime")):
             raise ValueError("the held inverse slice used different weights or code from the ranker fit")
         scored = root / "inverse.parquet"
         w1.require_file(scored, metrics["outputs"][scored.name])
@@ -92,6 +92,7 @@ def attach(args, out: Path) -> dict:
     rows = pl.concat(tables) if tables else keys.select(w1.KEYS)
     rows.sink_parquet(out / "inverse.parquet", maintain_order=True)
     return {"scored_rows": next_row, "checkpoint": origin["checkpoint"], "scorer": origin["scorer"],
+            "runtime": origin.get("runtime"),
             "plan": w1.digest(plan), "slices": parts}
 
 

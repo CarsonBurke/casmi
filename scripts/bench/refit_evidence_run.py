@@ -23,14 +23,15 @@ COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
-def scoped(module: str, *args, gpu: bool = False, memory_max: str = "6G") -> list[str]:
+def scoped(module: str, *args, gpu: bool = False, memory_max: str = "6G",
+           source: Path = ROOT / "src") -> list[str]:
     target = 10 if gpu else 19
     scope = ["systemd-run", "--user", "--scope"]
     if not gpu:
         scope.extend(("--property=CPUWeight=idle", "--property=IOWeight=1",
                       f"--property=MemoryMax={memory_max}", "--property=MemorySwapMax=0"))
     return [*scope, "env",
-            f"PYTHONPATH={ROOT / 'src'}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
+            f"PYTHONPATH={source}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
             *(f"{name}={path}" for name, path in COMPILER_ENV.items()),
             sys.executable, str(Path(__file__).with_name("run_priority.py")), str(target),
@@ -43,12 +44,19 @@ def stage(command: list[str], out: Path) -> None:
 
 
 def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path,
-              spectra: Path | None = None, label: str | None = None) -> dict:
+              spectra: Path | None = None, label: str | None = None, *,
+              prepared_fit: Path | None = None) -> dict:
     record = root / "leases" / f"{idx:04d}.json"
     if (out / "manifest.json").exists() and not record.exists():
         raise ValueError("signed inverse output has no lease receipt")
+    runtime = receipt.file_digest(prepared_fit / "manifest.json") if prepared_fit else None
+    checkpoint_id = receipt.file_digest(checkpoint)
+    pack_id = receipt.file_digest(pack / "manifest.json")
+    source = prepared_fit / "runtime/src" if prepared_fit else ROOT / "src"
     command = scoped("scripts.bench.refit_inverse_scores", "read", "--data", data, "--pack", pack,
-                     "--checkpoint", checkpoint, "--out", out, gpu=True)
+                     "--checkpoint", checkpoint, "--out", out, gpu=True, source=source)
+    if prepared_fit is not None:
+        command.extend(["--prepared-fit", str(prepared_fit)])
     if spectra is not None:
         command.extend(["--spectra", str(spectra)])
     bound = round(65 + 35e-6 * part["pairs"])
@@ -56,28 +64,41 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         raise ValueError("inverse scoring part exceeds the maximum lease")
     if record.exists():
         saved = json.loads(record.read_text())
+        if saved.get("runtime") != runtime:
+            raise ValueError("inverse lease was bound to a different scoring runtime")
         job = saved["job"]
     else:
         uid = os.getuid()
         job_name = f"casmi-bench-clean-{label or root.name}-inv-{idx:04d}"
         plan_id = receipt.file_digest(root / "plan/manifest.json")["sha256"]
-        model_id = receipt.file_digest(checkpoint)["sha256"]
+        key = f"{job_name}-{plan_id[:16]}-{checkpoint_id['sha256'][:16]}"
+        if runtime is not None:
+            key += f"-{runtime['sha256'][:16]}"
         made = subprocess.check_output([
-            "mlq", "--idempotency-key", f"{job_name}-{plan_id[:16]}-{model_id[:16]}", "submit", "--json",
+            "mlq", "--idempotency-key", key, "submit", "--json",
             "--name", job_name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "2", "--cwd", str(ROOT),
             "--time-limit", f"{bound}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
         ], text=True)
         job = int(json.loads(made)["id"])
-        receipt.write(record, {"part": part, "job": job, "limit_s": bound})
+        receipt.write(record, {"part": part, "job": job, "limit_s": bound, "runtime": runtime})
     completed = out / "manifest.json"
     if not completed.exists():
         finished = subprocess.run(["mlq", "follow", str(job)], check=False)
         if not completed.exists():
             finished.check_returncode()
             raise RuntimeError(f"job {job} exited before publishing signed inverse scores")
+    actual = json.loads(completed.read_text())
+    expected = {"runtime": runtime, "checkpoint": checkpoint_id, "pack": pack_id, "part": part}
+    if any(actual.get(name) != value for name, value in expected.items()):
+        raise ValueError(f"inverse job {job} published an unexpected score manifest: {completed}")
     measured = lease_receipt(job)
-    receipt.write(record, {"part": part, "limit_s": bound, **measured})
+    if measured["job_state"] == "running":
+        subprocess.run(["mlq", "follow", str(job)], check=False)
+        measured = lease_receipt(job)
+    if receipt.file_digest(out / "inverse.parquet") != actual["outputs"]["inverse.parquet"]:
+        raise ValueError(f"inverse job {job} published a damaged score parquet: {out}")
+    receipt.write(record, {"part": part, "limit_s": bound, "runtime": runtime, **measured})
     shutil.rmtree(pack / "blocks", ignore_errors=True)
     return measured
 
@@ -109,6 +130,10 @@ def evidence(a) -> None:
         for i in range(min(a.prepare_only, len(parts))):
             prepare(i)
         return
+    if a.prepared_fit is not None and (a.out / "manifest.json").exists():
+        origin = json.loads((a.out / "manifest.json").read_text())["provenance"]
+        if origin.get("runtime") != receipt.file_digest(a.prepared_fit / "manifest.json"):
+            raise ValueError("donor scores used a different inverse runtime")
     leased = 0.0
     with ThreadPoolExecutor(max_workers=1) as pool:
         current = pool.submit(prepare, 0)
@@ -116,7 +141,7 @@ def evidence(a) -> None:
             pack, out = current.result()
             if i + 1 < len(parts):
                 current = pool.submit(prepare, i + 1)
-            charged = read_part(a.data, a.root, part, i, pack, out, a.checkpoint)
+            charged = read_part(a.data, a.root, part, i, pack, out, a.checkpoint, prepared_fit=a.prepared_fit)
             leased += charged["leased_gpu_s"]
     extra = ["--without-library"] if a.without_library else []
     stage(scoped("scripts.bench.refit_evidence", "--donors", a.donors, "--roster", a.roster, "--plan", next_path,
@@ -135,6 +160,7 @@ def main() -> None:
     for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path)
+    p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--without-library", action="store_true")
     p.add_argument("--prepare-only", type=int, default=0, metavar="PARTS", help="stage bounded CPU inputs without a lease")

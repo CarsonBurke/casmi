@@ -6,10 +6,11 @@ import argparse
 import json
 import multiprocessing as mp
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -82,8 +83,9 @@ def pack_block(block: int) -> dict:
     return {"block": block, "pairs": len(item["pair_cand"]), **save_block(item, path), "worker": usage.process()}
 
 
-def prepare(queries: Path, roster: Path, spectra: SpectrumStore, config: dict, part: dict, out: Path, workers: int,
-            fixture: bool = False) -> dict:
+def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: dict, part: dict, out: Path, workers: int,
+            fixture: bool = False, *, candidates: pl.DataFrame | None = None,
+            maximum_block_pairs: int | None = None) -> dict:
     from casmi.cache import KeyIndex
     from casmi.inverse import score
     from scripts.bench.incumbent_replay import ordered_lookup
@@ -91,7 +93,14 @@ def prepare(queries: Path, roster: Path, spectra: SpectrumStore, config: dict, p
     KeyIndex.lookup = ordered_lookup
     if fixture:
         score.MOL_CHUNK, score.GRAPH_ROWS, score.MOL_ENTRIES, score.BLOCK_CANDS = 8, 8, 4096, 64
-    cands = pl.scan_parquet(roster).select(*IDENTITY, "formula").slice(part["start"], part["stop"] - part["start"]).collect()
+    cands = candidates
+    if cands is None:
+        if roster is None:
+            raise ValueError("the inverse pack requires roster rows")
+        cands = (pl.scan_parquet(roster).select(*IDENTITY, "formula")
+                 .slice(part["start"], part["stop"] - part["start"]).collect())
+    if len(cands) != part["stop"] - part["start"]:
+        raise ValueError("the inverse candidates differ from the physical part size")
     donor = pl.read_parquet(queries).join(cands.select("qid").unique(), on="qid", how="semi").sort("qid")
     q = donor.select("qid", "spectra").explode("spectra", empty_as_null=False).with_row_index("row")
     spec_ids = q["spectra"].to_numpy()
@@ -118,10 +127,13 @@ def prepare(queries: Path, roster: Path, spectra: SpectrumStore, config: dict, p
     ds = score.JointBlocks(cands, spans["lo"].to_numpy(), spans["hi"].to_numpy(), mzs, deltas,
                            spectra.precursor_mz[spec_ids], *(getattr(cfg, k) for k in LAYOUT),
                            mapped=mapped, prepare_windows=False)
+    if maximum_block_pairs is not None:
+        ds.blocks = block_bounds((ds.spec_hi - ds.spec_lo)[ds.order], score.BLOCK_CANDS, maximum_block_pairs)
     for name in (*WORKER_ARRAYS, "ann"):
         np.save(out / f"{name}.npy", getattr(ds, name), allow_pickle=False)
     np.save(out / "spec-ids.npy", spec_ids, allow_pickle=False)
-    cands.select(IDENTITY).write_parquet(out / "candidates.parquet")
+    identity = (*IDENTITY, "isomer_row") if "isomer_row" in cands.columns else IDENTITY
+    cands.select(identity).write_parquet(out / "candidates.parquet")
     (out / "blocks").mkdir()
     layout = {k: getattr(ds, k) for k in (*LAYOUT, "n_formulas")} | {"shape": asdict(ds.shape)}
     costs = usage.Workers()
@@ -137,11 +149,44 @@ def prepare(queries: Path, roster: Path, spectra: SpectrumStore, config: dict, p
             "checkpoint_shape": {"max_peaks": config["max_peaks"], "model": asdict(cfg)}, "worker_usage": costs.report()}
 
 
+def block_bounds(scans: np.ndarray, max_candidates: int, max_pairs: int) -> list[tuple[int, int]]:
+    """Bound pair features within a block while preserving complete scan lists for each candidate."""
+    offsets = np.r_[0, np.cumsum(scans, dtype=np.int64)]
+    blocks = []
+    start = 0
+    while start < len(scans):
+        pair_stop = int(np.searchsorted(offsets, offsets[start] + max_pairs, side="right")) - 1
+        stop = min(start + max_candidates, pair_stop)
+        if start == stop:
+            raise ValueError("one candidate's scans exceed the inverse block pair limit")
+        blocks.append((start, stop))
+        start = stop
+    return blocks
+
+
+def pin_block(value):
+    import torch
+
+    if isinstance(value, torch.Tensor):
+        return value.pin_memory()
+    if isinstance(value, dict):
+        return {name: pin_block(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [pin_block(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(pin_block(item) for item in value)
+    return value
+
+
 class PackedBlocks:
-    def __init__(self, path: Path, saved: dict):
+    on_load = None
+
+    def __init__(self, path: Path, saved: dict, prefetch: ThreadPoolExecutor | None = None):
         from casmi.inverse.score import InverseShape
 
         self.root = path / "blocks"
+        self.prefetch = prefetch
+        self.next = None
         self.records = saved["blocks"]
         self.shape = InverseShape(**saved["layout"]["shape"])
         self.ann = np.load(path / "ann.npy", mmap_mode="c")
@@ -149,7 +194,7 @@ class PackedBlocks:
     def __len__(self):
         return len(self.records)
 
-    def __getitem__(self, i):
+    def _load(self, i):
         import torch
 
         meta = self.records[i]
@@ -157,46 +202,167 @@ class PackedBlocks:
         stat = path.stat()
         if (stat.st_size, stat.st_mtime_ns) != (meta["bytes"], meta["mtime_ns"]):
             raise ValueError(f"the staged inverse batch changed: {path}")
-        return torch.load(path, weights_only=True, mmap=True)
+        item = torch.load(path, weights_only=True, mmap=True)
+        return pin_block(item) if self.prefetch is not None else item
+
+    def __getitem__(self, i):
+        if self.on_load is not None and i:
+            self.on_load.step()
+        started = perf_counter() if self.on_load is not None else None
+        if self.prefetch is None:
+            item = self._load(i)
+        else:
+            if self.next is None:
+                self.next = i, self.prefetch.submit(self._load, i)
+            index, pending = self.next
+            if index != i:
+                raise ValueError("pinned staged blocks must be read in order")
+            item = pending.result()
+            self.next = ((i + 1, self.prefetch.submit(self._load, i + 1)) if i + 1 < len(self) else None)
+        if started is not None:
+            pairs = len(item["pair_cand"])
+            self.stats.append({"index": i, "pairs": pairs,
+                               "pair_slots": ((pairs + self.pair_chunk - 1) // self.pair_chunk) * self.pair_chunk,
+                               "molecules": sum(n for _, n in item["chunks"]),
+                               "molecule_slots": len(item["chunks"]) * (self.shape.mols - 1),
+                               "serialized_bytes": self.records[i]["bytes"], "input_wait_s": perf_counter() - started})
+        return item
 
 
-def read(pack: Path, spectra: SpectrumStore, checkpoint: Path, out: Path, device_name: str) -> dict:
+def load_reader(checkpoint: Path, device_name: str):
     import torch
 
     from casmi.cuda_graph import use_expandable_segments
     from casmi.inverse import score
 
-    saved = json.loads((pack / "manifest.json").read_text())
-    files = {name: checked(pack / name, saved["outputs"][name])
-             for name in ("candidates.parquet", "ann.npy", "spec-ids.npy")}
-    cands = pl.read_parquet(files["candidates.parquet"])
-    spec_ids = np.load(files["spec-ids.npy"], mmap_mode="r")
-    blocks = PackedBlocks(pack, saved)
     device = torch.device(device_name)
     if device.type == "cuda":
-        if saved.get("fixture"):
-            raise ValueError("a reduced CPU fixture cannot produce leased ranker evidence")
         use_expandable_segments()
     else:
         torch.set_num_threads(1)
         score.PAIR_CHUNK = 8
     model, cfg = score.load_inverse(checkpoint, device)
+    return model, cfg, device
+
+
+def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader, saved: dict,
+         *, trace: bool = False, pin_inputs: bool = False) -> dict:
+    import torch
+
+    from casmi.inverse import score
+
+    files = {name: checked(pack / name, saved["outputs"][name])
+             for name in ("candidates.parquet", "ann.npy", "spec-ids.npy")}
+    cands = pl.read_parquet(files["candidates.parquet"])
+    spec_ids = np.load(files["spec-ids.npy"], mmap_mode="r")
+    model, cfg, device = reader
     if {"max_peaks": cfg["max_peaks"], "model": asdict(model.cfg)} != saved["checkpoint_shape"]:
         raise ValueError("the clean checkpoint does not use the staged inverse recipe")
-    prepared = SimpleNamespace(blocks=blocks, spec_ids=spec_ids, items=[])
-    eager = torch.compiler.set_stance("force_eager") if device.type == "cpu" else nullcontext()
-    with eager:
-        result = score.score_joint(model, cfg, cands, None, spectra, device, 0,
-                                   capture=device.type == "cuda", prepared=prepared)
+    timing = {"pinned_inputs": pin_inputs}
+    with ThreadPoolExecutor(max_workers=1) if pin_inputs else nullcontext() as prefetch:
+        blocks = PackedBlocks(pack, saved, prefetch)
+        prepared = SimpleNamespace(blocks=blocks, spec_ids=spec_ids, items=[])
+        eager = torch.compiler.set_stance("force_eager") if device.type == "cpu" else nullcontext()
+        trace_file = out / "inverse.trace.json.gz"
+        if trace:
+            if device.type != "cuda" or len(blocks) < 6:
+                raise ValueError("inverse tracing requires a CUDA part with at least six native blocks")
+            blocks.stats = []
+            blocks.pair_chunk = score.PAIR_CHUNK
+            blocks.on_load = torch.profiler.profile(
+                activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+                schedule=torch.profiler.schedule(wait=2, warmup=1, active=3, repeat=1),
+                on_trace_ready=lambda prof: prof.export_chrome_trace(str(trace_file)),
+            )
+        start = perf_counter()
+        with eager, blocks.on_load if trace else nullcontext():
+            result = score.score_joint(model, cfg, cands, None, spectra, device, 0,
+                                       capture=device.type == "cuda", prepared=prepared)
+    timing["score_s"] = perf_counter() - start
     if not result.select("qid", "ik14").equals(cands.select("qid", "ik14")):
         raise ValueError("the inverse scorer changed physical candidate order")
+    start = perf_counter()
     cands.hstack(result.drop("qid", "ik14")).write_parquet(out / "inverse.parquet")
-    evidence = {"pack": receipt.file_digest(pack / "manifest.json"), "checkpoint": receipt.file_digest(checkpoint),
+    timing["parquet_s"] = perf_counter() - start
+    if trace:
+        if not trace_file.is_file():
+            raise RuntimeError("the requested inverse trace was not published")
+        timing["blocks"] = blocks.stats
+        timing["sampled_block_indices"] = [3, 4, 5]
+    evidence = {"pack": receipt.file_digest(pack / "manifest.json"), "checkpoint": checkpoint,
                 "roster": saved["roster"], "donors": saved["donors"], "part": saved["part"],
-                "scorer": receipt.file_digest(Path(score.__file__))}
+                "scorer": receipt.file_digest(Path(score.__file__)), "timing": timing}
+    if "plan" in saved:
+        evidence |= {key: saved[key] for key in ("plan", "corpus_meta")}
     if device.type == "cuda":
         evidence["gpu_peak_bytes"] = {"allocated": torch.cuda.max_memory_allocated(), "reserved": torch.cuda.max_memory_reserved()}
     return evidence
+
+
+def publish_read(a) -> None:
+    parts = [(a.pack, a.out), *a.next_part]
+    destinations = [out.resolve() for _, out in parts]
+    if len(set(destinations)) != len(parts):
+        raise ValueError("inverse read parts must have distinct output directories")
+    spec_path = a.spectra or a.data / "corpus/spectra_store"
+    spectra = SpectrumStore(spec_path)
+    meta = receipt.file_digest(spec_path / "meta.parquet")
+    checkpoint = receipt.file_digest(a.checkpoint)
+    runtime = None
+    if a.prepared_fit is not None:
+        import casmi
+
+        source = a.prepared_fit.resolve() / "runtime/src"
+        if Path(casmi.__file__).resolve().parent != source / "casmi":
+            raise ValueError("inverse scorer must import from the sealed training source")
+        manifest = a.prepared_fit / "manifest.json"
+        fit = json.loads(manifest.read_text())
+        sealed = {name.removeprefix("runtime/src/"): expected for name, expected in fit["files"].items()
+                  if name.startswith("runtime/src/")}
+        for path in source.rglob("*.py"):
+            if path.relative_to(source).as_posix() not in sealed:
+                raise ValueError(f"unsealed Python source in the inverse runtime: {path}")
+        for relative, expected in sealed.items():
+            if receipt.file_digest(source / relative) != expected:
+                raise ValueError(f"scorer source differs from its sealed training runtime: {relative}")
+        runtime = receipt.file_digest(manifest)
+
+    reader = None
+    for index, (pack, out) in enumerate(parts):
+        if out.exists() and not a.next_part:
+            raise FileExistsError(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
+            stage = Path(tmp)
+            with usage.Scope(whole=pack == a.pack and out == a.out) as scope:
+                saved = json.loads((pack / "manifest.json").read_text())
+                if saved["corpus_meta"] != meta:
+                    raise ValueError("the packed scan rows address a different corpus")
+                if out.exists():
+                    prior = json.loads((out / "manifest.json").read_text())
+                    expected = {"runtime": runtime, "checkpoint": checkpoint, "part": saved["part"],
+                                "pack": receipt.file_digest(pack / "manifest.json")}
+                    if any(prior.get(name) != value for name, value in expected.items()):
+                        raise ValueError(f"inverse output belongs to another read: {out}")
+                    if bool(prior.get("timing", {}).get("pinned_inputs")) != a.pin_inputs:
+                        raise ValueError(f"inverse output used a different input transfer mode: {out}")
+                    checked(out / "inverse.parquet", prior["outputs"]["inverse.parquet"])
+                    continue
+                if a.device == "cuda" and saved.get("fixture"):
+                    raise ValueError("a reduced CPU fixture cannot produce leased ranker evidence")
+                restore_s = 0.0
+                if reader is None:
+                    start = perf_counter()
+                    reader = load_reader(a.checkpoint, a.device)
+                    restore_s = perf_counter() - start
+                result = read(pack, spectra, checkpoint, stage, reader, saved,
+                              trace=a.trace_first_part and index == 0, pin_inputs=a.pin_inputs)
+                result["timing"]["restore_s"] = restore_s
+                if runtime is not None:
+                    result["runtime"] = runtime
+            receipt.write(stage / "manifest.json", {"format": 1, **result, "scope": scope.report(),
+                                                   "outputs": {path.name: receipt.file_digest(path) for path in stage.iterdir()}})
+            stage.rename(out)
 
 
 def main() -> None:
@@ -211,12 +377,26 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
     p.add_argument("--spectra", type=Path, help="the physically bound spectrum store for the signed query bags")
+    p.add_argument("--prepared-fit", type=Path, help="verify inverse source against the sealed training runtime")
     p.add_argument("--fixture", action="store_true", help="pack a reduced native shape for the real CPU write fixture")
+    p.add_argument("--next-part", action="append", default=[], nargs=2, type=Path, metavar=("PACK", "OUT"),
+                   help="score another packed part in the same process with the same checkpoint")
+    p.add_argument("--trace-first-part", action="store_true",
+                   help="profile three steady native blocks in the first CUDA part")
+    p.add_argument("--pin-inputs", action="store_true",
+                   help="stage the next packed block in pinned host memory on one reader thread")
     a = p.parse_args()
     required = {"plan": ("roster", "donors"), "pack": ("roster", "donors", "recipe", "plan", "part"),
                 "read": ("pack", "checkpoint")}
     if any(getattr(a, name) is None for name in required[a.stage]) or a.max_pairs < 1:
         p.error(f"{a.stage} requires {', '.join(required[a.stage])} and a positive pair limit")
+    if (a.trace_first_part or a.pin_inputs) and (a.stage != "read" or a.device != "cuda"):
+        p.error("--trace-first-part and --pin-inputs require a CUDA read")
+    if a.stage == "read":
+        publish_read(a)
+        return
+    if a.next_part:
+        p.error("--next-part requires the read stage")
     if a.out.exists():
         raise FileExistsError(a.out)
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -230,17 +410,11 @@ def main() -> None:
                 spec_path = a.spectra or a.data / "corpus/spectra_store"
                 spectra = SpectrumStore(spec_path)
                 meta = receipt.file_digest(spec_path / "meta.parquet")
-                if a.stage == "pack":
-                    plan = json.loads((a.plan / "manifest.json").read_text())
-                    result = prepare(checked(a.donors, plan["donors"]), checked(a.roster, plan["roster"]),
-                                     spectra, json.loads(a.recipe.read_text()), plan["parts"][a.part], stage, a.workers,
-                                     a.fixture)
-                    result |= {key: plan[key] for key in ("roster", "donors")} | {"corpus_meta": meta}
-                else:
-                    pack = json.loads((a.pack / "manifest.json").read_text())
-                    if pack["corpus_meta"] != meta:
-                        raise ValueError("the packed scan rows address a different corpus")
-                    result = read(a.pack, spectra, a.checkpoint, stage, a.device)
+                plan = json.loads((a.plan / "manifest.json").read_text())
+                result = prepare(checked(a.donors, plan["donors"]), checked(a.roster, plan["roster"]),
+                                 spectra, json.loads(a.recipe.read_text()), plan["parts"][a.part], stage, a.workers,
+                                 a.fixture)
+                result |= {key: plan[key] for key in ("roster", "donors")} | {"corpus_meta": meta}
         receipt.write(stage / "manifest.json", {"format": 1, **result, "scope": scope.report(),
                                                "outputs": {x.name: receipt.file_digest(x) for x in stage.iterdir() if x.is_file()}})
         stage.rename(a.out)

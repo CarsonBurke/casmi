@@ -445,7 +445,7 @@ def refit(args, out: Path) -> dict | None:
         new_path = output(work / "guide", "new.parquet")
         inputs["new_scores"] = work / "guided-scores/manifest.json"
         new_origins = read_manifest(inputs["new_scores"])["provenance"]
-        if any(new_origins[role] != origins[role] for role in ("checkpoint", "reference")):
+        if any(new_origins.get(role) != origins.get(role) for role in ("checkpoint", "reference", "scorer", "runtime")):
             raise ValueError("base and guided evidence use different inverse or reference artifacts")
         added = select_evidence(work / "guided-scores", new_path, donors, GUIDE_SCORES, shortlist_physical)
         evidence = pl.concat([evidence, added], how="diagonal").sort(*KEYS)

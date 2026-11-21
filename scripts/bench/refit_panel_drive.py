@@ -48,7 +48,8 @@ def inverse(a, phase: str, roster: Path) -> float:
             stage(scoped("scripts.bench.refit_inverse_scores", "pack", *extra, "--plan", plan_path, "--part", i,
                          "--recipe", a.inverse_recipe, "--workers", a.workers, "--out", pack), pack)
         label = f"{a.arm}-{a.start:05d}-{phase.removeprefix('inverse-')}"
-        measured = read_part(a.data, work, part, i, pack, target, a.inverse_weights, spectra, label)
+        measured = read_part(a.data, work, part, i, pack, target, a.inverse_weights, spectra, label,
+                             prepared_fit=a.prepared_fit)
         total += measured["leased_gpu_s"]
     receipt.write(work / "cost.json", {"leased_gpu_s": total, "parts": len(spec["parts"])})
     panel_cpu(a, a.work, phase, "--plan", plan_path, "--inverse-parts", work / "inverse-scores")
@@ -139,6 +140,7 @@ def main() -> None:
     for name in ("data", "work", "rankers", "inverse-weights", "inverse-recipe", "reference", "hits"):
         p.add_argument(f"--{name}", required=True, type=Path)
     p.add_argument("--forward-weights", type=Path)
+    p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     a = p.parse_args()
     if not 0 <= a.start < a.stop <= 2000:
@@ -162,6 +164,8 @@ def main() -> None:
                    "donor_freeze": receipt.file_digest(a.rankers / "freeze/manifest.json"),
                    "base_fit": receipt.file_digest(a.rankers / "fit-base/manifest.json"),
                    "guided_fit": receipt.file_digest(a.rankers / "fit-guided/manifest.json")}
+        if a.prepared_fit is not None:
+            binding["inverse_runtime"] = receipt.file_digest(a.prepared_fit / "manifest.json")
         manifest = a.work / "controller-inputs.json"
         if manifest.exists() and json.loads(manifest.read_text()) != binding:
             raise ValueError("this held-panel work directory belongs to different weights or bags")
