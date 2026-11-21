@@ -22377,7 +22377,7 @@ dropping its pages, and wrote buckets uncompressed. It took 840 s (sweep
 289 s), with 70.2 GiB swept and placed, anonymous peak 2.4 GiB, cgroup
 peak 5.0 GiB, CPU 759 s.
 
-**Checks.** 0 of 3,000 sampled sampled-row records differ in heavy atoms
+**Checks.** 0 of 3,000 sampled records past kgroups' rows differ in heavy atoms
 from their pool SMILES. All 7,730,592 t128 candidate rows agree with the
 re-rowed pool.
 
