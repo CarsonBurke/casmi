@@ -24000,3 +24000,21 @@ Fitted q weights by fold:
   - So the truth's best drawing is its catalogued, generator-converged ik14, and its siblings are uncatalogued tautomers. Removing the catalogued one is what costs R1 its .14.
 - **Serving.** `submit.py` runs the same generation. The shipped `casmi-overlay-s2o-nbl` declares `ranker_guided`, so the guided pass runs at serve. `dedupe_tautomers` keeps each metric key's best row, as bench does, because the grader merges tautomers. Two things are not checked here: that the serve-time generator reproduces dev's route and tautomer distributions row for row (the earlier P6 kernel parity is the evidence), and that dev's guided seeding uses out-of-fold Stage-1 scores (taken from the guided-fix entry above).
 - **Verdict.** No train/serve skew from drawing count was found. The ranker does not reward a key for having more drawings. Truth keys have more drawings because the label-free guided generator also converges on them at serve, and their catalogued drawing is what the ranker scores. The generator-derived per-row route counts (n_routes, guided_routes) are legitimate only as long as serving runs the guided pass, which the S2o-nbL overlay does.
+
+**Pre-registration: are pub's unrelated top rivals label noise or scorer losses?** (`pubnoise.py`; lead's ask after npchem's pooling report: np C2 has 11/113 queries with an unrelated top rival, pub 97/769 at RR .055). Regime: bench v3 dev pub (C2 primary; C1 and C3 reported), queries whose truth is among the rows. Scorer: strict S2o-nbL + 2q as bench scores it; omni_total's top rival is reported beside it to match npchem's count. The top rival is the best-scored non-truth metric key. Unrelated: Morgan r2/2048 Tanimoto to the truth ≤ .2. Related control: Tanimoto ≥ .5. Truth-won control: RR = 1.
+- Evidence per query (the query's own scans; same ion mode only; entropy similarity, 0.01 Da, peaks below precursor − 1.6):
+  - E1: best similarity of the query to other store spectra of the truth's molecule, excluding the query's scans. Split into other-library and same-library replicates.
+  - E2: best similarity to store spectra of the top rival's molecule, if the rival is a corpus molecule.
+  - E3: record soundness. The truth formula's subformula-explained intensity share (`casmi.inverse.annotate`), and precursor ppm against the truth formula and the record's adduct.
+- Classes:
+  - rival-noise: E2 ≥ .7 and E2 ≥ E1 + .2.
+  - record-noise: the truth has replicates and E1 is below the truth-won control's 10th percentile, or E3's explained share is below that control's 10th percentile.
+  - corroborated scorer loss: E1 ≥ the truth-won control's median.
+  - undetermined: no same-mode replicate of the truth and no rival reference.
+- Label noise is estimated as the excess over controls: the unrelated set's rival-noise + record-noise rate minus the truth-won control's rate (which is about .10 by construction plus the rival-noise rate), with a bootstrap interval. The related-rival losses are read the same way.
+- Also read: the rival-minus-truth gap in log_pc_literature and in the prior's within-query percentile, for unrelated against related losses. This tests whether unrelated wins are prior-driven.
+- **Predictions.**
+  - Label noise is a minority of the unrelated pub losses: the excess is ≤ .30 of the set.
+  - Of the unrelated losses whose truth has a same-mode replicate, at least half are corroborated scorer losses.
+  - Unrelated winners carry more literature than related winners (median log_pc_literature gap larger by at least .5). These are prior-driven scorer losses, not records.
+  - My count of unrelated top rivals on pub C2 will land within ±25% of npchem's 97 for omni_total, and the count will differ under S2o-nbL.
