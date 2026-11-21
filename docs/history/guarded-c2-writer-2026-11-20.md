@@ -67,6 +67,15 @@ scales to about 0.40 CPU-h. The signed plan was priced at 0.52–0.80 CPU-h
 and under 3 GiB peak anonymous memory, with two workers at nice 19 and
 CPUWeight 10. `prepare-runtime-v2/` freezes the source of that plan.
 
+The first full scaffold scan ended in `SIGSEGV` after publishing reusable
+cache blocks. The system capture reported `SEGV_MAPERR` with an unsymbolized
+instruction address. The retry at `prepared-v2-r2/` checks graph ordinals,
+CSR ranges, and bond endpoints against the opened mmap snapshot. It uses
+the exact literal fallback whenever a live append or malformed pointer
+cannot be read from the snapshot. A regression appends an index row after
+opening the maps and verifies that it takes the fallback. The retry saves
+each block's veto and counts before starting the next block.
+
 `cpu-probe-v3/` is the provisional real-model proof under the same earlier
 guard. The small, freshly initialized writer took one gradient update on
 real measured and prior rows, scored eight candidates on two real S1

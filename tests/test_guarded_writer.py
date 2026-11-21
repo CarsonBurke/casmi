@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 import numpy as np
+import polars as pl
 import pytest
 import torch
 
@@ -7,6 +10,7 @@ from casmi.aligned.writer import Writer, WriterConfig
 from casmi.aligned.wtrain import Recipe, starting_states
 from casmi.checkpoint import save_atomic
 from casmi.denovo.tokens import Vocab
+from scripts.bench import refit_writer_prepare
 from scripts.bench.refit_writer_run import kept_endpoint
 
 
@@ -49,3 +53,37 @@ def test_guarded_phase_handoff_keeps_ema_but_resets_stream(tmp_path):
     assert {"cursor", "seed", "ema", "opts"}.isdisjoint(init)
     model.load_state_dict(init["model"])
     torch.testing.assert_close(list(model.parameters()), average)
+
+
+def test_scaffold_lookup_uses_exact_fallback_after_live_graph_append(tmp_path, monkeypatch):
+    shapes = {"atom": np.zeros((4, 9), np.int8), "bond": np.array([[0, 1], [0, 2]], np.uint8),
+              "atom_off": np.array([0, 2, 4]), "bond_off": np.array([0, 1, 2])}
+    mapped = {}
+    for name, values in shapes.items():
+        path = tmp_path / f"{name}.bin"
+        values.tofile(path)
+        mapped[name] = np.memmap(path, dtype=values.dtype, mode="r", shape=values.shape)
+    index = tmp_path / "index.parquet"
+    pl.DataFrame({"smiles": ["old", "malformed"], "row": [0, 1]}).write_parquet(index)
+
+    with (tmp_path / "atom.bin").open("ab") as handle:
+        np.zeros((2, 9), np.int8).tofile(handle)
+    with (tmp_path / "atom_off.bin").open("ab") as handle:
+        np.array([6]).tofile(handle)
+    with (tmp_path / "bond_off.bin").open("ab") as handle:
+        np.array([2]).tofile(handle)
+    pl.DataFrame({"smiles": ["old", "malformed", "appended"], "row": [0, 1, 2]}).write_parquet(index)
+    graphs = SimpleNamespace(found=lambda _: pl.read_parquet(index))
+    guard = SimpleNamespace(measured=pl.DataFrame(schema={"smiles": pl.String, "scaffold": pl.String}),
+                            core_held=pl.Series(["held"]), cache=tmp_path)
+
+    def exact(_, smiles, *args):
+        assert set(smiles) == {"malformed", "appended"}
+        return pl.DataFrame({"smiles": ["malformed", "appended"], "parsed_scaffold": [None, "held"]})
+
+    monkeypatch.setattr(refit_writer_prepare, "cached_values", exact)
+    candidates = pl.DataFrame({"row": np.array([8, 14, 18], dtype=np.uint32),
+                               "smiles": ["old", "malformed", "appended"]})
+    veto, stats = refit_writer_prepare.scaffold_block(candidates, graphs, mapped, np.zeros(1, np.uint64), guard, 1)
+    np.testing.assert_array_equal(veto, [14, 18])
+    assert stats == {"screened": 1, "cache_lookups": 2, "matched": 1, "unresolved": 1}

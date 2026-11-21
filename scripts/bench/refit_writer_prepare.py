@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
+from numba import njit, prange
 
 from casmi import receipt, usage
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack, key_ids
@@ -40,7 +41,7 @@ from casmi.chem import ELEMENT_MASSES
 from casmi.data.domains import DOMAIN_INDEX
 from casmi.forward.refit import stamp
 from casmi.spectra import LIB_INDEX, SpectrumStore
-from casmi.structure.graph import graph_cache
+from casmi.structure.graph import MAX_ATOMS, graph_cache
 from scripts.bench.refit_rank_data import (
     RING_LABEL,
     CandidateGuard,
@@ -49,7 +50,7 @@ from scripts.bench.refit_rank_data import (
     structure_chunk,
     veto,
 )
-from scripts.bench.refit_rank_graph import core_hashes, reference_cores
+from scripts.bench.refit_rank_graph import core_hash, reference_cores
 from scripts.bench.refit_writer import (
     IONS,
     NORMALIZED,
@@ -88,8 +89,55 @@ def exact_drawing_status(guard: CandidateGuard, smiles: pl.Series, workers: int)
         series_scaffold=pl.col("series_scaffold") | pl.col("parsed_scaffold").is_in(guard.core_held.implode()))
 
 
+@njit(parallel=True, cache=True)
+def snapshot_cores(rows, atom, bond, atom_off, bond_off):
+    """A zero marks a row or nested pointer outside the opened CSR snapshot."""
+    out = np.zeros(len(rows), dtype=np.uint64)
+    for i in prange(len(rows)):
+        r = int(rows[i])
+        if r < 0 or r + 1 >= len(atom_off) or r + 1 >= len(bond_off):
+            continue
+        a, z = atom_off[r], atom_off[r + 1]
+        b, y = bond_off[r], bond_off[r + 1]
+        if not (0 <= a < z <= len(atom) and 0 <= b <= y <= len(bond) and z - a <= MAX_ATOMS and y - b < 1 << 14):
+            continue
+        valid = True
+        for j in range(b, y):
+            if not (0 <= bond[j, 0] < z - a and 0 <= bond[j, 1] < z - a):
+                valid = False
+                break
+        if valid:
+            out[i] = core_hash(atom[a:z], bond[b:y])
+    return out
+
+
+def scaffold_block(rows: pl.DataFrame, graphs, cols: dict, targets: np.ndarray, guard: CandidateGuard,
+                   workers: int) -> tuple[np.ndarray, dict]:
+    annotated = rows.join(guard.measured.select("smiles", "scaffold"), on="smiles", how="left", validate="m:1")
+    todo = annotated.filter(pl.col("scaffold").is_null()).select("row", "smiles")
+    found = graphs.found(todo["smiles"]).sort("row")
+    screened = 0
+    if len(found):
+        sig = snapshot_cores(found["row"].to_numpy(), cols["atom"], cols["bond"], cols["atom_off"], cols["bond_off"])
+        rejected = found.filter(pl.Series((sig != 0) & ~np.isin(sig, targets)))
+        todo = todo.join(rejected.select("smiles"), on="smiles", how="anti")
+        screened = len(rejected)
+    missing = np.empty(0, dtype=np.uint32)
+    if len(todo):
+        schema = {"parsed_scaffold": pl.String, "parsed_hill": pl.String}
+        fields = cached_values(guard.cache / "murcko_stereo_free_v1", todo["smiles"].to_list(), structure_chunk,
+                               schema, workers)
+        parsed = todo.join(fields, on="smiles", how="left", validate="m:1")
+        missing = parsed.filter(pl.col("parsed_scaffold").is_null())["row"].to_numpy()
+        annotated = pl.concat([annotated.filter(pl.col("scaffold").is_not_null()),
+                               parsed.select("row", "smiles", scaffold="parsed_scaffold")])
+    held = annotated.filter(pl.col("scaffold").is_in(guard.core_held.implode()))["row"].to_numpy()
+    return np.union1d(missing, held), {"screened": screened, "cache_lookups": len(todo), "matched": len(held),
+                                       "unresolved": len(missing)}
+
+
 def original_scaffolds(source: Path, data: Path, guard: CandidateGuard, pack: WriterPack, bad: np.ndarray,
-                       workers: int, stride: int = 1) -> dict:
+                       workers: int, stride: int = 1, blocks: Path | None = None) -> dict:
     """Veto signed multicycle cores with a packed-graph screen and exact, persistent parse fallback."""
     from numba import get_num_threads, set_num_threads
 
@@ -98,37 +146,37 @@ def original_scaffolds(source: Path, data: Path, guard: CandidateGuard, pack: Wr
     targets = reference_cores(guard.core_held)
     if (targets == 0).any():
         raise ValueError("one protected scaffold has no typed graph")
-    flags = guard.measured.select("smiles", "scaffold")
-    cache = guard.cache / "murcko_stereo_free_v1"
-    schema = {"parsed_scaffold": pl.String, "parsed_hill": pl.String}
     native = np.load(pack.path / "prior_key.npy", mmap_mode="r")
-    a, fallback, screened, matched, unresolved, sampled = 0, 0, 0, 0, 0, 0
+    a, sampled = 0, 0
+    stats = dict.fromkeys(("screened", "cache_lookups", "matched", "unresolved"), 0)
     buffer: list[pl.DataFrame] = []
     buffered = 0
     set_num_threads(min(get_num_threads(), workers))
 
     def classify(rows: pl.DataFrame) -> None:
-        nonlocal fallback, screened, matched, unresolved
-        annotated = rows.join(flags, on="smiles", how="left", validate="m:1")
-        todo = annotated.filter(pl.col("scaffold").is_null()).select("row", "smiles")
-        found = graphs.found(todo["smiles"]).sort("row")
-        if len(found):
-            sig = core_hashes(found["row"].to_numpy(), cols["atom"], cols["bond"], cols["atom_off"], cols["bond_off"])
-            rejected = found.filter(pl.Series((sig != 0) & ~np.isin(sig, targets)))
-            todo = todo.join(rejected.select("smiles"), on="smiles", how="anti")
-            screened += len(rejected)
-        if len(todo):
-            fields = cached_values(cache, todo["smiles"].to_list(), structure_chunk, schema, workers)
-            parsed = todo.join(fields, on="smiles", how="left", validate="m:1")
-            missing = parsed.filter(pl.col("parsed_scaffold").is_null())
-            bad[missing["row"].to_numpy()] = True
-            unresolved += len(missing)
-            fallback += len(todo)
-            annotated = pl.concat([annotated.filter(pl.col("scaffold").is_not_null()),
-                                   parsed.select("row", "smiles", scaffold="parsed_scaffold")])
-        held = annotated.filter(pl.col("scaffold").is_in(guard.core_held.implode()))["row"].to_numpy()
-        matched += len(held)
-        bad[held] = True
+        ordinals = rows["row"].to_numpy()
+        chunk = blocks / f"{ordinals[0]:08d}-{ordinals[-1]:08d}" if blocks is not None else None
+        marker = chunk / "manifest.json" if chunk else None
+        row_binding = hashlib.sha256(ordinals.tobytes()).hexdigest()
+        if marker is not None and marker.exists():
+            previous = json.loads(marker.read_text())
+            path = chunk / "veto.npy"
+            if previous["ordinals"] != row_binding or previous["veto"] != receipt.file_digest(path):
+                raise ValueError("saved scaffold block does not match its physical prior ordinals")
+            veto_rows = np.load(path, allow_pickle=False)
+            if not np.isin(veto_rows, ordinals).all():
+                raise ValueError("saved scaffold block vetoes rows outside its physical subset")
+            report = previous["counts"]
+        else:
+            veto_rows, report = scaffold_block(rows, graphs, cols, targets, guard, workers)
+            if chunk is not None:
+                chunk.mkdir(parents=True, exist_ok=True)
+                path = chunk / "veto.npy"
+                save_whole(path, veto_rows)
+                receipt.write(marker, {"ordinals": row_binding, "veto": receipt.file_digest(path), "counts": report})
+        bad[veto_rows] = True
+        for name in stats:
+            stats[name] += report[name]
 
     for arrow in pq.ParquetFile(source).iter_batches(batch_size=1 << 17, columns=["ik14", "smiles", "excluded"],
                                                    use_threads=False):
@@ -151,8 +199,7 @@ def original_scaffolds(source: Path, data: Path, guard: CandidateGuard, pack: Wr
         classify(pl.concat(buffer, rechunk=True))
     if a != len(bad):
         raise ValueError("the scaffold scan did not address every original writer prior row")
-    return {"stride": stride, "potential_multicycle": sampled, "screened": screened, "cache_lookups": fallback,
-            "matched": matched, "unresolved": unresolved}
+    return {"stride": stride, "potential_multicycle": sampled, **stats}
 
 
 def saved_scaffolds(path: Path, source: Path, data: Path, guard: CandidateGuard, pack: WriterPack, bad: np.ndarray,
@@ -165,6 +212,7 @@ def saved_scaffolds(path: Path, source: Path, data: Path, guard: CandidateGuard,
              "physical_key_order": receipt.file_digest(pack.path / "prior_key.npy"),
              "parser": receipt.file_digest(Path(sys.modules[structure_chunk.__module__].__file__)),
              "classifier": receipt.file_digest(Path(__file__))}
+    receipt.require(path / "scope.json", scope)
     if report.exists():
         previous = json.loads(report.read_text())
         if previous["scope"] != scope or previous["mask"] != receipt.file_digest(mask_path):
@@ -174,7 +222,7 @@ def saved_scaffolds(path: Path, source: Path, data: Path, guard: CandidateGuard,
             raise ValueError("saved scaffold classification lost an existing embargo")
         bad[:] = mask
         return previous["result"]
-    result = original_scaffolds(source, data, guard, pack, bad, workers)
+    result = original_scaffolds(source, data, guard, pack, bad, workers, blocks=path / "blocks")
     save_whole(mask_path, bad)
     receipt.write(report, {"scope": scope, "mask": receipt.file_digest(mask_path), "result": result})
     return result
