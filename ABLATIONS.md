@@ -21565,3 +21565,38 @@ Probe kinds:
   - The local dry run in `probe_checks.DRY` (2026-11-17) predates the scored release, and its lists share nothing with
     v4's. Its visible-set checks stand as checks of the mask arithmetic only.
 - Pre-registered prediction: eval-like .12-.17; a ≈ .1-.2 with eval-like RR_a implies .035-.07.
+
+**`rows_library` pre-registered (design only, not submitted; it needs the lead's approval after the two pending
+reads).** Sized by `scripts/kaggle/library_probe.py` (`data/tmp/kaggle_20261120/population/library_probe.json`).
+- Probe: the built row mask. .510's lists stay at their positions, and every answer without a library reference
+  becomes a placeholder. On eval it reads C1 credit exactly: a truth has a library reference exactly when it is C1
+  (176 of 176), with 0 mismatches against the truth flag (`probe_checks`).
+- Where the hidden C1 range of .16-.25 comes from. The old libonly submission scored .151 on the board. libonly's
+  eval C1 RR is .600 (pub) and .922 (np), so that one number gives c = .25 if hidden C1 is pub-like and .16 if it
+  is np-like. The share and the difficulty are confounded.
+- .510 separates the two types much less (C1 RR .794 pub, .923 np). So `rows_library` read beside libonly identifies
+  both c and the pub-like share m of hidden C1:
+  - libonly = c·(m·.600 + (1 − m)·.922) + .001
+  - rows_library = c·(m·.794 + (1 − m)·.923)
+  The two reads cover the same 133 molecules, and their per-query correlation within C1 is .79-.96.
+
+| hidden C1 | m from the libonly anchor | rows_library | SD alone | SD given libonly |
+|---|---|---|---|---|
+| .16 | 0 (np-like; the anchor needs c ≥ .164) | .148 | .030 | .008 |
+| .20 | .53 | .171 | .032 | .015 |
+| .25 | 1.0 (pub-like) | .199 | .033 | .021 |
+
+- Separation:
+  - Alone, z is .5-1.1. Without libonly it is not worth a slot.
+  - Given libonly, .16 against .25 is 2.3σ, and adjacent levels are 1.1-1.4σ. Read as roughly one bit: np-like small
+    C1 against pub-like large C1. Add the ≲ .002 run-to-run term.
+- The lead's query mask (answer only where .510's head has a library reference) is worse.
+  - It keeps 97% of C1 credit on eval.
+  - It also admits non-C1 queries with a library head: .126 of pub C2 and .203 of pub C3. These leak about .04 of
+    credit per unit of non-C1 share, which depends on the unknown rest of the mix.
+  - The row mask has no leak and is already built and checked.
+- Assumptions and confounds:
+  - Hidden C1 is modelled as a mix of eval's two C1 types for both arms jointly. A hidden C1 with weaker library
+    matches would lower both reads, and read as a smaller c with a higher m.
+  - 16 of eval's 136 pub C1 queries have only copies of the query as references. The board's copy rate is unknown.
+  - The libonly lists are the old submission's, replayed on eval by the critic's responses table.
