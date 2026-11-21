@@ -128,7 +128,8 @@ class ServedPool:
 
         bags = self.roster.queries("train").filter(pl.col("kgroup").is_in(pl.Series(groups).implode())
                                                    & ~pl.col("kgroup_held")).select("qid", group=pl.col("kgroup").cast(pl.Int64))
-        w = (self.roster.writes(self.writer).join(bags, on="qid")
+        # The writes' own `group` is the store's formula group, not kgroups': replaced by the bag's kgroup.
+        w = (self.roster.writes(self.writer).drop("group").join(bags, on="qid")
              .filter(pl.col("in_truth_formula") & ~pl.col("is_truth") & pl.col("metric_key").is_not_null()
                      & (pl.col("metric_key") != ""))
              .sort("group", "rank").unique(["group", "metric_key"], keep="first", maintain_order=True))
@@ -136,7 +137,7 @@ class ServedPool:
         ok = np.ones(len(row), bool)
         inside = row >= 0
         ok[inside] = self.allowed(row[inside])
-        out = w.select(pl.col("group").cast(pl.Int64), prow=pl.Series(row), key="metric_key", smiles="smiles",
+        out = w.select("group", prow=pl.Series(row), key="metric_key", smiles="smiles",
                        rank="rank").filter(pl.Series(ok))
         out = out.filter(pl.int_range(pl.len()).over("group") < k)
         gen = (out["prow"] < 0).to_numpy()
