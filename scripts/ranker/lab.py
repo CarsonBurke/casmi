@@ -32,9 +32,8 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from zlib import crc32
 
 os.environ.setdefault("POLARS_MAX_THREADS", "6")
 
@@ -46,6 +45,7 @@ CASMI = Path("/home/marvin/Documents/repositories/casmi")
 OMNI_FULL = CASMI / ".worktrees/omni-full"
 sys.path.insert(0, str(OMNI_FULL / "scripts/omni"))
 import readout as R  # noqa: E402  (inserts omni-full's src: casmi.rank with the anb_* names)
+
 from casmi import rank, usage  # noqa: E402
 from casmi.bench.__main__ import query_rr  # noqa: E402
 from casmi.data.splits import CLASS_MIX  # noqa: E402
@@ -239,18 +239,22 @@ ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
-    """(qid -> training weight) for the arm's training queries: query_weights, tempered and capped within class, each
-    class's total kept at its class_mix share."""
+    """(qid -> training weight) for the arm's training queries with a truth: query_weights with its importance factor
+    (the (coverage, popularity) cell ratio, w / w at obscurity 0) tempered to the power alpha and capped at `cap` times
+    its class mean; the pool balance (w at obscurity 0) is left alone, and each class keeps its class_mix total."""
     queries = read_queries(DATA / "splits/queries.parquet").filter(
         pl.col("qid").is_in(q.filter("trainable")["qid"].implode()))
-    w = query_weights(queries, pl.read_parquet(R.S2 / "popularity.parquet"), pools=arm.pools, class_mix=arm.class_mix)
+    pop = pl.read_parquet(R.S2 / "popularity.parquet")
+    w = query_weights(queries, pop, pools=arm.pools, class_mix=arm.class_mix)
     w = w.join(q.select("qid", "cls", "has_pos"), on="qid").filter("has_pos")
     if arm.alpha != 1.0 or arm.cap is not None:
-        total = pl.col("w").sum().over("cls")
-        w = w.with_columns(t=pl.col("w") ** arm.alpha)
+        base = query_weights(queries, pop, obscurity=0.0, pools=arm.pools, class_mix=arm.class_mix)
+        w = w.join(base.rename({"w": "b"}), on="qid").with_columns(total=pl.col("w").sum().over("cls"),
+                                                                   iw=(pl.col("w") / pl.col("b")) ** arm.alpha)
         if arm.cap is not None:
-            w = w.with_columns(t=pl.min_horizontal("t", arm.cap * pl.col("t").mean().over("cls")))
-        w = w.with_columns(w=pl.col("t") / pl.col("t").sum().over("cls") * total)
+            w = w.with_columns(iw=pl.min_horizontal("iw", arm.cap * pl.col("iw").mean().over("cls")))
+        w = w.with_columns(t=pl.col("b") * pl.col("iw"))
+        w = w.with_columns(w=pl.col("t") / pl.col("t").sum().over("cls") * pl.col("total"))
     return dict(w.select("qid", "w").iter_rows())
 
 
@@ -296,6 +300,10 @@ def fit(name: str) -> None:
         if custom:
             params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
             params |= {"objective": "none", "metric": "None"}
+            # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
+            # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
+            import numba
+            numba.set_num_threads(THREADS - FOLDS + 1)
 
         def dataset(f: int):
             tr = np.flatnonzero(keep_t & (fold_q[qid_t] != f))
@@ -313,18 +321,22 @@ def fit(name: str) -> None:
         built = [dataset(f) for f in range(FOLDS)]  # sequential: one fold's raw rows at a time
         print(f"{name}: datasets built in {time.time() - t0:.0f}s", flush=True)
 
+        # Boosters are created one at a time: concurrent LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in
+        # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
+        # parallel, one thread each; update() is a ctypes call, which releases the GIL.
+        boosters, fobjs = [], []
+        for ds, meta in built:
+            boosters.append(lgb.Booster(params=params, train_set=ds))
+            fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
+
         def train(f: int):
-            ds, meta = built[f]
-            p = dict(params)
-            if custom:
-                p["objective"] = objectives.OBJECTIVES[arm.objective](meta)
-            booster = lgb.train(p, ds, num_boost_round=arm.rounds)
-            booster.save_model(str(out / f"fold{f}.txt"))
+            for _ in range(arm.rounds):
+                boosters[f].update(fobj=fobjs[f])
+            boosters[f].save_model(str(out / f"fold{f}.txt"))
             print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
-            return booster
 
         with ThreadPoolExecutor(FOLDS) as pool:
-            boosters = list(pool.map(train, range(FOLDS)))
+            list(pool.map(train, range(FOLDS)))
         built.clear()
 
         # OOF scores at every round of the ladder up to arm.rounds, by increments (one full prediction in total).
@@ -412,22 +424,26 @@ def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.Dat
 
 def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: dict[str, float], draws: int = 2000,
                  seed: int = 0, qw: np.ndarray | None = None) -> np.ndarray:
-    """(draws, k) bootstrap of the cell-weighted mean of `delta` (queries x k): families resampled within each cell
-    (queries of a family are not independent), cell sizes kept in expectation."""
+    """(draws, k) bootstrap of the cell-weighted mean of `delta` (queries x k): families resampled once per draw
+    across all cells (queries of a family are not independent, and a family can span cells), each cell's mean the
+    ratio of its resampled sums."""
     rng = np.random.default_rng(seed)
-    out = np.zeros((draws, delta.shape[1]))
-    for c, wc in weights.items():
+    uf, inv = np.unique(fam, return_inverse=True)
+    wq = np.ones(len(delta)) if qw is None else qw
+    cells = list(weights)
+    sums = np.zeros((len(cells), len(uf), delta.shape[1]))
+    cnt = np.zeros((len(cells), len(uf)))
+    for i, c in enumerate(cells):
         m = cell == c
-        f = fam[m]
-        uf, inv = np.unique(f, return_inverse=True)
-        wq = np.ones(m.sum()) if qw is None else qw[m]
-        sums = np.zeros((len(uf), delta.shape[1]))
-        np.add.at(sums, inv, delta[m] * wq[:, None])
-        cnt = np.bincount(inv, wq)
-        for start in range(0, draws, 256):
-            n = min(256, draws - start)
-            ids = rng.integers(len(uf), size=(n, len(uf)))
-            out[start:start + n] += wc * sums[ids].sum(1) / cnt[ids].sum(1)[:, None]
+        np.add.at(sums[i], inv[m], delta[m] * wq[m, None])
+        cnt[i] = np.bincount(inv[m], wq[m], len(uf))
+    out = np.zeros((draws, delta.shape[1]))
+    for start in range(0, draws, 256):
+        n = min(256, draws - start)
+        k = np.zeros((n, len(uf)))
+        np.add.at(k, (np.repeat(np.arange(n), len(uf)), rng.integers(len(uf), size=n * len(uf))), 1.0)
+        for i, c in enumerate(cells):
+            out[start:start + n] += weights[c] * (k @ sums[i]) / (k @ cnt[i])[:, None]
     return out
 
 
