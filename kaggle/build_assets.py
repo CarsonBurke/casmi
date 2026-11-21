@@ -119,9 +119,10 @@ OMNI_SCORES = ("omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec
 S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES
                                       for suffix in ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean"))})
 # omni's release: its commit's `src` read from the run's tree beside W1's, with the overlay's pack driver at its top;
-# files omni opens under that tree (its checkpoint's recorded fwd-v2) by where the W1 tree holds them; its read's
-# precision (the T4 that scores a submission has no bf16).
-OMNI_LINKS = {"runs/forward/v2/best.pt": "data/models/forward.pt"}
+# files omni opens under that tree (its checkpoint's recorded fwd-v2, the corpus's adduct vocabulary its edge count
+# reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
+OMNI_LINKS = {"runs/forward/v2/best.pt": "data/models/forward.pt",
+              "data/corpus/spectra_store/adducts.txt": "data/corpus/spectra_store/adducts.txt"}
 OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
@@ -453,7 +454,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
             if s2o is not None:
-                header["stage2_omni"] = stage_s2o(out, s2o, omni)
+                header["stage2_omni"] = stage_s2o(out, s2o, omni, base)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -477,7 +478,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     publish(destination, build)
 
 
-def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
+def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
     ones plus `S2O_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
@@ -487,8 +488,8 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     Returns the header's record."""
     import lightgbm as lgb
 
-    base = json.loads((S2O_PATCH.parent / "base.json").read_text())["files"]
-    for rel, sha in base.items():
+    cut_from = json.loads((S2O_PATCH.parent / "base.json").read_text())["files"]
+    for rel, sha in cut_from.items():
         if file_digest(out / "src" / rel)["sha256"] != sha:
             raise ValueError(f"the frozen W1's {rel} is not the one the S2o patch was cut from")
     if (out / "data/models/omni").exists():
@@ -510,7 +511,10 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     checkpoint = ROOT / fitted[0]
     links = {}
     for theirs, ours in OMNI_LINKS.items():
-        qualified, held = file_digest(ROOT / theirs)["sha256"], file_digest(out / ours)["sha256"]
+        held = next((root / ours for root in (out, base) if (root / ours).is_file()), None)
+        if held is None:
+            raise ValueError(f"neither the overlay nor the assets hold {ours}, which omni reads as {theirs}")
+        qualified, held = file_digest(ROOT / theirs)["sha256"], file_digest(held)["sha256"]
         if qualified != held:
             raise ValueError(f"the W1 tree's {ours} is not the {theirs} omni was qualified with")
         links[theirs] = {"target": ours, "sha256": held}

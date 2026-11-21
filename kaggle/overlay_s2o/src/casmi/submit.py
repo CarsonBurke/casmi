@@ -336,7 +336,11 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
 
 # The largest share of the shortlist omni may leave unscored: its channels were fitted with under 1% missing, so far
 # more means its serve call failed in part, and the boosters would read the channels as absent everywhere.
+# Of the rows of queries omni can read (one readable spectrum or more), the share it may leave unscored (W1's eval: 23
+# structures without a record in 808,614), and the share of queries with no readable spectrum, whose rows are null by
+# design, as in S2o's fit (W1's eval: 2% of rows).
 OMNI_MAX_UNSCORED = 0.05
+OMNI_MAX_UNREAD_QUERIES = 0.10
 # An omni release's channel columns (`casmi.omni.evaluate`'s channels parquet) by the candidate columns
 # `casmi.rank.SCORES` reads them as; the count of a query's spectra omni read is a raw feature.
 OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
@@ -357,9 +361,9 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
 
     The tree is copied beside this one (`ROOT`/src-omni) as real files: its modules find their data from their own
     location (`casmi.cache.ROOT`, the databases, the molecule cache, the paths its checkpoint recorded), which must be
-    this run's tree, not the read-only dataset the release's files link into. `links` names files omni opens under
-    that tree which this tree holds elsewhere (fwd-v2 at data/models/forward.pt), each linked where omni looks once
-    its digest is checked. The card is handed over with this process's cache emptied, and the work directory (the
+    this run's tree, not the read-only dataset the release's files link into. `links` names the files omni opens
+    under that tree (fwd-v2, the corpus's adduct vocabulary), each the very file it was qualified with (by digest),
+    linked where omni looks when this tree holds it elsewhere (fwd-v2 at data/models/forward.pt). The card is handed over with this process's cache emptied, and the work directory (the
     pack, ~35 kB a structure) is removed once the channels are read; the records stay in the shared cache."""
     import torch
 
@@ -371,7 +375,7 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
         path, target = ROOT / name, ROOT / link["target"]
         if sha256(target) != link["sha256"]:
             raise ValueError(f"{target}: not the file omni reads as {name}")
-        if not path.exists():
+        if not path.exists() and path != target:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(target.resolve())
         elif sha256(path) != link["sha256"]:
@@ -388,20 +392,26 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
         subprocess.run([sys.executable, *map(str, args)], check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
 
     omni(src / "omni_pack.py", "--table", work / "table.parquet", "--queries", work / "queries.parquet",
-         "--spectra", qstore.path, "--out", pack, "--workers", workers)
+         "--spectra", qstore.path, "--ckpt", release / header["ckpt"], "--out", pack, "--workers", workers)
     omni("-m", "casmi.omni.evaluate", "score", "--out", pack, "--name", "omni", "--ckpt", release / header["ckpt"],
          "--precision", header["precision"])
     channels = pl.read_parquet(pack / "scores/omni_channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])
+    read = pl.read_parquet(pack / "queries.parquet").filter(pl.col("spectra").list.len() > 0)["qid"]
     shutil.rmtree(work)
     if channels.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError("omni returned a (qid, ik14) twice")
     channels = (channels.rename(OMNI_CHANNELS)
                 .with_columns(pl.col("qid").cast(table.schema["qid"]), pl.col("spec_n").cast(pl.Float64)))
-    scored = table.join(channels.filter(pl.col("omni_total").is_not_null()), on=["qid", "ik14"], how="semi").height
-    unscored = 1 - scored / max(table.height, 1)
-    print(f"omni channels: {table.height - scored} of {table.height} shortlist rows unscored ({unscored:.4f})", flush=True)
+    readable = table.filter(pl.col("qid").is_in(read.cast(table.schema["qid"]).implode()))
+    scored = readable.join(channels.filter(pl.col("omni_total").is_not_null()), on=["qid", "ik14"], how="semi").height
+    unscored = 1 - scored / max(readable.height, 1)
+    unread = 1 - read.n_unique() / max(table["qid"].n_unique(), 1)
+    print(f"omni channels: {readable.height - scored} of {readable.height} rows of readable queries unscored "
+          f"({unscored:.4f}); {unread:.4f} of queries without a readable spectrum", flush=True)
     if unscored > OMNI_MAX_UNSCORED:
-        raise ValueError(f"omni left {unscored:.3f} of the shortlist unscored (fitted with under .01)")
+        raise ValueError(f"omni left {unscored:.3f} of the readable queries' rows unscored (fitted with under .01)")
+    if unread > OMNI_MAX_UNREAD_QUERIES:
+        raise ValueError(f"{unread:.3f} of queries have no spectrum omni reads (W1's eval: rows of 2%)")
     return channels
 
 
