@@ -77,7 +77,7 @@ def verify(root: Path) -> None:
 
 
 def stamp(what: str) -> None:
-    """A log line with the run's clock and the free disk under the tree, where every stage's intermediates land."""
+    """A log line: the run's clock and the free disk under the tree, where the stages' intermediates land."""
     root = next((p for p in (TREE, *TREE.parents) if p.exists()), TREE.anchor)
     free = shutil.disk_usage(root).free / 2**30
     print(f"[{time.monotonic() - START:7.0f}s] [{free:6.1f} GiB free] {what}", flush=True)
