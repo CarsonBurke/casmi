@@ -523,6 +523,47 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
         builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)
 
 
+def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
+    import torch
+
+    (tmp_path / "src/casmi").mkdir(parents=True)
+    (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
+    (tmp_path / "w1.py").write_text("entry = 1\n")
+    (tmp_path / "compile_cache.py").write_text("compiler = 1\n")
+    run, aprime = tmp_path / "runs/writer", tmp_path / "runs/aprime"
+    for path, step in ((run, 7), (aprime, 15)):
+        path.mkdir(parents=True)
+        torch.save({"step": step}, path / "best.pt")
+    weights = tmp_path / "weights.json"
+    weights.write_text('{"variant": "t"}\n')
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
+    monkeypatch.setattr(builder, "committed_source", lambda: "abc")
+    builder.stage_writer("filler", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=weights)
+    release = tmp_path / "data/kaggle/filler"
+    manifest = json.loads((release / builder.RELEASE).read_text())
+    assert {"aprime/best.pt", "slot_fill.json", "run/best.pt"} <= set(manifest["files"])
+    header = json.loads((release / "casmi-writer.json").read_text())
+    assert header["arguments"] == {"weight": 2.0, "top": 500, "policy": "slot_fill", "aprime": "aprime",
+                                   "slot-fill": "slot_fill.json"}
+    assert header["aprime"] == {"run": str(aprime), "step": 15, "sha256": builder.file_digest(aprime / "best.pt")}
+    assert header["slot_fill_sha256"] == builder.file_digest(weights)
+    with pytest.raises(ValueError, match="slot_fill"):
+        builder.stage_writer("filler2", run, 2.0, 500, {"policy": "interleave"}, aprime=aprime, slot_fill=weights)
+    with pytest.raises(ValueError, match="slot_fill"):
+        builder.stage_writer("filler3", run, 2.0, 500, {"policy": "slot_fill"})
+    builder.stage_writer("filler-fast", None, None, 500, frozen=release)  # a performance copy keeps both
+    fast = tmp_path / "data/kaggle/filler-fast"
+    assert (fast / "aprime/best.pt").read_bytes() == (aprime / "best.pt").read_bytes()
+    assert (fast / "slot_fill.json").read_bytes() == weights.read_bytes()
+    assert json.loads((fast / "casmi-writer.json").read_text())["aprime"] == header["aprime"]
+    with pytest.raises(ValueError, match="retains"):
+        builder.stage_writer("filler-fast2", None, None, 500, frozen=release, aprime=aprime, slot_fill=weights)
+    (release / "slot_fill.json").write_text('{"variant": "other"}\n')
+    with pytest.raises(ValueError, match="slot-fill digest"):
+        builder.stage_writer("filler-fast3", None, None, 500, frozen=release)
+
+
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "ROOT", tmp_path)
     db = "data/db/structures.parquet"

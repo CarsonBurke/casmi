@@ -34,6 +34,7 @@ from pathlib import Path
 import polars as pl
 
 KEYS = ["qid", "ik14"]
+FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 KEPT = 500
 
@@ -55,7 +56,7 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "answers.parquet"
-    cands.select(*KEYS, "smiles", "formula", "score").write_parquet(ranked)
+    cands.select(*KEYS, "smiles", "formula", "score", *(c for c in FLAGS if c in cands.columns)).write_parquet(ranked)
     print(f"writer stage: {cands.height} rows of {cands['qid'].n_unique()} queries", flush=True)
     if torch.cuda.is_initialized():  # the stage's process needs the card this one has finished with
         gc.collect()
