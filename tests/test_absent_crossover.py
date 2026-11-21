@@ -35,7 +35,20 @@ def test_rr_counts_null_rivals_level_and_null_truths_zero():
     from casmi.metric import expected_rr
 
     rows = pl.DataFrame({"qid": [1, 1, 1, 2, 2], "is_true": [True, False, False, True, False],
-                         "F": [1.0, 2.0, None, None, 0.0], "pmi": [0.0, 0.0, 0.0, 0.0, 0.0]})
+                         "F": [1.0, 2.0, None, None, 0.0], "pmi": [0.0, 0.0, 0.0, 0.0, 0.0],
+                         "prop": [False] * 5})
     r = dict(_rr(rows, {"F": 1.0, "pmi": .1}).iter_rows())
     assert abs(r[1] - float(expected_rr(np.array([1]), np.array([1]))[0])) < 1e-12  # one better, one null level with it
     assert r[2] == 0.0
+
+
+def test_rr_offset_moves_proposals_only():
+    import polars as pl
+
+    from casmi.absent.crossover import _rr
+
+    rows = pl.DataFrame({"qid": [1, 1, 1], "is_true": [True, False, False], "prop": [False, True, False],
+                         "F": [1.0, 2.0, 0.0]})
+    assert dict(_rr(rows, {"F": 1.0}).iter_rows())[1] == 0.5
+    assert dict(_rr(rows, {"F": 1.0}, -float("inf")).iter_rows())[1] == 1.0
+    assert dict(_rr(rows, {"F": 1.0}, -0.5).iter_rows())[1] == 0.5

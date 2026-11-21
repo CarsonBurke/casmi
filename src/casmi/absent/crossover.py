@@ -21,10 +21,16 @@ draws. Output `proposals.parquet`: qid, ik14, smiles, source ("draw": a distinct
     python -m casmi.absent.crossover read --out data/tmp/writer_20261120/xover --n N
 
 `cap` keeps the draws and the first N crossover products, less any the hold-out's database bucket holds (they are
-scored there already). `read` ranks each query's truth, if proposed, among the bucket (its inserted truth removed)
-and the proposals, by three scores: S1 = F + .1 x A_pmi (K1's clean-z pick, fixed), S2 = F, S3 = A canon. Arms:
-D (bucket + draws) and X (bucket + draws + crossover). RR@25 with expected ties; a null rival is level with the
-truth and a null or unproposed truth scores 0 (`casmi.aligned.holdout.bucket_ranks`' rule).
+scored there already). `read` ranks each query's truth among the bucket and the proposals by three scores:
+S1 = F + .1 x A_pmi (K1's clean-z pick, fixed), S2 = F, S3 = A canon. Arms: D (bucket + draws) and X (bucket +
+draws + crossover). Modes: C3, the truth a row only if proposed (the hold-out as it is), and C2, the truth listed
+in the bucket. RR@25 with expected ties; a null rival is level with the truth and a null or unproposed truth
+scores 0 (`casmi.aligned.holdout.bucket_ranks`' rule). The channel split: one offset on every proposal row's S1,
+chosen per absent share P on half the queries and read on the other (`read`).
+
+This is the placement redesign on out-of-fold writes: A never trained on a hold-out structure, F is an evidence
+score that knows nothing of who proposed a row (S2 has no self-preference at all; S1 carries A's spectral channel),
+and P(absent) enters as a separate term, the offset chosen for it.
 
 What was withheld: A trained under the novel_z hold-out (no training structure carries a half-core of a z truth or
 any structure of its series); the proposer sees only A's draws for the query and the query formula, nothing of the
@@ -223,9 +229,13 @@ def _scored(table: pl.DataFrame, a_dir: Path, f_path: Path) -> pl.DataFrame:
     return table.join(f, on=["qid", "ik14"], how="left", maintain_order="left")
 
 
-def _rr(rows: pl.DataFrame, weights: dict[str, float]) -> pl.DataFrame:
-    """Per query of `rows` (qid, is_true, score columns): the truth's expected RR@25 under the weighted score."""
+def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> pl.DataFrame:
+    """Per query of `rows` (qid, is_true, prop, score columns): the truth's expected RR@25 under the weighted score,
+    each proposal row (`prop`) shifted by `offset` (+-inf: every proposal above or below every catalogue row)."""
     s = reduce(operator.add, [pl.col(c) * w for c, w in weights.items()])  # a null term leaves the score null
+    if offset:
+        # a large finite shift stands for +-inf: the scores are log-likelihood sums of at most a few thousand nats
+        s = s + pl.when("prop").then(pl.lit(float(np.clip(offset, -1e9, 1e9)))).otherwise(0.0)
     r = rows.with_columns(s=s)
     t = r.filter("is_true").select("qid", ts="s")
     assert t["qid"].is_unique().all()
@@ -237,36 +247,76 @@ def _rr(rows: pl.DataFrame, weights: dict[str, float]) -> pl.DataFrame:
     return c.select("qid", rr=pl.Series(np.where(c["ts"].is_null().to_numpy(), 0.0, rr)))
 
 
+# The channel split as one offset on every proposal row, in the score's units (nats); +-inf: proposals last or first.
+OFFSETS = (-np.inf, -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, np.inf)
+P_ABSENT = tuple(round(x, 2) for x in np.linspace(0, 1, 11))
+
+
+def _boot(d: np.ndarray, rng: np.random.Generator, boot: int) -> list[float]:
+    b = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(boot)]
+    return [float(d.mean()), float(np.quantile(b, .025)), float(np.quantile(b, .975))]
+
+
 def read(out: Path, n: int, boot: int = 2000) -> dict:
+    """Two modes per query. C3 (the hold-out as it is): the truth is a row only if proposed. C2 (the truth listed):
+    the bucket's inserted truth is a catalogue row and a proposal of the same key is dropped. A mixture at absent
+    share P reads P x C3 + (1 - P) x C2; the proposal offset is chosen per P on one half of the queries (by qid
+    parity) and read on the other, both ways."""
     q = (pl.read_parquet(NOVEL / "truths.parquet").filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
          .select("qid", "pool"))
+    cols = ["qid", "ik14", "is_true", "canon", "pmi", "F", "prop"]
     bt = pl.read_parquet(BUCKET, columns=["qid", "ik14", "is_true"])
-    bucket = _scored(bt, A_SCORES, F_SCORES).filter(~pl.col("is_true")).join(q.select("qid"), on="qid", how="semi")
+    bucket = (_scored(bt, A_SCORES, F_SCORES).join(q.select("qid"), on="qid", how="semi")
+              .with_columns(prop=pl.lit(False)))
     pt = pl.read_parquet(out / f"cands_{n}" / "table.parquet", columns=["qid", "ik14", "is_true"])
-    props = _scored(pt, out / f"a_{n}" / "scores", out / f"f_{n}" / "scores" / "f_ll.parquet").join(
-        pl.read_parquet(out / f"proposals_{n}.parquet", columns=["qid", "ik14", "source"]), on=["qid", "ik14"])
-    cols = ["qid", "ik14", "is_true", "canon", "pmi", "F"]
-    arms = {"D": pl.concat([bucket.select(cols), props.filter(pl.col("source") == "draw").select(cols)]),
-            "X": pl.concat([bucket.select(cols), props.select(cols)])}
-    src = props.filter("is_true").select("qid", truth_source="source")
-    per = q.join(src, on="qid", how="left")
-    for arm, rows in arms.items():
+    props = (_scored(pt, out / f"a_{n}" / "scores", out / f"f_{n}" / "scores" / "f_ll.parquet")
+             .join(pl.read_parquet(out / f"proposals_{n}.parquet", columns=["qid", "ik14", "source"]), on=["qid", "ik14"])
+             .with_columns(prop=pl.lit(True)))
+    arm_props = {"D": props.filter(pl.col("source") == "draw"), "X": props}
+    modes = {}
+    for arm, pr in arm_props.items():
+        modes[(arm, "C3")] = pl.concat([bucket.filter(~pl.col("is_true")).select(cols), pr.select(cols)])
+        modes[(arm, "C2")] = pl.concat([bucket.select(cols), pr.filter(~pl.col("is_true")).select(cols)])
+    per = q.join(props.filter("is_true").select("qid", truth_source="source"), on="qid", how="left")
+    grid: dict[tuple, np.ndarray] = {}
+    for (arm, mode), rows in modes.items():
         for name, w in SCORERS.items():
-            per = per.join(_rr(rows, w).rename({"rr": f"{arm}_{name}"}), on="qid", how="left")
-    per = per.with_columns(pl.selectors.starts_with("D_", "X_").fill_null(0.0))
+            for off in (OFFSETS if name == "S1" else (0.0,)):
+                r = q.select("qid").join(_rr(rows, w, off), on="qid", how="left").fill_null(0.0)
+                grid[(arm, mode, name, off)] = r["rr"].to_numpy()
+                if off == 0.0:
+                    per = per.with_columns(pl.Series(f"{arm}_{mode}_{name}", r["rr"].to_numpy()))
     per.write_parquet(out / f"read_{n}.parquet")
     rng = np.random.default_rng(0)
-    res: dict = {"n": n, "queries": per.height}
-    for cell, part in (("clean z", per), *((p, per.filter(pl.col("pool") == p)) for p in ("z_np", "z_other"))):
-        r = {k: float(part[k].mean()) for k in part.columns if k[:2] in ("D_", "X_")}
+    res: dict = {"n": n, "queries": per.height, "pmi_weight": PMI_WEIGHT}
+    pool = per["pool"].to_numpy()
+    for cell, m in (("clean z", np.ones(len(pool), bool)), ("z_np", pool == "z_np"), ("z_other", pool == "z_other")):
+        r: dict = {}
         for name in SCORERS:
-            d = (part[f"X_{name}"] - part[f"D_{name}"]).to_numpy()
-            b = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(boot)]
-            r[f"X-D {name}"] = [float(d.mean()), float(np.quantile(b, .025)), float(np.quantile(b, .975))]
-        for s_ in ("draw", "cross"):
-            g = part.filter(pl.col("truth_source") == s_)
-            r[f"present {s_}"] = {"n": g.height, **{k: float(g[k].mean()) for k in g.columns if k[:2] in ("D_", "X_")}}
+            for mode in ("C3", "C2"):
+                d_, x_ = grid[("D", mode, name, 0.0)][m], grid[("X", mode, name, 0.0)][m]
+                r[f"{mode} {name}"] = {"D": float(d_.mean()), "X": float(x_.mean()), "X-D": _boot(x_ - d_, rng, boot)}
+        for src in ("draw", "cross"):
+            g = m & (per["truth_source"] == src).fill_null(False).to_numpy()
+            r[f"C3 present {src}"] = {"n": int(g.sum()), **{f"{a} {name}": float(grid[(a, "C3", name, 0.0)][g].mean())
+                                                           for a in ("D", "X") for name in SCORERS}}
         res[cell] = r
+    # the channel split against the absent share: S1 with the proposal offset cross-fitted over qid parity halves
+    half = (per["qid"].to_numpy() % 2).astype(bool)
+    split = {}
+    for arm in ("D", "X"):
+        for P in P_ABSENT:
+            mix = {off: P * grid[(arm, "C3", "S1", off)] + (1 - P) * grid[(arm, "C2", "S1", off)] for off in OFFSETS}
+            held = np.zeros(len(half))
+            chosen = []
+            for fit in (half, ~half):
+                best = max(OFFSETS, key=lambda o: mix[o][fit].mean())
+                chosen.append(best)
+                held[~fit] = mix[best][~fit]
+            split[f"{arm} P={P}"] = {"chosen": [str(c) for c in chosen], "held": float(held.mean()),
+                                     "offset 0": float(mix[0.0].mean()), "proposals last": float(mix[-np.inf].mean()),
+                                     "by offset": {str(o): float(v.mean()) for o, v in mix.items()}}
+    res["split"] = split
     (out / f"read_{n}.json").write_text(json.dumps(res, indent=1) + "\n")
     return res
 

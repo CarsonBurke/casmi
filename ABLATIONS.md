@@ -21779,6 +21779,26 @@ Price:
     the AOT reader's analytic minimum is about 30k/s, about 350 GPU-s.
   - Total about 24 GPU-min, minimum about 12. Slices: A in one job, F in two shards, each under 15 min.
 
+**Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
+in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
+on a hold-out structure.
+- Each query is read in two modes on the same scored rows:
+  - C3: the hold-out as it is; the truth is a row only if proposed.
+  - C2: the bucket's inserted truth is listed, and a proposal of its key is dropped.
+- At absent share P the mixture reads P x C3 + (1 - P) x C2.
+- Placement uses one evidence score for every row, catalogue or written: S1, or S2 = F, which has no
+  self-preference at all. The prior term for P(absent) is one offset on proposal rows' S1, chosen per P on the
+  queries of one qid parity and read on the other, both ways.
+
+Predictions (P14):
+- C2 mode, offset 0: X loses at most .02 against D (crossover decoys crowd listed truths).
+- The chosen offset rises with P: proposals last (or about -16 nats or lower) at P = 0, and at least 0 at P = 1.
+  Offset 0 beats proposals last from P of about .3-.5.
+- At P = .5 the held mixture under X beats D by at least +.005.
+
+What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
+against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
