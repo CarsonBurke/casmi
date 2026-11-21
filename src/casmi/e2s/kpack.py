@@ -209,6 +209,12 @@ class _Layout:
             if k == len(stores):
                 stores.append(st)
             src[i], row[i] = k, m
+        return cls.over(stores, src, row)
+
+    @classmethod
+    def over(cls, stores: list, src: np.ndarray, row: np.ndarray) -> _Layout:
+        """Record i is row `row[i]` of `stores[src[i]]`."""
+        n = len(row)
         sizes = {g: np.zeros(n, np.int64) for g in GROUPS if g is not None}
         status = np.zeros(n, np.int8)
         for k, st in enumerate(stores):
@@ -322,7 +328,9 @@ def _grow_npy(path: Path, extra: np.ndarray) -> None:
         f.flush()
         os.fsync(f.fileno())
         f.seek(0)
-        f.write(header)  # the magic string, the header's length, the header
+        f.write(header)  # the magic string, the header's length, the header: the commit, durable before the next
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _open_tail(path: Path, rows: int) -> tuple[np.memmap, bytes]:
@@ -385,8 +393,9 @@ def roll_back(out: Path) -> int:
     return n
 
 
-def append_store(out: Path, refs: list[tuple[MolStore, int]], chunk: int = 8192) -> np.ndarray:
-    """Appends records `refs` to the packed store at `out`, in place, as rows `len(out)` on (their order), and
+def append_store(out: Path, store: MolStore, rows: np.ndarray, chunk: int = 8192) -> np.ndarray:
+    """Appends rows `rows` of `store` to the packed store at `out`, in place, as rows `len(out)` on (their order;
+    ascending `rows` read `store` in one sweep, `chunk` records at a time), and
     returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), straight into room grown at the
     end of each column's file (`_open_tail`); synced, the columns' headers claim it, then the molecule-level arrays
     (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and an append that died before
@@ -394,7 +403,8 @@ def append_store(out: Path, refs: list[tuple[MolStore, int]], chunk: int = 8192)
     over them stays valid. One appender at a time (the caller locks); a reader opened before an append keeps its view
     of the rows it had."""
     n = roll_back(out)
-    lay = _Layout.of(refs)
+    rows = np.asarray(rows, np.int64)
+    lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     tails = {name: _open_tail(out / f"{name}.npy", rows) for name, (_, _, rows) in lay.columns().items()}
     _pack_into({name: tail for name, (tail, _) in tails.items()}, lay, chunk)
     for name, (tail, header) in tails.items():
@@ -407,8 +417,8 @@ def append_store(out: Path, refs: list[tuple[MolStore, int]], chunk: int = 8192)
         base = np.load(out / f"{g}.npy", mmap_mode="r")[-1]
         _grow_npy(out / f"{g}.npy", o[1:] + base)
     _grow_npy(out / "status.npy", lay.status)
-    _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(refs)})
-    return np.arange(n, n + len(refs))
+    _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(rows)})
+    return np.arange(n, n + len(rows))
 
 
 @njit(cache=True, nogil=True)

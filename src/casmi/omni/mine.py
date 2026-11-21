@@ -111,6 +111,7 @@ NEAR, UNIFORM_ROWS, REACH_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2,
 # Serving's generated share of truth-formula negatives: the inverse cross head's top 2k on the served eval pool, .41
 # at 1k to .45 at 3k (`data/tmp/omniscale_20261120/k2share`; exposed inverse, selection-biased pool).
 GEN_SHARE = 0.43
+APPEND_CHUNK = 2048  # records a read-ahead: ~0.3 GB of cache spans in flight at the draw's density
 
 
 class ServedPool:
@@ -441,8 +442,8 @@ def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
 
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
           workers: int = 4, log=print) -> dict:
-    """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; it is
-    built at `dest`.partial (a stale one is cleared) and renamed into place whole, so a failed build leaves none."""
+    """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; both are
+    built at `.partial` names (stale ones cleared) and renamed into place, `dest` last: a failed build leaves none."""
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import append_store
     from casmi.molstore import MolStore, mol_cache
@@ -455,9 +456,11 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     found = records(new, workers, log_t).sort("idx", maintain_order=True)  # cache order: packing reads it in a sweep
     n_base = len(np.load(groups / "packed/status.npy"))
     at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
-    assert not dest.exists() and not dest.with_name(dest.name + "512").exists(), dest
-    final, dest = dest, dest.with_name(dest.name + ".partial")
-    shutil.rmtree(dest, ignore_errors=True)
+    assert not dest.exists(), dest
+    final, d512 = dest, dest.with_name(dest.name + "512")
+    dest, d512_part = dest.with_name(dest.name + ".partial"), d512.with_name(d512.name + ".partial")
+    for d in (dest, d512, d512_part):  # what a failed build left: `dest` itself is renamed last
+        shutil.rmtree(d, ignore_errors=True)
     dest.mkdir(parents=True)
     for f in ("members.parquet", "cands.parquet", "build.json"):
         (dest / f).write_bytes((groups / f).read_bytes())
@@ -465,7 +468,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
         (dest / f).symlink_to((groups / f).resolve())
     subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
     cache = MolStore(mol_cache())
-    rows = append_store(dest / "packed", [(cache, int(i)) for i in at["idx"].to_numpy()])
+    rows = append_store(dest / "packed", cache, at["idx"].to_numpy(), chunk=APPEND_CHUNK)
     assert (rows == at["row"].to_numpy()).all()
     log_t("packed")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
@@ -478,17 +481,17 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     (dest / "groups.parquet").write_bytes((out / "groups.parquet").read_bytes())
     universe = universe_table(cands)
     universe.write_parquet(dest / "universe.parquet")
-    dest = dest.rename(final)
-    d512 = dest.with_name(dest.name + "512")
-    d512.mkdir()
-    for f in dest.iterdir():
-        if f.name != "spectra":
-            (d512 / f.name).symlink_to(f.resolve())
-    (d512 / "spectra").symlink_to((spectra512 / "spectra").resolve(), target_is_directory=True)
     summary = {"base_records": n_base, "records": len(status), "added": at.height,
                "unfeaturised": int((~cands["featurised"]).sum()), "universe_rows": universe.height,
                "seconds": time.monotonic() - t0, "draw": str(out)}
     (dest / "store.json").write_text(json.dumps(summary, indent=1) + "\n")
+    d512_part.mkdir()
+    for f in dest.iterdir():  # links to the final paths: dangling until `dest` is renamed
+        if f.name != "spectra":
+            (d512_part / f.name).symlink_to(final.resolve() / f.name)
+    (d512_part / "spectra").symlink_to((spectra512 / "spectra").resolve(), target_is_directory=True)
+    d512_part.rename(d512)
+    dest.rename(final)
     log(json.dumps(summary))
     return summary
 
@@ -585,7 +588,7 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
             got = pl.DataFrame({"smiles": found["smiles"], "new_row": np.arange(n, n + len(found), dtype=np.int64)})
             write_parquet(pl.concat([done, got.rename({"new_row": "row"})]), journal)
             cache = MolStore(mol_cache())
-            rows = append_store(dest / "packed", [(cache, int(i)) for i in found["idx"].to_numpy()])
+            rows = append_store(dest / "packed", cache, found["idx"].to_numpy())
             assert (rows == got["new_row"].to_numpy()).all()
             new = (new.join(got, on="smiles", how="left", maintain_order="left")
                    .with_columns(pl.coalesce("row", "new_row").alias("row")).drop("new_row"))
