@@ -9,10 +9,11 @@ import math
 
 import numpy as np
 import polars as pl
+from test_forward import setup  # noqa: F401  (module fixture)
 
 from casmi.e2s.kgroups import NEAREST, REACH_GEN
 from casmi.omni.data import MINED
-from casmi.omni.mine import margins, round_lists, table, tanimoto_max, universe_table
+from casmi.omni.mine import append, margins, round_lists, table, tanimoto_max, universe_table
 
 # Group 3: two list rows (a NEAREST pair of owner 7, a generated one), four near and four uniform pool rows.
 POOL = pl.DataFrame({
@@ -127,3 +128,53 @@ def test_writes_are_a_flagged_slice_left_out_of_the_lists_by_default():
     assert "write" not in stats["hard_by_src"] and stats["sources"] == ["list", "near", "uniform"]
     t, stats = round_lists(budget, pool, GROUPS_T, m, hard_share=0.5, sources=("list", "near", "uniform", "write"))
     assert t["row"].head(2).to_list() == [400, 102] and stats["hard_by_src"] == {"write": 1, "list": 1}
+
+
+def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_lacks(setup, tmp_path, monkeypatch):  # noqa: F811
+    """A prow whose SMILES the store holds (a kgroups list row, a pool candidate, an earlier append) maps to that
+    row; the rest are appended after the last row, with their records, two prows of one SMILES sharing one; the map
+    is cumulative; a record a dead call committed but never mapped is found again, not appended twice."""
+    import casmi.e2s.kgroups as kgroups
+    import casmi.molstore as molstore
+    from casmi.e2s.kpack import PackedStore, append_store, pack_store
+
+    store, _ = setup
+    dest = tmp_path / "kmine"
+    pack_store([(store, i) for i in (0, 1, 2)], dest / "packed")  # rows 0, 1 kgroups'; 2 a pool candidate's
+    (tmp_path / "kmine512").mkdir()
+    pl.DataFrame({"row": [0, 1], "smiles": ["S0", "S1"]}, schema_overrides={"row": pl.Int64}).write_parquet(dest / "smiles.parquet")
+    pl.DataFrame({"prow": [-1, 10, 11], "row": [0, 1, 2], "smiles": ["S0", "S1", "S2"]},
+                 schema_overrides={"prow": pl.Int64, "row": pl.Int64}).write_parquet(dest / "pool.parquet")
+    cache = {"S3": 2, "S4": 1, "S5": 0, "S6": 1}  # the shared cache's rows: the toy store's
+    asked = []
+
+    def records(s, workers, log):
+        asked.append(sorted(s))
+        u = s.unique().shuffle(seed=0)  # `records` returns its rows in no particular order
+        return pl.DataFrame({"smiles": u, "idx": [cache[x] for x in u]})
+
+    monkeypatch.setattr(kgroups, "records", records)
+    monkeypatch.setattr(molstore, "mol_cache", lambda: None)
+    monkeypatch.setattr(molstore, "MolStore", lambda _: store)
+    of = {10: "S1", 11: "S2", 12: "S3", 13: "S3", 14: "S4", 15: "S3", 16: "S2", 17: "S5", 18: "S6"}
+    smiles_of = lambda rows: [of[int(r)] for r in rows]  # noqa: E731
+    quiet = lambda m: None  # noqa: E731
+
+    r = append(dest, np.array([16, 12, 14, 13, 10, 12]), smiles_of, log=quiet)
+    assert r["prow"].to_list() == [16, 12, 14, 13, 10] and r["row"].to_list() == [2, 3, 4, 3, 1]
+    assert r["appended"].to_list() == [False, True, True, True, False] and asked == [["S3", "S4"]]
+    packed = PackedStore(dest / "packed")
+    assert len(packed) == 5 and [packed.atoms(i).tolist() for i in (3, 4)] == [store.atoms(i).tolist() for i in (2, 1)]
+    r = append(dest, np.array([15, 12]), smiles_of, log=quiet)  # 15 shares S3, appended by the first call
+    assert r["row"].to_list() == [3, 3] and not r["appended"].any() and len(asked) == 1
+    m = pl.read_parquet(dest / "rows.parquet").sort("prow")
+    assert m["prow"].to_list() == [10, 11, 12, 13, 14, 15, 16] and m["row"].to_list() == [1, 2, 3, 3, 4, 3, 2]
+    assert (tmp_path / "kmine512/rows.parquet").resolve() == (dest / "rows.parquet").resolve()
+
+    # A dead call: its journal written and its records committed (S5 at row 5), its map never written.
+    pl.concat([pl.read_parquet(dest / "appended.parquet"),
+               pl.DataFrame({"smiles": ["S5"], "row": [5]}, schema_overrides={"row": pl.Int64})]).write_parquet(dest / "appended.parquet")
+    append_store(dest / "packed", [(store, 0)], tmp_path / "scratch")
+    r = append(dest, np.array([17, 18]), smiles_of, log=quiet)
+    assert r["row"].to_list() == [5, 6] and r["appended"].to_list() == [False, True] and asked[-1] == ["S6"]
+    assert len(PackedStore(dest / "packed")) == 7

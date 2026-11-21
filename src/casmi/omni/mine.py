@@ -55,6 +55,10 @@ their ids, so every edge count, member row and plan input stays valid, and no ro
     any round can list.
 The store's spectra are kgroups' (128 peaks). `<store>512` is the same store over omni2's 512-peak pack
 (`kgroups512`).
+Appending (`append`): catalogue rows a later round needs (another arm's proposals) join the store in place, after
+its last row (`kpack.append_store`), so existing rows keep their ids. `rows.parquet` maps every catalogue row (prow)
+the store holds to its row, cumulatively; it is not pool.parquet, which is one row per group candidate and feeds the
+lists. Two prows of one SMILES share one row, and both are listed.
 
 Table (`table`). A scoring directory for `evaluate score` over the store's records, with no repack: table.parquet
 (one row per query and candidate, the query's truth first), queries.parquet, and links to the store and a spectra
@@ -75,7 +79,9 @@ import argparse
 import inspect
 import json
 import math
+import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -441,6 +447,96 @@ def table(out: Path, dest: Path, spectra: Path, name: str, members: int = MEMBER
              "members": members, "per_query": per_query} | ({"edges_base": str(edges_base)} if edges_base else {})
     (d / "build.json").write_text(json.dumps(build, indent=1) + "\n")
     return d
+
+
+ROW_MAP = pl.Schema({"prow": pl.Int64, "row": pl.Int64, "smiles": pl.String})
+
+
+def row_map(dest: Path) -> pl.DataFrame:
+    """`dest`/rows.parquet: (prow, row, smiles), the store row of every catalogue (roster) row it holds, one entry
+    per prow; two prows of one SMILES share a row (both listed). Started from pool.parquet's catalogue candidates
+    when absent; `append` extends it."""
+    path = dest / "rows.parquet"
+    if path.exists():
+        return pl.read_parquet(path)
+    return (pl.read_parquet(dest / "pool.parquet", columns=["prow", "row", "smiles"]).filter(pl.col("prow") >= 0)
+            .unique("prow", keep="first", maintain_order=True).cast(dict(ROW_MAP)))
+
+
+def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list[str]] | None = None,
+           workers: int = 4, log=print) -> pl.DataFrame:
+    """Store rows for catalogue rows `prows` (roster/isomer rows), appending the records the store lacks
+    (`kpack.append_store`, in place: existing rows keep their ids, so every edge count over them stays valid) and
+    extending `rows.parquet` (`row_map`, cumulative). Returns (prow, row, smiles, appended, featurised) per distinct
+    prow, in first-seen order. A prow whose SMILES the store holds already (a kgroups list row, a candidate, an
+    earlier append) maps to that row: two prows can share one row, and neither is dropped. `featurised` is false
+    where RDKit gave no record (the row is the unscored record). One appender at a time (a lock on the store); the
+    512-peak twin (`store`) reads the same packed directory and map. `smiles_of`: a
+    catalogue row's SMILES (default the isomer store's). Readers of the store must not run while it grows."""
+    from casmi.cache import locked
+    from casmi.e2s.kgroups import records
+    from casmi.e2s.kpack import append_store, roll_back
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.omni.evaluate import UNSCORED
+
+    want = pl.Series("prow", np.asarray(prows, np.int64)).unique(maintain_order=True)
+    with locked(dest / "append.lock"):
+        # The store's rows as committed (an append that died part way rolled back), and the journal of every record
+        # appended (`appended.parquet`: smiles, row), written before each append, cut to the committed rows: a
+        # record a dead call committed but never mapped is still found by its SMILES, not appended twice.
+        n = roll_back(dest / "packed")
+        journal = dest / "appended.parquet"
+        done = (pl.read_parquet(journal) if journal.exists() else pl.DataFrame(schema={"smiles": pl.String, "row": pl.Int64}))
+        done = done.filter(pl.col("row") < n)
+        have = row_map(dest)
+        todo = want.filter(~want.is_in(have["prow"].implode()))
+        if smiles_of is None and len(todo):
+            from casmi.e2s.isomers import STORE, IsomerStore
+            from casmi.e2s.kgroups import SPLITS
+
+            smiles_of = IsomerStore.open(STORE, SPLITS).smiles
+        new = pl.DataFrame({"prow": todo, "smiles": smiles_of(todo.to_numpy()) if len(todo) else []},
+                           schema={"prow": pl.Int64, "smiles": pl.String})
+        # Every SMILES the store holds already, and its row: kgroups' list rows, the candidates, earlier appends.
+        held = pl.concat([
+            pl.read_parquet(dest / "smiles.parquet").select(pl.col("smiles"), pl.col("row").cast(pl.Int64)),
+            pl.read_parquet(dest / "pool.parquet", columns=["smiles", "row"]),
+            have.select("smiles", "row"),
+            done,
+        ]).unique("smiles", keep="first")
+        new = new.join(held, on="smiles", how="left", maintain_order="left")
+        lacking = new.filter(pl.col("row").is_null())["smiles"].unique(maintain_order=True)
+        if len(lacking):
+            found = records(lacking, workers, log).join(lacking.to_frame(), on="smiles", how="right")
+            got = pl.DataFrame({"smiles": found["smiles"], "new_row": np.arange(n, n + len(found), dtype=np.int64)})
+            write_parquet(pl.concat([done, got.rename({"new_row": "row"})]), journal)
+            cache = MolStore(mol_cache())
+            rows = append_store(dest / "packed", [(cache, int(i)) for i in found["idx"].to_numpy()],
+                                dest / f"append_scratch_{os.getpid()}")
+            assert (rows == got["new_row"].to_numpy()).all()
+            new = (new.join(got, on="smiles", how="left", maintain_order="left")
+                   .with_columns(pl.coalesce("row", "new_row").alias("row")).drop("new_row"))
+        assert new["row"].null_count() == 0
+        out = pl.concat([have, new.select(ROW_MAP.names()).cast(dict(ROW_MAP))])
+        write_parquet(out, dest / "rows.parquet")
+        for f in ("rows.parquet", "appended.parquet"):
+            twin = dest.with_name(dest.name + "512") / f
+            if twin.parent.exists() and not twin.is_symlink() and (dest / f).exists():
+                twin.symlink_to((dest / f).resolve())
+        status = np.load(dest / "packed/status.npy", mmap_mode="r")
+        res = want.to_frame().join(out, on="prow", how="left", maintain_order="left")
+        res = res.with_columns(appended=pl.col("row") >= n,
+                               featurised=pl.Series(np.asarray(status)[res["row"].to_numpy()] != UNSCORED))
+    log(json.dumps({"prows": len(want), "mapped_before": len(want) - len(todo), "appended_records": len(lacking),
+                    "unfeaturised": int((~res["featurised"]).sum())}))
+    return res
+
+
+def write_parquet(df: pl.DataFrame, path: Path) -> None:
+    """`df` to `path` atomically (a temporary name, then a rename)."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    df.write_parquet(tmp)
+    tmp.replace(path)
 
 
 def margins(t: pl.DataFrame, score: pl.Series) -> pl.DataFrame:
