@@ -21463,6 +21463,23 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   half-core mates as well. So it measures the regime where fragments are not known, which v3 C3 contains almost
   none of (e180) or a minority of (pub, about 30%).
 
+**np-series reach result (P5; `reach_np/`, 8,655 CPU-s on 2 workers, peak 4.0 GB).** These are 2,000 NP
+queries with library analogues (top 8) edited. The served writer and W1 trained on these spectra, so they are not
+read here.
+
+| Regime | edit1@1 | edit1@8 | edit1@8 incl. derivatives | edit2@8 | within 2 |
+|---|---|---|---|---|---|
+| truth deleted (its own structure and listed scans) | .048 | .091 | .138 | .173 | .190 |
+| series deleted (the guard's whole held set) | .009 | .016 | .019 | .032 | .040 |
+
+- **By acquisition.** With the truth deleted, qtof queries reach .210 within two edits and timsTOF .054. With
+  the series deleted, timsTOF is 0.
+- **Predictions.** P5 was too high for the truth-deleted regime: one edit came in at .091 against .10-.25, and
+  two edits at .19 against .25-.45. P5 did not cover the series-deleted regime.
+- **Reading.** Editing analogues works only while the series is in the library. Once the series is withheld it
+  falls to .04, which matches novel_z, where library edits reach .009 on clean z. In both independent
+  series-absent reads, analogue editing is not a proposal source for new chemistry.
+
 **Half-core exposure (lead's check; `halfcore_exposure.py`, CPU, about 40 min on 2 workers).** This uses
 novel-eval's series rule: a training molecule is a series member of a truth if it carries one of the truth's
 single-cut cores of at least half the truth's heavy atoms (`casmi.generate.products.cuts`). Every C3 truth has such
