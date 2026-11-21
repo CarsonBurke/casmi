@@ -558,3 +558,17 @@ Rules:
    detached at idle priority, and its report is in `<cache>/.pruned`. Don't delete cache files by hand. A tool that
    compiles without importing `casmi` must call `casmi.compile_cache.track()`, or the prune will take its warm graphs
    by creation date.
+
+## omni reads at fp16 or fp32, never bf16 (lead, 2026-11-21; omni2's fp16-gate arbitration)
+Two bf16 reads of omni-kin2 on the same 128-query panel disagree by .0066 MRR@25 (7 queries), which is above our
+decision bars. fp16 sits about 9x closer to fp32 (score |diff| median .0008 against bf16's .0074, p99 .007 against
+.059), and kaggle's 982efda fp16 read matches fp32 on every query (mlq 22577). Rules:
+1. Omni dev, panel and reference reads use fp16 (the serving precision, the default since 3894180) or fp32 (the
+   arbiter). Never bf16.
+2. Every omni read made before b598b23 (11-20 21:49), and every `auto` read from then until 3894180 (11-21 10:38),
+   is bf16. Its JSON has no "precision" field, or says bfloat16. Don't use one as a gate reference or a parity
+   baseline; re-read it at fp16 or fp32. The omni128 qualification reference now is
+   data/e2s/omni/enveda-s1/scores/omni-kin2-fp32now_channels.parquet.
+3. A model trained on omni channels (a stage-2 ranker) states its channels' precision. S2o-nbL's
+   (cands_omni-kin2.parquet, 11-20 21:01) are bf16. The skew against fp16 serving is being measured; see the lead's
+   note on the next refit.
