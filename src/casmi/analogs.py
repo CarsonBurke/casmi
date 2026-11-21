@@ -13,6 +13,11 @@ by its Morgan Tanimoto similarity to them, weighted by their spectral similarity
     ana_t1     Tanimoto to the best analog;  ana_tmax5  best Tanimoto among the top five
     ana_s1     the best analog's spectral similarity (how much the others can be trusted)
 
+A measured candidate is usually one of its query's analogs itself (Tanimoto 1 at its own reference's similarity),
+which an unmeasured one never is: `analog_features(withhold_own=True)` scores every row as if it were unmeasured,
+against its query's analogs other than its own structure, so measured and unmeasured candidates compete on the same
+footing and the difference (the self-match) is left to the evidence that reads a candidate's own references.
+
 The index is built per library (eval: see `main`; test: everything), with a content receipt for the
 corpus, library mask and producer. Immutable generations are memory-mapped by the search workers.
 
@@ -310,10 +315,18 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
     return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []), *(["query_row"] if query_rows else []))
 
 
+def _block_features(t: np.ndarray, s: np.ndarray) -> np.ndarray:
+    """`FEATURES` of rows with Tanimoto `t` (rows, analogs) to analogs of descending similarity `s` (all > 0)."""
+    w = s**4 / (s**4).sum()
+    return np.stack([(t * s).max(1), t @ w, t[:, 0], t[:, :5].max(1), np.full(len(t), s[0])], axis=1)
+
+
 def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
-                   a_sim: np.ndarray, block: int = 8192) -> np.ndarray:
+                   a_sim: np.ndarray, block: int = 8192, keys: np.ndarray | None = None,
+                   a_key: np.ndarray | None = None) -> np.ndarray:
     """(len(qid), len(FEATURES)) analog features of rows whose structures are `fp_rows` of the Morgan
-    cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0)."""
+    cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0). With `keys` and
+    `a_key` (the rows' and analogs' structure keys), a row is scored without the analog of its own key."""
     idx, _, off = fps.arrays()
     fp = pack_morgan(idx, off, fp_rows)
     out = np.full((len(qid), len(FEATURES)), np.nan, np.float32)
@@ -323,23 +336,26 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
         if lo == hi:
             continue
         s = a_sim[lo:hi].astype(np.float64)
-        w = s**4 / (s**4).sum()
         for c in range(a, b, block):  # bounds the (rows, analogs, words) intermediate
             e = min(c + block, b)
             t = tanimoto(fp[c:e], a_fp[lo:hi])
-            out[c:e, 0] = (t * s).max(1)
-            out[c:e, 1] = t @ w
-            out[c:e, 2] = t[:, 0]
-            out[c:e, 3] = t[:, :5].max(1)
-            out[c:e, 4] = s[0]
+            out[c:e] = _block_features(t, s)
+            if keys is None:
+                continue
+            for r in np.flatnonzero(np.isin(keys[c:e], a_key[lo:hi])):  # rows that are one of the analogs
+                other = a_key[lo:hi] != keys[c + r]
+                out[c + r] = _block_features(t[r : r + 1, other], s[other])[0] if other.any() else np.nan
     return out
 
 
 def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, mol_smiles: pl.DataFrame,
-                    workers: int = 16, rows_per_task: int = 100_000) -> pl.DataFrame:
-    """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid."""
+                    workers: int = 16, rows_per_task: int = 100_000, *, withhold_own: bool = False) -> pl.DataFrame:
+    """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid. With
+    `withhold_own`, `mol_smiles` also carries each structure's `key` (its ik14) and a row is scored against its
+    query's analogs other than its own structure: as an unmeasured candidate would be."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
+    a_key = a["key"].to_numpy() if withhold_own else None
     a_fp = morgan_fingerprints(a["smiles"].to_list())
     lf = cands.lazy().select("qid", "ik14", "smiles")
     qid = lf.select("qid").collect()["qid"]
@@ -357,8 +373,9 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
             part = lf.select("qid", "ik14").slice(int(lo), int(hi - lo)).collect()
             q = part["qid"].to_numpy()
             sel = slice(np.searchsorted(a_qid, q[0], "left"), np.searchsorted(a_qid, q[-1], "right"))
+            own = {"keys": part["ik14"].to_numpy(), "a_key": a_key[sel]} if withhold_own else {}
             pending.append((part.select("qid", "ik14"),
-                            ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel])))
+                            ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own)))
             while len(pending) > 2 * workers:  # bound what is held in memory
                 keys, f = pending.popleft()
                 out.append(keys.with_columns(pl.DataFrame(f.result(), schema=list(FEATURES)).fill_nan(None)))

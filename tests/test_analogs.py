@@ -94,6 +94,22 @@ def test_features_reward_candidates_like_the_analogs():
     assert f.filter(pl.col("qid") == 2)["ana_max"].is_null().all()  # no analogs for that query
 
 
+def test_withholding_own_scores_a_measured_candidate_as_an_unmeasured_one():
+    analogs = pl.DataFrame({"qid": [0, 0, 0], "mol_id": [0, 2, 1], "sim": [0.9, 0.6, 0.2]})
+    mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values()), "key": ["K0", "K1", "K2"]})
+    # Row "K0" is analog 0 itself; row "X" has its structure but is not measured.
+    cands = pl.DataFrame({"qid": [0, 0], "ik14": ["K0", "X"], "smiles": [SMILES[0], SMILES[0]]})
+    full = analog_features(cands, analogs, mols, workers=2)
+    own = analog_features(cands, analogs, mols, workers=2, withhold_own=True)
+    assert full.drop("ik14").row(0) == full.drop("ik14").row(1)  # unwithheld, the same structure reads the same
+    assert full["ana_max"][0] == pytest.approx(0.9) and full["ana_t1"][0] == pytest.approx(1.0)
+    # Withheld, "K0" is read against analogs 2 and 1 alone, as a candidate without spectra of its own would be.
+    rest = analog_features(cands.head(1), analogs.filter(pl.col("mol_id") != 0), mols, workers=2)
+    assert own.drop("ik14").row(0) == pytest.approx(rest.drop("ik14").row(0))
+    assert own["ana_s1"][0] == pytest.approx(0.6) and own["ana_t1"][0] < 1.0
+    assert own.row(1) == full.row(1)  # a row that is no analog is unchanged
+
+
 def test_morgan_fingerprints_are_rdkit_bit_vectors():
     from rdkit import Chem
     from rdkit.Chem import rdFingerprintGenerator
