@@ -21445,3 +21445,82 @@ chemistry it is undetermined, and only a clean c2 can settle it.
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*,panel/*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
+
+## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
+
+Status: **Q1 exposed diagnosis completed (CPU); B0 proposed, awaiting lead approval; arms proposed.** Full design with
+reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
+
+### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
+
+Regime: **exposed** (v3_frag, trained on all non-eval spectra; eval C2/C3 query spectra withheld), served eval pool
+`data/eval_v2g` (41.5M rows, 2,236 in-pool truths, selection-biased by W1-guided rows). Rank = rival identities (ik14,
+best copy) above the truth's best copy; counting ties against the truth changes no number at @1k. Scripts
+`decompose_exposed.py` (query-chunked, 0.9 GB peak), `drawing_check.py`, `rr_at_risk.py`.
+
+| truth class (eval pool labels) | n | A0 @1k | A1 @1k | A1 @3k | W1 stage-2 RR | lost @1k (A1) |
+|---|---|---|---|---|---|---|
+| all | 2,236 | .927 | .955 | .984 | | 100 |
+| has a catalogue copy | 1,197 | .972 | .983 | .996 | .80 | 20 |
+| generated only, W1-guided copy | 859 | .900 | .945 | .981 | .63 | 47 |
+| generated only, plain edits | 180 | .761 | .817 | .917 | .40 | 33 |
+| familiarity < .4 | 62 | .839 | .871 | .952 | | 8 |
+
+- Lost truths (A1, @1k): median rank 2,342 (IQR 1,402-4,771; 11% of their pool); 10 bags hold 37% of outrankers.
+- Outrankers vs rivals (pooled outranker share / rival share / median per-bag ratio): generated .777/.687/1.13; plain
+  edit .612/.590/1.04; W1-guided .165/.097/2.14; truth formula .893/.810/1.12.
+- Truths whose copy has the corpus drawing's exact fingerprint and graph inputs fail as often (drawing is not it).
+- RR mass at risk per query from the cut (W1 stage-2 RR of cut truths; lower bounds for a prior-free B): A1
+  .024/.012/.0067/.0023/.0011 at K = 500/1k/2k/3k/5k; A0 .046/.028/.015/.011/.006.
+
+Interpretation (inferred): misses are whole-truth failures in a minority of bags, not near-sibling confusion;
+outrankers follow pool composition, so rival origin is not the limiter on this pool. Familiarity is a supported
+correlate (A1@1k -.087, 90% CI -.160..-.022, n = 62). Plain-edit truths are hard for the whole W1 stack (W1's guided
+writer did not write them, which selects hard bags), so eval-pool origin labels are W1-pipeline artefacts. A first
+draft's "lost to generated near-siblings" diagnosis was a base rate and is withdrawn. Origin, negatives and objective
+cannot be separated on this pool; the clean read is the held panels on roster v2 provenance.
+
+### Tool: separable A0 over full rosters (`casmi.inverse.embed`, CPU-validated)
+
+`prepare` (CPU: bags, dense representative ranges of windows and truth formulas, shared-cache rows of non-catalogue
+roster rows; checks coverage) → `embed` (GPU: compiled, CUDA-graphed tower from `score.joint_functions`; catalogue
+records from the inverse catalogue export bound to the isomer store's database digest, equal to freshly computed
+records on 400/400 sampled rows; fp16 unit embeddings; resumable) → `read` (CPU: per bag the truth's rank among every
+provenance row under mean and max over spectra; outrankers by truth formula and origin bits with enrichment;
+familiarity bands from the regime's splits; bootstrap 90% CIs; regime recorded). Enveda + np: 22,231,916
+representatives in 2,858 ranges (+ 4,452 non-catalogue rows, 23,873 scans).
+- Served vs model recall: 72 of 2,000 np-series truths are not in their served roster (71 truth formulas outside the
+  +-10 ppm window, 1 empty window; every enveda-series truth is in its roster). `read` ranks such a truth by its own
+  catalogue embedding against the roster (`model@K`), and served recall@K (`@K`) counts it a miss, so np's served
+  recall is capped at .964. Every bag is read (checked).
+- `scripts/recall/selftest_reader.py` (real bags and mapping, synthetic embeddings; 50 enveda bags, the 72 np bags
+  lacking their truth, 28 other np bags): oracle spectra (truth's own vector) give model rank 1 for all 150 and a
+  served hit exactly for the 78 in-roster truths; with each row's vector a fixed function of its identity (database
+  row via the embedder's own mapping; SMILES), ranks recomputed from provenance alone match `read` on 150/150 bags.
+- `scripts/recall/selftest_embed.py` (full path on two real bags, CPU, guarded checkpoint, compiled tower): writes,
+  unit norms, coverage and manifest checked; truths rank 2 of 3,664 (enveda, with library-only rows) and 8 of 187
+  (np); 305 s, 3.1 GB peak RSS.
+- Shared changes: `score.molecule_chunks` / `TOWER_SHAPE` (scorer and embedder share collation);
+  `data.empty_batch` collate template (byte-identical on the tower and guarded training shapes, ~7% faster).
+
+### B0 (proposed): guarded A0 on the held panels
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint
+  `runs/inverse/guarded-w1-whole-source-v2/best.pt` (step 4,805); enveda-series and np-series, 2,000 bags each; roster
+  v2 provenance (catalogue window all formulas + library-only; edits stage pending).
+- Price: analytic minimum ~1-1.5 GPU-min (7.7 PFLOP); predicted 5-10 GPU-min, bound by host collation of the pair
+  matrix (measured on 48 random B0 items: 44.7k molecules/s at 4 workers under nice 19 / load 76 with 1.8 cores;
+  ~100k/s at 4 full cores) plus ~1-2 min compile; staged inputs 45 s / 4.3 GB peak; read ~15 CPU-min.
+- Predictions (served A0@1k; np's model@1k is at most .036 higher): enveda .95-.99, np .85-.93; far band (< .4)
+  .08-.20 below near bands; library-only outrankers at their rival share (enrichment <= 1.2).
+- Kill rule: A0@3k >= .99 on both panels in every band -> the line becomes cost-only (smaller K, compression).
+
+### Arms (proposed, after B0; each re-priced with B0's measured cost)
+
+Fine-tunes from best.pt, 1,000 equal steps, 128 bags x 32 list rows, `casmi.inverse.lists` carrier: C0 (guarded
+objective continued), R1 (served-roster sampled softmax, m = 24 uniform window draws offset by log(N/m), + library
+rows, no hard stratum), R1d (R1 + KL(A1 || A0) on negatives only, weight 1); Matryoshka {128, 512} on R1/R1d. 8-12
+GPU-min each plus 6-10 per read; line total ~50-75 GPU-min. Predictions: R1 >= C0 + .02 at np A0@1k; R1d >= R1 + .01
+and closes >= 1/3 of the A0-A1 gap; the far band moves with R1d, not C0. Redirect: C0 ~ R1 ~ R1d -> the objective is
+not the limiter; next is representation. B0e (edit products, simulated absence) waits on roster v2 edits; if
+edit-reached truths are within .03 of catalogue truths, no simulated-absent training.
