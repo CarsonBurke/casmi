@@ -23005,6 +23005,15 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
 
 - Other cells, N1-g → N1: np C1 .138 → .686, pub C2 .251 → .448, pub C1 .267 → .512, e180 C2 .489 → .618 (+.129, registered ≤ .03: miss). With + 2q, N1-g reads np C2 .589 and N1 .796. c2_q brings back most of the gap, as expected of the other prior-bearing family.
 - **The .51 is not reproduced.** No raw inverse channel reads above .16 on np C2, whether over the whole pool, the shortlist or the truth's formula. The bench writers' scores in `inv_v3_frag` agree with the stored bench columns to the third decimal (xe_max .1291 against bench's .1291). On e180 C2 the inverse reads joint_mean .514 and xe_mean .479. So the lead's figures (.51 NP, .84 Enveda) are not this population's per-candidate inverse ranking of the truth on NP. e180's joint_mean .514 equals the .51 to two decimals, which may be the source. The definition has been asked.
+- Follow-up after the lead's definition. The .51/.84 is bench's guard-clean refit inverse (f844f216, EMA 4805), standalone joint score over each bag's full truth-formula *catalogue*, on the np-series and enveda-series panels' dev bags (1,488 / 1,550). That differs from this cell in model, panel and candidate set.
+  - The candidate set I can test (`npspec_catalogue.py` → `npspec/catalogue_scope.parquet`). Over the truth formula's catalogued keys only (PubChem/COCONUT/LOTUS/library, plus the truth), inv_v3 reads:
+    - np C2 .30-.34 (xe_mean .337, joint_mean .324), against .13-.16 over all keys;
+    - np C1 .29-.37;
+    - pub C2 .50-.52;
+    - e180 C2 .78-.80 (bench's .84).
+  - Generated rivals are 88% of np's truth-formula keys (median 6,713 keys, 779 catalogued) and most of the gap.
+  - The rest (.32 against .51 on np, .80 against .84 on e180) is model or panel. Bench has been asked to score its refit inverse on these queries' catalogue to separate the two.
+  - Host: lazy scan, 49 CPU-s, 6.4 GB.
 - Shortlist effect ≈ 0. Diagnosis: in this population the truth is on the shortlist by construction, and RR counts only rivals ranked above the truth (0 beyond rank 25). The rivals the shortlist cuts are ones stage 1 ranked low, and the inverse ranks them low too, so cutting them barely changes the truth's RR.
 - **GUID's leak status.**
   - Guided rates (truth / other shortlist rows / rows outside the shortlist):
@@ -23230,7 +23239,7 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, npspec's population (C2 np 113, pub 7
   - pub C2 by nn_e180 (≤ .35 / .35-.5 / .5-.65 / > .65): .21 (542) / .45 (181) / .56 [.43, .68] (41) / .52 (5).
   - pub by nn_other: .29 / .29 / .31 / .27, flat.
   - np by nn_e180: .25 (90) / .34 (21) / .75 (2).
-  - Within e180, 517 of 518 truths have nn_e180 above .35, and omni is flat (.76-.78).
+  - Within e180, 516 of 517 truths have nn_e180 above .35, and omni is flat (.76-.78).
   - pub reweighted to e180's nn_e180 distribution reads .535, but 46% of that weight rests on 5 queries.
 - Within np, the falling trend with any-member NN is confounded. The closest-neighbour tercile also has the sparsest spectra (90 peaks against 167-211) and the fewest catalogued isomers. I do not read it as a mechanism.
 
