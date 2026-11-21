@@ -208,3 +208,15 @@ widely reused MIST checkpoint is contaminated, so 2026 de novo headline numbers 
    ranker. Up to 2 GPU-h after a red-team.
 All three go through the release train. Scout's estimate for the three together: +.015 to .04 of the .19 headroom;
 they aren't additive, because all pass through the same ranker.
+
+### Second architecture review, and the omnirow line (lead, 2026-11-21; data/tmp/archscout_agy_20261121/REPORT.md)
+An independent agy review agrees on mass-difference attention, metric-key pools, release fits without guards, and
+dismissing delta-rule attention, MoE and latent diffusion. It disagrees on two points:
+- HiT-style grouping: it backs it. The first review doubts it at our sequence sizes.
+- RL-tuned c2 with process-guided (FK/SMC) sampling: it backs this for absent truths. The first review rejected it on
+  arXiv 2609.35472, where process guidance lost to reranking complete samples.
+Its numbers run optimistic, so treat its predictions as upper bounds. Its sharpest finding is concrete: omni scores
+formula rows with no interaction (frag_layers=0), so fragment intensities can't compete beyond normalisation. omnirow
+(new line, .worktrees/omnirow) first verifies that premise in code, then tests flat cross-row attention against
+control (and HiT grouping only if justified), up to 70 GPU-min. Registered: standalone NP C2 +.02 to +.05, fused +.005
+to +.015.
