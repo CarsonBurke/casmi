@@ -171,8 +171,10 @@ def main() -> None:
             dst.symlink_to(f)
     w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
-    # The writer's source beside it, copied so that its compiled caches have somewhere to go.
-    source = TREE / "writer/src"
+    # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
+    # data from their own location (`casmi.cache.ROOT`, two levels up), so beside W1's `src` that is W1's tree: one
+    # molecule cache and drawn-graph store for W1, omni and the writer, and F0 reads the records omni made in place.
+    source = TREE / "src-writer"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
     workers = min(len(os.sched_getaffinity(0)), 8)

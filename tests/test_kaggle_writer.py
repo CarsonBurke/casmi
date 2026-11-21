@@ -286,6 +286,9 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.INPUT / "archive")
     seam = run.index("--")
     assert run[run.index("--workers") + 1] == "3"
+    # The writer's tree sits beside W1's, so its file-relative data root (casmi.cache.ROOT) is W1's tree too.
+    source = Path(run[run.index("--source") + 1])
+    assert source == bootstrap.TREE / "src-writer" and source.parents[0] == bootstrap.TREE
     submit = run[seam + 1:]
     assert submit[submit.index("--workers") + 1] == "3"
 
