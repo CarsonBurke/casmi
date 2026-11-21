@@ -86,7 +86,7 @@ def test_sampler_rejects_unknown_scope():
 
 
 def test_catalogue_in_library_follows_the_bag_not_the_row():
-    from casmi.roster import LIBRARY, LIBRARY_TRAIN, Roster
+    from casmi.roster import LIBRARY, LIBRARY_PANEL, LIBRARY_TRAIN, Roster
 
     roles = np.zeros(10, np.uint16)
     roles[[0, 1]] = LIBRARY | LIBRARY_TRAIN  # the truth 0 and a rival 1, both with trainable library scans
@@ -100,6 +100,133 @@ def test_catalogue_in_library_follows_the_bag_not_the_row():
     assert train.rows.tolist() == [0, 1, 2]
     assert train.in_library.tolist() == [False, True, False]  # no other acquisition: the truth is C2/C3 here
     panel = r.catalogue(1, exclude=0)
-    assert panel.in_library.tolist() == [True, True, True]
+    assert panel.in_library.tolist() == [True, False, False]  # panels read bench's serving reference only
+    r.roles[1] |= LIBRARY_PANEL
+    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, True, False]
+    r.table = r.table.with_columns(pop=pl.Series(["train", "test"]))
+    assert r.catalogue(1, exclude=0).in_library.tolist() == [True, True, True]  # the rehearsal reads LIBRARY
     r.table = r.table.with_columns(pop=pl.Series(["train", "eval"]))
     assert r.catalogue(1, exclude=0).in_library.tolist() == [True, False, False]  # eval reads LIBRARY_EVAL
+
+
+def test_default_negatives_allow_held_structures_but_not_the_embargo():
+    from casmi.roster import C3_ABSENT, EMBARGO, HELD_EXCLUDE, TRAIN_EXCLUDE
+
+    assert TRAIN_EXCLUDE & (GUARD | LEGACY) == 0  # a held structure is a negative, as a hidden truth is
+    assert TRAIN_EXCLUDE & EMBARGO and TRAIN_EXCLUDE & C3_ABSENT
+    assert HELD_EXCLUDE & GUARD and HELD_EXCLUDE & LEGACY  # the old rule, kept for reproduction
+
+
+def test_seed_ranges_match_served_find_seeds_tolerance():
+    from casmi.roster import seed_ranges
+
+    # |seed + 14 - 114| <= 10 ppm of 114 (.00114): seeds in [99.99886, 100.00114]
+    seeds = np.array([90.0, 99.9988, 99.999, 100.0, 100.0011, 100.0012, 110.0])
+    lo, hi = seed_ranges(seeds, np.array([114.0, np.nan]), 14.0)
+    assert (lo[0], hi[0]) == (2, 5)
+    assert hi[1] == lo[1]
+
+
+def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
+    from casmi.generate.edits import EDITS
+    from casmi.roster import C3_ABSENT, Roster
+    from casmi.roster.build import _heap
+
+    n_e = len(EDITS)
+    e0 = 0  # products of seed s under edit e: route_product[off[e * n + s] : off[e * n + s + 1]]
+    target = EDITS[e0].mass
+    seeds = pl.DataFrame({"seed": np.arange(3, dtype=np.uint32), "seed_ik14": ["S0", "S1", "S2"],
+                          "seed_smiles": ["C", "CC", "CCC"], "mono": [50.0, 100.0, 100.0005],
+                          "seed_coconut": True, "seed_lotus": False, "seed_np_likeness": 0.0,
+                          "seed_organisms": [1, 5, 5], "seed_literature": [0, 1, 2], "seed_row": [-1, -1, -1]})
+    counts = np.zeros((n_e, 3), np.int64)
+    counts[e0, 1], counts[e0, 2] = 3, 1  # seed 1 -> products 0, 1, 3; seed 2 -> product 1
+    counts[1, 1] = 1  # another edit's route of seed 1, at another mass: never in range for edit 0's window
+    d = tmp_path / "edits"
+    d.mkdir()
+    seeds.write_parquet(d / "seeds.parquet")
+    np.save(d / "route_off.npy", np.concatenate([[0], np.cumsum(counts.ravel())]))
+    np.save(d / "route_product.npy", np.array([0, 1, 3, 1, 2], np.uint32))
+    # products 0..3: 0 catalogued at row 7, 1 uncatalogued (key K1), 2 another edit's, 3 no InChIKey (dropped)
+    np.save(d / "product_ik14.npy", np.array([b"K0", b"K1", b"K2", b""], "S14"))
+    np.save(d / "product_mono.npy", np.zeros(4))
+    np.save(d / "product_group.npy", np.zeros(4, np.int32))
+    np.save(d / "product_cat_row.npy", np.array([7, -1, -1, -1]))
+    np.save(d / "product_in_db.npy", np.array([True, False, False, False]))
+    heap, end = _heap(["P0", "P1", "P2", "P3"])
+    heap.tofile(d / "product_smiles.u8")
+    np.save(d / "product_smiles_end.npy", end)
+    pl.DataFrame({"qid": [1], "seed": [2]}).write_parquet(d / "c3_excluded.parquet")
+    r = Roster.__new__(Roster)
+    r.path = tmp_path
+    r.roles = np.zeros(10, np.uint16)
+    mass = 100.0002 + target
+    r.table = pl.DataFrame({"qid": [0, 1, 2], "pop": ["train", "eval", "eval"], "cls": [None, "C3", "C3"],
+                            "mass": [mass] * 3, "truth_row": [7, -1, 7], "key": ["Z", "K1", "K0"],
+                            "w_start": [0, 0, 0], "w_stop": [10, 5, 10]})
+    routes = r.edit_routes(0)
+    assert sorted(zip(routes["seed"].to_list(), routes["product"].to_list(), strict=True)) == [(1, 0), (1, 1), (2, 1)]
+    assert routes.filter(pl.col("product") == 0)["is_truth"].item() and routes["in_catalogue"].sum() == 1
+    assert routes.sort("product")["smiles"].to_list() == ["P0", "P1", "P1"]
+    prod = r.edit_products(0).sort("product")
+    assert prod["n_routes"].to_list() == [1, 2]
+    assert prod.filter(pl.col("product") == 1)["seed_ik14"].item() == "S2"  # organisms tie, more literature wins
+    assert r.generated(0).sort("ik14")["n_routes"].to_list() == [1, 2]
+    c3 = r.edit_routes(1)  # seed 2 implied by the C3 truth is gone; the uncatalogued truth matches by key
+    assert sorted(c3["seed"].to_list()) == [1, 1]
+    assert c3.filter(pl.col("is_truth"))["product"].to_list() == [1]
+    assert not c3["in_catalogue"].any()
+    r.roles[7] = C3_ABSENT  # a C3 truth an edit regenerates is a new row: served eval removed its record
+    withheld = r.edit_routes(2)
+    assert withheld.filter(pl.col("product") == 0)["is_truth"].item()
+    assert not withheld["in_catalogue"].any()
+
+
+def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import casmi.roster.build as build
+    from casmi.generate.edits import EDITS, apply_edit
+    from casmi.roster import Roster
+
+    smiles = ["CCO", "c1ccccc1O", "CC(=O)O"]
+    from rdkit.Chem import MolFromSmiles
+    from rdkit.Chem.Descriptors import ExactMolWt
+
+    mono = [ExactMolWt(MolFromSmiles(s)) for s in smiles]
+    order = np.argsort(mono)
+    seeds = pl.DataFrame({"seed_ik14": [f"S{i}" for i in order], "seed_smiles": [smiles[i] for i in order],
+                          "mono": [mono[i] for i in order], "seed_coconut": True, "seed_lotus": False,
+                          "seed_np_likeness": 0.0, "seed_organisms": 0, "seed_literature": 0}).with_row_index(
+        "seed").with_columns(seed_row=pl.lit(-1, pl.Int64))
+    monkeypatch.setattr(build, "edit_seeds", lambda: seeds)
+    monkeypatch.setattr(build, "c3_exclusions", lambda out, s, w: pl.DataFrame(
+        {"qid": [], "seed": []}, schema={"qid": pl.Int64, "seed": pl.UInt32}).write_parquet(
+        out / "edits/c3_excluded.parquet") or 0)
+    monkeypatch.setattr(build, "IsomerStore", SimpleNamespace(open=lambda unmasked: SimpleNamespace(
+        rows_by_key=lambda keys, formulas: np.full(len(keys), 5), groups_of=lambda v: np.full(len(v), 2))))
+    (tmp_path / "data/db").mkdir(parents=True)
+    monkeypatch.setattr(build, "DATA", tmp_path / "data")
+    # the database holds one product of the phenol methylation, cresol, under its key
+    pl.DataFrame({"ik14": ["IWDCLRJOBJJRNH"], "formula": ["C7H8O"]}).write_parquet(tmp_path / "data/db/structures.parquet")
+    methyl = next(e for e in EDITS if e.name == "attach:methyl")
+    phenol = mono[1]
+    # bag 0: phenol + methyl; bag 1: phenol itself (same-mass edits: moves and none else); bag 2: no seed at all
+    pl.DataFrame({"mass": [phenol + methyl.mass, phenol, 1000.0]}).write_parquet(tmp_path / "queries.parquet")
+    report = build.build_edits(tmp_path, workers=1)
+    assert report["seeds"] == 3 and report["routes"] > 0
+    r = Roster.__new__(Roster)
+    r.path = tmp_path
+    r.roles = np.zeros(10, np.uint16)
+    r.table = pl.DataFrame({"qid": [0, 1, 2], "pop": "train", "cls": None, "mass": [phenol + methyl.mass, phenol, 1000.0],
+                            "truth_row": -1, "key": "Z", "w_start": 0, "w_stop": 0})
+    expect0 = set().union(*(apply_edit("c1ccccc1O", e) for e in EDITS if abs(e.mass - methyl.mass) < 1e-6))
+    got = r.edit_products(0)
+    assert set(got["smiles"].to_list()) == expect0
+    cresol = got.filter(pl.col("ik14") == "IWDCLRJOBJJRNH")
+    assert cresol.height == 1 and cresol["in_db"].item() and cresol["cat_row"].item() == 5
+    assert got.filter(~pl.col("in_db"))["cat_row"].eq(-1).all() and got["group"].eq(2).all()
+    expect1 = set().union(*(apply_edit("c1ccccc1O", e) for e in EDITS if abs(e.mass) < 1e-6))
+    assert set(r.edit_products(1)["smiles"].to_list()) == expect1
+    assert r.edit_products(2).height == 0
+    assert not (tmp_path / "edits/routes.parts").exists() and not (tmp_path / "edits/products.parts").exists()

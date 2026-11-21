@@ -1,9 +1,10 @@
 """Build the served roster (`casmi.roster`): queries and windows for every population, role bits, library-only
-structures, writer tables. Each stage reads registered stores only; per-row chemistry runs on the few rows that
-need it (writes, library-only structures), through the shared caches.
+structures, writer tables, one-edit products. Each stage reads registered stores only; per-row chemistry runs on the
+rows that need it (writes, library-only structures, edit products), through the shared caches.
 
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build core --out data/roster/v1 --workers 4
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build writes --out data/roster/v1 --workers 4
+    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build core --out data/roster/v2 --workers 4
+    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build writes --out data/roster/v2 --workers 4
+    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build edits --out data/roster/v2 --workers 4
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 from numba import njit, prange
 
 from casmi import receipt, usage
-from casmi.cache import locked
-from casmi.data.held_panels import SERIES, exclusion
+from casmi.cache import locked, write_part
+from casmi.data.held_panels import CLEAN_SERIES, exclusion
 from casmi.e2s.isomers import KEPT, IsomerStore, _vector, describe_many
 from casmi.eval.candidates import query_masses
 from casmi.fingerprint_bits import _popcount
@@ -31,6 +33,7 @@ from casmi.roster import (
     LEGACY,
     LIBRARY,
     LIBRARY_EVAL,
+    LIBRARY_PANEL,
     LIBRARY_TRAIN,
     MEASURED,
     MEASURED_LIBS,
@@ -39,6 +42,7 @@ from casmi.roster import (
     PPM,
     ROLE_NAMES,
     ROOT,
+    seed_ranges,
     window_masses,
     windows,
 )
@@ -47,7 +51,9 @@ DATA = ROOT / "data"
 CORPUS = DATA / "corpus"
 META = CORPUS / "spectra_store/meta.parquet"
 OWNERS = CORPUS / "structures.parquet"
-EXTERNAL = DATA / "splits/panel_enveda_ext_frozen.parquet"
+# Bench's confirmation embargo (`casmi.bench.build.CONFIRMATION`): the Enveda-180 Zenodo panel and H1, keys and
+# formulas, from all training including as negatives.
+CONFIRMATION = (DATA / "splits/panel_enveda_ext_frozen.parquet", DATA / "splits/panel_policy_fresh.parquet")
 LEGACY_MOLS = DATA / "splits/train_excluded_mols.npy"
 LEGACY_SPECTRA = DATA / "splits/train_excluded_spectra.npy"
 LIBRARY_STORE_META = DATA / "library/spectra_store/meta.parquet"
@@ -60,9 +66,26 @@ WPACK = DATA / "aligned/wpack2"
 SERVED_C2 = ROOT / "runs/aligned/c2/best.pt"
 C2_OWN = DATA / "aligned/hardneg/c2_own/v1"
 PILOT = DATA / "tmp/bench_20261120/incumbent/enveda-series/00000-00128"
+# Bench's panel serving reference (`scripts/bench/refit_reference.py prepare_serving`): the W1 corpus store's scans
+# served to a panel query (`usable.npy`, corpus store rows: the frozen W1 mask less CLEAN_SERIES and the Zenodo
+# embargo) and the owners left with none (`exclude-mols.npy`, dropped from served library structures). The W1
+# release serves the corpus store only, so the library store's massbank_ext rows are not a panel's library.
+SERVING_REFERENCE = DATA / "tmp/bench_20261120/refit/whole-source-v2/serving-reference"
 STATUS = ("catalogued", "formula_absent", "not_catalogued", "unstorable", "withheld_c3")
 EXPOSURE = ("scan", "spectra", "structure", "analogue", "unseen")
 ANALOGUE = 0.70  # the series guard's analogue threshold (Morgan r2 2,048-bit Tanimoto)
+
+
+def serving_reference() -> tuple[np.ndarray, np.ndarray]:
+    """Bench's panel serving reference: (usable corpus store rows, withheld owners), checked against its manifest."""
+    manifest = json.loads((SERVING_REFERENCE / "manifest.json").read_text())
+    for name, digest in manifest["outputs"].items():
+        if receipt.file_digest(SERVING_REFERENCE / name)["sha256"] != digest["sha256"]:
+            raise ValueError(f"bench's serving reference {name} differs from its manifest")
+    usable = np.load(SERVING_REFERENCE / "usable.npy")
+    if len(usable) != pl.scan_parquet(META).select(pl.len()).collect().item():
+        raise ValueError("bench's serving reference does not address the corpus store")
+    return usable, np.load(SERVING_REFERENCE / "exclude-mols.npy")
 
 
 def _stable_ids(local: pl.Series) -> np.ndarray:
@@ -91,12 +114,17 @@ def eval_removed(meta: pl.DataFrame, legacy_mols: np.ndarray) -> tuple[np.ndarra
                      "removed": int(removed.sum())}
 
 
+def confirmation() -> pl.DataFrame:
+    """The confirmation panels' keys and formulas (`CONFIRMATION`)."""
+    return pl.concat([pl.read_parquet(p, columns=["key", "formula"]) for p in CONFIRMATION]).drop_nulls().unique()
+
+
 def train_bags(meta: pl.DataFrame, owners: pl.DataFrame, held_spectra: np.ndarray, external: pl.DataFrame,
                removed: np.ndarray) -> pl.DataFrame:
     """Training bags: owner x lib x domain over high-resolution corpus scans, both polarities together as a test
     molecule's are (`casmi.data.test_set`: one molecule_id, every adduct and mode), minus scans the series guard
     holds, scans the internal eval holds (`eval_removed`), and every scan of an owner whose key or formula is the
-    Enveda external panel's."""
+    confirmation panels' (`CONFIRMATION`)."""
     forbidden = owners.filter(pl.col("key").is_in(external["key"].unique().implode())
                               | pl.col("formula").is_in(external["formula"].unique().implode()))["mol_id"]
     keep = pl.Series(~held_spectra & ~removed) & meta["high_res"] & ~meta["mol_id"].is_in(forbidden.implode())
@@ -171,28 +199,33 @@ def _per_bag(bags: pl.DataFrame, meta: pl.DataFrame, agg: list[pl.Expr]) -> pl.D
     return bags.select("qid").join(per, on="qid", how="left", maintain_order="left")
 
 
-def library_presence(q: pl.DataFrame, trainable_lib: np.ndarray, eval_lib: np.ndarray, copies: pl.DataFrame
-                     ) -> np.ndarray:
+def library_presence(q: pl.DataFrame, served: dict[str, np.ndarray], copies: pl.DataFrame
+                     ) -> tuple[np.ndarray, np.ndarray]:
     """Per bag, its owner's reference-library scans outside the bag: not its scans, not a mirror copy of one
-    (`Mirrors.group`), for a training bag only scans training may read (`trainable_lib`), for an eval bag only those
-    served eval's library kept (`eval_lib`: `eval.library.eval_library` drops every scan of a C2/C3 truth), for the
-    rehearsal not the records its scans copy. Nonzero means serving would find the truth in the library (C1)."""
+    (`Mirrors.group`), for the rehearsal not the records its scans copy. Returns (served, any): `served` counts only
+    the library rows its population's serving reads (`served[pop]`, a library store row mask; a population without
+    one reads the whole library), nonzero meaning serving finds the truth in the library (C1); `any` counts every
+    library row, the exposure the population's own masks remove."""
     from casmi.data.mirrors import LIBRARY_STORE, Mirrors
 
     group = Mirrors.open().group
     lib = pl.read_parquet(LIBRARY_STORE / "meta.parquet", columns=["mol_id"]).with_row_index("lib_row").with_columns(
-        group=pl.Series(group), trainable=pl.Series(trainable_lib), eval_ok=pl.Series(eval_lib))
+        group=pl.Series(group))
     test = q["pop"] == "test"
     own = q.filter(~test).select("qid", "pop", pl.col("scans").alias("lib_row")).explode("lib_row")
     tq = q.filter(test).select("qid", "pop", pl.col("scans").alias("scan")).explode("scan").join(
         copies, on="scan").select("qid", "pop", "lib_row")
     own = pl.concat([own, tq]).join(lib.select("lib_row", "group"), on="lib_row").select("qid", "group").unique()
-    cand = q.select("qid", "pop", "mol_id").drop_nulls("mol_id").join(lib, on="mol_id")
-    cand = cand.filter(pl.when(pl.col("pop") == "train").then(pl.col("trainable"))
-                       .when(pl.col("pop") == "eval").then(pl.col("eval_ok")).otherwise(True))
-    cand = cand.join(own, on=["qid", "group"], how="anti")
-    n = cand.group_by("qid").len()
-    return q.select("qid").join(n, on="qid", how="left", maintain_order="left")["len"].fill_null(0).to_numpy()
+    cand = q.select("qid", "pop", "mol_id").drop_nulls("mol_id").join(lib, on="mol_id").join(
+        own, on=["qid", "group"], how="anti")
+    ok = np.ones((len(POPULATIONS), lib.height), bool)
+    for pop, mask in served.items():
+        ok[POPULATIONS.index(pop)] = mask
+    pop = cand["pop"].to_physical().to_numpy()
+    cand = cand.with_columns(served=pl.Series(ok[pop, cand["lib_row"].to_numpy()]))
+    n = cand.group_by("qid").agg(pl.col("served").sum().alias("served"), pl.len().alias("any"))
+    n = q.select("qid").join(n, on="qid", how="left", maintain_order="left")
+    return n["served"].fill_null(0).to_numpy(), n["any"].fill_null(0).to_numpy()
 
 
 def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
@@ -203,8 +236,8 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "key", "formula", "mass"])
     if not (owners["mol_id"].to_numpy() == np.arange(owners.height)).all():
         raise ValueError("corpus structures must be indexed by mol id")
-    held = exclusion((SERIES,))
-    external = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
+    held = exclusion(CLEAN_SERIES)
+    external = confirmation()
     legacy_mols = np.load(LEGACY_MOLS)
     removed, report_removed = eval_removed(meta, legacy_mols)
 
@@ -231,8 +264,8 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
                        acq + [pl.col("ppm").first()])], how="vertical_relaxed").sort("qid")
     q = q.join(a.select("qid", "lib", "domain", "mode", "n_libs"), on="qid", how="left").sort("qid")
 
-    # Masses: the served function over each bag's own store; a bag of a computed-precursor library gets truth x
-    # (1 + e); eval copies its served pool's mass.
+    # Masses: the served function over each bag's own store; a training bag of a computed-precursor library gets
+    # truth x (1 + e); eval copies its served pool's mass.
     query_mass = np.full(q.height, np.nan)
     query_mass[corpus_pop] = _masses(q.filter(pl.Series(corpus_pop)), meta)
     query_mass[is_test] = _masses(q.filter(pl.Series(is_test)), test_meta)
@@ -242,7 +275,9 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     err = (query_mass - truth_mass) / truth_mass * 1e6
     measured = ((q["pop"] == "train") & (q["lib"] == "enveda-180")).to_numpy() & np.isfinite(err)
     errors = err[measured]
-    replace = corpus_pop & ~q["lib"].is_in(MEASURED_LIBS).to_numpy()
+    # Only a training bag is re-centred: a panel is served as the Kaggle notebook serves the test, on its recorded
+    # precursors (bench's serving, agreed 2026-11-20), and eval keeps its served pool's mass.
+    replace = (q["pop"] == "train").to_numpy() & ~q["lib"].is_in(MEASURED_LIBS).to_numpy()
     mass, swapped = window_masses(query_mass, truth_mass, replace, _stable_ids(q["local"]), errors)
     is_eval = (q["pop"] == "eval").to_numpy()
     eval_mass = q.select("local").join(ev.select("local", "served_mass"), on="local", how="left",
@@ -281,7 +316,16 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     eval_blocked = np.zeros(n_lib, bool)
     eval_blocked[:meta.height] = removed
     eval_blocked |= lib_meta["mol_id"].is_in(legacy_mols).to_numpy()
-    lib_other = library_presence(q, ~blocked, ~eval_blocked, copies)
+    usable, _ = serving_reference()
+    panel_lib = np.zeros(n_lib, bool)
+    panel_lib[:meta.height] = usable
+    lib_other, lib_any = library_presence(
+        q, {"train": ~blocked, "eval": ~eval_blocked, "enveda": panel_lib, "np": panel_lib}, copies)
+    # Panels and the rehearsal carry no class of their own: C1 the truth in the served library, C2 catalogued, else
+    # C3. Eval keeps its pool's.
+    derived = np.select([lib_other > 0, own >= 0], ["C1", "C2"], "C3")
+    cls = pl.Series(np.where(is_eval, cls.fill_null("").to_numpy(),
+                             np.where((q["pop"] == "train").to_numpy(), "", derived))).replace("", None)
 
     # kgroups (omni's lists): the owner's group, and whether kgroups holds it out (S2).
     from casmi.e2s.ktrain import GROUPS, held_groups
@@ -306,6 +350,7 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
         truth_status=pl.Series(status_name).cast(pl.Enum(STATUS)),
         truth_in_window=pl.Series((group >= lo) & (group < hi) & (group >= 0)),
         lib_other=pl.Series(lib_other, dtype=pl.UInt32), truth_in_library=pl.Series(lib_other > 0),
+        lib_other_any=pl.Series(lib_any, dtype=pl.UInt32),
         legacy_heldout=pl.Series(has_mol & np.isin(mol, legacy_mols) & ~is_eval),
         rehearsal_copy=pl.Series(has_mol & np.isin(mol, test_mols.to_numpy()) & ~is_test),
     ).join(owners_k, on="mol_id", how="left", maintain_order="left").join(
@@ -319,7 +364,7 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     q = q.select("qid", "pop", "local", "mol_id", "key", "formula", "cls", "scans", "lib", "domain", "mode", "n_libs",
                  "n_scans", "query_mass", "mass", "mass_shift", "mass_perturbed", "win_lo", "win_hi", "w_start",
                  "w_stop", "tgroup", "f_start", "f_stop", "f_reps", "truth_row", "truth_status", "truth_in_window",
-                 "lib_other", "truth_in_library", "legacy_heldout", "rehearsal_copy", "kgroup", "kgroup_held")
+                 "lib_other", "truth_in_library", "lib_other_any", "legacy_heldout", "rehearsal_copy", "kgroup", "kgroup_held")
     copies.write_parquet(out / "test/copies.parquet")
 
     lib_of = pl.read_parquet(LIBRARY_STORE_META, columns=["mol_id"]).with_row_index("lib_row")
@@ -343,6 +388,8 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
             "truth_status": dict(p["truth_status"].cast(pl.String).value_counts().iter_rows()),
             "truth_in_window": int(p["truth_in_window"].sum()),
             "truth_in_library": int(p["truth_in_library"].sum()),
+            "owner_elsewhere_in_library": int((p["lib_other_any"] > 0).sum()),
+            "cls": dict(p["cls"].fill_null("").value_counts().iter_rows()),
             "formula_identities": {"sum": int(f.sum()), "median": float(np.median(f)) if len(f) else None,
                                    "p90": float(np.quantile(f, .9)) if len(f) else None},
             "window_rows": {"sum": int(w.sum()), "median": float(np.median(w)) if len(w) else None,
@@ -358,7 +405,7 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     report["truth_mass_vs_group_mass_max_ppm"] = float(np.max(np.abs(truth_mass[ok] - gm[ok]) / gm[ok] * 1e6))
     report["guard"] = {"held_scans": int(held.spectra.sum()), "held_mols": int(len(held.mols)),
                        "held_keys": int(held.keys.len())}
-    return q, report, ~blocked, ~eval_blocked
+    return q, report, {"train": ~blocked, "eval": ~eval_blocked, "panel": panel_lib}
 
 
 def _identity_fill(roles: np.ndarray, ident: np.ndarray, chunk: int = 1 << 24) -> None:
@@ -390,8 +437,7 @@ def _prior_mask(ik14: np.ndarray, prior: np.ndarray, chunk: int = 1 << 23) -> np
     return out
 
 
-def build_roles(q: pl.DataFrame, trainable_lib: np.ndarray, eval_lib: np.ndarray, workers: int
-                ) -> tuple[np.ndarray, dict]:
+def build_roles(q: pl.DataFrame, served: dict[str, np.ndarray], workers: int) -> tuple[np.ndarray, dict]:
     store = IsomerStore.open(unmasked=True)
     anchors = store.anchors
     roles = np.zeros(len(store), np.uint16)
@@ -402,18 +448,20 @@ def build_roles(q: pl.DataFrame, trainable_lib: np.ndarray, eval_lib: np.ndarray
         roles[rows] |= bit
         report[name] = int(len(rows))
 
-    held = exclusion((SERIES,))
+    held = exclusion(CLEAN_SERIES)
     mark(anchors.own[held.mols], GUARD, "guard_identities")
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "key"])
     covered = owners.filter(pl.col("mol_id").is_in(held.mols)).select("key").unique()
     report["guard_keys_without_corpus_row"] = int(held.keys.len() - held.keys.is_in(covered["key"].implode()).sum())
-    external = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
-    groups = store.groups_of(np.stack([_vector(f) for f in external["formula"].unique().to_list()]))
+    external = confirmation()
+    vectors = [v for v in (_vector(f) for f in external["formula"].unique().to_list()) if v is not None]
+    groups = store.groups_of(np.stack(vectors))
     groups = groups[groups >= 0]
     rows = np.concatenate([np.arange(store.group_off[g], store.group_off[g + 1]) for g in groups])
     ext_mols = owners.filter(pl.col("key").is_in(external["key"].implode()))["mol_id"].to_numpy()
     mark(np.concatenate([rows, anchors.own[ext_mols]]), EMBARGO, "embargo_rows")
     report["embargo_formulas_in_store"] = int(len(groups))
+    report["embargo_formulas_unparsed"] = int(external["formula"].n_unique() - len(vectors))
     train = q.filter(pl.col("pop") == "train")
     mark(train["truth_row"].to_numpy(), MEASURED, "measured_identities")
     mark(q.filter(pl.col("pop") != "train")["truth_row"].to_numpy(), PANEL_TRUTH, "panel_truth_identities")
@@ -426,8 +474,9 @@ def build_roles(q: pl.DataFrame, trainable_lib: np.ndarray, eval_lib: np.ndarray
     mark(c3["truth_row"].to_numpy(), C3_ABSENT, "c3_absent_identities")
     # The reference library's structures: corpus owners by anchor, the structures it adds by metric identity.
     lib = pl.read_parquet(LIBRARY_STORE_META, columns=["mol_id"]).with_columns(
-        trainable=pl.Series(trainable_lib), eval_ok=pl.Series(eval_lib))
-    per = lib.group_by("mol_id").agg(pl.col("trainable").any(), pl.col("eval_ok").any()).sort("mol_id")
+        trainable=pl.Series(served["train"]), eval_ok=pl.Series(served["eval"]), panel_ok=pl.Series(served["panel"]))
+    per = lib.group_by("mol_id").agg(pl.col("trainable").any(), pl.col("eval_ok").any(),
+                                     pl.col("panel_ok").any()).sort("mol_id")
     mid = per["mol_id"].to_numpy().astype(np.int64)
     rows = np.full(len(mid), -1, np.int64)
     corpus = mid < len(anchors.own)
@@ -444,6 +493,7 @@ def build_roles(q: pl.DataFrame, trainable_lib: np.ndarray, eval_lib: np.ndarray
     mark(rows, LIBRARY, "library_identities")
     mark(rows[per["trainable"].to_numpy()], LIBRARY_TRAIN, "library_train_identities")
     mark(rows[per["eval_ok"].to_numpy()], LIBRARY_EVAL, "library_eval_identities")
+    mark(rows[per["panel_ok"].to_numpy()], LIBRARY_PANEL, "library_panel_identities")
     report["library_structures_uncatalogued"] = int((rows < 0).sum())
     prior = np.unique(np.load(WPACK / "prior_key.npy"))
     in_prior = _prior_mask(store.ik14, prior)
@@ -481,13 +531,17 @@ def build_library(q: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, dict]:
     ident = np.full(len(smiles), -1, np.int64)
     ident[i] = row
     group = np.where(d["status"] == KEPT, store.groups_of(d["formula"]), -1)
-    held = exclusion((SERIES,))
+    held = exclusion(CLEAN_SERIES)
+    _, withheld = serving_reference()
+    n_owners = pl.scan_parquet(OWNERS).select(pl.len()).collect().item()
     legacy_keys = pl.read_parquet(OWNERS, columns=["mol_id", "key"]).filter(
         pl.col("mol_id").is_in(np.load(LEGACY_MOLS)))["key"]
     only = only.with_columns(
         group=pl.Series(group, dtype=pl.Int32), ident_row=pl.Series(ident),
         sid=pl.Series(sids(smiles, workers), dtype=pl.Int64),
         guard=pl.col("key").is_in(held.keys.implode()), legacy=pl.col("key").is_in(legacy_keys.implode()),
+        # Not a panel's library: an owner bench's serving reference withholds, or a structure only massbank_ext adds.
+        panel_withheld=pl.col("mol_id").is_in(withheld) | (pl.col("mol_id") >= n_owners),
         in_prior=pl.Series(_prior_mask(only["key"].fill_null("").to_numpy().astype("S14"),
                                        np.unique(np.load(WPACK / "prior_key.npy")))),
     ).rename({"mol_id": "lib_mol_id", "mass": "mono"}).drop("train_ik14s").sort("mono")
@@ -505,13 +559,227 @@ def build_library(q: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, dict]:
 
 
 def build_core(out: Path, workers: int) -> dict:
-    q, report, trainable_lib, eval_lib = build_queries(out)
+    q, report, served = build_queries(out)
     q.write_parquet(out / "queries.parquet")
-    roles, report["roles"] = build_roles(q, trainable_lib, eval_lib, workers)
+    roles, report["roles"] = build_roles(q, served, workers)
     np.save(out / "roles.npy", roles)
     lib, report["library"] = build_library(q, workers)
     lib.write_parquet(out / "library.parquet")
     return report
+
+
+# --- edits (stage E) -------------------------------------------------------------------------------------------
+
+
+def edit_seeds() -> pl.DataFrame:
+    """Served generation's seeds (`generate.pipeline.find_seeds`): COCONUT/LOTUS database rows, with their provenance
+    and catalogue identity (`IsomerStore.rows_by_key`), sorted by mass; `seed` is the row index."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute("SET threads=4")
+    seeds = con.execute(f"""
+        SELECT ik14 AS seed_ik14, smiles AS seed_smiles, mono, formula, in_coconut AS seed_coconut,
+               in_lotus AS seed_lotus, np_likeness AS seed_np_likeness,
+               greatest(coalesce(coconut_organisms, 0), coalesce(lotus_organisms, 0)) AS seed_organisms,
+               coalesce(pc_literature, 0) AS seed_literature
+        FROM read_parquet('{DATA / "db/structures.parquet"}')
+        WHERE (in_coconut OR in_lotus) AND mono IS NOT NULL ORDER BY mono, ik14""").pl()
+    store = IsomerStore.open(unmasked=True)
+    row = store.rows_by_key(seeds["seed_ik14"].to_list(), seeds["formula"].to_list())
+    return seeds.drop("formula").with_row_index("seed").with_columns(seed_row=pl.Series(row))
+
+
+EDIT_SLICE = 50_000  # tasks per cache part: a crash loses at most this much, and the cache lock is held no longer
+PRODUCT_CHUNK = 2_000_000  # product identities per part
+
+
+def _stamp(directory: Path, inputs: dict) -> None:
+    """Make `directory` hold work of `inputs` only: emptied (its parts are another input's) when its stamp differs."""
+    stamp = directory / "inputs.json"
+    if directory.exists() and (not stamp.exists() or json.loads(stamp.read_text()) != inputs):
+        for f in directory.iterdir():
+            f.unlink()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps(inputs, sort_keys=True))
+
+
+def _heap(strings: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    """UTF-8 bytes of `strings` end to end and each one's end offset."""
+    data = [x.encode() for x in strings]
+    return np.frombuffer(b"".join(data), np.uint8), np.cumsum([len(x) for x in data], dtype=np.int64)
+
+
+def build_edits(out: Path, workers: int) -> dict:
+    """Every one-edit product any bag's served generation makes, as a route table over seeds: a bag's products are
+    those of the seeds `seed_ranges` gives it, per edit, so nothing per bag is stored. Tasks are the distinct
+    (seed SMILES, edit) pairs some bag reaches, through the cross-run `EDIT_CACHE`; products' identities through
+    `IDENTITY_CACHE`. A product's catalogue identity is its database key's (served `merge_generated` joins
+    products to the database's candidates by ik14), read with the formula the database records for that key.
+
+    Outputs (edits/): seeds.parquet; route_off.npy + route_product.npy (the route table, CSR over (edit, seed));
+    per product, memory-mapped and indexed by product id: product_ik14 (S14, empty: RDKit gives none),
+    product_mono, product_group (its formula's isomer group, -1 none), product_cat_row (-1: no database row of
+    the key in the store), product_in_db, and product_smiles (UTF-8 heap) + product_smiles_end; c3_excluded.parquet.
+    Resumable: route parts per edit and identity parts per product range, each stamped with its inputs."""
+    import duckdb
+    from numpy.lib.format import open_memmap
+
+    from casmi.cache import cached_values
+    from casmi.generate.edits import EDITS
+    from casmi.generate.pipeline import EDIT_CACHE, IDENTITY_CACHE, _identities, _products
+
+    d = out / "edits"
+    d.mkdir(parents=True, exist_ok=True)
+    seeds = edit_seeds()
+    seeds.write_parquet(d / "seeds.parquet")
+    seed_mass = seeds["mono"].to_numpy()
+    mass = pl.read_parquet(out / "queries.parquet", columns=["mass"])["mass"].to_numpy()
+    inputs = {"mass": hashlib.sha256(mass.tobytes()).hexdigest(),
+              "seeds": hashlib.sha256(seeds.select("seed_smiles", "mono").write_csv().encode()).hexdigest(),
+              "edit_cache": EDIT_CACHE.name}
+    tmp, ident_parts = d / "routes.parts", d / "products.parts"
+    _stamp(tmp, inputs)
+    report = {"seeds": seeds.height, "seeds_catalogued": int((seeds["seed_row"] >= 0).sum()), "edits": {},
+              "edit_cache": EDIT_CACHE.name, "database": receipt.file_digest(DATA / "db/structures.parquet")}
+    routes_total = 0
+    for e, edit in enumerate(EDITS):
+        part = tmp / f"edit_{e:02d}.parquet"
+        lo, hi = seed_ranges(seed_mass, mass, edit.mass)
+        cover = np.zeros(len(seed_mass) + 1, np.int64)
+        np.add.at(cover, lo, 1)
+        np.add.at(cover, hi, -1)
+        used = np.flatnonzero(np.cumsum(cover)[:-1] > 0)
+        routes_total += int((hi - lo).sum())
+        if not part.exists():  # a part is whole (written by rename): a rerun resumes at the first missing edit
+            reached = seeds[used].select("seed", "seed_smiles")
+            tasks = reached.select("seed_smiles").unique().sort("seed_smiles").with_columns(
+                task=pl.concat_str(pl.lit(str(e)), pl.col("seed_smiles"), separator="\t"))
+            done = pl.concat([
+                cached_values(EDIT_CACHE, tasks["task"][i:i + EDIT_SLICE].to_list(), _products,
+                              {"products": pl.List(pl.String)}, workers, chunk=64, key="task")
+                for i in range(0, max(tasks.height, 1), EDIT_SLICE)])  # an edit no bag reaches: one empty call
+            prod = (tasks.join(done, on="task").select("seed_smiles", pl.col("products").alias("smiles"))
+                    .explode("smiles", empty_as_null=True))
+            write_part(reached.join(prod, on="seed_smiles").select(
+                pl.col("seed").cast(pl.UInt32), pl.lit(e, pl.UInt8).alias("edit"), "smiles"), part)
+        n = pl.scan_parquet(part).select(pl.len(), pl.col("smiles").null_count()).collect().row(0)
+        report["edits"][edit.name] = {"seeds_reached": int(len(used)), "route_rows": n[0], "unproductive": n[1]}
+        print(f"edit {e} {edit.name}: {len(used)} seeds, {n[0]} rows", flush=True)
+    report["bag_seed_edit_routes"] = routes_total
+
+    # Products: distinct SMILES in order (the row number is the product id); duckdb sorts and joins on disk, so no
+    # step holds every product's SMILES.
+    con = duckdb.connect()
+    con.execute(f"SET threads={workers}")
+    con.execute("SET memory_limit='3GB'")
+    con.execute(f"SET temp_directory='{d / 'duckdb.tmp'}'")
+    parts, names = str(tmp / "edit_*.parquet"), tmp / "products.smiles.parquet"
+    if not names.exists():
+        con.execute(f"""COPY (SELECT (row_number() OVER (ORDER BY smiles) - 1)::UINTEGER AS product, smiles
+                     FROM (SELECT DISTINCT smiles FROM read_parquet('{parts}') WHERE smiles IS NOT NULL)
+                     ORDER BY product) TO '{names}.tmp' (FORMAT parquet)""")
+        Path(f"{names}.tmp").rename(names)
+    n_products = pq.ParquetFile(names).metadata.num_rows
+    _stamp(ident_parts, inputs | {"products": n_products})
+    store = IsomerStore.open(unmasked=True)
+    db = DATA / "db/structures.parquet"
+    for lo in range(0, n_products, PRODUCT_CHUNK):
+        part = ident_parts / f"{lo:010d}.parquet"
+        if part.exists():
+            continue
+        chunk = con.execute(f"SELECT product, smiles FROM read_parquet('{names}') WHERE product >= {lo} AND "
+                            f"product < {lo + PRODUCT_CHUNK} ORDER BY product").pl()
+        got = cached_values(IDENTITY_CACHE, chunk["smiles"].to_list(), _identities,
+                            {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64}, workers, chunk=256)
+        chunk = chunk.join(got, on="smiles", how="left", maintain_order="left")
+        con.register("c", chunk.select("product", "ik14").to_arrow())
+        in_db = con.execute(f"SELECT c.product, any_value(d.formula) AS db_formula FROM c JOIN read_parquet('{db}') d "
+                            "ON d.ik14 = c.ik14 GROUP BY c.product").pl()
+        con.unregister("c")
+        chunk = chunk.join(in_db, on="product", how="left", maintain_order="left")
+        row = np.full(chunk.height, -1, np.int64)
+        known = chunk["db_formula"].is_not_null().to_numpy()
+        row[known] = store.rows_by_key(chunk.filter(known)["ik14"].to_list(), chunk.filter(known)["db_formula"].to_list())
+        vectors = [_vector(f) if f is not None else None for f in chunk["formula"].to_list()]
+        ok = np.array([v is not None for v in vectors])
+        group = np.full(chunk.height, -1, np.int64)
+        if ok.any():
+            group[ok] = store.groups_of(np.stack([v for v in vectors if v is not None]))
+        write_part(chunk.select("product", "smiles", "ik14", "mono").with_columns(
+            group=pl.Series(group, dtype=pl.Int32), cat_row=pl.Series(row), in_db=pl.Series(known)), part)
+        print(f"product identities: {min(lo + PRODUCT_CHUNK, n_products)} of {n_products}", flush=True)
+
+    # Assemble the per-product arrays, one part at a time.
+    arrays = {"product_ik14": ("S14", ""), "product_mono": (np.float64, np.nan), "product_group": (np.int32, -1),
+              "product_cat_row": (np.int64, -1), "product_in_db": (np.bool_, False)}
+    mm = {k: open_memmap(d / f"{k}.npy", "w+", dtype, (n_products,)) for k, (dtype, _) in arrays.items()}
+    ends = open_memmap(d / "product_smiles_end.npy", "w+", np.int64, (n_products,))
+    base = 0
+    with open(d / "product_smiles.u8", "wb") as heap:
+        for lo in range(0, n_products, PRODUCT_CHUNK):
+            c = pl.read_parquet(ident_parts / f"{lo:010d}.parquet")
+            if not (c["product"].to_numpy() == np.arange(lo, lo + c.height)).all():
+                raise ValueError(f"product identities part {lo} is not the products {lo}..")
+            at = slice(lo, lo + c.height)
+            for k, col in (("product_ik14", "ik14"), ("product_mono", "mono"), ("product_group", "group"),
+                           ("product_cat_row", "cat_row"), ("product_in_db", "in_db")):
+                mm[k][at] = c[col].fill_null(arrays[k][1]).to_numpy().astype(arrays[k][0])
+            data, end = _heap(c["smiles"].to_list())
+            heap.write(data.tobytes())
+            ends[at] = base + end
+            base += int(end[-1]) if len(end) else 0
+    for a in [*mm.values(), ends]:
+        a.flush()
+    con.execute(f"""COPY (SELECT r.edit, r.seed, p.product FROM read_parquet('{parts}') r
+                 JOIN read_parquet('{names}') p USING (smiles) ORDER BY r.edit, r.seed, p.product)
+                 TO '{tmp / "routes.parquet"}' (FORMAT parquet)""")
+    routes = pl.read_parquet(tmp / "routes.parquet")
+    # The route table as CSR over (edit, seed): seed s's products under edit e are
+    # route_product[off[e * n_seeds + s] : off[e * n_seeds + s + 1]].
+    flat = routes["edit"].to_numpy().astype(np.int64) * seeds.height + routes["seed"].to_numpy()
+    np.save(d / "route_off.npy", np.searchsorted(flat, np.arange(len(EDITS) * seeds.height + 1)).astype(np.int64))
+    np.save(d / "route_product.npy", routes["product"].to_numpy().astype(np.uint32))
+    n_routes = routes.height
+    del routes, flat
+    report["c3_seed_exclusions"] = c3_exclusions(out, seeds, workers)
+    ik14 = np.load(d / "product_ik14.npy", mmap_mode="r")
+    cat = np.load(d / "product_cat_row.npy", mmap_mode="r")
+    report |= {"routes": n_routes, "products": n_products,
+               "products_without_identity": int((np.asarray(ik14) == b"").sum()),
+               "products_in_db": int(np.load(d / "product_in_db.npy", mmap_mode="r").sum()),
+               "products_catalogued": int((np.asarray(cat) >= 0).sum())}
+    for directory in (tmp, ident_parts, d / "duckdb.tmp"):
+        if directory.exists():
+            for f in directory.iterdir():
+                f.unlink()
+            directory.rmdir()
+    return report
+
+
+def c3_exclusions(out: Path, seeds: pl.DataFrame, workers: int) -> int:
+    """Eval's C3 simulation (`generate.pipeline.c3_seed_exclusions`): per eval C3 bag, the seeds that exist only
+    because its truth is known (its own records under another key, its derivatives by a detach edit), which served
+    generation dropped. Written as edits/c3_excluded.parquet (qid, seed)."""
+    from casmi.generate.edits import EDITS
+    from casmi.generate.pipeline import c3_seed_exclusions
+
+    q = pl.read_parquet(out / "queries.parquet", columns=["qid", "pop", "cls", "mol_id", "mass"]).filter(
+        (pl.col("pop") == "eval") & (pl.col("cls") == "C3"))
+    truth = q.join(pl.read_parquet(OWNERS, columns=["mol_id", "key", "smiles"]), on="mol_id").select(
+        "qid", "key", "smiles")
+    seed_mass, mass = seeds["mono"].to_numpy(), q["mass"].to_numpy()
+    frames = []
+    for e, edit in enumerate(EDITS):
+        lo, hi = seed_ranges(seed_mass, mass, edit.mass)
+        n = hi - lo
+        idx = np.repeat(lo, n) + (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n))
+        frames.append(pl.DataFrame({"qid": np.repeat(q["qid"].to_numpy(), n), "edit": e, "seed": idx}))
+    reached = pl.concat(frames).join(seeds.select("seed", "seed_ik14", "seed_smiles"), on="seed")
+    gone = c3_seed_exclusions(reached, truth, workers)
+    excluded = reached.join(gone, on=["qid", "seed_ik14"]).select("qid", "seed").unique().sort("qid", "seed")
+    excluded.write_parquet(out / "edits/c3_excluded.parquet")
+    return excluded.height
 
 
 # --- writers ---------------------------------------------------------------------------------------------------
@@ -746,28 +1014,34 @@ def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
     store = IsomerStore.open(unmasked=True)
     inputs = {p: receipt.file_digest(DATA / p) for p in (
         "corpus/spectra_store/meta.parquet", "corpus/structures.parquet", "splits/panel_enveda_ext_frozen.parquet",
+        "splits/panel_policy_fresh.parquet", "bench/series-guard/wfsr-tuebingen-v2/manifest.json",
         "splits/train_excluded_mols.npy", "bench/enveda-series/v1/manifest.json", "bench/np-series/v1/manifest.json",
-        "eval_lists/v1/build.json", "raw/competition/test.parquet")}
+        "eval_lists/v1/build.json", "raw/competition/test.parquet",
+        str((SERVING_REFERENCE / "manifest.json").relative_to(DATA)))}
     manifest = {"isomer_build": store.meta["build"], "ppm": PPM, "measured_libs": MEASURED_LIBS,
-                "guard": SERIES, "inputs": inputs, "roles": ROLE_NAMES,
+                "guard": list(CLEAN_SERIES), "embargo": [str(p.relative_to(DATA)) for p in CONFIRMATION], "inputs": inputs, "roles": ROLE_NAMES,
                 "stages": sorted(p.stem for p in stages.glob("*.json")),
-                "outputs": {p.name: receipt.file_digest(p) for p in sorted(out.glob("*.parquet")) + [out / "roles.npy"]
-                            if p.exists()}}
+                "outputs": {str(p.relative_to(out)): receipt.file_digest(p) for p in
+                            [*sorted(out.glob("*.parquet")), out / "roles.npy", *sorted((out / "edits").glob("*"))]
+                            if p.is_file()}}
     receipt.write(out / "manifest.json", manifest)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("stage", choices=("core", "writes"))
-    ap.add_argument("--out", type=Path, default=DATA / "roster/v1")
+    ap.add_argument("stage", choices=("core", "writes", "edits"))
+    ap.add_argument("--out", type=Path, default=DATA / "roster/v2")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    with locked(out.with_name(f".{out.name}.lock")), usage.Scope(whole=False, interval=0.5) as scope:
-        report = build_core(out, args.workers) if args.stage == "core" else build_writes(out, args.workers)
+    # One run per stage at a time; stages write disjoint files, so writes and edits may run together, and only the
+    # manifest's rewrite is serialised across them.
+    with locked(out.with_name(f".{out.name}.{args.stage}.lock")), usage.Scope(whole=False, interval=0.5) as scope:
+        report = {"core": build_core, "writes": build_writes, "edits": build_edits}[args.stage](out, args.workers)
         report["main"] = usage.process()
-    publish(out, args.stage, report, scope.report())
+    with locked(out.with_name(f".{out.name}.lock")):
+        publish(out, args.stage, report, scope.report())
     print(json.dumps(report, indent=1, default=str)[:6000])
 
 
