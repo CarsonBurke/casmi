@@ -417,3 +417,17 @@ Posterior over the hidden population (kaggle ABLATIONS 8bfad7a), untied | tied d
 - RR_present .62 [.48, .81] | .56 [.48, .63].
 Robust to the tying: the e180 share (.14), the present-truth deficit of about 30% against eval, and the floor
 predictive. The absent-vs-present split depends on the tying. The pub/np split isn't identified.
+
+## Generated rows bury NP catalogue truths under bare A0; never pool them with catalogue rows (lead, 2026-11-21)
+
+On today's roster (provenance b6612a58, edits d3bcd99ef80a), edit products outrank NP catalogue truths under A0. On a
+20 + 20 bag CPU sample, np A0@500 is .95 among catalogue rows against .70 among all rows, and A0@100 is .90 against .45.
+96% of the outranking rows are edit products, mostly not from the truth's own seed; one bag fell from rank 8 to 7,078.
+Enveda is unaffected. W1's served stage 1 loses at most .03 @25 on the same generator's rows, and nothing from @100 on,
+because its ranker sees membership flags. So:
+- Generated rows go in a separately budgeted channel, or behind a ranker that sees provenance. Never pool them with
+  catalogue rows under a provenance-blind score.
+- Any recall or held-panel read on roster v2 must state which pool it ranks over (catalogue only, or catalogue plus
+  generated). omni-full's inverse halves on NP between the two: .30-.34 on catalogued keys against .13-.16 on all keys,
+  where generated rows are 88% of the truth formula's keys.
+Source: recall ABLATIONS amendment 4 (under review), omni-full npspec catalogue_scope.
