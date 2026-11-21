@@ -1799,3 +1799,12 @@ artifact, fit and panel receipts. It scores each packed r2/2048
 candidate with one formula-conditional log utility per head.
 [Choice sets](../scripts/prior2/choice_sets.py) · [Fit](../scripts/prior2/train.py) ·
 [Scoring](../src/casmi/prior2/choice.py).
+
+`model-v1/legacy.scores/` holds 139 MB of signed candidate
+utilities for the legacy panel ablation. Each partition is
+keyed by qid and physical eval_v2g pool ordinal, with one
+column per prior head. Rows cover the signed matched NP
+truth-formula slice and the full pub C2 truth-formula slice.
+The panel receipt binds the input release, model and each
+part's bytes. [Reader](../scripts/prior2/legacy_read.py) ·
+[Receipt](../data/tmp/prior2_20261121/model-v1/legacy.json).

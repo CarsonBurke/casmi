@@ -22342,3 +22342,114 @@ It does not establish additional near-relative closure around
 every alternative held drawing. The outer panel exclusion uses
 the signed held spectra/library/source witnesses plus the
 canonical series and bench-v3 owners.
+
+The narrowed projection revealed 773 of 779 pub C2 queries
+with retained truth-formula rows, with three of the 773 having
+zero labelled truth rows. Stop the old reader before it drops or
+rejects those nine bags. Reuse its prepared 8.43M physical rows
+and the shared key fill. The stopped phase used 721 CPU-s, chiefly
+about 49k missing metric keys. The resumed run includes all 779
+queries and counts absent or unscored truth as zero. For NP add
+the canonical maximum-CID drawing read, using signed physical
+ordinal for ties, after the as-issued scoring. Pool each score
+over a reference rival's aliases independently before comparing
+the frozen best wrong key to the truth. Report finite pair counts.
+Retain physical-ordinal score sidecars for the eventual W1 ablation.
+
+The remainder has the same candidate prediction and adds one
+static CID projection for NP and the small truth-context lookup.
+Price 150–480 CPU-s depending on Morgan count, <1.5 GiB anon,
+and <25 GB physical reads. Its minimum is one packed or existing
+CSR pass over each candidate slice, plus actual cache misses.
+Keep the 3 GiB cap, nice 11 and zero GPU.
+
+Stop the first resumed scoring path after 45.13 CPU-s because
+per-query-batch sparse fingerprint lookups had already charged
+16.63 GB by the third NP batch. The corpus itself had not grown.
+The repeated lookups walked much of the same compressed records.
+Keep the 24-query metric batches and resolve the fingerprint
+union once. Use a bounded DuckDB literal-index projection, then
+read distinct existing sparse rows in cache order and catalogue
+fingerprints in packed row order. Attach numeric scores by
+ordinal. Price 70–260 CPU-s plus actual uncached Morgan rows,
+peak anon below 1.8 GiB, and <22 GB physical reads. This replaces
+the pending reader. Candidate lists, protocol and weights stay fixed.
+
+**Bench-v3 standalone result.** Strict HELD_EXCLUDE for the
+learned heads. Truth formula supplied, as-issued expected ties
+at the canonical metric key unless a row says canonical drawing.
+The 113 NP bags use bench's incumbent-supported rows. Pub uses
+the complete truth-formula slice and retains all 779 bags in
+the denominator. Six pub bags have no rows and three additional
+bags have rows without a truth. Every admitted truth had both
+learned scores.
+
+| Bench-v3 C2 scope | n | Popularity | NP-first | Plant | Measurement |
+|---|---:|---:|---:|---:|---:|
+| NP known | 113 | .836 | .848 | .112 | .085 |
+| NP all | 113 | .836 | .848 | .028 | .028 |
+| NP known, canonical drawing | 113 | .802 | .814 | .083 | .061 |
+| NP all, canonical drawing | 113 | .802 | .814 | .014 | .020 |
+| Pub known | 779 | .383 | .492 | .102 | .086 |
+| Pub all | 779 | .383 | .492 | .005 | .013 |
+
+All 113 NP truth identities are annotated and none falls below
+the preregistered 1.5 popularity edge. On pub, 772 are annotated
+and seven have unresolved annotation context, with no supported
+unannotated cell. The 140 obscure annotated pub bags read
+.068/.334/.125/.082 on known keys and .068/.334/.007/.005
+on all rows in table order. The plant signal there beats
+popularity on known keys. Membership retains a much larger
+advantage, and general chemistry similarity is badly diluted
+on the expanded roster. No annotation-share weighting is
+identified from either bench-v3 source. The NP-series mixture
+above is a sensitivity comparison and no public-board MRR
+is inferred.
+
+NP's 67 bags with multiple labelled drawings each have just
+one metric truth. Its canonical drawing is chosen by maximum
+PubChem CID count and minimum physical ordinal without reading
+scores. The canonical comparison reduces each prior's RR but
+preserves the main ordering on known keys. Pub likewise has
+no multiple-metric-truth bag, with 144 multi-drawing cases.
+
+**Referenced-rival check.** Select the strongest distinct wrong
+metric key with the strict NP inverse and pool each head
+independently across that key's eligible drawings. On known
+rows the strongest wrong key has a usable reference on 9/113
+bags. The public-measurement head prefers the wrong key on 2/9
+of those versus 31/104 elsewhere. The plant figures are 4/9
+and 27/104. All-row sample support is just two referenced
+cases (measurement and plant 1/2 each). Canonical known has
+six referenced cases. The registered direction for the
+measurement head misses on known rows. Counts are too small
+to establish protection or harm, and this diagnostic does not
+measure interaction inside a refitted ranker. Pub had no
+matching guarded inverse release.
+
+**Cost and handoff.** The completed global projection handled
+8,425,796 physical candidates, 1,768,869 distinct catalogue
+representatives and 5,434,041 distinct sparse Morgan structures.
+Every requested Morgan fingerprint was already cached. It
+used 68.59 CPU-s, 2.32 GiB peak anon versus the 1.8 GiB price,
+7.84 GB reads and 2.18 GB writes, zero GPU. The global
+literal join and sparse score projection use temporary disk
+working sets and avoid the earlier repeated reads. The signed
+139 MB per-ordinal sidecars preserve both utilities for later
+four-arm W1 fusion. That comparison still needs an
+independent guarded W1 donor fit and a matching pub C2
+spectral score release. The existing bench donor freeze
+contains bench-v3 evaluation truths. It needs disjoint or
+explicitly family-cross-fitted donor use before it can train
+these comparisons.
+
+[Bench-v3 reader](scripts/prior2/legacy_read.py) ·
+[Receipt and score hashes](data/tmp/prior2_20261121/model-v1/legacy.json).
+
+All 38 published score partitions passed byte-level signature
+and row-count checks. The global projection gave identical
+ordinal utilities on the NP partitions completed by the
+earlier restarted reader. The bench base spectral release is now
+published as an overlapping donor archive. It covers 61 NP and
+635 pub C2 donor bags and still falls short of an independent
+all-query C2 evaluation release.

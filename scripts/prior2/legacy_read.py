@@ -7,6 +7,7 @@ import json
 import tempfile
 from pathlib import Path
 
+import duckdb
 import numpy as np
 import polars as pl
 from numba import njit
@@ -19,8 +20,9 @@ from casmi.e2s.isomers import IsomerStore
 from casmi.eval.report import POPULARITY_EDGES, prior_score
 from casmi.metric import grouped_rr
 from casmi.prior2.choice import score
+from casmi.prior2.evaluation import frozen_rival_pairs, one_drawing_per_key
 from casmi.prior2.packed_store import PackedStore
-from scripts.prior2.read_prior import ARMS, describe, load_model
+from scripts.prior2.read_prior import ARMS, annotated_aliases, describe, load_model
 from scripts.prior2.v3_np_start import COUNTS, JOIN, KNOWN, MATCHED, NP
 
 METADATA = ["qid", "ik14", "smiles", "formula", "in_pubchem", "in_coconut", "in_lotus",
@@ -73,56 +75,100 @@ def restore_keys(candidates, fallback):
     ).drop("recovered")
 
 
-def add_scores(candidates, store, packed, cache, model, workers):
-    # Resolve catalogue rows by standard key and actual formula.
-    # Generated and library-only drawings join the shared sparse cache.
+def mapped_catalogue(candidates, store):
     q = candidates.filter(pl.col("db_member")).select("ik14", "formula").unique()
     rows = store.rows_by_key(q["ik14"].to_list(), q["formula"].to_list())
-    available = rows >= 0
-    unique = np.unique(rows[available])
-    utilities = score(packed.take(unique), model)
-    known = q.with_columns(pl.Series("row", rows)).filter(pl.col("row") >= 0).with_columns(
-        pl.Series("plant", utilities[np.searchsorted(unique, rows[available]), 0]),
-        pl.Series("measurement", utilities[np.searchsorted(unique, rows[available]), 1]),
-    ).drop("row")
-    frame = candidates.join(known, on=["ik14", "formula"], how="left",
-                            validate="m:1", maintain_order="left")
-    missing = frame.filter(pl.col("plant").is_null())["smiles"].drop_nulls().unique().sort()
-    if not len(missing):
-        return frame, 0, 0
-    cached = cache.found(missing)
-    novel = missing.filter(~missing.is_in(cached["smiles"].implode()))
-    matches = cached
+    known = q.with_columns(pl.Series("catalogue_row", rows)).filter(pl.col("catalogue_row") >= 0)
+    return candidates.join(known, on=["ik14", "formula"], how="left",
+                           validate="m:1", maintain_order="left")
+
+
+def batch_scores(batches, scratch, store, packed, cache, model, workers):
+    # Resolve all catalogue identities first. A source-cache row is then
+    # scored once in physical storage order across the evaluation union.
+    entries = {}
+    catalogue_rows = []
+    for arm, parts in batches.items():
+        entries[arm] = []
+        for path, panel in parts:
+            part = mapped_catalogue(pl.read_parquet(path), store)
+            output = scratch / f"mapped-{path.name}"
+            part.write_parquet(output)
+            catalogue_rows.append(part["catalogue_row"].drop_nulls().unique().to_numpy())
+            entries[arm].append((output, panel))
+    catalogue = np.unique(np.concatenate(catalogue_rows))
+    del catalogue_rows
+
+    files = [str(path) for parts in entries.values() for path, _ in parts]
+    con = duckdb.connect(config={"threads": 2, "memory_limit": "900MB",
+                                 "temp_directory": str(scratch / "spill")})
+    lookup_path = scratch / "sparse-map.parquet"
+    try:
+        con.read_parquet(files).create_view("candidates")
+        con.read_parquet(str(cache.root / "index/*.parquet")).create_view("fp_index")
+        con.sql("""
+            WITH wanted AS (
+                SELECT DISTINCT smiles FROM candidates
+                WHERE catalogue_row IS NULL AND smiles IS NOT NULL
+            )
+            SELECT wanted.smiles, min(fp_index.row) AS row
+            FROM wanted LEFT JOIN fp_index USING (smiles)
+            GROUP BY wanted.smiles
+        """).write_parquet(str(lookup_path))
+    finally:
+        con.close()
+    found = pl.read_parquet(lookup_path)
+    novel = found.filter(pl.col("row").is_null())["smiles"].sort()
+    print(f"Sparse Morgan scope: {len(found):,} distinct requests, {len(novel):,} cache misses", flush=True)
+    cached = found.drop_nulls("row")
     if len(novel):
         new = cache.rows(novel, workers=workers)
-        matches = pl.concat([cached, pl.DataFrame({"smiles": novel, "row": new}).cast(cached.schema)])
-    cache_ids = matches["row"].to_numpy()
-    index, _, offsets = cache.arrays()
-    unique, back = np.unique(cache_ids, return_inverse=True)
-    values = cached_scores(index, offsets, unique, model)[back]
-    generated = pl.DataFrame({
-        "smiles": matches["smiles"], "_plant": values[:, 0], "_measurement": values[:, 1],
-    })
-    return (
-        frame.join(generated, on="smiles", how="left", validate="m:1", maintain_order="left").with_columns(
-            plant=pl.coalesce("plant", "_plant"), measurement=pl.coalesce("measurement", "_measurement"),
-        ).drop("_plant", "_measurement"),
-        len(missing), len(novel),
-    )
+        cached = pl.concat([cached, pl.DataFrame({"smiles": novel, "row": new}).cast(cached.schema)])
+    del found
+    # Score each packed catalogue row in increasing order, one bounded
+    # transfer at a time. Bytes of the sparse cache are also walked once.
+    utilities = np.empty((len(catalogue), len(model)), dtype=np.float64)
+    for lo in range(0, len(catalogue), 1 << 17):
+        hi = min(len(catalogue), lo + (1 << 17))
+        utilities[lo:hi] = score(packed.take(catalogue[lo:hi]), model)
+    resolved = scratch / "resolved-fp.parquet"
+    cached.write_parquet(resolved)
+    con = duckdb.connect(config={"threads": 2, "memory_limit": "900MB",
+                                 "temp_directory": str(scratch / "cache-spill")})
+    try:
+        con.read_parquet(files).create_view("candidates")
+        con.read_parquet(str(resolved)).create_view("resolved")
+        matches = con.sql("""
+            SELECT candidates.ordinal, resolved.row
+            FROM candidates JOIN resolved USING (smiles)
+            WHERE candidates.catalogue_row IS NULL
+            ORDER BY candidates.ordinal
+        """).fetchnumpy()
+    finally:
+        con.close()
+    unique, back = np.unique(matches["row"], return_inverse=True)
+    ids, _, offsets = cache.arrays()
+    values = cached_scores(ids, offsets, unique, model)[back]
+    return entries, (catalogue, utilities), (matches["ordinal"], values), {
+        "distinct_morgan_requests": len(cached), "new_fingerprints": len(novel),
+        "distinct_catalogue_candidates": len(catalogue),
+    }
 
 
-def reference_pairs(frame, per_query, library_keys):
-    rival = (
-        frame.filter(~pl.col("is_true") & pl.col("guarded_inverse").is_finite())
-        .sort("qid", "guarded_inverse", "metric_key", descending=[False, True, False], nulls_last=True)
-        .unique("qid", keep="first")
-        .select("qid", pl.col("metric_key").is_in(library_keys.implode()).fill_null(False).alias("referenced"),
-                pl.col("plant", "measurement").name.suffix("_rival"))
+def attach_scores(frame, catalogue, sparse):
+    values = np.full((len(frame), len(ARMS[2:])), np.nan)
+    present = frame["catalogue_row"].is_not_null().to_numpy()
+    rows = frame["catalogue_row"].drop_nulls().to_numpy()
+    values[present] = catalogue[1][np.searchsorted(catalogue[0], rows)]
+    ordinals = frame["ordinal"].to_numpy()
+    indices = np.searchsorted(sparse[0], ordinals)
+    if len(sparse[0]):
+        bounded = np.minimum(indices, len(sparse[0]) - 1)
+        matched = (indices < len(sparse[0])) & (sparse[0][bounded] == ordinals)
+        values[matched] = sparse[1][indices[matched]]
+    return frame.with_columns(pl.Series("plant", values[:, 0]), pl.Series("measurement", values[:, 1])).drop(
+        "smiles", "formula", "db_member", "catalogue_row"
     )
-    truth = frame.filter("is_true").group_by("qid").agg(
-        pl.col("plant", "measurement").max().name.suffix("_truth")
-    )
-    return per_query.join(rival, on="qid", validate="1:1").join(truth, on="qid", validate="1:1")
 
 
 def reference_cells(pairs):
@@ -130,46 +176,102 @@ def reference_cells(pairs):
     for value in (False, True):
         subset = pairs.filter(pl.col("referenced") == value)
         result = describe(subset)
-        result["preferred_rival_fraction"] = subset.select(
-            *[(pl.col(f"{head}_rival") > pl.col(f"{head}_truth")).mean().alias(head) for head in ARMS[2:]]
-        ).row(0, named=True)
+        result["preferred_rival_fraction"] = {}
+        for head in ARMS[2:]:
+            a, b = pl.col(f"{head}_rival"), pl.col(f"{head}_truth")
+            finite = subset.filter(a.is_finite() & b.is_finite())
+            result["preferred_rival_fraction"][head] = {
+                "n": len(finite), "fraction": finite.select((a > b).mean()).item(),
+            }
         report[str(value)] = result
     return {"by_usable_reference": report, "bags_with_finite_inverse_rivals": len(pairs)}
 
 
-def describe_scores(rows, panel, library_keys):
-    frame = rows.with_columns(
-        annotated=pl.col("np").filter("is_true").any().over("qid"),
-        truth_pop=pl.col("popularity").filter("is_true").max().over("qid"),
-    ).with_columns(
-        popularity_bin=(pl.col("truth_pop") >= POPULARITY_EDGES[1]).cast(pl.UInt8),
-        np_first=pl.col("popularity") + 1000 * pl.col("np").cast(pl.UInt8),
+def catalogue_truth_context(data, store, panel):
+    witness = store.anchors.own[panel["mol_id"].to_numpy()]
+    present = witness >= 0
+    indexed = witness[present]
+    db_rows = store.db_row[indexed]
+    unique = np.unique(db_rows)
+    database = data / "db/structures.parquet"
+    root = store.meta["database"]
+    info = database.stat()
+    if (info.st_size, info.st_mtime_ns) != (root["bytes"], root["mtime_ns"]):
+        raise ValueError("truth metadata database differs from the isomer release")
+    counts = pl.from_arrow(take_rows(database, COUNTS, unique))
+    popularity = counts.select(prior_score()).to_series().to_numpy()[np.searchsorted(unique, db_rows)]
+    return panel.select("qid").with_columns(pl.Series("indexed", present)).filter("indexed").select(
+        "qid", pl.Series("catalogue_annotation", annotated_aliases(store, indexed)),
+        pl.Series("catalogue_obscurity", (popularity >= POPULARITY_EDGES[1]).astype(np.uint8)),
     )
-    # Match the established known-roster admission at (qid, standard key).
+
+
+def summarize_scope(subset, context, library_keys):
+    if subset.is_empty():
+        counts = pl.DataFrame(schema={"qid": pl.UInt32, "rows": pl.UInt32, "truth_drawings": pl.UInt32,
+                                      "truth_keys": pl.UInt32, **dict.fromkeys((f"{a}_scored" for a in ARMS), pl.Boolean)})
+        rank = pl.DataFrame(schema={"qid": pl.UInt32, **dict.fromkeys(ARMS, pl.Float64)})
+    else:
+        ids = subset["qid"].to_numpy()
+        starts = np.r_[0, 1 + np.flatnonzero(ids[1:] != ids[:-1])]
+        keys = subset["metric_key"].to_numpy()
+        truth = subset["is_true"].to_numpy()
+        scores = {arm: grouped_rr(starts, truth, subset[arm].to_numpy(), keys) for arm in ARMS}
+        rank = pl.DataFrame({"qid": ids[starts], **scores})
+        counts = subset.group_by("qid").agg(
+            pl.len().alias("rows"), pl.col("is_true").sum().cast(pl.UInt32).alias("truth_drawings"),
+            pl.col("metric_key").filter("is_true").drop_nulls().n_unique().alias("truth_keys"),
+            *[pl.col(arm).filter("is_true").is_finite().any().alias(f"{arm}_scored") for arm in ARMS],
+        )
+    bound = (
+        context.join(rank, on="qid", how="left", validate="1:1")
+        .join(counts, on="qid", how="left", validate="1:1")
+        .with_columns(
+            pl.col(ARMS).fill_nan(None).fill_null(0.0),
+            pl.col("rows", "truth_drawings", "truth_keys").fill_null(0),
+            pl.col([f"{arm}_scored" for arm in ARMS]).fill_null(False),
+        )
+    )
+    references = (
+        frozen_rival_pairs(subset, bound, library_keys, ARMS[2:])
+        if "guarded_inverse" in subset.columns and not subset.is_empty() else None
+    )
+    return bound, references
+
+
+def describe_scores(rows, panel, reference_keys, catalogue_context, canonical):
+    current = rows.group_by("qid").agg(
+        pl.col("np").filter("is_true").any().alias("raw_annotation"),
+        pl.col("is_true").any().alias("raw_truth"),
+        pl.col("popularity").filter("is_true").max().alias("raw_pop"),
+    )
+    context = (
+        panel.select("qid").join(catalogue_context, on="qid", how="left", validate="1:1")
+        .join(current, on="qid", how="left", validate="1:1").select(
+            "qid",
+            (pl.col("catalogue_annotation").fill_null(False)
+             | pl.col("raw_annotation").fill_null(False)).alias("annotated"),
+            pl.coalesce((pl.col("raw_pop") >= POPULARITY_EDGES[1]).cast(pl.UInt8),
+                        "catalogue_obscurity").alias("popularity_bin"),
+            (pl.col("catalogue_annotation").is_not_null() | pl.col("raw_truth").fill_null(False))
+            .alias("annotation_supported"),
+        )
+    )
+    context = context.with_columns(pl.when("annotation_supported").then("annotated").alias("annotated"))
+    frame = rows.with_columns(np_first=pl.col("popularity") + 1000 * pl.col("np").cast(pl.UInt8))
     admission = frame.filter(pl.col("known") | pl.col("is_true")).select(JOIN).unique()
     result = {}
     for name, subset in (
         ("known", frame.join(admission, on=JOIN, how="semi", maintain_order="left")),
         ("all", frame),
     ):
-        ids = subset["qid"].to_numpy()
-        starts = np.r_[0, 1 + np.flatnonzero(ids[1:] != ids[:-1])]
-        keys = subset["metric_key"].to_numpy()
-        truth = subset["is_true"].to_numpy()
-        columns = {arm: grouped_rr(starts, truth, subset[arm].to_numpy(), keys) for arm in ARMS}
-        pairs = (
-            pl.DataFrame({"qid": ids[starts], **columns})
-            .join(frame.select("qid", "annotated", "popularity_bin").unique(), on="qid", validate="1:1")
-        )
-        bound = panel.select("qid").join(pairs, on="qid", how="left", validate="1:1")
-        if bound["annotated"].null_count():
-            raise ValueError("a panel bag was lost from the fixed truth-formula roster")
-        references = reference_pairs(subset, bound, library_keys) if "guarded_inverse" in subset.columns else None
-        result[name] = bound, references
+        result[name] = summarize_scope(subset, context, reference_keys)
+        if canonical:
+            result[f"{name}_canonical"] = summarize_scope(one_drawing_per_key(subset), context, reference_keys)
     return result
 
 
-def build(data, model, workers, scratch):
+def build(data, model, workers, scratch, prepared, sidecars):
     files = {}
 
     def bind(path, signature):
@@ -186,7 +288,7 @@ def build(data, model, workers, scratch):
     manifest = json.loads((data / bench / "binding.json").read_text())
     raw = pl.read_parquet(bind(f"{bench}/queries.parquet", manifest["outputs"]["queries.parquet"]))
     panels = raw.filter((pl.col("cls") == "C2") & pl.col("pool").is_in(["np", "pub"])).select(
-        pl.col("qid").cast(pl.UInt32), "pool", pl.col("truth_formula").alias("formula")
+        pl.col("qid").cast(pl.UInt32), "pool", "mol_id", pl.col("truth_formula").alias("formula")
     )
     key_dir = "bench/full_c2_keys/v1"
     key_manifest = json.loads((data / key_dir / "binding.json").read_text())
@@ -202,7 +304,8 @@ def build(data, model, workers, scratch):
     ref_header = json.loads((data / reference_path / "manifest.json").read_text())
     usable = pl.read_parquet(bind(f"{reference_path}/usable-library-owners.parquet",
                                   ref_header["outputs"]["usable-library-owners.parquet"]))
-    library = "library/structures.parquet"
+    bind("corpus/spectra_store/meta.parquet", ref_header["library-meta"])
+    library = "corpus/structures.parquet"
     files[library] = receipt.file_digest(data / library)
     library_keys = (pl.read_parquet(data / library, columns=["mol_id", "key"])
                     .join(usable, on="mol_id", how="semi")["key"].unique())
@@ -221,6 +324,7 @@ def build(data, model, workers, scratch):
     if not inverse.select("qid", "ik14").equals(np_rows.select("qid", "ik14")):
         raise ValueError("NP reference diagnostic rows differ from the matched inverse archive")
 
+    truth_context = catalogue_truth_context(data, store, panels)
     batches = {}
     all_misses = set()
     for arm in ("np", "pub"):
@@ -228,6 +332,16 @@ def build(data, model, workers, scratch):
         batches[arm] = []
         for offset in range(0, len(panel), 24):
             keys = panel.slice(offset, 24)
+            if prepared is not None:
+                path = prepared / f"{arm}-{offset}.parquet"
+                files[f"prepared/{path.name}"] = receipt.file_digest(path)
+                projection = pl.scan_parquet(path).select("qid", "metric_key", "smiles")
+                if (not projection.select(pl.col("qid").is_in(keys["qid"].implode()).all()).collect().item()):
+                    raise ValueError(f"unexpected query in {path}")
+                all_misses.update(projection.filter(pl.col("metric_key").is_null())
+                                  .select(pl.col("smiles").drop_nulls().unique()).collect().to_series().to_list())
+                batches[arm].append((path, keys))
+                continue
             qids = keys["qid"]
             if arm == "np":
                 source = np_rows.filter(pl.col("qid").is_in(qids.implode())).sort("ordinal")
@@ -256,36 +370,64 @@ def build(data, model, workers, scratch):
             candidates.write_parquet(path)
             batches[arm].append((path, keys))
     fallback = missing_keys(data, all_misses, workers)
+    mapped, catalogue_scores, sparse_scores, input_counts = batch_scores(
+        batches, scratch, store, packed, cache, prior, workers
+    )
+    scores_by_part = scratch / "utilities"
+    scores_by_part.mkdir()
+    # Spool small, scored query parts and release the global literal
+    # lookup before running grouped metrics and alias reductions.
+    for arm, parts in mapped.items():
+        for path, _ in parts:
+            candidates = restore_keys(pl.read_parquet(path), fallback)
+            if arm == "np":
+                ordered = candidates["ordinal"].sort()
+                priority = pl.from_arrow(take_rows(pool, ["pc_n_cids"], ordered.to_numpy())).with_columns(
+                    ordered.alias("ordinal")
+                )
+                candidates = candidates.join(priority, on="ordinal", validate="1:1", maintain_order="left")
+            rows = attach_scores(candidates, catalogue_scores, sparse_scores)
+            rows.write_parquet(scores_by_part / path.name)
+    del catalogue_scores, sparse_scores, rows, candidates
 
     report = {}
-    for arm, parts in batches.items():
-        outcomes = {"known": [], "all": []}
-        reference = {"known": [], "all": []}
-        lookups = new_fingerprints = total_rows = keyless_rows = 0
+    for arm, parts in mapped.items():
+        scopes = ("known", "all", "known_canonical", "all_canonical") if arm == "np" else ("known", "all")
+        outcomes = {scope: [] for scope in scopes}
+        reference = {scope: [] for scope in scopes}
+        total_rows = keyless_rows = 0
         for path, keys in parts:
-            candidates = restore_keys(pl.read_parquet(path), fallback)
-            score_parts = []
-            for offset in range(0, len(candidates), 1 << 17):
-                scored, distinct, novel = add_scores(
-                    candidates.slice(offset, 1 << 17), store, packed, cache, prior, workers
-                )
-                score_parts.append(scored.drop("smiles", "ordinal", "formula", "db_member"))
-                lookups += distinct
-                new_fingerprints += novel
-            rows = pl.concat(score_parts)
-            for scope, (pairs, rivals) in describe_scores(rows, keys, library_keys).items():
+            rows = pl.read_parquet(scores_by_part / path.name)
+            rows.select("qid", "ordinal", "plant", "measurement").write_parquet(sidecars / path.name)
+            for scope, (pairs, rivals) in describe_scores(
+                rows, keys, library_keys, truth_context, canonical=arm == "np"
+            ).items():
                 outcomes[scope].append(pairs)
                 if rivals is not None:
                     reference[scope].append(rivals)
             total_rows += len(rows)
             keyless_rows += rows["metric_key"].null_count()
-        report[arm] = {scope: describe(pl.concat(parts)) for scope, parts in outcomes.items()}
+        report[arm] = {}
+        for scope, parts in outcomes.items():
+            total = pl.concat(parts)
+            statistics = describe(total)
+            statistics["candidate_coverage"] = total.select(
+                (pl.col("rows") == 0).sum().alias("missing_roster_bags"),
+                (pl.col("truth_drawings") == 0).sum().alias("missing_truth_bags"),
+                (pl.col("truth_keys") > 1).sum().alias("multi_metric_key_bags"),
+                (pl.col("truth_drawings") > 1).sum().alias("multi_drawing_bags"),
+                (~pl.col("annotation_supported")).sum().alias("unknown_annotation_bags"),
+                *[((pl.col("truth_drawings") > 0) & ~pl.col(f"{name}_scored")).sum().alias(f"{name}_unscored_truth")
+                  for name in ARMS],
+            ).row(0, named=True)
+            report[arm][scope] = statistics
         for scope, parts in reference.items():
             if parts:
                 report[arm][scope]["reference_diagnostic"] = reference_cells(pl.concat(parts))
-        report[arm].update(candidate_rows=total_rows, keyless_rows=keyless_rows,
-                           fingerprint_lookup_requests=lookups, new_fingerprints=new_fingerprints)
-    return {"panels": report, "inputs": files, "fit": receipt.file_digest(model / "fit.json")}
+        report[arm].update(candidate_rows=total_rows, keyless_rows=keyless_rows)
+    sidecar_files = {path.name: receipt.file_digest(path) for path in sorted(sidecars.glob("*.parquet"))}
+    return {"panels": report, "inputs": files, "fit": receipt.file_digest(model / "fit.json"),
+            "sidecars": sidecar_files, "distinct_key_fallback_requests": len(all_misses), "input_counts": input_counts}
 
 
 def main():
@@ -293,11 +435,20 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("model", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--prepared", type=Path)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     args = parser.parse_args()
+    scores = args.out.with_suffix(".scores")
+    if scores.exists():
+        raise FileExistsError(scores)
     with tempfile.TemporaryDirectory(dir=args.out.parent, prefix=".legacy-") as scratch:
+        projected = Path(scratch) / "projected"
+        saved = Path(scratch) / "scores"
+        projected.mkdir()
+        saved.mkdir()
         with usage.Scope(whole=True, interval=.05) as scope:
-            result = build(args.data.resolve(), args.model, args.workers, Path(scratch))
+            result = build(args.data.resolve(), args.model, args.workers, projected, args.prepared, saved)
+        saved.rename(scores)
     io = dict(line.split(": ") for line in Path("/proc/self/io").read_text().splitlines())
     receipt.write(args.out, result | {
         "source": receipt.file_digest(Path(__file__)), "scope": scope.report(), "process": usage.process(),
