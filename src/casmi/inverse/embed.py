@@ -536,9 +536,13 @@ def familiarity(bags: pl.DataFrame, splits: Path, workers: int) -> np.ndarray:
                         keys[truths.height :].astype(np.int64))
 
 
-def bag_ranks(rows: pl.DataFrame, emb: np.ndarray, spectra: np.ndarray, truth_emb: int, truth_row: int) -> dict:
+def bag_ranks(rows: pl.DataFrame, emb: np.ndarray, spectra: np.ndarray, truth_emb: int,
+              truth_row: int) -> tuple[dict, np.ndarray]:
     """The truth's rank among one bag's roster rows (`rows`: emb row, cat_row, origins, in_truth_formula, is_truth)
-    under the mean and the max over its spectra of the dot product, and who outranks it.
+    under the mean and the max over its spectra of the dot product, and who outranks it. Per origin: rivals of that
+    origin (`n_<origin>`, `*_above_<origin>`; a row may carry several origins) and rivals of no other origin
+    (`n_only_<origin>`, `*_above_only_<origin>`: the rows the roster would lose without that source). Also returns
+    which rows outrank it under the mean.
 
     A truth the served roster lacks (its formula outside the window) is ranked by its own catalogue embedding
     (`truth_emb`, isomer row `truth_row`) against every roster row: the model's rank, which a served recall@K counts
@@ -563,15 +567,18 @@ def bag_ranks(rows: pl.DataFrame, emb: np.ndarray, spectra: np.ndarray, truth_em
            "n": int(rival.sum()), "n_tf": int((rival & tf).sum())}
     for bit_name, bit in ORIGIN_BITS.items():
         out[f"n_{bit_name}"] = int((rival & ((origins & bit) != 0)).sum())
+        out[f"n_only_{bit_name}"] = int((rival & (origins == bit)).sum())
     scores, t_scores = e @ spectra.T, t_vec @ spectra.T
+    outranks = {}
     for name, s, st in (("mean", scores.mean(1), t_scores.mean()), ("max", scores.max(1), t_scores.max())):
-        above = rival & ((s > st) | ((s == st) & ((cat < t_cat) | (cat < 0))))
+        above = outranks[name] = rival & ((s > st) | ((s == st) & ((cat < t_cat) | (cat < 0))))
         out[f"{name}_rank"] = int(above.sum()) + 1
         out[f"{name}_ties"] = int((rival & (s == st)).sum())
         out[f"{name}_above_tf"] = int((above & tf).sum())
         for bit_name, bit in ORIGIN_BITS.items():
             out[f"{name}_above_{bit_name}"] = int((above & ((origins & bit) != 0)).sum())
-    return out
+            out[f"{name}_above_only_{bit_name}"] = int((above & (origins == bit)).sum())
+    return out, outranks["mean"]
 
 
 def interval(hit: np.ndarray, idx: np.ndarray) -> list[float]:
@@ -611,7 +618,7 @@ def summarise(g: pl.DataFrame, score: str, rng: np.random.Generator, boot: int =
     return r
 
 
-ROSTER_COLUMNS = ["qid", "cat_row", "smiles", "origins", "in_truth_formula", "is_truth"]
+ROSTER_COLUMNS = ["qid", "cat_row", "ik14", "smiles", "origins", "in_truth_formula", "is_truth"]
 
 
 def read(args) -> None:
@@ -633,7 +640,7 @@ def read(args) -> None:
         bags = bags.with_columns(truth_pos=pl.Series(out_rows(ranges, dense.of_rows(bags["truth_row"].to_numpy()))))
         empty = pl.DataFrame(schema={**provenance(roster_dir, manifest["pops"][0], ROSTER_COLUMNS, (0, -1)).schema,
                                      "emb": pl.Int64})
-        per_bag = []
+        per_bag, outranking = [], []
         for pop in manifest["pops"]:
             mine = bags.filter(pl.col("pop") == pop).sort("qid")
             for a in range(int(mine["qid"].min()), int(mine["qid"].max()) + 1, CHUNK_QIDS):
@@ -655,8 +662,11 @@ def read(args) -> None:
                 rows = rows.drop("smiles", "other").with_columns(emb=pl.Series(np.searchsorted(need, pos)))
                 groups = {q: g for (q,), g in rows.group_by("qid", maintain_order=True)}
                 for qid, lo, hi, t_pos, t_row in chunk.select("qid", "scan_lo", "scan_hi", "truth_pos", "truth_row").iter_rows():
-                    per_bag.append({"qid": qid, **bag_ranks(groups.get(qid, empty), table, spectra[lo:hi],
-                                                            int(np.searchsorted(need, t_pos)), t_row)})
+                    g = groups.get(qid, empty)
+                    ranks, above = bag_ranks(g, table, spectra[lo:hi], int(np.searchsorted(need, t_pos)), t_row)
+                    per_bag.append({"qid": qid, **ranks})
+                    if args.outrankers:
+                        outranking.append(g.filter(above).select("qid", "ik14", "cat_row", "origins"))
         per_bag = pl.DataFrame(per_bag).join(bags.select("qid", "pop", "mol_id"), on="qid", how="left")
         if per_bag.height != bags.height or per_bag["qid"].n_unique() != bags.height:
             raise ValueError(f"read {per_bag.height} bags of {bags.height}")
@@ -664,6 +674,8 @@ def read(args) -> None:
         per_bag = per_bag.join(bags.select("qid").with_columns(train_nn=pl.Series(nn)), on="qid").with_columns(
             band=pl.col("train_nn").cut([0.4, 0.6, 0.8], labels=list(BANDS), left_closed=True))
         per_bag.write_parquet(d / "read_per_bag.parquet")
+        if args.outrankers:
+            pl.concat(outranking).write_parquet(d / "read_outrankers.parquet")
         rng = np.random.default_rng(0)
         res = {"regime": args.regime, "splits": str(args.splits), "checkpoint": manifest["checkpoint"],
                "checkpoint_sha256": manifest.get("checkpoint_sha256"),
@@ -701,6 +713,8 @@ def main() -> None:
     r.add_argument("--regime", required=True, help="the checkpoint's training regime, recorded with every read")
     r.add_argument("--splits", type=Path, required=True, help="the regime's splits (training proximity bands)")
     r.add_argument("--workers", type=int, default=4)
+    r.add_argument("--outrankers", action="store_true",
+                   help="also write every roster row that outranks its bag's truth under the mean score")
     args = ap.parse_args()
     if args.cmd == "prepare":
         prepare(args.roster, args.pops, args.out, workers=args.workers, export_root=args.export)
