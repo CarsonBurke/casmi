@@ -220,3 +220,23 @@ formula rows with no interaction (frag_layers=0), so fragment intensities can't 
 (new line, .worktrees/omnirow) first verifies that premise in code, then tests flat cross-row attention against
 control (and HiT grouping only if justified), up to 70 GPU-min. Registered: standalone NP C2 +.02 to +.05, fused +.005
 to +.015.
+
+## Release train: the integration harness is live (lead, 2026-11-21; ranker a13c676)
+Contract for every component line: one parquet with
+- qid (u32);
+- ik14, the shortlist row's InChIKey-14, unique per row over S2o-nbL's 1,371,319 rows;
+- numeric score columns.
+Dev scores must be strict: out of fold and under stage 2's guards. A score that isn't strict isn't read.
+
+`lab.py component NAME PATH` derives stage 2's six context features for the new columns (bit-exact against S2o-nbL's
+own) and records the file's sha256 and coverage. `lab.py fit inc:NAME`, or `fit <recipe>:NAME` once ranker's recipe
+wins, refits out of fold on the same folds. `lab.py read inc:NAME@600 --ref inc@600` reads it per population, best-of
+and one-representative. A fit costs about 25-35 min wall at 5 threads.
+
+Who runs it and in what order:
+- omni-full (the refit owner) runs the integration fits in its own budget. Component lines deliver the parquet and
+  their standalone strict read to omni-full and to me.
+- A component that has passed its standalone strict read goes ahead of ranker's exploratory tier-2 arms in the
+  queue. ranker's selection arms keep the rest of its share.
+- Until ranker's recipe wins, integration reads at `inc` are provisional: the incumbent's effective L2 of about
+  1,500 understates new columns. Each component is re-read under the winning recipe before it ships.
