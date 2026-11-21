@@ -37,18 +37,20 @@ class Store:
 
 @pytest.fixture
 def source(tmp_path):
-    """Spectra with few and many peaks (some past the cut, one at the store's 512-peak limit), one not kept."""
+    """Spectra with few and many peaks (some past the cut, one at the store's 512-peak limit), one not kept, and one
+    recorded on a grid (base peak 1, steps of .0005: peaks exactly on the decimal floors, which they keep)."""
     rng = np.random.default_rng(0)
-    sizes = [3, 5, 9, 40, MAX_PEAKS, 12, 7]
+    grid = np.array([1.0, 0.016, 0.01, 0.01, 0.01, 0.01, 0.005, 0.0025, 0.0025, 0.002, 0.0005])
+    sizes = [3, 5, 9, 40, MAX_PEAKS, 12, 7, len(grid)]
     mz = np.concatenate([np.sort(rng.uniform(50, 300, n)) for n in sizes])
-    it = np.concatenate([rng.lognormal(0, 2.5, n) for n in sizes]).astype(np.float32)
+    it = np.concatenate([rng.lognormal(0, 2.5, n) for n in sizes[:-1]] + [rng.permutation(grid)]).astype(np.float32)
     it[np.cumsum([0, *sizes[:-1]])[3]] = it.max() * 10  # one dominant base peak: most floors thin that spectrum
     off = np.r_[0, np.cumsum(sizes)].astype(np.int64)
     d = tmp_path / "store"
     d.mkdir()
     np.save(d / "peak_off.npy", off)
     np.save(d / "intensity.npy", it)
-    ids = np.array([0, 1, 2, 3, 4, 6])
+    ids = np.array([0, 1, 2, 3, 4, 6, 7])
     PackedSpectra.build(Store(mz, it, off), ids, max_peaks=CUT, power=fl.PEAK_POWER).save(tmp_path / "spectra")
     return mz, it, off, ids, d
 

@@ -118,7 +118,7 @@ from casmi.e2s.ktrain import (
 from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, cell_sum
-from casmi.omni.floors import FloorDraw
+from casmi.omni.floors import FloorPack
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
@@ -319,6 +319,8 @@ class OConfig(KConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if not 0 <= self.floor_none <= 1:
+            raise ValueError(f"floor_none {self.floor_none}: the share of spectra read as recorded, in [0, 1]")
         if min(self.unit_epochs, self.read_epochs, self.cull_epochs) < 0:
             raise ValueError("unit_epochs, read_epochs and cull_epochs are nonnegative")
         group = self.arm == "full" and self.units == "group"
@@ -1309,8 +1311,9 @@ class Inputs:
     # run's reads are also reported without those queries, where it pairs with unguarded runs (theirs: `kread
     # --held-free`).
     s1_held: np.ndarray | None = None
-    # The detection-floor draw (`OConfig.floors`); `spectra` and `raw_peaks` are then the floor pack's.
-    floors: FloorDraw | None = None
+    # The detection-floor pack and draw (`OConfig.floors`): what training collates read in place of `spectra` and
+    # `raw_peaks`, which the reads keep.
+    floors: FloorPack | None = None
 
     @property
     def reads(self) -> Groups:
@@ -1344,11 +1347,8 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     floors = None
     if cfg.floors:  # every block bounds by the base pack's costs: the plan above stands
         pack = Path(cfg.floors)
+        floors = FloorPack.load(pack, groups / "spectra", raw is not None, cfg.floor_none, cfg.seed)
         info = json.loads((pack / "floors.json").read_text())
-        assert Path(info["source"]) == (groups / "spectra").resolve(), f"{pack} is a floor pack of {info['source']}"
-        spectra = PackedSpectra.load(pack)
-        raw = None if raw is None else np.load(pack / "raw_peaks.npy", mmap_mode="r")
-        floors = FloorDraw.of(pack, cfg.floor_none, cfg.seed)
         log(f"floors: {info['floors']}, read as recorded {cfg.floor_none}; peaks a spectrum {info['peaks_mean']}")
     return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, floors)
 
@@ -1525,9 +1525,10 @@ class Run:
                 "pairs_cap": max(sh.pairs for sh in plan.comb_shapes) if plan.comb_shapes else plan.nll_shape.pairs}
 
     def collates(self, shapes) -> list[odata.OmniCollator]:
-        i, cfg = self.inp, self.cfg
-        return [odata.OmniCollator(i.store, i.spectra, sh, i.g, i.lists, raw_peaks=i.raw_peaks, dropout=cfg.cond_dropout,
-                                   seed=cfg.seed, floors=i.floors) for sh in shapes]
+        i, cfg, f = self.inp, self.cfg, self.inp.floors
+        spectra, raw = (i.spectra, i.raw_peaks) if f is None else (f.spectra, f.raw_peaks)
+        return [odata.OmniCollator(i.store, spectra, sh, i.g, i.lists, raw_peaks=raw, dropout=cfg.cond_dropout,
+                                   seed=cfg.seed, floors=None if f is None else f.draw) for sh in shapes]
 
     def phases(self) -> list[tuple[str, int, int, bool]]:
         cfg = self.cfg
@@ -1654,7 +1655,9 @@ def train(cfg: OConfig) -> None:
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
         same = ("seed", "cond_dropout", "floors", "floor_none", "qce_weight", "alphas", "likelihood")
-        assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k) for k in same), f"a resumed run keeps its {same}"
+        default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
+        assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
+            f"a resumed run keeps its {same}"
         assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
             "a resumed run keeps its network"
     else:
