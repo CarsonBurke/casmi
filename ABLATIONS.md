@@ -21718,9 +21718,15 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     459 queries). The kernel would have hit this too, scaled by its query count. The filter is now a lookup in a
     per-spectrum mask over the exploded ids (`fserve.prepare`). The prepare then took 17 s at 1.2 GB anon.
   - **This host reads a fresh cache in the kernel's layout.** In place, the 538 GB shared cache is zstd-compressed
-    btrfs on a device other jobs saturate (about 14k read IOPS). At IOWeight=1 the job got about 3 MB/s: `supported`
-    alone faulted for over 4 minutes, and the read would fetch about 30 KB of records a structure at that rate,
-    stalling a GPU slot. `serve_parity/f0.py` therefore runs a copy of the source at `f0_tree/src-writer`, the
+    btrfs, and this job read it as small serial page faults at IOWeight=1. Each fault decompresses a whole 128 KB
+    extent to keep one page. It got about 3 MB/s: `supported` alone faulted for over 4 minutes, and the read would
+    fetch about 30 KB of records a structure at that rate, stalling a GPU slot. The device was not saturated. The
+    lead measured this cache at 2.9-3.0 GiB/s with 16-24 threads of coalesced 8 MB preads, and 0.38 GiB/s
+    single-threaded (common.md "I/O baseline"). A read of the cache that matters should use that coalesced
+    parallel gather (omni-scale's `kpack.append_store`). One measurement here is not explained by the access
+    pattern alone: a single-threaded sequential `dd` (4 MB blocks) of a cold offsets file got 3 MB/s at IOWeight=1
+    while other jobs were reading. So the I/O weight under contention also throttled it, by an amount not
+    separated from the pattern. `serve_parity/f0.py` therefore runs a copy of the source at `f0_tree/src-writer`, the
     notebook's layout, so every stage resolves an empty cache under `f0_tree/`, as the kernel's starts. Featurising
     all 304,179 structures there took about 167 s on 4 workers (0.55 ms a structure, about 2.9 GB anon: 4 workers
     of about 780 MB and the parent). They take 10.1 GB on disk, about 33 KB a structure. A read-ahead of the rows'
