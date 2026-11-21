@@ -55,8 +55,8 @@ from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM,
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
 from casmi.kernels import kinetic_rows
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.kinetic_rows import kinetic_row_logits
+from casmi.kernels.gather import gather, segment_amax, segment_pool
+from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
 
@@ -395,6 +395,19 @@ class Acquisition(nn.Module):
                 log_t=lookup(self.log_t_domain, dom))
 
 
+def energy_normaliser(capped: torch.Tensor, valid: torch.Tensor, rs: torch.Tensor, S: int) -> torch.Tensor:
+    """(S, N_ENERGIES) float32: per instance the log of its item rows' summed exp(logit) over valid items, per energy
+    (the energy softmax's normaliser z), from the rows' logits `capped` (n, ITEMS, K), validity `valid` (n, ITEMS)
+    and instances `rs` (n,); log FLOOR where an instance has no valid item. Max-shifted per instance: an item price
+    is not bounded by the soft cap, and an unshifted exp() overflows float32 past a logit of 88 whatever the sum."""
+    x = torch.where(valid[..., None], capped, -torch.inf)
+    top = segment_amax(x.amax(1), rs, S)
+    total = segment_pool(torch.exp(x - gather(top, rs)[:, None, :]).sum(1), rs, S)
+    # Each nonempty instance's largest term is exp(0), so the clamp moves only empty ones (whose log would be -inf
+    # with an infinite gradient behind the where); a NaN logit's NaN carries into z.
+    return torch.where(total != 0, torch.log(total.clamp(min=1.0)) + top, math.log(FLOOR))
+
+
 class _RowKinetics(NamedTuple):
     """A row set's soft-capped logits and what its detection reads (`Emission._kinetics`)."""
 
@@ -632,9 +645,8 @@ class Emission(nn.Module):
             return self._fused_row_logits(terms, per_u, cls, b)
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
         item = self._kinetics(terms, inst, cls, b, b)
-        total = segment_pool(torch.where(item.valid[..., None], torch.exp(item.capped), 0.0).sum(1), item.rs, S)
+        z = energy_normaliser(item.capped, item.valid, item.rs, S)  # (S, K)
         absmax, cap = item.absmax, item.cap
-        z = torch.log(total.clamp(min=1e-30))  # (S, K)
         extra = None
         if norm is not None:  # one call: a fused op runs one backward pass over its rows for both outputs
             z, extra = norm.normalise(terms, inst, cls, z)

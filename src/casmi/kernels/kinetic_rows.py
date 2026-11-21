@@ -5,19 +5,22 @@ matching reads. Nothing of size (rows, items, energies) or (rows, items, orders)
 backward: each kernel recomputes a row's logits from its inputs (a table row, its spectrum's acquisition terms, its
 geometry), so the path's memory is its output and per-row partials.
 
-Forward: `_totals` (per row its valid items' exp(logit) per energy) -> segment sum per instance -> the normaliser z
--> `_logits`. Backward: `_grad_rows` (per row the upstream gradient through detection, isotopes and the mixture:
+Forward: `_totals` (per row its valid items' log-sum-exp per energy) -> a max-shifted segment sum per instance, the
+normaliser z -> `_logits`. Backward: `_grad_rows` (per row the upstream gradient through detection, isotopes and the mixture:
 the item-share gradient g_p, and the row's partials of z, log pi, the floor, the detection scale and the
 transmissions) -> segment sum of z's partials per instance -> `_grad_terms` (per row through the normaliser and
 the soft cap into the logit's terms: the table row's alpha, kappa, E, eta, w and the acquisition terms' u1, u2, r,
 the spline knots and the precursor bin) -> segment sums into the table and the distinct spectra (with item prices, the capped logits' gradient summed
-over energies is theirs, per row). Every reduction is a
-`segment_sum` (sorted, deterministic, atomic-free); fp32 throughout, as the reference runs under any autocast.
+over energies is theirs, per row). Every sum is a
+`segment_sum` (sorted, deterministic, atomic-free) and every exp() is shifted by a maximum or by z; fp32 throughout,
+as the reference runs under any autocast.
 
 Layouts are the reference's: row terms `ROW_TERMS` per table row (per adduct class alpha (ITEMS), kappa (ITEMS), E;
 then eta, w (R_DIM)), acquisition terms `INST_LAYOUT` per distinct spectrum."""
 
 from __future__ import annotations
+
+import math
 
 import torch
 import triton
@@ -28,7 +31,7 @@ from triton.language.extra.cuda import libdevice
 
 from casmi.chem import ELECTRON
 from casmi.forward.data import H_SHIFTS, ITEMS, M_H, M_H2O, N_CARRIER, N_LOSS
-from casmi.kernels.gather import segment_sum
+from casmi.kernels.gather import segment_amax, segment_sum
 
 K_E = 4  # N_ENERGIES
 R_DIM = 8
@@ -254,7 +257,11 @@ def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
         cap = CAP * libdevice.tanh(raw / CAP)
         if HAS_PRICE:
             cap += pr
-        tl.store(TOT + r * K_E + k, tl.sum(tl.where(valid, tl.exp(cap), 0.0), 1), mask=rm)
+        # The row's log-sum-exp over its valid items, max-shifted (a price is not bounded by the cap); -inf for none.
+        x = tl.where(valid, cap, float("-inf"))
+        top = tl.max(x, 1)
+        safe = tl.where(top > float("-inf"), top, 0.0)
+        tl.store(TOT + r * K_E + k, safe + tl.log(tl.sum(tl.exp(x - safe[:, None]), 1)), mask=rm)
     # NaN where any logit is (Triton's max drops NaN; the dense path's amax, a training tripwire, keeps it), and the
     # extremes NaN where a valid one is (as `cap_stats`' amax and amin).
     out = STATS + pid * STATS_W
@@ -409,8 +416,8 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
                        O_TAUS: tl.constexpr, O_PB: tl.constexpr, O_PBS: tl.constexpr, O_LPI: tl.constexpr,
                        O_LF: tl.constexpr, R_DIM: tl.constexpr, KNOTS: tl.constexpr, P1_W: tl.constexpr,
                        CLASS_GRAD: tl.constexpr, M_H: tl.constexpr, M_H2O: tl.constexpr, ELECTRON: tl.constexpr):
-    """Per row through the normaliser (ZG: per instance and energy, z's gradient where the normaliser's clamp
-    passes it) and the soft cap into the logit's terms: the table row's by-class (alpha, kappa) and shared
+    """Per row through the normaliser (ZG: per instance and energy, z's gradient, 0 for an instance without valid
+    items) and the soft cap into the logit's terms: the table row's by-class (alpha, kappa) and shared
     (eta, w) gradients, at the row's table-key position POS, its spectrum's acquisition terms' (`INST_LAYOUT`), at
     the row, and where `HAS_PRICE` its item prices' (DPRICE, (R, ITEMS): the capped logits' gradient summed over the
     energies), at the row."""
@@ -491,8 +498,8 @@ def _consts() -> dict:
 def row_totals(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tensor, inst: torch.Tensor, fidx: torch.Tensor,
                cls: torch.Tensor, vbits: torch.Tensor, pbits: torch.Tensor, mass: torch.Tensor, chg: torch.Tensor,
                car: torch.Tensor, pmz: torch.Tensor, price: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per row (R, K) its valid items' exp(soft-capped logit) per energy; and per program (P, STATS_W) the largest
-    |logit| and the valid logits' `cap_stats` partials."""
+    """Per row (R, K) the log-sum-exp of its valid items' soft-capped logits per energy (-inf for none); and per
+    program (P, STATS_W) the largest |logit| and the valid logits' `cap_stats` partials."""
     R = rs.shape[0]
     br, warps = TILES["totals"]
     grid = (triton.cdiv(R, br),)
@@ -566,6 +573,16 @@ def term_grads(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tensor, inst:
     return dcls, dsh, drow, dprice
 
 
+def normaliser(tot: torch.Tensor, rs: torch.Tensor, S: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """(S, K) the energy normaliser z per instance from `row_totals`' per-row log-sum-exps `tot` (R, K) and the rows'
+    sorted instances `rs`: their log-sum-exp per instance, shifted by its largest (log FLOOR where an instance has
+    no valid item); and (S, K) where it has one."""
+    top = segment_amax(tot, rs, S)
+    total = segment_sum(torch.exp(tot - top[rs]), rs, S, presorted=True)
+    has = total != 0  # a nonempty instance's largest term is exp(0); NaN (a NaN logit) carries into z
+    return torch.where(has, torch.log(total.clamp(min=1.0)) + top, math.log(FLOOR)), has
+
+
 class _KineticRows(torch.autograd.Function):
     """`kinetic_row_logits`' forward and its backward (the module docstring)."""
 
@@ -574,11 +591,10 @@ class _KineticRows(torch.autograd.Function):
                 key, pos, price):
         geo = (rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz)
         tot, stats = row_totals(terms, per_u, *geo, price)
-        total = segment_sum(tot, rs, inst.shape[0], presorted=True)
-        z = torch.log(total.clamp(min=FLOOR))
+        z, has = normaliser(tot, rs, inst.shape[0])
         out = row_logits(terms, per_u, *geo, z, iso, sform, s_h, s_o, inv, price)
         ctx.priced = price is not None
-        ctx.save_for_backward(terms, per_u, *geo, iso, sform, s_h, s_o, inv, key, pos, z, total,
+        ctx.save_for_backward(terms, per_u, *geo, iso, sform, s_h, s_o, inv, key, pos, z, has,
                               *((price,) if ctx.priced else ()))
         # No rows: |logit| 0 and `cap_stats` of nothing (0 counts, extremes -inf, inf).
         stats = torch.cat([stats, stats.new_tensor([[0.0, 0, 0, 0, 0, 0, float("-inf"), float("inf")]])]).double()
@@ -591,13 +607,13 @@ class _KineticRows(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, dout, _damax, _dcap):
         (terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, iso, sform, s_h, s_o, inv, key, pos,
-         z, total, *priced) = ctx.saved_tensors
+         z, has, *priced) = ctx.saved_tensors
         price = priced[0] if ctx.priced else None
         geo = (rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz)
         S, U = inst.shape[0], terms.shape[0]
         gp, p1 = row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv, price)
         dz = segment_sum(p1[:, :K_E].contiguous(), rs, S, presorted=True)
-        zg = torch.where(total >= FLOOR, dz, 0.0)  # z = log(clamp(total)): its gradient passes where the clamp does
+        zg = torch.where(has, dz, 0.0)  # an instance without valid items has a constant z
         dcls, dsh, drow, dprice = term_grads(terms, per_u, *geo, z, zg, gp, p1, pos, price)
         d_ak = segment_sum(dcls, key, U * CLASSES, presorted=True).view(U, CLASSES, 2, ITEMS)
         d_e = -d_ak[:, :, 1].sum(-1, keepdim=True)  # E enters every item's slope with sign -1

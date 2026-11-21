@@ -155,21 +155,20 @@ def tune(args) -> None:
     finally:
         kin.kinetic_row_logits = real
     (terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, iso, sform, s_h, s_o, inv, key,
-     pos) = seen["args"]
+     pos, price) = seen["args"]
     instances = inst.shape[0]
     geo = (rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz)
     R = rs.shape[0]
-    tot, _ = kr.row_totals(terms, per_u, *geo)
-    total = segment_sum(tot, rs, instances)
-    z = torch.log(total.clamp(min=kr.FLOOR))
+    tot, _ = kr.row_totals(terms, per_u, *geo, price)
+    z, _ = kr.normaliser(tot, rs, instances)
     dout = torch.randn(3 * R, kr.ITEMS, device=dev, generator=g)
-    gp, p1 = kr.row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv)
+    gp, p1 = kr.row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv, price)
     zg = segment_sum(p1[:, : kr.K_E].contiguous(), rs, instances)
-    calls = {"totals": (kr._totals_kernel, lambda: kr.row_totals(terms, per_u, *geo)),
-             "logits": (kr._logits_kernel, lambda: kr.row_logits(terms, per_u, *geo, z, iso, sform, s_h, s_o, inv)),
+    calls = {"totals": (kr._totals_kernel, lambda: kr.row_totals(terms, per_u, *geo, price)),
+             "logits": (kr._logits_kernel, lambda: kr.row_logits(terms, per_u, *geo, z, iso, sform, s_h, s_o, inv, price)),
              "grad_rows": (kr._grad_rows_kernel,
-                           lambda: kr.row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv)),
-             "grad_terms": (kr._grad_terms_kernel, lambda: kr.term_grads(terms, per_u, *geo, z, zg, gp, p1, pos))}
+                           lambda: kr.row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv, price)),
+             "grad_terms": (kr._grad_terms_kernel, lambda: kr.term_grads(terms, per_u, *geo, z, zg, gp, p1, pos, price))}
     out = {"rows": R}
     default = dict(kr.TILES)
     for name, (kern, call) in calls.items():

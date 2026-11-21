@@ -196,6 +196,15 @@ def segment_pool(x: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool 
     return _SegmentPool.apply(x, idx, rows, presorted)
 
 
+def segment_amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+    """(rows, *x.shape[1:]) the max of the rows of `x` with each index of `idx` (dim 0), 0 where a group is empty or
+    its max is not finite (indices in [0, rows)); detached: a log-sum-exp's shift, order-free and so deterministic."""
+    x = x.detach()
+    out = torch.full((rows, *x.shape[1:]), -torch.inf, device=x.device, dtype=x.dtype)
+    out = out.scatter_reduce(0, idx.view(-1, *([1] * (x.dim() - 1))).expand_as(x), x, "amax")
+    return torch.where(torch.isfinite(out), out, 0.0)
+
+
 def _keep(mask: torch.Tensor | None, out: torch.Tensor, dim: int) -> torch.Tensor:
     if mask is None:
         return out

@@ -370,9 +370,8 @@ class ItemPrice(Protocol):
     of its items' soft-capped logits at every energy, at native [row, item] (`casmi.forward.kinetics.Emission.
     _kinetics`' `row_price`): a log factor on the item's share the cap does not bound, before the validity mask and
     every normaliser, so the price moves the energy normaliser, the item share, the isotope sub-items, detection
-    and the detected mass as the row's own logits do. A price is a cost (<= 0, or well under +28): the cap that
-    bounds the kinetic logit (30) does not bound it, and the normalisers' exp() is not max-shifted, so a large
-    positive price would overflow float32.
+    and the detected mass as the row's own logits do. The cap that bounds the kinetic logit (30) does not bound a
+    price; every normaliser it reaches is a max-shifted log-sum-exp in float32, so no finite price overflows one.
 
     `__call__(s, q, b, v, shape)`: S's and Q's outputs, the emission's batch `b` after `merge_lattice` (its rows:
     row_spec the instance, row_formula the structure table's row, row_mass, row_h, row_o, row_lattice; with
