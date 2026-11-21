@@ -305,3 +305,12 @@ than eval's, judge is a candidate reader for novel series, read as a fusion memb
 - So gains now come from how data is selected, weighted and paired: membership-neutral weighting (truth's catalogue/NP
   membership and popularity matched to its rivals), cross-collection contrastive pairs, acquisition-matched
   leave-one-collection-out panels.
+
+## From the agy ideation triage (data/tmp/ideation_20261121/TRIAGE.md)
+- Robustness to the unknown hidden acquisition (detection floor, peak density) is unmeasured: omni2 runs serve-time floor
+  and peak-cap reads on held panels; if sensitive, omni-scale adds floor/peak-dropout augmentation.
+- The decision layer must integrate over the probe posteriors of the population parameters (absent mass, prior weight)
+  rather than plug in point estimates, and report worst-case regret across them.
+- Writer: rank crossover products with writer A (true join .74) before drawing.
+- Open, unowned, lower value: shift-localized analog evidence (transport's follow-up; hidden anchor coverage ~14%),
+  inverse tower initialised from the DreaMS SSL checkpoint.
