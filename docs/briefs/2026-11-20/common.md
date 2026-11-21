@@ -592,3 +592,24 @@ Rules:
    +.0002 (SE .0004), every pool and class cell within 1.3 SE of zero (shipped fold boosters re-scored out of fold on
    the 787k W1 rows that have an fp16 read; data/tmp/omni2_20261121/skew/). Raw scores without + 2q move more (np C2
    -.011, SE .006), and + 2q absorbs it. Refits train on fp16 channels anyway.
+
+## NP truths lose to ordinary database rivals, not generated ones or more NP-like ones (lead, 2026-11-21; omni-full)
+Measured on S1 non-e180 queries, against the stage-2 database slice (ABLATIONS e0bf3f2).
+- Provenance is ruled out. With generated rivals removed, the NP-minus-synthetic excess of losses to unrelated
+  rivals moves by .01 at most, for omni-kin2, kin2 and fwd-v2.
+  - omni-kin2, all rivals / database slice only: all +.090 / +.086; clean +.127 / +.127; size-matched
+    +.135 / +.131. The clean and size-matched intervals exclude 0 for all three models.
+  - Losses to generated rivals alone run .004-.017 in every cell.
+- The beating rivals aren't especially NP-like. Against matched controls (the same queries' unrelated slice rivals
+  that don't beat the truth), their NP_Score is only +.10 [-.07, .26] higher for omni-kin2. The registered
+  prediction was at least .3, so it failed. Beaters score about 1.35, against 2.0 for their truths.
+- What this means: the models rank ordinary NP-like database structures of the same formula above a more NP-like
+  truth, close to at random within NP-likeness. A fix should make the model read the spectrum better on NP
+  scaffolds. Reweighting candidates by NP-likeness won't do it.
+
+## Spectrum quality: the explained share is a reusable measure (omni-full, 0302a47)
+`casmi.quality.explained_share` computes it, and data/corpus/explained_share.parquet holds it for every corpus
+spectrum (spec_id, row, explained). It rebuilds in about 540 CPU-s.
+- The median is .88. RIKEN and MS-DIAL have about 38% of spectra below .6, against 4-7% for pluskal and Enveda-180.
+- Its chemistry neutrality was measured on S1 queries, not on training spectra. Check its correlation with
+  NP-likeness on your own rows before weighting by it.
