@@ -84,3 +84,21 @@ independently today. Goal: find out whether joint inference over the test set ad
 
 An earlier transductive idea (a few global instrument nuisance parameters) was dropped because acquisition is not the
 lever. This line is about chemistry shared between queries, which nobody has tested.
+
+## librival: treat a rival's library reference as a likelihood ratio, not as evidence for the rival (added later the same day)
+
+The largest measured failure mode on catalogue-truth queries: in 60% of NP C2 failures the best non-truth row has a
+public library reference, against 25% of runners-up in solved queries. A library rival takes NP's failure rate from
+.10 to .34, and the analogue channel (ana_max) sides with the rival in .95 of failures (omni-full anatomy 871f633;
+.worktrees/omni-full/ABLATIONS.md around L22450-22510). The forward models show no such bias. The eval analogue library
+keeps the eval's congener series, so stage 2 learned to trust the channel too much. S2o-nbL (withhold_own=True) removes
+the self-match and gains np C2 +.026 [+.007, +.050]. That treats the symptom.
+
+Goal: the principled channel. "The query resembles this rival's own reference" should enter as a likelihood ratio: how
+likely is this similarity if the query is the referenced molecule measured in another lab, against if it is an
+unmeasured isomer of it? Fit it from the cross-collection same-molecule groups (about 30,947) against the measured
+isomer pairs (about 3,029), conditioned on what you find matters (instrument pair, energy, peak counts, isomer type).
+libmatch's GBM already ranks the null above referenced rivals in 92-99.8% of served lists, and its effect on RR has
+never been read; start there. Read on np, pub and e180 C2 under strict HELD_EXCLUDE through omni-full's strict readout,
+and on C1 separately, where the truth is in the library: C1 must not regress. Report against S2o-nbL as the incumbent.
+Size, per the critique: +.04-.06 on np C2 if the failure rate falls from .34 to about .15, about +.02-.045 on the board.
