@@ -59,3 +59,21 @@ def test_serve_matches_linear_coef(tmp_path):
     # m: write row0 1 - 10 = -9; row2 0 - 5 = -5; row3 (f0 missing: gap 0) 1  -> order row3, row2, row0
     assert q0["m"].to_list() == [-9.0, None, -5.0, 1.0]
     assert q0["slot_fill"].to_list() == [-4.0, -2.0, -3.0, -1.0]
+
+
+def test_check_stage_refuses_weights_without_a_full_stage_and_a_release_of_another():
+    """Weights record the release stage they were fitted under; a release of any other stage is refused, and weights
+    whose record lacks it (or any of its keys) must be refit. Numbers compare as numbers, whatever their JSON type."""
+    import pytest
+
+    stage = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}
+
+    def weights(provenance):
+        return slotfill.Weights("indep", ("q_gap",), (1.0,), (1.0,), (0.0,), (1.0,), 1.0, provenance)
+
+    slotfill.check_stage(weights({"stage": stage}), {"weight": 2, "top": "500", "draws": 512, "insert": 50, "bias": -0.5})
+    for provenance in ({}, {"stage": {k: v for k, v in stage.items() if k != "bias"}}):
+        with pytest.raises(ValueError, match="refit"):
+            slotfill.check_stage(weights(provenance), stage)
+    with pytest.raises(ValueError, match="stage differs"):
+        slotfill.check_stage(weights({"stage": stage}), stage | {"insert": 40})

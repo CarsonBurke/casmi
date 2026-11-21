@@ -240,8 +240,9 @@ def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.
 def release_stage(data: Path) -> dict:
     """The stage arguments (`slotfill.STAGE`) of the writer release the dev lists were made from."""
     header = data / RELEASE_HEADER
-    bound = json.loads((data / LISTS_BUILD).read_text())["inputs"]
-    if bound.get(str(header), {}).get("sha256") != receipt.file_digest(header)["sha256"]:
+    inputs = json.loads((data / LISTS_BUILD).read_text())["inputs"]
+    bound = next((v for k, v in inputs.items() if Path(k).resolve() == header.resolve()), {})  # any spelling of the path
+    if bound.get("sha256") != receipt.file_digest(header)["sha256"]:
         raise ValueError(f"{LISTS_BUILD} does not bind {header} as it is")
     arguments = json.loads(header.read_text())["arguments"]
     return {k: arguments[k] for k in slotfill.STAGE}

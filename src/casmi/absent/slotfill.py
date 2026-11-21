@@ -123,7 +123,7 @@ STAGE = ("weight", "top", "draws", "insert", "bias")
 def check_stage(w: Weights, arguments: dict) -> None:
     """Raise unless a writer release's `arguments` are the stage `w` was fitted under (`provenance["stage"]`)."""
     fitted = (w.provenance or {}).get("stage")
-    if fitted is None:
+    if fitted is None or any(k not in fitted for k in STAGE):
         raise ValueError(f"the {w.variant} weights do not record the stage they were fitted under; refit them")
     differs = {k: (arguments.get(k), fitted[k]) for k in STAGE if arguments.get(k) is None or float(arguments[k]) != float(fitted[k])}
     if differs:

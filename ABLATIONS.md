@@ -21711,6 +21711,13 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     l2 fit splits a single penalty between them (−1.98 on such a row, against −1.78 before). Every other
     coefficient moved by at most .13 (`f0_missing` −6.16 → −6.03). Cost: about 13,600 CPU-s for all five
     variants (both splits) and the three fits, 31.8 min wall, 3.5 GB peak.
+  - **A served query with some spectra of unknown adduct gets F0 over the rest (decided, not tested on dev).** No
+    dev query has one (0 of 6,759 spectra), so the fit never saw a partial bag (review of b8c1ef2). The
+    alternatives were to null F0 for such a query or to sum over the spectra F reads. Every row of a query is
+    summed over the same bag, and slot fill only permutes a query's rows. So the gap and rank features still compare
+    rows on equal terms, and dev already spans many bag sizes. Nulling would set `f0_missing` on every row of the
+    query: a constant that cancels within it, leaving the order to the other features, in effect `indep_nof0`
+    (−.0058 panel held out). So the partial sum stays. A query whose spectra are all of unknown adduct gets null F0.
   - **The prepare OOM was a polars literal, not the cache.** On the cache path the prepare was killed at 6 GB
     twice. The step-by-step replay (`serve_parity/diag_steps.py`) shows anon under 1 GB through `records` and
     `supported`. It then grows about 1.7 GB/s at the known-adduct filter: `list.eval(pl.element().is_in(known))`
