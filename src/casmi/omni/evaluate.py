@@ -326,6 +326,7 @@ class TableReader(otrain.QueryLayout):
     def __call__(self) -> tuple[np.ndarray, int, np.ndarray | None]:
         (name,) = self.qsets
         r = self._run_q(name, self.bf16)
+        self.loader_wait = r["loader_wait_s"]  # the pass's seconds waiting on collation (`BatchRing`)
         return r["score"], r["over"], r["lists"]
 
 
@@ -476,7 +477,8 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
                                              "readout_list": cfg.readout_list,
                                              "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
                "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
-               "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - r0},
+               "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - r0,
+                                                             "loader_wait": reader.loader_wait},
                "peak_vram_gib": torch.cuda.max_memory_reserved(device) / 2**30}
         if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
             res["lists"] = otrain.list_summary(lists)
