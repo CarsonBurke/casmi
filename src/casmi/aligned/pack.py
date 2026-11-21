@@ -112,7 +112,7 @@ def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dic
 
     mol_id, smiles, draws = task
     given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
-    drawings = itertools.chain([canonical_drawing(given), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
+    drawings = itertools.chain([canonical_drawing(given, _TAUTOMERS), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
@@ -139,13 +139,17 @@ def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, di
 
 
 _DRAWING = False
+_TAUTOMERS = None
 
 
-def _init_spell(tokens: tuple[str, ...], drawing: bool = False) -> None:
-    global _VOCAB, _DRAWING
+def _init_spell(tokens: tuple[str, ...], drawing: bool = False, max_tautomers: int | None = None) -> None:
+    """`_spell`'s vocabulary, whether it spells `canonical_drawing`s, and the tautomer enumerator they take
+    (`casmi.chem.tautomer_enumerator(max_tautomers)`)."""
+    global _VOCAB, _DRAWING, _TAUTOMERS
+    from casmi.chem import tautomer_enumerator
     from casmi.denovo.tokens import Vocab
 
-    _VOCAB, _DRAWING = Vocab(tokens), drawing
+    _VOCAB, _DRAWING, _TAUTOMERS = Vocab(tokens), drawing, tautomer_enumerator(max_tautomers)
 
 
 def vocab():

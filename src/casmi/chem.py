@@ -227,14 +227,25 @@ _NORMALIZER = rdMolStandardize.Normalizer()
 _UNCHARGER = rdMolStandardize.Uncharger()
 
 
-def canonical_drawing(mol: Chem.Mol) -> Chem.Mol:
+def tautomer_enumerator(max_tautomers: int | None = None) -> rdMolStandardize.TautomerEnumerator:
+    """The metric key's tautomer enumerator, or one that stops at `max_tautomers` tautomers and transforms (RDKit's
+    default is 1,000 of each). The metric key itself always uses the full one."""
+    if max_tautomers is None:
+        return _TAUTOMER
+    capped = rdMolStandardize.TautomerEnumerator()
+    capped.SetMaxTautomers(max_tautomers)
+    capped.SetMaxTransforms(max_tautomers)
+    return capped
+
+
+def canonical_drawing(mol: Chem.Mol, tautomers: rdMolStandardize.TautomerEnumerator | None = None) -> Chem.Mol:
     """One drawing for every source's structure: RDKit's normalisations (charge-separated groups such as
     [S+][O-] as S=O, ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
     hydroxypyridine). Libraries and databases draw one compound differently (5% of training molecules the isomer
     store holds); a comparison of structures from two sources spells both through this. The molecule as given where
-    either step fails."""
+    either step fails. `tautomers`: the enumerator (`tautomer_enumerator`; the full one by default)."""
     try:
-        return _TAUTOMER.Canonicalize(_NORMALIZER.normalize(mol))
+        return (tautomers or _TAUTOMER).Canonicalize(_NORMALIZER.normalize(mol))
     except (ValueError, RuntimeError):
         return mol
 

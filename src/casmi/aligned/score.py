@@ -277,12 +277,14 @@ def _digest(path: Path) -> str:
 
 
 def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], random: int, workers: int,
-                     formulas: bool = False, spelled: bool = False, drawing: bool = False) -> dict:
+                     formulas: bool = False, spelled: bool = False, drawing: bool = False,
+                     max_tautomers: int | None = None) -> dict:
     """A candidate store (`Candidates`) at `out` of the distinct structures of `rows` (ik14, smiles; a key's first
     row gives its SMILES): each one's canonical spelling and `random` random ones in the vocabulary `tokens`, RDKit
     once per structure. `formulas`: also each structure's element counts from the rows' `formula`. `spelled`: the
     rows' SMILES are canonical spellings already (no RDKit, no random ones). `drawing`: each structure is spelled
-    from its `casmi.chem.canonical_drawing`, whatever source drew it (a list mixing sources). Returns the store's
+    from its `casmi.chem.canonical_drawing`, whatever source drew it (a list mixing sources), its tautomers
+    enumerated up to `max_tautomers` (`casmi.chem.tautomer_enumerator`; all by default). Returns the store's
     counts and the workers' usage."""
     assert not (spelled and random), "structures given as spellings have no molecule to respell"
     assert not (spelled and drawing), "structures given as spellings are not redrawn"
@@ -291,7 +293,7 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
     got: dict[int, tuple[list[np.ndarray], bool]] = {}
     pool_usage = usage.Workers()
     tasks = [(i, smiles, random) for i, smiles in enumerate(t["smiles"].to_list())]
-    with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing)) as pool:
+    with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing, max_tautomers)) as pool:
         for i, ids, canonical, used in pool.imap_unordered(_encode if spelled else _spell, tasks, chunksize=512):
             got[i] = (ids, canonical)
             pool_usage.add(used)
@@ -309,6 +311,7 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
              canonical=pl.Series([got[i][1] for i in range(len(t))], dtype=pl.Boolean)).write_parquet(out / "cands.parquet")
     return {"rows": len(rows), "candidates": len(t), "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
             "canonical": int(sum(got[i][1] for i in range(len(t)))), "random": random, "drawing": drawing,
+            "max_tautomers": max_tautomers,
             "workers": workers, "pool": pool_usage.report()}
 
 
@@ -321,7 +324,7 @@ def respell(out: Path, smiles: dict[str, str]) -> dict:
     c = pl.read_parquet(out / "cands.parquet")
     tok, off, sp = np.load(out / "sp_tok.npy"), np.load(out / "sp_off.npy"), np.load(out / "c_sp.npy")
     todo = np.flatnonzero(c["spellings"].to_numpy() == 0)
-    _init_spell(tuple(json.loads((out / "vocab.json").read_text())["tokens"]), built["drawing"])
+    _init_spell(tuple(json.loads((out / "vocab.json").read_text())["tokens"]), built["drawing"], built.get("max_tautomers"))
     got = [_spell((int(i), smiles[c["ik14"][int(i)]], built["random"]))[1:3] for i in todo]
     at = np.repeat(todo, [len(ids) for ids, _ in got])  # spelling insertions: before candidate i's (none) spellings
     flat = [x for ids, _ in got for x in ids]
@@ -368,10 +371,12 @@ def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.Da
 
 
 def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PACK, store: Path | None = None,
-          proposals: Path | None = None) -> None:
+          proposals: Path | None = None, max_tautomers: int | None = None) -> None:
     """Spell every distinct structure of a list's table; `s1` and `bucket` also write their tables (`s1`: qid, ik14,
     is_true; `bucket`: `bucket_table`'s columns without the SMILES); `proposals` the rows' (qid, ik14, is_true), at
-    `store`."""
+    `store`. A hold-out's lists spell each structure's `canonical_drawing`; `max_tautomers` caps its tautomer
+    enumeration. Crossover joins are peptide-like often enough that the full enumeration costs 43-60 ms a structure
+    (up to a second); at 256 it costs 15 ms and gave the same drawing on 500 of 500 sampled proposals, truths included."""
     from casmi.aligned.pack import vocab
 
     start = time.monotonic()
@@ -413,7 +418,7 @@ def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PA
             rows.select("qid", "ik14", "is_true").write_parquet(out / "table.parquet")
         # a hold-out's truth is drawn by its library, its rivals by the database: one drawing for both
         written = write_candidates(out, rows, vocab().tokens, RANDOM[lists], workers, formulas=lists == "w1_all",
-                                   drawing=lists in HOLDOUT_READ)
+                                   drawing=lists in HOLDOUT_READ, max_tautomers=max_tautomers)
         report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else _digest(holdout) if lists in HOLDOUT_READ else None,
                   "proposals": str(proposals) if proposals else None, "proposals_sha256": _digest(proposals) if proposals else None,
                   "queries": rows["qid"].n_unique(), **written, "seconds": time.monotonic() - start, "main": usage.process()}
@@ -1228,6 +1233,8 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout|proposals: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
     ap.add_argument("--store", type=Path, default=None, help="--lists proposals: the proposals' candidate store")
+    ap.add_argument("--max-tautomers", type=int, default=None, help="cands: cap the drawing's tautomer enumeration "
+                    "(`casmi.chem.tautomer_enumerator`; default all)")
     ap.add_argument("--rows", type=Path, default=None, help="cands --lists proposals: the proposals (qid, ik14, smiles, is_true)")
     ap.add_argument("--shard", type=lambda x: tuple(int(v) for v in x.split("/")), default=(0, 1),
                     help="run, whole buckets: K/N, this job's share of the queries (every N-th from the K-th); the "
@@ -1242,7 +1249,7 @@ def main() -> None:
     if args.stage == "cands":
         assert (args.lists == "proposals") == (args.store is not None) == (args.rows is not None), \
             "cands --lists proposals takes --rows and --store; no other list does"
-        cands(args.lists, min(args.workers, 8), args.holdout, args.pack, args.store, args.rows)
+        cands(args.lists, min(args.workers, 8), args.holdout, args.pack, args.store, args.rows, args.max_tautomers)
     elif args.stage == "respell":
         respell_lists(args.lists)
     else:
