@@ -22884,6 +22884,17 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, as in the decision-layer results entr
 - Against the stand-in: S2o-lm's Ge moves from +.0007 to +.0011, and stage2_q's from +.0042 to +.0061. The higher absent share favours the layer's C3 side, and it is still paid for with C1 (-.03 to -.04).
 - The worst regret on S2o-lm rises from .003 to .005 overall and from .001 to .005 inside the central 90%. Two causes: the layer is now tuned at .281, so the low shares regret more (.005 at .10). And kaggle's central interval (.125-.465) now covers the read at .40, where the share-tuned layer gains .009 against Ge's .004. Reads exist at shares .10-.40 only.
 - The shuffle control (+.032 on S2o-lm) and the class ceiling (+.065) are unchanged in kind.
+- **Tied variant and the board's pools** (added once kaggle's final posterior landed: `two_reads_tied`, a .202 [.128, .302]; beta(11.859, 45.274) fitted the same way, `readout/regime/kaggle_two_reads_tied.json`). Kaggle asks for untied and tied as the bracket.
+  - At bench's pool composition (as above): S2o-lm Ge +.002 [-.003, +.006], C1 -.026, C2 +.009, C3 +.016; stage2_q Ge +.004 [-.001, +.009].
+  - The mixes above weight pools by bench's query counts (e180 1,000, np 250, pub 1,500). Re-weighted to the posterior's pool weights (np .43, pub .43, e180 .14 within each class; `regime_board.py`, same per-query arrays, stratified bootstrap), S2o-lm Ge reads:
+
+| population | S2o-lm Ge | stage2_q Ge | S2o-lm shuffle | S2o-lm oracle |
+|---|---|---|---|---|
+| stand-in (.198) | +.002 [-.005, +.008] | +.008 [+.001, +.014] | +.031 | +.085 |
+| untied (.281) | +.003 [-.004, +.010] | +.011 [+.004, +.018] | +.041 | +.098 |
+| tied (.208) | +.004 [-.001, +.010] | +.009 [+.002, +.015] | +.035 | +.087 |
+
+  - At board weights, S2o-lm's Ge sits at the registered ±.003 edge, with every interval including zero. The g's were cross-fitted at bench's mix, not the board's, so a board-weighted fit could move it by a few thousandths; I have not run one.
 - The decision stands: not ship-worthy. On S2o-lm, the strongest readout and the layer's base, Ge is within ±.003 of zero under kaggle's posterior as well. On stage2_q, the incumbent stage 2, it clears zero (+.006 [+.001, +.011]), but that only brings stage2_q to about where S2o-lm already sits without a layer (S2o-lm - stage2_q +.007 [-.001, +.015] at the stand-in's mix; that pair was not reread at .281). Kaggle ships S2o. S2o-nbL is the candidate twin.
 
 ### 2026-11-21 · omni-full: what fwd/omni add on NP, and N1 against the clean inverse · pre-registration

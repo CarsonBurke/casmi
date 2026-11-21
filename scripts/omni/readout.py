@@ -36,6 +36,7 @@ gap to the formula's best, the formula's best against the query's, the formula's
         --work data/tmp/bench_20261120/incumbent/enveda-series/00000-00128 \
         --panel data/bench/enveda-series/input-v1                         # CPU: clean arms on a held panel
     python scripts/omni/readout.py ship --omni omni-kin2 S2o data/models/ranker_s2o_omnikin2   # the served ranker
+    python scripts/omni/readout.py ship --omni omni-kin2 S2o-nbL data/models/ranker_s2o_nbl_omnikin2   # its C2-aware twin
 """
 
 from __future__ import annotations
@@ -731,6 +732,7 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     `rank.predict` on the training table, each query by its held-out fold, reproduces the arm's OOF scores."""
     import lightgbm as lgb
 
+    from casmi.analogs import FEATURES as ANALOG_FEATURES
     from casmi.receipt import receipt
 
     arm = ARMS[name]
@@ -770,6 +772,20 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
                         "(readout.fuse_q, the release's +2q)"},
         "oof_parity_max_abs": gap, "trained_queries": record["trained_queries"], "pools": record["spec"]["pools"],
     }
+    if "ANB" in arm.keep:
+        anb = [f for f in features if f.startswith("anb_")]
+        spec["inputs"]["neighbour_analogs"] = {
+            "columns": [f.replace("ana_", "anb_") for f in ANALOG_FEATURES],
+            "features": anb,
+            "how": ("casmi.analogs.analog_features(cands, analogs, mol_smiles, withhold_own=True) on the stage-2 rows "
+                    "(qid, ik14, smiles, sorted by qid), with mol_smiles = casmi.data.library.reference_structures("
+                    "['mol_id', 'smiles', 'key']) and the query's analog search unchanged (analogs: qid, mol_id, sim); "
+                    "its ana_* columns renamed anb_* (ana_s1 -> anb_s1). A row is scored against its query's analogs "
+                    "other than its own structure; ana_s1 stays the query's best analog similarity"),
+            "rank.py": "casmi.rank knows the anb_* names: SCORES gains anb_max/anb_wmean/anb_t1/anb_tmax5, anb_s1 is "
+                       "read raw, and SPECTRAL gains the anb_ prefix",
+            "training table": str(NEIGHBOUR_ANALOGS),
+        }
     (model_dir / "serve.json").write_text(json.dumps(spec, indent=1) + "\n")
     print(f"{name}: {len(features)} features, OOF parity {gap:.1e}; omni columns {omni_columns}; -> {model_dir}", flush=True)
 
