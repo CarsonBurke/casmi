@@ -197,6 +197,32 @@ def metric_key(smiles: str) -> str | None:
         return None
 
 
+def skeleton_key(smiles: str) -> str | None:
+    """The heavy-atom graph as drawn, elements kept and nothing else (bond orders, aromaticity, charges, hydrogens,
+    isotopes, stereo): canonical SMILES of it. Two drawings of one `metric_key` share it, since
+    tautomer canonicalisation and stereo removal move hydrogens and bond orders, never a heavy atom's neighbours
+    (no split among the 3,947 metric-key twin groups of 306 eval-list queries; 0.18 ms a structure against the
+    metric key's ~14 ms). A cheap partition to look for metric-key twins within. None where RDKit cannot read it
+    (as `metric_key`)."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    mol = Chem.RWMol(mol)
+    for atom in mol.GetAtoms():
+        atom.SetIsAromatic(False)
+        atom.SetFormalCharge(0)
+        atom.SetNoImplicit(True)
+        atom.SetNumExplicitHs(0)
+        atom.SetNumRadicalElectrons(0)
+        atom.SetIsotope(0)
+        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    for bond in mol.GetBonds():
+        bond.SetBondType(Chem.BondType.SINGLE)
+        bond.SetIsAromatic(False)
+        bond.SetStereo(Chem.BondStereo.STEREONONE)
+    return Chem.MolToSmiles(mol)
+
+
 _NORMALIZER = rdMolStandardize.Normalizer()
 _UNCHARGER = rdMolStandardize.Uncharger()
 

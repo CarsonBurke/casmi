@@ -2,7 +2,7 @@
 
 import pytest
 
-from casmi.chem import adduct_carrier, parse_adduct, parse_formula
+from casmi.chem import adduct_carrier, metric_key, parse_adduct, parse_formula, skeleton_key
 
 
 @pytest.mark.parametrize(
@@ -32,3 +32,16 @@ def test_adducts():
     assert adduct_carrier("[M+Na]+") == (0, {"Na": 1})
     assert adduct_carrier("[M-2H2O+H]+") == (2, None)
     assert adduct_carrier("[M+CH2O2-H]-") == (0, {"C": 1, "H": 1, "O": 2})
+
+
+@pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
+                                  ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),  # stereoisomers
+                                  ("[NH3+]CC(=O)[O-]", "NCC(=O)O")])  # a zwitterion: charges and hydrogens ignored
+def test_drawings_of_one_metric_key_share_a_skeleton(a, b):
+    assert skeleton_key(a) == skeleton_key(b)
+
+
+def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
+    assert skeleton_key("C=CCO") == skeleton_key("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
+    assert skeleton_key("CCOC") != skeleton_key("CCCO") and skeleton_key("CCN") != skeleton_key("CCO")
+    assert skeleton_key("not a smiles") is None
