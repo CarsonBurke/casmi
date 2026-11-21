@@ -98,8 +98,10 @@ CONTRASTS = (*((f"{v}{s}", "release") for v in VARIANTS for s in ("", "_lopo")),
              ("indep_lopo", "indep_nof0_lopo"), ("no_insert", "release"))
 
 
-def evidence(bench: Bench, data: Path) -> pl.DataFrame:
-    """One row per packed bench row the release ordered: membership, provenance and independent scores."""
+def evidence(bench: Bench, data: Path, gaps: Path | None = None) -> pl.DataFrame:
+    """One row per packed bench row the release ordered: membership, provenance and independent scores. `gaps`
+    (qid, drawing_id, a, prior): the serve path's A' and prior of served-formula rows the archived tables lack (c2tables
+    holds key-rep drawings alone), so that the fit sees the coverage serving has."""
     rows = bench.rows
     nq = len(bench.queries)
     qi = np.repeat(np.arange(nq), np.diff(bench.query_off)).astype(np.int64)
@@ -138,6 +140,11 @@ def evidence(bench: Bench, data: Path) -> pl.DataFrame:
     # c2tables also holds the truth formula's rows where it is not W1's (50 dev queries), which would make
     # `pmi_missing` mark the truth's formula.
     served_formula = pl.col("written") | pl.col("in_chosen_formula").fill_null(False)
+    if gaps is not None:
+        g = pl.read_parquet(gaps).select(pl.col("qid").cast(pl.Int64), pl.col("drawing_id").cast(e.schema["drawing_id"]),
+                                         gap_a="a", gap_prior="prior")
+        e = e.join(g, on=["qid", "drawing_id"], how="left", validate="m:1").with_columns(
+            a=pl.coalesce("a", "gap_a"), prior=pl.coalesce("prior", "gap_prior")).drop("gap_a", "gap_prior")
     e = e.with_columns(pl.col("member", "generated").fill_null(False),
                        prior=pl.when(served_formula).then("prior"), a=pl.when(served_formula).then("a"))
     # the bench stores W1's fused score as NaN on writes; `features` reads NaN as missing
@@ -160,11 +167,11 @@ def query_margins(e: pl.DataFrame, nq: int) -> pl.DataFrame:
     return h.with_columns([pl.col(c).fill_null(pl.col(c).median()) for c in h.columns])
 
 
-def build(bench: Bench, data: Path) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
+def build(bench: Bench, data: Path, gaps: Path | None = None) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
     """The gate's items re-partitioned: catalogue = database members, hypotheses = edit products + admitted writes.
     Returns the base items (hypothesis features unset), the hypothesis evidence frame and the query evidence."""
     base = load(bench, data)
-    e = evidence(bench, data)
+    e = evidence(bench, data, gaps)
     nq = len(bench.queries)
     truth = np.asarray(bench.queries["truth_key"].fill_null("").to_numpy(), dtype="S14")
     e = e.with_columns(y=pl.Series(bench.rows["key"][e["bench_row"].to_numpy()] == truth[e["qid"].to_numpy()]))
@@ -241,10 +248,10 @@ def release_stage(data: Path) -> dict:
 
 
 def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, variant: str,
-                reader: Reader, stage: dict) -> tuple[slotfill.Weights, dict]:
+                reader: Reader, inputs: dict) -> tuple[slotfill.Weights, dict]:
     """The ship fit: `variant` on every dev query, L2 by the formula folds, exported as `slotfill.Weights`. Parity:
     the model's own hypothesis log-probabilities and `slotfill.serve` on the raw evidence must give the same slot
-    fill, row for row."""
+    fill, row for row. `inputs` (the release `stage`, the evidence's `gaps` receipt) go into the weights' provenance."""
     families, columns = VARIANTS[variant]
     items, names = with_features(items, hyp, families)
     folds = items.queries["fold"].to_numpy()
@@ -257,7 +264,7 @@ def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, 
     raw = e.select(*slotfill.RAW, "bench_row").with_columns(pl.col("generated").cast(pl.Boolean))
     w = slotfill.Weights.of(variant, names, p.theta_w, wmu, wsd, l2,
                             {"bench": str(bench.path), "queries": int(len(folds)), "hypotheses": int(len(items.w_q)),
-                             "inner_nll": inner, "fit": info, "columns": list(columns), "stage": stage})
+                             "inner_nll": inner, "fit": info, "columns": list(columns), **inputs})
     release = bench.rows["release"]
     lp = model.log_probs(p, lists)
     model_scores = row_scores(items, len(release), np.full(len(items.cat_q), np.nan), lp.w)
@@ -309,6 +316,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--tasks", nargs="+", help="variant:formula|panel subset of TASKS (default: all)")
     ap.add_argument("--hybrid-only", action="store_true", help="only re-read the saved scores through slot_fill")
+    ap.add_argument("--gaps", type=Path, help="the serve path's A' and prior of the rows the archived tables lack "
+                    "(qid, drawing_id, a, prior), filled into the evidence")
     ap.add_argument("--fit", nargs="+", metavar="VARIANT", help="fit VARIANT on every dev query and export its serving "
                     "weights (weights_VARIANT.json) with a parity read (fit_VARIANT.json)")
     args = ap.parse_args()
@@ -317,12 +326,13 @@ def main() -> None:
         args.out.mkdir(parents=True, exist_ok=True)
         data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
         bench = Bench(args.pack / "dev", data)
-        items, hyp, e = build(bench, data)
+        items, hyp, e = build(bench, data, args.gaps)
         reader = Reader(bench)
-        stage = release_stage(data)
+        inputs = {"stage": release_stage(data),
+                  "gaps": None if args.gaps is None else {"path": str(args.gaps.resolve()), **receipt.file_digest(args.gaps)}}
         for variant in args.fit:
             with usage.Scope() as scope:
-                w, report = fit_weights(items, hyp, e, bench, variant, reader, stage)
+                w, report = fit_weights(items, hyp, e, bench, variant, reader, inputs)
             w.save(args.out / f"weights_{variant}.json")
             receipt.write(args.out / f"fit_{variant}.json", report | {"usage": scope.report()})
             print(json.dumps(report["parity"] | report["in_sample"]), flush=True)
@@ -330,7 +340,7 @@ def main() -> None:
     if args.hybrid_only:
         data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
         bench = Bench(args.pack / "dev", data)
-        items, hyp, _ = build(bench, data)
+        items, hyp, _ = build(bench, data, args.gaps)
         report = hybrid_read(args.out, bench, hyp, items.queries, Reader(bench))
         print(json.dumps(report["rr"], indent=1))
         return
@@ -340,7 +350,7 @@ def main() -> None:
     with usage.Scope(whole=True) as scope:
         data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
         bench = Bench(args.pack / "dev", data)
-        items, hyp, _ = build(bench, data)
+        items, hyp, _ = build(bench, data, args.gaps)
         reader = Reader(bench)
         total = len(bench.rows["key"])
         cells = items.queries
