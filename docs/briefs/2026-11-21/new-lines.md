@@ -175,3 +175,18 @@ the 30 referenced-rival queries) and −.166 [−.201, −.132] on obscure unann
 against 20k-24k negatives: metric-key-obscure truths don't exist in training, so it learned "obscure = negative". This
 closes the design, not the information question. Any future prior work needs obscure positives first (e.g. an
 obscurity-matched synthetic or held-out deposit). NP-first plus popularity stays the prior.
+
+## Release train: how a component gets into the submission (lead, 2026-11-21)
+Lines have been producing standalone reads with no path into the kernel. From now on, a component counts as done only
+when it has gone through the train:
+1. Standalone read, strict, by stratum (common.md d119b47).
+2. Integration read: features or scores added to stage 2 (S2o-nbL's matrices) and refit, through the ranker line's
+   lab harness (scripts/ranker/lab.py), against the current stage 2 by stratum. Component gains have repeatedly washed
+   out here, so this read is the one that decides.
+3. Serving cost: T4 runtime and memory added to the kernel, priced against the 9 h limit (about 4-6 h used).
+4. Packaging: kaggle stages it with parity checks. A release is cut when the train holds a net board-mix gain of at
+   least +.01 offline (about +.002 to +.007 on the board at k ≈ .23, kaggle's transfer factor), or a large one-stratum
+   gain with no stratum losing more than .005.
+Owners: omni-full owns stage 2 (the refit that absorbs each component), ranker owns the harness and the ranker recipe,
+and kaggle owns packaging. Next candidates on the train: omni-scale m1 (replacing omni-kin2's channels), npchem's NP
+fine-tune, inverse2's retrained inverse, omni-full's LR feature and self-match fix, and ranker's weight-scale winner.
