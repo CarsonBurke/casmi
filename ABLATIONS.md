@@ -20871,3 +20871,25 @@ after reference masking. The updated builder writes bounded batches
 and narrows the audit join. The first signed base is usable for future
 admitted reads. [Donor base](data/tmp/bench_20261120/refit/whole-source-v2/rank/base/manifest.json) ·
 [Order and feature verification](data/tmp/bench_20261120/refit/whole-source-v2/rank/base-verification.json)
+
+Inverse job 22426 was stopped after **531.825 leased GPU-s** with a
+durable checkpoint at **step 239**. The second 100 updates took 138.2 s
+(.723/s), against the earlier .17046 s resident-step control. The
+trainer often waited on its single collation worker with the GPU idle
+between updates. Preparation had coupled CPU-audit workers to native
+GPU data-loader workers. Correct that coupling while preserving the
+per-batch random streams, tensor values, guard and optimizer cursor.
+Restore the signed data and checkpoint binding before admitting a
+replacement. [Checkpoint recovery](data/tmp/bench_20261120/refit/whole-source-v2/inverse-leases/01-recovery.json)
+
+The CPU qualification uses the same production-shaped `DataLoader`
+and samples beginning at checkpoint step 239. Compare several hundred
+actual deliveries and full buffer hashes across worker counts before
+another lease. The buffer is 81.62 MB per batch. Eight direct native
+batches averaged .709 CPU-s including planning. Repeated fragment
+enumeration, dense atom-mask expansion and fragment scatter account
+for most pack work. Width one also showed high kernel time and file
+refaults under concurrent host load. Benchmark random-access advice
+on the same signed maps. Write sparse matched bits directly into the
+zeroed output and broadcast identical formulas. Both changes preserve
+the CPU buffer format, checkpoint shape and original model inputs.

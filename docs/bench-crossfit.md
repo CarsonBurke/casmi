@@ -159,6 +159,110 @@ external model scores. A panel-only mixer and an analysis of the two
 held arms can reuse the single clean fit. Start there and buy OOF on
 the exact training rows consumed by the first score-dependent learner.
 
+### Two-fold writer outputs for training rosters
+
+The current signed roster contains 307,509 training bags under the
+original series guard. This is the price denominator before rebuilding
+the training bags for the whole-source overlay. Freeze two disjoint
+physical family folds, including aliases and acquisition copies. The
+writer fit for one fold emits the other fold's bag outputs. Its train,
+selection, acquisition templates, synthetic teacher and structure-prior
+roles need the same exclusion. A full-training c2 has already used both
+halves. A half-trained checkpoint can seed a later full-data deployment
+fit after the two sets of OOF writes are frozen, if the deployment
+recipe permits that initialization. That reverses the dependency and
+preserves the held write provenance. The unchanged from-scratch full
+recipe can share static packs, program caches and certified fold-safe
+teachers or priors. [Signed roster](../data/roster/v1/manifest.json)
+
+| Work | Exact or measured anchor | Price before fold-specific exclusions and hardware qualification |
+|---|---|---|
+| Two writer fits with full 12k → 3k → 3k schedules | 36,000 updates, 38.84 min counted padded matrices, attention and NorMuon floor | 69.5 min resident excluding loader, about 104 min at archived leased rates |
+| Two writer fits with half schedules | 18,000 updates total, 19.42 min for the same counted floor | About 34.8 min resident and 55–70 leased min, with unmeasured writer quality |
+| Synthetic targets for both fits | The signed full guarded preparation requests 3.096M distinct drawing/condition cells. The legacy 16.76M-condition build used 526 GPU-s inside synchronized scoring and selection and 1,963 leased s. | At the full guarded cohort size per fold, about 3.2 active and 12.1 leased min for both. Recount exact cells under each fold before use. Add fold-safe F fits unless a verified teacher already excludes both recipients. |
+| OOF writes at one 512-draw hypothesis per bag | 157.445M sampled trajectories. The native 128-bag replay had 2.709M live token steps, 159 useful TFLOP, 27.772 device s and 48.712 leased s. | .506 GPU-h for useful decoder token projections alone at peak BF16. Around 18.53 device and 32.51 leased GPU-h at pilot rates. Multiply by the actual total eligible hypotheses per bag. |
+
+Preserving both writer schedules yields 1.15 GPU-h for the counted
+fit and generation arithmetic alone, before synthetic targets, F,
+additional kernels, transfers, data staging and writes. The half schedule
+brings those scoped terms to .83 GPU-h. For inference, batch independent
+conditions across queries and fold-safe bags, reuse each checkpoint's
+condition memory projections, and compact completed token rows while
+preserving a reproducible random stream per bag. Compare equal 512-draw
+budgets through the final physical-key write. Archive raw decoded output
+first and normalize keys on CPU through the shared cache. The single
+128-bag calibration does not estimate the cost of parsing novel draws
+from the entire projected fold population. Report device and CPU time
+separately on the actual workload.
+
+Publish the OOF combination under `data/roster/v1/writes/<name>/` with
+`rows.parquet`, `exposure.parquet` and `writer.json`. Every row needs the
+global roster `qid`, fold-specific checkpoint and physical writing key.
+Bind the recipient fold, query scan IDs, inferred formula hypotheses,
+sampling policy and candidate deduplication in the receipt. Keep the
+legacy served writer's in-sample exports available under their own name.
+
+The proposed placement experiment uses 20,000–40,000 training bags
+stratified by series familiarity and formula-pool width. Use the halves
+with 6,000 → 1,500 → 1,500 updates and draw 64–128 trajectories for each
+eligible hypothesis. At one hypothesis per bag this is 1.28–5.12M
+trajectories. The useful decoder projection floor is .25–.99 GPU-min.
+At the old per-trajectory rates after resizing the request, the range
+is 9.0–36.2 device and 15.9–63.4 leased GPU-min. These are scaling
+estimates. The current single-query workspace rounds draws to its
+512-row width and would still cost 127–254 leased GPU-min at the
+pilot per-bag rate. Expose the actual draw width, batch independent
+queries, and compact finished rows before buying a benchmark. The
+half fits plus resized decode price at about 71–133 leased GPU-min
+before synthesis, F, or CPU postprocessing. [Writer sampling source](../src/casmi/aligned/serve.py)
+
+On paired recipient bags and the same formula hypotheses and draw
+budget, compare each fold writer with archived served c2. Report truth
+reach, valid and distinct admitted keys, and the number and rank of
+write negatives under a fold-safe scorer. Break these out by series
+familiarity and pool size. A fold writer that systematically loses
+competitive write negatives in a target stratum would give a weak
+placement exercise, even if its aggregate truth reach is adequate.
+The decision to fit and sample these cohorts waits for the
+`rows_not_pubchem` board result.
+
+### Single fit with a common recipient holdback
+
+The approved design to price freezes the 20,000–40,000 prospective
+recipient bags together. A single clean F and writer fit use the
+complement of those families and the existing held panel guards.
+The same weights can serve the two held arms and write negatives
+for every reserved training bag. The added write scope therefore
+requires one fit per component in total. Neither currently prepared
+population certifies this additional recipient exclusion. The
+prospective census must count scan and graph losses after adjoining
+exact identities, specific scaffold and direct measured Morgan
+neighbours, and registered physical copies, by source and role.
+The 7–13% bag fraction alone gives no estimate of fit collateral.
+
+At the current source anchors, the full writer schedule costs about
+52 leased min, guarded F 23–26, synthetic targets for one comparable
+cohort 14–28, and resized writes 16–63. That is **105–169 leased
+GPU-min** for the joint F/writer fit and write work, of which the
+writes are the incremental GPU cost versus a comparably clean
+single fit. The counted projection and optimizer terms take at least
+about 22 GPU-min including the resized writes. The new fit population
+and sampler shape still need a measured price. Use one fold-free
+recipient receipt and preserve the active guards throughout fit,
+selection, reference features, F synthetic supervision and acquisition
+template selection.
+
+Use the common fit's early checkpoints for a compute learning curve.
+To isolate the data effect if it is material, freeze the held writes
+first. Compare equal-update continuations from that checkpoint, one
+remaining on the guarded complement and the other adding the eligible
+recipient data for deployment. Use the normal held development folds
+and retain aggregate confirmation for the final frozen choice. This
+checks the value of the extra data at matched updates. Acquisition and
+score uncertainty on a smaller sampled series remains visible in the
+stratified retained population. The board decision still gates work
+beyond the blind cohort census.
+
 ## Corpus-scale option
 
 The end state is one frozen five-fold partition of measured training
