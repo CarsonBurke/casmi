@@ -593,6 +593,9 @@ def fit(name: str) -> None:
            "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
            "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
            "variant_inputs": json.loads((src / "prep.json").read_text()).get("inputs", {}),
+           "folds_sha256": hashlib.sha256(fold_q.astype(np.int8).tobytes()).hexdigest(),
+           "trained_per_fold": {p: np.bincount(fold_q[trained_q & (q["pool"] == p).to_numpy()], minlength=FOLDS).tolist()
+                                for p in arm.pools},
            "usage": scope.report()}
     (out / "fit.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
     print(json.dumps(rec, default=str), flush=True)
@@ -788,6 +791,16 @@ TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
 
 
+def trains_e180(spec: str) -> bool:
+    """Whether the arms of `spec` (`ARM@R`, a bag `A&B@R`) train on e180; a bag mixing the two setups is refused."""
+    if spec == "S2o-nbL":
+        return False
+    found = {"e180" in arm_of(a).pools for a in spec.partition("@")[0].split("&")}
+    if len(found) != 1:
+        raise ValueError(f"{spec}: a bag mixes e180-trained and held-out arms")
+    return found.pop()
+
+
 def guard(res: dict) -> dict:
     """Per arm, the lead's guard on the + 2q best-of deltas (point estimates): e180 C2 no worse than GUARD_E180_C2,
     and no population or pool x class worse than GUARD_ANY. Against GUARD_REF it is the gate; against TRANSFER_REF
@@ -797,6 +810,8 @@ def guard(res: dict) -> dict:
     kind = "gate" if res["ref"] == GUARD_REF else "transfer"
     out = {}
     for spec in res["units"]["e180·non"][f"vs {res['ref']}+2q"]:
+        if trains_e180(spec.removesuffix("+2q")) != (kind == "gate"):
+            continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
         d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
