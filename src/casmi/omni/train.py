@@ -1318,6 +1318,16 @@ class Inputs:
         return self.g if self.read_g is None else self.read_g
 
 
+def training_lists(cfg: OConfig) -> tuple[Groups, odata.Lists | None]:
+    """The groups a run trains on (its exclusion applied: `OConfig.excluded`) and, for the full arm's group units,
+    their lists: what `inputs` plans over, so what a plan-scoped `prepare` must count."""
+    groups, sel = Path(cfg.groups), Path(cfg.sel)
+    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
+    if cfg.arm != "full" or cfg.units != "group":
+        return g, None
+    key, vocab = odata.list_keys(groups, g)
+    return g, odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
+
 def inputs(cfg: OConfig, log=print) -> Inputs:
     from casmi.forward.score import load_model
 
@@ -1327,14 +1337,10 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     model_cfg = cfg.model(tcfg.model)
     omni_cfg = cfg.omni(model_cfg, kinetics_adducts(cfg, model_cfg))
     exclude = cfg.excluded()
-    g = Groups.load(held_groups(sel, groups), groups, exclude)
+    g, lists = training_lists(cfg)
     read_g = None if exclude is None else Groups.load(held_groups(sel, groups), groups)
     s1_held = None if exclude is None else kread.s1_held(exclude, sel)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-    lists = None
-    if cfg.arm == "full" and cfg.units == "group":
-        key, vocab = odata.list_keys(groups, g)
-        lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
     lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
     plan = odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
     cfg = cfg.sized(plan)
@@ -2596,18 +2602,20 @@ def prepare(cfg: OConfig) -> None:
         raise ValueError("the kinetics mle arm reads rung 2's count as it is: nothing to prepare")
     base = Path(cfg.edges_base) if cfg.edges_base else Path(cfg.edges_dir) / "kgroups.npz" if kinetics else groups / "edges.npz"
     out = Path(cfg.edges) if cfg.edges else EDGES_KINETICS if kinetics else EDGES
-    g = Groups.load(held_groups(sel, groups), groups)
-    key, vocab = odata.list_keys(groups, g)
-    lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
+    g = Groups.load(held_groups(sel, groups), groups)  # every group, the held ones' too: a superset of the run's
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     if cfg.count_scope == "plan":
         if not cfg.unit_epochs:
             raise ValueError("a plan-scoped count needs the run's length in unit epochs: a step count's units depend "
                              "on the counted edges")
+        # The run's own epochs: drawn from its groups and lists (exclusion applied), units and solo members both.
+        tg, lists = training_lists(cfg)
         ct, ucfg = CostTables(store, spectra, None), odata.unit_config(cfg)
-        universe = [odata.unit_keys(odata.unit_epoch(g, lists, ct, ucfg, e)[0], lists)
+        universe = [odata.epoch_keys(odata.epoch_items(tg, lists, ct, ucfg, e, cfg.likelihood), lists)
                     for e in range(math.ceil(cfg.unit_epochs))]
     elif cfg.count_scope == "universe":
+        key, vocab = odata.list_keys(groups, g)
+        lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
         universe = [odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS]
     else:
         raise ValueError(f"count_scope is universe or plan, not {cfg.count_scope!r}")
@@ -2804,12 +2812,8 @@ def main() -> None:
         OmniBoard(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU)
         groups = Path(cfg.groups)
-        g = Groups.load(held_groups(Path(cfg.sel), groups), groups, cfg.excluded())
+        g, lists = training_lists(cfg)
         store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-        lists = None
-        if cfg.arm == "full" and cfg.units == "group":
-            key, vocab = odata.list_keys(groups, g)
-            lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
         edges = cfg.edges_path()
         plan = odata.build_plan(cfg, g, CostTables(store, spectra, edges if edges.exists() else None), lists)
         sized = cfg.sized(plan)

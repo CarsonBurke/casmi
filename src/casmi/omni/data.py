@@ -495,6 +495,15 @@ def epoch_items(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch
     return out
 
 
+def epoch_keys(items: dict, lists: Lists) -> np.ndarray:
+    """The (row, spectrum) keys (unique, sorted) of every instance `epoch_items`' items read: its units' and its solo
+    members'. A plan-scoped count (`train.prepare`) counts these."""
+    keys = [unit_keys(items["units"], lists)]
+    if items["solo"] is not None:
+        mol, spec, _ = nll_instances(*items["solo"])
+        keys.append(ktrain.keys_of(mol, spec))
+    return np.unique(np.concatenate(keys))
+
 def epoch_parts(items: dict, lists: Lists, queries: bool):
     """`epoch_items`' packer input: its units' (`unit_parts`), or units and solos interleaved (`mixed_parts`); with
     Q's layout (`queries`) each instance's query, so the packer counts spectrum slots as the collator lays them out."""

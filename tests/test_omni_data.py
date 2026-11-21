@@ -537,6 +537,19 @@ def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
     assert np.isin(keys, universe).all() and len(keys) < len(universe)
 
 
+def test_epoch_keys_are_every_instance_the_epochs_steps_read(kg):
+    """A plan-scoped count holds every instance the packer is given for the epoch, its solo members' with its units'
+    (a count of the units alone left the solos' instances out)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    ct = CostTables(store, ps, None)
+    for solos in (False, True):
+        items = odata.epoch_items(g, lists, ct, ucfg, 0, solos)
+        i_mol, i_spec, *_ = odata.epoch_parts(items, lists, False)
+        keys = odata.epoch_keys(items, lists)
+        assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    assert len(items["solo"][0]) and len(keys) > len(odata.unit_keys(items["units"], lists))
+
 def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
     """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
     (102) none; group 2 (105, 106, neither e180) stays whole. Drawn spectrum counts follow the weights, capped by a
