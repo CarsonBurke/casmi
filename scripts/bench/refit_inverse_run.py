@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,8 @@ from scripts.bench.refit_inverse import check_prepared
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"completed", "culled"}
+STAGED_START = re.compile(r"staged inverse inputs \[(\d+), (\d+)\) ([0-9a-f]{64})")
+STAGED_EXTEND = re.compile(r"extended staged inverse inputs to (\d+) ([0-9a-f]{64})")
 
 
 def status(run: Path) -> dict:
@@ -35,6 +38,54 @@ def run_slice(prepared: Path, out: Path) -> None:
     raise SystemExit(code)
 
 
+def staged_lease_inputs(spool: Path, admitted: dict, log: str, start: int, stop: int) -> dict:
+    """Bind the actual trainer prefixes to their immutable producer snapshots."""
+    actual = []
+    spool_start = None
+    for line in log.splitlines():
+        if match := STAGED_START.fullmatch(line):
+            if actual:
+                raise ValueError("multiple staged input starts for one inverse lease")
+            first, boundary, digest = match.groups()
+            spool_start = int(first)
+            if spool_start > start:
+                raise ValueError("the staged lease skipped its next durable update")
+            actual.append({"stop_step": int(boundary), "sha256": digest})
+        elif match := STAGED_EXTEND.fullmatch(line):
+            if not actual:
+                raise ValueError("staged extension precedes the lease's starting prefix")
+            boundary, digest = match.groups()
+            actual.append({"stop_step": int(boundary), "sha256": digest})
+    if not actual or not start < actual[0]["stop_step"] or not start < stop <= actual[-1]["stop_step"]:
+        raise ValueError("recorded staged prefixes do not cover the lease's updates")
+    previous = None
+    growing = {"outputs", "chunks", "batch_count", "total_bytes", "stop_step"}
+    for i, binding in enumerate([admitted, *actual]):
+        path = spool / "snapshots" / f"{binding['stop_step']:08d}.json"
+        encoded = path.read_bytes()
+        if hashlib.sha256(encoded).hexdigest() != binding["sha256"]:
+            raise ValueError(f"the inverse spool snapshot changed: {path}")
+        snapshot = json.loads(encoded)
+        if snapshot["stop_step"] != binding["stop_step"] or snapshot["start_step"] != spool_start:
+            raise ValueError(f"the inverse snapshot has the wrong update boundary: {path}")
+        if previous is not None:
+            smallest_stop = previous["stop_step"] + int(i > 1)
+            if (snapshot["stop_step"] < smallest_stop
+                    or {k: v for k, v in snapshot.items() if k not in growing}
+                    != {k: v for k, v in previous.items() if k not in growing}
+                    or snapshot["chunks"][:len(previous["chunks"])] != previous["chunks"]
+                    or any(snapshot["outputs"].get(k) != v for k, v in previous["outputs"].items())):
+                raise ValueError(f"the inverse spool prefix changed: {path}")
+        previous = snapshot
+    return {"admitted": admitted, "trainer_prefixes": actual, "start_step": start, "stop_step": stop}
+
+
+def verify_staged_lease(spool: Path, entry: dict, out: Path) -> None:
+    log = subprocess.check_output(["mlq", "logs", str(entry["job"])], text=True)
+    actual = staged_lease_inputs(spool, entry["staged"], log, entry["first_step"], entry["progress"]["step"])
+    receipt.write(out, {"job": entry["job"], **actual})
+
+
 def fit(prepared: Path, out: Path, budget: float) -> None:
     signature = receipt.file_digest(prepared / "manifest.json")
     info = check_prepared(prepared, require_whole_source=True)
@@ -49,6 +100,7 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
         i += 1
         job_log = out / f"{i:02d}.json"
         measured_path = out / f"{i:02d}-resources.json"
+        inputs_path = out / f"{i:02d}-inputs.json"
         if job_log.exists():
             entry = json.loads(job_log.read_text())
             if entry["inputs"] != signature:
@@ -93,6 +145,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
         if "leased_gpu_s" in entry:
             if not entry["valid"]:
                 raise RuntimeError(f"inverse lease {job} needs diagnosis before resuming")
+            if stage is not None and not inputs_path.is_file():
+                verify_staged_lease(stage.parent, entry, inputs_path)
             total += entry["leased_gpu_s"]
             continue
         if lease_receipt(job)["job_state"] == "held":
@@ -109,6 +163,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
         receipt.write(job_log, entry)
         if not valid:
             raise RuntimeError(f"inverse lease {job} exited {finished.returncode} without a complete checkpoint receipt")
+        if stage is not None:
+            verify_staged_lease(stage.parent, entry, inputs_path)
     if not (run_path / "best.pt").is_file():
         raise FileNotFoundError(f"the inverse fit reached terminal state without selected weights: {run_path}")
     scopes = [json.loads(path.read_text())["scope"] for path in sorted(out.glob("*-resources.json"))]
@@ -120,7 +176,7 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=("fit", "slice"))
+    p.add_argument("mode", choices=("fit", "slice", "verify-inputs"))
     p.add_argument("--prepared", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--budget", type=float, default=50.0, help="maximum cumulative leased GPU-minutes")
@@ -128,6 +184,13 @@ def main() -> None:
     prepared, out = a.prepared.resolve(), a.out.resolve()
     if a.mode == "slice":
         run_slice(prepared, out)
+    elif a.mode == "verify-inputs":
+        recipe = json.loads((prepared / "config.json").read_text())
+        spool = Path(recipe["staged_batches"])
+        for lease in sorted(out.glob("[0-9][0-9].json")):
+            entry = json.loads(lease.read_text())
+            if entry.get("valid") and "staged" in entry:
+                verify_staged_lease(spool, entry, lease.with_name(f"{lease.stem}-inputs.json"))
     else:
         with locked(out / "controller.lock"):
             fit(prepared, out, a.budget * 60)

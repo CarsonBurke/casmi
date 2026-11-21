@@ -148,6 +148,41 @@ def test_staged_native_batch_reads_appended_part_in_epoch_order(tmp_path: Path):
     assert [item["buf"].numpy().tobytes() for item in items] == [bytes([step]) * nbytes for step in (5, 6)]
 
 
+def test_staged_lease_binds_actual_append_only_prefixes(tmp_path: Path):
+    from casmi import receipt
+    from scripts.bench.refit_inverse_run import staged_lease_inputs
+
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    manifest = {"format": 1, "start_step": 6, "target_stop_step": 10, "prepared": {"sha256": "base"},
+                "outputs": {}, "chunks": []}
+    prefixes = []
+    for step in range(7, 11):
+        manifest["outputs"][f"{step - 1:08d}.lz4"] = {"sha256": str(step)}
+        manifest["chunks"].append({"stop_step": step})
+        path = snapshots / f"{step:08d}.json"
+        receipt.write(path, manifest | {"stop_step": step})
+        prefixes.append({"stop_step": step, "sha256": receipt.file_digest(path)["sha256"]})
+
+    log = (f"staged inverse inputs [6, 8) {prefixes[1]['sha256']}\n"
+           f"extended staged inverse inputs to 9 {prefixes[2]['sha256']}\n")
+    result = staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=9)
+    assert result["trainer_prefixes"] == prefixes[1:3]
+    with pytest.raises(ValueError, match="do not cover"):
+        staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=10)
+
+    path = snapshots / "00000009.json"
+    changed = json.loads(path.read_text())
+    changed["outputs"]["00000006.lz4"]["sha256"] = "changed"
+    original_digest = receipt.file_digest(path)["sha256"]
+    receipt.write(path, changed)
+    digest = receipt.file_digest(path)["sha256"]
+    with pytest.raises(ValueError, match="snapshot changed"):
+        staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=9)
+    with pytest.raises(ValueError, match="prefix changed"):
+        staged_lease_inputs(tmp_path, prefixes[0], log.replace(original_digest, digest), start=6, stop=9)
+
+
 def test_selection_mask_is_signed_separately(tmp_path: Path):
     owners, table = tmp_path / "owners.npy", tmp_path / "decoy.parquet"
     train, select = tmp_path / "train.npy", tmp_path / "select.npy"
