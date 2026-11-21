@@ -21535,9 +21535,21 @@ Probe kinds:
   - The probe's kept answers equal its own stage table's top 25 exactly (815 of 815).
   - That table's order differs from .510's T4 run. Ranks 1-7 are identical in all 40 molecules. 55 of 1,000 answers
     moved by 1-2 positions (all at rank 8 or below), and 2 crossed the 25 cut. 21 of 40 lists are affected.
-  - The cause is the writer stage's interleave order, whose scores are integer ranks, so these are not float ties. It
-    may come from the compile cache, which this release runs and .510 did not, or from T4 run-to-run variation. I have
-    not separated the two.
+  - Cause, found the same night (CPU only): W1's own run-to-run nondeterminism. Neither the compile cache nor the
+    writer explains it.
+    - `compile_cache.py` only restores a compiler archive when the kernel attaches one. This kernel attaches none, so
+      the wrapper just calls `serve.main()`.
+    - Locally, with the same inputs on the same GPU, the writer's tables are exact cold against restored
+      (`data/tmp/pipefast_20261120/writer-cache/parity.json`).
+    - W1's frozen lists before the writer (`writer/plain.csv`) already differ between the two T4 runs. 12 of 40
+      molecules are affected, with 32 positions moved, earliest at rank 5, and 3 answers crossing the 25 cut.
+    - W1's `score_joint` neural stage, replayed on the same saved inputs on one local GPU, is not exact
+      (`data/tmp/pipefast_20261120/baseline/gpu-activity/stages.jsonl`: `inverse_replay_parity`, `"exact": false`, 3
+      of 3). This matches the BF16 atomic-add reductions diagnosed in the FCP export entry (2026-10-14).
+    - The commit's different batch composition (40 queries against 400) may add to it, but is not needed to explain it.
+  - So probe parity with the frozen release cannot be exact: every run of it, .510's scoring included, is one draw.
+    Exact parity would need deterministic kernels in W1, which would change the scored release. Probe reads carry a
+    run-to-run term instead, bounded as below. The same term applies to any resubmission of .510.
   - Effect on a read: a truth at a moved position changes RR by .004 on average, so ≲ .002 on the board, against a
     read SD of about .03. probe + complement = .510 holds to that tolerance, not exactly.
   - The local dry run in `probe_checks.DRY` (2026-11-17) predates the scored release, and its lists share nothing with
