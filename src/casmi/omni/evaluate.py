@@ -564,21 +564,26 @@ def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: st
     return out
 
 
-def report(out: Path, names: list[str], reference: str | None, subset: pl.Series | None = None) -> dict:
+def report(out: Path, names: list[str], reference: str | None, subset: pl.Series | None = None,
+           with_headline: bool = True) -> dict:
     """Both readings of the named scores; with `subset` (qids), on those queries alone: the same-formula cells and
     pairs over their rows, the headline under the study weights recomputed over them (`casmi.eval.report.report`
-    weighs the queries it is given), e.g. the queries no network trained on (`scripts/omni/w1_overlap.py`)."""
+    weighs the queries it is given), e.g. the queries no network trained on (`scripts/omni/w1_overlap.py`).
+    Without `with_headline` the same-formula reading alone: the table and the scores (under 2 GB resident), not
+    W1's view (`w1_view`, about 9 GB to build when its cache is stale)."""
     t = pl.read_parquet(out / "table.parquet")
     if subset is not None:
         t = t.filter(pl.col("qid").is_in(subset.cast(pl.UInt32).implode()))
     scores = {n: e2s_eval.read_scores(out / "scores" / f"{n}.parquet") for n in names}
     context = {c: t.select(*KEYS, score=pl.col(c).cast(pl.Float64), score_non_np=pl.col(c).cast(pl.Float64))
                for c in e2s_eval.REFERENCES["W1"]}
+    result = {"same_formula": same_formula(t, scores, reference, context)}
+    if not with_headline:
+        return result
     w1, queries = w1_view()
     if subset is not None:
         queries = queries.filter(pl.col("qid").cast(pl.UInt32).is_in(subset.cast(pl.UInt32).implode()))
-    return {"same_formula": same_formula(t, scores, reference, context),
-            "headline": headline(w1, queries, scores, reference, context)}
+    return result | {"headline": headline(w1, queries, scores, reference, context)}
 
 
 def self_check() -> dict:
@@ -593,7 +598,7 @@ def self_check() -> dict:
 
 
 def show(result: dict) -> None:
-    h = result["headline"]
+    h = result.get("headline", {"headline": {}, "paired": {}})
     for definition, by in h["headline"].items():
         print(f"{definition}: " + "  ".join(f"{n} {v:.4f}" for n, v in by.items()))
     for pair, cells in h["paired"].items():
@@ -633,6 +638,8 @@ def main() -> None:
     ap.add_argument("--reference", help="report: the name every other score is paired against")
     ap.add_argument("--self-check", action="store_true", help="report: W1 reordered by its own scores is W1")
     ap.add_argument("--queries", type=Path, help="report: a parquet whose qid column is the queries to read")
+    ap.add_argument("--headline", action=argparse.BooleanOptionalAction, default=True,
+                    help="report: also the headline (W1's view: about 9 GB resident to build when its cache is stale)")
     args = ap.parse_args()
     start = time.monotonic()
     if args.stage == "build":
@@ -663,11 +670,11 @@ def main() -> None:
     else:
         names = list(dict.fromkeys([*args.name, *([args.reference] if args.reference else [])]))
         subset = pl.read_parquet(args.queries, columns=["qid"])["qid"] if args.queries else None
-        result = report(args.out, names, args.reference, subset)
+        result = report(args.out, names, args.reference, subset, args.headline)
         show(result)
         result |= {"queries": str(args.queries) if args.queries else None, "seconds": time.monotonic() - start,
                    "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
-        tag = f"_{args.queries.stem}" if args.queries else ""
+        tag = (f"_{args.queries.stem}" if args.queries else "") + ("" if args.headline else "_same_formula")
         (args.out / f"report_{'_'.join(names)}{tag}.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
 
 
