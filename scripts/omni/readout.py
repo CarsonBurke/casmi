@@ -206,10 +206,14 @@ def assemble(omni: str | None) -> Path:
     return out
 
 
-def candidates(net: str | None) -> pl.DataFrame:
-    """`assemble(net)`'s table with the neighbour-only analog columns (`NEIGHBOUR_ANALOGS`) beside it."""
-    cands = pl.read_parquet(assemble(net))
-    anb = pl.read_parquet(NEIGHBOUR_ANALOGS)
+def candidates(net: str | None, columns: list[str] | None = None) -> pl.DataFrame:
+    """`assemble(net)`'s table (`columns` of it, None: all) with the neighbour-only analog columns
+    (`NEIGHBOUR_ANALOGS`) beside it."""
+    anb_cols = pl.read_parquet_schema(NEIGHBOUR_ANALOGS).keys() - {"qid", "ik14"}
+    own = None if columns is None else list(dict.fromkeys(["qid", "ik14", *(c for c in columns if c not in anb_cols)]))
+    cands = pl.read_parquet(assemble(net), columns=own)
+    anb = pl.read_parquet(NEIGHBOUR_ANALOGS, columns=None if columns is None else
+                          ["qid", "ik14", *(c for c in columns if c in anb_cols)])
     assert anb.height == cands.height and (anb["qid"] == cands["qid"]).all() and (anb["ik14"] == cands["ik14"]).all()
     return pl.concat([cands, anb.drop("qid", "ik14")], how="horizontal")
 
@@ -370,10 +374,12 @@ ARMS = {
     "N2": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
     "N3": Arm(("INV", "FWD", "FWDR", "OMNI", "ANA", "LM", "FORM")),
     # The C2-aware analogue read (ABLATIONS, omni-full): S2o-lm with every candidate's analogue evidence read with its
-    # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM, and
-    # nbs gives the self-match excess back as a feature of its own
+    # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM. nbs
+    # gives the self-match excess back as a feature of its own. As C1 evidence only, it enters by `prior_fusion` with
+    # col:ana_self_r (the excess times the regime gate's P(in library | query)): one weight, not a learnable flag
     "S2o-nb": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM)),
     "S2o-nbs": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM) + ("ANS",)),
+    "S2o-nbL": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",))),  # S2o's twin: what kaggle can ship
     # The decision layer at the target's class weights (HIDDEN_MIX) instead of the recipe's (CLASS_MIX)
     "A4h": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q"), class_mix=HIDDEN_MIX),
     "S2oh": Arm(STAGE2 + ("OMNI",), class_mix=HIDDEN_MIX),
@@ -568,7 +574,7 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
     net = network_of(ARMS[evidence.split("[")[0]], omni)
     se = oof_scores(evidence, omni)
     kind, _, col = prior.rpartition(":")
-    cands = pl.read_parquet(assemble(net), columns=["qid", "is_true", *([col] if kind else [])])
+    cands = candidates(net, ["qid", "is_true", *([col] if kind else [])])
     if kind:
         v = pl.col(col).cast(pl.Float64).fill_nan(None)
         v = v.log1p() if kind == "log1p" else v
