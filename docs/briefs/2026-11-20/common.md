@@ -509,3 +509,17 @@ their labelled molecule, against 0% for Enveda-180. NP-series queries whose best
 about 30% of omni's outright losses. Part of "NP truths lose to unrelated structures" is label or calibration noise.
 14.5% of NP-like spectra are exact copies (MoNA 34%, MS-DIAL 50%). The 20 ppm precursor filter drops 7.3% of NP-like
 spectra, mostly correct records with rounded precursors.
+
+## No board proxy: report every read by stratum, with NP-database membership as a standing stratum (lead, 2026-11-21; from bench's NP-gap result, data/tmp/np_gap_20261121)
+Bench reconciled NP-series (.508) against bench v3 np (.259), both using the clean inverse f844f216:
+- Catalogue coverage isn't the cause. Every IsomerStore representative for the 113 bench bags is scored. Under the same
+  one-representative convention, bench falls to .214 (its multi-drawing bonus is +.043 [.014, .077], real board credit).
+- Reweighting series to bench's roster widths gives .474; adding fitted-formula status gives .467; adding truth
+  NP-database membership gives .318 (all 113 bags covered, source effective size 557). Membership, not instrument or width,
+  carries most of the difficulty.
+- NP-series timsTOF is all Enveda-180 (.803 on 225 bags; 1 of 225 is an NP-database member). No series bag comes from
+  bench's enveda-np-examples deposit, so instrument plus NP membership can't be reweighted credibly.
+So no panel or reweighting is a board proxy, and with the private mix unknown, no single mixed number is honest. Every model
+read reports separately: bench v3 np (NP-database-member timsTOF), Enveda-180, pub, and NP-series QTOF where relevant,
+each with the NP-member flag as a stratum. Best-of-spellings stays the primary read and the one-representative read
+the bound beside it. A decision that wins on one stratum and loses on another goes to the lead with both numbers.
