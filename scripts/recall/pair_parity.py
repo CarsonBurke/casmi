@@ -6,7 +6,7 @@ of the inverse catalogue export (its records, as the A0 embedder reads them), th
 edge-case SMILES (empty graphs, salts and other disconnected graphs, chains longer than MAX_SPD, fused rings), all
 collated into the scorer's tower shape. Every code of every chunk must be equal.
 
-    pair_parity.py OUT.json [--molecules N] [--device cpu|cuda]
+    pair_parity.py OUT.json [--molecules N] [--device cpu|cuda] [--compile] [--positions ROWS.npy RANGES.npy]
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from casmi.forward.data import (
     shortest_paths,
 )
 from casmi.inverse.data import FingerprintStore, fp_cache
-from casmi.inverse.embed import EXPORT, Dense, Export
+from casmi.inverse.embed import EXPORT, Dense, Export, dense_of
 from casmi.inverse.score import TOWER_SHAPE, molecule_chunks
 from casmi.molgraph import HEADER, MAX_ATOMS, GraphStore, graph_cache, graph_pairs
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
@@ -80,7 +80,7 @@ def _reference_pairs(data, off, row, start, row_len, pair):
 
 
 def check(fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray, graph_rows: np.ndarray,
-          device: torch.device) -> dict:
+          device: torch.device, build=graph_pairs) -> dict:
     """Collate these molecules into tower chunks and compare every pair code of every chunk."""
     chunks = molecule_chunks(TOWER_SHAPE, fps, graphs, fp_rows, graph_rows)
     L, R = TOWER_SHAPE.graph_row_len, TOWER_SHAPE.graph_rows
@@ -93,7 +93,7 @@ def check(fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray, graph_
         row, start = np.divmod(v["g_mol_tok"][:c].astype(np.int64), L)
         _reference_pairs(data, off, row, start, L, ref)
         t = time.perf_counter()
-        got = graph_pairs({k: torch.from_numpy(v[k]).to(device) for k in ("g_kind", "g_mol", "g_bond_pos", "g_bond")})
+        got = build({k: torch.from_numpy(v[k]).to(device) for k in ("g_kind", "g_mol", "g_bond_pos", "g_bond")})
         got = got.cpu().numpy()
         out["seconds_device"] += time.perf_counter() - t
         out["unequal"] += int((got != ref).sum())
@@ -108,22 +108,33 @@ def main() -> None:
     ap.add_argument("out", type=Path)
     ap.add_argument("--molecules", type=int, default=100_000)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--compile", action="store_true", help="build the codes with graph_pairs compiled, as the tower runs")
+    ap.add_argument("--positions", nargs=2, type=Path, metavar=("ROWS_NPY", "RANGES_NPY"),
+                    help="draw the sample from these catalogue.npy positions (an embed directory's ranges.npy maps "
+                         "them to representatives) instead of the whole catalogue")
     args = ap.parse_args()
     device = torch.device(args.device)
+    build = torch.compile(graph_pairs, dynamic=False) if args.compile else graph_pairs
     # Edge cases first: resolving them may append to the shared caches, which are opened afterwards.
     smiles = pl.Series("smiles", EDGE_SMILES, dtype=pl.String)
     fp_rows, graph_rows = fp_cache().rows(smiles, workers=1), graph_cache().rows(smiles, workers=1)
     res = {"edge_cases": check(FingerprintStore.cached(fp_cache()), GraphStore.cached(graph_cache()), fp_rows, graph_rows,
-                               device)}
+                               device, build)}
     print(res)
     roster = Roster.open("data/roster/v2")
     dense = Dense(roster.store)
     export = Export(EXPORT, roster.store.meta["database"]["sha256"])
-    pick = np.sort(np.random.default_rng(0).choice(len(dense), args.molecules, replace=False))
+    if args.positions:
+        pos = np.load(args.positions[0])
+        pos = np.sort(np.random.default_rng(0).choice(pos, min(args.molecules, len(pos)), replace=False))
+        pick = dense_of(np.load(args.positions[1]), pos)
+    else:
+        pick = np.sort(np.random.default_rng(0).choice(len(dense), args.molecules, replace=False))
     fps, graphs = export.records(np.asarray(dense.db_row[dense.rows(pick)], np.int64))
     n = np.arange(len(pick))
-    res["catalogue_sample"] = check(fps, graphs, n, n, device)
-    res["device"] = str(device)
+    res["catalogue_sample"] = check(fps, graphs, n, n, device, build)
+    res |= {"device": str(device), "compiled": args.compile,
+            "positions": [str(p) for p in args.positions] if args.positions else None}
     args.out.write_text(json.dumps(res, indent=1) + "\n")
     print(json.dumps(res, indent=1))
     assert res["catalogue_sample"]["unequal"] == 0 and res["edge_cases"]["unequal"] == 0
