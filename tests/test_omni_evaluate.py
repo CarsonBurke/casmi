@@ -244,3 +244,56 @@ def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monke
     assert ev.w1_view(cache)[0]["qid"].to_list() == [1] and len(built) == 1
     files["SERVED"].write_bytes(b"other")
     assert ev.w1_view(cache)[0]["qid"].to_list() == [2]
+
+
+class _Store:
+    """An isomer store's per-row ik14, metric key and SMILES, row r's all `K<r>`."""
+
+    def __init__(self, n: int):
+        self.ik14 = np.array([f"K{r:013d}" for r in range(n)], "S14")
+
+    def metric_keys(self, rows):
+        return self.ik14[rows]
+
+    def smiles(self, rows):
+        return [f"C{r}" for r in np.asarray(rows).tolist()]
+
+
+class _Roster:
+    """Two panel queries: one formula of 4 identities (truth row 2), one of 300 (truth row 150)."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self.store = _Store(1000)
+        self.table = pl.DataFrame({"qid": [7, 8], "local": ["0", "1"], "formula": ["C4", "C9"], "pop": ["np", "np"]})
+        self._cat = {7: (np.arange(10, 14), 12), 8: (np.arange(500, 800), 650)}
+        self._ns = SimpleNamespace
+
+    def queries(self, pop):
+        return self.table.filter(pl.col("pop") == pop)
+
+    def catalogue(self, qid, scope):
+        rows, truth = self._cat[qid]
+        return self._ns(rows=rows, is_truth=rows == truth)
+
+
+def _answers(keys):
+    return pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "key": keys})
+
+
+def test_roster_rows_hold_the_truth_and_a_seeded_sample_of_its_formula():
+    r = _Roster()
+    t = ev.roster_rows(r, "np", _answers(["K0000000000012", "K0000000000650"]), sample=127)
+    a, b = t.filter(pl.col("qid") == 0), t.filter(pl.col("qid") == 1)
+    assert a["isomer_row"].sort().to_list() == [10, 11, 12, 13]  # fewer than the sample: every identity
+    assert b.height == 128 and b["is_true"].sum() == 1 and b.filter("is_true")["isomer_row"].item() == 650
+    assert b["isomer_row"].is_unique().all() and b["isomer_row"].is_between(500, 799).all()
+    assert b["n_formula"].unique().to_list() == [300] and a["n_formula"].unique().to_list() == [4]
+    again = ev.roster_rows(r, "np", _answers(["K0000000000012", "K0000000000650"]), sample=127)
+    assert again.equals(t)  # the same rows for every scorer
+
+
+def test_roster_rows_refuse_a_truth_that_is_not_the_answer():
+    with pytest.raises(ValueError, match="answer's key"):
+        ev.roster_rows(_Roster(), "np", _answers(["K0000000000012", "K0000000000651"]), sample=127)

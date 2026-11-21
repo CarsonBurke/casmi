@@ -22,7 +22,11 @@ left 48 pub queries without a spectrum and cut 53 others' spectra, all of which 
 
 Panels. A bench series panel's issued shortlist (`build_panel`) is built alike: every row of every query, all
 formulas, read through the panel's own input spectra (its store, whose raw peak counts the reads take), the rows'
-truths from its answers; scoring is the same.
+truths from its answers; scoring is the same. A panel's served roster (`build_roster_panel`, `--roster`) needs no
+bench shortlist: per query the truth and a fixed uniform sample of `--sample` other identities of its formula
+(every one when it has fewer) from the shared roster's catalogue (`casmi.roster`), the same rows for every scorer,
+read alike. Its RR is among those rows, not the formula's full roster: the whole of both panels' formula rosters
+is 7.6M identities, about 6M without a molecule record, and records cost about 31 KB each in the shared cache.
 
 Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
@@ -167,21 +171,69 @@ def build_panel(out: Path, shortlist: Path, panel: Path, workers: int = 8) -> No
     """A bench series panel's issued shortlist (`panel_rows`) read through the panel's own input spectra
     (its store, not the corpus's), packed (`pack`). Every row is scored, all formulas, as the
     incumbents score them; reads restricted to the truth's formula are the report's."""
+    answers = panel_answers(panel)
+    pack_panel(out, panel_rows(shortlist, answers, workers), answers, panel, {"shortlist": shortlist}, workers)
+
+
+def pack_panel(out: Path, t: pl.DataFrame, answers: pl.DataFrame, panel: Path, inputs: dict[str, Path],
+               workers: int = 8) -> None:
+    """`pack` the rows `t` of a series panel's queries, each query read through its readable input spectra."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
 
-    answers = panel_answers(panel)
-    t = panel_rows(shortlist, answers, workers)
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore(panel / "input/spectra_store")
     usable = readable_spectra(spectra, fwd_cfg.high_res_only)
     q = answers.filter(pl.col("qid").is_in(t["qid"].unique().implode()))
     q = q.select("qid", spectra=pl.Series([sorted(int(s) for s in sp if usable[s]) for sp in q["spectra"].to_list()],
                                           dtype=pl.List(pl.Int64)))
-    pack(out, t, q, spectra, fwd_cfg, {"shortlist": shortlist, "queries": panel / "input/queries.parquet",
-                                       "answers": panel / "answers.parquet", "store": spectra.path / "meta.parquet"},
-         workers)
+    pack(out, t, q, spectra, fwd_cfg, inputs | {"queries": panel / "input/queries.parquet",
+                                                "answers": panel / "answers.parquet",
+                                                "store": spectra.path / "meta.parquet"}, workers)
+
+
+def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int = 0) -> pl.DataFrame:
+    """Per query of a panel population of the served roster (`casmi.roster.Roster`), the truth and `sample` other
+    identity representatives of its formula drawn uniformly without replacement (all of them when fewer), seeded per
+    query: qid (the panel input's, the roster's `local`), ik14, key (the store's metric key), formula, smiles,
+    is_true, roster_qid, row (the isomer store row) and n_formula (the formula's identities). Refuses a query
+    whose roster truth is not its answer's key, and a (qid, ik14) twice."""
+    store = roster.store
+    qs = roster.queries(pop).sort("qid")
+    parts = []
+    for rq, local, formula in qs.select("qid", "local", "formula").iter_rows():
+        c = roster.catalogue(rq, "formula")
+        if c.is_truth.sum() != 1:
+            raise ValueError(f"roster query {rq}: {int(c.is_truth.sum())} truth rows in its formula's catalogue")
+        rest = c.rows[~c.is_truth]
+        if len(rest) > sample:
+            rest = np.sort(np.random.default_rng([seed, rq]).choice(rest, sample, replace=False))
+        rows = np.concatenate([c.rows[c.is_truth], rest])
+        parts.append(pl.DataFrame({"qid": np.full(len(rows), int(local), np.uint32), "roster_qid": np.uint32(rq),
+                                   "row": rows, "is_true": np.arange(len(rows)) == 0, "formula": formula,
+                                   "n_formula": len(c.rows)}))
+    t = pl.concat(parts)
+    rows = t["row"].to_numpy()
+    t = t.with_columns(ik14=pl.Series(store.ik14[rows].astype(str)), key=pl.Series(store.metric_keys(rows).astype(str)),
+                       smiles=pl.Series(store.smiles(rows)))
+    if t.select("qid", "ik14").is_duplicated().any():
+        raise ValueError("a query's sampled rows repeat an ik14: the scores' (qid, ik14) key would not be unique")
+    truth = t.filter("is_true").join(answers.select("qid", answer="key"), on="qid", how="left", validate="1:1")
+    if (bad := truth.filter(pl.col("key") != pl.col("answer"))).height:
+        raise ValueError(f"{bad.height} roster truths are not their answer's key (first: {bad.row(0, named=True)})")
+    return t.rename({"row": "isomer_row"})
+
+
+def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: int = 8) -> None:
+    """A panel population's served-roster rows (`roster_rows`) read through the panel's own input spectra, packed
+    (`pack`). Every row is its query's truth formula; the reads are the panel reads' `formula` read."""
+    from casmi.roster import ROSTER, Roster
+
+    answers = panel_answers(panel)
+    t = roster_rows(Roster.open(), pop, answers, sample)
+    pack_panel(out, t, answers, panel, {"roster": ROSTER / "queries.parquet", "roster_manifest": ROSTER / "manifest.json"},
+               workers)
 
 
 def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
@@ -569,6 +621,9 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--shortlist", type=Path, help="build: a bench series panel's issued shortlist (with --panel)")
     ap.add_argument("--panel", type=Path, help="build: the panel's input directory (input-v1: answers, input/)")
+    ap.add_argument("--roster", choices=("enveda", "np"), help="build: the panel population's served-roster rows "
+                    "(with --panel, instead of --shortlist)")
+    ap.add_argument("--sample", type=int, default=127, help="build --roster: the other identities per query")
     ap.add_argument("--all-formulas", action="store_true",
                     help="build: every shortlist row, all formulas (with --out elsewhere than the default)")
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
@@ -581,9 +636,15 @@ def main() -> None:
     args = ap.parse_args()
     start = time.monotonic()
     if args.stage == "build":
-        if (args.shortlist is None) != (args.panel is None):
-            ap.error("a panel build takes --shortlist and --panel")
-        if args.panel is not None:
+        if args.panel is not None and (args.shortlist is None) == (args.roster is None):
+            ap.error("a panel build takes --shortlist or --roster")
+        if args.panel is None and (args.shortlist is not None or args.roster is not None):
+            ap.error("--shortlist and --roster build a panel: they take --panel")
+        if args.panel is not None and args.out == OUT:
+            ap.error("a panel build goes elsewhere than W1's table (--out)")
+        if args.roster is not None:
+            build_roster_panel(args.out, args.roster, args.panel, args.sample, args.workers)
+        elif args.panel is not None:
             build_panel(args.out, args.shortlist, args.panel, args.workers)
         else:
             if args.all_formulas and args.out == OUT:
