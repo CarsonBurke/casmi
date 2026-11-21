@@ -33,8 +33,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.data import DataLoader, Dataset
 
+from casmi.batchring import BatchRing
 from casmi.chem import morgan_fingerprints
 from casmi.device import amp_dtype
 from casmi.e2s.isomers import IsomerStore
@@ -48,7 +48,6 @@ from casmi.inverse.score import (
     embed_spectra,
     joint_functions,
     load_inverse,
-    molecule_chunks,
 )
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.roster import Roster
@@ -57,9 +56,9 @@ from casmi.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[3]
 EXPORT = ROOT / "data/kaggle/casmi-inverse-catalogue-v1"
-BLOCK = 1 << 14  # molecules a chunk plan is made over (a tower chunk never spans two) and a StoreBlocks item holds
+BLOCK = 1 << 14  # molecules a chunk plan is made over (a tower chunk never spans two)
 COMMIT = 256  # catalogue chunks between progress commits (~1M molecules)
-IN_FLIGHT = 4  # embedded chunks queued for the writer (4 MB each) before the loop waits on it
+IN_FLIGHT = 16  # embedded chunks queued for the writer (~4 MB each) before the loop waits on it
 
 
 def offsets(lengths: np.ndarray) -> np.ndarray:
@@ -172,41 +171,49 @@ def catalogue_plan(dense: Dense, export: Export, ranges: np.ndarray, workers: in
     return np.concatenate([*parts, [total]]).astype(np.int64)
 
 
-class CatalogueChunks(Dataset):
-    """The representatives of `ranges` in output order, one loader item per tower chunk of `plan`
-    (`catalogue_plan`), from chunk `start` on."""
+class Chunks:
+    """Tower chunks of output rows `plan[j]`..`plan[j + 1]` (j >= `start`), each collated into a ring slot
+    (`BatchRing`) by `records(a, b)`: the fingerprint and graph stores holding rows a..b in order. The tower shape is
+    static, so every slot is one batch's bytes."""
 
-    def __init__(self, dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, start: int = 0):
-        self.dense, self.export, self.ranges, self.plan, self.start = dense, export, ranges, plan, start
+    def __init__(self, plan: np.ndarray, records: Callable[[int, int], tuple[FingerprintStore, GraphStore]],
+                 start: int = 0):
+        self.plan, self.records, self.start = plan, records, start
         self.n_items = len(plan) - 1
 
-    def __len__(self) -> int:
-        return self.n_items - self.start
+    def ring(self, workers: int, device: torch.device) -> BatchRing:
+        nbytes = TOWER_SHAPE.layout()[1]
+        return BatchRing(np.full(self.n_items - self.start, nbytes, np.int64), self.fill, workers, device)
 
-    def __getitem__(self, i: int) -> dict:
-        i += self.start
-        a, b = int(self.plan[i]), int(self.plan[i + 1])
-        rows = self.dense.rows(dense_of(self.ranges, np.arange(a, b)))
-        fps, graphs = self.export.records(np.asarray(self.dense.db_row[rows], np.int64))
+    def span(self, j: int) -> tuple[int, int]:
+        """Item j's output rows."""
+        return int(self.plan[self.start + j]), int(self.plan[self.start + j + 1])
+
+    def fill(self, j: int, buf: np.ndarray) -> None:
+        a, b = self.span(j)
+        fps, graphs = self.records(a, b)
         n = np.arange(b - a)
-        return {"item": i, "out": a, "n": b - a, "chunks": [(collate_chunk(TOWER_SHAPE, fps, graphs, n, n), b - a)]}
+        collate_chunk(TOWER_SHAPE, fps, graphs, n, n, out=buf)
 
 
-class StoreBlocks(Dataset):
-    """Every row of in-memory stores (row i of both), in loader items of BLOCK rows."""
+def catalogue_chunks(dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, start: int = 0) -> Chunks:
+    """The representatives of `ranges` in output order, from the export's records."""
 
-    def __init__(self, fps: FingerprintStore, graphs: GraphStore):
-        self.fps, self.graphs = fps, graphs
-        self.total = len(fps)
-        self.n_items = -(-self.total // BLOCK)
+    def records(a: int, b: int) -> tuple[FingerprintStore, GraphStore]:
+        rows = dense.rows(dense_of(ranges, np.arange(a, b)))
+        return export.records(np.asarray(dense.db_row[rows], np.int64))
 
-    def __len__(self) -> int:
-        return self.n_items
+    return Chunks(plan, records, start)
 
-    def __getitem__(self, i: int) -> dict:
-        a, b = i * BLOCK, min((i + 1) * BLOCK, self.total)
-        n = np.arange(a, b)
-        return {"item": i, "out": a, "n": b - a, "chunks": molecule_chunks(TOWER_SHAPE, self.fps, self.graphs, n, n)}
+
+def store_chunks(fps: FingerprintStore, graphs: GraphStore) -> Chunks:
+    """Every row of in-memory stores (row i of both), planned as one sequence."""
+    rows = np.arange(len(fps))
+
+    def records(a: int, b: int) -> tuple[FingerprintStore, GraphStore]:
+        return fps.take(rows[a:b]), graphs.take(rows[a:b])
+
+    return Chunks(chunk_plan(TOWER_SHAPE, graphs.atoms(rows) + 1, fps.lengths(rows)), records)
 
 
 def stage_records(fp_row: np.ndarray, graph_row: np.ndarray, path: Path) -> None:
@@ -239,7 +246,7 @@ class Pending:
 class Embedder:
     """The tower forward compiled once for the static tower shape (CUDA-graph replays on the GPU), unit embeddings
     returned in fp16 without waiting for them (`Pending`), so the device runs one item while the host queues the
-    next. Records the device time per item (CUDA events), the host time spent queueing, and the time waiting for
+    next. Records the device time per chunk (CUDA events), the host time spent queueing, and the time waiting for
     collated items."""
 
     def __init__(self, model, device):
@@ -258,18 +265,15 @@ class Embedder:
         return event
 
     @torch.no_grad()
-    def __call__(self, chunks: list[tuple[torch.Tensor, int]]) -> Pending:
+    def __call__(self, buf: torch.Tensor, n: int) -> Pending:
+        """The first `n` molecules of the collated tower batch `buf`: a ring slot, page-locked for a CUDA device, so
+        the copy in is a direct transfer, and the ring reuses the slot only once that copy has run."""
         t = time.perf_counter()
         start = self._event()
-        out = torch.empty(sum(c for _, c in chunks), self.d, device=self.device, dtype=torch.float16)
-        a = 0
-        for buf, c in chunks:
-            torch.compiler.cudagraph_mark_step_begin()
-            emb, _, _ = self.molecules(TOWER_SHAPE.views(buf.to(self.device, non_blocking=True)))
-            out[a : a + c] = emb[:c]
-            a += c
-        host = torch.empty(out.shape, dtype=out.dtype, pin_memory=start is not None)
-        host.copy_(out, non_blocking=True)
+        torch.compiler.cudagraph_mark_step_begin()
+        emb, _, _ = self.molecules(TOWER_SHAPE.views(buf.to(self.device, non_blocking=True)))
+        host = torch.empty(n, self.d, dtype=torch.float16, pin_memory=start is not None)
+        host.copy_(emb[:n], non_blocking=True)  # cast on the device, then out of the graph's buffer before its next replay
         ready = self._event()
         if start is not None:
             self.spans.append((start, ready))
@@ -277,21 +281,20 @@ class Embedder:
         self.count += len(host)
         return Pending(host, ready)
 
-    def items(self, ds: Dataset, workers: int):
-        """The dataset's collated items, timing the waits for them."""
-        it = iter(DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=self.device.type == "cuda",
-                             prefetch_factor=2 if workers else None))
-        while True:
-            t = time.perf_counter()
-            item = next(it, None)
-            self.wait += time.perf_counter() - t
-            if item is None:
-                return
-            yield item
+    def items(self, chunks: Chunks, workers: int):
+        """(item, output rows a..b, embeddings) of every chunk, collated by `workers` ring processes; the time spent
+        waiting for them counts as loader wait."""
+        ring = chunks.ring(workers, self.device)
+        try:
+            for j, buf in ring:
+                a, b = chunks.span(j)
+                yield chunks.start + j, a, self(buf, b - a)
+        finally:
+            self.wait += ring.waited
 
     def timings(self) -> dict:
-        """On the GPU, `tower_seconds` is the device time from each item's first chunk to its copy out (gaps the
-        host leaves inside an item included); on the CPU, the forward's wall time."""
+        """On the GPU, `tower_seconds` is the device time from each chunk's copy in to its copy out; on the CPU, the
+        forward's wall time."""
         if self.spans:
             torch.cuda.synchronize(self.device)
             tower = sum(a.elapsed_time(b) for a, b in self.spans) / 1e3
@@ -377,18 +380,18 @@ def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np
         raise ValueError(f"{path} has shape {emb.shape} {emb.dtype}")
     header = emb.offset
     del emb
-    ds = CatalogueChunks(dense, export, ranges, plan, state["items"])
+    chunks = catalogue_chunks(dense, export, ranges, plan, state["items"])
     started = time.perf_counter()
     with RowWriter(path, header, embedder.d * 2) as writer:
-        for item in embedder.items(ds, workers):
-            done = item["item"] + 1
+        for i, a, emb in embedder.items(chunks, workers):
+            done = i + 1
             commit = None
-            if done % COMMIT == 0 or done == ds.n_items:
+            if done % COMMIT == 0 or done == chunks.n_items:
                 def commit(done=done):
                     write_durably(progress, json.dumps(state | {"items": done}) + "\n")
-            writer.put(item["out"], embedder(item["chunks"]), commit)
-    return {"rows": total, "items": ds.n_items, "resumed_at": state["items"], "seconds": time.perf_counter() - started,
-            **writer.timings()}
+            writer.put(a, emb, commit)
+    return {"rows": total, "items": chunks.n_items, "resumed_at": state["items"],
+            "seconds": time.perf_counter() - started, **writer.timings()}
 
 
 def write_durably(path: Path, text: str) -> None:
@@ -495,8 +498,8 @@ def embed(d: Path, ckpt: Path, device: torch.device, workers: int, export_root: 
         timings = {"catalogue": embed_catalogue(embedder, Dense(roster.store), export, ranges, plan, d, workers, digest)}
         t = time.perf_counter()
         other = np.empty((len(fps), embedder.d), np.float16)
-        for item in embedder.items(StoreBlocks(fps, graphs), workers):
-            other[item["out"] : item["out"] + item["n"]] = embedder(item["chunks"]).numpy()
+        for _, a, emb in embedder.items(store_chunks(fps, graphs), workers):
+            other[a : a + len(emb.host)] = emb.numpy()
         np.save(d / "other.npy", other)
         timings["other"] = {"rows": len(fps), "seconds": time.perf_counter() - t}
         t = time.perf_counter()
