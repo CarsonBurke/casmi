@@ -21167,3 +21167,23 @@ cells of required records. The compact scratch adds at most one
 block's records, indices and gather intermediates to resident memory.
 Continue under the same scope limits and compare worker reads plus
 per-block collation and write time.
+
+The random-access-only part 20 used 78.65 scoped CPU-s, peaked at
+1.75 GiB anon and took 997 s. Its worker read 11.60 GB and wrote
+3.76 GB, close to the planned native output size. The first three
+compact packs (23–25) had 213,054–384,000 cells, 6.60–13.08 GB
+of worker reads per million cells, 25.27–37.62 scoped CPU-s and
+1.65–1.73 GiB anon. These parts differ in size and chemistry from
+part 20. Measure the full-size compact packs before assigning a
+rate improvement. [Random-access-only pack](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/packs/0020/manifest.json) ·
+[Compact pack](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/packs/0024/manifest.json)
+
+Host-wide pressure led to a tighter budget. The live pack scopes and
+new pack launches use a 4 GiB cap and zero swap. The native block's
+wire tensors take about .24 GB plus the current selected records and
+offsets. Earlier peaks up to 6 GiB included mapped pages; the new
+compact pack anon peak remains below 1.74 GiB. Guarded GPU reads and
+the forward fit launch with the same 4 GiB host ceiling. The forward
+CPU optimizer/resume proof peaked at .824 GiB anon. The GPU fit still
+has to measure its host working set with the production loader and
+optimizer state.

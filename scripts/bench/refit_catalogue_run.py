@@ -86,7 +86,7 @@ def driver(a) -> None:
             pack = pack_path(i)
             stage(scoped("scripts.bench.refit_catalogue_inverse", "pack", "--data", a.data, "--plan", home / "plan",
                          "--part", i, "--recipe", a.prepared / "config.json", "--out", pack, "--workers", 1,
-                         source=read_source, memory_max="6G", polars_threads=1), pack)
+                         source=read_source, memory_max="4G", polars_threads=1), pack)
 
         with ThreadPoolExecutor(max_workers=a.workers) as pool:
             futures = [pool.submit(stage_part, i) for i in missing]
@@ -148,7 +148,7 @@ def driver(a) -> None:
 
     stage(scoped("scripts.bench.refit_catalogue_inverse", "publish", "--data", a.data, "--plan", home / "plan",
                  "--scores", scores, "--prepared", a.prepared, "--finished", a.finished,
-                 "--canary", a.canary, "--out", a.out), a.out)
+                 "--canary", a.canary, "--out", a.out, memory_max="4G"), a.out)
 
 
 def main() -> None:

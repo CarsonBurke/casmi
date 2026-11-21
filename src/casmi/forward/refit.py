@@ -336,7 +336,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int) -> lis
         "--time-limit", f"{OUTER_LEASE_SECONDS}s", "--yield-signal", "SIGUSR1", "--yield-exit-code", str(YIELD_EXIT),
         "--idempotency-key", f"guarded-forward-v2-{ident}",
         *[arg for name, value in environment.items() for arg in ("--env", f"{name}={value}")], "--",
-        "systemd-run", "--user", "--scope", "--quiet", interpreter,
+        "systemd-run", "--user", "--scope", "--quiet", "--property=MemoryMax=4G", "--property=MemorySwapMax=0", interpreter,
         str(repo / "scripts/bench/run_priority.py"), "10", interpreter, "-m", "casmi.forward.refit", "run",
         "--slice", str(number), "--prepared", str(directory), "--run", str(run),
     ]
