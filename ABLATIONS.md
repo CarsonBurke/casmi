@@ -21665,11 +21665,13 @@ Graded against the registered predictions ("what omni-p512 must show", above):
 - 6, the fitted floor: `floor[domain, cut] - floor[domain, uncut]` barely moves from the warm start. Domain 0 is 3.10
   in kin2, 3.14 in omni-kin2 and 3.08 in omni-p512; domains 1 and 2 move by under .04. log_detect moves by under .02.
   The cut/uncut gap did not shrink in any meaningful way. **Missed**, and this is the informative miss.
-- 1, the kin2@512 graft (22378 and 22379), is still queued.
+- 1, the kin2@512 graft (22378 and 22379): cancelled before running. It scores kin2 at 512 with no training at all, so
+  its floor is fitted at 128 too, and it cannot answer anything this run did not.
 
 *What it means.* At these rates one epoch from a 128-trained start does not refit the detection floor: the
-parameters that would make the lower 512 floor into evidence stay where kin2 left them. So this read shows that
-512 peaks add nothing to a 128-trained emission fine-tuned briefly. It does not show that the peaks carry nothing.
+parameters that would make the lower 512 floor into evidence stay where kin2 left them. Recorded as: a briefly fine-tuned
+128 emission gains nothing from 512 peaks; the detection floor was not refit. Not as: peaks past 128 are empty. The
+question stays open (lead), to be priced after the clean 128 retrain and omni-scale's m1.
 The registered branch "1 and 2 both near 0, 3 flat" points to an emission without the floor's sigmoid. The floor
 read adds a step before that: a 512 arm whose acquisition parameters train at full rate (or a model trained at 512
 from the start) is the test that was intended, and this run was not it.
