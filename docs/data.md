@@ -1557,6 +1557,14 @@ Keep its receipts and remove the compressed payloads after the fit.
 [Builder](../scripts/bench/stage_inverse_batches.py) ·
 [CPU delivery profile](../scripts/bench/profile_inverse_loader.py)
 
+The child `selection/` cache contains 83 native validation buffers
+for 2,544 spectra and 301,031 candidate rows, .314 GB compressed. A
+sealed configuration pins its manifest digest and binds the ordered
+candidate and batch plan to the training split. The continuation uses
+the same buffers at the late EMA checkpoints. Retain the manifest and
+byte-parity receipt with the training-spool receipts when removing
+payloads. [Selection cache](../data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/selection/manifest.json)
+
 `data/bench/series-guard/confirmation-v1` (39 KiB) registers the holdback for
 shipping selection within the two existing arms. The joint family map
 closes the `weights-v3` components with exact key, scaffold, registered

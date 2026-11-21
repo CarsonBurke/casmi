@@ -177,10 +177,21 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
     assert np.allclose(anchor_weights(np.arange(10), cfg, np.zeros(0, np.int64), tmp_path), 0.1)
 
 
-def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
+def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
-    from casmi.inverse.train import DECOY, OWNER, IsomerEval
+    import pyarrow as pa
+
+    from casmi import receipt
+    from casmi.inverse.provenance import file_stat
+    from casmi.inverse.train import (
+        DECOY,
+        OWNER,
+        InverseTrainConfig,
+        IsomerEval,
+        StagedContrastiveInputs,
+        staged_batch_recipe,
+    )
 
     class Mols(ToyMolecules):
         def fp_lengths(self, src, rows):
@@ -224,6 +235,23 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
         expect = np.cos(prec) * np.cos(hashes * 0.37) + np.sin(prec) * np.sin(hashes * 0.37)
         assert np.allclose(bi.numpy(), expect, atol=1e-4)
         assert (ev.cand_src[ev.first] == OWNER).all() and (ev.cand_src == DECOY).sum() == 30 * 40
+        stage = tmp_path / name
+        stage.mkdir()
+        files = {}
+        for i in range(len(ev)):
+            path = stage / f"{i:08d}.lz4"
+            path.write_bytes(pa.compress(ev[i]["buf"].numpy(), codec="lz4", asbytes=True))
+            files[path.name] = {"stat": file_stat(path)}
+        cfg = InverseTrainConfig()
+        binding = ev.staged_binding({"split": "val"})
+        receipt.write(stage / "manifest.json", {
+            "format": 1, "codec": "lz4", "shape": shape.record(), "binding": binding,
+            "recipe": staged_batch_recipe(cfg), "batch_bytes": shape.layout()[1],
+            "steps_per_epoch": len(ev), "start_step": 0, "stop_step": len(ev), "outputs": files,
+        })
+        ev.staged = StagedContrastiveInputs(stage, cfg, shape, binding, len(ev))
+        staged_bi, _ = ev.scores(forward, 1.0, "cpu")
+        torch.testing.assert_close(staged_bi, bi, rtol=0.0, atol=0.0)
         results[name] = bi
     assert torch.allclose(results["own"], results["shared"])
 

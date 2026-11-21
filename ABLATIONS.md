@@ -20932,3 +20932,50 @@ profile. The 28 leased min forecast adds validation, warmup, checkpoint
 writes, and a pause if the producer falls behind. [Thread reader delivery](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-threaded-paced-v1/workers-2.json) ·
 [Published prefix](data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/snapshots/00001455.json) ·
 [Staged lease](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-leases/01.json)
+
+Lease 22441 resumed at 239 and paused durably at 1921 after 716.29
+leased seconds. Six consecutive full steady windows delivered
+5.62–6.09 updates/s with a 6.08 median. The first selection, around
+230 wall seconds for raw and EMA, is now the bottleneck. EMA won the
+first internal selection with `val_mrr` .7060 against .6890 raw.
+
+The native isomer selection is fixed across epochs and weight choices.
+Stage the exact full-shape batches once on CPU, sign the candidate and
+packing plan, and verify decoded bytes at 16 positions. Selection
+averages about 77 same-formula and 25 hard decoys per spectrum before
+other-formula candidates. With up to 13,444 scans and 4,096 occupied
+slots per batch, the number of buffers is of order several hundred.
+At .48–.71 CPU-s each plus setup and persistence, budget 3–7 CPU-min
+and 2–4 GiB peak anon with two workers. The lower bound is one
+collation, lossless encode and write per native batch. Expect roughly
+1–3 GB compressed and one read/decode per batch at each inference
+pass. Candidate assignments and the metric remain those of the
+native selection.
+
+The full training spool contains all 6,488 remaining updates in 14
+immutable parts. It occupies 37.53 GB and took 57.19 CPU-min at
+3.09 GiB peak anon. The native selection actually uses 2,544 spectra
+after its fixed per-structure cap and 301,031 candidate rows, with
+83 full-shape batches. Its independent cache is .314 GB and used
+101.18 CPU-s at 2.215 GiB peak anon, including setup and integrity
+checks. The older native loader's second lease selected EMA again at
+step 1922, .7463 versus .7102 raw. The continuation preregisters
+EMA-only selection at epochs 5 and 7, retaining the best earlier EMA,
+and uses the sealed selection cache. The historical clean v3 schedule
+also selected EMA late, at step 5130 of 7182. This change reduces
+checkpoint-selection opportunities and keeps the fit schedule and
+raw/EMA optimizer state fixed. [Verified training spool](data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/producer-complete.json) ·
+[Native selection cache](data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/selection/manifest.json) ·
+[First loaded prefix receipt](data/tmp/bench_20261120/refit/whole-source-v2/inverse-staged-leases/01-inputs.json)
+
+The second staged lease used 773.55 leased seconds and paused at
+3843 with the best EMA at 2883, .76136, versus .7407 raw. The
+matched sealed runtime rebuilt and decoded all 16 selection controls
+with exact byte agreement in 49.81 CPU-s. Handoff validated the split,
+checkpoint recipe, selected EMA and 2,884 remaining updates. Lead
+approved one 15-minute lease for the continuation. Its forecast is
+478–513 device seconds for training updates, 12–25 for two staged
+selections, 140–220 for startup and capture, and 5–20 for writes.
+[Selection proof](data/tmp/bench_20261120/refit/whole-source-v2/inverse-selection-proof/manifest.json) ·
+[Checkpoint handoff](data/tmp/bench_20261120/refit/whole-source-v2/inverse-selection-handoff.json) ·
+[Continuation lease](data/tmp/bench_20261120/refit/whole-source-v2/inverse-ema-leases/01.json)

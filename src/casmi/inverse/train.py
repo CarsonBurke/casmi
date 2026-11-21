@@ -22,6 +22,7 @@ import math
 import sys
 import time
 import uuid
+from bisect import bisect_right
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -178,6 +179,8 @@ class InverseTrainConfig:
     high_res_only: bool = True
     workers: int = 12
     staged_batches: str = ""  # signed, losslessly compressed contrastive training inputs
+    staged_selection_sha256: str = ""  # manifest of fixed native selection inputs under staged_batches
+    staged_ema_epochs: list[int] = field(default_factory=list)  # selected epoch numbers for staged EMA-only selection
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -203,7 +206,8 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
-                      "npx_spectra_per_mol": 0, "staged_batches": ""}
+                      "npx_spectra_per_mol": 0, "staged_batches": "", "staged_selection_sha256": "",
+                      "staged_ema_epochs": []}
 
 
 def canonical_objective_config(config: dict | None):
@@ -231,6 +235,12 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         raise ValueError(f"unknown objective {cfg.objective}")
     if cfg.staged_batches and (cfg.objective != "contrastive" or cfg.refresh_steps):
         raise ValueError("staged inputs require statically sampled contrastive batches")
+    if cfg.staged_selection_sha256 and (not cfg.staged_batches or cfg.ranking_manifest or cfg.npx_spectra_per_mol):
+        raise ValueError("staged selection requires a signed native isomer read")
+    if cfg.staged_ema_epochs and (not cfg.staged_selection_sha256 or cfg.ema_epochs <= 0 or cfg.init_model
+            or any(not isinstance(epoch, int) or isinstance(epoch, bool) or not 1 <= epoch <= cfg.epochs
+                   for epoch in cfg.staged_ema_epochs)):
+        raise ValueError("EMA-only selection requires a signed native selection cache and valid whole epochs")
     if cfg.objective == "lists":
         if supervised_enabled(cfg) or cfg.hard or cfg.mined or cfg.foreign:
             raise ValueError("the list objective samples its own rivals; contrastive options do not apply")
@@ -468,7 +478,8 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
 def staged_batch_recipe(cfg: InverseTrainConfig) -> dict:
     """The native batch recipe apart from input delivery settings."""
     recipe = asdict(cfg)
-    for key in ("workers", "staged_batches"):
+    for key in ("workers", "staged_batches", "staged_selection_sha256", "staged_ema_epochs",
+                "session_eval_reserve_minutes"):
         recipe.pop(key)
     return recipe
 
@@ -488,6 +499,7 @@ class StagedContrastiveInputs:
         self.batch_bytes = shape.layout()[1]
         expected = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": self.batch_bytes,
                     "binding": binding, "recipe": staged_batch_recipe(cfg), "steps_per_epoch": steps_per_epoch}
+        manifest["recipe"].pop("session_eval_reserve_minutes", None)
         if any(manifest.get(key) != value for key, value in expected.items()):
             raise ValueError("staged inputs describe a different training recipe, split or shape")
         self.files = manifest["outputs"]
@@ -846,6 +858,14 @@ class IsomerEval:
                 self.unit_specs.append(np.arange(k, end))
         self.units = np.array(units, np.int64)
         self.plans = self._plan()
+        self.staged: StagedContrastiveInputs | None = None
+
+    def staged_binding(self, split: dict) -> dict:
+        digest = hashlib.sha256()
+        for values in (self.specs, self.cand_src, self.cand_row, self.units, *self.plans):
+            digest.update(str((values.shape, values.dtype.str)).encode())
+            digest.update(np.ascontiguousarray(values))
+        return {"split": split, "selection_plan": digest.hexdigest()}
 
     def _lead(self, k: int, owner: np.ndarray) -> int:
         """The first spectrum of spectrum k's structure."""
@@ -922,7 +942,10 @@ class IsomerEval:
         bi = torch.empty(n, device=device)
         cross = torch.empty(n, device=device) if self.shape.cross_peaks else None
         C = self.C
-        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
+        if self.staged is None:
+            loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
+        else:
+            loader = self.staged.batches(0, len(self), self.workers)
         for item in loader:
             plan = self.plans[item["index"]]
             units = self.units[plan]
@@ -1099,6 +1122,12 @@ def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, 
     if previous is not None and cfg.objective == "contrastive":
         previous["workers"] = cfg.workers
         previous["staged_batches"] = cfg.staged_batches
+        if not previous["staged_selection_sha256"]:
+            previous["staged_selection_sha256"] = cfg.staged_selection_sha256
+        if cfg.staged_ema_epochs and not previous["staged_ema_epochs"]:
+            previous["staged_ema_epochs"] = cfg.staged_ema_epochs
+        if cfg.staged_selection_sha256:
+            previous["session_eval_reserve_minutes"] = cfg.session_eval_reserve_minutes
     if previous != asdict(cfg):
         raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
     if state.get("shape") != shape.record():
@@ -1216,6 +1245,8 @@ def main(argv: list[str] | None = None) -> None:
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
+    eval_steps = sorted({e * steps_per_epoch for e in cfg.staged_ema_epochs} | {total}) \
+        if cfg.staged_ema_epochs else [*range(eval_every, total, eval_every), total]
     cross = cfg.model.cross_layers > 0
     metrics_spec = {cfg.select: MetricSpec("max", 0.003)}
     if not cfg.ranking_manifest:
@@ -1234,9 +1265,27 @@ def main(argv: list[str] | None = None) -> None:
         attempt = cursor.get("attempt", attempt)
     if cfg.staged_batches:
         ds.staged = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
-        if ds.staged.target != total or not ds.staged.start <= step < ds.staged.stop:
+        if ds.staged.target != total or (step < total and not ds.staged.start <= step < ds.staged.stop):
             raise ValueError("the staged prefix must contain the next durable update and bind the complete schedule")
         print(f"staged inverse inputs [{ds.staged.start}, {ds.staged.stop}) {ds.staged.digest}", flush=True)
+        if cfg.staged_selection_sha256:
+            selection = ds.staged.directory / "selection"
+            isomer_eval.staged = StagedContrastiveInputs(selection, cfg, shape, isomer_eval.staged_binding(binding),
+                                                       len(isomer_eval))
+            if (isomer_eval.staged.digest != cfg.staged_selection_sha256
+                    or (isomer_eval.staged.start, isomer_eval.staged.stop) != (0, len(isomer_eval))):
+                raise ValueError("staged selection differs from the sealed complete native isomer read")
+            print(f"staged inverse selection {len(isomer_eval)} {isomer_eval.staged.digest}", flush=True)
+        if cfg.staged_ema_epochs:
+            max_evaluations = hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step)
+            if max_evaluations >= cfg.cull_warmup + cfg.cull_patience:
+                raise ValueError("EMA-only selection cannot bypass an active cull decision")
+            if math.isfinite(best):
+                saved_best = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
+                if (saved_best["weights"] != "ema" or not 0 < saved_best["step"] <= step
+                        or saved_best["selection_value"] != best or binding_changes(saved_best, binding)):
+                    raise ValueError("EMA-only selection requires a matching earlier best EMA checkpoint")
+                del saved_best
     checkpointer = Checkpointer(
         ckpt, lambda: training_checkpoint(model, opts, hook, ema, cfg, shape, binding,
                                           {"step": step, "best": best, "epoch": ds.epoch,
@@ -1334,6 +1383,7 @@ def main(argv: list[str] | None = None) -> None:
         ds.rivals = list_objective.Rivals.latest(run, attempt, step)
     t0 = time.time()
     while step < total:
+        next_selection = eval_steps[bisect_right(eval_steps, step)]
         if cfg.staged_batches and step == ds.staged.stop:
             previous_stage = ds.staged
             following_stage = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
@@ -1364,7 +1414,7 @@ def main(argv: list[str] | None = None) -> None:
             ds.epoch += 1
             in_epoch = 0
         ds.skip = in_epoch
-        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
+        ds.stop = in_epoch + min(next_selection - step, steps_per_epoch - in_epoch,
                                  refresh - step % refresh if refresh else total)
         if cfg.staged_batches:
             ds.stop = min(ds.stop, in_epoch + ds.staged.stop - step)
@@ -1373,7 +1423,7 @@ def main(argv: list[str] | None = None) -> None:
             loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
                                 **({"prefetch_factor": 2} if cfg.workers else {}))
         for item in loader:
-            next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
+            next_evaluates = step + 1 == next_selection
             elapsed = time.monotonic() - session_start
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
             if cfg.session_minutes > 0 and step > 0 and elapsed + reserve >= 60 * cfg.session_minutes:
@@ -1412,7 +1462,7 @@ def main(argv: list[str] | None = None) -> None:
                           + f" {100 * cfg.batch_mols / dt:.0f} spectra/s "
                           f"{100 / dt:.1f} steps/s", flush=True)
                 t0 = time.time()
-            evaluating = step % eval_every == 0 or step == total
+            evaluating = step == next_selection
             if not evaluating:
                 checkpointer.maybe_save()
                 if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
@@ -1424,21 +1474,25 @@ def main(argv: list[str] | None = None) -> None:
                     return
         # Exhausting the bounded iterator shuts down its worker pool before any
         # raw/EMA evaluation creates a new pool, including at the final batch.
-        evaluating = step % eval_every == 0 or step == total
+        evaluating = step == next_selection
+        decision = None
         if evaluating:
-            metrics = evaluate()
-            candidates = [selected(metrics, "raw")]
+            metrics, candidates = {}, []
+            if not cfg.staged_ema_epochs:
+                metrics = evaluate()
+                candidates.append(selected(metrics, "raw"))
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)
-            decision = hook(**{k: metrics[k] for k in metrics_spec})
+            if not cfg.staged_ema_epochs:
+                decision = hook(**{k: metrics[k] for k in metrics_spec})
             keep_best(candidates)
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
-        if evaluating and decision.should_cull:
+        if decision is not None and decision.should_cull:
             print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
             checkpointer.close()
             write_run_state(run, "culled", step, total, best, decision.reason)

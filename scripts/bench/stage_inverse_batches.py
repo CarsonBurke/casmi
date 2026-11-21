@@ -67,9 +67,12 @@ def stage_one(task: tuple[int, Path, bool]) -> tuple[str, dict, dict, dict]:
     codec, trusted = _WRITER["codec"], _WRITER["controls"]
     if os.getpriority(os.PRIO_PROCESS, 0) != 19:
         raise ValueError("native staging worker lost nice19")
-    ds.epoch, batch = divmod(step, setup["epoch_batches"])
     wall, cpu = perf_counter(), process_time()
-    buffer = ds.build(*ds.plan(batch))
+    if setup.get("selection"):
+        buffer = ds[step]["buf"]
+    else:
+        ds.epoch, batch = divmod(step, setup["epoch_batches"])
+        buffer = ds.build(*ds.plan(batch))
     if buffer.device.type != "cpu" or buffer.dtype != torch.uint8 or not buffer.is_contiguous():
         raise ValueError("unsupported native staging buffer")
     raw = pa.py_buffer(buffer.numpy())
@@ -88,7 +91,7 @@ def stage_one(task: tuple[int, Path, bool]) -> tuple[str, dict, dict, dict]:
     if round_trip:
         if not codec.decompress(compressed, raw.size).equals(raw):
             raise ValueError(f"lossless packed archive round trip failed at update {step}")
-        extra["round_trip"] = True
+        extra |= {"round_trip": True, "raw_sha256": hashlib.sha256(raw).hexdigest()}
     name = f"{step:08d}.{CODEC}"
     path = directory / name
     wall, cpu = perf_counter(), process_time()
@@ -115,7 +118,7 @@ def sync_directory(path: Path) -> None:
 
 def batch_recipe(cfg) -> dict:
     recipe = asdict(cfg)
-    for field in ("workers", "staged_batches"):
+    for field in ("workers", "staged_batches", "staged_selection_sha256", "staged_ema_epochs"):
         recipe.pop(field, None)
     return recipe
 
@@ -124,11 +127,12 @@ def expected_names(start: int, stop: int) -> set[str]:
     return {f"{step:08d}.{CODEC}" for step in range(start, stop)}
 
 
-def collect_batches(pool, directory: Path, start: int, stop: int, *, verify_digest: bool) -> dict:
+def collect_batches(pool, directory: Path, start: int, stop: int, *, verify_digest: bool, controls: int = 2) -> dict:
     outputs, totals = {}, {}
     workers = usage.Workers()
     running_bytes = 0
-    tasks = ((step, directory, step in (start, stop - 1)) for step in range(start, stop))
+    checks = set(np.linspace(start, stop - 1, min(controls, stop - start), dtype=int))
+    tasks = ((step, directory, step in checks) for step in range(start, stop))
     for name, signed, times, use in pool.imap_unordered(stage_one, tasks, chunksize=1):
         if name in outputs:
             raise ValueError(f"native staging emitted a duplicate update: {name}")
@@ -153,6 +157,68 @@ def collect_batches(pool, directory: Path, start: int, stop: int, *, verify_dige
             raise ValueError(f"staged update changed during publication: {name}")
     return {"outputs": outputs, "total_bytes": running_bytes, "worker_phases": totals,
             "workers_observed": workers.report()["workers"]}
+
+
+def native_selection(a) -> tuple:
+    info = check_prepared(a.prepared, require_whole_source=True)
+    if (native.ROOT / "data").resolve() != Path(info["data"]):
+        raise ValueError("selection must use the native runtime linked to the signed data root")
+    spool = read_json(a.selection_spool / "manifest.json")
+    base = receipt.file_digest(a.prepared / "manifest.json")
+    if base != spool["prepared"]:
+        raise ValueError("selection needs the prepared native spool parent")
+    for module in ("data", "provenance"):
+        path = f"casmi/inverse/{module}.py"
+        current = Path(native.__file__).resolve().parents[2] / path
+        if receipt.file_digest(current) != info["files"][f"runtime/src/{path}"]:
+            raise ValueError(f"selection collation changed {module}")
+    cfg = parse_config(native.InverseTrainConfig(), ["--config", str(a.prepared / "config.json")])
+    if cfg.ranking_manifest or cfg.npx_spectra_per_mol:
+        raise ValueError("staged selection supports only the native isomer read")
+    spectra, mols, _, val = native.training_input(cfg)
+    cfg.model.n_adducts = len(spectra.adducts)
+    split = native.kept_from(cfg)
+    if split != spool["binding"] or batch_recipe(cfg) != spool["recipe"]:
+        raise ValueError("selection does not bind the native training split and recipe")
+    shape = native.InverseShape(**spool["shape"])
+    selection = native.IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, a.workers)
+    binding = selection.staged_binding(split)
+    return selection, cfg, binding, spool, base
+
+
+def verify_selection(a) -> dict:
+    selection, cfg, binding, _, base = native_selection(a)
+    source = a.selection_spool / "selection"
+    manifest = read_json(source / "manifest.json")
+    staged = native.StagedContrastiveInputs(source, cfg, selection.shape, binding, len(selection))
+    recorded = {name: value["raw_sha256"] for name, value in manifest["outputs"].items() if value.get("round_trip")}
+    if len(recorded) != min(16, len(selection)):
+        raise ValueError("the selection manifest lost native buffer controls")
+    for name, digest in recorded.items():
+        index = int(Path(name).stem)
+        native_bytes = selection[index]["buf"]
+        unpacked = staged.read(index)
+        if hashlib.sha256(native_bytes.numpy()).hexdigest() != digest or not torch.equal(native_bytes, unpacked):
+            raise ValueError(f"staged selection changes native buffer {index}")
+    return {"prepared": base, "native_reader": receipt.file_digest(Path(native.__file__)),
+            "selection_manifest": receipt.file_digest(source / "manifest.json"), "controls": recorded}
+
+
+def stage_selection(a, directory: Path) -> dict:
+    selection, _, binding, spool, base = native_selection(a)
+    count = len(selection)
+    print(f"selection has {len(selection.specs)} spectra, {len(selection.cand_row)} candidates, {count} batches",
+          flush=True)
+    setup = {"selection": True, "batch_bytes": spool["batch_bytes"]}
+    with mp.get_context("fork").Pool(a.workers, init_worker, (selection, setup, {})) as pool:
+        result = collect_batches(pool, directory, 0, count, verify_digest=True, controls=16)
+        pool.close()
+        pool.join()
+    return {"format": 1, "codec": CODEC, "start_step": 0, "stop_step": count, "steps_per_epoch": count,
+            "shape": spool["shape"], "batch_bytes": spool["batch_bytes"],
+            "binding": binding, "recipe": spool["recipe"], "prepared": base,
+            "selection_spectra": len(selection.specs), "selection_candidates": len(selection.cand_row),
+            "collation_source": receipt.file_digest(Path(native.__file__)), **result}
 
 
 def stage_batches(a, directory: Path) -> dict:
@@ -341,17 +407,27 @@ def produce_locked(a) -> None:
                     publish_prefix(state, root)
                 pool.close()
                 pool.join()
-    write_durable(root / "producer-complete.json", {
+    complete = root / "producer-complete.json"
+    final = {
         "manifest": receipt.file_digest(root / "manifest.json"), "batch_count": state["batch_count"],
-        "total_bytes": state["total_bytes"], "scope": meter.report(),
-    })
+        "total_bytes": state["total_bytes"],
+    }
+    if complete.exists():
+        signed = read_json(complete)
+        if any(signed.get(key) != value for key, value in final.items()):
+            raise ValueError("the existing completion receipt binds a different spool")
+    else:
+        write_durable(complete, final | {"scope": meter.report()})
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("prepared", "baseline", "out"):
+    for name in ("prepared", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
-    p.add_argument("--start-step", type=int, required=True)
+    p.add_argument("--baseline", type=Path)
+    p.add_argument("--start-step", type=int)
+    p.add_argument("--selection-spool", type=Path, help="stage the fixed native selection batches for a training spool")
+    p.add_argument("--verify-selection", action="store_true", help="compare the staged controls with native collation")
     p.add_argument("--steps", type=int, default=192)
     p.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     p.add_argument("--reuse-qualification", type=Path, help="grow the full run from the immutable qualification")
@@ -361,16 +437,23 @@ def main() -> None:
     low_priority()
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
         p.error("set CUDA_VISIBLE_DEVICES to the empty string for this CPU-only build")
-    if a.start_step < 0 or a.steps < 1 or a.part_size < 1:
-        p.error("provide a nonnegative update start and a positive batch count")
+    if a.selection_spool is None and (a.baseline is None or a.start_step is None or a.start_step < 0
+                                      or a.steps < 1 or a.part_size < 1):
+        p.error("training staging needs the baseline, a nonnegative start and a positive batch count")
+    if a.selection_spool is not None and (a.reuse_qualification is not None or a.start_step is not None):
+        p.error("selection stages the entire native read independently of the update cursor")
+    if a.verify_selection and a.selection_spool is None:
+        p.error("selection verification needs the training spool")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    a.prepared, a.baseline, a.out = a.prepared.resolve(), a.baseline.resolve(), a.out.resolve()
+    a.prepared, a.out = a.prepared.resolve(), a.out.resolve()
+    if a.baseline is not None:
+        a.baseline = a.baseline.resolve()
     if a.reuse_qualification is not None:
         a.reuse_qualification = a.reuse_qualification.resolve()
         produce_spool(a)
         return
-    if a.workers > 2 or a.stop_step is not None:
+    if a.selection_spool is None and (a.workers > 2 or a.stop_step is not None):
         p.error("qualification uses at most two workers and an explicit batch count")
     if a.out.exists():
         raise FileExistsError(a.out)
@@ -378,7 +461,12 @@ def main() -> None:
     with TemporaryDirectory(prefix=f".{a.out.name}-", dir=a.out.parent) as tmp:
         stage = Path(tmp)
         with usage.Scope(whole=True, interval=.05) as scope:
-            result = stage_batches(a, stage)
+            if a.verify_selection:
+                result = verify_selection(a)
+            elif a.selection_spool:
+                result = stage_selection(a, stage)
+            else:
+                result = stage_batches(a, stage)
         manifest = stage / "manifest.json"
         receipt.write(manifest, result | {"scope": scope.report()})
         with manifest.open("rb") as stream:
