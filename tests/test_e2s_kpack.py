@@ -13,6 +13,7 @@ import pytest
 import torch
 from test_forward import _shape, setup  # noqa: F401  (module fixture)
 
+from casmi.e2s import kpack
 from casmi.e2s.gpumatch import (
     MATCHED,
     EdgeCount,
@@ -465,7 +466,6 @@ def test_compiled_graphed_step_equals_eager(packed):
 def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_they_are(packed, tmp_path, monkeypatch):
     """`PackedStore.read_ahead` covers every record column, the pair codes included; `PackedSpectra.read_ahead` every
     per-peak column of a loaded pack; each its rows' exact entry ranges, the maps advised random. Then for real."""
-    import casmi.e2s.kpack as kpack
     import casmi.molstore as molstore
     from casmi.molstore import GROUPS
 
@@ -495,9 +495,11 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
-def test_append_store_equals_packing_everything_at_once(packed, tmp_path):
+@pytest.mark.parametrize("chunk", [kpack.GROW_CHUNK_BYTES, 1])
+def test_append_store_equals_packing_everything_at_once(packed, tmp_path, monkeypatch, chunk):
     """Packing some records then appending the rest, in place, gives the store packing them all at once, file by
-    file and byte for byte; the rows returned are the appended ones."""
+    file and byte for byte; the rows returned are the appended ones. Also with each column streamed a row at a time."""
+    monkeypatch.setattr(kpack, "GROW_CHUNK_BYTES", chunk)
     store, _ = packed
     refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0)]
     pack_store(refs, tmp_path / "whole")

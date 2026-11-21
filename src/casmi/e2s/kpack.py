@@ -264,6 +264,9 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
 
 
+GROW_CHUNK_BYTES = 1 << 27
+
+
 def _grow_npy(path: Path, extra: np.ndarray) -> None:
     """Appends `extra` along the first axis of the .npy at `path`, in place: its bytes at the end, then the header's
     first dimension rewritten. numpy pads a header so that dimension can grow without moving the data
@@ -281,7 +284,9 @@ def _grow_npy(path: Path, extra: np.ndarray) -> None:
         if header.tell() != start:
             raise ValueError(f"{path}: its header has no room to grow")
         assert f.seek(0, io.SEEK_END) == start + int(np.prod(shape)) * dtype.itemsize, f"{path}: truncated"
-        f.write(np.ascontiguousarray(extra).tobytes())
+        step = max(1, GROW_CHUNK_BYTES // max(extra[:1].nbytes, 1))  # streamed: `extra` may be a map of GBs
+        for a in range(0, len(extra), step):
+            f.write(np.ascontiguousarray(extra[a:a + step]).data)
         f.flush()
         os.fsync(f.fileno())
         f.seek(0)

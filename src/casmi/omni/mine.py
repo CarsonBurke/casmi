@@ -51,11 +51,13 @@ uniformly from the catalogue, and `reach` drawn uniformly from the generated str
   - an S2 truth's;
   - a key of S1's lists, of the evaluation shortlists (`kgroups.a3_keys`, W1's) or of the external panel.
 A group's candidates are its guarded kgroups list rows (src "list", their kind kept), the sample (src "near" and
-"uniform") and the generated sample (src "reach", kind REACH_GEN, `drawn`). Queries: up to `members` training members (a fixed draw), each read through up to `spectra` of its
-training spectra (the guard's scans are not among them), against its truth and every candidate of its group.
+"uniform") and the generated sample (src "reach", kind REACH_GEN, `drawn`). Queries: up to `members` training
+members (a fixed draw), each read through up to `spectra` of its training spectra (the guard's scans are not among
+them), against its truth and every candidate of its group.
 
-Store (`store`). kgroups' records in their rows, then the sample's records (`kpack.pack_store`). kgroups' rows keep
-their ids, so every edge count, member row and plan input stays valid, and no round repacks. Alongside:
+Store (`store`). kgroups' packed store, copied by reflink (no new extents on a copy-on-write filesystem), then the
+sample's records appended (`kpack.append_store`). kgroups' rows keep their ids and bytes, so every edge count, member
+row and plan input stays valid, and no round repacks. Alongside:
   - kgroups' members, lists and smiles.parquet (its list rows' SMILES, which the guard re-keys: linked, so
     the key cache holds);
   - pool.parquet: the candidates, with their store `row`;
@@ -93,6 +95,7 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -442,7 +445,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; it is
     built at `dest`.partial (a stale one is cleared) and renamed into place whole, so a failed build leaves none."""
     from casmi.e2s.kgroups import records
-    from casmi.e2s.kpack import PackedStore, pack_store
+    from casmi.e2s.kpack import append_store
     from casmi.molstore import MolStore, mol_cache
     from casmi.omni.evaluate import UNSCORED
 
@@ -461,8 +464,10 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
         (dest / f).write_bytes((groups / f).read_bytes())
     for f in ("spectra", "smiles.parquet", "smiles.json"):
         (dest / f).symlink_to((groups / f).resolve())
-    base, cache = PackedStore(groups / "packed"), MolStore(mol_cache())  # one each: pack_store groups refs by store
-    pack_store([(base, i) for i in range(n_base)] + [(cache, int(i)) for i in at["idx"].to_numpy()], dest / "packed")
+    subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
+    cache = MolStore(mol_cache())
+    rows = append_store(dest / "packed", [(cache, int(i)) for i in at["idx"].to_numpy()], dest / "append_scratch")
+    assert (rows == at["row"].to_numpy()).all()
     log_t("packed")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
