@@ -1758,3 +1758,10 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/librival_20261121/frozen/` holds the frozen libmatch GBM diagnostic on
+omni-full's bench-v3 S2o-nbL shortlist. `per_query.parquet` has 11,000 rows, one per
+query, roster scope and c2-fusion state, with expected tie RR, reference support and
+NP literature strata (about 75 KiB). `frozen.json` holds paired cell results, input and
+code hashes and resource usage (about 104 KiB). The librival ABLATIONS result consumes
+these tables. [Builder](../scripts/librival/frozen.py).

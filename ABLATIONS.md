@@ -21772,3 +21772,109 @@ Handed on, not done here:
 
 Artefacts: `data/tmp/recall_20261121/` (601 MB after deleting every catalogue.npy) and `scripts/recall/`. No GPU
 work is pending. The recall worktree's branch carries the code above for merging at the lead's call.
+
+### 2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · pre-registration
+
+**Question.** Can the frozen libmatch GBM reject referenced rivals that still outrank the truth after S2o-nbL,
+and which correct library matches would a hard rejection sacrifice? S2o-nbL already excludes each candidate's
+own reference from analogue features. Compare its archived out-of-fold result against a fixed diagnostic that
+masks candidates whose cached GBM margin against the list's null is negative. Read with and without late +2q,
+after fusion, holding every other ordering fixed. Missing evidence keeps the original score. Masking every
+GBM-covered non-truth is a label-informed ceiling for a covered-rival-only intervention. Neither mask is a
+deployment recipe.
+
+**Binding.** Bench v3 dev, same 1,371,319 W1 stage-2 shortlist rows and S2o-nbL score artifacts as omni-full
+5c61fc5. The archived readout excludes held query keys, owners, spectra and confirmation formulas from fits,
+but still permits held negatives. Upstream W1 and c2 are exposed. The GBM was trained under libmatch's series
+guard and bench key holdout and its cached scores use the served reference mask. They are list-relative
+LambdaRank margins from lists larger than the stage-2 shortlist. Join via (qid, canonical metric key) on the
+packed bench mapping. Headline endpoint is the official single assigned key per query and expected tie RR@25,
+paired against S2o-nbL on all and catalogue-only shortlist rows. Report np C2 by its existing truth-multiplicity
+definition, C1 per pool, and C2 by reference coverage and fixed incumbent rival status. Preserve independent
+C1 references under the cached mask. Project no unique board mix because the np/pub weights are unidentified.
+
+**Predictions.** On all rows, fused NP C2 masking gains .010 to .040, with the covered-rival oracle gaining
+.02 to .07. Pub C2 masking gains .003 to .025 and e180 C2 gains .000 to .020. The NP improvement is concentrated
+on queries with a covered incumbent top non-truth, and declines after +2q if c2 lifts a different blocker.
+Unconditional masking costs at least .015 on pub C1. C1 and C2 reference masks share the same GBM threshold of
+zero. A viable replacement must preserve C1 RR separately and improve NP C2 relative to the incumbent and a
+matched no-own-reference arm. The hard mask only diagnoses leverage and does not gate a replacement by itself.
+
+**Price.** CPU only, two Polars threads and single-threaded libraries, expected 12 CPU-s, bound 1.5 GiB
+anonymous peak and about 60 MiB logical inputs. The minimum is a projected read of the two score/metadata
+tables, the compact GBM score and key maps, and one linear pass over shortlist rows per scope/score. Estimated
+working-set floor ~120 MiB (keys, row selectors, two score vectors and GBM state). Compare measured CPU,
+anonymous peak and RSS under a dedicated agents.slice scope. Zero GPU.
+
+**Amendment before the obscurity read.** Lead message 167a3cec supersedes the multiplicity request. Prior2
+407a1ef finds one distinct metric-key truth per NP C2 bag, with multiple W1 drawings of that key in 60.
+Split NP by observed PubChem literature counts of assigned-key shortlist drawings: zero or missing, 1–5,
+and >5. Preserve a separate unchecked bin if the assigned key has no shortlist row. Predict lower baseline
+RR in the zero-or-missing bin and a larger oracle gap there than above five, since reference-bearing
+rivals are expected to retain a relative familiarity advantage. Counts measure available annotations.
+The annotation read uses the same bounds and reuses the cached model and rank scores.
+
+**Readout parity correction.** The first pass counted 516 rows with empty metric keys. The bench's
+`row_mask("all")` excludes them. Apply that rule before scoring or summarising support, then rerun
+the same fixed treatment, controls and intervals. No prediction changes.
+
+**Within-panel obscurity read, pre-registered after absolute-bin support.** The first annotation pass found only
+one NP C2 truth at five or fewer PubChem literature counts. Keep those cuts to show absolute coverage. Also
+split NP C1 and C2 separately at the observed one-third and two-thirds quantiles of assigned-key literature
+counts, keeping equal counts together and unknown truths separate. Predict the C2 covered-rival oracle
+delta is larger in the lower third than the upper third. This compares relative annotation within NP dev
+and still cannot estimate performance on scarcely annotated chemistry. Price as the frozen read, plus
+fingerprinting of the actual shortlist row index and an exact incumbent RR parity check.
+
+### 2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · results
+
+Bench v3 dev, fixed W1 stage-2 shortlist, out-of-fold S2o-nbL, expected tie RR@25 for one assigned
+metric key per query. Baseline per-query RR matches omni-full's archive exactly across 2,750 queries,
+both raw and with +2q. This reuses the archived **held-query-excluded** readout and exposed upstream
+inputs. The readout's fit admits held negative rows. The frozen GBM's original training lists use the
+libmatch series guard and bench truth-key veto, and its eval lists use the served reference mask.
+Known rows include PubChem, COCONUT, LOTUS or library members. All and known scopes retain every query
+in the denominator. Deltas use 2,000 paired query bootstrap draws (95% intervals).
+
+| Cell | n | S2o-nbL +2q, all | Veto delta, all [95%] | Covered-rival oracle delta, all [95%] | Veto delta, known |
+|---|---:|---:|---:|---:|---:|
+| np C2 | 113 | .9113 | +.0178 [+.0046, +.0328] | +.0400 [+.0192, +.0637] | +.0182 |
+| pub C2 | 779 | .7775 | +.0290 [+.0218, +.0373] | +.0365 [+.0285, +.0453] | +.0323 |
+| e180 C2 | 536 | .8892 | +.0062 [+.0024, +.0110] | +.0062 [+.0024, +.0110] | +.0092 |
+| np C1 | 40 | .9542 | −.5042 [−.6625, −.3542] | +.0125 [.0000, +.0375] | −.5050 |
+| pub C1 | 136 | .7617 | −.2710 [−.3386, −.2040] | +.0675 [+.0412, +.0962] | −.2722 |
+
+- The veto improved 7 NP, 100 pub and 15 Enveda C2 queries, with zero losses. Compared with the oracle
+  mean delta it recovered 45% on NP, 80% on pub and 100% on e180. The veto suppresses no C2 truths because
+  they have no GBM-covered references under these lists.
+- On the 32 NP C2 queries with a GBM-covered best non-truth under the fused incumbent, the veto added
+  +.0469 and the oracle +.1250. On the other 81 the veto added +.0063 and the oracle +.0064. Without +2q,
+  NP C2 veto gained +.0077 with an oracle of +.0299. The fused order leaves additional leverage for this
+  veto, opposite the predicted attenuation. Raw veto deltas on pub and e180 C2 were +.0239 and +.0060.
+- In C1, the truth has GBM evidence in 40/40 NP and 116/136 pub queries. The GBM puts 22 and 57 of those
+  truths below the list null. The veto worsened 22 NP and 55 pub queries and improved seven pub queries.
+  Pub C1's covered-rival oracle shows +.0675 remains available if the treatment can preserve correct
+  reference matches.
+- NP truth-key multiplicity is one. Across literature-count thirds (38/37/38 queries), fused baseline reads
+  .883/.910/.941, veto gain +.018/+.023/+.013 and oracle gain +.031/+.050/+.039. The predicted larger lower
+  versus upper third oracle gap did not occur. Only one NP C2 truth has five or fewer counts, and none
+  have zero or missing counts. The outcome mainly constrains well-annotated NP.
+- Decision: the stock null boundary fails C1 preservation. It identifies an actionable subset of C2 rivals
+  and leaves most NP C2 covered-rival leverage unused. This isolates the hard rejection rule, while the
+  value of the continuous frozen score in a refit remains unmeasured. Compare matched OOF S2o-nbL,
+  S2o-nbL with LIB masked, and the same ranker with the GBM margin replacing LIB under identical
+  held-negative eligibility. Keep the reference-independent features and late fusion fixed across arms.
+  The LR design targets same-identity versus same-formula isomer contrasts conditioned on matched
+  acquisition and independent reference support. A 2×2 contrast compares both identities across the
+  same query and reference collection pair. Audit the false-match tail by held family and held
+  collection, and use a common candidate-level aggregation for training and serving. The existing
+  xpanel can confirm near-isomer transfer, but excludes many NP hard-rival distances.
+
+**Cost and artifacts.** Final read 6.09 CPU-s, .78 GiB peak anonymous, .99 GiB process RSS under a dedicated
+agents.slice scope capped at 2 GiB. Zero GPU. Full provenance hashing streamed 206.7 MiB in addition to
+projected score reads. The .12 GiB working-set floor sized the key and score arrays. Its gap to observed
+peak includes interpreter imports, Polars join/group buffers, and NumPy key conversion and rank
+workspaces. Attribution of that gap is unmeasured. Fixture tests covered candidate/null binding,
+multiple drawings, an empty query and a vetoed truth. [Reader](scripts/librival/frozen.py).
+[Report](data/tmp/librival_20261121/frozen/frozen.json) and
+[paired query scores](data/tmp/librival_20261121/frozen/per_query.parquet).
