@@ -418,16 +418,27 @@ Posterior over the hidden population (kaggle ABLATIONS 8bfad7a), untied | tied d
 Robust to the tying: the e180 share (.14), the present-truth deficit of about 30% against eval, and the floor
 predictive. The absent-vs-present split depends on the tying. The pub/np split isn't identified.
 
-## Generated rows bury NP catalogue truths under bare A0; never pool them with catalogue rows (lead, 2026-11-21)
+## Generated rows bury NP truths under any provenance-blind spectral score; rank them with non-spectral features (lead, 2026-11-21; corrected after recall's review)
 
-On today's roster (provenance b6612a58, edits d3bcd99ef80a), edit products outrank NP catalogue truths under A0. On a
-20 + 20 bag CPU sample, np A0@500 is .95 among catalogue rows against .70 among all rows, and A0@100 is .90 against .45.
-96% of the outranking rows are edit products, mostly not from the truth's own seed; one bag fell from rank 8 to 7,078.
-Enveda is unaffected. W1's served stage 1 loses at most .03 @25 on the same generator's rows, and nothing from @100 on,
-because its ranker sees membership flags. So:
-- Generated rows go in a separately budgeted channel, or behind a ranker that sees provenance. Never pool them with
-  catalogue rows under a provenance-blind score.
-- Any recall or held-panel read on roster v2 must state which pool it ranks over (catalogue only, or catalogue plus
-  generated). omni-full's inverse halves on NP between the two: .30-.34 on catalogued keys against .13-.16 on all keys,
+"Generated" means reached by generation, not uncatalogued: a row can be both known (in PubChem, COCONUT, LOTUS or the
+library) and an edit product. The fair contrast is the truth's rank among known rows against all rows. On today's roster
+(provenance b6612a58, edits d3bcd99ef80a), on a 20 + 20 bag CPU sample:
+- A0: np @100 .90 among known rows against .45 among all rows, and @500 .95 against .70. 96% of the outranking rows are
+  edit products, mostly not from the truth's own seed; one bag fell from rank 8 to 7,078. Enveda is unaffected.
+- W1's own inverse score (inv_mean) dilutes as much: np C2 @100 .876 against .469, @500 .965 against .761; pub C2 @25
+  .817 against .481. So the dilution belongs to spectral scores in general, not to A0.
+- W1's stage-1 ranker over the same rows costs at most .025 @25 (np C1), .054 @1 (e180 C2), and at most .004 from @100
+  on. Its non-spectral features (membership flags, prior counts, formula and route features) fix the dilution; which of
+  them does the work isn't separated.
+- A0's loss sits mostly with truths that are themselves edit products (11 of 19 np): @100 .27 among all rows against
+  1.0 among known rows.
+
+So:
+- Never rank generated and known rows together under a spectral score alone. The design with direct evidence is to feed
+  the spectral score (A0 or an inverse) into a W1-style ranker with provenance and prior features. A separately budgeted
+  generated channel is safe for known truths by construction, but costs generated reach, and its budget is unmeasured.
+- Any recall or held-panel read on roster v2 must say which pool it ranks over and report known-only and all rows
+  separately. omni-full's inverse halves on NP between the two: .30-.34 on catalogued keys against .13-.16 on all keys,
   where generated rows are 88% of the truth formula's keys.
-Source: recall ABLATIONS amendment 4 (under review), omni-full npspec catalogue_scope.
+Source: recall ABLATIONS amendment 4 (corrected in 3c04744; scripts/recall/w1_gen_dilution.py), omni-full npspec
+catalogue_scope.
