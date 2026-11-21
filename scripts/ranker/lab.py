@@ -215,6 +215,31 @@ class Arm:
     per_row: bool = False  # custom objectives: every row its own key (key_ndcg is then LightGBM's lambdarank)
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
+    features: str = "all"  # "all" | "noana" | "anagate" (`feature_view`)
+
+
+ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
+
+
+def feature_view(x: np.ndarray, names: list[str], view: str) -> tuple[np.ndarray, list[str]]:
+    """The arm's feature matrix from S2o-nbL's: "all" as is; "noana" without the analog features; "anagate" with each
+    analog feature split by the candidate's own NP-database membership (in_coconut or in_lotus, as the row holds it:
+    cleared copies read non-member) into `<f>@np` and `<f>@non`, the other side missing (NaN), so a split on either
+    reads the analog evidence of one membership only (kaggle's stratified ablation: analogs help non-member truths and
+    hurt member truths, an interaction the trees don't find from the flags)."""
+    if view == "all":
+        return x, names
+    ana = [i for i, n in enumerate(names) if n.startswith(ANALOG_PREFIX)]
+    rest = [i for i in range(len(names)) if i not in set(ana)]
+    base, base_names = x[:, rest], [names[i] for i in rest]
+    if view == "noana":
+        return base, base_names
+    assert view == "anagate", view
+    member = (x[:, names.index("in_coconut")] > 0) | (x[:, names.index("in_lotus")] > 0)
+    a = x[:, ana]
+    gated = np.concatenate([np.where(member[:, None], a, np.nan), np.where(member[:, None], np.nan, a)], axis=1)
+    return (np.concatenate([base, gated.astype(x.dtype)], axis=1),
+            base_names + [names[i] + "@np" for i in ana] + [names[i] + "@non" for i in ana])
 
 
 ARMS: dict[str, Arm] = {
@@ -241,6 +266,9 @@ TIER2 = {
     "nocopy": dict(non_np_share=0.0),
 }
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v in TIER2.items()}
+# The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
+# membership, with dropping them as the control.
+ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) for k in ("noana", "anagate")}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
@@ -319,7 +347,8 @@ def fit(name: str) -> None:
             weight = np.concatenate([weight_orig_q[qid_t[tr]], weight_copy_q[qid_t[aug_index[ag]]]])
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
-            ds = rank._dataset(x, names, label, qids, weight, params)
+            x, view_names = feature_view(x, names, arm.features)
+            ds = rank._dataset(x, view_names, label, qids, weight, params)
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -355,7 +384,7 @@ def fit(name: str) -> None:
         acc = np.zeros(len(qid_f))
         for start in range(0, len(qid_f), 1 << 18):
             sl = slice(start, min(start + (1 << 18), len(qid_f)))
-            x = np.asarray(X_full[sl])
+            x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
             for f in range(FOLDS):
                 sel = np.flatnonzero(fold_f[sl] == f)
                 if not len(sel):
