@@ -22600,3 +22600,8 @@ datasets mounted as Kaggle mounts them, fresh tree, `taskset` 4 CPUs, 16 GB cap,
     cost RR in general. The 128-query panel's 6-0 split is the open question: reference made at another omni commit,
     or a real fp16 effect on this panel. Not established; handed to gpufast.
   - The qualification is a report and non-fatal to the submission, and its gates are meant for a T4.
+- omni-full's answer on the ik14 vs metric-key gap: ship S2o-nbL as fit. 49 rival rows plus 8 truths keep their
+  self-match, out of 1.37M rows, and for the truths that helps C1. The docstring and the serve-spec wording are fixed
+  upstream, in the commit after dda7696; behaviour is unchanged. The semantic fix (metric_key(candidate) vs key) comes
+  with the next refit, S2o-nbL + C2Q if it passes its decision rule, together with a fresh hand-off and new parity.
+  Our overlay's copy of the docstring picks up the new wording at the next restage.
