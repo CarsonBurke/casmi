@@ -196,13 +196,15 @@ def pack_panel(out: Path, t: pl.DataFrame, answers: pl.DataFrame, panel: Path, i
 def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int = 0) -> pl.DataFrame:
     """Per query of a panel population of the served roster (`casmi.roster.Roster`), the truth and `sample` other
     identity representatives of its formula drawn uniformly without replacement (all of them when fewer), seeded per
-    query: qid (the panel input's, the roster's `local`), ik14, key (the store's metric key), formula, smiles,
-    is_true, roster_qid, row (the isomer store row) and n_formula (the formula's identities). Refuses a query
-    whose roster truth is not its answer's key, and a (qid, ik14) twice."""
+    query: qid (the panel input's, `answers`' numbering), ik14, key (the store's metric key), formula, smiles,
+    is_true, roster_qid, isomer_row and n_formula (the formula's identities).
+
+    A roster query is its panel input by its truth's key, which is unique among a panel's answers. The roster's
+    `local` is not the input's qid: it numbers the panel's own answers.parquet, which orders queries differently.
+    Refuses a roster truth that is no answer's key, an answer no roster truth is, and a (qid, ik14) twice."""
     store = roster.store
-    qs = roster.queries(pop).sort("qid")
     parts = []
-    for rq, local, formula in qs.select("qid", "local", "formula").iter_rows():
+    for rq, formula in roster.queries(pop).sort("qid").select("qid", "formula").iter_rows():
         c = roster.catalogue(rq, "formula")
         if c.is_truth.sum() != 1:
             raise ValueError(f"roster query {rq}: {int(c.is_truth.sum())} truth rows in its formula's catalogue")
@@ -210,19 +212,24 @@ def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int 
         if len(rest) > sample:
             rest = np.sort(np.random.default_rng([seed, rq]).choice(rest, sample, replace=False))
         rows = np.concatenate([c.rows[c.is_truth], rest])
-        parts.append(pl.DataFrame({"qid": np.full(len(rows), int(local), np.uint32), "roster_qid": np.uint32(rq),
-                                   "row": rows, "is_true": np.arange(len(rows)) == 0, "formula": formula,
+        parts.append(pl.DataFrame({"roster_qid": np.full(len(rows), rq, np.uint32), "isomer_row": rows,
+                                   "is_true": np.arange(len(rows)) == 0, "formula": formula,
                                    "n_formula": len(c.rows)}))
     t = pl.concat(parts)
-    rows = t["row"].to_numpy()
+    rows = t["isomer_row"].to_numpy()
     t = t.with_columns(ik14=pl.Series(store.ik14[rows].astype(str)), key=pl.Series(store.metric_keys(rows).astype(str)),
                        smiles=pl.Series(store.smiles(rows)))
+    inputs = answers.select("key", qid=pl.col("qid").cast(pl.UInt32))
+    if inputs["key"].is_duplicated().any():
+        raise ValueError("the panel's answers repeat a key: a roster truth cannot name its input")
+    truth = t.filter("is_true").select("roster_qid", "key").join(inputs, on="key", how="full", validate="1:1")
+    if (bad := truth.filter(pl.col("qid").is_null() | pl.col("roster_qid").is_null())).height:
+        raise ValueError(f"{bad.height} roster truths and panel answers do not pair by key "
+                         f"(first: {bad.row(0, named=True)})")
+    t = t.join(truth.select("roster_qid", "qid"), on="roster_qid", how="left", maintain_order="left")
     if t.select("qid", "ik14").is_duplicated().any():
         raise ValueError("a query's sampled rows repeat an ik14: the scores' (qid, ik14) key would not be unique")
-    truth = t.filter("is_true").join(answers.select("qid", answer="key"), on="qid", how="left", validate="1:1")
-    if (bad := truth.filter(pl.col("key") != pl.col("answer"))).height:
-        raise ValueError(f"{bad.height} roster truths are not their answer's key (first: {bad.row(0, named=True)})")
-    return t.rename({"row": "isomer_row"})
+    return t.select("qid", pl.exclude("qid"))
 
 
 def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: int = 8) -> None:

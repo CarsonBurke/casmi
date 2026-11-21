@@ -279,21 +279,26 @@ class _Roster:
 
 
 def _answers(keys):
-    return pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "key": keys})
+    """A panel's input queries 5 and 3: their numbering is neither the roster's qid nor its `local`."""
+    return pl.DataFrame({"qid": pl.Series([5, 3], dtype=pl.UInt32), "key": keys})
 
 
 def test_roster_rows_hold_the_truth_and_a_seeded_sample_of_its_formula():
     r = _Roster()
-    t = ev.roster_rows(r, "np", _answers(["K0000000000012", "K0000000000650"]), sample=127)
-    a, b = t.filter(pl.col("qid") == 0), t.filter(pl.col("qid") == 1)
+    # Answers list the 300-identity query's truth first: a roster query is its input by its truth's key.
+    t = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
+    a, b = t.filter(pl.col("qid") == 3), t.filter(pl.col("qid") == 5)
+    assert a["roster_qid"].unique().to_list() == [7] and b["roster_qid"].unique().to_list() == [8]
     assert a["isomer_row"].sort().to_list() == [10, 11, 12, 13]  # fewer than the sample: every identity
     assert b.height == 128 and b["is_true"].sum() == 1 and b.filter("is_true")["isomer_row"].item() == 650
     assert b["isomer_row"].is_unique().all() and b["isomer_row"].is_between(500, 799).all()
     assert b["n_formula"].unique().to_list() == [300] and a["n_formula"].unique().to_list() == [4]
-    again = ev.roster_rows(r, "np", _answers(["K0000000000012", "K0000000000650"]), sample=127)
+    again = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
     assert again.equals(t)  # the same rows for every scorer
 
 
-def test_roster_rows_refuse_a_truth_that_is_not_the_answer():
-    with pytest.raises(ValueError, match="answer's key"):
-        ev.roster_rows(_Roster(), "np", _answers(["K0000000000012", "K0000000000651"]), sample=127)
+@pytest.mark.parametrize("keys", [["K0000000000012", "K0000000000651"],  # a truth that is no answer
+                                  ["K0000000000012", "K0000000000012"]])  # a key two answers share
+def test_roster_rows_refuse_truths_that_do_not_pair_with_the_answers(keys):
+    with pytest.raises(ValueError, match="pair by key|repeat a key"):
+        ev.roster_rows(_Roster(), "np", _answers(keys), sample=127)
