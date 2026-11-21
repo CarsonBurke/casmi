@@ -186,7 +186,7 @@ def alias_pairs(store):
     return alias, store.ident[alias]
 
 
-def guard_rows(data, store, rows, roles, masks, workers):
+def guard_rows(data, store, rows, roles, masks, workers, packed_reader=None):
     # Read all catalogue spellings of each metric representative, even
     # when a chosen formula aliases the held structure under another key.
     alias, representatives = alias_pairs(store)
@@ -211,11 +211,14 @@ def guard_rows(data, store, rows, roles, masks, workers):
     owners = owner[alive]
     for lo in range(0, len(eligible), 1 << 16):
         hi = lo + (1 << 16)
-        packed = store.fp[eligible[lo:hi]]
+        selected = eligible[lo:hi]
+        packed = store.fp[selected] if packed_reader is None else packed_reader.take(selected)
         hits = ~np.any(packed, axis=1) | families.excludes(packed, workers)
         np.bitwise_or.at(reasons, owners[lo:hi], 4 * hits)
 
     alive = reasons[owner] == 0
+    if not alive.any():
+        return reasons
     # A candidate's Murcko core cannot have more cycles than its drawing.
     spellings = pl.DataFrame({"smiles": store.smiles(physical[alive])})
     has_ring = spellings.select(multicycle("smiles")).to_series()

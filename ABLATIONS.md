@@ -22112,7 +22112,7 @@ truths as additional family anchors. Include whole-source reference
 drawings and veto measured held keys even outside the catalogue.
 Cross-check lookup by verifying type/shape and a per-stage
 ledger. Predict 80k–93k LOTUS keys with a catalogue mapping and
-a 15–35% veto on matched LOTUS keys; expect measured source
+a 15–35% veto on matched LOTUS keys. Expect measured source
 attrition to be smaller because the roster already guards series.
 The minimum is indexed standard-key/formula mapping, packed Morgan
 reads for the eligible positives/anchors, and cached scaffold
@@ -22180,8 +22180,7 @@ anchors are part of the prior's guard recipe.
 
 The exact run took 50.55 CPU-s, .67 GiB peak anon, 2.09 GiB
 process RSS and 14.04 GB physical reads. CPU and anonymous memory
-were below forecast. Physical reads exceeded the 5 GB forecast;
-sparse, synchronous faults across the compressed isomer arrays
+were below forecast. Physical reads exceeded the 5 GB forecast. Sparse, synchronous faults across the compressed isomer arrays
 dominated elapsed work. Use bounded concurrent preadv of coalesced
 packed-fingerprint extents for choice builds and scoring, within the
 same agents.slice limits. The fit build's planned physical ceiling
@@ -22194,3 +22193,152 @@ missing guard witness fail closed.
 
 [Admission builder](scripts/prior2/admit.py) ·
 [Receipt](data/tmp/prior2_20261121/admitted-v1/admission.json).
+
+The first choice build reached a rejection-only tail. Its last
+filter tried to infer a SMILES column from an empty frame and stopped.
+That path now returns the already determined vetoes directly. A
+minimum draw batch of eight avoids one-at-a-time rescans for the
+last available rivals while preserving uniform order.
+
+**Choice-set result and fit price.** The full source holdout and
+its family exclusion leave 26,817 trainable LOTUS choice sets
+from 54,081 initial fit-side cases and 1,154 MassBank sets from
+2,890. A total of 13,144 distinct held donor anchors define this
+inner guard across both heads. We tested 289,683 training controls.
+The complete held panels cover 399,503 physical representatives
+before the outer guard, yielding all 96 requested choice sets
+per source. The concurrent reader build used 87.13 CPU-s, .93 GiB
+peak anon and 11.83 GB read. Installing explicit niceness in the
+scope gave nice 11. Earlier unnamed scopes inherited the agent
+shell's negative niceness despite CPUWeight=idle.
+
+The fit has at most 475,507 physical alternatives before
+deduplicating the fit matrix (27,971 × 17) and below 399,503
+distinct candidates for held reads. The lower bound is two
+one-time sparse projections and two sparse products per
+objective evaluation for each head. Retain 30–240 CPU-s and
+1.5 GiB anon as the priced optimizer and calibration range.
+The array projection is also bounded by one extent pass per
+candidate union, with 18 GB physical reads covering both phases.
+Use 2.5 GiB maximum, nice ≥0, and zero GPU.
+
+**Fit result.** The CPU fit converged in 76 L-BFGS iterations
+on 159,815 distinct candidates and 7.38M binary features. The
+plant head's complete, held-publication conditional NLL is 5.545
+versus 6.040 for uniform (−.495 nat), and MassBank→RIKEN is 6.080
+versus 6.281 (−.201 nat). These are formula-fold-out temperature
+reads on 96 held cases per source. The numerical thresholds pass.
+The final donor scales are .675 and .401. Held source-weighted
+RR@25 is .067 and .061. Plant top-choice confidence averages
+.068 against .012 expected-tie accuracy, and measurement .039
+against .017. Positive conditional log-loss gains do not imply
+good top-choice reliability or hidden-panel ranking.
+
+Training and complete held calibration used 17.24 CPU-s, .368
+GiB peak anon, .567 GiB process RSS and 1.19 GB physical reads.
+The warm array projection and shared sparse fit were cheaper
+than forecast. Zero GPU.
+[Fit](scripts/prior2/train.py) ·
+[Receipt](data/tmp/prior2_20261121/model-v1/fit.json).
+
+**Standalone panel registration.** Read both heads separately
+against raw popularity and NP-first. On series dev use the
+complete known truth-formula catalogue, both NP precursor-window
+denominators, and no confirmation scores. On bench v3 use strict
+NP C2 on the matched incumbent-supported eval_v2g truth-formula
+slice and pub C2 on the official full truth-formula eval_v2g
+slice until a signed matching guarded spectral archive is available.
+Compare known-only and all rows, marking any unscored truth.
+Keep the official one-canonical-truth definition. Stratify all
+arms by annotation and popularity. Report board-share sensitivity
+where both annotation cells have support. For NP, freeze its
+strongest wrong key under the matched strict inverse in each
+scope and count whether each prior prefers it to the truth, by
+presence of a usable independent reference. The frozen usable
+reference mask is a reference-availability witness, without a
+claim of energy or adduct compatibility.
+
+Predict the plant head leads the measurement head on NP-series
+and lands .32–.47 standalone, with any gain over NP-first more
+likely on the unannotated stratum. Predict both lose to direct
+popularity on bench v3 given the source-selection advantage.
+Expect a larger all-row penalty for the learned structural heads
+than for static metadata. Predict the structural measurement
+head prefers the best wrong key at least as often when that
+rival has a retained reference, even though no availability
+metadata enters that head. This last read measures score association. Harm inside the ranker requires its own paired comparison.
+
+Series minimum is one pass over the known packed rows plus
+the signed narrow priors. Price 12–90 CPU-s, <.8 GiB anon and
+<4 GB physical reads in a 1.5 GiB scope. Bench-v3 CPU price
+60–1,200 CPU-s depending on metric-key and Morgan cache misses,
+<2.7 GiB anon, and <35 GB physical reads. Its minimum is a
+narrow eval_v2g projection, indexed canonical keys, and two
+scores per unique packed or cached sparse candidate. Resolve
+uncached drawings using the existing shared caches once.
+Both jobs use at most four workers, configured nice ≥0, and
+zero GPU.
+
+**Series standalone result.** Single canonical truth, C2 dev,
+complete known truth-formula catalogue, guard applied to all fit
+inputs. RR@25 uses expected ties. The static arms use the archived
+best drawing for each metric identity. The learned arm scores
+the registered representative of each identity.
+
+| NP-series scope | n | Popularity | NP-first | Plant | Measurement |
+|---|---:|---:|---:|---:|---:|
+| All | 1,488 | .397 | .455 | .193 | .127 |
+| In precursor window | 1,439 | .393 | .451 | .190 | .126 |
+| Annotated | 1,002 | .470 | .592 | .223 | .132 |
+| Unannotated | 486 | .246 | .173 | .131 | .117 |
+| Obscure annotated | 180 | .187 | .431 | .339 | .231 |
+| Obscure unannotated | 325 | .069 | .066 | .141 | .114 |
+
+Obscure means static PubChem popularity <1.5, the first
+registered edge. In-window obscure unannotated n=322 scores
+.065/.062/.137/.110 in the same order. The plant-vs-measurement
+ordering prediction holds and the plant headline misses its
+forecast. Both learned heads lose standalone on the pooled and
+both annotation-only strata. On obscure unannotated truths
+the plant head beats both static scores by .072–.075. This
+sensitivity matches the hypothesis that structural shape helps
+where direct annotation and popularity give weak signal. It does
+not establish a ranker gain or explain whether the plant target
+improves on Ertl alone.
+
+Using the NP-series strata as a stress proxy, C2-conditional
+plant-minus-NP-first deltas are −.172/−.238/−.297/−.336 at
+annotated shares .40/.60/.78/.90. Measurement's corresponding
+deltas are −.217/−.298/−.371/−.420. Even the obscure-only
+plant comparison breaks even near .45 annotated and becomes
+negative by .60. These are fixed-roster standalone scenarios,
+without a private-board population or transfer claim. A
+wholesale standalone replacement fails this check. The
+next integration comparison needs to retain population-context
+features and read the interaction on obscure and referenced-rival
+queries before choosing whether either score is useful.
+
+Enveda series dev all 1,550 are in window and unannotated.
+The scores are .0058/.0057/.0078/.0070. The read used 7.92
+CPU-s, .56 GiB peak anon and 1.19 GB physical reads, zero GPU.
+[Series reader](scripts/prior2/read_prior.py) ·
+[Receipt](data/tmp/prior2_20261121/model-v1/series.json).
+
+The first bench-v3 reader hit its hard 3.5 GiB cap after 33.49
+CPU-s while collecting the full pub roster. The replacement
+projects verified physical NP rows and parquet statistics-selected
+pub ranges in 24-query batches, resolves uncovered metric keys
+once across the projection, and retains only per-query scores
+after each batch. The 592 pool row groups' qid boundaries make
+the projection selective. Expect <1.5 GiB anon, under 600 MiB
+temporary parquet output, and unchanged RR endpoints. The
+physical ceiling stays at 35 GB. Use the same idle slice,
+niceness and worker cap, with zero GPU.
+
+The calibration family veto defines each held donor family from
+its registered catalogue representative. It checks all physical
+aliases of fit-side representatives against that held family.
+It does not establish additional near-relative closure around
+every alternative held drawing. The outer panel exclusion uses
+the signed held spectra/library/source witnesses plus the
+canonical series and bench-v3 owners.

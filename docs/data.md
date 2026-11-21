@@ -1790,3 +1790,12 @@ missing from the packed digest store to the shared
 `held_skeleton_certificate-v1` cache keyed by drawing using the
 same registered certificate. [Builder](../scripts/prior2/admit.py) ·
 [Receipt](../data/tmp/prior2_20261121/admitted-v1/admission.json).
+
+`data/tmp/prior2_20261121/choices-v1/` stores 6.8 MiB of guarded
+sampled fit sets and complete held-source choice sets, represented
+as isomer rows plus offsets, formula groups and observation weights.
+`model-v1/` stores the 33 KiB calibrated two-head coefficient
+artifact, fit and panel receipts. It scores each packed r2/2048
+candidate with one formula-conditional log utility per head.
+[Choice sets](../scripts/prior2/choice_sets.py) · [Fit](../scripts/prior2/train.py) ·
+[Scoring](../src/casmi/prior2/choice.py).
