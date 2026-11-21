@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -342,34 +343,56 @@ OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell"
                  "spec_max": "omni_spec_max", "spec_mean": "omni_spec_mean", "spec_min": "omni_spec_min", "n_spec": "spec_n"}
 
 
+def sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
                   work: Path) -> pl.DataFrame:
-    """(qid, ik14, `OMNI_CHANNELS`' columns) of `table`'s rows: omni's serve call (`casmi.omni.serve`), run in its
-    own source tree (`release`/omni.json: `src`, `ckpt`, relative to `release`) on the test's spectrum store.
+    """(qid, ik14, `OMNI_CHANNELS`' columns) of `table`'s rows: omni's own pack and read, run from its release's
+    source tree (`release`/omni.json: `src`, `ckpt` relative to `release`, `precision`, `links`) on the test's
+    spectrum store. The pack (`omni_pack.py` at the tree's top, `casmi.omni.evaluate.pack`) and the read
+    (`casmi.omni.evaluate score`) are separate processes, as omni runs them.
 
     The tree is copied beside this one (`ROOT`/src-omni) as real files: its modules find their data from their own
-    location (`casmi.cache.ROOT`, the databases, the molecule cache), which must be this run's tree, not the
-    read-only dataset the release's files link into. The card is handed over with this process's cache emptied, and
-    the call's work directory is removed once its channels are read."""
+    location (`casmi.cache.ROOT`, the databases, the molecule cache, the paths its checkpoint recorded), which must be
+    this run's tree, not the read-only dataset the release's files link into. `links` names files omni opens under
+    that tree which this tree holds elsewhere (fwd-v2 at data/models/forward.pt), each linked where omni looks once
+    its digest is checked. The card is handed over with this process's cache emptied, and the work directory (the
+    pack, ~35 kB a structure) is removed once the channels are read; the records stay in the shared cache."""
     import torch
 
-    if torch.cuda.is_initialized():  # the serve process needs the card this one has finished with
+    if torch.cuda.is_initialized():  # the omni processes need the card this one has finished with
         gc.collect()
         torch.cuda.empty_cache()
     header = json.loads((release / "omni.json").read_text())
+    for name, link in header["links"].items():
+        path, target = ROOT / name, ROOT / link["target"]
+        if sha256(target) != link["sha256"]:
+            raise ValueError(f"{target}: not the file omni reads as {name}")
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target.resolve())
+        elif sha256(path) != link["sha256"]:
+            raise ValueError(f"{path}: another file than the one omni was qualified with")
     src = ROOT / "src-omni"
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(release / header["src"], src, ignore=shutil.ignore_patterns("__pycache__"))
+    pack = work / "pack"
     work.mkdir(parents=True, exist_ok=True)
-    table.write_parquet(work / "table.parquet")
+    table.select("qid", "ik14", "smiles").write_parquet(work / "table.parquet")
     queries.select("qid", "spectra").write_parquet(work / "queries.parquet")
-    out = work / "channels.parquet"
-    subprocess.run([sys.executable, "-m", "casmi.omni.serve", "--table", work / "table.parquet",
-                    "--queries", work / "queries.parquet", "--spectra", qstore.path, "--ckpt", release / header["ckpt"],
-                    "--work", work, "--out", out, "--workers", str(workers)],
-                   check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
-    channels = pl.read_parquet(out, columns=["qid", "ik14", *OMNI_CHANNELS])
-    shutil.rmtree(work)  # its pack (~35 kB a structure) would sit beside the writer stage's; the records stay cached
+
+    def omni(*args: object) -> None:
+        subprocess.run([sys.executable, *map(str, args)], check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
+
+    omni(src / "omni_pack.py", "--table", work / "table.parquet", "--queries", work / "queries.parquet",
+         "--spectra", qstore.path, "--out", pack, "--workers", workers)
+    omni("-m", "casmi.omni.evaluate", "score", "--out", pack, "--name", "omni", "--ckpt", release / header["ckpt"],
+         "--precision", header["precision"])
+    channels = pl.read_parquet(pack / "scores/omni_channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])
+    shutil.rmtree(work)
     if channels.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError("omni returned a (qid, ik14) twice")
     channels = (channels.rename(OMNI_CHANNELS)
