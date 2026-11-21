@@ -1056,7 +1056,8 @@ ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_WRITE, ORIGIN_LIBRARY = 1, 2, 4, 8
 ORIGIN_BITS = {"catalogue": ORIGIN_CATALOGUE, "edit": ORIGIN_EDIT, "write": ORIGIN_WRITE, "library": ORIGIN_LIBRARY}
 ORIGINS = ("catalogue", "edit_product", "served_write", "library_only")
 CLEAN_EXPOSURE = ("structure", "analogue", "unseen")  # a writer that never trained on the bag's truth's spectra
-PROVENANCE_BATCH = 500  # bags per row group and per sweep of the edit products' memory maps
+PROVENANCE_SWEEP = 250  # bags per sweep of the edit products' memory maps
+PROVENANCE_BATCH = 50  # bags per row group
 PROVENANCE_SCHEMA = {
     "qid": pl.UInt32, "local": pl.String, "cat_row": pl.Int64, "ik14": pl.String, "metric_key": pl.String,
     "sid": pl.Int64, "smiles": pl.String, "group": pl.Int32, "origins": pl.UInt8, "edit_name": pl.String,
@@ -1243,11 +1244,14 @@ def _build_provenance(r, out: Path, workers: int, published: bool, metric_keys) 
         tmp = d / f"{pop}.parquet.tmp"
         writer, counts = None, []
         try:
-            for lo in range(0, max(len(qids), 1), PROVENANCE_BATCH):
-                batch = qids[lo:lo + PROVENANCE_BATCH]
-                gen = ({k[0]: v for k, v in r.generated_many(batch, exclude=0).partition_by("qid", as_dict=True).items()}
-                       if edits is not None and batch else {})
-                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), gen.get(qid), edits,
+            batches = [qids[i:i + PROVENANCE_BATCH] for i in range(0, max(len(qids), 1), PROVENANCE_BATCH)]
+            gen = {}
+            for i, batch in enumerate(batches):
+                if edits is not None and i % (PROVENANCE_SWEEP // PROVENANCE_BATCH) == 0:
+                    sweep = qids[i * PROVENANCE_BATCH:i * PROVENANCE_BATCH + PROVENANCE_SWEEP]
+                    gen = ({k[0]: v for k, v in r.generated_many(sweep, exclude=0).partition_by(
+                        "qid", as_dict=True).items()} if sweep else {})
+                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), gen.pop(qid, None), edits,
                                                  truth_metric[qid], metric_keys) for qid in batch]
                                  or [bag_provenance_empty()])
                 table = part.to_arrow()
