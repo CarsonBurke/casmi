@@ -41,7 +41,15 @@ from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
 from casmi.cache import FingerprintCache
-from casmi.chem import morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
+from casmi.chem import (
+    heavy_composition,
+    heavy_skeleton,
+    morgan_cache,
+    morgan_fingerprints,
+    own_key,
+    pack_morgan,
+    tanimoto,
+)
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
@@ -88,6 +96,43 @@ def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.nd
         for lens, peaks in ex.map(_clean_chunk, [store.path] * len(chunks), chunks):
             out.extend(np.split(peaks, np.cumsum(lens)[:-1]))
     return out
+
+
+
+def _composition_chunk(smiles: list[str]) -> list[str | None]:
+    return [heavy_composition(s) for s in smiles]
+
+
+def _skeleton_chunk(smiles: list[str]) -> list[str | None]:
+    return [heavy_skeleton(s) for s in smiles]
+
+
+def _key_chunk(smiles: list[str]) -> list[str | None]:
+    return [own_key(s) for s in smiles]
+
+
+def _tag(ex: ProcessPoolExecutor, fn, smiles: list[str], name: str) -> pl.DataFrame:
+    chunks = [smiles[i:i + 10_000] for i in range(0, len(smiles), 10_000)]
+    return pl.DataFrame({"smiles": smiles, name: [v for part in ex.map(fn, chunks) for v in part]},
+                        schema={"smiles": pl.String, name: pl.String})
+
+
+def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
+    """Per row (`qid`, `smiles`): its metric key (`casmi.chem.own_key`) where some analog structure of its query
+    (`a_qid`, `a_smiles`) has its heavy-atom skeleton (`casmi.chem.heavy_skeleton`), None elsewhere. Only such a row
+    can share a metric key with one of its query's analogs, so withholding by these keys is withholding by every row's
+    key (omni-full d343f66, where this reproduces the fully keyed table exactly). Rows are narrowed by heavy-atom
+    composition first, then by skeleton, and only the survivors are keyed: on bench v3 dev's shortlist, 20k of 1.25M
+    unique structures (the key's tautomer canonicalisation is about 12 ms a structure)."""
+    rows = pl.DataFrame({"qid": qid, "smiles": smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
+    analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
+    with _pool(workers) as ex:
+        for name, fn in (("comp", _composition_chunk), ("skel", _skeleton_chunk)):
+            tag = _tag(ex, fn, pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list(), name)
+            match = analogs.join(tag, on="smiles").select("qid", name).drop_nulls().unique()
+            rows = rows.join(tag, on="smiles").join(match, on=["qid", name], how="semi").select("qid", "smiles")
+        keyed = _tag(ex, _key_chunk, rows["smiles"].unique().to_list(), "key")
+    return smiles.to_frame("smiles").join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
 
 
 def mask_digest(usable: np.ndarray) -> str:
@@ -244,8 +289,11 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
 def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, mol_smiles: pl.DataFrame,
                     workers: int = 16, rows_per_task: int = 100_000, *, withhold_own: bool = False) -> pl.DataFrame:
     """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid. With
-    `withhold_own`, `mol_smiles` also carries each structure's `key` (its ik14) and `WITHHELD` follow: each row
-    scored against its query's analogs other than its own structure, as an unmeasured candidate would be."""
+    `withhold_own`, `mol_smiles` also carries each structure's `key` (the corpus's metric key) and `WITHHELD` follow:
+    each row scored against its query's analogs whose key differs from the row's own metric key, as an unmeasured
+    candidate would be (omni-full 17e8d11: comparing the row's standard ik14 kept the self-match of a reference spelt
+    as another tautomer). Only rows that could share a key with one of their query's analogs are keyed (`own_keys`);
+    a row RDKit cannot key withholds nothing."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
@@ -255,7 +303,9 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     qid = lf.select("qid").collect()["qid"]
     assert qid.is_sorted()
     fps = morgan_cache()
-    fp_rows = fps.rows(lf.select("smiles").collect()["smiles"], workers)
+    smiles = lf.select("smiles").collect()["smiles"]
+    fp_rows = fps.rows(smiles, workers)
+    row_key = own_keys(qid, smiles, a["qid"], a["smiles"], workers) if withhold_own else None
     # Tasks are runs of whole queries of about `rows_per_task` rows.
     starts = np.flatnonzero(np.r_[True, qid.to_numpy()[1:] != qid.to_numpy()[:-1]])
     cuts = np.unique(starts[np.minimum(np.searchsorted(starts, np.arange(0, len(qid), rows_per_task)), len(starts) - 1)])
@@ -267,7 +317,7 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
             part = lf.select("qid", "ik14").slice(int(lo), int(hi - lo)).collect()
             q = part["qid"].to_numpy()
             sel = slice(np.searchsorted(a_qid, q[0], "left"), np.searchsorted(a_qid, q[-1], "right"))
-            own = {"keys": part["ik14"].to_numpy(), "a_key": a_key[sel]} if withhold_own else {}
+            own = {"keys": row_key[lo:hi], "a_key": a_key[sel]} if withhold_own else {}
             pending.append((part.select("qid", "ik14"),
                             ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own)))
             while len(pending) > 2 * workers:  # bound what is held in memory
