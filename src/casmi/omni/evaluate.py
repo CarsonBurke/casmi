@@ -495,6 +495,15 @@ def run_config(recorded: dict) -> otrain.OConfig:
                          "its snapshot's code") from e
 
 
+def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:
+    """`network`'s config alone, with no network built (an omni checkpoint is memory-mapped, its weights unread)."""
+    if (ckpt is None) == (kin is None):
+        raise ValueError("an omni checkpoint or a rung 2 one")
+    if ckpt is not None:
+        return run_config(torch.load(ckpt, map_location="cpu", mmap=True, weights_only=False)["config"])
+    return otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
+
+
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
     """The network to read and its config: an omni run's checkpoint (its weights under its run's config), or a
     rung 2 kinetics checkpoint loaded as `KIN_NETWORK` loads it (`train.load_kinetics`); and what was loaded. An
@@ -603,17 +612,19 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
         raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
         tables[out] = (t, queries, store, spectra, raw)
-    handle = torch.cuda.graph_pool_handle()
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
+    # Before any read, so no network's scores are written beside a refusal.
+    partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
+    listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
+    if partial and listed:
+        raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
+    handle = torch.cuda.graph_pool_handle()
     for path, kin in networks:
         n0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
         net = net.to(device)
         sets, counted = {}, {}
         for out, (t, queries, store, spectra, raw) in tables.items():
-            inputs = json.loads((out / "build.json").read_text())["inputs"]
-            if cfg.readout_list and any(k.startswith("complement") for k in inputs):
-                raise ValueError(f"{out} completes another table's rows: R's list term would read a partial list")
             rs = odata.QueryReadSet(str(out), store, spectra, read_cells(t, queries), cfg.cands)
             counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
             sets[str(out)] = (rs, out / "edges.npz", raw)

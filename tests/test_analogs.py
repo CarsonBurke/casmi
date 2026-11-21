@@ -302,3 +302,7 @@ def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
     got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)
     assert got[2] == want[2] and got[5] == want[5] and got[3] is None
     assert got[0] == got[1] == analog[0] and got[4] == analog[1]
+    # A null row, and one the store holds with no key (RDKit cannot parse it), withhold nothing.
+    MetricKeys().keys(["not a smiles"])
+    got = own_keys(pl.Series([0, 0, 1]), pl.Series("smiles", [None, "not a smiles", "Oc1ccncc1"]), a_qid, a_smiles, 1)
+    assert got.tolist() == [None, None, analog[1]]

@@ -246,6 +246,8 @@ def heavy_skeleton(smiles: str) -> str | None:
     out = rw.GetMol()
     out.UpdatePropertyCache(strict=False)
     return Chem.MolToSmiles(out, canonical=True, isomericSmiles=False)
+
+
 KEY = np.dtype("S14")  # a metric key as stored: ASCII, b"" where `metric_key` gives none
 
 
