@@ -326,7 +326,8 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
                    a_key: np.ndarray | None = None) -> np.ndarray:
     """(len(qid), len(FEATURES)) analog features of rows whose structures are `fp_rows` of the Morgan
     cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0). With `keys` and
-    `a_key` (the rows' and analogs' structure keys), a row is scored without the analog of its own key."""
+    `a_key` (the rows' and analogs' structure keys), a row is scored without the analog of its own key (ana_s1, how
+    far the query's analogs can be trusted, stays the query's)."""
     idx, _, off = fps.arrays()
     fp = pack_morgan(idx, off, fp_rows)
     out = np.full((len(qid), len(FEATURES)), np.nan, np.float32)
@@ -345,6 +346,7 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
             for r in np.flatnonzero(np.isin(keys[c:e], a_key[lo:hi])):  # rows that are one of the analogs
                 other = a_key[lo:hi] != keys[c + r]
                 out[c + r] = _block_features(t[r : r + 1, other], s[other])[0] if other.any() else np.nan
+                out[c + r, 4] = s[0]  # ana_s1 stays the query's: withheld, it would mark the row that is the top analog
     return out
 
 

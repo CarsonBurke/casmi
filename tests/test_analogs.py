@@ -104,9 +104,10 @@ def test_withholding_own_scores_a_measured_candidate_as_an_unmeasured_one():
     assert full.drop("ik14").row(0) == full.drop("ik14").row(1)  # unwithheld, the same structure reads the same
     assert full["ana_max"][0] == pytest.approx(0.9) and full["ana_t1"][0] == pytest.approx(1.0)
     # Withheld, "K0" is read against analogs 2 and 1 alone, as a candidate without spectra of its own would be.
+    # ana_s1, the query's best analog similarity, is the query's for every row, or it would mark the measured one.
     rest = analog_features(cands.head(1), analogs.filter(pl.col("mol_id") != 0), mols, workers=2)
-    assert own.drop("ik14").row(0) == pytest.approx(rest.drop("ik14").row(0))
-    assert own["ana_s1"][0] == pytest.approx(0.6) and own["ana_t1"][0] < 1.0
+    assert own.drop("ik14", "ana_s1").row(0) == pytest.approx(rest.drop("ik14", "ana_s1").row(0))
+    assert own["ana_s1"][0] == pytest.approx(0.9) and own["ana_t1"][0] < 1.0
     assert own.row(1) == full.row(1)  # a row that is no analog is unchanged
 
 
