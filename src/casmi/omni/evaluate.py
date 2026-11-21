@@ -4,6 +4,7 @@ the competition's metric beside S1's sel.
 
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
     python -m casmi.omni.evaluate build --all-formulas --out data/e2s/omni/w1-all      # CPU: every formula's rows
+    python -m casmi.omni.evaluate build --all-formulas --complement data/e2s/omni/w1 --out data/e2s/omni/w1-rest
     python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
     python -m casmi.omni.evaluate degrade --source DIR --out DIR-floor01 --floor 0.01     # CPU: fewer weak peaks
     python -m casmi.omni.evaluate score --read omni=runs/omni/ladder/omni/ema_3020.pt                  # GPU
@@ -132,8 +133,22 @@ def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
     return q.select(pl.col("qid").cast(pl.UInt32), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
-def build(out: Path, workers: int = 8, all_formulas: bool = False) -> None:
-    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`)."""
+def complement(t: pl.DataFrame, q: pl.DataFrame, scored: list[Path]) -> pl.DataFrame:
+    """`t` without the rows a table of `scored` already scores through the very spectra `q` reads its query through
+    (a table built under another spectrum filter keeps its rows here, to be read again alike). Their scores join
+    this table's exactly only for a network whose row scores do not depend on the list's other rows (no R list
+    term: `score` refuses one)."""
+    for path in scored:
+        same = (pl.read_parquet(path / "queries.parquet").join(q, on="qid", suffix="_now")
+                .filter(pl.col("spectra") == pl.col("spectra_now")).select("qid"))
+        done = pl.read_parquet(path / "table.parquet", columns=[*KEYS, "ok"]).filter("ok").join(same, on="qid", how="semi")
+        t = t.join(done, on=KEYS, how="anti", maintain_order="left")
+    return t
+
+
+def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: tuple[Path, ...] = ()) -> None:
+    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`); with `scored`, its
+    `complement`."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
@@ -142,8 +157,12 @@ def build(out: Path, workers: int = 8, all_formulas: bool = False) -> None:
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
     q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
-    pack(out, t, q, spectra, fwd_cfg, {"shortlist": e2s_eval.W1_SHORT, "served": e2s_eval.SERVED,
-                                       "queries": e2s_eval.SPLIT_QUERIES}, workers)
+    inputs = {"shortlist": e2s_eval.W1_SHORT, "served": e2s_eval.SERVED, "queries": e2s_eval.SPLIT_QUERIES}
+    if scored:
+        t = complement(t, q, list(scored))
+        q = q.filter(pl.col("qid").is_in(t["qid"].unique().implode()))
+        inputs |= {f"complement{i}": path / "table.parquet" for i, path in enumerate(scored)}
+    pack(out, t, q, spectra, fwd_cfg, inputs, workers)
 
 
 def panel_answers(panel: Path) -> pl.DataFrame:
@@ -476,6 +495,15 @@ def run_config(recorded: dict) -> otrain.OConfig:
                          "its snapshot's code") from e
 
 
+def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:
+    """`network`'s config alone, with no network built (an omni checkpoint is memory-mapped, its weights unread)."""
+    if (ckpt is None) == (kin is None):
+        raise ValueError("an omni checkpoint or a rung 2 one")
+    if ckpt is not None:
+        return run_config(torch.load(ckpt, map_location="cpu", mmap=True, weights_only=False)["config"])
+    return otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
+
+
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
     """The network to read and its config: an omni run's checkpoint (its weights under its run's config), or a
     rung 2 kinetics checkpoint loaded as `KIN_NETWORK` loads it (`train.load_kinetics`); and what was loaded. An
@@ -584,8 +612,13 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
         raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
         tables[out] = (t, queries, store, spectra, raw)
-    handle = torch.cuda.graph_pool_handle()
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
+    # Before any read, so no network's scores are written beside a refusal.
+    partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
+    listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
+    if partial and listed:
+        raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
+    handle = torch.cuda.graph_pool_handle()
     for path, kin in networks:
         n0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
@@ -823,6 +856,9 @@ def main() -> None:
     ap.add_argument("--sample", type=int, default=127, help="build --roster: the other identities per query")
     ap.add_argument("--all-formulas", action="store_true",
                     help="build: every shortlist row, all formulas (with --out elsewhere than the default)")
+    ap.add_argument("--complement", type=Path, action="append", default=[],
+                    help="build --all-formulas: leave out the rows this table scores through the same spectra "
+                         "(repeatable; their scores complete the read)")
     ap.add_argument("--source", type=Path, help="degrade: the build whose spectra --out reads degraded")
     ap.add_argument("--floor", type=float, help="degrade: drop peaks under this fraction of the base peak")
     ap.add_argument("--cap", type=int, help="degrade: keep each spectrum's strongest peaks, at most this many")
@@ -856,7 +892,9 @@ def main() -> None:
         else:
             if args.all_formulas and args.out == OUT:
                 ap.error("an all-formula table goes elsewhere than the truth-formula one (--out)")
-            build(args.out, args.workers, args.all_formulas)
+            if args.complement and not args.all_formulas:
+                ap.error("--complement completes an --all-formulas table")
+            build(args.out, args.workers, args.all_formulas, tuple(args.complement))
     elif args.stage == "degrade":
         if args.source is None or args.out == OUT:
             ap.error("degrade reads --source into a new --out")
