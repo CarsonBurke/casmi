@@ -123,13 +123,25 @@ def main() -> None:
         p.add_argument(f"--{name}", required=True, type=Path)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 7))
     p.add_argument("--fit-budget", type=float, default=32.5, help="forward fit review threshold in leased GPU-minutes")
+    p.add_argument("--fit-only", action="store_true", help="prepare the selected guarded forward checkpoint")
     a = p.parse_args()
     for key, value in vars(a).items():
         if isinstance(value, Path):
             setattr(a, key, value.resolve())
     history = a.work / "forward-leases"
     with locked(history / "controller.lock"):
-        run(a, history)
+        if a.fit_only:
+            history.mkdir(parents=True, exist_ok=True)
+            leased = fit_forward(a, history)
+            receipt.write(history / "complete.json", {
+                "inputs": receipt.file_digest(a.prepared / "manifest.json"),
+                "checkpoint": receipt.file_digest(a.run / "best.pt"),
+                "run": str(a.run),
+                "status": json.loads((a.run / "run_state.json").read_text()),
+                "leased_gpu_s": leased,
+            })
+        else:
+            run(a, history)
 
 
 if __name__ == "__main__":
