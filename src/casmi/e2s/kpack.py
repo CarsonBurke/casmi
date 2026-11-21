@@ -852,8 +852,9 @@ class RaggedCollator:
 class CountCollator:
     """Instances -> one `CountShape` buffer, as `RaggedCollator` writes the same columns (molecules in arrival order,
     spectra ascending, compact arrays written up to their counts and the small ones zeroed past them): per molecule
-    its formula table, per distinct spectrum its conditions and peaks' m/z. Raises `BatchOverflow` if they do not
-    fit (never for a batch `pack_instances` packed for the shape's `ragged`)."""
+    its formula table, per distinct spectrum its conditions and peaks' m/z. Raises `BatchOverflow` if these columns
+    do not fit (never for a batch `pack_instances` packed for the shape's `ragged`); the columns it does not carry go
+    unchecked."""
 
     SMALL = ("n", "m_formulas", "s_peaks", "i_mol", "i_spec")
 

@@ -5,11 +5,12 @@ rung 2's kgroups.npz, member rows against all their spectra, few molecules a bat
 data/e2s/omni/w1/edges.npz, is the other regime, about a molecule an instance), over `--dir`'s packed/ and spectra/,
 so every count is checked against that file exactly.
 
-  host   one process, the same batches through each collator in turn, A B A B (each way read on its second turn,
-         both on the same page cache): buffer bytes (what the host-to-device copy moves), payload bytes (what the
-         collator gathers: rows written up to their counts), CPU-s, wall, minor and major faults
-  pass   `ktrain.count_pass` end to end each way, `--workers` loader workers: rate, mismatches against the
-         reference, widest window (trimmed windows are asserted zero inside)
+  host   the same batches through each collator, A B A B, each turn in a fresh fork as a loader worker collates
+         (each way read on its second turn): buffer bytes (what the pinning and host-to-device copies move), payload
+         bytes (what the collator gathers: rows written up to their counts), CPU-s, wall, minor and major faults
+  pass   `ktrain.count_pass` end to end, A B A B (the second turn read, compiles and caches warm for both),
+         `--workers` loader workers: rate, mismatches against the reference on every turn, widest window
+         (trimmed windows are asserted zero inside)
 
   python tests/benchmark_count_collator.py --stages host --out data/tmp/.../host.json            (CPU, nice 19)
   python tests/benchmark_count_collator.py --stages pass --out data/tmp/.../pass.json            (mlq: GPU)
@@ -57,32 +58,46 @@ def payload(col, i_mol: np.ndarray, i_spec: np.ndarray) -> int:
     return big + small
 
 
+def _collate_all(col, i_mol, i_spec, starts, ends, q) -> None:
+    """One measurement in a fresh fork, as a DataLoader worker collates: the store's shared maps fault in anew (a
+    fork copies no page tables of shared file mappings), and every batch is a new buffer (`CountBatches` passes no
+    `out`)."""
+    r0, c0, t0 = resource.getrusage(resource.RUSAGE_SELF), time.process_time(), time.perf_counter()
+    for a, e in zip(starts, ends, strict=True):
+        col(i_mol[a:e], i_spec[a:e])
+    wall, cpu, r1 = time.perf_counter() - t0, time.process_time() - c0, resource.getrusage(resource.RUSAGE_SELF)
+    q.put({"cpu_s": cpu, "wall_s": wall, "minor_faults": r1.ru_minflt - r0.ru_minflt,
+           "major_faults": r1.ru_majflt - r0.ru_majflt})
+
+
 def host(collators: dict, i_mol, i_spec, starts, ends, turns: int = 2) -> dict:
+    """Each collator over the same batches, A B A B, each turn in a fresh fork (`_collate_all`); the last turn
+    recorded, both then on the page cache the earlier turns left. Faults include each new buffer's first touch."""
+    import multiprocessing as mp
+
+    ctx = mp.get_context("fork")
     out = {}
     for turn in range(turns):
         for name, col in collators.items():
-            buf = np.empty(col.nbytes, np.uint8)
-            r0, c0, t0 = resource.getrusage(resource.RUSAGE_SELF), time.process_time(), time.perf_counter()
-            n = gathered = 0
-            for a, e in zip(starts, ends, strict=True):
-                col(i_mol[a:e], i_spec[a:e], buf)
-                n += e - a
-            wall, cpu, r1 = time.perf_counter() - t0, time.process_time() - c0, resource.getrusage(resource.RUSAGE_SELF)
+            q = ctx.Queue()
+            proc = ctx.Process(target=_collate_all, args=(col, i_mol, i_spec, starts, ends, q))
+            proc.start()
+            r = q.get()
+            proc.join()
             if turn == turns - 1:
+                n = int((ends - starts).sum())
                 gathered = sum(payload(col, i_mol[a:e], i_spec[a:e]) for a, e in zip(starts, ends, strict=True))
-                out[name] = {"batches": len(ends), "instances": int(n), "buffer_bytes": col.nbytes,
-                             "payload_bytes_per_batch": gathered / len(ends), "cpu_s": cpu, "wall_s": wall,
-                             "instances_per_cpu_s": n / cpu, "minor_faults": r1.ru_minflt - r0.ru_minflt,
-                             "major_faults": r1.ru_majflt - r0.ru_majflt}
+                out[name] = r | {"batches": len(ends), "instances": n, "buffer_bytes": col.nbytes,
+                                 "payload_bytes_per_batch": gathered / len(ends), "instances_per_cpu_s": n / r["cpu_s"]}
     a, b = out["ragged"], out["count"]
-    out["ratio"] = {"buffer_bytes": a["buffer_bytes"] / b["buffer_bytes"],
-                    "payload_bytes": a["payload_bytes_per_batch"] / b["payload_bytes_per_batch"],
-                    "cpu_s": a["cpu_s"] / b["cpu_s"],
-                    "minor_faults": a["minor_faults"] / max(b["minor_faults"], 1)}
+    out["ratio"] = {k: a[k] / max(b[k], 1e-9) for k in ("buffer_bytes", "payload_bytes_per_batch", "cpu_s", "wall_s",
+                                                         "minor_faults")}
     return out
 
 
-def passes(shapes: dict, collators: dict, i_mol, i_spec, ends, want, workers: int, log) -> dict:
+def passes(shapes: dict, collators: dict, i_mol, i_spec, ends, want, workers: int, log, turns: int = 2) -> dict:
+    """`ktrain.count_pass` each way, A B A B (the first turns pay compiles and the cold page cache; the last is
+    recorded); every turn's counts are checked against the reference."""
     import torch
     from torch.utils.data import DataLoader
 
@@ -93,19 +108,24 @@ def passes(shapes: dict, collators: dict, i_mol, i_spec, ends, want, workers: in
     use_expandable_segments()
     iso = isotope_counter(torch.device("cuda"))
     out = {}
-    for name, col in collators.items():
-        loader = DataLoader(ktrain.CountBatches(i_mol, i_spec, ends, col), batch_size=None, num_workers=workers,
-                            pin_memory=True, prefetch_factor=4 if workers else None)
-        r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-        t = time.perf_counter()
-        edges, widest = ktrain.count_pass(shapes[name], loader, len(i_mol), log, name, lambda v: iso)
-        dt = time.perf_counter() - t
-        r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-        out[name] = {"seconds": dt, "instances_per_s": len(i_mol) / dt, "widest": widest,
-                     "mismatches": int((edges != want).sum()), "edges_total": int(edges.sum()),
-                     "workers_cpu_s": (r1.ru_utime + r1.ru_stime) - (r0.ru_utime + r0.ru_stime)}
-        log(json.dumps({name: out[name]}))
+    for turn in range(turns):
+        for name, col in collators.items():
+            loader = DataLoader(ktrain.CountBatches(i_mol, i_spec, ends, col), batch_size=None, num_workers=workers,
+                                pin_memory=True, prefetch_factor=4 if workers else None)
+            r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            t = time.perf_counter()
+            edges, widest = ktrain.count_pass(shapes[name], loader, len(i_mol), log, name, lambda v: iso)
+            dt = time.perf_counter() - t
+            r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            r = {"turn": turn, "seconds": dt, "instances_per_s": len(i_mol) / dt, "widest": widest,
+                 "mismatches": int((edges != want).sum()), "edges_total": int(edges.sum()),
+                 "workers_cpu_s": (r1.ru_utime + r1.ru_stime) - (r0.ru_utime + r0.ru_stime)}
+            log(json.dumps({name: r}))
+            out.setdefault("turns", []).append({name: r})
+            if turn == turns - 1:
+                out[name] = r
     out["speedup"] = out["ragged"]["seconds"] / out["count"]["seconds"]
+    out["mismatches_any_turn"] = sum(r[k]["mismatches"] for r in out["turns"] for k in r)
     return out
 
 

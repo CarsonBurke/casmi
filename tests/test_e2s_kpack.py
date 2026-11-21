@@ -223,7 +223,6 @@ def test_count_edges_per_instance(packed):
         assert 0 < widest.item() <= 16 and trimmed.item() == 0
 
 
-
 def test_count_batch_matches_the_ragged_batch(packed):
     """A `CountShape` batch of the same instances: `count_rows` gives `expand`'s matching fields bitwise (what the
     isotope and lattice rows read too), so the same counts, from a fraction of the bytes."""
