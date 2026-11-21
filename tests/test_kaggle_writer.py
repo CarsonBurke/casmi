@@ -373,9 +373,9 @@ def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_ne
         child.kill()
     """))
     bootstrap.TREE.mkdir(parents=True)
-    def verify(root):
+    def verify(root, what):
         if case == "unverified":
-            raise ValueError("writer release: SHA256 mismatch for t4_qualification.py")
+            raise ValueError(f"{what}: SHA256 mismatch for t4_qualification.py")
 
     monkeypatch.setattr(bootstrap, "verify", verify)
     if case == "late":

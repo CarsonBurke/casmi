@@ -64,16 +64,16 @@ def find(name: str, required: bool = True) -> Path | None:
     return Path(hits[0]) if hits else None
 
 
-def verify(root: Path) -> None:
-    """The writer release's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
+def verify(root: Path, what: str = "writer release") -> None:
+    """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
     expected = json.loads((root / "casmi-release.json").read_text())["files"]
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
     if actual != set(expected):
-        raise ValueError(f"writer release mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
+        raise ValueError(f"{what} mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
     for name, receipt in expected.items():
         with (root / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["sha256"]:
-                raise ValueError(f"writer release: SHA256 mismatch for {name}")
+                raise ValueError(f"{what}: SHA256 mismatch for {name}")
 
 
 def stamp(what: str) -> None:
@@ -149,7 +149,7 @@ def qualify(rerun: bool) -> None:
         if (spec := find(QUALIFICATION, required=False)) is None:
             return
         bundle = spec.parent
-        verify(bundle)
+        verify(bundle, "T4 qualification bundle")
     except (OSError, ValueError) as error:
         stamp(f"T4 serving qualification skipped: its bundle does not verify ({error}); the submission stands")
         return
