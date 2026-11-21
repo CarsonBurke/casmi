@@ -22605,3 +22605,10 @@ datasets mounted as Kaggle mounts them, fresh tree, `taskset` 4 CPUs, 16 GB cap,
   upstream, in the commit after dda7696; behaviour is unchanged. The semantic fix (metric_key(candidate) vs key) comes
   with the next refit, S2o-nbL + C2Q if it passes its decision rule, together with a fresh hand-off and new parity.
   Our overlay's copy of the docstring picks up the new wording at the next restage.
+- Serving check for writer's read A, on the staged bundles:
+  - The overlay's `casmi.submit` hands `top_answers` the score above_shortlist(stage 1, top, S2o-nbL booster mean).
+    It applies no critic fusion, since the overlay has no `data/models/critic.pt`, and no 2q.
+  - `w1.py` passes that score to the stage as `--ranked`, together with the four FLAGS columns, and the stage fuses 2q
+    itself.
+  - 22546's ranked.parquet has all four FLAGS columns (253,660 rows).
+  - So the kernel serves read A as writer specified, with no code change.
