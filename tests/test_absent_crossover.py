@@ -92,3 +92,28 @@ def test_metric_dedupe_drops_listed_and_repeated_tautomers():
     kept, report = _metric_dedupe(props, catalogue, workers=1)
     assert kept.select("qid", "smiles").rows() == [(1, hp), (1, "CCO")]
     assert report["listed_dropped"] == 1 and report["repeat_dropped"] == 1
+
+
+def test_reach_ranks_truth_among_proposals(tmp_path, monkeypatch):
+    import polars as pl
+
+    import casmi.absent.crossover as x
+
+    monkeypatch.setattr(x, "NOVEL", tmp_path)
+    pl.DataFrame({"qid": [1, 2], "pool": ["z_np", "z_other"], "clean": [True, True]}).cast({"qid": pl.UInt32}).write_parquet(
+        tmp_path / "truths.parquet")
+    smiles = ["CCO", "CCCO", "CCCCO", "CCN"]
+    keys = [_ik14(s) for s in smiles]
+    table = pl.DataFrame({"qid": [1, 1, 1, 2], "ik14": keys, "is_true": [False, False, True, False]}).cast({"qid": pl.UInt32})
+    (tmp_path / "cands_5").mkdir()
+    table.write_parquet(tmp_path / "cands_5" / "table.parquet")
+    (tmp_path / "a_5" / "scores").mkdir(parents=True)
+    for name, v in (("writer_canon", [3.0, 2.0, 1.0, 0.0]), ("writer_pmi", [0.0, 1.0, 2.0, 0.0])):
+        table.select("qid", "ik14", score=pl.Series(v)).write_parquet(tmp_path / "a_5" / "scores" / f"{name}.parquet")
+    table.select("qid", "ik14", smiles=pl.Series(smiles), source=pl.Series(["draw", "cross", "cross", "draw"]),
+                 rank=pl.Series([1, 1, 2, 1], dtype=pl.UInt32)).write_parquet(tmp_path / "proposals_5.parquet")
+    monkeypatch.setattr(x, "_metric_dedupe", lambda p, c: (p, {}))
+    res = x.reach(tmp_path, 5)
+    per = pl.read_parquet(tmp_path / "reach_5.parquet").sort("qid")
+    assert per["X_canon"].to_list() == [3, None] and per["X_pmi"].to_list() == [1, None]
+    assert res["clean z"]["X_pmi"]["@1"] == .5 and res["clean z"]["direct (truth among A's draws)"] == 0.0

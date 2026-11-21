@@ -381,9 +381,56 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
     return res
 
 
+REACH_K = (1, 10, 25, 128, 512)
+
+
+def reach(out: Path, n: int) -> dict:
+    """Step 1, A alone: is the truth among each query's best k proposals when draws and crossover products are
+    ranked together by A's teacher-forced score (canon) or its spectral part (pmi), against the draws ranked alone
+    and A's direct rate (the truth among its distinct draws at all)? Each query's best `TOP` per score are keyed by
+    metric key first (`_metric_dedupe`, catalogue left out: within proposals only)."""
+    q = (pl.read_parquet(NOVEL / "truths.parquet").filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
+         .select("qid", "pool"))
+    pt = pl.read_parquet(out / f"cands_{n}" / "table.parquet", columns=["qid", "ik14", "is_true"])
+    props = pt
+    for name, col in (("writer_canon", "canon"), ("writer_pmi", "pmi")):
+        a = pl.read_parquet(out / f"a_{n}" / "scores" / f"{name}.parquet", columns=["qid", "ik14", "score"])
+        assert a.height == pt.height and (a["ik14"] == pt["ik14"]).all() and (a["qid"] == pt["qid"]).all(), name
+        props = props.with_columns(a["score"].fill_nan(None).alias(col))
+    props = props.join(pl.read_parquet(out / f"proposals_{n}.parquet", columns=["qid", "ik14", "source", "rank", "smiles"]),
+                       on=["qid", "ik14"], maintain_order="left").with_columns(F=pl.lit(0.0))
+    props, dedupe = _metric_dedupe(props, pl.DataFrame(schema={"qid": pl.UInt32, "ik14": pl.String}))
+    per = q.join(props.filter("is_true").group_by("qid").agg(truth_source=pl.col("source").min()), on="qid",
+                 how="left", maintain_order="left")
+    for arm, rows in (("D", props.filter(pl.col("source") == "draw")), ("X", props)):
+        for col in ("canon", "pmi"):
+            # the truth's rank among the arm's proposals by the score; ties count half (null scores last)
+            r = (rows.with_columns(s=pl.col(col).fill_null(-np.inf)).join(
+                rows.filter("is_true").select("qid", ts=pl.col(col).fill_null(-np.inf)), on="qid")
+                .group_by("qid").agg(rank=1 + (pl.col("s") > pl.col("ts")).sum()
+                                     + ((pl.col("s") == pl.col("ts")) & ~pl.col("is_true")).sum() / 2))
+            per = per.join(r.rename({"rank": f"{arm}_{col}"}), on="qid", how="left", maintain_order="left")
+    per.write_parquet(out / f"reach_{n}.parquet")
+    res: dict = {"n": n, "queries": per.height, "dedupe": dedupe}
+    pool = per["pool"].to_numpy()
+    for cell, m in (("clean z", np.ones(len(pool), bool)), ("z_np", pool == "z_np"), ("z_other", pool == "z_other")):
+        part = per.filter(pl.Series(m))
+        r = {"direct (truth among A's draws)": float((part["truth_source"] == "draw").fill_null(False).mean()),
+             "proposed (draws or crossover)": float(part["truth_source"].is_not_null().mean())}
+        for c in ("D_canon", "D_pmi", "X_canon", "X_pmi"):
+            r[c] = {f"@{k}": float((part[c] <= k).fill_null(False).mean()) for k in REACH_K}
+        x = part.filter(pl.col("truth_source") == "cross")
+        r["crossover truths"] = {"n": x.height, **{c: {f"@{k}": (x[c] <= k).mean() for k in (25, 128, 512)}
+                                                  for c in ("X_canon", "X_pmi")},
+                                 "median rank canon": x["X_canon"].median(), "median rank pmi": x["X_pmi"].median()}
+        res[cell] = r
+    (out / f"reach_{n}.json").write_text(json.dumps(res, indent=1, default=str) + "\n")
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("build", "cap", "read"))
+    ap.add_argument("stage", choices=("build", "cap", "reach", "read"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--max-cands", type=int, default=20000)
     ap.add_argument("--n", type=int, help="cap, read: crossover products kept per query")
@@ -394,6 +441,8 @@ def main() -> None:
         res = build(args.out, args.max_cands, args.workers, not args.all)
     elif args.stage == "cap":
         res = cap(args.out, args.n)
+    elif args.stage == "reach":
+        res = reach(args.out, args.n)
     else:
         res = read(args.out, args.n)
     print(json.dumps(res, indent=1, default=str))

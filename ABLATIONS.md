@@ -21796,6 +21796,21 @@ Predictions (P14):
   Offset 0 beats proposals last from P of about .3-.5.
 - At P = .5 the held mixture under X beats D by at least +.005.
 
+**Two GPU steps (lead, ideation triage (a)4: score the recombinations with A and read reach@128/@512 against
+direct .180).**
+- Step 1, A only, about 6-7 GPU-min. `crossover reach` ranks each query's draws and crossover products together
+  by A canon and by A pmi, and reads reach@{1,10,25,128,512} against the draws ranked alone and against A's direct
+  rate.
+  - Only each query's best 32 proposals per score are keyed by metric key. Below rank 32 a tautomer duplicate
+    can add a place.
+- Step 2, F, about 12-18 GPU-min. Run after step 1's numbers: it is the placement read above.
+- Predictions (P15):
+  - Reach@512 by A canon .22-.25 (ceiling .278).
+  - Reach@128 .18-.21.
+  - The .74 was among a median 56 rejoins of the true pieces; here the truth competes with thousands of joins
+    of all pieces.
+  - A pmi beats A canon on crossover-only truths (A's structure prior reads RR .075 on clean-z truths in K1).
+
 What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
 against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
 
