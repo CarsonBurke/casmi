@@ -23065,83 +23065,94 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL ou
 
 ### 2026-11-21 · omni-full: c2's q and familiarity on base-failed queries · results
 
-Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL out of fold, without + 2q. Failed means base RR < 1. Population: truth on the shortlist (pub C2 769, of which 239 failed; np C2 113, 21 failed; e180 C2 517, 65 failed). Rival = base's top non-truth key. "Unexposed" pools catalogued and generated rivals. Intervals are 95% query bootstraps. Script `data/tmp/omnifull_20261120/c2fam.py`, outputs `c2fam/{queries.parquet, report.json}`, log `c2fam.log`. Every channel orients higher = truth on these queries.
+Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL out of fold, without + 2q. Failed means base RR < 1.
+- Population: truth on the shortlist (pub C2 769, 239 failed; np C2 113, 21 failed; e180 C2 517, 65 failed).
+- Rival = base's top non-truth key. Intervals are 95% query bootstraps. Every channel orients higher = truth.
+- Script `data/tmp/omnifull_20261120/c2fam.py` (v2 after red team), outputs `c2fam/{queries.parquet, report.json}`, log `c2fam.log`; v1's report kept as `report_v1.json`.
+- Rival kinds:
+  - exposed: a c2 training molecule;
+  - library_unexposed: has a library reference but c2 never trained on it, added in v2 after red team;
+  - catalogued: in a catalogue, no library reference;
+  - generated.
 
-**M1-M3: who prefers the rival over the truth**, failed queries (pub C2; np C2 alongside):
+**Who prefers the rival over the truth, pub C2:**
 
-| rival kind (n pub / np) | c2_q | omni_total | fwd_ll | c2_pmi* | c2_prior* | ΔRR from + 2q |
-|---|---|---|---|---|---|---|
-| exposed (57 / 8) | .61 [.49, .74] / .50 | .74 / .63 | .61 / .63 | .59 / .88 | .59 / .13 | +.050 [-.006, +.109] / +.02 |
-| catalogued, unexposed (149 / 8) | .46 / .13 | .72 / .88 | .75 / .63 | .48 / .43 | .50 / .00 | +.115 [+.076, +.154] / +.14 |
-| generated (33 / 5) | .18 / .00 | 1.00 / 1.00 | .94 / .80 | .60 / .80 | .17 / .00 | +.185 [+.076, +.288] / +.40 |
-| gap, exposed - unexposed | **+.20 [+.05, +.35]** / +.42 [+.05, +.75] | -.03 / -.30 | -.17 / -.07 | +.08 / +.26 | +.13 / +.05 | |
-
-\* on rows where both the rival and the truth carry them (the predicted formula's).
-
-- Solved queries' runner-up, gap in c2_q: pub +.29 [+.18, +.41], np +.36 [+.11, +.63], e180 +.22 [+.09, +.35]. omni's gap on the same rows is -.12, -.34 and -.03.
-- e180 C2 failed: c2_q gap -.06 [-.39, +.29], on 9 exposed rivals.
-
-**M4: c2_q's per-row offset.** Within-query z of c2_q, over every C2 non-truth key with a Tanimoto to the truth. Regressors: omni z, fwd_ll z, Tanimoto, exposed, catalogued-only. Query-cluster bootstrap with 200 draws.
-
-| pool (rows, exposed rows) | exposed | catalogued, unexposed | exposure beyond catalogue | Tanimoto | omni z |
+| rival kind (failed n / solved n) | c2_q, failed | c2_q, solved | omni_total, failed | ΔRR from + 2q, failed | base RR, failed |
 |---|---|---|---|---|---|
-| pub (260,343; 3,442) | **+.91 [+.85, +.96]** | +.37 [+.34, +.39] | +.54 | +.65 | +.12 |
-| np (40,964; 538) | +.87 [+.76, +1.01] | +.40 [+.34, +.47] | +.47 | +1.20 | +.16 |
-| e180 (148,070; 4,857) | +.43 [+.40, +.47] | +.30 [+.27, +.32] | +.14 | +2.72 | .00 |
+| exposed (57 / 69) | .61 [.49, .74] | .43 | .74 | +.050 [-.005, +.105] | .31 |
+| library_unexposed (6 / 8) | .83 [.50, 1.00] | .38 | .83 | +.05 | .33 |
+| catalogued (143 / 239) | .45 | .20 | .71 | +.118 [+.081, +.157] | .29 |
+| generated (33 / 214) | .18 | .07 | 1.00 | +.185 [+.084, +.292] | .22 |
+
+Gaps in c2_q's preference (pub C2):
+
+| contrast | failed | solved | failed, rival Tanimoto ≥ .6 / < .6 |
+|---|---|---|---|
+| exposed - all unexposed (registered) | **+.20 [+.06, +.34]** | +.29 [+.18, +.41] | +.36 / +.06 |
+| exposed - catalogued | +.17 [+.02, +.32] | +.23 [+.11, +.36] | +.34 / .00 |
+| library (any) - catalogued | +.19 [+.04, +.32] | +.23 [+.10, +.35] | +.35 / +.02 |
+| exposed - library_unexposed | -.22 [-.47, +.15] | +.06 [-.29, +.41] | |
+
+- omni's gap on the registered contrast: failed -.03 [-.16, +.09], solved -.12.
+- np C2, registered contrast: c2_q +.42 [+.05, +.80] on 8 exposed rivals, omni -.30. Solved: c2_q +.36, omni -.34.
+- e180 C2: failed -.06 [-.39, +.29] on 9 exposed rivals, uninformative. Solved +.22 [+.10, +.37].
+
+**M3, matched rows** (both the rival and the truth carry c2_pmi/c2_prior, i.e. the predicted formula's rows; c2_q re-read on the same rows), pub C2, registered contrast:
+- failed: c2_q +.19, c2_pmi +.09 (ratio .49), c2_prior +.15 [+.00, +.30];
+- solved: c2_q +.31, c2_pmi +.19 (.61), c2_prior +.24.
+
+**M4: c2_q's per-row offset, within-query SD.** Rows: every C2 non-truth key with a Tanimoto from `c2tables/v1/eval`. Query-cluster bootstrap with 200 draws.
+
+| spec | pub | np | e180 |
+|---|---|---|---|
+| registered: z omni, z fwd_ll, z Tanimoto + exposed | **+.73 [+.68, +.78]** | +.64 [+.53, +.77] | +.24 [+.21, +.26] |
+| kinds, reference generated: exposed | +.85 [+.79, +.90] | +.73 [+.61, +.87] | +.36 [+.33, +.39] |
+| same: library_unexposed | **+.86 [+.68, 1.00]** (195 rows) | +.46 [-.06, +.86] (31) | +.47 [+.34, +.60] (109) |
+| same: catalogued, no library | +.31 | +.27 | +.23 |
+| library rows only: exposed vs library_unexposed | **-.00 [-.14, +.18]** | +.26 [-.12, +.69] | -.10 [-.25, +.05] |
+| kinds + library × raw Tanimoto: the interaction | +.87 [+.74, 1.02] | +.93 | -.19 |
+
+- Tanimoto coverage is not random: 73% of exposed, 56% of catalogued and 42% of library_unexposed pub rows carry one. The registered Morgan fallback for the rest was not built.
+
+**The selection behind the earlier 92%** (pub C2; c2_q's preference for a library rival / for other rivals):
+
+| rival chosen by | failure by | library rival | other |
+|---|---|---|---|
+| base | base | .64 (63) | .40 (176) |
+| base | + 2q | .78 | .53 |
+| + 2q | base | .80 | .54 |
+| + 2q | + 2q | .90 (82) | .71 (149) |
 
 **Against the registration:**
 - M1, pub C2 failed:
   - exposed .61, below .85-.95 (miss);
-  - unexposed .40 (catalogued .46, generated .18), below .60-.75 (miss);
+  - unexposed .41, below .60-.75 (miss);
   - gap +.20, at least +.15 (hit).
-  - np gap +.42, at least +.15 (hit, on 8 exposed rivals). e180 -.06, at most +.10 (hit).
-- M1 control: the solved runner-up gap is at least +.10 on all three pools (hit). It is familiarity, not a selection effect of failing.
-- M2: omni's gap within ±.05 holds on pub (-.03, hit) but not on np (-.30 [-.67, +.03], miss): there omni leans *away* from exposed rivals. The c2-specific excess is +.23 on pub and +.72 on np, at least +.10 (hit).
-- M3: c2_pmi's gap is .39 of c2_q's on pub failed (+.08 against +.20) and .59 on solved (+.17 against +.29). Prediction at least half: miss on failed, hit on solved. c2_prior carries a comparable gap (+.13, +.22). The familiarity sits in both halves of c2, not mainly in the spectrum-conditioned read. Caveat: pmi and prior exist only on the predicted formula's rows, so this population is a subset of c2_q's.
-- M4: pub +.91 and np +.87, above the registered +.3 to +.8 (miss, too large). e180 +.43 is smaller (hit).
-- M5: + 2q gives at least +.05 where the rival is unexposed (catalogued +.115, generated +.185: hit). Where it is exposed it gives +.050 [-.006, +.109], against at most +.02 registered: a miss on the point, though the interval covers it.
-- The reading rule holds on both conditions (excess ≥ +.10, offset ≥ +.3), so c2's familiarity is real and specific.
+  - np gap +.42, at least +.15 (hit, on 8 rivals). e180 -.06, at most +.10 (hit on the point, uninformative on 9 rivals).
+- M1 control: the solved gap is at least +.10 on all three pools (hit).
+- M2:
+  - omni within ±.05 on pub (-.03, hit), not on np (-.30, miss, 8 rivals).
+  - Excess at least +.10: pub +.23, np +.72 (hit). np's excess is mostly omni leaning away.
+- M3: c2_pmi at least half of c2_q's gap: failed .49 (miss, just), solved .61 (hit). The prior half carries as much.
+- M4 on the registered spec: pub +.73 and np +.64, inside +.3 to +.8, and e180 +.24, smaller. A hit on all three. v1 of this entry scored M4 on an unregistered spec (with a catalogued term, raw Tanimoto) and called it a miss; withdrawn.
+- M5: unexposed ≥ +.05 (hit). Exposed +.050 against ≤ +.02 (miss on the point, interval covers it). The order is not resolved: exposed and catalogued intervals overlap, and generated-rival failures sit lower (base RR .22 against .29-.31), so they have more room.
+- Reading rule: excess ≥ +.10 and offset ≥ +.3, so the preference is real and c2-specific. **But its registered interpretation, familiarity from training exposure, is wrong.**
 
-**Reading.**
-- The 92% from the S2o-nb read was a selection effect. That read conditioned on failing *after* + 2q, which keeps exactly the queries where c2_q sided with the rival. Measured on the base before fusion, c2_q prefers an exposed rival in 61% of pub C2 failures. That is +.20 more than for an unexposed rival, with omni showing no such lean (-.03).
-- Per row:
-  - c2_q rates a c2 training molecule +.9 within-query SD higher than an uncatalogued candidate of equal omni, fwd and Tanimoto evidence, on pub and np.
-  - About .4 SD of that is being catalogued at all. c2's prior trained on the catalogue as text, so it rewards catalogued structures. On the board that also favours the truth: C1/C2 truths are catalogued, and generated rivals are not.
-  - The other ~.5 SD is spectrum exposure. On bench it marks a rival every time, because no query truth trained.
-  - On e180 the exposure-beyond-catalogue part is only +.14: e180 acquisition is unlike the public libraries c2 trained on.
-- What + 2q does on failed queries follows the same order. It rescues generated-rival failures (+.19), then catalogued (+.12), and helps least against exposed rivals (+.05). Fusing c2 is weakest exactly where the rival is a molecule c2 saw.
-- Design constraint (no design run here, per the lead):
-  - An exposure discount fitted on bench is guaranteed to look good, since every exposed row is a rival. On the board, hidden C1 truths are exposed, so it costs C1 by an amount bench cannot measure.
-  - A fix has to be either guard-clean by construction or priced against the board's C1 share (a = .20-.27). Candidates:
-    - (a) Retrain c2 under the held exclusion with library molecules withheld per fold, a guard-clean q. GPU.
-    - (b) A discount of about .5 SD on exposure beyond catalogue, applied to C2-like queries through the regime layer's P(C2). It inherits the regime gate's identifiability wall.
-    - (c) A C1 proxy for its cost: c2's read of training molecules on a fresh acquisition (kgroups members' second library), measured before anything ships.
+**Reading (corrected after red team).**
+- c2_q prefers *library* molecules, not the molecules it trained on.
+  - Library molecules c2 never saw get the same offset as its training molecules: pub +.86 against +.85, e180 +.47 against +.36.
+  - Within library rows, training exposure adds nothing: pub -.00 [-.14, +.18].
+  - So it is not memorised spectra. It is something library compounds share: a structure type (commercially available, well-characterised standards) that c2's prior and conditional read both favour. c2_prior carries the gap without any spectrum.
+  - That is a hypothesis. The library-vs-catalogue difference has not been decomposed into structural features.
+- The preference is concentrated in near analogues. On pub failed, the library-vs-catalogue gap is +.35 where the rival's Tanimoto to the truth is ≥ .6, and about 0 below. M4's library × Tanimoto interaction is +.87 on pub and +.93 on np.
+  - So c2 does not prefer library molecules in general. It prefers a library molecule over a close unmeasured relative, which is exactly the C2 case: the truth an unmeasured catalogue neighbour of a measured compound.
+  - On e180 the interaction is -.19.
+- The 92% of the S2o-nb read came from two selections, not one. The rival was chosen by the + 2q score, which contains c2_q, and failure was read after + 2q. Each alone takes .64 to about .80. Measured on the base, c2_q prefers a library rival in 64% of pub C2 failures, against 40% for other rivals.
+- + 2q rescues generated- and catalogued-rival failures (+.19, +.12) and helps least against library rivals (+.05). The ordering is not resolved.
+- Design consequence, which changes v1's:
+  - The preference is library-ness, and bench C1 truths are library molecules (unexposed, since the pack holds out query keys). A library-aware treatment of c2_q is therefore *not* a bench artifact. Its C1 cost is measurable on bench, as with the analogue self-match.
+  - This is the analogue self-match's shape again: evidence that is right for C1 (truth measured) and wrong for C2 (rival measured), entering through + 2q outside the ranker, where nothing can condition it on the candidate being a library row near the truth.
+  - The natural first design reads c2_q inside the ranker with in_library and the Tanimoto-free proxies it already has (S2o-nbL + C2Q, against S2o-nbL + 2q), judged on np/pub C2 and C1 under the board mix. The regime gate's identifiability wall applies, so the C1 cost is the number to watch.
+  - Not run, per the lead.
 
-**Host cost.** CPU only: wall 17 s, 27 CPU-s, peak RSS 1.6 GB, read 0.47 GB. GPU: none.
-
-**Addendum, pre-registered before fitting (red team: does "GUID is the prior route" hold?).** Two arms on the base network: N1-gp = INV + PRIOR + FORM, N1-p = INV + GUID + PRIOR + FORM. GUID's increment over PRIOR, N1-p - N1-gp, is the part of stage 1's judgment that guided generation carries and the explicit prior does not.
-- Prediction, np C2: N1-gp .60-.75, within .07 of N1 (.672); N1-p - N1-gp between .00 and +.08.
-- Prediction, e180 C2: N1-p - N1-gp between +.05 and +.12, the spectral part of stage 1 (N1 - N1-g is +.129 there).
-- Reading:
-  - If np's increment is at most +.05, the np part of GUID's +.51 is the prior, delivered differently.
-  - If it is at least +.15, GUID carries spectral evidence on np as well, and "the prior route" was wrong.
-
-**Addendum, results.** Script `data/tmp/omnifull_20261120/gpread.py`, log `gpread.log`. Same population and RR as above; paired query bootstrap.
-
-| cell | N1-g | N1 | N1-gp | N1-p | N1-p - N1-gp (GUID over PRIOR) | N1-gp - N1 |
-|---|---|---|---|---|---|---|
-| np C2 | .158 | .672 | **.827** | .824 | **-.003 [-.029, +.026]** | +.155 [+.089, +.221] |
-| np C1 | .137 | .684 | .910 | .915 | +.004 [-.054, +.067] | +.226 |
-| pub C2 | .250 | .448 | .686 | .697 | +.011 [-.001, +.023] | +.238 |
-| pub C1 | .267 | .510 | .727 | .747 | +.020 [-.009, +.049] | +.217 |
-| e180 C2 | .490 | .618 | .729 | .712 | -.017 [-.033, -.002] | +.111 |
-
-- Against the addendum's registration:
-  - np C2: N1-gp .827, above .60-.75 and .155 above N1 rather than within .07 (miss: the explicit prior does better than GUID). The increment, -.003, falls inside .00 to +.08 on the point; its interval covers 0 (hit).
-  - e180 C2: the increment is -.017, against +.05 to +.12 (miss). GUID's +.129 over N1-g there is not stage 1's spectral evidence either. PRIOR absorbs all of it.
-- Reading, per the rule (increment at most +.05): GUID is the prior route, on every pool, e180 included.
-  - Over INV + PRIOR, guided generation adds nothing anywhere (-.017 to +.020).
-  - The explicit prior delivers more than GUID does (+.11 to +.24 over N1), so GUID was a lossy copy of it.
-  - This settles the red team's objection to "GUID is the prior route". e180's +.129 is prior too. The e180 prior carries more than catalogue membership (formula-level literature, NP-likeness, generation flags), and that reaches uncatalogued truths.
-- So on np C2: the inverse alone is .16, and the inverse plus the explicit prior is .83. The full stack's .89 (S2o-lm) adds about .06 over that, the forward models, analogues and library together.
-- Host cost: N1-gp 604 CPU-s, 1.91 GB anon peak; N1-p 1,211 CPU-s, 2.51 GB; the read 4 CPU-s, 1.05 GB. GPU: none.
+**Host cost.** CPU only. v2: wall 30 s, 47 CPU-s, peak RSS 1.45 GB, read 0.58 GB. v1: wall 10 s, 20 CPU-s, 1.43 GB. GPU: none.
