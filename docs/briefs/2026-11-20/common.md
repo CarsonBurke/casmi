@@ -538,3 +538,11 @@ So no panel or reweighting is a board proxy, and with the private mix unknown, n
 read reports separately: bench v3 np (NP-database-member timsTOF), Enveda-180, pub, and NP-series QTOF where relevant,
 each with the NP-member flag as a stratum. Best-of-spellings stays the primary read and the one-representative read
 the bound beside it. A decision that wins on one stratum and loses on another goes to the lead with both numbers.
+
+## Metric keys: use the indexed store, in batches (lead, 2026-11-21; keyfast merged d290177)
+`chem.metric_keys(smiles, workers)` is the single entry point: one indexed store (data/cache/rdkit-2026.03.3/
+metric_keys_s14) keyed by the exact input string, with b"" meaning no key. Warm lookups are 20-30x cheaper (100k keys
+0.5 s / 0.22 CPU-s, from 10.2 s), and keys are bit-identical to `metric_key` (0 mismatches over 35M migrated rows).
+Never loop `metric_key` per row over many structures. `candidates.KEY_CACHE` and `_keys` are gone (the old cache is
+`candidates.LEGACY_KEY_CACHE`, read-only and frozen), so a branch using them must switch when it merges main. A new key
+still costs about 0.6 ms per tautomer, dominated by molecules near RDKit's 1000-tautomer limit.
