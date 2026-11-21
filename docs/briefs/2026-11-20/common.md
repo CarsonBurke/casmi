@@ -314,3 +314,21 @@ than eval's, judge is a candidate reader for novel series, read as a fusion memb
 - Writer: rank crossover products with writer A (true join .74) before drawing.
 - Open, unowned, lower value: shift-localized analog evidence (transport's follow-up; hidden anchor coverage ~14%),
   inverse tower initialised from the DreaMS SSL checkpoint.
+
+## Host resources are part of make-fast (lead, after a swap storm; this overrides earlier per-job cap advice)
+What happened: omni-scale's `mine store` grew past 20 GB twice under a 20 GB cap while the machine had ~14 GB free, so
+it pushed everyone else into 25 GB of swap before its own cap fired. Our MemoryMax caps summed to ~160 GB on a 60 GB
+machine. Bench's critical-path staging read ~200x the bytes it needed (readahead on zstd-compressed btrfs plus reclaim)
+and ran at <1 core. We optimised GPU seconds while host memory and I/O were broken, and that cost more wall time than
+all the GPU tuning saved.
+Rules:
+1. Memory is a shared budget. Before launching any job capped above 4 GB, check `MemAvailable` and the sum of live caps
+   (`cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/*/memory.max`). Cap at
+   min(measured peak + 20%, MemAvailable - 6 GB). Default per CPU job: 6 GB.
+2. A CPU job that needs more than ~8 GB is a design bug until shown otherwise: stream, chunk, or memory-map instead of
+   materialising. Don't raise a cap to get past an OOM: find what grows (memory.stat anon vs file) and fix it.
+3. A job that OOMs or swaps doesn't relaunch unchanged.
+4. Make-fast reports host cost beside GPU cost: peak anon memory, physical bytes read and written against the minimum
+   the job needs, and CPU-s. Random access into stores on compressed btrfs must be sorted or marked random-access.
+5. Make-fast starts from the measured whole-machine bottleneck (memory pressure, I/O, CPU, queue), not from the
+   component that is easiest to profile.
