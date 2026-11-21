@@ -24065,3 +24065,25 @@ Fitted q weights by fold:
   - a63aecf found omni-kin2 almost never loses to generated rivals (1 of 210 NP-like cells). So the excess survives on slice-only rivals: for each model and read, the slice-only excess is within .03 of the all-rivals excess, and its interval excludes 0 for the clean and size-matched reads.
   - Generated-only unrelated-loss rates are below .03 for every model and chemistry.
   - Beating slice rivals are more NP-like than their queries' non-beating unrelated slice rivals by at least .3 NP_Score (paired), with an interval excluding 0.
+
+**Result: the NP unrelated-loss excess is on database rivals, not generated rows; the beating rivals are barely more NP-like than their queries' other unrelated rivals** (`uaudit3.py` → `uaudit/split.json`; pre-registration 329835d). Regime as registered: S1 non-e180, 237 NP-like / 115 synthetic queries, u alone. Host: 20 CPU-s, 1.9 GiB; no GPU. By chemistry stratum. S1 has no bench pool split, and its truths are all corpus molecules, so the NP-member stratum does not apply.
+
+| NP − synthetic excess | all rivals | slice (database) only | generated only |
+|---|---|---|---|
+| omni-kin2, all queries | +.090 [.017, .162] | +.086 [.013, .159] | −.004 [−.026, .013] |
+| omni-kin2, clean (≥ .75 explained, no RIKEN) | +.127 [.070, .193] | +.127 [.070, .193] | .000 |
+| omni-kin2, size-matched | +.135 [.076, .200] | +.131 [.071, .198] | +.002 [−.008, .013] |
+| kin2, all / clean / size-matched | +.136 / +.129 / +.190 | +.132 / +.129 / +.186 | −.005 / +.009 / −.001 |
+| fwd-v2, all / clean / size-matched | +.119 / +.105 / +.176 | +.115 / +.096 [.009, .181] / +.172 | −.001 / +.018 / +.007 |
+
+- **First prediction holds.** Every slice-only excess is within .01 of the all-rivals one. The clean and size-matched intervals exclude 0 for all three models.
+  - The clean row reimplemented here reads +.127 for omni-kin2, against a63aecf's inline +.103, because the definitions differ slightly. Both columns use this script's definition.
+- **Second prediction holds.** Generated-only unrelated-loss rates are .004 / .009 (omni-kin2, NP / syn), .013 / .017 (kin2) and .017 / .017 (fwd-v2).
+  - The excess is not the provenance effect of spectral scores burying truths under generated rows. Those generated rows are not unrelated to the truth: they are its edits.
+- **Third prediction fails.** Beating slice rivals are more NP-like than the same queries' non-beating unrelated slice rivals, but by little:
+  - omni-kin2: +.10 [−.07, .26] NP_Score over 43 queries;
+  - kin2: +.16 [.01, .31] over 58;
+  - fwd-v2: +.15 [.01, .29] over 56.
+  - Beaters average 1.3-1.4, against 1.2-1.3 for non-beaters and 2.0 for the truths (beater − truth −.69 to −.73).
+  - So the winners are ordinary database NP-like structures of the query's formula, chosen almost at random by NP-likeness. Every model ranks them above a more NP-like truth.
+- **Reading.** The S1 excess is missing NP chemistry against retrieved same-formula database structures, the kind of rival the stage-2 pools hold. It is not the generated-row problem. npchem's 11 of 113 on bench v3 np measures something different: the top rival of the fused stage-2 ranker, which reads priors and library evidence. S1 reads u alone over every rival.
