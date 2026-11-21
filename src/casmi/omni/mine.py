@@ -18,8 +18,9 @@ Here each list is the group's truths, then H hard rows at weight 1, then m rows 
 pool. The hard rows are the rivals the previous round's network ranks highest against the members' own truths.
 Each uniform row carries log-weight log(N_rest / m) for its stratum (catalogue or generated), where N_rest is the
 stratum's size less its hard rows and m the rows drawn from it.
-That makes the list CE an importance-sampled estimate of the CE over the whole pool: the uniform rows stand for the
-mass of everything not listed (`objective.matching` adds `q_logw` after donor centring; `data.Lists.mined`). Round
+That makes the list CE an importance-sampled estimate of the CE over the whole pool, its generated stratum
+reweighted to serving's share of the negatives (`GEN_SHARE`; each generated row, hard or uniform, stands for that
+share's mass over the stratum's rows): the uniform rows stand for the mass of everything not listed (`objective.matching` adds `q_logw` after donor centring; `data.Lists.mined`). Round
 r's hard rows come from round r-1's network (round 0: a trained omni run), so each round trains on its
 predecessor's mistakes.
 
@@ -296,7 +297,7 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
                   < pl.when(pl.col("src") == "near").then(near).otherwise(uniform))
          .drop("order"))
     p = p.with_columns(smiles=pl.Series(pool.smiles(p["prow"].to_numpy()), dtype=pl.String))
-    gen, gen_pool, gen_counts = reach_sample(g, info, pool, banned, own, p.select("group", "key"), reach, rng, workers,
+    gen, gen_pool, gen_counts = reach_sample(g, groups, info, pool, banned, own, p.select("group", "key"), reach, rng, workers,
                                              log_t, reach_dir)
     counts |= gen_counts
     # Each group's generated rows after its catalogue sample: one contiguous run per group, which the similarities'
@@ -352,14 +353,16 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     return counts
 
 
-def reach_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.DataFrame, taken: pl.DataFrame, k: int,
-                 rng: np.random.Generator, workers: int, log=print,
+def reach_sample(g, groups: Path, info: list, pool: ServedPool, banned: np.ndarray, own: pl.DataFrame,
+                 taken: pl.DataFrame, k: int, rng: np.random.Generator, workers: int, log=print,
                  reach_dir: Path | None = None) -> tuple[pl.DataFrame, dict[int, int], dict]:
     """The generated stratum (module docstring, "The pool") of each group of `info` (group, formula, pool size,
     members), and `k` of its rows drawn uniformly, drawn (`kdraw.drawings`) and keyed: (group, owner, key, smiles),
     less every row whose key is banned, the group's own (`own`) or of its catalogue sample (`taken`: group, key), one
-    per key. Also each group's stratum size (its rows, one per compound, before the keys: what a drawn row stands
-    for) and the counts."""
+    per key. Also each group's stratum size, one row per compound: its rows before drawing times the share of its
+    drawn sample that survived the drawing and the key filters (the sample is uniform, so that share estimates the
+    whole stratum's; a stratum whose sample all went is empty), and the counts. The reach tables are read at the making
+    kgroups' build read them (the same tables, by their row count), so its lists and these rows are one generator's."""
     from casmi.e2s.isomers import metric_keys_of
     from casmi.e2s.kdraw import drawings
     from casmi.e2s.kgroups import REACH, SPLITS, Reach, drop_ambiguous, store_inputs, uid
@@ -367,13 +370,16 @@ def reach_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Da
     from casmi.structure.digests import skeletons
 
     reach_dir = reach_dir or REACH
+    manifest = json.loads((reach_dir / "manifest.json").read_text())
+    built = json.loads((groups / "build.json").read_text())["reach"]
+    assert manifest.get("rows") == built["manifest_rows"], f"{reach_dir}: not the reach tables {groups} was built from"
     grp = np.concatenate([np.full(len(mem), gr, np.int64) for gr, _, _, mem in info])
     mi = np.concatenate([mem for *_, mem in info])
     pos = g.truth_pos[mi]
     drawn_truth = np.zeros(len(mi), bool)
     drawn_truth[pos >= 0] = g.l_drawn[g.g_off[g.group[mi[pos >= 0]]] + pos[pos >= 0]]
     owners = pl.DataFrame({"mol_id": g.mol_id[mi].astype(np.uint32), "group": grp, "self_ok": ~drawn_truth})
-    r = Reach(reach_dir, g.mol_id[mi])
+    r = Reach(reach_dir, g.mol_id[mi], r_version(built, manifest))
     r.check(store_inputs(pool.store, SPLITS))
     # A truth listed drawn is no seed: serving would have no self rows for it (kgroups' rule).
     t = (r.t.join(owners, on="mol_id")
@@ -388,10 +394,11 @@ def reach_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Da
     t = drop_ambiguous(t, pl.DataFrame({"group": grp, "skel": np.asarray(mem_skel, np.uint64)}))
     counts |= {"reach_blocked": int(blocked.sum()), "reach_ambiguous": n - t.height}
     t = t.with_columns(uid=uid()).unique(["group", "uid"], keep="first", maintain_order=True)
-    sizes = dict(t.group_by("group").len().iter_rows())
-    log(f"generated stratum: {t.height} rows on {len(sizes)} groups; drawing {k} a group")
+    raw = t.group_by("group").len()
+    log(f"generated stratum: {t.height} rows on {raw.height} groups; drawing {k} a group")
     t = (t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
          .filter(pl.int_range(pl.len()).over("group") < k + k // 4))
+    sampled = t.group_by("group").len().rename({"len": "sampled"})
     seeds = t.join(r.seeds.rename({"smiles": "listed"}), on=["mol_id", "seed"], how="left", maintain_order="left")
     seeds = seeds.select(seed_smiles=pl.when(pl.col("seed") < 0).then(structures.gather(seeds["mol_id"]))
                          .otherwise(pl.col("listed")), site="site", sub="sub")
@@ -403,10 +410,21 @@ def reach_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Da
     n = t.height
     t = (t.filter((pl.col("key") != "") & ~pl.col("key").is_in(pl.Series(banned).implode()))
          .join(own, on=["group", "key"], how="anti").join(taken, on=["group", "key"], how="anti")
-         .unique(["group", "key"], keep="first", maintain_order=True)
-         .filter(pl.int_range(pl.len()).over("group") < k))
-    counts |= {"reach_keyed_out": n - t.height, "reach_sampled": t.height}
+         .unique(["group", "key"], keep="first", maintain_order=True))
+    kept = t.group_by("group").len().rename({"len": "kept"})
+    est = (raw.join(sampled, on="group").join(kept, on="group", how="left")
+           .select("group", n=(pl.col("len") * pl.col("kept").fill_null(0) / pl.col("sampled")).round().cast(pl.Int64)))
+    sizes = {grp: n for grp, n in est.iter_rows() if n > 0}
+    t = t.filter(pl.int_range(pl.len()).over("group") < k)
+    counts |= {"reach_version": r_version(built, manifest), "reach_keyed_out": n - int(kept["kept"].sum()), "reach_sampled": t.height,
+               "reach_survival": float(kept["kept"].sum() / sampled["sampled"].sum()), "reach_groups": len(sizes)}
     return t.select("group", owner=pl.col("mol_id").cast(pl.Int64), key="key", smiles="smiles"), sizes, counts
+
+
+def r_version(built: dict, manifest: dict) -> int:
+    """The reach making a kgroups build read: its build.json's, or (a build before it recorded one) that of the tables
+    it read, which are these by their row count."""
+    return built.get("version", manifest["inputs"]["version"])
 
 
 def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
@@ -601,10 +619,11 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
                 truths: pl.DataFrame, hard_share: float = HARD_SHARE, gen_share: float = GEN_SHARE,
                 seed: int = 0) -> tuple[pl.DataFrame, dict]:
     """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool, gen_pool: its strata's
-    sizes), from its featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0), then
-    its uniform rows per stratum (log-weight log(N_rest / m) each). The generated stratum stands for `gen_share` of the
-    group's negative mass (serving's mix), N_gen = N_cat gen_share / (1 - gen_share), whatever its own row count
-    (`gen_pool`, which only says whether it has any). `budget`: per kgroups group, its list's non-truth rows.
+    sizes), from its featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0 for a
+    catalogue row), then its uniform rows per stratum (log-weight log(N_rest / m) each). The generated stratum stands for `gen_share` of the
+    group's negative mass (serving's mix), M = N_cat gen_share / (1 - gen_share), over its `gen_pool` rows: each of
+    them stands for w = M / gen_pool, a hard one too (log-weight log w, taking w out of the mass), so a generated
+    rival weighs the same listed hard or uniform. `budget`: per kgroups group, its list's non-truth rows.
     `truths` (group, drawn): the groups' list truths, for the summary's origin probe."""
     rng = np.random.default_rng((seed, 0x6C697374))
     size = {grp: (n, n_gen) for grp, n, n_gen in groups_t.select("group", "pool", "gen_pool").iter_rows()}
@@ -613,7 +632,7 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
     # the generated form, and the generated sample, are of the generated stratum.
     catalogue = ~pl.col("drawn") & ((pl.col("src") == "list") | (pl.col("prow") >= 0))
     out, stats = [], {"hard": 0, "uniform": {"catalogue": 0, "generated": 0}, "groups_short_uniform": 0,
-                      "hard_beaters": 0}
+                      "hard_beaters": 0, "generated_weight": []}
     for part in pool.partition_by("group", maintain_order=True):
         grp = int(part["group"][0])
         b = int(budget[grp])
@@ -621,33 +640,39 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
                 .head(round(hard_share * b)))
         rest = part.filter(~pl.col("cand").is_in(hard["cand"].implode()))
         strata = {"catalogue": rest.filter(pl.col("src") == "uniform"), "generated": rest.filter(pl.col("src") == "reach")}
-        n_cat = size[grp][0] - int(hard.select(catalogue.sum()).item())
-        n_gen = (size[grp][0] * gen_share / (1 - gen_share) if size[grp][1] else 0) - int(hard["drawn"].sum())
-        mass = {"catalogue": max(n_cat, 0), "generated": max(n_gen, 0.0)}
+        n_cat, n_gen = size[grp]
+        w = n_cat * gen_share / (1 - gen_share) / n_gen if n_gen else 0.0  # what one generated row stands for
+        rows = {"catalogue": max(n_cat - int(hard.select(catalogue.sum()).item()), 0),
+                "generated": max(n_gen - int(hard["drawn"].sum()), 0)}
+        unit = {"catalogue": 1.0, "generated": w}
         m = min(b - hard.height, sum(x.height for x in strata.values()))
-        stats["groups_short_uniform"] += int(m < b - hard.height)
-        take = allocate(m, mass, {k: x.height for k, x in strata.items()})
+        take = allocate(m, {k: rows[k] * unit[k] for k in rows}, {k: x.height for k, x in strata.items()})
+        stats["groups_short_uniform"] += int(sum(take.values()) < b - hard.height)
+        stats["generated_weight"].append(w)
         first = (pl.col("kind") == NEAREST) & (pl.int_range(pl.len()).over("owner", "kind") == 0)
         parts = [hard.select("group", "row", "kind", "key", near=pl.when(first).then(pl.col("owner")).otherwise(-1),
-                             logw=pl.lit(0.0, pl.Float32), src="src", margin="margin", drawn="drawn")]
+                             logw=pl.when("drawn").then(math.log(w) if w else 0.0).otherwise(0.0).cast(pl.Float32),
+                             src="src", margin="margin", drawn="drawn", hard=pl.lit(True))]
         for k, x in strata.items():
             if take[k]:
-                logw = math.log(max(mass[k], take[k]) / take[k])
+                logw = math.log(unit[k] * max(rows[k], take[k]) / take[k])
                 parts.append(x[np.sort(rng.choice(x.height, take[k], replace=False))].select(
                     "group", "row", "kind", "key", near=pl.lit(-1, pl.Int64), logw=pl.lit(logw, pl.Float32), src="src",
-                    margin="margin", drawn="drawn"))
+                    margin="margin", drawn="drawn", hard=pl.lit(False)))
                 stats["uniform"][k] += take[k]
         out.append(pl.concat(parts))
         stats["hard"] += hard.height
         stats["hard_beaters"] += int((hard["margin"] > 0).sum())
     t = pl.concat(out)
-    uni = t.filter(pl.col("logw") > 0)
+    uni = t.filter(~pl.col("hard"))
+    gw = np.array([x for x in stats.pop("generated_weight") if x])
     stats |= {"groups": len(out), "rows": t.height, "gen_share": gen_share,
+              "generated_row_weight": {str(x): float(np.quantile(gw, x)) for x in (0.1, 0.5, 0.9)} if len(gw) else None,
               "logw": {k: {str(x): uni.filter(pl.col("drawn") == (k == "generated"))["logw"].quantile(x)
                            for x in (0.1, 0.5, 0.9)} for k in ("catalogue", "generated")},
-              "hard_by_src": dict(t.filter(pl.col("logw") == 0).group_by("src").len().iter_rows()),
+              "hard_by_src": dict(t.filter("hard").group_by("src").len().iter_rows()),
               "origin": origin_probe(truths.join(groups_t.select("group"), on="group"), t)}
-    return t.drop("src", "margin", "drawn"), stats
+    return t.drop("src", "margin", "drawn", "hard"), stats
 
 
 def allocate(m: int, mass: dict[str, float], avail: dict[str, int]) -> dict[str, int]:

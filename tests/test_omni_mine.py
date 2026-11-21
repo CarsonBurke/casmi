@@ -37,6 +37,7 @@ POOL = pl.DataFrame({
 GROUPS_T = pl.DataFrame({"group": [3], "formula": ["C6H6O"], "pool": [1000], "gen_pool": [500]})
 TRUTHS = pl.DataFrame({"group": [3, 3], "drawn": [True, False]})
 N_GEN = 1000 * GEN_SHARE / (1 - GEN_SHARE)  # the generated stratum's mass: serving's share of the negatives
+W_GEN = N_GEN / 500  # what each of its 500 rows stands for
 
 
 def mg(**m) -> pl.DataFrame:
@@ -50,11 +51,12 @@ def test_round_lists_take_hard_rows_by_margin_then_uniform_rows_weighted_per_str
     t, stats = round_lists(budget, POOL, GROUPS_T, mg(c0=2.0, c1=-1.0, c2=3.0, c5=1.0, c9=9.0), TRUTHS, hard_share=0.5)
     assert t.columns == ["group", "row", "kind", "key", "near", "logw"]
     # Two hard rows (the unfeaturised c9 never enters), highest margin first; then one uniform row a stratum.
-    assert t["row"].head(2).to_list() == [102, 100] and (t["logw"].head(2) == 0).all()
+    # The generated hard row stands for what each generated row does; the catalogue one for itself.
+    assert t["row"].head(2).to_list() == [102, 100] and np.allclose(t["logw"].head(2).to_numpy(), [math.log(W_GEN), 0])
     cat, gen = t.row(2, named=True), t.row(3, named=True)
     assert cat["row"] in {300, 301, 302, 303} and cat["kind"] == MINED and gen["row"] in {400, 401, 402}
-    # c0 leaves the catalogue's mass and the generated c2 the generated stratum's (serving's share, not its 500 rows).
-    assert np.isclose(cat["logw"], math.log(999)) and np.isclose(gen["logw"], math.log(N_GEN - 1))
+    # c0 leaves the catalogue's mass and the generated c2 one row of the generated stratum's (serving's share).
+    assert np.isclose(cat["logw"], math.log(999)) and np.isclose(gen["logw"], math.log(W_GEN * 499))
     assert t["near"].to_list() == [-1, 7, -1, -1]  # c0 is owner 7's first NEAREST row listed
     assert stats["hard"] == 2 and stats["uniform"] == {"catalogue": 1, "generated": 1} and stats["hard_beaters"] == 2
     # Negatives drawn: c2 and the generated row, half the rows; by weight, serving's share of the whole mass.
