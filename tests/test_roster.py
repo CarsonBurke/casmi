@@ -239,6 +239,19 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
     assert gen.filter(pl.col("qid") == 0).drop("qid").sort("ik14").equals(r.generated(0).sort("ik14"))
     assert gen.select("qid", "ik14").is_unique().all()
     assert r.edit_routes_many([0, 1]).height == r.edit_routes(0).height + r.edit_routes(1).height
+    # Same-formula pairs: every product of bag 0 is in group 2 (the fixture store's), none of bag 1's when its
+    # truth formula is another group.
+    r.table = r.table.with_columns(tgroup=pl.Series([2, 1, 2]))
+    pairs = build.same_formula_pairs(r, [0, 1, 2])
+    assert set(pairs["product"].to_list()) == set(got["product"].to_list()) and pairs["qid"].unique().to_list() == [0]
+    # A metric label from the truths stage marks the product the truth, whatever its catalogue row says.
+    m_cresol = got.filter(pl.col("smiles") == "Cc1cccc(O)c1")["product"].item()
+    pl.DataFrame({"qid": pl.Series([0], dtype=pl.UInt32), "product": pl.Series([m_cresol], dtype=pl.UInt32)}).write_parquet(
+        tmp_path / "edits/truth_products.parquet")
+    del r.__dict__["_edits"]
+    labelled = r.edit_products(0)
+    assert labelled.filter("is_truth")["product"].to_list() == [m_cresol]
+    assert not r.edit_products_many([1])["is_truth"].any()
     assert not (tmp_path / "edits/routes.parts").exists() and not (tmp_path / "edits/products.parts").exists()
 
 
@@ -278,10 +291,9 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
                            "rank": pl.Series([4, 2, 1, 5, 6], dtype=pl.UInt32), "ident_row": [5, -1, -1, -1, -1],
                            "group": pl.Series([1, 1, 1, -1, -1], dtype=pl.Int32), "is_truth": [False] * 5,
                            "generator": ["w@abc"] * 5})
-    keys = {"OCC": "LIBMETRICAAAAA", "truth-tautomer": "TRUTHMETRICAAA"}
     std = {"c1ccccc1": "UHOVQNZJYSORNB", "OCC-best": "LIBONLYAAAAAAA"}
     monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
-    p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
+    p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000")
     got = {(row["cat_row"], row["ik14"] or row["smiles"]): row for row in p.iter_rows(named=True)}
     # rows 4, 5; the library-only key (an edit product and a write too); the tautomer product; the no-formula library
     # entry; benzene; two unparseable writes, one row each
@@ -299,7 +311,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert (lib_only["edit_generator"], lib_only["write_generator"], lib_only["write_rank"]) == (
         "edits@deadbeef0000", "w@abc", 1)
     tautomer = got[(-1, "TAUTOMERAAAAAA")]
-    assert not tautomer["is_truth"] and tautomer["metric_key"] is None  # the catalogued truth is row 4
+    assert not tautomer["is_truth"] and tautomer["metric_key"] is None  # labels are the reader's, not recomputed
     no_formula = got[(-1, "NOFORMULASTDAA")]
     assert no_formula["origin"] == "library_only" and no_formula["in_window"] and not no_formula["in_truth_formula"]
     benzene = got[(-1, "UHOVQNZJYSORNB")]
@@ -308,12 +320,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert not got[(-1, "not a smiles")]["in_window"]  # a write the store has no formula for
     assert "WITHHELDSTDAAA" not in p["ik14"].to_list()  # bench's serving reference withholds it
     assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 1
-    r.table = r.table.with_columns(truth_row=pl.lit(-1, pl.Int64))  # an uncatalogued truth: read by metric key
-    monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
-    p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
-    tautomer = p.filter(pl.col("ik14") == "TAUTOMERAAAAAA").row(0, named=True)
-    assert tautomer["is_truth"] and tautomer["metric_key"] == "TRUTHMETRICAAA"
-    bare = bag_provenance(r, 0, library, None, None, None, "TRUTHMETRICAAA", lambda smiles: [None] * len(smiles))
+    bare = bag_provenance(r, 0, library, None, None, None)
     assert len(bare) == 4 and bare["edit_name"].null_count() == 4 and bare["write_generator"].null_count() == 4
 
 

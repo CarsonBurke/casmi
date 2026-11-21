@@ -5,6 +5,7 @@ rows that need it (writes, library-only structures, edit products), through the 
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build core --out data/roster/v2 --workers 4
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build writes --out data/roster/v2 --workers 4
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build edits --out data/roster/v2 --workers 4
+    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build truths --out data/roster/v2 --workers 4
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build provenance --out data/roster/v2 --workers 4
 """
 
@@ -1046,6 +1047,121 @@ def build_writes(out: Path, workers: int) -> dict:
     return report
 
 
+# --- edit truths (stage T) -------------------------------------------------------------------------------------
+
+TRUTH_BAGS = 2_000  # bags per same-formula pairs part
+SKELETON_CHUNK = 1_000_000  # products per skeleton part
+
+
+def same_formula_pairs(r, qids) -> pl.DataFrame:
+    """(qid, product): the edit products in each bag's truth formula that its window's seeds reach (any seed: a pair
+    is a label lookup, so an eval C3 bag's dropped seeds may stay), products RDKit gives no InChIKey left out. Every
+    product that is the truth under the metric is among them: a tautomer keeps its formula."""
+    x = r._edits
+    qids = np.asarray(qids, np.int64)
+    q = r.table[qids]
+    n = x.seeds.height
+    seed_mass, mass, tgroup = x.seeds["mono"].to_numpy(), q["mass"].to_numpy(), q["tgroup"].to_numpy()
+    b_parts, i_parts = [], []
+    for e in range(len(x.edit_mass)):
+        lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
+        start, stop = np.asarray(x.route_off[e * n + lo]), np.asarray(x.route_off[e * n + hi])
+        k = stop - start
+        b_parts.append(np.repeat(np.arange(len(q)), k))
+        i_parts.append(np.repeat(start, k) + (np.arange(k.sum()) - np.repeat(np.cumsum(k) - k, k)))
+    bag, idx = np.concatenate(b_parts), np.concatenate(i_parts).astype(np.int64)
+    order = np.argsort(idx, kind="stable")
+    bag = bag[order]
+    product, inv = np.unique(np.asarray(x.route_product[idx[order]]).astype(np.int64), return_inverse=True)
+    same = (np.asarray(x.product_group[product])[inv] == tgroup[bag]) & (tgroup[bag] >= 0)
+    has_key = np.asarray(x.product_ik14[product]) != b""
+    same &= has_key[inv]
+    return pl.DataFrame({"qid": pl.Series(qids[bag[same]], dtype=pl.UInt32),
+                         "product": pl.Series(product[inv[same]], dtype=pl.UInt32)}).unique().sort("qid", "product")
+
+
+def build_truths(out: Path, workers: int) -> dict:
+    """Which edit products are their bag's truth under the metric (`edits/truth_products.parquet`, (qid, product)),
+    as served `eval.candidates.label_truth` reads a generated row: the stereo-free tautomer-canonical InChIKey14
+    (`casmi.chem.metric_key`) of the product equal to the truth's. Only products of the truth's formula and skeleton
+    (stereo-free element graph, `casmi.structure.digests.skeletons`) can be, so only those are canonicalised. Catches
+    what the catalogue row misses: a tautomer under another InChIKey14, and the truth's own key where the database
+    lacks it (`product_cat_row` -1). Resumable: pairs per bag range, skeletons per product range, each stamped."""
+    import duckdb
+
+    from casmi.e2s.isomers import metric_keys_of
+    from casmi.roster import Roster
+    from casmi.structure.digests import skeletons
+
+    r = Roster(out)
+    if "edits/route_off.npy" not in r.manifest["outputs"]:
+        raise RuntimeError("the edits stage has not published")
+    d = out / "edits"
+    inputs = {p: r.manifest["outputs"][p]["sha256"] for p in (
+        "edits/route_off.npy", "edits/route_product.npy", "edits/product_group.npy", "queries.parquet")}
+    pairs_dir, skel_dir = d / "truths.pairs", d / "truths.skel"
+    _stamp(pairs_dir, inputs)
+    _stamp(skel_dir, inputs)
+    bags = r.table.filter((pl.col("tgroup") >= 0) & pl.col("key").is_not_null())["qid"].to_numpy()
+    for lo in range(0, len(bags), TRUTH_BAGS):
+        part = pairs_dir / f"{lo:09d}.parquet"
+        if not part.exists():
+            write_part(same_formula_pairs(r, bags[lo:lo + TRUTH_BAGS]), part)
+    con = duckdb.connect()
+    con.execute(f"SET threads={workers}")
+    con.execute("SET memory_limit='2GB'")
+    con.execute(f"SET temp_directory='{d / 'duckdb.tmp'}'")
+    pairs = str(pairs_dir / "*.parquet")
+    n_pairs = con.execute(f"SELECT count(*) FROM read_parquet('{pairs}')").fetchone()[0]
+    products = con.execute(f"SELECT DISTINCT product FROM read_parquet('{pairs}') ORDER BY product").fetchnumpy()[
+        "product"].astype(np.int64)
+    for lo in range(0, len(products), SKELETON_CHUNK):
+        part = skel_dir / f"{lo:010d}.parquet"
+        if not part.exists():
+            chunk = r.product_smiles(products[lo:lo + SKELETON_CHUNK])
+            write_part(chunk.select(pl.col("product").cast(pl.UInt32), skel=pl.Series(
+                skeletons(chunk["smiles"].to_list(), workers, extend=False), dtype=pl.UInt64)), part)
+            print(f"truth skeletons: {min(lo + SKELETON_CHUNK, len(products))} of {len(products)}", flush=True)
+    owners = pl.read_parquet(OWNERS, columns=["mol_id", "smiles"])
+    truth = r.table.filter(pl.col("qid").is_in(pl.Series(bags))).select(pl.col("qid").cast(pl.UInt32), "mol_id").join(
+        owners, on="mol_id", how="left", maintain_order="left")
+    has = truth["smiles"].is_not_null()
+    tskel = np.zeros(truth.height, np.uint64)
+    tskel[has.to_numpy()] = skeletons(truth["smiles"].filter(has).to_list(), workers, extend=False)
+    metric = _truth_metric_keys(r.table.filter(pl.col("qid").is_in(pl.Series(bags))), workers)
+    con.register("t", truth.select("qid", true_skel=pl.Series(tskel, dtype=pl.UInt64)).to_arrow())
+    near = con.execute(f"""SELECT p.qid, p.product FROM read_parquet('{pairs}') p
+                           JOIN read_parquet('{skel_dir / "*.parquet"}') s USING (product)
+                           JOIN t USING (qid) WHERE s.skel = t.true_skel AND s.skel <> 0""").pl()
+    con.unregister("t")
+    uniq = np.unique(near["product"].to_numpy()).astype(np.int64)
+    keyed = r.product_smiles(uniq)
+    keyed = keyed.with_columns(key=pl.Series(metric_keys_of(keyed["smiles"].to_list(), workers).astype(str)))
+    truth_key = pl.DataFrame({"qid": pl.Series(list(metric), dtype=pl.UInt32), "true_key": list(metric.values())})
+    hit = (near.join(keyed.select(pl.col("product").cast(pl.UInt32), "key"), on="product")
+           .join(truth_key, on="qid").filter((pl.col("key") == pl.col("true_key")) & (pl.col("key") != ""))
+           .select("qid", "product").sort("qid", "product"))
+    hit.write_parquet(d / "truth_products.parquet")
+    # What the catalogue row alone missed: products that are the truth but not its catalogue identity.
+    x = r._edits
+    cat = np.asarray(x.product_cat_row[hit["product"].to_numpy().astype(np.int64)])
+    new = hit.with_columns(cat_row=pl.Series(cat)).join(
+        r.table.select(pl.col("qid").cast(pl.UInt32), "pop", "truth_row", "key"), on="qid").filter(
+        (pl.col("truth_row") < 0) | (pl.col("cat_row") != pl.col("truth_row")))
+    report = {"bags": int(len(bags)), "same_formula_pairs": int(n_pairs), "same_formula_products": int(len(products)),
+              "same_skeleton_pairs": near.height, "canonicalised": int(len(uniq)), "truth_pairs": hit.height,
+              "truth_bags": hit["qid"].n_unique(), "missed_by_catalogue_row": {
+                  "pairs": new.height, "bags": new["qid"].n_unique(),
+                  "by_pop": dict(new.group_by("pop").agg(pl.col("qid").n_unique()).select(
+                      pl.col("pop").cast(pl.String), "qid").iter_rows())}}
+    for directory in (pairs_dir, skel_dir, d / "duckdb.tmp"):
+        if directory.exists():
+            for f in directory.iterdir():
+                f.unlink()
+            directory.rmdir()
+    return report
+
+
 # --- provenance (stage P) --------------------------------------------------------------------------------------
 
 PANEL_POPS = ("enveda", "np")
@@ -1091,16 +1207,15 @@ def _stored_keys(store: IsomerStore, rows: np.ndarray) -> np.ndarray:
 
 
 def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | None, generated: pl.DataFrame | None,
-                   edits: str | None, truth_metric: str | None, metric_keys) -> pl.DataFrame:
+                   edits: str | None) -> pl.DataFrame:
     """One panel bag's candidates as serving assembles them, one row per identity, with every origin that puts it
     there (`origins`, ORIGIN_* bits) and the provenance of each. A catalogue identity is its representative row; any
     other is its standard InChIKey14, as served generation and the library-only rule dedupe (a write RDKit gives no
     key, its SMILES). An edit product carries its best route (`generated`, this bag's `Roster.generated_many` rows)
     and `edit_generator` (`edits`, the edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
     `Roster.library()` with `ik14` added; `writes` this bag's guard-clean writes (None: none); `edits` None leaves
-    the edit columns null. `metric_key`: a library entry's and a write's; an edit product's only in a bag whose truth
-    is not catalogued (`metric_keys`, SMILES to keys), where `is_truth` also holds on the truth's (`truth_metric`), as
-    the metric reads a new generated row."""
+    the edit columns null. `metric_key`: a library entry's and a write's (an edit product's is not computed).
+    `is_truth`: each origin's own label (an edit product's from `Roster.generated_many`, by metric key)."""
     q = r.table.row(qid, named=True)
     store = r.store
     cat = r.catalogue(qid, "window")
@@ -1136,20 +1251,6 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
     full = pl.concat([p.select([pl.col(c).cast(t) if c in p.columns else pl.lit(None, t).alias(c)
                                 for c, t in PROVENANCE_SCHEMA.items() if c not in ("qid", "local")])
                       for p in parts])
-    # Where the truth is not catalogued, served labels a new generated row the truth by metric key: the metric's key
-    # of every structure outside the catalogue that has none yet (edit products). A catalogued truth is its row (a
-    # panel's always is), so its bag skips that cost: ~4,900 uncatalogued products per panel bag.
-    need = full.filter((pl.col("cat_row") < 0) & pl.col("metric_key").is_null() & pl.col("smiles").is_not_null())
-    if need.height and q["truth_row"] < 0:
-        smiles = need["smiles"].unique().to_list()
-        keys = pl.DataFrame({"smiles": smiles, "metric_now": metric_keys(smiles)},
-                            schema={"smiles": pl.String, "metric_now": pl.String})
-        full = full.join(keys, on="smiles", how="left", maintain_order="left").with_columns(
-            metric_key=pl.when(pl.col("cat_row") < 0).then(pl.coalesce("metric_key", "metric_now"))
-            .otherwise("metric_key")).drop("metric_now")
-    if truth_metric:
-        full = full.with_columns(is_truth=pl.col("is_truth").fill_null(False)
-                                 | ((pl.col("cat_row") < 0) & (pl.col("metric_key") == truth_metric)).fill_null(False))
     ident = (pl.when(pl.col("cat_row") >= 0).then(pl.format("r{}", "cat_row"))
              .when(pl.col("ik14").is_not_null()).then(pl.format("k{}", "ik14"))
              .otherwise(pl.format("s{}", "smiles")))
@@ -1217,16 +1318,15 @@ def build_provenance(out: Path, workers: int) -> dict:
     `provenance/manifest.json` hashes every input read and every output."""
     import contextlib
 
-    from casmi.e2s.isomers import metric_keys_of
     from casmi.roster import Roster
 
     r = Roster(out)
     published = (out / "stages/edits.json").is_file() and "edits/route_off.npy" in r.manifest["outputs"]
     with locked(out.with_name(f".{out.name}.edits.lock")) if published else contextlib.nullcontext():
-        return _build_provenance(r, out, workers, published, lambda s: metric_keys_of(s, workers).astype(str).tolist())
+        return _build_provenance(r, out, workers, published)
 
 
-def _build_provenance(r, out: Path, workers: int, published: bool, metric_keys) -> dict:
+def _build_provenance(r, out: Path, workers: int, published: bool) -> dict:
     edits = json.loads((out / "stages/edits.json").read_text())["edit_cache"].removeprefix("edit_products_") \
         if published else None
     library = r.library()
@@ -1251,8 +1351,8 @@ def _build_provenance(r, out: Path, workers: int, published: bool, metric_keys) 
                     sweep = qids[i * PROVENANCE_BATCH:i * PROVENANCE_BATCH + PROVENANCE_SWEEP]
                     gen = ({k[0]: v for k, v in r.generated_many(sweep, exclude=0).partition_by(
                         "qid", as_dict=True).items()} if sweep else {})
-                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), gen.pop(qid, None), edits,
-                                                 truth_metric[qid], metric_keys) for qid in batch]
+                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), gen.pop(qid, None), edits)
+                                  for qid in batch]
                                  or [bag_provenance_empty()])
                 table = part.to_arrow()
                 writer = writer or pq.ParquetWriter(tmp, table.schema, compression="zstd")
@@ -1322,7 +1422,7 @@ def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("stage", choices=("core", "writes", "edits", "provenance"))
+    ap.add_argument("stage", choices=("core", "writes", "edits", "truths", "provenance"))
     ap.add_argument("--out", type=Path, default=DATA / "roster/v2")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
@@ -1332,7 +1432,7 @@ def main() -> None:
     # manifest's rewrite is serialised across them.
     with locked(out.with_name(f".{out.name}.{args.stage}.lock")), usage.Scope(whole=False, interval=0.5) as scope:
         report = {"core": build_core, "writes": build_writes, "edits": build_edits,
-                  "provenance": build_provenance}[args.stage](out, args.workers)
+                  "truths": build_truths, "provenance": build_provenance}[args.stage](out, args.workers)
         report["main"] = usage.process()
     with locked(out.with_name(f".{out.name}.lock")):
         publish(out, args.stage, report, scope.report())

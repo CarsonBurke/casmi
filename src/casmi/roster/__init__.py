@@ -340,7 +340,9 @@ class Roster:
         arrays = {k: np.load(d / f"{k}.npy", mmap_mode="r") for k in (
             "route_off", "route_product", "product_ik14", "product_mono", "product_group", "product_cat_row",
             "product_in_db", "product_smiles_end")}
+        truths = d / "truth_products.parquet"  # the truths stage's metric labels; absent before it runs
         return SimpleNamespace(seeds=pl.read_parquet(d / "seeds.parquet"), **arrays,
+                               truths=pl.read_parquet(truths) if truths.is_file() else None,
                                smiles=np.memmap(d / "product_smiles.u8", np.uint8, "r"),
                                edit_mass=np.array([e.mass for e in EDITS]),
                                edit_name=pl.Series("edit_name", [e.name for e in EDITS]),
@@ -358,8 +360,8 @@ class Roster:
         identity of its database key; -1 none), `in_db`; `in_catalogue`, whether served would find it among the bag's
         database candidates (a catalogue row in the window that `exclude`, defaulting per bag as in `catalogue`, does
         not remove: an eval C3 truth an edit regenerates is a new generated row, as served); `is_truth` (the truth's
-        identity; where the truth is not catalogued, its metric key equal to the product's InChIKey14, which misses
-        a tautomer under another key). Product arrays are read once per distinct product, in product order (one
+        catalogue identity, its InChIKey14 where it is not catalogued, or a pair of `edits/truth_products.parquet`:
+        the product's metric key the truth's, as served `label_truth` reads a generated row). Product arrays are read once per distinct product, in product order (one
         sweep of the memory maps however many bags). `product` ids are in SMILES order."""
         out = self._routes(qids, exclude)
         if smiles:
@@ -414,6 +416,11 @@ class Roster:
         key = np.asarray(q["key"].fill_null("").to_list(), "S14")[bag]
         ik14 = ik14_u[inv]
         is_truth = np.where(truth >= 0, cat == truth, ik14 == key)
+        if x.truths is not None:  # the truth under the metric: a tautomer, or its key where the database lacks it
+            hit = pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32),
+                                "product": pl.Series(product[inv], dtype=pl.UInt32)}).with_row_index("i").join(
+                x.truths, on=["qid", "product"])["i"].to_numpy()
+            is_truth[hit] = True
         return pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32), "edit": edit,
                              "seed": seed, "product": product[inv]}).with_columns(
             edit_name=x.edit_name.gather(edit), ik14=pl.Series(ik14).cast(pl.String),
