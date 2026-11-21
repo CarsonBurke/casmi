@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -80,11 +81,22 @@ def driver(a) -> None:
 
     def prepare(indices: list[int]) -> list[int]:
         missing = [i for i in indices if not valid(i)]
-        for i in missing:
+
+        def stage_part(i: int) -> None:
             pack = pack_path(i)
             stage(scoped("scripts.bench.refit_catalogue_inverse", "pack", "--data", a.data, "--plan", home / "plan",
-                         "--part", i, "--recipe", a.prepared / "config.json", "--out", pack, "--workers", a.workers,
-                         source=read_source, memory_max="8G"), pack)
+                         "--part", i, "--recipe", a.prepared / "config.json", "--out", pack, "--workers", 1,
+                         source=read_source, memory_max="6G", polars_threads=1), pack)
+
+        with ThreadPoolExecutor(max_workers=a.workers) as pool:
+            futures = [pool.submit(stage_part, i) for i in missing]
+            try:
+                for future in futures:
+                    future.result()
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
         return missing
 
     def read_group(indices: list[int]) -> None:
@@ -144,7 +156,7 @@ def main() -> None:
     for field in ("data", "work", "prepared", "finished", "out"):
         parser.add_argument(f"--{field}", type=Path, required=True)
     parser.add_argument("--canary", type=Path, help="the matching runtime's passing transfer receipt")
-    parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=4, help="concurrent one-worker CPU packs")
     a = parser.parse_args()
     with locked(a.work / "bulk.lock"):
         driver(a)

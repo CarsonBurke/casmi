@@ -24,14 +24,14 @@ COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
 
 
 def scoped(module: str, *args, gpu: bool = False, memory_max: str = "6G",
-           source: Path = ROOT / "src") -> list[str]:
+           source: Path = ROOT / "src", polars_threads: int = 2) -> list[str]:
     target = 10 if gpu else 19
     scope = ["systemd-run", "--user", "--scope"]
     if not gpu:
         scope.extend(("--property=CPUWeight=idle", "--property=IOWeight=1",
                       f"--property=MemoryMax={memory_max}", "--property=MemorySwapMax=0"))
     return [*scope, "env",
-            f"PYTHONPATH={source}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
+            f"PYTHONPATH={source}:{ROOT}", f"POLARS_MAX_THREADS={polars_threads}", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
             *(f"{name}={path}" for name, path in COMPILER_ENV.items()),
             sys.executable, str(Path(__file__).with_name("run_priority.py")), str(target),
