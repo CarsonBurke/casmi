@@ -58,11 +58,13 @@ def leaky(name: str) -> bool:
     return a in LEAKY or b in LEAKY
 
 
-def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataFrame, list[str]]:
+def rows(out: Path, panel: Path, work: Path | None, names: list[str]) -> tuple[pl.DataFrame, list[str]]:
     """The shortlist's rows with a metric key (qid, ik14, key, formula, is_true, in_formula: the truth's formula), sorted by query, with a
-    column per score: each of `names` (`out`/scores/<name>.parquet) and each incumbent bench's work directory holds.
+    column per score: each of `names` (`out`/scores/<name>.parquet) and each incumbent bench's work directory holds
+    (none without one). A served-roster build keeps its sample's weights (`n_formula`, `hard`: `roster_weights`).
     Returns the frame and the incumbents found."""
-    t = pl.read_parquet(out / "table.parquet", columns=[*KEYS, "key", "formula", "is_true"])
+    roster = [c for c in ("n_formula", "hard") if c in pl.read_parquet_schema(out / "table.parquet")]
+    t = pl.read_parquet(out / "table.parquet", columns=[*KEYS, "key", "formula", "is_true", *roster])
     truth = panel_answers(panel).select("qid", truth_formula="formula")
     t = t.join(truth, on="qid", how="left", validate="m:1", maintain_order="left")
     t = t.with_columns(in_formula=pl.col("formula") == pl.col("truth_formula"))
@@ -71,7 +73,7 @@ def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataF
         t = t.join(s, on=KEYS, how="left", validate="1:1", maintain_order="left")
     found = []
     for name, (file, column) in INCUMBENTS.items():
-        if (work / file).exists():
+        if work is not None and (work / file).exists():
             s = pl.read_parquet(work / file, columns=[*KEYS, column]).rename({column: name})
             t = t.join(s, on=KEYS, how="left", validate="1:1", maintain_order="left")
             found.append(name)
@@ -234,7 +236,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, required=True, help="the panel build (`casmi.omni.evaluate build --panel`)")
     ap.add_argument("--panel", type=Path, required=True, help="the panel's input directory (its answers)")
-    ap.add_argument("--work", type=Path, required=True, help="bench's work directory for the shortlist's queries")
+    ap.add_argument("--work", type=Path, help="bench's work directory for the shortlist's queries (its incumbents; "
+                    "none for a served-roster build)")
     ap.add_argument("--name", action="append", default=[], help="an omni score (`evaluate score --out`)")
     ap.add_argument("--reference", help="the guard-clean score every other is paired against (default: the first "
                     "--name; an incumbent only with no --name, and then as a leaky reference)")

@@ -41,6 +41,22 @@ def test_rows_join_scores_and_incumbents_and_drop_keyless_rows(tmp_path):
 
 
 
+
+def test_a_roster_build_keeps_its_sample_weights_and_needs_no_incumbents(tmp_path):
+    # A served-roster build: no bench work directory, and per_query must see n_formula to read the whole roster.
+    out, panel = tmp_path / "out", tmp_path / "panel"
+    (out / "scores").mkdir(parents=True)
+    _panel(panel)
+    keys = {"qid": pl.Series([0, 0, 0], dtype=pl.UInt32), "ik14": ["a", "x", "y"]}
+    pl.DataFrame(keys | {"key": ["KA", "KX", "KY"], "formula": ["FA"] * 3, "is_true": [True, False, False],
+                         "n_formula": [11] * 3}).write_parquet(out / "table.parquet")
+    pl.DataFrame(keys | {"score": [2.0, 3.0, 1.0]}).write_parquet(out / "scores/omni.parquet")
+    t, found = pr.rows(out, panel, None, ["omni"])
+    assert found == [] and t["n_formula"].to_list() == [11] * 3
+    # The rival above stands for 5 of the formula's 10 other identities: the truth ranks 6th.
+    np.testing.assert_allclose(pr.per_query(t, t["omni"].to_numpy()), pr.roster_rr(t, t["omni"].to_numpy()))
+    np.testing.assert_allclose(pr.per_query(t, t["omni"].to_numpy()), [1 / 6])
+
 def test_per_query_rr_reads_the_truths_place_and_skips_queries_without_one():
     t = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "key": ["a", "b", "c", "d", "e"],
                       "is_true": [False, True, False, False, False]})
