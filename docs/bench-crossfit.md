@@ -240,6 +240,23 @@ exact identities, specific scaffold and direct measured Morgan
 neighbours, and registered physical copies, by source and role.
 The 7–13% bag fraction alone gives no estimate of fit collateral.
 
+The blind nested census measured that collateral under exact keys,
+registered acquisition-copy components, specific scaffolds and
+direct measured Morgan ≥ .70. The 20k cohort removes 382,255 F fit
+scans (23.13%) and 375,038 measured c2 fit scans (23.20%). At 40k,
+those removals reach 587,047 (35.53%) and 575,868 (35.62%). The
+20k selection's 16,857 identity/copy centres add 22,074 direct
+Morgan neighbours and another 28,736 specific-scaffold owners.
+The original fit populations keep their guard and the larger cohort
+strictly contains the smaller exclusion. [Signed recipient census](../data/tmp/bench_20261120/oof-recipients/receipt.json)
+
+A 768-scan processed-copy probe found four additional different-owner
+references in both active fit pools. The exact registered counts are
+lower bounds for processed closure. Extrapolated full recipient-scan
+processed passes cost .103 and .171 CPU-h at the two cohort sizes.
+Extending the pass to every held chemical owner costs .362 and
+.479 CPU-h respectively. The larger passes remain open.
+
 At the current source anchors, the full writer schedule costs about
 52 leased min, guarded F 23–26, synthetic targets for one comparable
 cohort 14–28, and resized writes 16–63. That is **105–169 leased
