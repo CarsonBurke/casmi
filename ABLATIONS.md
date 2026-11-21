@@ -23967,3 +23967,15 @@ Fitted q weights by fold:
 - **Second prediction fails.** Refitting q halves the np C2 flip (-.012 to -.006), but the result misses the registered -.004 bar. The board stays below LIB (-.002, interval across 0), and pub C3 turns significantly negative (-.012).
 - LIB at its own fitted weight beats LR's best in-sample (.7668 against .7641). No q weight makes the LR feature pay on the board, so the LR channel has no case at the ranker or fusion level on this bench.
 - The limit is the one librival names: lib_lr > ln 10 for 10 of 19 supported NP C2 reference rivals against 18 of 32 NP C1 truths. On NP the LR does not separate library rivals from library truths.
+
+**Pre-registration: does any S2o-nbL feature carry drawing count?** (`dleak.py`; the lead's ask after a91e5d5). Regime: strict S2o-nbL's 184 features (`readout/omni-kin2/S2o-nbL.json`), bench v3 dev, np and pub, every listed row.
+- n_draw is a row's number of listed drawings of its (query, metric key). Each feature is z-scored within the query.
+- **Serve path, checked before computing.** `submit.py` retrieves with the same `build_candidates` (one row per standard ik14 from the structure DB plus library structures), scores every row and keeps each metric key's best row (`dedupe_tautomers`). That is bench's best-of-drawings rule. Pools carry no labels: `label_truth` runs after retrieval. So a truth's extra spellings are retrieved on the board as on dev, and best-of-k itself is not train/serve skew. What could still be skew: a feature whose dependence on n_draw is learnt on dev, where truth keys have more drawings, but whose test-time distribution differs.
+- Reads:
+  - (a) Among rival rows, each feature's mean z at n_draw ≥ 2 minus at n_draw = 1. This isolates drawing count from truth status.
+  - (b) Each feature's truth-minus-rival gap in multi-drawing truth bags against single-drawing bags (the lead's read).
+  - (c) For multi-drawing keys, whether each feature is constant across a key's drawings (a key-level feature) or varies (per-drawing).
+  - (d) The same reads for the ranker's OOF score.
+- **Predictions.**
+  - No feature counts rows per key. Every feature is per row, or an aggregate over the query or formula that is identical for truth and rival rows of a query, so |(a)| < .1 z for every feature except the per-row database-presence and popularity features (pc_*, in_*). Those can differ because a key with more drawings is a better-catalogued structure.
+  - The ranker's (a) is under .1 z.
