@@ -95,15 +95,18 @@ class ServedPool:
     """The served same-formula pool, read from the shared roster (module docstring): its catalogue rows under the
     training exclusions, and its writer's writes."""
 
-    def __init__(self, writer: str = WRITER):
+    def __init__(self, writer: str = WRITER, exclude: int | None = None):
+        """`exclude`: the roster roles a training negative may not hold; default the roster sampler's own (its
+        default regime: on roster v1 the guard is excluded, the strict regime a clean incumbent trains under; a
+        roster that admits guard identities as negatives makes it the competition regime). A comparison against a
+        strict incumbent passes the strict mask explicitly."""
         from casmi.e2s.isomers import STORE, IsomerStore
         from casmi.e2s.kgroups import SPLITS
         from casmi.roster import Roster
 
         self.store = IsomerStore.open(STORE, SPLITS)
         self.roster = Roster.open(store=self.store)
-        # The roles a training negative may not hold: whatever the roster's own sampler excludes by default.
-        self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default
+        self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default if exclude is None else exclude
         self.writer = writer
         self.anchors = self.store.anchors
         self.skels = self.store.blocked_skeletons()  # ascending: `member` tests it without a sort per call
@@ -171,6 +174,13 @@ class ServedPool:
         have = rows >= 0
         out[have] = tanimoto_max(np.asarray(self.store.fp[rows[have]]), np.asarray(self.anchors.fp[mols]))
         return out
+
+
+def exclude_roles(mask: int) -> list[str]:
+    """The roster role names a role mask holds: what a draw records as its negative-eligibility regime."""
+    from casmi.roster import ROLE_NAMES
+
+    return sorted(name for name, bit in ROLE_NAMES.items() if mask & bit)
 
 
 def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
@@ -337,7 +347,8 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
                "seconds": time.monotonic() - t0,
                "config": {"near": near, "uniform": uniform, "writes": writes, "members": members, "spectra": spectra,
                           "seed": seed, "groups": str(groups), "pool": type(pool).__name__,
-                          "roster": str(pool.roster.path), "writer": pool.writer}}
+                          "roster": str(pool.roster.path), "writer": pool.writer, "exclude": pool.exclude,
+                          "exclude_roles": exclude_roles(pool.exclude)}}
     (out / "draw.json").write_text(json.dumps(counts, indent=1) + "\n")
     log(json.dumps(counts))
     return counts
