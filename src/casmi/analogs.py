@@ -354,11 +354,10 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
                     workers: int = 16, rows_per_task: int = 100_000, *, withhold_own: bool = False) -> pl.DataFrame:
     """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid. With
     `withhold_own`, `mol_smiles` also carries each structure's `key` (the corpus's metric key, tautomer-canonical)
-    and a row is scored against its query's analogs whose key differs from the row's `ik14`: as an unmeasured
-    candidate would be. `ik14` is the standard InChIKey14, which differs from the metric key on ~4% of structures, so
-    a candidate whose own reference is among the analogs under another spelling keeps that self-match (57 of 1,117
-    such shortlist rows on bench v3 dev; kaggle's serve red team, 2026-11-21). Kept as fit: `ranker_s2o_nbl_omnikin2`
-    was trained on these features. Comparing metric keys closes it at the next refit."""
+    and a row is scored against its query's analogs whose key differs from the row's own metric key (from its smiles,
+    `casmi.eval.candidates.metric_keys`): as an unmeasured candidate would be. Comparing metric keys, not the row's
+    standard ik14, also withholds a reference spelt as another tautomer (57 of 1,117 self-analog shortlist rows on
+    bench v3 dev kept their self-match under the ik14 comparison). A row RDKit cannot key withholds nothing."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
@@ -367,7 +366,13 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     qid = lf.select("qid").collect()["qid"]
     assert qid.is_sorted()
     fps = morgan_cache()
-    fp_rows = fps.rows(lf.select("smiles").collect()["smiles"], workers)
+    smiles = lf.select("smiles").collect()["smiles"]
+    fp_rows = fps.rows(smiles, workers)
+    if withhold_own:
+        from casmi.eval.candidates import metric_keys
+
+        keyed = metric_keys(smiles.unique().drop_nulls().to_list(), workers)
+        row_key = smiles.to_frame().join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
     # Tasks are runs of whole queries of about `rows_per_task` rows.
     starts = np.flatnonzero(np.r_[True, qid.to_numpy()[1:] != qid.to_numpy()[:-1]])
     cuts = np.unique(starts[np.minimum(np.searchsorted(starts, np.arange(0, len(qid), rows_per_task)), len(starts) - 1)])
@@ -379,7 +384,7 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
             part = lf.select("qid", "ik14").slice(int(lo), int(hi - lo)).collect()
             q = part["qid"].to_numpy()
             sel = slice(np.searchsorted(a_qid, q[0], "left"), np.searchsorted(a_qid, q[-1], "right"))
-            own = {"keys": part["ik14"].to_numpy(), "a_key": a_key[sel]} if withhold_own else {}
+            own = {"keys": row_key[lo:hi], "a_key": a_key[sel]} if withhold_own else {}
             pending.append((part.select("qid", "ik14"),
                             ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own)))
             while len(pending) > 2 * workers:  # bound what is held in memory

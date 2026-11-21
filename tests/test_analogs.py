@@ -1,9 +1,10 @@
 import numpy as np
 import polars as pl
 import pytest
+from rdkit import Chem
 
 from casmi.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
-from casmi.chem import morgan_fingerprints, tanimoto
+from casmi.chem import metric_key, morgan_fingerprints, tanimoto
 from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
 
@@ -96,19 +97,28 @@ def test_features_reward_candidates_like_the_analogs():
 
 def test_withholding_own_scores_a_measured_candidate_as_an_unmeasured_one():
     analogs = pl.DataFrame({"qid": [0, 0, 0], "mol_id": [0, 2, 1], "sim": [0.9, 0.6, 0.2]})
-    mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values()), "key": ["K0", "K1", "K2"]})
-    # Row "K0" is analog 0 itself; row "X" has its structure but is not measured.
-    cands = pl.DataFrame({"qid": [0, 0], "ik14": ["K0", "X"], "smiles": [SMILES[0], SMILES[0]]})
+    mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values()),
+                         "key": [metric_key(s) for s in SMILES.values()]})
+    # Row 0 is analog 0 as the library draws it. Row 1 is analog 0 drawn as another tautomer: its standard ik14
+    # differs, its metric key does not, so it is the same answer and its own reference must be withheld too.
+    # Row 2 is no analog.
+    tautomer, other = "COC(=O)/C=C/C1=CCC(=O)C=C1", "Oc1ccccc1"
+    assert metric_key(tautomer) == metric_key(SMILES[0])
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles(tautomer))[:14] != Chem.MolToInchiKey(Chem.MolFromSmiles(SMILES[0]))[:14]
+    smiles = [SMILES[0], tautomer, other]
+    cands = pl.DataFrame({"qid": [0, 0, 0], "ik14": [Chem.MolToInchiKey(Chem.MolFromSmiles(x))[:14] for x in smiles],
+                          "smiles": smiles})
     full = analog_features(cands, analogs, mols, workers=2)
     own = analog_features(cands, analogs, mols, workers=2, withhold_own=True)
-    assert full.drop("ik14").row(0) == full.drop("ik14").row(1)  # unwithheld, the same structure reads the same
     assert full["ana_max"][0] == pytest.approx(0.9) and full["ana_t1"][0] == pytest.approx(1.0)
-    # Withheld, "K0" is read against analogs 2 and 1 alone, as a candidate without spectra of its own would be.
-    # ana_s1, the query's best analog similarity, is the query's for every row, or it would mark the measured one.
-    rest = analog_features(cands.head(1), analogs.filter(pl.col("mol_id") != 0), mols, workers=2)
-    assert own.drop("ik14", "ana_s1").row(0) == pytest.approx(rest.drop("ik14", "ana_s1").row(0))
-    assert own["ana_s1"][0] == pytest.approx(0.9) and own["ana_t1"][0] < 1.0
-    assert own.row(1) == full.row(1)  # a row that is no analog is unchanged
+    # Withheld, both spellings are read against analogs 2 and 1 alone, as a candidate without spectra of its own
+    # would be. ana_s1, the query's best analog similarity, is the query's for every row, or it would mark them.
+    rest = analog_features(cands.head(2), analogs.filter(pl.col("mol_id") != 0), mols, workers=2)
+    for r in (0, 1):
+        assert own.drop("ik14", "ana_s1").row(r) == pytest.approx(rest.drop("ik14", "ana_s1").row(r))
+        assert own["ana_s1"][r] == pytest.approx(0.9)
+    assert own["ana_t1"][0] < 1.0
+    assert own.row(2) == full.row(2)  # a row that is no analog is unchanged
 
 
 def test_morgan_fingerprints_are_rdkit_bit_vectors():
