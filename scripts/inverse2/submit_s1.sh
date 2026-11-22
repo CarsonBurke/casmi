@@ -15,6 +15,7 @@ while (($#)); do next+=(--next-part "$1" "$2"); shift 2; done
 RT=$ROOT/data/tmp/inverse2_20261121/runtime/$commit
 if [[ ! -f $RT/COMMIT ]]; then
   mkdir -p "$RT.tmp" && git -C "$ROOT" archive "$commit" src | tar -x -C "$RT.tmp"
+  ln -s "$ROOT/data" "$RT.tmp/data"  # the package resolves data/ beside src/, as bench's sealed runtime does
   echo "$commit" > "$RT.tmp/COMMIT" && mv "$RT.tmp" "$RT"
 fi
 uid=$(id -u)
