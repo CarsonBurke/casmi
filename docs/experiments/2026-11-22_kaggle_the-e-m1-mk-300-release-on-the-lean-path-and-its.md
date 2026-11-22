@@ -331,3 +331,25 @@ The checks instead, with their tolerances fixed now:
     compile, and the writer is about 4 min either way;
   - anon peak 10 GiB [8.5, 12.5];
   - VRAM about 12.5 GiB, since the static shapes don't scale with molecules.
+
+### 2026-11-22 · tier (b) 23005: the make-fast submit note (lead via casmi-ce), written after its submit
+
+- **The bottleneck, from 22989's log** (the same pipeline at 16 molecules): 594 s running, 1,028 s of CPU, so
+  1.7 of the 4 pinned cores on average. The GPU held 12.5 GiB but sat idle most of the run.
+  - Fixed costs dominate, not throughput:
+    - the writer stage's 196 s includes 75 s of cold inductor compile (two buckets' first batch, 38.7 + 36.5 s);
+    - stage 1's inverse includes its compile;
+    - omni's 115 s is 97 s of single-process CPU graph building.
+  - So the run is compile-bound and CPU-latency-bound, at about 43% of the 4 cores it is pinned to and well under
+    the GPU's ceiling.
+- **The changes:**
+  - Tier (b) is warm by design. Its first run was going to be cold, so I seeded 22989's inductor and Triton caches
+    into `kaggle_tiered/b` while it waited for admission. That saves about 75 s or more of compile. The molecule
+    cache fills on this run and carries over.
+- **What can't be fixed here:**
+  - The 4-core pin mirrors Kaggle's 4 vCPUs. Lifting it would mismeasure the served path.
+  - omni's graph build is the served code under test. Speeding it up is a perf-serve change.
+- **The wait:** 23005 waited more than 10 min of gpuscope admission behind 5 older GPU jobs. It declares 13 GiB of
+  VRAM, which is the measured peak, so it can't be declared lower.
+- **The amended prediction:** with warm compile caches, the first run is 11 min [7, 18] of running. The warm-rerun
+  prediction stands at 9 min.
