@@ -769,30 +769,40 @@ def summarise_norms(out: Path, window: int) -> dict:
     its max, largest ratio to its window's median, and spike count."""
     full = norm_summary(*read_norms(out), window=window)
     (out / "grad_norms_summary.json").write_text(json.dumps(full, indent=1) + "\n")
-    return {c: {k: full[c][k] for k in ("median", "max", "max_ratio", "spikes")} for c in full if c.startswith("set/")}
+    return {c: {k: full[c][k] for k in ("median", "max", "max_ratio", "spikes", "nonfinite")} for c in full
+            if c.startswith("set/")}
 
 
 def norm_summary(steps: np.ndarray, rows: np.ndarray, cols: tuple[str, ...], *, window: int, spike: float = 5.0,
                  top: int = 5) -> dict:
-    """Per column (`GradNorms.cols`) of a run's per-step norms (`rows`, one a step of `steps`, NaN where the step
-    did not train it): mean, median, max, its `top` largest steps (step, norm), and its spikes, the steps over
-    `spike` x the median of their log window (`window` steps, by step // window), with the largest such ratio."""
+    """Per column (`GradNorms.cols`) of a run's per-step norms (`rows`, one a step of `steps`; NaN where the step
+    did not train it, inf where its norm was not finite): the finite norms' mean, median and max, the count of
+    non-finite ones, the `top` largest steps (step, norm), and the spikes: steps over `spike` x the median of their
+    log window (`window` steps, by step // window), and every non-finite step, with the largest ratio
+    (None where some ratio is unbounded: a non-finite norm, or a nonzero one over a window's median of 0)."""
     out = {}
     win = steps // window
     for j, c in enumerate(cols):
-        x = rows[:, j]
-        ok = np.isfinite(x)
+        x = rows[:, j].astype(np.float64)
+        ok = ~np.isnan(x)
         if not ok.any():
             continue
         s, v, w = steps[ok], x[ok], win[ok]
+        fin = np.isfinite(v)
         _, inv = np.unique(w, return_inverse=True)
-        med = np.array([np.median(v[inv == k]) for k in range(inv.max() + 1)])[inv]
-        ratio = v / np.maximum(med, np.finfo(np.float32).tiny)
-        order = np.argsort(-v, kind="stable")[:top]
-        over = ratio > spike
-        out[c] = {"n": int(ok.sum()), "mean": float(v.mean()), "median": float(np.median(v)), "max": float(v.max()),
-                  "top": [[int(s[i]), float(v[i])] for i in order], "spikes": int(over.sum()),
-                  "spike_steps": [int(t) for t in s[over][:top]], "max_ratio": float(ratio.max())}
+        med = np.array([np.median(v[(inv == k)]) for k in range(inv.max() + 1)])[inv]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(med > 0, v / med, np.where(v > 0, np.inf, 1.0))
+        over = (ratio > spike) | ~fin
+        order = np.argsort(-np.where(fin, v, np.finfo(np.float64).max), kind="stable")[:top]
+        r = ratio[np.isfinite(ratio)]
+        out[c] = {"n": int(ok.sum()), "nonfinite": int((~fin).sum()),
+                  "mean": float(v[fin].mean()) if fin.any() else None,
+                  "median": float(np.median(v[fin])) if fin.any() else None,
+                  "max": float(v[fin].max()) if fin.any() else None,
+                  "top": [[int(s[i]), float(v[i]) if fin[i] else "inf"] for i in order], "spikes": int(over.sum()),
+                  "spike_steps": [int(t) for t in s[over][:top]],
+                  "max_ratio": float(r.max()) if len(r) and np.isfinite(ratio).all() else None}
     return out
 
 
@@ -921,9 +931,11 @@ class OmniStep(GraphedStep):
             clipped = {name: self._clip(name, params) if params else (zero, None) for name, _, params in self.sets}
             norms = {name: n for name, (n, _) in clipped.items()}
             if self.totals.norms is not None:
+                # NaN is "not trained": a non-finite norm is recorded as inf (the run is killed for it after).
+                inf = lambda x: torch.where(torch.isnan(x), math.inf, x)  # noqa: E731
                 sq = [q for _, q in clipped.values() if q is not None]
-                row = self.norm_base + torch.stack(sq).sum(0).sqrt() if sq else self.norm_base.clone()
-                at = torch.stack([norms[name] for name, _, ps in self.sets if ps]).float()
+                row = self.norm_base + inf(torch.stack(sq).sum(0).sqrt()) if sq else self.norm_base.clone()
+                at = inf(torch.stack([norms[name] for name, _, ps in self.sets if ps]).float())
                 self.totals.record(row.index_copy_(0, self.norm_sets, at))
             for opt in self.opts:
                 opt.step()
@@ -1883,9 +1895,9 @@ class Run:
                        "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"],
                        "instances_per_s": inst / max(wall, 1e-9), "nll_epochs": float(self.nll_epochs[step]),
                        "first_window": step + 1 - start <= cfg.log_every} | cap_record(tot)
-                for j, c in enumerate(self.norms.cols[:len(self.param_sets)]):  # the window's largest pre-clip norms
-                    if len(norms) and np.isfinite(norms[:, j]).any():
-                        rec[f"{c.removeprefix('set/')}_grad_norm_max"] = float(np.nanmax(norms[:, j]))
+                for j, col in enumerate(self.norms.cols[:len(self.param_sets)]):  # the window's largest pre-clip norms
+                    if len(norms) and not np.isnan(norms[:, j]).all():
+                        rec[f"{col.removeprefix('set/')}_grad_norm_max"] = float(np.nanmax(norms[:, j]))
                 inst = 0
                 if with_rank:  # C1: ce and train_top1 are what training ranks (donor-centred under donor matching)
                     # The units' truth cells' NLL per spectrum (with group units part of the likelihood).

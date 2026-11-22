@@ -937,6 +937,12 @@ def test_per_step_norms_ring_file_and_summary(tmp_path):
     assert list(summ) == ["set/core"]
     c = summ["set/core"]
     assert c["spikes"] == 1 and c["spike_steps"] == [150] and c["max_ratio"] == 6.0 and c["top"][:2] == [[150, 6.0], [250, 4.0]]
+    assert c["nonfinite"] == 0
+    x[20, 0] = np.inf  # a non-finite step: a spike, counted, never dropped
+    c = norm_summary(steps, x, ("set/core", "set/edit"), window=100)["set/core"]
+    assert c["nonfinite"] == 1 and c["spikes"] == 2 and c["spike_steps"] == [20, 150] and c["max_ratio"] is None
+    assert c["top"][0] == [20, "inf"] and c["max"] == 6.0
+    json.dumps(c, allow_nan=False)
 
     f = open_norms(tmp_path, gn.cols)
     f.write(np.column_stack([np.arange(4, dtype=np.float32), np.ones((4, len(gn.cols)), np.float32)]).tobytes())
