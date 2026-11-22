@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Admit a GPU (mlq) job by its declared host memory and VRAM, then run it in its own capped scope in `mlq-jobs.slice`.
 
-    scripts/host/gpuscope --mem 6G --vram 8 [--threads 4] [--time-limit 15m] -- python -m casmi.omni.train ...
+    scripts/host/gpuscope --mem 6G --vram 8 [--time-limit 15m] -- python -m casmi.omni.train ...
 
 Why admission here: mlq admits by job count only (`--max-parallel-runs`). An omni trainer can hold 8-12 GB of host
 anon, so nearly every job declared 2, and two ~3 GB jobs ran while ten waited and the card idled for about 40% of
@@ -41,12 +41,7 @@ of slack), and on admission sets it to exactly the job's limit plus the wait. Th
 The scope: `~/.config/systemd/user/run-.scope.d/10-agents.conf` sets `Slice=agents.slice` on every transient scope
 named `run-*`, which a bare `systemd-run --scope` creates, and a unit drop-in overrides `--slice`. So this names the
 scope `casmi-gpu-<mlq job>-<attempt>`. It gets MemoryMax=--mem, MemoryHigh a slack below it (page cache from
-mmapped stores is reclaimed before a kill, without throttling a job running at its measured peak), no swap, and
-CPUQuota=--threads x 100%, with CASMI_THREADS and the native pools (`casmi_admission.thread_env`) set to --threads as
-cpujob sets them. Without a quota a GPU job's CPU stages ran a worker per core beside every CPU job (2026-11-22,
-22943: 24 workers at 11.5 cores); threads are not admitted against a budget, since the card, not the host's cores,
-is what GPU jobs share. A job sizing its workers by os.cpu_count() still starts one per core, each slowed to its
-share of the quota, so size them from CASMI_THREADS. It needs the user bus, which mlq does not pass by default, so
+mmapped stores is reclaimed before a kill, without throttling a job running at its measured peak) and no swap. It needs the user bus, which mlq does not pass by default, so
 XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS default to the user's. Stdlib only. It execs systemd-run, which execs
 the command, so the pid that holds the ledger entry is the command's (its exit releases the entry), and signals and
 the exit code are the command's.
@@ -72,7 +67,6 @@ JOB_CGROUPS = tuple(f"/{admission.USER_CGROUP.relative_to('/sys/fs/cgroup') / s}
 IDLE_GIB = 0.25  # unseen use at or below this, beyond what never leaves, counts as no other job
 SCALE_MIB = {"K": 2**-10, "M": 1, "G": 2**10, "T": 2**20}
 POLL_S = 5.0
-THREADS = 4  # --threads' default: the p90 GPU job averages 1.9 cores (rss.jsonl, 123 scopes, 2026-11-22)
 REPORT_EVERY_S = 300.0
 EXTEND_EVERY_S, EXTEND_SLACK_S = 30.0, 120.0
 DURATION_S = {unit: scale for names, scale in (("ms msec millis", 1e-3), ("s sec secs second seconds", 1),
@@ -91,12 +85,6 @@ def mib(size: str) -> float:
 def vram_gib(size: str) -> float:
     """A VRAM declaration in GiB: 8, 8G, 7.5 or 6000M."""
     return mib(size.upper() if size[-1:].isalpha() else size + "G") / 1024
-
-
-def thread_count(n: str) -> int:
-    if not n.isdigit() or int(n) < 1:
-        raise argparse.ArgumentTypeError(f"a whole number of threads, at least 1, not {n!r}")
-    return int(n)
 
 
 def seconds(limit: str) -> float:
@@ -123,17 +111,17 @@ def unit() -> str:
     return f"casmi-gpu-{job}-{attempt}" if job else f"casmi-gpu-p{os.getpid()}-{time.time_ns()}"
 
 
-def argv(name: str, memory_max: str, threads: int, cmd: list[str]) -> list[str]:
+def argv(name: str, memory_max: str, cmd: list[str]) -> list[str]:
     return ["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={name}",
             "-p", f"MemoryMax={memory_max}", "-p", f"MemoryHigh={memory_high(memory_max)}", "-p", "MemorySwapMax=0",
-            "-p", f"CPUQuota={threads * 100}%", *cmd]
+            *cmd]
 
 
 def held(running: list[dict], key: str, measured: dict[str, float], total: float) -> tuple[float, float]:
     """(the admitted jobs' share, each at the larger of its declaration and its measured use; the rest of the
     measured `total`, which the ledger cannot see)."""
     used = [measured.get(j["unit"], 0.0) for j in running]
-    return sum(max(j[key], u) for j, u in zip(running, used, strict=True)), max(0.0, total - sum(used))
+    return sum(max(j[key], u) for j, u in zip(running, used)), max(0.0, total - sum(used))
 
 
 def decide(job: dict, running: list[dict], readings: dict, budgets: dict) -> tuple[bool, dict]:
@@ -237,8 +225,6 @@ def main() -> None:
     parser.add_argument("--mem", required=True, type=lambda s: (mib(s), s)[1],
                         help="peak host memory plus margin, e.g. 6G: the admission declaration and the MemoryMax")
     parser.add_argument("--vram", required=True, type=vram_gib, help="peak VRAM in GiB as nvidia-smi counts it")
-    parser.add_argument("--threads", type=thread_count, default=THREADS,
-                        help="CPU cores the job may use (its CPUQuota); sets CASMI_THREADS and the native pools")
     parser.add_argument("--time-limit", type=seconds, default=None,
                         help="the job's own mlq limit (15m); the attempt's limit is raised by the wait")
     args = parser.parse_args(sys.argv[1:split])
@@ -285,8 +271,8 @@ def main() -> None:
             print(f"gpuscope: {name} admitted after {waited:.0f} s"
                   + ("" if limit is None else f"; mlq attempt limit now {limit} s, its own plus the wait"),
                   file=sys.stderr, flush=True)
-    full = argv(name, args.mem, args.threads, cmd)
-    os.execvpe(full[0], full, admission.thread_env(os.environ, args.threads))
+    full = argv(name, args.mem, cmd)
+    os.execvp(full[0], full)
 
 
 if __name__ == "__main__":

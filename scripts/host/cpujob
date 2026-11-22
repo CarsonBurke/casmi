@@ -10,43 +10,34 @@ declares its memory and threads, and waits until the casmi budget has room. The 
 scope, capped at its declared memory with no swap, at nice 19 and idle IO.
 
 --mem is a cap: declare one the job will not hit, because at the cap it is killed. Admission does not charge it in
-full. A job counts against the budget at its measured use from the moment it starts: the larger of 1.25 x its peak
-so far (anon, shmem and kernel memory; page cache is reclaimed first) and 0.4 x its declaration, a floor that covers
-a peak that comes late. A job whose scope can't be read, or one an older cpujob admitted, counts in full. A generous
-cap therefore costs other jobs only the floor. What a just-started job may still grow by, up to its declaration, is
-bounded instead: the main pool's charges plus what its jobs under 2 minutes old (and the one starting) may still
-grow by, plus the most any one older job may still grow by (a late peak), stay within the budget plus the room
-between the budget and the slice's MemoryMax (`ramp_room`), so a burst of starts that all load at once, while one
-older job peaks at its cap, fits the slice. "2 minutes old" counts from admission, so a job that loads later than
-that is covered by its floor and the late-peak term, not by the burst bound. Most jobs end within those 2 minutes
-(72% of 147 clean exits, 2026-11-22), so it is this bound, not a full charge, that keeps a burst of starts safe. Two
-hard limits do not depend on the forecast. The declarations of all running jobs together stay under 1.5 x the
-slice's MemoryMax (a job bigger than that runs alone), so even if every job reached its cap at once, the slice would
-OOM-kill a few casmi jobs and the desktop would not notice. And a job waits while MemAvailable, less what admitted
-jobs are still forecast to grow by, would drop below the desktop reserve.
+full for long. A running job counts against the budget at its measured use: the larger of 1.25 x its peak so far
+(anon, shmem and kernel memory; page cache is reclaimed first) and 0.4 x its declaration, a floor that covers a
+peak that comes late. For its first 2 minutes, before it has loaded much, it counts in full. A job whose scope
+can't be read, or one an older cpujob admitted, also counts in full. A generous cap therefore costs other jobs
+only the floor. Two hard limits do not depend on the forecast. The declarations of all running jobs together stay
+under 1.5 x the slice's MemoryMax (a job bigger than that runs alone), so even if every job reached its cap at once,
+the slice would OOM-kill a few casmi jobs and the desktop would not notice. And a job waits while MemAvailable,
+less what admitted jobs are still forecast to grow by, would drop below the desktop reserve.
 
 Order: the oldest waiter starts first; a younger one that fits starts beside it (backfill) while the oldest doesn't
 fit, until the oldest has waited 20 minutes (`casmi_admission.STARVE_S`), after which nothing overtakes it. The
-oldest fits when its floor does, with its growth inside the start-rate room. A job declaring at most 2 threads, 4 GB
-and `--minutes 5` may start at once in the small-job lane, 2 threads and 4 GB held for tests and short builds that
-unblock other work. The lane counts declarations, and an overrun of the minutes is reported, not killed. At exit the
-job prints its peak anon memory (the job's own) and its peak with page cache (what the cap counts) beside the
-declaration, and names an OOM kill as one. A peak at the cap is a kill. Processes the job leaves in its scope (a
-forkserver, a daemonised child) are stopped before its share is released, and a failed scope is reset, so neither
-outlives the job. A clean exit (status 0, its peak short of its cap) appends its name, a hash of its command, its
-declaration and its peaks and wall to a history (`history_path`, one JSON line each) that a forecast from past runs
-could later key on.
+oldest fits only when its whole declaration does, since that is what it counts while it warms up. A job declaring
+at most 2 threads, 4 GB and `--minutes 5` may start at once in the small-job lane, 2 threads and 4 GB held for
+tests and short builds that unblock other work. The lane counts declarations, and an overrun of the minutes is
+reported, not killed. At exit the job prints its peak anon memory (the job's own) and its peak with page cache
+(what the cap counts) beside the declaration, and names an OOM kill as one. A peak at the cap is a kill. Processes
+the job leaves in its scope (a forkserver, a daemonised child) are stopped before its share is released, and a
+failed scope is reset, so neither outlives the job.
 
 A cpujob says once that it waits and then nothing until its job starts, and nothing at all through a pipe into
 `tail`, so a quiet one is usually queued: `python3 scripts/host/lead_audit.py admission` lists the queue.
 
 Budget: CASMI_CPU_MEM_BUDGET (forecast GB, default 18, below the slice's 20G MemoryHigh), CASMI_CPU_THREAD_BUDGET
-(default 24; the slice's 16-core quota is what bounds CPU, so threads only guard against oversubscribing it badly),
-CASMI_CPU_DECLARED_CEILING (GB, default 1.5 x the slice's MemoryMax), CASMI_CPU_RAMP_ROOM (GB past the budget the
-start-rate bound may reach, default the slice's MemoryMax less the budget, so that bound is the slice's cap whatever
-the budget) and CASMI_DESKTOP_RESERVE (GB, default 10). They are shared through a ledger in $XDG_RUNTIME_DIR/casmi-
-cpujob (CASMI_CPU_LEDGER; `casmi_admission`, the one gpuscope uses for GPU jobs). GPU work goes through mlq, not
-this. Stdlib only, so it starts in milliseconds.
+(default 24; the slice's 16-core quota is what bounds CPU, so threads only guard against oversubscribing it
+badly), CASMI_CPU_DECLARED_CEILING (GB, default 1.5 x the slice's MemoryMax) and CASMI_DESKTOP_RESERVE (GB,
+default 10). They are shared through a ledger in $XDG_RUNTIME_DIR/casmi-cpujob (CASMI_CPU_LEDGER; `casmi_admission`,
+the one gpuscope uses for GPU jobs). GPU work goes through mlq, not this. Stdlib only, so it starts in
+milliseconds.
 
 One copy runs host-wide: a cpujob in a worktree re-execs the main checkout's (`git --git-common-dir`), so every job
 on the host is admitted by the same rule however stale its worktree. CASMI_CPUJOB_LOCAL=1 runs this copy instead
@@ -55,8 +46,6 @@ has uncommitted edits (it or its casmi_admission.py) or fails to import is skipp
 """
 import argparse
 import contextlib
-import hashlib
-import json
 import math
 import os
 import re
@@ -74,11 +63,12 @@ import casmi_admission as admission  # noqa: E402
 SLICE = "agents-casmi.slice"
 SLICE_DIR = admission.USER_CGROUP / "agents.slice" / SLICE
 LANE_THREADS, LANE_MEM, LANE_MINUTES = 2, 4.0, 5.0  # the small-job lane: a reserve of the budget, and who may use it
+POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
+             "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
 # The forecast a running job is charged (`forecast`). RULE marks a ledger entry whose own process admits by it; an
 # entry without it is an older cpujob's, which charges every job its declaration.
 RULE = "forecast"
-YOUNG_S = 120  # a job this new may still be loading: what it may grow by to its declaration counts against
-# `ramp_room` and against the desktop reserve
+WARMUP_S = 120  # charged in full this long after it starts, before its use says much
 MARGIN = 1.25  # over the measured peak: room for the growth between samples and the noise of one run
 # The floor, a fraction of the declaration, is what covers a peak that comes late (a join or a sort at the end):
 # one 10 GB job charged its floor can grow 6 GB unforecast, the room between the 18 GB budget and the slice's 24G
@@ -105,28 +95,15 @@ def available_gib() -> float:
     return 0.0
 
 
-def slice_max() -> float:
-    """The slice's MemoryMax in GB (24 if unreadable or unset)."""
-    try:
-        return int((SLICE_DIR / "memory.max").read_text()) / 2**30
-    except (OSError, ValueError):  # "max", or no slice
-        return 24.0
-
-
 def declared_ceiling() -> float:
-    """CASMI_CPU_DECLARED_CEILING, else CEILING_OF_SLICE_MAX x the slice's MemoryMax."""
+    """CASMI_CPU_DECLARED_CEILING, else CEILING_OF_SLICE_MAX x the slice's MemoryMax (24G if unreadable or unset)."""
     if given := os.environ.get("CASMI_CPU_DECLARED_CEILING"):
         return float(given)
-    return CEILING_OF_SLICE_MAX * slice_max()
-
-
-def ramp_room(mem_budget: float) -> float:
-    """CASMI_CPU_RAMP_ROOM, else the room between the budget and the slice's MemoryMax (6 GB at 18 and 24): how far
-    past the budget the main pool's charges plus what its jobs under YOUNG_S may still grow by can reach, so that all
-    of them loading at once stays under the slice's cap."""
-    if given := os.environ.get("CASMI_CPU_RAMP_ROOM"):
-        return float(given)
-    return max(0.0, slice_max() - mem_budget)
+    try:
+        cap = int((SLICE_DIR / "memory.max").read_text()) / 2**30
+    except (OSError, ValueError):  # "max", or no slice
+        cap = 24.0
+    return CEILING_OF_SLICE_MAX * cap
 
 
 def lane_eligible(job: dict) -> bool:
@@ -134,35 +111,23 @@ def lane_eligible(job: dict) -> bool:
             and job["mem"] <= LANE_MEM)
 
 
-def forecast(job: dict, resident: float | None) -> float:
+def forecast(job: dict, resident: float | None, now: float) -> float:
     """The GB a running `job` is charged: min(declaration, max(MARGIN x its peak, FLOOR x declaration)), where the
     peak is the larger of the one recorded in its entry and `resident` (its scope's use now, None if unreadable).
-    The declaration in full for an older cpujob's entry (no unit to read) and an unreadable scope."""
-    if job.get("rule") != RULE or resident is None:
+    The declaration in full for an older cpujob's entry (no unit to read), an unreadable scope, and the first
+    WARMUP_S after it started."""
+    if job.get("rule") != RULE or resident is None or now - job.get("started", now) < WARMUP_S:
         return job["mem"]
     return min(job["mem"], max(MARGIN * max(job.get("peak", 0.0), resident), FLOOR * job["mem"]))
 
 
-def starting_charge(job: dict) -> float:
-    """What a waiter is charged the moment it starts: its forecast with nothing used yet, the floor (an older
-    cpujob's: its declaration)."""
-    return FLOOR * job["mem"] if job.get("rule") == RULE else job["mem"]
-
-
-def young(job: dict, now: float) -> bool:
-    return job.get("rule") == RULE and now - job.get("started", now) < YOUNG_S
-
-
 def place(job: dict, running: list[dict], mem_budget: float, thread_budget: int, headroom: float,
-          ceiling: float = math.inf, ramp: float = math.inf) -> str | None:
+          ceiling: float = math.inf) -> str | None:
     """The pool `job` fits in now beside `running`, or None. A running job counts its "charge" (its forecast) where
-    it has one, else its declaration; `job` itself counts its `starting_charge`. A running job marked "young" (under
-    YOUNG_S) may still grow by its declaration less its charge: the charges plus those growths, `job`'s whole
-    declaration, and the largest such growth of a settled job (a late peak) stay within the budget plus `ramp`.
-    `headroom` is MemAvailable less the desktop reserve (and less the growth still forecast for running jobs); `job`
-    must fit in it whole. The lane holds LANE_THREADS and LANE_MEM of the budget for small short jobs, by
-    declaration; the main pool has the rest of the budget and of the `ceiling` on declarations, and a job bigger
-    than it still runs, alone."""
+    it has one, else its declaration; `job` itself counts its declaration, which is what it is charged while it
+    warms up. `headroom` is MemAvailable less the desktop reserve (and less the growth still forecast for running
+    jobs). The lane holds LANE_THREADS and LANE_MEM of the budget for small short jobs, by declaration; the main pool
+    has the rest of the budget and of the `ceiling` on declarations, and a job bigger than it still runs, alone."""
     if job["mem"] > headroom:
         return None
     lane = [j for j in running if j.get("pool") == admission.LANE]
@@ -170,18 +135,9 @@ def place(job: dict, running: list[dict], mem_budget: float, thread_budget: int,
             and sum(j["threads"] for j in lane) + job["threads"] <= LANE_THREADS):
         return admission.LANE
     main = [j for j in running if j.get("pool") != admission.LANE]
-    own, charges = starting_charge(job), sum(j.get("charge", j["mem"]) for j in main)
-    ramping = [j["mem"] - j.get("charge", j["mem"]) for j in main if j.get("young")]
-    late = max((j["mem"] - j.get("charge", j["mem"]) for j in main if not j.get("young")), default=0.0)
-    # Should every young job (and this one) load to its declaration at once while the settled job with the most
-    # room left peaks at its cap, the main pool would reach its charges plus those growths: kept within the budget
-    # and `ramp` together, so that with the lane at its share the slice's MemoryMax still holds. A pool charged
-    # below its budget lends the difference to the growth. (A job too big for that runs alone, as one too big for
-    # the budget does.)
-    if not main or (charges + own <= mem_budget - LANE_MEM
+    if not main or (sum(j.get("charge", j["mem"]) for j in main) + job["mem"] <= mem_budget - LANE_MEM
                     and sum(j["mem"] for j in main) + job["mem"] <= ceiling - LANE_MEM
-                    and sum(j["threads"] for j in main) + job["threads"] <= thread_budget - LANE_THREADS
-                    and charges + sum(ramping) + job["mem"] + late <= mem_budget - LANE_MEM + ramp):
+                    and sum(j["threads"] for j in main) + job["threads"] <= thread_budget - LANE_THREADS):
         return "main"
     return None
 
@@ -191,19 +147,18 @@ def resident(job: dict) -> float | None:
 
 
 def charged(state: dict, now: float, read=resident) -> tuple[list[dict], float]:
-    """The running jobs, each a copy with its forecast under "charge" and whether it is "young", and the GB they
-    are still forecast to grow by (charge less use, for the jobs this rule can read; a young one's declaration less
-    use, since it may still be loading). Records each readable scope's use in its entry's "peak", so a peak the
-    owner has not yet written still counts."""
+    """The running jobs, each a copy with its forecast under "charge", and the GB they are still forecast to grow
+    by (charge less use, for the jobs this rule can read). Records each readable scope's use in its entry's
+    "peak", so a peak the owner has not yet written still counts."""
     running, growth = [], 0.0
     for j in state["running"].values():
         use = read(j)
         if use is not None:
             j["peak"] = max(j.get("peak", 0.0), use)
-        charge, new = forecast(j, use), young(j, now)
+        charge = forecast(j, use, now)
         if j.get("rule") == RULE:
-            growth += max(0.0, (j["mem"] if new else charge) - (use or 0.0))
-        running.append({**j, "charge": charge, "young": new})
+            growth += max(0.0, charge - (use or 0.0))
+        running.append({**j, "charge": charge})
     return running, growth
 
 
@@ -212,8 +167,6 @@ def judge(mem_budget: float, thread_budget: int, reserve: float, ceiling: float,
     """The `assess` `casmi_admission.admit` takes: under the lock, the pool each waiter would start in now, and the
     line to print while waiting. `read`, `available` and `clock` are the scope, MemAvailable and wall-clock readings
     (fakes in tests)."""
-    ramp = ramp_room(mem_budget)
-
     def assess(s: dict, ticket: str):
         running, growth = charged(s, clock(), read)
         declared = list(s["running"].values())
@@ -222,15 +175,12 @@ def judge(mem_budget: float, thread_budget: int, reserve: float, ceiling: float,
         def where(j: dict) -> str | None:
             if j.get("rule") != RULE:  # an older cpujob waiter decides by declarations; judge it as it will
                 return place(j, declared, mem_budget, thread_budget, free - reserve)
-            return place(j, running, mem_budget, thread_budget, free - reserve - growth, ceiling, ramp)
+            return place(j, running, mem_budget, thread_budget, free - reserve - growth, ceiling)
 
         main = [j for j in running if j.get("pool") != admission.LANE]
-        burst = (sum(j["charge"] for j in main) + sum(j["mem"] - j["charge"] for j in main if j["young"])
-                 + max((j["mem"] - j["charge"] for j in main if not j["young"]), default=0.0))
         return where, (
             f"cpujob: {s['waiting'][ticket]['name']} waits (casmi running {sum(j['charge'] for j in main):.1f}/"
-            f"{mem_budget - LANE_MEM:g} GB forecast, {burst:.1f}/{mem_budget - LANE_MEM + ramp:g} GB if the young "
-            f"jobs load and one other peaks, {sum(j['mem'] for j in main):.1f}/{ceiling - LANE_MEM:g} GB "
+            f"{mem_budget - LANE_MEM:g} GB forecast, {sum(j['mem'] for j in main):.1f}/{ceiling - LANE_MEM:g} GB "
             f"declared, {sum(j['threads'] for j in main)}/{thread_budget - LANE_THREADS} threads outside the "
             f"small-job lane, {len(s['waiting']) - 1} ahead or beside, MemAvailable {free:.1f} GB, "
             f"{growth:.1f} GB of it forecast for admitted jobs)")
@@ -384,8 +334,14 @@ def main() -> int:
                                     float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)), declared_ceiling()))
     peak, stop = {"cache": 0.0, "anon": 0.0, "resident": 0.0}, threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, ticket, run, stop, peak), daemon=True)
-    env = admission.thread_env(os.environ, a.threads)
+    env = {**os.environ, "CASMI_THREADS": str(a.threads)}
     env.pop(LOCAL, None)  # a cpujob the job starts picks its copy afresh
+    # The venv's casmi_threads.pth sizes native pools from CASMI_THREADS, but other interpreters (`uv run --with`
+    # overlays, system python) skip it and start one thread per core. So set the pools here, keeping a caller's
+    # smaller value (e.g. 1 per worker) and capping a larger one at the declaration.
+    for var in POOL_VARS:
+        given = env.get(var, "")
+        env[var] = given if given.isdigit() and 0 < int(given) <= a.threads else str(a.threads)
     with book as s:
         pool = s["running"].get(ticket, {}).get("pool")
     overrun = threading.Timer((a.minutes or 0) * 60, lambda: print(
@@ -394,8 +350,7 @@ def main() -> int:
         file=sys.stderr, flush=True))
     overrun.daemon = True
     t0 = time.monotonic()
-    # ended: when the job exited; if settling fails, the share stays held while the cgroup is
-    child, empty, pending, ended = None, False, [], None
+    child, empty, pending = None, False, []  # if settling fails, the share stays held while the cgroup is
 
     def forward(signum, _frame):
         # SIGTERM or SIGHUP to cpujob goes to the job, which then exits and is settled as any other; one that comes
@@ -429,7 +384,6 @@ def main() -> int:
             with contextlib.suppress(ProcessLookupError):
                 child.send_signal(signum)
         rc = child.wait()
-        ended = time.monotonic()  # the job's wall, not settling's
     finally:
         overrun.cancel()
         with contextlib.suppress(OSError, ValueError):  # the cgroup lasts a moment past its last process
@@ -455,47 +409,12 @@ def main() -> int:
     if pool == admission.LANE and time.monotonic() - t0 > a.minutes * 60:
         print(f"cpujob: WARNING: {name} ran {(time.monotonic() - t0) / 60:.1f} min in the small-job lane, over its "
               f"{a.minutes:g}-minute declaration", file=sys.stderr, flush=True)
-    settled = forecast({**job, "peak": peak["resident"]}, peak["resident"] or None)
-    wall = (ended or time.monotonic()) - t0
-    said = outcome(rc, state, a.mem)
-    print(f"cpujob: {name} {said}, {wall:.0f} s wall, "
+    settled = forecast({**job, "started": 0.0, "peak": peak["resident"]}, peak["resident"] or None, WARMUP_S)
+    print(f"cpujob: {name} {outcome(rc, state, a.mem)}, {time.monotonic() - t0:.0f} s wall, "
           f"peak anon {peak['anon']:.2f} GB, with page cache {peak['cache']:.2f} GB, of {a.mem:g} declared "
-          f"(anon sampled each 0.25 s); at its peak admission charged {settled:.2f} GB",
+          f"(anon sampled each 0.25 s); at its peak admission charged {settled:.2f} GB once past its warm-up",
           file=sys.stderr, flush=True)
-    if said == "exit 0" and peak["resident"] < PEAK_AT_CAP * a.mem:  # a clean run, not one the cap may have cut
-        remember({"t": round(time.time()), "name": name, "cmd": command_key(cmd), "cwd": os.getcwd(), "mem": a.mem,
-                  "threads": a.threads, "resident": round(peak["resident"], 4), "anon": round(peak["anon"], 4),
-                  "cache": round(peak["cache"], 4), "wall": round(wall, 1)})
     return 128 - rc if rc < 0 else rc  # a job killed by signal n exits 128 + n, as from a shell
-
-
-PEAK_AT_CAP = 0.95  # a peak this near the cap is the cap's, not the job's
-
-
-def history_path() -> Path:
-    """CASMI_CPU_HISTORY, else $XDG_STATE_HOME/casmi/cpujob-history.jsonl: kept across reboots, unlike the ledger."""
-    if given := os.environ.get("CASMI_CPU_HISTORY"):
-        return Path(given)
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "casmi/cpujob-history.jsonl"
-
-
-def command_key(cmd: list[str]) -> str:
-    """The job's command, hashed: a re-run of the same command under the same name is the history a forecast from
-    past runs would key on."""
-    return hashlib.sha256("\0".join(cmd).encode()).hexdigest()[:16]
-
-
-def remember(run: dict) -> None:
-    """Append a clean run to the history, one JSON line in one write (O_APPEND, so lines from concurrent cpujobs
-    don't interleave). Best effort: a history that can't be written never fails the job."""
-    with contextlib.suppress(OSError):
-        path = history_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, (json.dumps(run, separators=(",", ":")) + "\n").encode())
-        finally:
-            os.close(fd)
 
 
 LOCAL = "CASMI_CPUJOB_LOCAL"

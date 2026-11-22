@@ -403,8 +403,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--gate-library", type=float, default=None)
-    ap.add_argument("--workers", type=int, default=None, help="worker processes; default the job's grant (CASMI_THREADS: cpujob's or gpuscope's --threads), "
-                         "else one per core")
+    ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--inverse", nargs="+", default=None,
                     help="inverse checkpoints as path (primary) or name=path (an ensemble's further models); "
                          "default: data/models/inverse.pt and every data/models/inverse_<name>.pt")
@@ -434,8 +433,6 @@ def main() -> None:
     ap.add_argument("--exclusions", type=Path, default=None,
                     help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
     args = ap.parse_args()
-    if args.workers is None:
-        args.workers = int(os.environ.get("CASMI_THREADS") or os.cpu_count() or 1)
 
     if min(args.workers, args.guided_k, args.guided_refs) < 1:
         ap.error("workers and guided budgets must be positive")

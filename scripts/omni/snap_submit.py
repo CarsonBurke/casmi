@@ -1,8 +1,7 @@
 """Queue an mlq job against a frozen copy of this worktree's code, so a queued job tests exactly the code it was
 planned against while anyone keeps landing CPU-tested changes in the live tree.
 
-    snap_submit.py NAME LIMIT --memory-max SIZE --vram GIB [--snapshot HASH] [--threads N] [--compile-threads N]
-        [--line LINE]
+    snap_submit.py NAME LIMIT --memory-max SIZE --vram GIB [--snapshot HASH] [--compile-threads N] [--line LINE]
         [mlq submit options ...]
         -- COMMAND ...
     snap_submit.py --prune
@@ -47,12 +46,7 @@ while a writer slice compiled beside a 7 GB CPU build.
     kills every trainer (2026-11-21 audit of 123 scoped runs: anon peak median 3.4 GB, p90 7.0, omni trainers
     10.6-12.6; VRAM median 5.8 GiB, trainers 12-16, crosshead benches 24). Declare the predicted peak plus margin
     (SIZE about 1.25x the anon peak: MemoryHigh sits 5% below it), then the measured one.
-  - --threads N (default gpuscope's, 4) is the scope's CPUQuota in cores and the job's CASMI_THREADS, which sizes
-    the native pools; a job whose CPU stages (edits, fingerprints, featurizing) parallelize declares more. It is set
-    in the mlq job's environment, not only by gpuscope: the venv python that runs rss.py fills unset pools from
-    CASMI_THREADS (8 when unset) before gpuscope starts, and gpuscope keeps a pool it inherits at or below N.
-  - torch.compile's worker pool is set to --compile-threads (default 2, at most --threads), not inherited from the
-    submitting shell's environment.
+  - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
   - The job's PATH starts with the venv's bin (`job_path`), so a bare `python` in COMMAND is the venv's.
     A job that needs more memory or workers says so on its own line."""
 
@@ -224,15 +218,11 @@ def submit(argv: list[str]) -> None:
         raise SystemExit(f"snap_submit: {DECLARE}")
     line = take(opts, "--line", "omni")  # the job is named casmi-LINE-NAME and its usage row LINE/NAME
     compile_threads = int(take(opts, "--compile-threads", COMPILE_THREADS))
-    given_threads = take(opts, "--threads")
     check = gpuscope()
     try:
         check.mib(memory_max), check.vram_gib(vram)
-        threads = check.THREADS if given_threads is None else check.thread_count(given_threads)
     except argparse.ArgumentTypeError as e:
-        raise SystemExit(f"snap_submit: {e}; {DECLARE}") from None
-    if compile_threads > threads:
-        raise SystemExit(f"snap_submit: --compile-threads {compile_threads} is more than the job's --threads {threads}")
+        raise SystemExit(f"snap_submit: {e}; {DECLARE}")
     try:  # gpuscope keeps the admission wait off this limit; one it can't parse it reads back from mlq
         own_limit = ["--time-limit", limit] if check.seconds(limit) else []
     except argparse.ArgumentTypeError:
@@ -255,12 +245,8 @@ def submit(argv: list[str]) -> None:
     # scripts/host/gpuscope admits the command by its declarations, then puts it in its own scope in mlq-jobs.slice
     # (which caps all GPU jobs' host memory together), named so the host's run-*.scope drop-in can't move it to
     # agents.slice; MemoryHigh reclaims page cache before a kill.
-    gpuscope_code = snap / "scripts/host/gpuscope"
-    quota = gpuscope_code.is_file() and "def thread_count" in gpuscope_code.read_text()  # takes --threads
-    if not quota and given_threads is not None:
-        raise SystemExit(f"snap_submit: snapshot {snap.name}'s gpuscope predates --threads; drop it or rebuild")
     if (snap / "scripts/host/casmi_admission.py").exists():
-        declare = ["--mem", memory_max, "--vram", vram, *own_limit, *(["--threads", str(threads)] if quota else [])]
+        declare = ["--mem", memory_max, "--vram", vram, *own_limit]
     else:  # a `--snapshot` from before admission: its gpuscope takes --mem only, and the ledger counts it as unseen
         declare = ["--mem", memory_max]
         print(f"snap_submit: snapshot {snap.name} predates GPU admission; its job runs unadmitted", file=sys.stderr)
@@ -271,7 +257,6 @@ def submit(argv: list[str]) -> None:
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,
                           "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
                           "--env", f"TORCHINDUCTOR_CACHE_DIR={cache}", "--env", f"PATH={job_path()}",
-                          "--env", f"CASMI_THREADS={threads}",
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
                          capture_output=True, text=True, check=True)

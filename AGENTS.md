@@ -101,9 +101,7 @@ problem, not a style problem.
   whatever `--slice` says, so until 2026-11-21 late no GPU job was in the GPU cap at all. gpuscope admits a job when
   its declarations fit in 18 GiB host and 30 GiB VRAM beside the running GPU jobs (each at the larger of its
   declaration and its measured use, plus whatever else the slice and the card hold), oldest first with the same
-  bounded backfill; a job that can't fit beside the display's VRAM runs alone. `--threads N` (default 4) is the
-  scope's CPUQuota in cores and sets CASMI_THREADS and the native pools: a GPU job's CPU stages otherwise ran a worker
-  per core beside every CPU job (22943: 11.5 cores). Size workers from CASMI_THREADS, not os.cpu_count(). The wait does not eat `--time-limit`
+  bounded backfill; a job that can't fit beside the display's VRAM runs alone. The wait does not eat `--time-limit`
   (gpuscope raises the attempt's limit by it). The wait happens inside an mlq lease, so a low `--max-parallel-runs`
   lets waiting jobs hold every lease while the card idles: declare 8. An exclusive window (1) waits for the whole card to drain, which took over an hour on
   2026-11-22 while the card sat at 10%; a timing comparison that interleaves its variants in one process (A B A B)
