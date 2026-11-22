@@ -233,7 +233,8 @@ def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
     return best
 
 
-def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: int = 4) -> tuple[np.ndarray, set[str]]:
+def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: int = 4, opened=()
+                ) -> tuple[np.ndarray, set[str]]:
     """The keys no candidate may hold (module docstring), sorted, and the embargoed formulas. Banned: held
     structures (`exclude`), S2's truths, S1's lists, every row, truth or rival, of the evaluation shortlists and of
     every panel an omni read reports (`READ_PANELS`: a rival trained as a negative flatters its read), the
@@ -247,7 +248,8 @@ def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: in
         store open already, else opened here): 12% of W1's shortlist rows and 5,192 of S1's identities have a
         metric key other than their stored one;
       - a structure (the shortlist's and the prospective panels' SMILES) as its metric key (`casmi.chem.metric_key`,
-        tautomer-canonical, through the key cache), which holds a generated row the store lacks."""
+        tautomer-canonical, through the key cache), which holds a generated row the store lacks.
+    `opened`: rosters open already (a pool's), read in place of opening their path a second time."""
     from casmi.data.held_panels import CLEAN_SERIES
     from casmi.data.held_panels import exclusion as held_exclusion
     from casmi.e2s import evaluate as e2s_eval
@@ -276,8 +278,9 @@ def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: in
     keys.append(h1["key"])
     smiles.append(h1["drawing"])
     held_rows = []
+    have = {Path(r.path).resolve(): r for r in opened}
     for path in ROSTERS:
-        roster = Roster.open(path, store=store)
+        roster = have.get(path.resolve()) or Roster.open(path, store=store)
         keys.append(roster.table.filter(pl.col("pop") != "train")["key"])
         held_rows.append(np.flatnonzero(np.asarray(roster.roles) & (GUARD | LEGACY | C3_ABSENT | PANEL_TRUTH)))
     keys.append(held_exclusion(CLEAN_SERIES).keys)
@@ -340,7 +343,7 @@ def widen(out: Path, dest: Path, chosen: np.ndarray, groups: Path = GROUPS, wide
     pool = pool or ServedPool(regime["exclude"], Path(regime["roster"]))
     same_regime(pool, regime)
     g, held, exclude = load_groups(groups)
-    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers)
+    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers, opened=(pool.roster,))
     assert not set(gt["formula"]) & embargoed, "an embargoed formula among the chosen groups"
     log_t(f"loaded; {len(banned)} banned keys; {gt.height} groups")
     taken = cands.filter(pl.col("prow") >= 0).group_by("group").agg("prow")
@@ -447,7 +450,7 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
         structure, on="row", how="left", maintain_order="left")["key"].fill_null("").to_numpy()
     eid, vocab = entry_keys(groups, g)
     entry_key = np.where(eid >= 0, vocab[np.maximum(eid, 0)], structure_key[g.l_row])
-    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers)
+    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers, opened=(pool.roster,))
     own = own_keys(groups)
     log_t(f"loaded; {len(banned)} banned keys, {len(embargoed)} embargoed formulas")
 
@@ -584,30 +587,35 @@ def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Dat
     if ((bags["kgroup"] != bags["group"]) | (bags["formula"] != bags["gformula"]) | (bags["tgroup"] < 0)).any():
         raise ValueError(f"{r.path}: a member's training bag is of another kgroups group or formula")
     counts = {"edit_owners": owners.height, "edit_bags": bags.height}
-    parts = []
-    for a in range(0, bags.height, chunk):
-        b = bags[a:a + chunk]
+    # Bags in chunks of about `chunk` that end only at a group's end, so each chunk holds whole groups: they are
+    # deduplicated and sampled within it, and only the samples outlive it (a bag routes ~1,650 products in its formula,
+    # so all of them at once would be ~165M rows).
+    bags = (bags.sort("group", "qid").with_row_index("part")
+            .with_columns((pl.col("part") // chunk).first().over("group")))
+    raws, parts, done = [], [], 0
+    for (_,), b in bags.partition_by("part", as_dict=True, maintain_order=True).items():
         rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False)
         # A database product in the bag's window is a catalogue row, or one of a role no negative may hold; one
         # outside it (its record of another formula) serving shows as generated.
         listed = pl.col("cat_row").is_between(pl.col("w_start"), pl.col("w_stop"), closed="left")
-        parts.append(rt.select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
-                               is_truth="is_truth")
-                     .join(b.select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop",
-                                    owner="mol_id"), on="qid")
-                     .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
-                     .select("group", "owner", "product", "ik14"))
-        log(f"generated stratum: {min(a + chunk, bags.height)}/{bags.height} bags routed")
+        t = (rt.select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
+                       is_truth="is_truth")
+             .join(b.select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop", owner="mol_id"),
+                   on="qid")
+             .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
+             # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from
+             # several members or spellings keeps its least (owner, product).
+             .sort("group", "ik14", "owner", "product")
+             .unique(["group", "ik14"], keep="first", maintain_order=True).drop("ik14").sort("group", "product"))
+        raws.append(t.group_by("group").len())
+        parts.append(t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
+                     .filter(pl.int_range(pl.len()).over("group") < k + k // 4).drop("rk"))
+        done += b.height
+        log(f"generated stratum: {done}/{bags.height} bags routed")
     if not parts:
         raise ValueError(f"{r.path}: no member of the groups has a training bag")
-    # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from several
-    # members or spellings keeps its least (owner, product).
-    t = (pl.concat(parts).sort("group", "ik14", "owner", "product")
-         .unique(["group", "ik14"], keep="first", maintain_order=True).drop("ik14").sort("group", "product"))
-    raw = t.group_by("group").len()
-    counts["edit_products"] = t.height
-    t = (t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
-         .filter(pl.int_range(pl.len()).over("group") < k + k // 4).drop("rk"))
+    raw, t = pl.concat(raws), pl.concat(parts)
+    counts["edit_products"] = int(raw["len"].sum())
     sampled = t.group_by("group").len().rename({"len": "sampled"})
     t = t.join(r.product_smiles(np.unique(t["product"].to_numpy())), on="product", maintain_order="left")
     sm = t["smiles"].to_list()

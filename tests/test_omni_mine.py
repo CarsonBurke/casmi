@@ -545,10 +545,11 @@ class _EditRoster:
                   (11, "I11", 5, 500, False)]}
 
     def __init__(self):
-        self.routed = []
+        self.routed, self.calls = [], []
 
     def edit_routes_many(self, qids, exclude, smiles):
         self.routed += list(qids)
+        self.calls.append(sorted(int(q) for q in qids))
         rows = [(q, *r) for q in qids for r in self.ROUTES.get(int(q), [])]
         return pl.DataFrame(rows, schema={"qid": pl.UInt32, "product": pl.Int64, "ik14": pl.String, "group": pl.Int32,
                                           "cat_row": pl.Int64, "is_truth": pl.Boolean}, orient="row")
@@ -557,7 +558,7 @@ class _EditRoster:
         return pl.DataFrame({"product": np.asarray(products, np.int64), "smiles": [f"P{p}" for p in products]})
 
 
-def _edit_run(monkeypatch, k):
+def _edit_run(monkeypatch, k, chunk=4096, other=False):
     from types import SimpleNamespace
 
     keys = {"P1": "K1", "P5": "BAN", "P6": "OWN", "P7": "K7", "P8": "TAK", "P11": "K11"}
@@ -566,11 +567,12 @@ def _edit_run(monkeypatch, k):
                         lambda sm, w, extend=True: np.array([99 if s == "P7" else 1 for s in sm], np.uint64))
     roster = _EditRoster()
     pool = SimpleNamespace(roster=roster, exclude=0, skels=np.array([99], np.uint64))
-    g = SimpleNamespace(mol_id=np.array([10, 11]))
+    g = SimpleNamespace(mol_id=np.array([10, 11, 12]))
+    info = [(3, "C6H6O", 100, np.array([0, 1]))] + ([(4, "C7H8O", 100, np.array([2]))] if other else [])
     own = pl.DataFrame({"group": [3], "key": ["OWN"]})
     taken = pl.DataFrame({"group": [3], "key": ["TAK"]})
-    return roster, *edit_sample(g, [(3, "C6H6O", 100, np.array([0, 1]))], pool, np.array(["BAN"]), own, taken, k,
-                                np.random.default_rng(0), 1, log=lambda m: None)
+    return roster, *edit_sample(g, info, pool, np.array(["BAN"]), own, taken, k,
+                                np.random.default_rng(0), 1, log=lambda m: None, chunk=chunk)
 
 
 def test_edit_sample_reads_the_members_served_edit_products_in_their_formula(monkeypatch):
@@ -589,6 +591,14 @@ def test_edit_sample_sizes_its_stratum_by_the_survival_of_a_smaller_sample(monke
     _, t, sizes, counts = _edit_run(monkeypatch, 4)  # 5 of the 6 compounds sampled
     assert counts["edit_sampled"] == t.height and set(t["key"]) <= {"K1", "K11"}
     assert sizes.get(3, 0) == round(6 * t.height / 5)
+
+
+def test_edit_sample_routes_a_groups_bags_in_one_chunk(monkeypatch):
+    """Chunks end only at a group's end: a compound both members reach is still one row with chunks of one bag."""
+    roster, t, sizes, counts = _edit_run(monkeypatch, 8, chunk=1, other=True)
+    assert roster.calls == [[0, 2], [3]]
+    assert counts["edit_products"] == 6 and sizes == {3: 2}
+    assert sorted(t.rows()) == [(3, 10, "K1", "P1"), (3, 11, "K11", "P11")]
 
 
 def test_edit_sample_refuses_a_member_whose_training_bag_is_of_another_group():
