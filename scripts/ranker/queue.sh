@@ -5,7 +5,7 @@
 # - One job at a time (lead, on a loaded host): every job waits for any other ranker unit to end (one left by a
 #   previous driver included). A CPU arm (5 threads, 7 GB cap) or a variant also waits until the host can spare its
 #   cap and 6 GB besides (common.md host rules: MemoryMax <= MemAvailable - 6 GB). Every job runs at nice 19.
-# - A GPU arm (g-*: LightGBM's CUDA learner; n-*: the set ranker) is an mlq job: its --time-limit is twice `lab.py plan`'s predicted wall; mlq admits it to the GPU.
+# - A GPU arm (g-*: LightGBM's CUDA learner; n-*: the set ranker) is an mlq job: its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard; the host runs 2-3x slow under load); mlq admits it to the GPU.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments. One driver at a time.
 #   scripts/ranker/queue.sh ARM...            # these, in order
@@ -39,7 +39,7 @@ run() {
     wait_for 7 'ranker-*'
     unit="ranker-gfit-${1//:/_}-$$"
     local job
-    job=$(mlq submit --name "ranker-fit-$1" --priority 3 --time-limit "$((2 * wall))s" -- \
+    job=$(mlq submit --name "ranker-fit-$1" --priority 3 --time-limit "$((4 * wall))s" -- \
       env XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" \
       bash -c "$(declare -f scope); WHEEL=$WHEEL; cd $PWD; scope $unit 7 fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
