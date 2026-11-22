@@ -133,6 +133,11 @@ READ_PANELS = tuple(ROOT / "data/e2s/omni" / name / "table.parquet"
                     for name in ("w1", "w1-rest", "w1-fix", "enveda-s1", "np-roster", "enveda-roster"))
 # The prospective panels whose truths no negative may be (bench's fresh panels; lead, 2026-11-21).
 FRESH = (ROOT / "data/bench/fresh/v1/fresh-enveda.parquet",)
+# H1 (CASMI 2022, the policy-fresh panel): its keys and drawings.
+H1 = ROOT / "data/splits/panel_policy_fresh.parquet"
+# Every roster: the truths of its non-training queries (eval, the visible test, the np and enveda panels) and every
+# row of a held role (`HELD_ROLES`), whichever regime a draw runs under: anything a line might read is masked.
+ROSTERS = (ROOT / "data/roster/v1", ROOT / "data/roster/v2")
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
 NEAR, UNIFORM_ROWS, REACH_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2, 0.5
 CATALOGUE_SAMPLES = ("uniform", "slice")  # uniform draws over a formula's catalogue: `round_lists`' catalogue stratum
@@ -227,7 +232,9 @@ def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: in
     """The keys no candidate may hold (module docstring), sorted, and the embargoed formulas. Banned: held
     structures (`exclude`), S2's truths, S1's lists, every row, truth or rival, of the evaluation shortlists and of
     every panel an omni read reports (`READ_PANELS`: a rival trained as a negative flatters its read), the
-    prospective panels (`FRESH`) and the external panel. Each in every form a set records, and as identities:
+    prospective panels (`FRESH`), H1, every roster's non-training truths and held-role rows (`ROSTERS`), the clean
+    series guard (`held_panels.CLEAN_SERIES`: series guard v2 and the WFSR/Tübingen whole-source guard) and the
+    external panel. Each in every form a set records, and as identities:
       - S2's truths by stored key and by their structure's metric key (`ktrain.list_keys`: a drawn row can carry
         no stored key);
       - a stored database key (S1's lists, the shortlists' and panels' ik14s; S1 holds no structures) as itself and
@@ -236,9 +243,12 @@ def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: in
         metric key other than their stored one;
       - a structure (the shortlist's and the prospective panels' SMILES) as its metric key (`casmi.chem.metric_key`,
         tautomer-canonical, through the key cache), which holds a generated row the store lacks."""
+    from casmi.data.held_panels import CLEAN_SERIES
+    from casmi.data.held_panels import exclusion as held_exclusion
     from casmi.e2s import evaluate as e2s_eval
     from casmi.e2s.isomers import STORE, IsomerStore, metric_keys_of
     from casmi.e2s.kgroups import A3_SHORT, SPLITS
+    from casmi.roster import C3_ABSENT, GUARD, LEGACY, PANEL_TRUTH, Roster
 
     store = store or IsomerStore.open(STORE, SPLITS)
     c = pl.read_parquet(groups / "cands.parquet", columns=["group", "kind", "key", "row"])
@@ -257,6 +267,16 @@ def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: in
         keys.append(t["key"])
         stored += [t["inchikey14"], t["catalogue_ik14"]]
         smiles.append(t["smiles"])
+    h1 = pl.read_parquet(H1, columns=["key", "drawing"])
+    keys.append(h1["key"])
+    smiles.append(h1["drawing"])
+    held_rows = []
+    for path in ROSTERS:
+        roster = Roster.open(path, store=store)
+        keys.append(roster.table.filter(pl.col("pop") != "train")["key"])
+        held_rows.append(np.flatnonzero(np.asarray(roster.roles) & (GUARD | LEGACY | C3_ABSENT | PANEL_TRUTH)))
+    keys.append(held_exclusion(CLEAN_SERIES).keys)
+    keys.append(pl.Series(store.metric_keys(np.unique(np.concatenate(held_rows)), workers).astype(str)))
     ext = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
     keys.append(ext["key"])
     clean = lambda parts: pl.concat([x.cast(pl.String) for x in parts]).drop_nulls().unique()  # noqa: E731
