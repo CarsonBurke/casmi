@@ -107,3 +107,32 @@ log `.snap/logs/invfast-hostcpu.log`, py-spy raw `data/tmp/invfast/profile/pipel
 - GPU memory per trainer (bench 22764, before this fix): peak allocated 22.40 GiB, reserved 23.89. Allocator cache is
   about 1.5 GiB. About 10.2 GiB stays allocated between steps, of which about 8.2 GiB is the molecule store (fp 2.1,
   g_data 1.0, fragments 5.8). Two trainers need about 36 GiB even with a shared store, so one per card.
+
+## 2026-11-22: S1-A measured; selection over every epoch; chain rechained; contention-robust sync A/B
+
+**S1-A (mlq 22902, snapshot 4947fe1a7a1c), measured:** 6,685 steps in 1,486 s of run wall (2,036 s minus 550 s of
+admission wait; prediction about 27 GPU-min: met). Host anon peak 5.1 GiB (declared 9), VRAM peak 23.9 GiB. EMA
+val_mix_mrr by epoch 1..7: .7062 .7507 .7701 .7892 .7838 .7840 .7811. Selected .7838 at epoch 5 (window [5, 7]). The
+peak, epoch 4, lay outside the window, and its weights weren't saved (only ema-step4775/6685), so S1-A's selection lost
+.005. Not rerun (lead). The parity read (phase-A merge gate) is with inverse.
+
+**Selection rule (lead, 2026-11-22): no window.** Every arm from now on selects over every evaluated epoch:
+`ema_selection_epochs` = 1..epochs and `ema_eval_epochs` empty, so each epoch's EMA is a candidate and is saved as
+ema-step*.pt. Applied to W2/W8/NC/MP, S1-P, S1-PF and S1-APF (b0/b1 already were 1..3). S1-A's [5, 7] stays as the
+record of what ran. The trainer has no window of its own: the windows lived only in configs. For a comparison with
+S1-A, read the max of its logged curve (.7892), not its selected .7838. Cost: about +1 GPU-min for each extra eval
+and +150 MB for each extra checkpoint.
+
+**Rechain:** b0/b1/S1-P/S1-APF no longer wait on the exclusive diagnostic. They are now 22962/22963/22964 and
+22965 (held, after b0+b1). W2/W8/NC/MP are 22951-22954, redeclared from S1-A's measurement (6.5G, MP 7G; VRAM 24).
+All at max-parallel 8.
+
+**Sync A/B, contention-robust (mlq 22966; replaces 22903, which needed an exclusive window):** `data/tmp/invfast/
+sync_ab.sh`, read by `sync_ab_read.py`. The S1-A pipeline bench, 200 batches, spin (default auto) vs blocking-sync
+scheduling, one fresh process per arm in ABBA order on a shared card. pipeline / replay-alone (same process,
+adjacent windows) normalises for the card's other load.
+- Prediction: blocking host CPU 40-60 ms/step against spin's about 160 (22764: 160.3), a ratio of .25-.40;
+  wall/replay ratio, blocking over spin, at most 1.01. If both hold, the flag ships in train and bench (lead-approved).
+- Prediction (anon): cgroup anon minus the main process's about 0 under the 64d4ba0c fix, so the 5 GiB of "GPU-side
+  host anon" in 22764 was the pre-fix store concatenation. Main-process anon peak about 5 GiB, as S1-A's.
+- The sync-debug and native py-spy arms run only if blocking fails: they name the wait to fix in the collator.
