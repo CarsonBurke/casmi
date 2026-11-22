@@ -51,6 +51,10 @@ class Net:
     heads: int = 4
     ffn: int = 4  # FFN width multiple
     dropout: float = 0.1
+    # training-list augmentation (`augment`): each list sees each feature as missing with probability `feature_drop`,
+    # and keeps a share of its rivals drawn uniformly from [`rivals_min`, 1] (its true drawings always kept)
+    feature_drop: float = 0.0
+    rivals_min: float = 1.0
     lr: float = 1e-3
     wd: float = 0.05  # AdamW's decoupled weight decay, on the linear layers' weights (`decay_groups`)
     batch: int = 16  # lists per step, drawn in proportion to their weight
@@ -221,6 +225,22 @@ def key_rr(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> torch.Tenso
 # ---------------------------------------------------------------------------------------------------- training
 
 
+def augment(u: torch.Tensor, formula: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, feature_drop: float,
+            rivals_min: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """A training batch's lists made new each time they are drawn: per list, each feature read as missing with
+    probability `feature_drop` (the whole feature, as if the list's evidence lacked it: the tree's column sampling,
+    per list), and each rival slot kept with a probability drawn per list from [`rivals_min`, 1] (a dropped slot is
+    padding to the model and the loss; true drawings are always kept). Shapes stay static."""
+    b, n, f = u.shape
+    if feature_drop > 0:
+        u = torch.where(torch.rand(b, 1, f, device=u.device) < feature_drop, torch.nan, u)
+    if rivals_min < 1:
+        keep = torch.rand(b, 1, device=u.device) * (1 - rivals_min) + rivals_min
+        drop = (torch.rand(b, n, device=u.device) >= keep) & ~pos
+        formula, key = formula.masked_fill(drop, -1), key.masked_fill(drop, -1)
+    return u, formula, key
+
+
 def decay_groups(model: nn.Module, wd: float) -> list[dict]:
     """AdamW groups: decay on the linear layers' weights; none on the feature embeddings, missing vectors, pair
     biases, norms and biases."""
@@ -257,6 +277,7 @@ def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Ten
         opt, lambda i: min(1.0, (i + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, max(0, i - warm) / max(1, total - warm)))))
 
     def objective(u, formula, key, pos, weight):
+        u, formula, key = augment(u, formula, key, pos, net.feature_drop, net.rivals_min)
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=cuda):
             s = model(u, formula, key)
         return key_softmax_loss(s, key, pos, weight)

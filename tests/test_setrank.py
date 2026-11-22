@@ -167,3 +167,28 @@ def test_key_rr_counts_rival_keys_at_their_best_drawing():
     assert torch.allclose(setrank.key_rr(s, key, pos), torch.tensor([1 / 3]))  # key 0 ahead, key 2 tied
     pos2 = torch.tensor([[True, False, False, False, False, False]])
     assert torch.allclose(setrank.key_rr(s, key, pos2), torch.tensor([1.0]))
+
+
+def test_augmentation_keeps_truths_and_shapes_and_is_off_by_default():
+    torch.manual_seed(0)
+    list_id, formula, key, label, x = fixture(lists=64, size=40)
+    enc = setrank.Encoder(torch.from_numpy(x), 64)
+    u = setrank.gather(setrank.encode_rows(enc, x, CPU), li := setrank.build_lists(list_id, formula, key, label,
+                                                                                    np.ones(len(x)), CPU))
+    same = setrank.augment(u, li.formula, li.key, li.pos, 0.0, 1.0)
+    assert same[0] is u and same[1] is li.formula and same[2] is li.key
+    ua, fa, ka = setrank.augment(u, li.formula, li.key, li.pos, 0.25, 0.5)
+    assert ua.shape == u.shape and fa.shape == li.formula.shape
+    real = li.formula >= 0
+    assert (fa[li.pos] >= 0).all() and (ka[li.pos] >= 0).all()  # true drawings stay
+    assert ((fa < 0) == (ka < 0)).all() and not (fa[~real] >= 0).any()  # dropped slots are padding to both
+    kept = (fa >= 0)[real & ~li.pos].float().mean()
+    assert 0.65 < kept < 0.85  # E[keep] = .75
+    dropped = torch.isnan(ua[:, :40].float()).all(1, keepdim=True)  # (lists, 1, features): missing on every row
+    assert torch.equal(torch.nan_to_num(torch.where(dropped, torch.nan, u[:, :40])), torch.nan_to_num(ua[:, :40]))
+    assert 0.15 < dropped.float().mean() < 0.35
+    # the model scores dropped slots -inf and the loss ignores them
+    model = setrank.SetRanker(x.shape[1], replace(setrank.Net(), d=32)).eval()
+    with torch.no_grad():
+        s = model(ua, fa, ka)
+    assert torch.isinf(s[fa < 0]).all() and torch.isfinite(setrank.key_softmax_loss(s, ka, li.pos, li.weight))

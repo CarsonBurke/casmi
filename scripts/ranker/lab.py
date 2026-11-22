@@ -533,6 +533,13 @@ ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
 ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
          "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0}),
          "n-m1-noguide": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide")}
+# n-m1 memorises its ~2,230 training lists (train RR 1.000; OOF peaks at epoch 5 on C1 and C3: ABLATIONS, the set
+# ranker's first read). n-aug draws every training list anew (`setrank.augment`: a whole feature missing per list
+# with probability .15, the tree's column sampling; a uniform [.5, 1] share of the rivals kept), so no list is seen
+# twice the same way; n-aug-row is its no-attention control.
+AUG = {"feature_drop": 0.15, "rivals_min": 0.5}
+ARMS |= {"n-aug": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG),
+         "n-aug-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG | {"layers": 0})}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
