@@ -31319,6 +31319,12 @@ submit e-m1:mk@300. The token probe comes next.
   - omni's compiled edge count compiles cold in 7.6 s (0.02 s warm) and equals the eager count; the matmul is close.
   - The only warning is "Not enough SMs to use max_autotune_gemm mode", which is harmless: Inductor falls back to
     its default GEMMs.
+- **Ranker parity (`nbl_parity.py ranker --release em1_mk`)**: bit-exact on 400 whole dev queries (199,903 rows),
+  and `null_disagree` is 0. It compares the staged em1 overlay's `casmi.rank`, which carries the chunked predict, both
+  with the managed boosters and with the overlay's own copy, against omni-full's `score_served` (parity table
+  d28ea13c, 300-tree em1 boosters). 11 s, 1.05 GB.
+- **Hold (lead, via omni-full).** Submission waits for the lead's explicit go after omni-full's same-code re-check of
+  the RC's +.032.
 - **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
   must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
   T4 after 2.84 h.
