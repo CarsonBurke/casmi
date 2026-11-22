@@ -55,18 +55,6 @@ unsanitised and gave a skeleton to 133 keyless written rows with a hypervalent h
 distinct_rows would then have kept. `skeleton_text` now returns None for them, as `skeleton_key` did
 (`data/tmp/maint_20261121/distinct/`). kaggle reruns its serving parity before the next bundle.
 
-**Host copies in the inverse stores (AUDIT 2026-11-21, assignment 3; 64d4ba0c), measured under cpujob:**
-- Trainer store start, S1-A config, onto the meta device (`data/tmp/invfast/store_start_probe.py`; old code from
-  snapshot 7d963b7afddf vs new): peak anon 6.59 → 2.36 GB (−4.2; the audit predicted −4.9). MoleculeStore had
-  concatenated every part's maps on the host before its upload; f_lo alone is 4.85 GB.
-- Spectrum part build, S1-A recipe, 4 workers, streamed (`data/tmp/invfast/spectrum_build_probe.py`): peak anon
-  5.41 GB, 168 s wall, 405 worker CPU-s, largest worker 1.54 GB. The earlier spectrum-only rebuild (whole-array path)
-  peaked at 9.2 GB, so −3.8 against the audit's predicted −6.5. Every array is identical to the live part
-  spectra-3568efedfe5270271ac5.
-- GPU memory per trainer (bench 22764, before this fix): peak allocated 22.40 GiB, reserved 23.89. Allocator cache is
-  about 1.5 GiB. About 10.2 GiB stays allocated between steps, of which about 8.2 GiB is the molecule store (fp 2.1,
-  g_data 1.0, fragments 5.8). Two trainers need about 36 GiB even with a shared store, so one per card.
-
 **The lead's decision (ed545297): @300, for reasons rather than the guard.**
 - boardw is flat from 300 to 1000, so it does not choose. The choice is which population to trust.
 - C1 credit is the more certain population on the board (rows_library will size it).
