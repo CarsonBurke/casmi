@@ -30,7 +30,7 @@ PY=$("$HERE/scripts/kaggle/kaggle_env.sh" "$VENV")
 
 # The kernel copies source out of the read-only mounts with their modes, so a previous run's tree is read-only too.
 # chmod -R skips the symlinks it meets on the way, so the mounts they point into stay read-only.
-for d in "$D/tree" "$D/work"; do [ -d "$d" ] && chmod -R u+w "$d"; done
+for d in "$D/tree" "$D/work"; do if [ -d "$d" ]; then chmod -R u+w "$d"; fi; done
 rm -rf "$D/input" "$D/work" "$D/tree" "$D/inductor" "$D/triton"; mkdir -p "$D/input" "$D/work"
 ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
