@@ -22523,3 +22523,94 @@ before queueing; if it adds more, the control gets the same wall-clock budget in
   depth. A null here closes this implementation at this depth, not trunk upgrades.
 Reads: np113 and e180 matched packs, catalogue, as issued plus one-representative, NP-member stratum; the winner
 also gets the shortlist read and a lab.py integration read.
+
+#### S1 design red-team (independent subagent; scripts `data/tmp/inverse2_20261121/redteam_s1/`) and the revised design (supersedes the PF head, the checks and the decision rule above)
+
+Findings (verdict; evidence):
+1. Breaks: the within-precursor shuffle. np113's 111 formulas and e180's 489 share one. Corpus donors exist for 17 of
+   113 np queries, all of them Enveda-180 training spectra. And a donor from population P brings P's chemistry in its
+   fragments, so the shift it causes is evidence, not prior.
+2. Breaks: the decision rule was circular. The allowed e180 loss was set by the arm under test.
+3. Weakens: the head inputs. With precursor m/z (and CE, which stores NCE x prec / 500 for Orbitrap,
+   massbank.py:106-109) b can learn mass matching. It then solves the cross-formula in-batch negatives and leaves s no
+   cross-formula gradient, which hurts mined rivals, val_mixed and foreign decoys. It also strips real adduct and CE
+   chemistry associations that are measured at test time. b's planned inputs alone reach AUC .9997 for Enveda-180.
+4. Weakens: training b alongside s. Concurrent b can memorise positives and starve s. The prior is chemistry class:
+   never-trained e180 rivals shift like trained ones (-.537 against -.543 under qtof). So a small, cross-fitted b is
+   enough.
+5. Weakens: S1-P is not identity-free. Its conditioning (precursor, CE, adduct) reaches AUC .995 for Enveda-180.
+   Precursor alone gives .793 (Enveda-180 is 250-432 m/z, 1-99%), CE alone .973 and peak cues alone .943. 30% of
+   np-examples spectra are called e180, and 52% of np-examples scans use Enveda-180 CE sets. Two corrections to the
+   registration above: pluskal_ms2 has 1.83 CEs per spectrum and msdial-orbitrap 1.63, not "1.0-1.05 elsewhere"; and
+   mona-orbitrap's median is 240 peaks (62% at or above 128), not "6-66 elsewhere". The encoder doesn't read n CE today
+   (model.py:178-184), and adding it adds identity.
+6. Weakens: an embedding source probe can't separate the arms. Every arm encodes the instrument signature, which is
+   all Enveda-180 for timsTOF. It is reported, never decided on.
+7. Weakens: power. e180-train rivals sit in 17 of 113 np queries. np113 intervals are about +-.06, so a PF-P
+   contrast near +.04 can't be resolved there.
+8. Weakens: unspecified pieces. Selection must be on s, and validation is about two-thirds Enveda-180 structures.
+   b_null is the training marginal, about 67% Enveda-180 by structure, so s + b_null re-imports the prior.
+9. Holds, with an attribution caveat: serving is symmetric (both panels are served as timstof + unknown library).
+   But S1-P minus S1-A bundles three things: the domain token, the library token, and the unknown-library serving
+   mismatch.
+10. Holds (negligible): np-examples m/z values are unrounded, while training is rounded to 4 decimals.
+11. PM addendum: PM can't replace PF. With 7 of 15 slots pooled, the e180-class boost saturates at log(15/7), about
+    .76 nats, but the 8 random decoys keep the graded "how e180-like" ordering at full strength. That ordering is
+    where np's loss sits: removing every Enveda-180-class rival from the np113 rosters changes MRR by +.000 under all
+    three tokens (`pm_ceiling.py`), and e180-class rivals outrank the truth in only 2 queries. PM's pools also need
+    building from the trainer's training spectra (my count included 28 excluded np-examples molecules), and keying on
+    (lib, domain) with fallback: within qtof and orbitrap, physics names the library at .775 and .885 accuracy, and NP
+    share runs from .11 to .84 across those libraries.
+
+Revised arms (all on the novel-z splits, below; selection on the served score):
+- S1-A: unchanged (f844f216's recipe).
+- S1-P: domain and library tokens removed; condition on precursor m/z, CE (has, mean, spread) and adduct only. No n CE.
+- S1-PF: S1-P with a fixed, cross-fitted library prior removed from the score (logit adjustment). First train
+  b(lib, domain, m) = <e(lib, domain), h(m)>, where h is a small fingerprint MLP, with no acquisition inputs and no
+  precursor m/z. b is trained on the same batch layout without the spectrum encoder, in 2 structure folds (by metric
+  key hash). Then train S1-PF with logits s + b_out-of-fold added to both heads (retrieval and cross); each spectrum
+  uses the b of the fold that did not train on its positive's structure. At the optimum
+  s = log p(m | x) - log p(m | lib): the population prior leaves, while within-library adduct and CE associations and
+  cross-formula discrimination stay. Serve s. b's own out-of-fold validation MRR per library is reported as the
+  direct measure of prior strength, with its train/validation gap. Per-library b columns go to stage 2 as
+  diagnostics under the ranker's popularity concern, not b_null. Extra cost: the b pre-training is about 2-3 GPU-min
+  (two fingerprint-MLP fits).
+- S1-PM: deferred. It is not run standalone, since by finding 11 it targets a regime worth +.000 on np113. If PF
+  wins, PM+PF (b fit under PM's negatives) is the coherent follow-up, read as a hard-negative effect against PF.
+  This banks about 35 GPU-min.
+- The domain_dropout arm (finding 9's attribution) is not funded; S1-P minus S1-A is reported as the bundle it is.
+Training set, all S1 arms (gen's request, lead-coordinated): bench's guarded splits plus the novel_z v3 hold-out
+(`structure` and `twin` rows) as protected owners and keys. Prepared by bench's code through
+`scripts/inverse2/refit/prepare_arm.py novel-z` (a1c1c2a5; 121 CPU-s, 1.74 GB anon peak) into
+`data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared`. It is a strict superset of bench's exclusions:
+train_excluded_mols +1,644, train_excluded_spectra +5,524, val_spectra -12, decoy vetoes 40,713 (bench 40,280).
+About 0.3% of training scans, so the f844f216 parity check stays at +-.02, reported as a diagnostic.
+
+Revised checks:
+- Counterfactual interventions on the same spectrum (chemistry held fixed), read as the rival-class within-query
+  z-shift (NP-member and e180-train classes, query-clustered intervals):
+  (a) CE metadata swap: Enveda CE sets ({20}, {40}, {60}, {20,40,60}) on np113/e180 replaced by a non-Enveda single
+      CE (30 eV) and, on public QTOF spectra, the reverse;
+  (b) peak truncation to the top 30 peaks plus a 1% base-peak floor, so Enveda spectra look like typical QTOF.
+  Predicted |NP-member rival shift| under (a) and (b): S1-A .05-.15 (its main channel is the token); S1-P .10-.25
+  (the identity moved into CE and peaks); S1-PF < .05.
+- The 76 same-truth bags (timsTOF against QTOF spectra), as the natural experiment: rival-class shift as above.
+- np113 split by the physics-only probe's P(e180) of each query's spectra: S1-P should recover mainly where the probe
+  does not call the spectrum e180, and S1-PF in both groups.
+- val_mixed_mrr (cross-formula): S1-PF - S1-P >= -.01. Otherwise b leaked mass, and the arm is closed as implemented.
+- Held np-series same-formula panel (bench's NP-series scope), for power beside np113.
+- Source probe on embeddings: reported, not decided on.
+Revised predictions (joint_mean, catalogue, as issued, against S1-A served as its own):
+- S1-P: np113 +.04 [-.02, +.10]; e180 -.03 [-.06, .00].
+- S1-PF: np113 +.08 [+.02, +.14]; e180 -.05 [-.09, -.01]; pub C2 0 +- .03; PF - P on the NP-member rival
+  z-shift (own minus qtof-swap convention) about half of S1-A's +.21.
+- b's out-of-fold MRR: Enveda-180 far above the other libraries (it carries the prior); its train/validation gap
+  under .02.
+Decision rule, fixed before training. An arm ships if it wins at stage 2 on np, with np C2 or np·member gaining and
+its interval mostly above 0. It must also hold e180 C2 at -.010 or better at stage 2 (the lab's guard) and e180 at
+-.06 or better standalone (1.5x the untrained-token swap's -.039). Between P and PF, prefer P if its counterfactual
+|NP-member rival shift| is below .10 under both interventions. Losses are read against the honest reference
+(S1-A), with the e180 loss attributed to the shortcut only where the interventions show it.
+Budget: S1-A, S1-P and S1-PF are about 75 GPU-min of training, 3 of b pre-training and 30 of reads (108 in all,
+against the 140 registered). The interventions add 2 x 10 GPU-min of reads per arm read (np113 and e180 under (a)
+and (b)), so they run on the two arms that matter after the standard reads: about 40 more.
