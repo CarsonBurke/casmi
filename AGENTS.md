@@ -81,8 +81,11 @@ problem, not a style problem.
   through `scripts/host/cpujob --mem <peak+margin> --threads <n> --name <line-what> -- cmd`. That includes test runs
   beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
   first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
-  peak against the declaration. GPU work goes through mlq. mlq jobs are capped at 20 GB host memory in total,
-  so a GPU job's host side is held to the same standard. Never start work outside these two queues to get round a
+  peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
+  `mlq-jobs.slice` (18/22 GB). A job that wraps itself in `systemd-run --user --scope` must pass
+  `--slice=mlq-jobs.slice` and a MemoryHigh below its MemoryMax (`scripts/omni/snap_submit.py` does both). Without
+  the slice it escapes to the uncapped app.slice. So a GPU job's host side is held to the same standard: set
+  `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
   wait. The wait is the host telling you the work is too big or too many; make the job leaner.
 - Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
   bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only

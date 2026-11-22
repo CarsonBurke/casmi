@@ -1,6 +1,6 @@
 [Unit]
 Description=casmi project work (all lines' CPU jobs); a child of agents.slice, capped so one project can't take the host
-# Install: cp scripts/host/agents-casmi.slice ~/.config/systemd/user/ && systemctl --user daemon-reload. Host-wide companions (set 2026-11-21 with systemctl --user set-property): agents.slice MemoryHigh=34G MemoryMax=38G MemorySwapMax=4G; mlqd.service MemoryHigh=16G MemoryMax=20G MemorySwapMax=1G.
+# Install: cp scripts/host/agents-casmi.slice ~/.config/systemd/user/ && systemctl --user daemon-reload. Host-wide companions (set 2026-11-21 with systemctl --user set-property): agents.slice MemoryHigh=32G MemoryMax=36G MemorySwapMax=4G; mlqd.service MemoryHigh=16G MemoryMax=20G MemorySwapMax=1G; GPU-job scopes in mlq-jobs.slice (18/22 GB).
 
 [Slice]
 CPUWeight=20
