@@ -47,6 +47,16 @@ account.
 | capacity grid | done: docs/experiments/2026-11-22_ranker_capacity-list-count-grid.md | |
 | C1 read | done: docs/experiments/2026-11-22_ranker_c1-provenance-masks.md | |
 
+**State at 2026-11-22 12:40: iteration speed (casmi-ce).** The 13G stack failed in the guide after 133 s. The cause was a latent import-order bug: `refit_rank_data` imports `refit_rank_graph` lazily inside `shared_guided_paths`, which binds `graph_cache` to a partial over `cache`. The fix is a keyword call at `refit_rank_graph.py:356`, in bench's tree, and the bench tests pass. The stack is now separate jobs, and each carries a predicted wall. A run past 2x its prediction gets looked at before it ends.
+
+| job | predicted wall | how its decision comes within 15 min |
+|---|---|---|
+| ranker-np-rank: `rank-only.sh` (guide, guided evidence on GPU, fit-guided, fit-no-f) | 40 min (guide 5, evidence 15 GPU, the two fits about 10 each) | A release fit that every shard reads, so it is not cut. Each phase writes a manifest that is read as it lands. |
+| forward (`refit_forward_run`) | 15-30 GPU min (unmeasured) | Off the probe's path; it runs beside the shortlist drives. |
+| shard 0 under the guard and blind masks, `--mode shortlist` | 10-15 min each, in parallel | The probe's provenance read needs only shortlists. with-f reuses their phases and adds forward. |
+| shards 1-11, blind | 20 min each | Independent; run in parallel under pool admission, with `curve_panel.py` read after the first 4. |
+| 2q decomposition | under 5 min | A read over stored scores. |
+
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
 2. Build omni for both shard-0 shortlists (`np-clean-00000`, `np-blind-00000`). Then `lists.py assemble/prep`,
@@ -58,5 +68,5 @@ account.
 
 Bench-worktree edits (uncommitted, in bench's tree):
 - the gpuscope/mlq parallelism for refit GPU reads;
-- `refit_rank_run.py`'s guide at 16G.
+- `refit_rank_run.py`'s guide scoped at 12G with 2 workers; `refit_rank.assess_chunked`; `refit_rank_graph.py:356` keyword call.
 They are for bench to adopt.
