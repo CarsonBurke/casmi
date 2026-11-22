@@ -80,6 +80,13 @@ panels, the channels parquet's r_cell, the trainer's S1/S2/memo reads) carries i
   - the responsibility-weighted edge message m_p (row state, q_p, log share, dmz, ppm, gate, isotope and column).
   - No acquisition embedding of its own. Q's trunk already reads collision energy, adduct and precursor; a separate
     CE embedding would give X a library proxy that the control lacks (red-team B3), so it was dropped.
+  - The instrument-token shortcut (inverse2, 2026-11-21: inverse's timsTOF token learned "an Enveda-180-like
+    analyte", not instrument physics) does not carry over to X as built. omni reads the domain (instrument class)
+    only on the calibration path: the per-domain offsets of Q's slot heads and E's (domain, mode) mass offsets. It
+    never reads it in Q's trunk (`casmi.omni.query`, "Labels"). The domain can therefore reach X's inputs only
+    through the mass-calibrated edge scalars: L_p, dmz and ppm. It cannot reach q_p or any learned embedding.
+    The control C reads the same inputs, so the domain is no confound in X − C. One residue remains: a frozen
+    core's domain offsets fitted on a confounded training mix would shift both X and C alike.
 - **Atom tokens, per cell:** c's heavy atoms. The initial state is S's molecule-encoder states
   (`StructureOut.atom`, a new optional field filled only when the cross readout runs), detached, LayerNorm + linear.
 - **Attribution**, per (peak, atom) of a cell, from the edges alone (`formula_atoms`, `peak_atoms`):

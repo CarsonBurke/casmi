@@ -24,7 +24,6 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi import chem
 from casmi.cache import CACHE, cached_values
 from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
 from casmi.generate import edits
@@ -34,10 +33,10 @@ from casmi.queries import read_queries
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
 IDENTITY_CACHE = CACHE / "identities"
-# Edit products depend on the edit definitions and the chemistry helpers they use: any change to either
-# starts a new cache.
-EDIT_CACHE = CACHE / "edit_products_{}".format(
-    hashlib.sha1(b"".join(Path(m.__file__).read_bytes() for m in (edits, chem))).hexdigest()[:12])
+# An edit product is a function of the seed, `edits.py` (the edit operations and the order of `EDITS`, which a
+# task's edit index refers to) and RDKit (`CACHE` is per RDKit version). `chem` gives edits only the formula and
+# mass of a delta, which locate seeds and never reach a product, so a change there keeps the cache.
+EDIT_CACHE = CACHE / f"edit_products_{hashlib.sha1(Path(edits.__file__).read_bytes()).hexdigest()[:12]}"
 
 
 def _products(tasks: list[str]) -> list[tuple[list[str] | None]]:

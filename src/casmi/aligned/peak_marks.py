@@ -7,12 +7,11 @@ claim to explain which events were recorded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
 
 MARK_EDGES = np.array([-16, -12, -10, -8, -6, -5, -4, -3, -2, -1, -.5, -.2, -.05])
 MASS_EDGES = np.array([.25, .5, .75])

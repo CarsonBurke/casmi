@@ -201,3 +201,49 @@ def test_contenders_keep_the_metrics():
     for f in (truth_popularity, *(lambda c, s=s: true_ranks(c, s) for s in ("prior", "rank_score", "rank_score_non_np")),
               lambda c: reciprocal_ranks(c, "rank_score")):
         assert f(few).sort("qid").equals(f(cands).sort("qid"))
+
+
+def test_cached_datasets_train_the_same_boosters(tmp_path):
+    """Fits through the Dataset cache equal the uncached fit bitwise, and a refit that differs only in weights reuses
+    every stored set (and equals its own uncached fit)."""
+    from casmi.rank import fit_boosters
+
+    cands, queries = _pool()
+    cache = tmp_path / "sets"
+    kw = dict(folds=3, rounds=15, max_neg=None, non_np_share=0.3)
+    x = features(cands)[0].select(fit_boosters(cands, queries, rounds=1, folds=3, max_neg=None)[0].feature_name())
+    x = x.to_numpy()
+    for pools in ({"np": 1.0, "pub": 1.0}, {"np": 1.0, "pub": 0.3}):
+        plain = fit_boosters(cands, queries, pools=pools, **kw)
+        first = sorted(cache.glob("*.bin")) if cache.exists() else []
+        cached = fit_boosters(cands, queries, pools=pools, dataset_cache=cache, **kw)
+        stored = sorted(cache.glob("*.bin"))
+        assert len(stored) == 3 and (not first or stored == first)
+        for a, b in zip(plain, cached, strict=True):
+            assert np.array_equal(a.predict(x), b.predict(x))
+
+
+def test_predict_ladder_matches_separate_predictions():
+    from casmi.rank import fit_boosters, predict_ladder
+
+    cands, queries = _pool()
+    (b, *_) = fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None)
+    x = features(cands)[0].select(b.feature_name()).to_numpy()
+    ladder = [5, 12, 30]
+    out = predict_ladder(b, x, ladder)
+    assert out.shape == (3, len(x))
+    for j, k in enumerate(ladder):
+        assert np.allclose(out[j], b.predict(x, num_iteration=k, raw_score=True), rtol=0, atol=1e-10)
+    with pytest.raises(ValueError):
+        predict_ladder(b, x, [12, 5])
+
+
+def test_device_params():
+    from casmi.rank import device_params
+
+    assert device_params(PARAMS, "cpu") is PARAMS
+    assert device_params(PARAMS, "cuda")["device_type"] == "cuda"
+    with pytest.raises(ValueError, match="monotone"):
+        device_params({**PARAMS, "monotone_constraints": [0, 1]}, "cuda")
+    with pytest.raises(ValueError):
+        device_params(PARAMS, "gpu")

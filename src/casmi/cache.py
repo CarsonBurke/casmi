@@ -549,21 +549,33 @@ class CSRCache:
 
     ADD_CHUNK = 1 << 16  # rows written at a time by `add`
 
-    def add(self, smiles: list[str], values: dict[str, np.ndarray]) -> int:
-        """Appends rows computed by the caller, outside the lock: `values[column][i]` for the distinct `smiles[i]`,
-        of those not held by the time the lock is taken (another run may have committed some meanwhile). For caches
-        of one entry a row (no offsets). Unlike `rows`, which computes under the lock, a run never waits on another
-        run's computation, only on its commit; two runs may both compute a row, and the first to commit adds it.
-        Returns the rows added."""
-        assert set(self.groups) == {None}, f"{self.root.name}: add takes caches of one entry a row"
+    def add(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray] | None = None) -> int:
+        """Appends rows computed by the caller, outside the lock, for the distinct `smiles` not held by the time the
+        lock is taken (another run may have committed some meanwhile). `values[column]`: for a column of one entry a
+        row, row i's entry at i; for a column of an offsets group, every row's entries back to back, `lengths[group][i]`
+        of them for row i. Unlike `rows`, which computes under the lock, a run never waits on another run's
+        computation, only on its commit; two runs may both compute a row, and the first to commit adds it. Returns
+        the rows added."""
+        lengths = {g: np.asarray(v, np.int64) for g, v in (lengths or {}).items()}
+        assert set(lengths) == set(self.groups) - {None}, f"{self.root.name}: lengths for exactly the offsets groups"
+        group_of = {name: g for g, cols in self.groups.items() for name in cols}
         with locked(self.root / "lock"):
             n = len(self)
             held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
             keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
             new = [s for s, k in zip(smiles, keep, strict=True) if k]
             if new:
-                kept = {name: np.asarray(v)[keep] for name, v in values.items()}
-                tasks = [{name: v[i:i + self.ADD_CHUNK] for name, v in kept.items()} for i in range(0, len(new), self.ADD_CHUNK)]
+                lens = {g: v[keep] for g, v in lengths.items()}
+                ends = {g: np.concatenate([[0], np.cumsum(v)]) for g, v in lens.items()}
+                kept = {name: np.asarray(v)[keep if group_of[name] is None else np.repeat(keep, lengths[group_of[name]])]
+                        for name, v in values.items()}
+
+                def rows(name: str, i: int, j: int) -> np.ndarray:
+                    g = group_of[name]
+                    return kept[name][i:j] if g is None else kept[name][ends[g][i]:ends[g][j]]
+
+                tasks = [({name: rows(name, i, min(i + self.ADD_CHUNK, len(new))) for name in kept},
+                          {g: v[i:i + self.ADD_CHUNK] for g, v in lens.items()}) for i in range(0, len(new), self.ADD_CHUNK)]
                 self._append(new, n, 0, self.ADD_CHUNK, len(new), _computed, tasks)
         return len(new)
 
@@ -622,9 +634,10 @@ class CSRCache:
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
-def _computed(values: dict[str, np.ndarray]) -> tuple[dict, dict]:
-    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them (no offsets)."""
-    return values, {}
+def _computed(task: tuple[dict, dict]) -> tuple[dict, dict]:
+    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them: every column's entries, each group's row
+    lengths."""
+    return task
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:
