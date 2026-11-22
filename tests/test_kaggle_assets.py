@@ -839,6 +839,16 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     pins = {"omni128": commit, "omni512": commit[:10]}
     with pytest.raises(ValueError, match="needs"):
         stage("missing", {**arms, "omni512": {k: v for k, v in arms["omni512"].items() if k != "reference"}}, pins)
+    # An omni reference must be a read at T4 precision or finer, as its receipt beside it declares.
+    with pytest.raises(ValueError, match="omni128's reference .* declares precision None"):
+        stage("no_receipt", arms, pins)
+    write("work/ref128.json", json.dumps({"precision": "bfloat16"}))
+    write("work/ref512.json", json.dumps({"precision": "float32"}))
+    with pytest.raises(ValueError, match="declares precision 'bfloat16'"):
+        stage("bf16", arms, pins)
+    write("work/ref128.json", json.dumps({"precision": "float32"}))
+    with pytest.raises(ValueError, match="share one reference"):
+        stage("shared_ref", {**arms, "omni512": {**arms["omni512"], "reference": "ref128.parquet"}}, pins)
     with pytest.raises(ValueError, match="pinned differently"):
         stage("split", arms, {"omni128": commit})
     write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 2\n")
