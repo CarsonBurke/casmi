@@ -72,6 +72,26 @@ def test_molecule_classes_read_the_structure_database(tmp_path):
     cls_[0], lit[0] = 0, 0  # writable: `train.s2_classes` relabels drawn rows in place
 
 
+def test_molecule_classes_read_the_key_index_as_the_scan_and_only_while_current(tmp_path):
+    import os
+
+    from casmi.omni.prior import _class_index, build_class_index
+
+    db = tmp_path / "db.parquet"
+    pl.DataFrame({"ik14": ["D", "A", "C", "B", "A"], "in_pubchem": [False, True, True, True, True],
+                  "in_coconut": [True, False, False, False, False], "in_lotus": [False] * 5,
+                  "pc_literature": [None, 5, None, 0, 5]}).write_parquet(db)
+    ik = pl.Series(["A", "B", "C", "D", "E", "A", None, "ZZZZ"])
+    scanned = molecule_classes(ik, db)
+    assert build_class_index(db)["keys"] == 4 and _class_index(db) is not None
+    indexed = molecule_classes(ik, db)
+    for a, b in zip(scanned, indexed, strict=True):
+        np.testing.assert_array_equal(a, b)
+    indexed[0][0] = 0  # writable
+    os.utime(db, ns=(1, 1))  # a database changed since: the index is stale, the scan reads
+    assert _class_index(db) is None
+
+
 def _drawn(nq=6000, per=16, beta=(0.5, 0.0, -0.5, 1.0), seed=1):
     rng = np.random.default_rng(seed)
     q = np.repeat(np.arange(nq), per)
