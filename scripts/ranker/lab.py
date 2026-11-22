@@ -681,7 +681,8 @@ ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params
 # CUDA twins (lead bda80b92: the speed pass before the e- queue): every e180-setup arm without constraints (both
 # kinds are monotone, which the CUDA learner lacks), named g-* for e-*, plus the e180-setup seeds 1-7 for the CUDA seed
 # SD. Each learner reads against its own incumbent (`GUARD_REFS`): CUDA is the same algorithm in another summation
-# order, and is not deterministic run to run.
+# order, and is not deterministic run to run: one rerun moves boardw by about .01 and the C1 cells by up to .035,
+# outside the family bootstrap (`CUDA_RERUN`; `read` prints it beside every delta of a read with a CUDA fit).
 ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
 ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
 # The one-fold-at-a-time CUDA fit (3512a91a) against g-m1 (fit with all five folds resident): its OOF to 300 rounds
@@ -1094,7 +1095,7 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
         score = setrank.build_lists(qid_f[held], formula_full[held], key_full[held], label_f[held],
                                     np.ones(len(held)), dev)
         s, model = setrank.train_fold(net, u_train, lists, u_score, score, ladder,
-                                      progress=lambda m: print(f"{name}: fold {f} {m}", flush=True))
+                                      progress=lambda m, f=f: print(f"{name}: fold {f} {m}", flush=True))
         torch.save({"state": model.state_dict(), "edges": enc.edges.cpu(), "net": asdict(net)}, out / f"fold{f}.pt")
         slots = score.index.cpu().numpy()
         on = slots >= 0
@@ -1316,7 +1317,24 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
                                for j, o in enumerate(others)}}
         res["mixes"][name] = val
     res["guard"] = guard(res)
+    if any(gate_of(s) == "cuda" for s in allspecs):
+        res["cuda_rerun"] = cuda_rerun()
     return res
+
+
+# One CUDA rerun of g-m1@300 (`_g-m1-perfold`: the same binned sets, parameters and weights) read against g-m1@300.
+# CUDA training is not deterministic, and the family bootstrap resamples queries, not the learner, so every read
+# involving a CUDA fit carries this term beside its interval (ABLATIONS, "the one-fold-at-a-time CUDA fit, and CUDA's
+# run-to-run noise in board units"): about .01 boardw, up to .035 on the C1 cells.
+CUDA_RERUN = LAB / "diag/perfold_read.json"
+
+
+def cuda_rerun() -> dict[str, dict[str, float]]:
+    """Per unit and mix, per read ("", "+2q", "+2q~1"), |Δ| between the two CUDA fits of one computation."""
+    r = json.loads(CUDA_RERUN.read_text())
+    ref, spec = r["ref"], "_g-m1-perfold@300"
+    out = {u: {s: abs(row[f"vs {ref}{s}"][spec + s][0]) for s in ("", "+2q", "+2q~1")} for u, row in r["units"].items()}
+    return out | {m: {"+2q": abs(v[f"vs {ref}+2q"][spec + "+2q"][0])} for m, v in r["mixes"].items()}
 
 
 GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600"}  # the incumbent recipe with e180 in training, per learner:
@@ -1398,12 +1416,23 @@ def order(res: dict, sd: dict[str, float]) -> list[dict]:
 
 
 def show(res: dict) -> None:
+    rerun = res.get("cuda_rerun", {})
+    if rerun:
+        print("CUDA fit in this read. (rerun x) is |Δ| between two fits of the same CUDA computation, a noise term the "
+              "interval does not contain: about .01 on boardw, up to .035 on the C1 cells. It is one draw of that "
+              "noise, not a bound, so a small value in one unit is not reassurance. A single-run CUDA delta near it "
+              "is not a result.")
+
+    def band(unit: str, suffix: str) -> str:
+        b = rerun.get(unit, {}).get(suffix)
+        return "" if b is None else f"  (rerun {b:.3f})"
+
     for u, row in res["units"].items():
         print(f"== {u} (n={row['n']})")
         for k, v in row["rr"].items():
             suffix = "+2q~1" if k.endswith("~1") else "+2q" if k.endswith("+2q") else ""
             d = row.get(f"vs {res['ref']}{suffix}", {}).get(k)
-            ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
+            ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]{band(u, suffix)}"
             print(f"   {k:30s} {v:.4f}{ds}")
     for name, val in res.get("mixes", {}).items():
         role = "picks among guard passers" if name == "boardw" else "reported, never decides"
@@ -1412,7 +1441,8 @@ def show(res: dict) -> None:
             if k.startswith("vs "):
                 continue
             d = val.get(f"vs {res['ref']}+2q", {}).get(k)
-            print(f"   {k:30s} {v:.4f}" + ("" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"))
+            print(f"   {k:30s} {v:.4f}" + ("" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
+                                                   + band(name, "+2q")))
     for spec, g in res.get("guard", {}).items():
         label = "GUARD" if g["kind"] == "gate" else "TRANSFER (diagnostic)"
         print(f"{label} {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
