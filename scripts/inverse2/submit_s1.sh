@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
 # Queue one S1 read (s1_read.py) of a checkpoint over bench's packed parts, scored by the checkpoint's training
-# source: COMMIT's src/, exported once into data/tmp/inverse2_20261121/runtime/COMMIT.
+# source: COMMIT's src/ (runtime.sh). Its packs must have been packed under a source of the same layout.
 # usage: submit_s1.sh CHECKPOINT COMMIT TIME_LIMIT NAME [--intervene X] [--domain D] PACK OUT [PACK OUT ...]
 set -euo pipefail
 ROOT=/home/marvin/Documents/repositories/casmi
 WT=$ROOT/.worktrees/inverse2
 CC=$ROOT/data/tmp/inverse2_20261121/compiler
-checkpoint=$1 commit=$(git -C "$ROOT" rev-parse --verify "$2^{commit}") limit=$3 name=$4; shift 4
+checkpoint=$1 commit=$2 limit=$3 name=$4; shift 4
 opts=()
 while [[ $1 == --* ]]; do opts+=("$1" "$2"); shift 2; done
 pack=$1 out=$2; shift 2
 next=()
 while (($#)); do next+=(--next-part "$1" "$2"); shift 2; done
-RT=$ROOT/data/tmp/inverse2_20261121/runtime/$commit
-if [[ ! -f $RT/COMMIT ]]; then
-  mkdir -p "$RT.tmp" && git -C "$ROOT" archive "$commit" src | tar -x -C "$RT.tmp"
-  ln -s "$ROOT/data" "$RT.tmp/data"  # the package resolves data/ beside src/, as bench's sealed runtime does
-  echo "$commit" > "$RT.tmp/COMMIT" && mv "$RT.tmp" "$RT"
-fi
+source "$WT/scripts/inverse2/runtime.sh"
+RT=$(runtime "$commit")
 uid=$(id -u)
 mlq submit --json --name "casmi-inverse2-s1-$name" --priority 2 --max-parallel-runs 2 --cwd "$WT" \
   --time-limit "$limit" --env XDG_RUNTIME_DIR=/run/user/$uid --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus -- \

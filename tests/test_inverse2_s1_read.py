@@ -60,3 +60,13 @@ def test_pack_shape_ignores_conditioning_and_trunk_fields():
     assert s1_read.pack_shape(128, model) == s1_read.pack_shape(128, physics)
     assert s1_read.pack_shape(128, model) != s1_read.pack_shape(128, model | {"fragment_cuts": 1})
     assert s1_read.pack_shape(128, model) != s1_read.pack_shape(128, model | {"cross_layers": 0})
+
+
+@pytest.mark.parametrize("saved", [{}, {"tower_layout": {"sha256": "another source's"}}])
+def test_read_refuses_a_pack_collated_in_another_layout(monkeypatch, saved):
+    bench = s1_read.bench
+    for name in ("SpectrumStore", "prepare", "load_reader", "read"):
+        monkeypatch.setattr(bench, name, getattr(bench, name))  # restored after the test
+    s1_read.install(None, None)
+    with pytest.raises(ValueError, match="pack it under this source"):
+        bench.read("pack", None, None, None, (None, None, None), {"intervention": None} | saved)

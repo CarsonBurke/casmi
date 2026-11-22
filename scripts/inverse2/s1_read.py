@@ -5,6 +5,10 @@ Three changes to bench's tool:
 - A checkpoint is accepted when it matches the pack on the fields that shape the pack (`PACK_FIELDS`, max_peaks)
   rather than on its whole model config. So every S1 arm (domain or physics conditioning, trunk variants) reads
   the same packs.
+- A pack's blocks hold molecule batches collated in its packing source's layout, which the scorer reads as views
+  of its own: a source that collates the graph differently (bond lists in place of pair codes) reads garbage
+  indices. The pack manifest records the layout's digest (`tower_layout`), and a read under a source with another
+  layout, or of a pack without one, refuses: pack under the scorer's own source.
 - The scorer is the checkpoint's training source, given on PYTHONPATH. It is not bench's sealed runtime, so run
   without --prepared-fit. The source's tree digest, and the commit if the export recorded one, go into each read
   manifest under "runtime_source".
@@ -100,6 +104,18 @@ def runtime_source() -> dict:
             "commit": commit.read_text().strip() if commit.is_file() else None}
 
 
+def tower_layout() -> dict:
+    """The molecule tower batch layout of the source on the path: every field's name, dtype and shape, and a digest."""
+    from casmi.inverse import score
+    from casmi.inverse.data import InverseShape
+
+    shape = getattr(score, "TOWER_SHAPE", None) or InverseShape(  # sources before TOWER_SHAPE built it inline
+        spectra=1, rows=1, row_len=8, peaks=1, mols=score.MOL_CHUNK + 1, entries=score.MOL_ENTRIES, ce_values=1,
+        graph_rows=score.GRAPH_ROWS, graph_row_len=score.GRAPH_ROW_LEN)
+    fields = [[name, np.dtype(dtype).str, list(dims)] for name, (dtype, dims) in shape.fields().items()]
+    return {"sha256": hashlib.sha256(repr(fields).encode()).hexdigest(), "fields": fields}
+
+
 def pack_shape(max_peaks: int, model: dict) -> dict:
     return {"max_peaks": max_peaks, "cross": model["cross_layers"] > 0} | {k: model[k] for k in PACK_FIELDS}
 
@@ -107,7 +123,7 @@ def pack_shape(max_peaks: int, model: dict) -> dict:
 def install(intervention: str | None, domain: str | None) -> None:
     transform, peak_level = INTERVENTIONS[intervention] if intervention else (None, False)
     record = {}
-    source = runtime_source()
+    source, layout = runtime_source(), tower_layout()
 
     def store(path):
         s = SpectrumStore(path)
@@ -120,7 +136,8 @@ def install(intervention: str | None, domain: str | None) -> None:
     def prepare(*args, **kwargs):
         if intervention and not peak_level:
             raise SystemExit(f"{intervention} leaves packs unchanged: read the plain packs")
-        return _prepare(*args, **kwargs) | {"intervention": intervention, "intervention_record": record}
+        return _prepare(*args, **kwargs) | {"intervention": intervention, "intervention_record": record,
+                                            "tower_layout": layout, "pack_runtime_source": source}
 
     def load_reader(checkpoint, device_name):
         model, cfg, device = _load_reader(checkpoint, device_name)
@@ -137,6 +154,10 @@ def install(intervention: str | None, domain: str | None) -> None:
         if packed != (intervention if peak_level else None):
             raise ValueError(f"pack {pack} was made under intervention {packed!r}; this read needs "
                              f"{intervention if peak_level else None!r}")
+        packed_layout = saved.get("tower_layout", {}).get("sha256")
+        if packed_layout != layout["sha256"]:
+            raise ValueError(f"pack {pack} holds molecule batches in layout {packed_layout}, and this source reads "
+                             f"{layout['sha256']}: pack it under this source")
         actual = {"max_peaks": cfg["max_peaks"], "model": asdict(model.cfg)}
         want = pack_shape(**saved["checkpoint_shape"])
         if pack_shape(**actual) != want:
