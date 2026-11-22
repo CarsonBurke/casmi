@@ -27,6 +27,7 @@ from typing import Callable
 # worst delay is the bound plus the longest job started by backfill.
 STARVE_S = 20 * 60
 LANE = "lane"
+NEVER = "never"  # what `place` returns for a job that would not fit even with no casmi job running
 USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
 
 
@@ -92,20 +93,23 @@ class Ledger:
 
 def may_start(state: dict, ticket: str, place: Callable[[dict], str | None], now: float,
               starve_s: float = STARVE_S) -> str | None:
-    """The pool waiter `ticket` starts in now, or None. `place(job)` is the pool a job would fit in now (None if it
-    fits nowhere). The oldest waiter starts as soon as it fits. A younger one backfills (starts when it fits) only
-    while the oldest does not fit and has waited under `starve_s`; past that, nothing overtakes it. A job that fits
-    in `LANE`, a reserve no other pool uses, starts at once whatever is waiting: it can't delay anyone."""
+    """The pool waiter `ticket` starts in now, or None. `place(job)` is the pool a job would fit in now: None if it
+    fits nowhere now, `NEVER` if it would not fit even once every casmi job had ended (it may later, if memory outside casmi
+    is freed). The oldest waiter starts as
+    soon as it fits. A younger one backfills (starts when it fits) only while the oldest does not fit and has waited
+    under `starve_s`; past that, nothing overtakes it. A waiter `NEVER` fits is passed over in this, since no drain of
+    casmi's jobs makes room for it: it holds back no one, and the oldest waiter after it is the head. A job that fits in `LANE`,
+    a reserve no other pool uses, starts at once whatever is waiting: it can't delay anyone."""
     job = state["waiting"][ticket]
     pool = place(job)
-    if pool is None or pool == LANE:
-        return pool
-    older = [t for t in state["waiting"] if t < ticket]
-    if not older:
-        return pool
-    head = state["waiting"][min(older)]
-    if now - head.get("since", now) >= starve_s or place(head) is not None:
+    if pool is None or pool == NEVER:
         return None
+    if pool == LANE:
+        return pool
+    for t in sorted(t for t in state["waiting"] if t < ticket):  # the oldest that could start is the head
+        head = state["waiting"][t]
+        if (where := place(head)) != NEVER:
+            return None if where is not None or now - head.get("since", now) >= starve_s else pool
     return pool
 
 
