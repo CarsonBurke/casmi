@@ -14,9 +14,12 @@ HELD_EXCLUDE). This lab refits it under other training procedures, all else fixe
   folds      the truth formula's crc32 (the incumbent's), or chemical families: connected components of truths joined
              by formula or by Morgan Tanimoto >= .7 (series guard v2's threshold), so congener series stay on one side.
 
-Stages (CPU; agents.slice, at most 8 threads):
+Stages (CPU stages through scripts/host/cpujob, at most 8 threads; GPU fits through mlq: scripts/ranker/queue.sh):
     python scripts/ranker/lab.py prep              # feature matrices, query table, families; once
-    python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P]]  # a component's matrices
+    python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--replace]]  # a component's matrices
+    python scripts/ranker/lab.py variant NAME --extra P [--parent V]  # additive: its own columns only, on the base or V
+    python scripts/ranker/lab.py restack NAME... [--parent V]  # store an existing additive variant as its own columns
+    python scripts/ranker/lab.py bin ARM [ARM...]  # a GPU arm's binned sets, on the CPU, outside its lease
     python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder (ARM:VARIANT)
     python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
     python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
@@ -44,7 +47,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-os.environ.setdefault("POLARS_MAX_THREADS", "6")
+# Native pools follow cpujob's grant (CASMI_THREADS). The venv's casmi_threads.pth does this too, but an overlay
+# environment (`uv run --with WHEEL`, how every lab job runs) does not process it, so without this polars, numba and
+# OpenMP would start one thread per core.
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS",
+             "RAYON_NUM_THREADS"):
+    os.environ.setdefault(_var, os.environ.get("CASMI_THREADS", "8"))
 
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
@@ -53,7 +61,7 @@ REPO = Path(__file__).resolve().parents[2]
 CASMI = Path("/home/marvin/Documents/repositories/casmi")
 OMNI_FULL = CASMI / ".worktrees/omni-full"
 sys.path.insert(0, str(OMNI_FULL / "scripts/omni"))
-import readout as R  # noqa: E402  (inserts omni-full's src: casmi.rank with the anb_* names)
+import readout as R  # noqa: E402  (omni-full's readout; casmi itself is this tree's (main ba1c4ac6), recorded as ranker_sha)
 
 from casmi import rank, usage  # noqa: E402
 from casmi.bench.__main__ import query_rr  # noqa: E402
@@ -66,11 +74,14 @@ import objectives  # noqa: E402
 
 DATA = CASMI / "data"
 LAB = DATA / "tmp/ranker_20261121"
+# Per bench query, its richest cleaned spectrum's peak count and peak stratum ("single" <= 1 peak, else "multi"):
+# `casmi.bench.Bench.cleaned_peaks` on main, written by npchem's scripts/npchem/peak_strata.py (receipt beside it).
+PEAKS = DATA / "tmp/npchem_20261121/peaks/bench_v3_dev.parquet"
 NET = "omni-kin2"
 INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
 FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
-THREADS = 8  # the line's cap; folds train concurrently on a share each
+THREADS = int(os.environ.get("CASMI_THREADS", "8"))  # cpujob's grant (casmi_threads.pth sets the native pools from it)
 # The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
 
 
@@ -137,43 +148,126 @@ def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0, strata: np
 
 VARIANTS = LAB / "variants"
 CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
+MATRICES = ("X_full", "X_train", "X_aug")
+# An additive variant (a component's scores beside an unchanged feature set) stores only its own columns; its layout
+# file names the full-matrix tree ("" for the base, else a variant) whose columns precede them. Storage only: prep.json
+# (the binned sets' cache key) is the same whichever way a variant is stored.
+LAYOUT = "layout.json"
 
 
-def context(block: pl.DataFrame, cols: list[str]) -> np.ndarray:
+class Stacked:
+    """Rows of a parent's feature matrix and a variant's own columns side by side, read as one matrix: only the
+    indexed rows are materialised."""
+
+    def __init__(self, parent: np.ndarray, own: np.ndarray):
+        assert parent.shape[0] == own.shape[0] and parent.dtype == own.dtype
+        self.parent, self.own = parent, own
+        self.shape, self.dtype = (parent.shape[0], parent.shape[1] + own.shape[1]), parent.dtype
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __getitem__(self, rows) -> np.ndarray:
+        return np.hstack([self.parent[rows], self.own[rows]])
+
+
+def tree(name: str) -> Path:
+    """A layout's parent: the base ("") or a variant."""
+    return LAB if not name else VARIANTS / name
+
+
+def prep_sha(src: Path) -> str:
+    return hashlib.sha256((src / "prep.json").read_bytes()).hexdigest()
+
+
+def layout(parent: str) -> str:
+    """A stacked variant's layout file: its parent, and the parent's prep record its columns were checked against
+    (the binned sets are keyed by the child's prep.json alone, so a re-prepped parent must not pass silently)."""
+    return json.dumps({"parent": parent, "parent_prep_sha256": prep_sha(tree(parent))}) + "\n"
+
+
+def matrix(src: Path, m: str):
+    """Feature matrix `m` (MATRICES) of a prepared tree, memory-mapped: whole, or stacked on its layout's parent,
+    which must be the one it was built on; either way exactly the tree's named features wide."""
+    x = np.load(src / f"{m}.npy", mmap_mode="r")
+    if (src / LAYOUT).exists():
+        lay = json.loads((src / LAYOUT).read_text())
+        parent = tree(lay["parent"])
+        if lay["parent_prep_sha256"] != prep_sha(parent):
+            raise ValueError(f"{src.name}: its parent {lay['parent'] or 'base'} was re-prepped; re-prep {src.name}")
+        x = Stacked(np.load(parent / f"{m}.npy", mmap_mode="r"), x)
+    width = len(json.loads((src / "prep.json").read_text())["names"])
+    assert x.shape[1] == width, f"{src.name}/{m}: {x.shape[1]} columns for {width} names"
+    return x
+
+
+
+def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = frozenset()) -> np.ndarray:
     """The six features stage 2 derives for each of its model scores (`casmi.rank.feature_exprs`: raw, gap to the
     query's best, within-query percentile, gap to the formula's best, the formula's best against the query's, the
-    formula's mean), for score columns `cols` of `block` (whole queries); missing stays missing."""
+    formula's mean), for score columns `cols` of `block` (whole queries); missing stays missing. A `query_level`
+    column (one value per query) is read raw alone, as stage 2 reads its query scores: its relativisations are
+    constant."""
     exprs = []
     for c in cols:
         x = pl.col(c).cast(pl.Float64).fill_nan(None)
-        exprs += [x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
-                  x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
-                  x.mean().over("qid", "formula")]
+        exprs += [x] if c in query_level else [
+            x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
+            x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
+            x.mean().over("qid", "formula")]
     return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
+
+
+COPY = "@non_np"  # a component column `<c>@non_np`: score c on the cleared copies (`prep`), not a feature of its own
 
 
 def with_extra(cands: pl.DataFrame, path: Path, name: str,
                columns: list[str] | None = None) -> tuple[pl.DataFrame, list[str]]:
     """`cands` with the score columns of parquet `path` (qid, ik14, numeric scores; (qid, ik14) unique; a row it lacks
     is missing) joined in as `<name>.<column>`: all of them, or `columns` (a component's scores read as separate
-    arms)."""
+    arms). A score that reads NP annotations (as stage 1's does) carries its value with the truths' annotations
+    cleared as `<column>@non_np` (`casmi.rank`'s rank_score_non_np); it is joined beside its score, as
+    `<name>.<column>@non_np`, and the cleared copies read it in the score's place."""
     src = pl.read_parquet(path)
-    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
+    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric() and not c.endswith(COPY)]
     if columns is not None:
         if missing := set(columns) - set(cols):
             raise ValueError(f"{path}: no numeric columns {sorted(missing)}")
         cols = [c for c in cols if c in columns]
     if not cols or not {"qid", "ik14"} <= set(src.columns):
         raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
+    copies = [c + COPY for c in cols if c + COPY in src.columns]
     src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String),
-                     *(pl.col(c).alias(f"{name}.{c}") for c in cols))
+                     *(pl.col(c).alias(f"{name}.{c}") for c in cols + copies))
     if src.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError(f"{path}: (qid, ik14) must be unique")
     return cands.join(src, on=["qid", "ik14"], how="left", maintain_order="left"), [f"{name}.{c}" for c in cols]
 
 
+def replaced_names(path: Path, columns: list[str] | None) -> list[str]:
+    """The native columns a replacing component's parquet `path` overwrites (`replaced`)."""
+    return [c for c, d in pl.read_parquet_schema(path).items()
+            if c not in ("qid", "ik14") and d.is_numeric() and (columns is None or c in columns)]
+
+
+def replaced(cands: pl.DataFrame, path: Path, columns: list[str] | None, features: list[str]) -> pl.DataFrame:
+    """`cands` with its score columns overwritten by parquet `path`'s same-named ones (`with_extra`'s contract; a row
+    the component lacks is missing, as a missing native score is): each must be a stage-2 model score, the raw column
+    of a feature in `features`, so stage 2 derives its features from it exactly as from the native score."""
+    joined, cols = with_extra(cands, path, "_r", columns)
+    names = [c.removeprefix("_r.") for c in cols]
+    if bad := [n for n in names if n not in features or n not in cands.columns]:
+        raise ValueError(f"{path}: {bad} are not stage-2 score columns to replace")
+    return joined.with_columns(pl.col(c).cast(cands.schema[n]).alias(n) for c, n in zip(cols, names, strict=True)).drop(cols)
+
+
+def per_query_constant(table: pl.DataFrame, column: str) -> bool:
+    """Whether `column` holds one value (missing included) per query of `table`."""
+    return table.group_by("qid").agg(pl.col(column).n_unique()).get_column(column).max() == 1
+
+
 def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path | None = None,
-         extra_train: Path | None = None, columns: list[str] | None = None) -> None:
+         extra_train: Path | None = None, columns: list[str] | None = None, replace_native: bool = False) -> None:
     """Feature matrices (scoring rows: every shortlist row; training rows: the held-row-filtered list, whose
     query-relative features `fit_boosters` computes without the held rows; cleared copies of the member-truth training
     queries), and for the base (variant None) the row and query tables and the families.
@@ -181,12 +275,21 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     A variant (the release train's integration read, new-lines.md "Release train") is the same over other inputs,
     written to VARIANTS/<variant>: `neighbour` a replacement neighbour-analog table (`readout.candidates`); `extra` a
     component's per-candidate scores (`with_extra`; strict on bench v3 dev: out of fold for the query, under stage 2's
-    guards), each column adding the six `context` features, computed per table exactly as stage 2's own scores are
-    (over the full list for scoring rows, the held-filtered list for training rows); `extra_train` the component's
+    guards), each column adding the six `context` features (a query-level column: its raw value alone), computed per
+    table exactly as stage 2's own scores are (over the full list for scoring rows, the held-filtered list for
+    training rows); `extra_train` the component's
     training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`); `columns`
-    the subset of the component's score columns to add (all by default)."""
+    the subset of the component's score columns to add (all by default). With `replace_native` the component's columns
+    instead overwrite the native scores of the same names (`replaced`: a retrained or re-conditioned model in place of
+    the one stage 2 reads), so the feature set and its names are the base's."""
+    if variant is not None and extra is not None and not replace_native:
+        if neighbour is not None:
+            raise ValueError("an additive variant stacks on a prepared neighbour variant: prep that, then give it as parent")
+        prep_columns(variant, extra, extra_train, columns)
+        return
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
+    (out / LAYOUT).unlink(missing_ok=True)  # full matrices: a stacked layout left by an earlier additive prep is stale
     t0 = time.time()
     import lightgbm as lgb
 
@@ -203,15 +306,25 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         assert (held == base["held"].to_numpy()).all()
     extra_cols: list[str] = []
     train_cands = cands
-    if extra is not None:
+    if extra is not None and replace_native:
+        train_cands = replaced(cands, extra_train or extra, columns, names)
+        cands = replaced(cands, extra, columns, names)
+    elif extra is not None:
         cands, extra_cols = with_extra(cands, extra, variant, columns)
         train_cands = (cands if extra_train is None
-                       else with_extra(cands.drop(extra_cols), extra_train, variant, columns)[0])
-    all_names = names + [f"{c}{s}" for c in extra_cols for s in CONTEXT]
+                       else with_extra(cands.drop(c for c in cands.columns if c.startswith(f"{variant}.")),
+                                       extra_train, variant, columns)[0])
+    # (constant in each table it is read from: the full lists, and the held-filtered lists of the training rows)
+    trained = train_cands.filter(~pl.Series(held))
+    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(trained, c))
+    del trained
+    all_names = names + [f"{c}{s}" for c in extra_cols for s in ([""] if c in query_level else CONTEXT)]
 
-    def blocks(table: pl.DataFrame, select: np.ndarray | None = None):
+    def blocks(table: pl.DataFrame, select: np.ndarray | None = None, copy: bool = False):
         for rows, block, m in rank.feature_blocks(table, names, select):
-            yield rows, block, m, (context(block, extra_cols) if extra_cols else None)
+            if copy:  # the cleared copies read a score's cleared value where the component gives one
+                block = block.with_columns(pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in block.columns)
+            yield rows, block, m, (context(block, extra_cols, query_level) if extra_cols else None)
 
     def write(path: Path, table: pl.DataFrame) -> int:
         x = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=(table.height, len(all_names)))
@@ -229,13 +342,15 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     train = train_cands.filter(~pl.Series(held))
     write(out / "X_train.npy", train)
     # Cleared copies: the training table's member-truth queries with their truths' NP annotations cleared (a
-    # component's scores are spectral and stay as they are).
+    # component's scores are spectral or structural, the same for a member and its copy, and stay as they are; so
+    # does a native annotation a component replaces, as np_likeness by RDKit's NP-likeness of the structure).
     member = np.isin(train["qid"].to_numpy(), rank.member_truth_queries(train))
-    cleared = [n for n in rank.np_features(train) if n in names]
+    replaced_cols = replaced_names(extra, columns) if replace_native else []
+    cleared = [n for n in rank.np_features(train) if n in names and n not in replaced_cols]
     xa = np.lib.format.open_memmap(out / "X_aug.npy", mode="w+", dtype=np.float32,
                                    shape=(int(member.sum()), len(all_names)))
     k = 0
-    for rows, block, m, e in blocks(train, member):
+    for rows, block, m, e in blocks(train, member, copy=True):
         rank.clear_np(block, m, np.ones(len(rows), bool), names, cleared)
         xa[k:k + len(m), :len(names)] = m
         if e is not None:
@@ -255,7 +370,15 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
                  .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
                       truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
             cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
-        rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols, "coverage": cov,
+        if replace_native:
+            q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+            c = (cands.select("qid", "is_true", replaced_cols[0]).join(q, on="qid").group_by("pool")
+                 .agg(rows=pl.col(replaced_cols[0]).is_not_null().mean(),
+                      truths=pl.col(replaced_cols[0]).filter("is_true").is_not_null().mean()))
+            cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
+        rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols,
+               "query_level_columns": sorted(query_level), "coverage": cov,
+               "replaced_columns": replaced_cols,
                "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
                           for k, v in spec.items() if v is not None},
                "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
@@ -292,6 +415,88 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
 
 
+def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, columns: list[str] | None = None,
+                 parent: str = "") -> dict:
+    """An additive variant (`prep`'s `extra` without `replace_native`) stored as its own columns only (LAYOUT): the six
+    `context` features of each of the component's score columns (a query-level column: its raw value alone), over
+    the rows of the base's row tables. These are `prep`'s values bit for bit (a context reads only a query's rows,
+    their formulas and the scores), without rebuilding the parent's native features. The parent is the base or a
+    full-matrix variant (a neighbour variant: the same rows, other native features)."""
+    src = tree(parent)
+    if (src / LAYOUT).exists():
+        raise ValueError(f"parent {parent} is itself stacked; give its own parent")
+    out = VARIANTS / variant
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    rows = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "formula", "is_true", "held"])
+    held = rows["held"].to_numpy()
+    member = pl.read_parquet(LAB / "rows_train.parquet", columns=["aug"])["aug"].to_numpy()
+    cands, extra_cols = with_extra(rows, extra, variant, columns)
+    train = (cands if extra_train is None else with_extra(rows, extra_train, variant, columns)[0]).filter(~pl.Series(held))
+    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
+    copies = train.filter(pl.Series(member)).with_columns(
+        pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
+    for m, table in zip(MATRICES, (cands, train, copies), strict=True):
+        np.save(out / f"{m}.npy", np.ascontiguousarray(context(table, extra_cols, query_level)))  # rows read whole
+    (out / LAYOUT).write_text(layout(parent))
+    q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+    c = (cands.select("qid", "is_true", extra_cols[0]).join(q, on="qid").group_by("pool")
+         .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
+              truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
+    parent_rec = json.loads((src / "prep.json").read_text())
+    spec = {"extra": extra, "extra_train": extra_train}
+    rec = {"variant": variant, "parent": parent,
+           "names": parent_rec["names"] + [f"{c}{x}" for c in extra_cols for x in ([""] if c in query_level else CONTEXT)],
+           "extra_columns": extra_cols, "query_level_columns": sorted(query_level),
+           "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)},
+           "replaced_columns": [],
+           "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
+                      for k, v in spec.items() if v is not None},
+           "parent_inputs": parent_rec.get("inputs", {}),
+           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
+    (out / "prep.json").write_text(json.dumps(rec, indent=1) + "\n")
+    print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
+    return rec
+
+
+def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
+    """Store a full-matrix variant whose leading columns are `parent`'s as its own columns only (LAYOUT), after
+    checking, bit for bit, that its leading columns are the parent's. prep.json is left as it is, so its binned sets
+    stay valid."""
+    out, src = VARIANTS / variant, tree(parent)
+    if (out / LAYOUT).exists() or (src / LAYOUT).exists():
+        raise ValueError(f"{variant} or its parent {parent} is already stacked")
+    if children := [p.parent.name for p in VARIANTS.glob(f"*/{LAYOUT}") if json.loads(p.read_text())["parent"] == variant]:
+        raise ValueError(f"{variant} is the parent of {children}: they read its full columns")
+    names = json.loads((out / "prep.json").read_text())["names"]
+    k = len(json.loads((src / "prep.json").read_text())["names"])
+    assert names[:k] == json.loads((src / "prep.json").read_text())["names"], f"{variant}: not {parent or 'base'} + columns"
+    try:
+        for m in MATRICES:
+            a, b = np.load(src / f"{m}.npy", mmap_mode="r"), np.load(out / f"{m}.npy", mmap_mode="r")
+            if b.shape[1] == len(names) - k:  # converted by an earlier restack that stopped before its layout
+                continue
+            assert a.shape == (b.shape[0], k) and b.shape[1] == len(names), m
+            own = np.lib.format.open_memmap(out / f"{m}.own.npy", mode="w+", dtype=b.dtype,
+                                            shape=(b.shape[0], b.shape[1] - k))
+            for s in range(0, b.shape[0], chunk):
+                x = np.asarray(b[s:s + chunk])
+                if not np.array_equal(x[:, :k].view(np.uint32), np.asarray(a[s:s + chunk]).view(np.uint32)):
+                    raise ValueError(f"{variant}/{m}: rows {s}.. differ from {parent or 'base'}'s columns")
+                own[s:s + chunk] = x[:, k:]
+            own.flush()
+            del own
+    except BaseException:
+        for m in MATRICES:
+            (out / f"{m}.own.npy").unlink(missing_ok=True)
+        raise
+    for m in MATRICES:
+        if (out / f"{m}.own.npy").exists():
+            (out / f"{m}.own.npy").replace(out / f"{m}.npy")
+    (out / LAYOUT).write_text(layout(parent))
+    print(f"{variant}: stacked on {parent or 'base'}, {len(names) - k} own columns", flush=True)
+
+
 # ---------------------------------------------------------------------------------------------------- arms
 
 
@@ -316,6 +521,10 @@ class Arm:
     constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
     fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
     device: str = "cpu"  # "cuda": LightGBM's CUDA learner (`CUDA_WHEEL`); its arms are named g-* (`ARMS`)
+    # "gbdt" (LightGBM, `rounds` boosting rounds) or "set" (`setrank`: the listwise set transformer on the GPU, `net`
+    # overriding `setrank.Net`'s fields; its ladder is in epochs; its arms are named n-*)
+    learner: str = "gbdt"
+    net: dict = field(default_factory=dict)
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -323,8 +532,12 @@ ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,w
 # (congeners across folds), so the route counts and seed similarity partly encode dev's stage-1 accuracy (lead).
 GUIDED_CORE = ("guided_routes", "n_routes", "guided_sim")
 GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature")
+# nocount (lead: the guided gain is the route count, +.168 at 4+ routes and -.042 at one): the route counts dropped,
+# the best route's evidence (guided_sim: its seed's similarity to the query's top stage-1 candidates) kept, so one
+# well-supported route is not outvoted by many weak ones.
+ROUTE_COUNTS = ("guided_routes", "n_routes")
 DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
-         "noguide6": lambda n: n in GUIDED_ALL}
+         "noguide6": lambda n: n in GUIDED_ALL, "nocount": lambda n: n in ROUTE_COUNTS}
 
 
 # The popularity prior: PubChem's literature, patents, synonyms and CIDs, the combined prior relativised, the formula's
@@ -408,18 +621,31 @@ ARMS |= {
     "e-m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="noguide"),
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
-ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
+ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2, 3)}
+# The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
+ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"seed": s})
+         for s in (1, 2, 3)}
 # The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="nocount")}
+# The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
+# fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
+ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"max_bin": 63}),
+         "e-m1-lr1": Arm(folds="family", rounds=750, wscale="mean1", pools=E180, params={"learning_rate": 0.1})}
+# pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
+# class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
+ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+                        class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
 ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
          "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),
          # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
          "e-m1-addroutes": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="routes_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
-ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50)}
+ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}  # c: after the
+# learner split (fit_gbdt), against a
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
@@ -455,13 +681,34 @@ ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params
 # CUDA twins (lead bda80b92: the speed pass before the e- queue): every e180-setup arm without constraints (both
 # kinds are monotone, which the CUDA learner lacks), named g-* for e-*, plus the e180-setup seeds 1-7 for the CUDA seed
 # SD. Each learner reads against its own incumbent (`GUARD_REFS`): CUDA is the same algorithm in another summation
-# order, and is not deterministic run to run.
+# order, and is not deterministic run to run: one rerun moves boardw by about .01 and the C1 cells by up to .035,
+# outside the family bootstrap (`CUDA_RERUN`; `read` prints it beside every delta of a read with a CUDA fit).
 ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
 ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
+# The one-fold-at-a-time CUDA fit (3512a91a) against g-m1 (fit with all five folds resident): its OOF to 300 rounds
+# must match g-m1's within CUDA's run-to-run noise, at the anon peak the change predicts (~1.2 GB against 2.8).
+ARMS |= {"_g-m1-perfold": replace(ARMS["g-m1"], rounds=300)}
 # Stock 4.7.0's CUDA lambdarank ignored the weights; that fit (diag/cuda_unweighted/g-inc) beat e-inc by +.22 on np·non.
 # g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
 ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
          "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
+
+# The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
+# against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
+# (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
+# With the guided-trace features (lead: e-m1 with them is the default, noguide its control), read against e-m1;
+# n-m1-noguide against e-m1-noguide checks that attention does not pool a guided trace across a formula group into
+# more than the GBDT draws from it.
+ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
+         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0}),
+         "n-m1-noguide": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide")}
+# n-m1 memorises its ~2,230 training lists (train RR 1.000; OOF peaks at epoch 5 on C1 and C3: ABLATIONS, the set
+# ranker's first read). n-aug draws every training list anew (`setrank.augment`: a whole feature missing per list
+# with probability .15, the tree's column sampling; a uniform [.5, 1] share of the rivals kept), so no list is seen
+# twice the same way; n-aug-row is its no-attention control.
+AUG = {"feature_drop": 0.15, "rivals_min": 0.5}
+ARMS |= {"n-aug": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG),
+         "n-aug-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net=AUG | {"layers": 0})}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
@@ -553,15 +800,102 @@ def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_na
 CUDA_ROUND_S, CUDA_FOLD_S, E180_ROWS, HOST_S = 0.027, 6.0, 1.5, 120.0
 
 
+# The set learner's costs per fold (`setrank`; ABLATIONS, set ranker): seconds per epoch over the fold's lists, and the
+# fold's fixed cost (encoding, compile, scoring). Predicted before the first fit; replace with the measured ones.
+SET_EPOCH_S, SET_FOLD_S = 1.5, 40.0
+
+
 def predicted_wall(arm: Arm) -> float:
-    """A CUDA fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
+    """A GPU fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
+    if arm.learner == "set":
+        import setrank
+        net = replace(setrank.Net(), **arm.net)
+        return HOST_S + FOLDS * (SET_FOLD_S + net.epochs * SET_EPOCH_S)
     rows = E180_ROWS if "e180" in arm.pools else 1.0
     return HOST_S + FOLDS * (CUDA_FOLD_S + arm.rounds * CUDA_ROUND_S * rows)
 
 
-def fit(name: str) -> None:
-    import lightgbm as lgb
+@dataclass
+class Training:
+    """An arm's training table, shared by both learners: the source matrices, per training-table row its query,
+    label and metric key, which rows train (`keep`) and which copies (`aug_keep`, over the copy rows `aug_index`),
+    per query its fold and its weights (original lists, cleared copies)."""
+    arm: Arm
+    src: Path
+    names: list[str]
+    q: pl.DataFrame
+    rows_full: pl.DataFrame
+    full_row: np.ndarray
+    fold_q: np.ndarray
+    weight_q: np.ndarray
+    weight_orig_q: np.ndarray
+    weight_copy_q: np.ndarray
+    copied_q: np.ndarray
+    qid_t: np.ndarray
+    label_t: np.ndarray
+    key_t: np.ndarray
+    keep_t: np.ndarray
+    aug_keep: np.ndarray
+    aug_index: np.ndarray
 
+    @property
+    def trained_q(self) -> np.ndarray:
+        return self.weight_q > 0
+
+    def fold_rows(self, f: int) -> tuple[np.ndarray, np.ndarray]:
+        """Fold f's training rows (training-table rows) and copies (positions in X_aug)."""
+        tr = np.flatnonzero(self.keep_t & (self.fold_q[self.qid_t] != f))
+        ag = np.flatnonzero(self.aug_keep & (self.fold_q[self.qid_t[self.aug_index]] != f))
+        return tr, ag
+
+    def x_train(self):
+        return matrix(self.src, "X_train")
+
+    def x_aug(self):
+        return matrix(self.src, "X_aug")
+
+    def x_full(self):
+        return matrix(self.src, "X_full")
+
+    def ladder(self) -> list[int]:
+        """The rungs at which out-of-fold scores are kept: boosting rounds, or the set learner's epochs."""
+        if self.arm.learner == "set":
+            import setrank
+            last, grid = replace(setrank.Net(), **self.arm.net).epochs, setrank.LADDER
+        else:
+            last, grid = self.arm.rounds, LADDER
+        return [k for k in grid if k < last] + [last]
+
+
+def training(arm: Arm) -> Training:
+    q = pl.read_parquet(LAB / "queries.parquet")
+    rows_full = pl.read_parquet(LAB / "rows_full.parquet")
+    rt = pl.read_parquet(LAB / "rows_train.parquet")
+    src = LAB if arm.variant is None else VARIANTS / arm.variant
+    names = json.loads((src / "prep.json").read_text())["names"]
+    fold_q = arm_folds(q, arm)
+    w = arm_weights(q, arm)
+    weight_q = np.zeros(q.height)
+    weight_q[list(w)] = list(w.values())
+    trained_q = weight_q > 0
+    if arm.wscale == "mean1":
+        weight_q *= trained_q.sum() / weight_q.sum()
+    copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
+    weight_copy_q = arm.non_np_share * weight_q
+    weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
+    if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
+        weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
+    full_row = rt["full_row"].to_numpy()
+    qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
+    aug_t = rt["aug"].to_numpy()
+    keep_t = trained_q[qid_t]
+    return Training(arm, src, names, q, rows_full, full_row, fold_q, weight_q, weight_orig_q, weight_copy_q,
+                    copied_q, qid_t, rows_full["is_true"].to_numpy()[full_row].astype(np.int32),
+                    rows_full["mkey"].to_numpy()[full_row], keep_t, keep_t[aug_t] & copied_q[qid_t[aug_t]],
+                    np.flatnonzero(aug_t))
+
+
+def fit(name: str) -> None:
     arm = arm_of(name)
     out = LAB / "arms" / name
     if (out / "oof.npy").exists():
@@ -570,135 +904,15 @@ def fit(name: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     with usage.Scope(whole=True) as scope:
-        q = pl.read_parquet(LAB / "queries.parquet")
-        rows_full = pl.read_parquet(LAB / "rows_full.parquet")
-        rt = pl.read_parquet(LAB / "rows_train.parquet")
-        src = LAB if arm.variant is None else VARIANTS / arm.variant
-        names = json.loads((src / "prep.json").read_text())["names"]
-        fold_q = arm_folds(q, arm)
-        w = arm_weights(q, arm)
-        weight_q = np.zeros(q.height)
-        weight_q[list(w)] = list(w.values())
-        trained_q = weight_q > 0
-        if arm.wscale == "mean1":
-            weight_q *= trained_q.sum() / weight_q.sum()
-        copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
-        weight_copy_q = arm.non_np_share * weight_q
-        weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
-        if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
-            weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
-
-        full_row = rt["full_row"].to_numpy()
-        qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
-        label_t = rows_full["is_true"].to_numpy()[full_row].astype(np.int32)
-        key_t = rows_full["mkey"].to_numpy()[full_row]
-        aug_t = rt["aug"].to_numpy()
-        keep_t = trained_q[qid_t]
-        aug_keep = keep_t[aug_t] & copied_q[qid_t[aug_t]]
-        X_train = np.load(src / "X_train.npy", mmap_mode="r")
-        X_aug = np.load(src / "X_aug.npy", mmap_mode="r")
-        aug_index = np.flatnonzero(aug_t)  # training-table rows of the copies, in order
-
-        params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
-        if arm.device == "cuda":
-            # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
-            # drop them silently). Folds train one after another, each on THREADS host threads.
-            assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
-            assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
-            params |= {"device_type": "cuda", "num_threads": THREADS}
-        custom = arm.objective != "lambdarank"
-        if custom:
-            params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
-            params |= {"objective": "none", "metric": "None"}
-            # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
-            # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
-            import numba
-            numba.set_num_threads(THREADS - FOLDS + 1)
-
-        view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
-        prep_sha = hashlib.sha256((src / "prep.json").read_bytes()).hexdigest()
-
-        def dataset(f: int):
-            tr = np.flatnonzero(keep_t & (fold_q[qid_t] != f))
-            ag = np.flatnonzero(aug_keep & (fold_q[qid_t[aug_index]] != f))
-            qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
-            label = np.concatenate([label_t[tr], label_t[aug_index[ag]]])
-            weight = np.concatenate([weight_orig_q[qid_t[tr]], weight_copy_q[qid_t[aug_index[ag]]]])
-            keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
-            assert (np.diff(qids) >= 0).all()
-            path = binned(prep_sha, tr, ag, arm.features, view_names, params)
-            if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
-                x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
-                cpu = {k: v for k, v in params.items() if k != "device_type"}
-                ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(f".{os.getpid()}.tmp")
-                ds.save_binary(str(tmp))
-                tmp.rename(path)
-                del ds, x
-            # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
-            # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
-            # run, prof/profile_cuda.json), so one path for all.
-            ds = lgb.Dataset(str(path), params=params).construct()
-            assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
-            ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
-            meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
-            return ds, meta
-
-        built = [dataset(f) for f in range(FOLDS)]  # sequential: one fold's raw rows at a time
-        print(f"{name}: datasets built in {time.time() - t0:.0f}s", flush=True)
-
-        # Boosters are created one at a time: concurrent LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in
-        # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
-        # parallel, one thread each; update() is a ctypes call, which releases the GIL.
-        boosters, fobjs = [], []
-        for ds, meta in built:
-            boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
-            fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
-
-        def train(f: int):
-            for _ in range(arm.rounds):
-                boosters[f].update(fobj=fobjs[f])
-            boosters[f].save_model(str(out / f"fold{f}.txt"))
-            print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
-
-        if arm.device == "cuda":
-            for f in range(FOLDS):
-                train(f)
-        else:
-            with ThreadPoolExecutor(FOLDS) as pool:
-                list(pool.map(train, range(FOLDS)))
-        built.clear()
-
-        # OOF scores at every round of the ladder up to arm.rounds, by increments (one full prediction in total).
-        ladder = [k for k in LADDER if k <= arm.rounds]
-        if arm.rounds not in ladder:
-            ladder.append(arm.rounds)
-        X_full = np.load(src / "X_full.npy", mmap_mode="r")
-        qid_f = rows_full["qid"].to_numpy()
-        fold_f = fold_q[qid_f]
-        oof = np.zeros((len(ladder), len(qid_f)), np.float32)
-        acc = np.zeros(len(qid_f))
-        for start in range(0, len(qid_f), 1 << 18):
-            sl = slice(start, min(start + (1 << 18), len(qid_f)))
-            x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
-            for f in range(FOLDS):
-                sel = np.flatnonzero(fold_f[sl] == f)
-                if not len(sel):
-                    continue
-                prev, s = 0, np.zeros(len(sel))
-                for j, k in enumerate(ladder):
-                    s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
-                                             raw_score=True, num_threads=THREADS)
-                    oof[j, start + sel] = s
-                    prev = k
-        del acc
+        t = training(arm)
+        ladder = t.ladder()
+        oof, learner = (fit_set if arm.learner == "set" else fit_gbdt)(name, t, out, ladder, t0)
     np.save(out / "oof.npy", oof)
+    q, fold_q, trained_q, weight_q = t.q, t.fold_q, t.trained_q, t.weight_q
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
-           "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
-           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
-           "lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
-           "variant_inputs": json.loads((src / "prep.json").read_text()).get("inputs", {}),
+           "copies": int(t.copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
+           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0, **learner,
+           "variant_inputs": json.loads((t.src / "prep.json").read_text()).get("inputs", {}),
            "folds_sha256": hashlib.sha256(fold_q.astype(np.int8).tobytes()).hexdigest(),
            "trained_per_fold": {p: np.bincount(fold_q[trained_q & (q["pool"] == p).to_numpy()], minlength=FOLDS).tolist()
                                 for p in arm.pools},
@@ -707,14 +921,209 @@ def fit(name: str) -> None:
     print(json.dumps(rec, default=str), flush=True)
 
 
+def bin_sets(name: str) -> None:
+    """A LightGBM arm's binned sets, built on the CPU (under cpujob) ahead of its GPU fit."""
+    arm = arm_of(name)
+    assert arm.learner != "set", f"{name}: the set ranker reads no binned sets"
+    with usage.Scope(whole=True) as scope:
+        fit_gbdt(name, training(arm), LAB / "arms" / name, [], time.time(), bin_only=True)
+    print(json.dumps({"arm": name, "binned": True, "usage": scope.report()}, default=str), flush=True)
+
+
+def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
+             bin_only: bool = False) -> tuple[np.ndarray, dict]:
+    """LightGBM boosters per fold (saved as fold<f>.txt) and their out-of-fold scores at every rung of `ladder`. With
+    `bin_only`, only each fold's binned set (`binned`), built on the CPU: `lab.py bin`, so a GPU fit's lease only
+    loads them."""
+    import lightgbm as lgb
+
+    arm, names = t.arm, t.names
+    params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
+    if arm.device == "cuda":
+        # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
+        # drop them silently). Folds train one after another, each on THREADS host threads.
+        assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
+        assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
+        params |= {"device_type": "cuda", "num_threads": THREADS}
+    custom = arm.objective != "lambdarank"
+    if custom:
+        params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
+        params |= {"objective": "none", "metric": "None"}
+        # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
+        # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
+        import numba
+        numba.set_num_threads(max(1, THREADS - FOLDS + 1))
+
+    view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
+    prep_sha = hashlib.sha256((t.src / "prep.json").read_bytes()).hexdigest()
+    X_train, X_aug = t.x_train(), t.x_aug()
+    qid_t, aug_index = t.qid_t, t.aug_index
+
+    def dataset(f: int):
+        tr, ag = t.fold_rows(f)
+        qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
+        label = np.concatenate([t.label_t[tr], t.label_t[aug_index[ag]]])
+        weight = np.concatenate([t.weight_orig_q[qid_t[tr]], t.weight_copy_q[qid_t[aug_index[ag]]]])
+        keys = np.concatenate([t.key_t[tr], t.key_t[aug_index[ag]]])
+        assert (np.diff(qids) >= 0).all()
+        path = binned(prep_sha, tr, ag, arm.features, view_names, params)
+        if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
+            if arm.device == "cuda" and not bin_only:
+                print(f"{name}: fold {f} binned inside the GPU lease (run `lab.py bin {name}` first)", flush=True)
+            x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
+            cpu = {k: v for k, v in params.items() if k != "device_type"}
+            ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            ds.save_binary(str(tmp))
+            tmp.rename(path)
+            del ds, x
+        if bin_only:
+            return None, None
+        # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
+        # make-fast), so one path for all. CUDA training is not deterministic run to run: float-atomic histograms
+        # move leaf values by ~1e-7 relative from the first tree, near-tied splits then flip, and two fits of the same
+        # binary differ by up to 1.4 at 50 rounds on one fold and 3e-5 on another (ABLATIONS, the per-fold CUDA fit).
+        # So the in-memory-against-reload gap (.11 at 50 rounds, prof/profile_cuda.json) is within that noise.
+        ds = lgb.Dataset(str(path), params=params).construct()
+        assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
+        ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
+        meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
+        return ds, meta
+
+    if bin_only:
+        for f in range(FOLDS):
+            dataset(f)
+        return None, {}
+
+    def booster(f: int):
+        ds, meta = dataset(f)
+        return (lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds),
+                objectives.OBJECTIVES[arm.objective](meta) if custom else None)
+
+    def train(f: int, b, fobj):
+        """Fold f's boosting rounds; returns its saved model, reloaded: the training booster's set and learner state
+        (the CUDA learner's included) go with it, and the OOF scores come from the model as shipped."""
+        for _ in range(arm.rounds):
+            b.update(fobj=fobj)
+        b.save_model(str(out / f"fold{f}.txt"))
+        print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
+        return lgb.Booster(model_file=str(out / f"fold{f}.txt"))
+
+    if arm.device == "cuda":
+        # Folds train one after another, so only one fold's set and learner are resident at a time.
+        boosters = [train(f, *booster(f)) for f in range(FOLDS)]
+    else:
+        # Folds train concurrently, one thread each; update() is a ctypes call, which releases the GIL. Sets are built
+        # one at a time (one fold's raw rows at a time) and boosters are created one at a time: concurrent
+        # LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in Dataset::GetMultiBinFromSparseFeatures under
+        # SerialTreeLearner::Init).
+        made = [booster(f) for f in range(FOLDS)]
+        with ThreadPoolExecutor(FOLDS) as pool:
+            boosters = list(pool.map(lambda f: train(f, *made[f]), range(FOLDS)))
+        del made
+    print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
+
+    # OOF scores at every round of the ladder, by increments (one full prediction in total).
+    X_full = t.x_full()
+    qid_f = t.rows_full["qid"].to_numpy()
+    fold_f = t.fold_q[qid_f]
+    oof = np.zeros((len(ladder), len(qid_f)), np.float32)
+    for start in range(0, len(qid_f), 1 << 18):
+        sl = slice(start, min(start + (1 << 18), len(qid_f)))
+        x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
+        for f in range(FOLDS):
+            sel = np.flatnonzero(fold_f[sl] == f)
+            if not len(sel):
+                continue
+            prev, s = 0, np.zeros(len(sel))
+            for j, k in enumerate(ladder):
+                s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
+                                         raw_score=True, num_threads=THREADS)
+                oof[j, start + sel] = s
+                prev = k
+    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device}}
+
+
+def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
+    """The set ranker (`setrank`) per fold, on the GPU: trained on the fold's training lists and copies (the GBDT
+    arms' rows, labels and weights), scoring the held-out fold's full lists at every epoch of `ladder`; each fold's
+    model saved as fold<f>.pt."""
+    import setrank
+    import torch
+
+    arm = t.arm
+    net = replace(setrank.Net(), **arm.net)
+    dev = torch.device("cuda")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    view = functools.partial(feature_view, names=t.names, view=arm.features)
+    X_train, X_aug, X_full = t.x_train(), t.x_aug(), t.x_full()
+    formula_full = t.rows_full["formula"].to_numpy()
+    formula_t = formula_full[t.full_row]
+    key_full = t.rows_full["mkey"].to_numpy()
+    qid_f = t.rows_full["qid"].to_numpy().astype(np.int64)
+    label_f = t.rows_full["is_true"].to_numpy()
+    fold_f = t.fold_q[qid_f]
+    qid_t, aug_index = t.qid_t, t.aug_index
+    oof = np.full((len(ladder), len(qid_f)), np.nan, np.float32)
+    rng = np.random.default_rng(net.seed)
+    log: dict = {"net": asdict(net), "folds": []}
+
+    def rows_of(x, idx: np.ndarray) -> np.ndarray:  # in chunks, so no fold's rows are ever materialised whole
+        for s in range(0, len(idx), 1 << 17):
+            yield view(np.asarray(x[idx[s:s + (1 << 17)]]))[0]
+
+    for f in range(FOLDS):
+        tf = time.time()
+        tr, ag = t.fold_rows(f)
+        sample = rng.choice(len(tr) + len(ag), size=min(1 << 18, len(tr) + len(ag)), replace=False)
+        sample.sort()
+        xs = np.concatenate([view(np.asarray(X_train[tr[sample[sample < len(tr)]]]))[0],
+                             view(np.asarray(X_aug[ag[sample[sample >= len(tr)] - len(tr)]]))[0]])
+        enc = setrank.Encoder(torch.from_numpy(xs).to(dev), net.quantiles)
+        del xs
+        u_train = torch.cat([setrank.encode_rows(enc, c, dev) for src_x, idx in ((X_train, tr), (X_aug, ag))
+                             for c in rows_of(src_x, idx)])
+        lists = setrank.build_lists(
+            np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID]),
+            np.concatenate([formula_t[tr], formula_t[aug_index[ag]]]),
+            np.concatenate([t.key_t[tr], t.key_t[aug_index[ag]]]),
+            np.concatenate([t.label_t[tr], t.label_t[aug_index[ag]]]),
+            np.concatenate([t.weight_orig_q[qid_t[tr]], t.weight_copy_q[qid_t[aug_index[ag]]]]), dev)
+        held = np.flatnonzero(fold_f == f)
+        u_score = torch.cat([setrank.encode_rows(enc, c, dev) for c in rows_of(X_full, held)])
+        score = setrank.build_lists(qid_f[held], formula_full[held], key_full[held], label_f[held],
+                                    np.ones(len(held)), dev)
+        s, model = setrank.train_fold(net, u_train, lists, u_score, score, ladder,
+                                      progress=lambda m, f=f: print(f"{name}: fold {f} {m}", flush=True))
+        torch.save({"state": model.state_dict(), "edges": enc.edges.cpu(), "net": asdict(net)}, out / f"fold{f}.pt")
+        slots = score.index.cpu().numpy()
+        on = slots >= 0
+        oof[:, held[slots[on]]] = s[:, on]
+        log["folds"].append({"lists": len(lists), "score_lists": len(score), "wall_s": time.time() - tf,
+                             "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2 ** 30})
+        del u_train, u_score, lists, score, model
+        torch.cuda.empty_cache()
+    assert not np.isnan(oof).any(), "every shortlist row is scored by its held-out fold"
+    log["torch"] = torch.__version__
+    return oof, {"set": log}
+
+
 # ---------------------------------------------------------------------------------------------------- reads
 
 
 def scores_of(spec: str) -> np.ndarray:
     """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
-    of several arms' scores: a seed bag), or `S2o-nbL` (omni-full's)."""
+    of several arms' scores: a seed bag), `S2o-nbL` (omni-full's), `prior`, or `stage1` (bench's stage-1 rank_score:
+    out of fold on stage 1's own query folds, not the lab's family folds)."""
     if spec == "S2o-nbL":
         return np.load(str(INCUMBENT) + ".npy")
+    if spec == "stage1":
+        b = R.bench()
+        listed, idx = R.shortlist_index(b)
+        out = np.full(pl.read_parquet(LAB / "rows_full.parquet", columns=["qid"]).height, np.nan)
+        out[idx] = np.asarray(b.rows["stage1"], np.float64)[listed]
+        return out
     if spec == "prior":  # the PubChem popularity prior alone (the board's prior-only probe read .119)
         from casmi.eval.report import prior_score
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
@@ -766,6 +1175,10 @@ def read_base(scope: str = "all") -> tuple:
     member = flags.filter("is_true").group_by("qid").agg(truth_member=pl.col("member").any())
     q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(
         pl.col("truth_member").fill_null(False))
+    q = q.join(pl.read_parquet(PEAKS, columns=["qid", "peaks"]), on="qid", how="left", validate="1:1",
+               maintain_order="left")
+    if q["peaks"].null_count():
+        raise ValueError(f"{PEAKS}: {q['peaks'].null_count()} lab queries without a peak stratum")
     q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")),
                        cell=pl.col("pool") + "/" + pl.col("cls"))
     # Obscurity weights (query_weights at OBSCURITY 1, the training weights' importance part), mean 1 within each
@@ -841,15 +1254,23 @@ def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: 
 E180_LOOKS = LAB / "e180_looks.jsonl"  # every read that showed e180 (the lead's e180 budget: ABLATIONS)
 
 
+PEAK_UNITS = ("·single", "·multi")  # peak strata: reported beside the populations, never in the guard or the mixes
+
+
 def units(per: pl.DataFrame, e180: bool = False) -> dict[str, np.ndarray]:
     """The read's populations (query masks): each pool x truth NP membership, then each pool x class within it.
-    Never pooled across them (common.md, "No board proxy"). e180 is held out of selection: shown only when asked."""
+    Never pooled across them (common.md, "No board proxy"). e180 is held out of selection: shown only when asked.
+    Then each pool that has single-peak queries split by peak stratum (`pool·single`, `pool·multi`): visible, not
+    filtered, and not gating (a handful of queries; `guard` skips them)."""
     out = {}
     for u in ("np·member", "np·non", "pub·member", "pub·non", *(("e180·non",) if e180 else ())):
         out[u] = (per["unit"] == u).to_numpy()
     for p in ("np", "pub", *(("e180",) if e180 else ())):
         for c in ("C1", "C2", "C3"):
             out[f"{p}/{c}"] = ((per["pool"] == p) & (per["cls"] == c)).to_numpy()
+        if ((per["pool"] == p) & (per["peaks"] == "single")).any():
+            for k in PEAK_UNITS:
+                out[p + k] = ((per["pool"] == p) & (per["peaks"] == k[1:])).to_numpy()
     return {k: m for k, m in out.items() if m.any()}
 
 
@@ -896,7 +1317,24 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
                                for j, o in enumerate(others)}}
         res["mixes"][name] = val
     res["guard"] = guard(res)
+    if any(gate_of(s) == "cuda" for s in allspecs):
+        res["cuda_rerun"] = cuda_rerun()
     return res
+
+
+# One CUDA rerun of g-m1@300 (`_g-m1-perfold`: the same binned sets, parameters and weights) read against g-m1@300.
+# CUDA training is not deterministic, and the family bootstrap resamples queries, not the learner, so every read
+# involving a CUDA fit carries this term beside its interval (ABLATIONS, "the one-fold-at-a-time CUDA fit, and CUDA's
+# run-to-run noise in board units"): about .01 boardw, up to .035 on the C1 cells.
+CUDA_RERUN = LAB / "diag/perfold_read.json"
+
+
+def cuda_rerun() -> dict[str, dict[str, float]]:
+    """Per unit and mix, per read ("", "+2q", "+2q~1"), |Δ| between the two CUDA fits of one computation."""
+    r = json.loads(CUDA_RERUN.read_text())
+    ref, spec = r["ref"], "_g-m1-perfold@300"
+    out = {u: {s: abs(row[f"vs {ref}{s}"][spec + s][0]) for s in ("", "+2q", "+2q~1")} for u, row in r["units"].items()}
+    return out | {m: {"+2q": abs(v[f"vs {ref}+2q"][spec + "+2q"][0])} for m, v in r["mixes"].items()}
 
 
 GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600"}  # the incumbent recipe with e180 in training, per learner:
@@ -905,11 +1343,13 @@ TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
 
 
-def device_of(spec: str) -> str:
-    """The learner of the arms of `spec`; a bag mixing learners is refused. omni-full's S2o-nbL is a CPU fit."""
+def gate_of(spec: str) -> str:
+    """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: LightGBM arms the incumbent on their own
+    learner ("cpu" or "cuda"), set-ranker arms the CPU incumbent (e-inc: the recipe they must beat); a bag mixing them
+    is refused. omni-full's S2o-nbL is a CPU fit."""
     if spec == "S2o-nbL":
         return "cpu"
-    found = {arm_of(a).device for a in spec.partition("@")[0].split("&")}
+    found = {"cpu" if arm_of(a).learner == "set" else arm_of(a).device for a in spec.partition("@")[0].split("&")}
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
     return found.pop()
@@ -939,9 +1379,9 @@ def guard(res: dict) -> dict:
         arm_spec = spec.removesuffix("+2q")
         if trains_e180(arm_spec) != (kind == "gate"):
             continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
-        if device_of(arm_spec) != device_of(res["ref"]):
-            continue  # each learner against its own incumbent
-        d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
+        if gate_of(arm_spec) != gate_of(res["ref"]):
+            continue  # each LightGBM learner against its own incumbent; the set ranker against e-inc
+        d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items() if not u.endswith(PEAK_UNITS)}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
         out[spec] = {"kind": kind, "pass": e >= GUARD_E180_C2 and d[worst] >= GUARD_ANY, "e180_C2": e,
@@ -976,12 +1416,23 @@ def order(res: dict, sd: dict[str, float]) -> list[dict]:
 
 
 def show(res: dict) -> None:
+    rerun = res.get("cuda_rerun", {})
+    if rerun:
+        print("CUDA fit in this read. (rerun x) is |Δ| between two fits of the same CUDA computation, a noise term the "
+              "interval does not contain: about .01 on boardw, up to .035 on the C1 cells. It is one draw of that "
+              "noise, not a bound, so a small value in one unit is not reassurance. A single-run CUDA delta near it "
+              "is not a result.")
+
+    def band(unit: str, suffix: str) -> str:
+        b = rerun.get(unit, {}).get(suffix)
+        return "" if b is None else f"  (rerun {b:.3f})"
+
     for u, row in res["units"].items():
         print(f"== {u} (n={row['n']})")
         for k, v in row["rr"].items():
             suffix = "+2q~1" if k.endswith("~1") else "+2q" if k.endswith("+2q") else ""
             d = row.get(f"vs {res['ref']}{suffix}", {}).get(k)
-            ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
+            ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]{band(u, suffix)}"
             print(f"   {k:30s} {v:.4f}{ds}")
     for name, val in res.get("mixes", {}).items():
         role = "picks among guard passers" if name == "boardw" else "reported, never decides"
@@ -990,7 +1441,8 @@ def show(res: dict) -> None:
             if k.startswith("vs "):
                 continue
             d = val.get(f"vs {res['ref']}+2q", {}).get(k)
-            print(f"   {k:30s} {v:.4f}" + ("" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"))
+            print(f"   {k:30s} {v:.4f}" + ("" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
+                                                   + band(name, "+2q")))
     for spec, g in res.get("guard", {}).items():
         label = "GUARD" if g["kind"] == "gate" else "TRANSFER (diagnostic)"
         print(f"{label} {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
@@ -1019,7 +1471,7 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str |
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "variant", "fit", "plan", "read", "curve"))
+    ap.add_argument("stage", choices=("prep", "variant", "restack", "bin", "fit", "plan", "read", "curve"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
@@ -1029,19 +1481,37 @@ def main() -> None:
     ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
     ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
     ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
+    ap.add_argument("--parent", default="", help="variant, restack: the full-matrix variant an additive one stacks on "
+                    "(default: the base)")
+    ap.add_argument("--replace", action="store_true",
+                    help="variant: the component's columns overwrite stage 2's same-named native scores")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
     elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--columns C..]]
         (name,) = args.arms
-        prep(name, args.neighbour, args.extra, args.extra_train, args.columns)
+        if args.replace and args.extra is None:
+            ap.error("--replace takes the component's --extra")
+        if args.parent:
+            if args.extra is None or args.replace or args.neighbour:
+                ap.error("--parent takes an additive --extra (no --replace, no --neighbour)")
+            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent)
+        else:
+            prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
+    elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
+        for name in args.arms:
+            restack(name, args.parent)
+    elif args.stage == "bin":  # lab.py bin ARM...: a GPU arm's binned sets, on the CPU, before its fit's lease
+        for a in args.arms:
+            bin_sets(a)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
     elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh: mlq --time-limit)
         for name in args.arms:
-            print(arm_of(name).device, round(predicted_wall(arm_of(name))))
+            arm = arm_of(name)
+            print("cuda" if arm.learner == "set" else arm.device, round(predicted_wall(arm)))
     elif args.stage == "curve":
         c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):

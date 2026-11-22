@@ -101,8 +101,11 @@ def test_cuda_twins_and_devices():
     assert {"g-inc", "g-m1", "g-fam"} <= twins and not {"g-m1-addprior", "g-m1-addroutes"} & twins  # monotone: CPU only
     for k in twins - {f"g-inc-s{s}" for s in range(3, 8)}:
         assert lab.ARMS[k] == lab.replace(lab.ARMS["e" + k[1:]], device="cuda")
-    assert lab.device_of("g-inc@600") == "cuda" and lab.device_of("e-inc@600") == "cpu"
-    assert lab.device_of("g-inc&g-inc-s1@600") == "cuda"
+    assert lab.gate_of("g-inc@600") == "cuda" and lab.gate_of("e-inc@600") == "cpu"
+    assert lab.gate_of("g-inc&g-inc-s1@600") == "cuda"
     with pytest.raises(ValueError):
-        lab.device_of("e-inc&g-inc@600")
+        lab.gate_of("e-inc&g-inc@600")
+    assert lab.gate_of("n-m1@40") == "cpu"  # the set ranker is gated by the CPU incumbent, e-inc
+    with pytest.raises(ValueError):
+        lab.gate_of("n-m1&g-inc@40")
     assert lab.predicted_wall(lab.ARMS["g-fam"]) > lab.predicted_wall(lab.ARMS["g-inc"])
