@@ -30467,6 +30467,46 @@ four domains) was cancelled before it started and resubmitted with five.
 - Decision arithmetic: on the board's mix (e180-like .14 [.08, .23]) and k ≈ .23, a probe is worth spending only if
   the predicted board delta is ≥ .025.
 
+**Results** (mlq 22716, snapshot d1c229d2, 215 s wall, anon peak 6.2 GB; `data/tmp/kaggle_20261122/token/`):
+- **Parity misses its registered bound.** "own" against the stored inv_mean/inv_max: max abs .050-.078 by pool,
+  over the ≤ .02 registered. The gap is float noise, not another conditioning, so I read on. The case
+  (`parity_detail.py`, `parity_cause.py`):
+  - The median gap is .001 and p99 .025; 42% of rows are bit-equal. A domain swap moves the median row by 1-4 (pub's
+    own → orbitrap by .08).
+  - Exact rows are mixed within 92-98% of queries, not clustered by query, so the gap is per-row arithmetic.
+  - It barely reorders: per-query Spearman is ≥ .9997, and inv-alone top-1 agrees on 99.1% of queries.
+  - The likely source is the shared multi-domain pass batching differently from the stored run. That is not
+    demonstrated, and the bound should have been on rank agreement, not on the max.
+- **Standalone** (`token_read.py`: inv_mean alone, the ranker lab's best-of-spellings grouped RR, which already reads
+  the 25-answer list; family-cluster bootstrap 90%):
+
+  | arm | registered | read |
+  |---|---|---|
+  | np, qtof − own | +.06 [+.02, +.12] | **+.138 [+.107, +.169]**, above the range (own .065 → .203) |
+  | np, orbitrap − own | +.05 [+.01, +.10] | +.099 [+.072, +.126] |
+  | e180, qtof − own | −.08 [−.14, −.03] | −.115 [−.129, −.100] (own .249 → .134) |
+  | pub, timstof − own | −.04 [−.09, .00] | −.082 [−.093, −.072] (.171 → .089) |
+  | np, unknown − own | +.04 [.00, +.10] | +.078 [+.056, +.099] |
+  | e180, unknown − own | −.06 [−.12, −.02] | −.053 [−.064, −.042] |
+
+  By NP membership of the truth: np·member qtof +.173 [+.131, +.219], np·non +.082 [+.042, +.122]; pub·member
+  timstof −.096, pub·non −.061.
+- Reading: the timstof token is worth about .11 to Enveda-180's own chemistry and costs non-e180 chemistry about as
+  much, or more, when its spectra are timsTOF.
+  - Unknown recovers about 55% of qtof's np gain at half qtof's e180 cost. qtof gains on np reach twice what I
+    registered.
+  - Which side the board sits on is the open question. The floor probe (.003) says its spectra look like e180's.
+    That is instrument and processing, not chemistry: np's dev spectra are timsTOF too.
+- **Component for the integration harness** (`token_component.py`;
+  `data/tmp/kaggle_20261122/components/token/score.parquet`, 1,371,319 rows in S2o-nbL's order):
+  - Columns: inv_mean/inv_max under qtof, under unknown, and "rep" (qtof where the query's spectra are timsTOF, own
+    elsewhere: what the kernel would serve if it conditioned timsTOF as qtof).
+  - 1,250 queries are timsTOF: all of e180 and np. 174 pub queries mix orbitrap, qtof and itft spectra and stay own.
+    No query mixes timsTOF with another domain.
+  - Strict as the stored inv_* are: v3_frag is trained on the training split and reads no reference, so the score
+    copy is also the fit copy.
+  - The registered integration predictions stand until fits are approved.
+
 ### 2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
 
 `metric_key` strips stereo before tautomer canonicalisation; the scorer (`scorer_key`) keeps it. Read on bench v3 dev
