@@ -55,7 +55,7 @@ def main() -> None:
         compositions = {heavy_composition(f) for fs in blind["formula"] for f in fs if f is not None}
         if blind.height and not compositions:
             raise ValueError("protected keys with neither SMILES nor formula")
-        blind_formulas = {f for f in missing["formula"].explode().drop_nulls().unique().to_list()
+        blind_formulas = {f for f in missing["formula"].explode(empty_as_null=True).drop_nulls().unique().to_list()
                           if heavy_composition(f) in compositions}
         fallback = (keys == b"") & missing.select(
             pl.col("formula").list.eval(pl.element().is_in(list(blind_formulas))).list.any().fill_null(False)
