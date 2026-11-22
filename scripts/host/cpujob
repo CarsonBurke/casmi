@@ -1,0 +1,160 @@
+#!/usr/bin/env -S python3 -I
+"""Run one CPU job of any casmi line under the project's shared admission: the CPU counterpart of mlq.
+
+    scripts/host/cpujob --mem 6G [--threads 4] [--name ranker-fit] -- python scripts/x.py ...
+
+Why: about fifteen lines share this host, and each judging the load for itself oversubscribed its memory until the
+desktop froze (2026-11-21: agents.slice fully stalled on memory for 60% of five minutes, with swap in use). So a job declares its
+peak memory and threads, and waits until the casmi budget has room for both, oldest waiter first. Then it runs
+in `agents-casmi.slice` (`~/.config/systemd/user/agents-casmi.slice`, a kernel cap on the project as a whole) as
+its own scope, capped at the declared memory with no swap, at nice 19 and idle IO. At exit it prints its measured
+peak beside the declaration. A declaration far above the peak wastes the budget; a peak at the cap is a kill.
+
+Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 16), shared through a ledger in
+$XDG_RUNTIME_DIR. A job is also held while MemAvailable would drop below CASMI_DESKTOP_RESERVE (GB, default 10) after
+its admission. GPU work goes through mlq, not this. Stdlib only, so it starts in milliseconds.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "casmi-cpujob"
+SLICE = "agents-casmi.slice"
+
+
+def gib(text: str) -> float:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm]?)", text)
+    if not m:
+        raise argparse.ArgumentTypeError(f"memory as 6G or 1500M, not {text!r}")
+    return float(m[1]) / (1024 if m[2] in "Mm" and m[2] else 1)
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def available_gib() -> float:
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 2**20
+    return 0.0
+
+
+class Ledger:
+    """Running jobs and waiters (FIFO by ticket), in one JSON file under an exclusive lock."""
+
+    def __init__(self) -> None:
+        RUN.mkdir(mode=0o700, exist_ok=True)
+        self.path = RUN / "ledger.json"
+        self.lock = open(RUN / "ledger.lock", "a")
+
+    def __enter__(self) -> dict:
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            state = json.loads(self.path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            state = {"next": 0, "running": {}, "waiting": {}}
+        for k in ("running", "waiting"):
+            state[k] = {t: j for t, j in state[k].items() if alive(j["pid"])}
+        self.state = state
+        return state
+
+    def __exit__(self, *exc) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state))
+        tmp.replace(self.path)
+        fcntl.flock(self.lock, fcntl.LOCK_UN)
+
+
+def admit(job: dict, mem_budget: float, thread_budget: int, reserve: float) -> str:
+    ledger = Ledger()
+    with ledger as s:
+        ticket = f"{s['next']:09d}"
+        s["next"] += 1
+        s["waiting"][ticket] = job
+    said = False
+    while True:
+        with ledger as s:
+            head = min(s["waiting"]) if s["waiting"] else ticket
+            mem = sum(j["mem"] for j in s["running"].values())
+            threads = sum(j["threads"] for j in s["running"].values())
+            fits = (mem + job["mem"] <= mem_budget and threads + job["threads"] <= thread_budget
+                    and available_gib() - job["mem"] >= reserve)
+            alone = not s["running"]  # a job bigger than the budget still runs, alone
+            if head == ticket and (fits or (alone and available_gib() - job["mem"] >= reserve)):
+                s["running"][ticket] = s["waiting"].pop(ticket)
+                return ticket
+            if not said:
+                print(f"cpujob: {job['name']} waits (casmi running {mem:.1f}/{mem_budget:g} GB, {threads}/{thread_budget} "
+                      f"threads, {len(s['waiting']) - 1} ahead or beside, MemAvailable {available_gib():.1f} GB)",
+                      file=sys.stderr, flush=True)
+                said = True
+        time.sleep(3)
+
+
+def release(ticket: str) -> None:
+    with Ledger() as s:
+        s["running"].pop(ticket, None)
+        s["waiting"].pop(ticket, None)
+
+
+def watch_peak(unit: str, stop: threading.Event, out: list) -> None:
+    """The scope's memory.peak, read until it exits (its cgroup goes with it)."""
+    base = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+    path = base / "agents.slice" / SLICE / f"{unit}.scope" / "memory.peak"
+    while not stop.wait(1.0):
+        try:
+            out[0] = max(out[0], int(path.read_text()))
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--mem", type=gib, required=True, help="predicted peak memory plus margin, e.g. 6G; the hard cap")
+    p.add_argument("--threads", type=int, default=4, help="worker processes x threads each; sets CASMI_THREADS")
+    p.add_argument("--name", default=None, help="label for the ledger and the scope unit")
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
+    a = p.parse_args()
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if not cmd:
+        p.error("no command after --")
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", a.name or Path(cmd[0]).name)[:40]
+    job = {"pid": os.getpid(), "mem": a.mem, "threads": a.threads, "name": name, "cwd": os.getcwd(),
+           "since": time.time()}
+    ticket = admit(job, float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
+                   int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 16)), float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)))
+    unit = f"cpujob-{name}-{secrets.token_hex(3)}"
+    peak, stop = [0], threading.Event()
+    watcher = threading.Thread(target=watch_peak, args=(unit, stop, peak), daemon=True)
+    env = {**os.environ, "CASMI_THREADS": str(a.threads)}
+    t0 = time.monotonic()
+    try:
+        watcher.start()
+        rc = subprocess.call(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
+                              "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
+                              "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
+    finally:
+        stop.set()
+        release(ticket)
+    print(f"cpujob: {name} exit {rc}, {time.monotonic() - t0:.0f} s wall, peak {peak[0] / 2**30:.2f} GB of {a.mem:g} declared",
+          file=sys.stderr, flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
