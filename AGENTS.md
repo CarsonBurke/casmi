@@ -110,3 +110,25 @@ that line. A speedup you've proved goes to main in the same cycle, so every line
 
 The lead runs `python scripts/host/lead_audit.py` each cycle as a cheap check: CPU by worktree and job, and branch
 work stranded off main. It's a check, not a gate. Merge established speedups, fixes and gains, and delete dead branches.
+
+# Which tree runs, and tests
+
+- Every worktree and snapshot shares the main tree's `.venv`. At interpreter start, the venv's path hook
+  (`scripts/host/casmi_tree.py`) puts the process's own tree's `src` on `sys.path`. The first rule that applies wins:
+  1. `CASMI_SRC`;
+  2. the tree of the script being run (except a script under `data/` or `runs/`);
+  3. the cwd's tree;
+  4. the venv's tree.
+
+  This holds even under `python -I`. An explicit `PYTHONPATH` still wins. To check which tree a process imports,
+  run `python -c 'import casmi, casmi_tree; print(casmi.__file__, casmi_tree.SRC, casmi_tree.WHY)'`. casmi warns at
+  import when it came from another tree.
+- If `uv sync` or a reinstall restores the static editable `.pth`, rerun `scripts/host/install_venv_hooks.sh`. Rerun
+  it after editing the hooks too.
+- `pytest` (`pythonpath = ["src"]`, `tests/conftest.py`) tests the tree it sits in. Each test gets:
+  - one thread per native pool;
+  - a private, empty cache root (`CASMI_CACHE_ROOT`);
+  - its CPU outside imports measured against a 2 s budget.
+
+  Tests over the budget are listed after the run. Make them cheaper, or mark them
+  `@pytest.mark.slow(reason=...)`. Run the files your change touches, not the whole suite.
