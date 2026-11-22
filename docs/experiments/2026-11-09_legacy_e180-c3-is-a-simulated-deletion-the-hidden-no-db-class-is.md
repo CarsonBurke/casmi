@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: e180-c3-is-a-simulated-deletion-the-hidden-no-db-class-is
-status: legacy
-result: unknown
+status: completed
+result: e180 C3 is a simulated deletion of PubChem rows: 443/464 C3 (.955) and 519/536 C2 (.968) e180 truths are in PubChem; the hidden no-DB class is not e180-like; recombined-row chain stopped
+topics: c3-absent-truth, e180, data-sources
 moved_from: ABLATIONS.md line 9506 at b2b89c7b
 ---
 ## 2026-11-09: e180 C3 is a simulated deletion; the hidden no-DB class is not e180-like (completed, CPU only)

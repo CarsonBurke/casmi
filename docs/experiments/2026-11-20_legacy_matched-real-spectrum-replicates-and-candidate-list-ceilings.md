@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: matched-real-spectrum-replicates-and-candidate-list-ceilings
-status: legacy
-result: unknown
+status: completed
+result: near same-formula rival beats a same-key replicate in .326 e180, .114 public within, .160 cross-deposit; two-energy reader .91990 RR@25 on 749 e180 ids; .510 roster coverage caps weighted RR at .91087 vs observed .59084
+topics: library-matching, e180, eval-protocol
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 13182 at b2b89c7b
 ---

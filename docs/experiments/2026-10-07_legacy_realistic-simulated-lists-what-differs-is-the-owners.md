@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: realistic-simulated-lists-what-differs-is-the-owners
-status: legacy
-result: unknown
+status: completed
+result: simulated critic lists differ from real in owners: real truths 99.5% COCONUT/LOTUS vs 52.8% simulated; regime weights lift NP weight to .996; v4 templates TV per list .07-.22, novel nests still too few close products
+topics: omni, generation, spectrum-density
 moved_from: ABLATIONS.md line 1333 at b2b89c7b
 ---
 ### Realistic simulated lists: what differs is the owners (2026-10-07, analysis)

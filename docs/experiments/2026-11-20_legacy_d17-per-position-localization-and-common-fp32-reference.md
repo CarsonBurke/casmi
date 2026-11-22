@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d17-per-position-localization-and-common-fp32-reference
 status: legacy
-result: unknown
+result: q172005 tape: BF16 chosen-logit gap appears at position 8, cumulative CPU gap -.135164 -> -.00001928 nat under common FP32 reference; serving BF16 law unchanged
+topics: inverse, likelihood-q
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17152 at b2b89c7b
 ---

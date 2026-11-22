@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: generator-wide-cond-lift-leakage-red-team-and-truth-free
 status: legacy
-result: unknown
+result: wide_cond_lift generator: no leak found; reach@25/@300 overall .512/.623 -> .659/.745, e180 absent .289/.445 -> .659/.771; truth-free +25 s0-scored seeds reach@300 .777 vs .745
+topics: generation, shortcut-leakage
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10802 at b2b89c7b
 ---

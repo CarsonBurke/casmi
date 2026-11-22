@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: rebuilding-the-kin-warm-start-under-the-series-guard
 status: legacy
-result: unknown
+result: kin2 rebuilt under series-guard/v2 (removes 180,104 training spectra); three GPU-idle kills from loader contention; read in omni2_s1-on-held-free-queries-kin2-a-s-limit-and-the-enveda: S1 sel .6898 vs kin .6959, W1 -.008 [-.018,+.002]
+topics: omni, training-recipe, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21100 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: three-audits-generalisation-spectrum-evidence-forward
-status: legacy
-result: unknown
+status: completed
+result: np regime absent from training (91 NP of ~178.5k timsTOF structures); unseen-DB truth RR e180 .79, pub .65, np .44; generated near-isomers hardest for forward (np top-1 .195 vs .470 DB); failures are prior vs weak evidence
+topics: np-chemistry, instrument-shift, forward-model, popularity
 moved_from: ABLATIONS.md line 1768 at b2b89c7b
 ---
 ### Three audits: generalisation, spectrum evidence, forward fidelity (2026-10-05, analysis, CPU)

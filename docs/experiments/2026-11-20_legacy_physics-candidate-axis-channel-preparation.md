@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-candidate-axis-channel-preparation
 status: legacy
-result: unknown
+result: pre-registration only: candidate-axis vs pooled fragment channel on the writer-free judge, only cell counts priced; read in legacy_physics-pooled-versus-candidate-axis-judge-on-independent
+topics: neural-ranker, forward-model
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16109 at b2b89c7b
 ---

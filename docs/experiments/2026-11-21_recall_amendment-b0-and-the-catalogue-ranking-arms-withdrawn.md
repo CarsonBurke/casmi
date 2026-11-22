@@ -3,7 +3,8 @@ date: 2026-11-21
 line: recall
 arm: amendment-b0-and-the-catalogue-ranking-arms-withdrawn
 status: legacy
-result: unknown
+result: withdrawn: B0 and catalogue-ranking arms, since guard-clean A0@1k already reads enveda .997, np .954 (above predictions) so catalogue ranking is cost-only; 72 np truths off the mass window are 10-20 ppm precursors
+topics: retrieval-recall, library-matching
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27801 at b2b89c7b
 ---

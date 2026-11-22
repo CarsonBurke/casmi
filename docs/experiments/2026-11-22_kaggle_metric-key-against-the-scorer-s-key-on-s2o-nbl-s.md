@@ -3,7 +3,8 @@ date: 2026-11-22
 line: kaggle
 arm: metric-key-against-the-scorer-s-key-on-s2o-nbl-s
 status: legacy
-result: unknown
+result: metric_key vs scorer key on S2o-nbL answers: 8 of 13,745 answer keys split, 0 of 1,929 truth hits lost, RR lost 0 in every pool; not material, no change
+topics: metric-key, eval-protocol
 moved_from: ABLATIONS.md line 30628 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only

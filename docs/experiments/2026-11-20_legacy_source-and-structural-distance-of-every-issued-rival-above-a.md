@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: source-and-structural-distance-of-every-issued-rival-above-a
 status: legacy
-result: unknown
+result: H1: 803/875 rivals above 35 missed survivors share the truth formula (77 measured, 321 catalogue, 477 unmatched); one-site relocations explain 1.94% of omitted-truth discount (30.34% on midranks); 172/215 c2-only rivals below .4 Tanimoto
+topics: c3-absent-truth, shortlist, analogs
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20868 at b2b89c7b
 ---

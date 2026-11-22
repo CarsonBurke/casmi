@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: operational-run-and-submission-audit
-status: legacy
-result: unknown
+status: completed
+result: v3frag_npv_s2 public 0.442 (best submitted v3frag_s2 0.466); V7 check OOM, no checkpoint; v6n offline 0.5209 vs matched 0.5052 (+.0158, CI +.0065..+.0265) but +.005 vs submitted boosters (unconfirmed)
+topics: kaggle-serving, omni, compute-infra
 moved_from: ABLATIONS.md line 1601 at b2b89c7b
 ---
 ### Operational run and submission audit (2026-10-07)

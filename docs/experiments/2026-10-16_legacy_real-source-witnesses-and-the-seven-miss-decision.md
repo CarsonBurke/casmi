@@ -3,7 +3,8 @@ date: 2026-10-16
 line: legacy
 arm: real-source-witnesses-and-the-seven-miss-decision
 status: legacy
-result: unknown
+result: no finding recorded: source-witness audit of 80 target pairs (46 with true row witnesses) and seven-miss diagnosis (misses not uniform; q18 incomplete samples); generation E16 -> union17 unchanged
+topics: generation, data-sources
 moved_from: ABLATIONS.md line 5526 at b2b89c7b
 ---
 ### 2026-10-16 — Real source witnesses and the seven-miss decision

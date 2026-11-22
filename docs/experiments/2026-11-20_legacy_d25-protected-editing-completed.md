@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: d25-protected-editing-completed
-status: legacy
-result: unknown
+status: completed
+result: protected rank-two edit insertion on 2,750 .510 lists, 394 inserts: gained .002019, lost .003111, net -.001092 [-.003611,+.002018] native RR; missed the +.002 gate
+topics: editsearch-guided, decision-layer-2q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18418 at b2b89c7b
 ---

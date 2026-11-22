@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-f0-tracked-fread-integration
 status: legacy
-result: unknown
+result: tracked f0 reader: 43,076 views via public CLI in 16.68 s with first calls 2.07 s vs 113.87 s cold / 13.25 s warm original; max error 1.20e-6 nats; 24-atom lookup artifact missed parity (max .03179) and was left out
+topics: speed, compute-infra, forward-model
 moved_from: ABLATIONS.md line 14692 at b2b89c7b
 ---
 ## Frozen f0 tracked fread integration

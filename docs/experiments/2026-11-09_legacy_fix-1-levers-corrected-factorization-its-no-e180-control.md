@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: fix-1-levers-corrected-factorization-its-no-e180-control
-status: legacy
-result: unknown
+status: completed
+result: fix 1 levers, no arm passes: factorization effect on e180xC2 (fx - fx_noe) +.234, NP members -.022, np C2 -.036; spectral x membership interactions cost C3 .072; query shape moves no cell >.004; vs W1 fx e180xC2 +.038, np C2 -.043
+topics: training-recipe, popularity, e180
 moved_from: ABLATIONS.md line 9470 at b2b89c7b
 ---
 ## 2026-11-09: fix 1 levers, corrected factorization, its no-e180 control, membership sharing, query-shape placement (completed, no arm passes)

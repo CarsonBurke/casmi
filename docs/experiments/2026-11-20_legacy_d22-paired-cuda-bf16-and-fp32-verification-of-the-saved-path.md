@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d22-paired-cuda-bf16-and-fp32-verification-of-the-saved-path
 status: legacy
-result: unknown
+result: q172005 path, incremental minus teacher logp: CUDA BF16 +.015980 nat, CUDA FP32 -.00000876, CPU BF16 -.135164, CPU FP32 -.00001928; FP32 reference clears 1e-4 gates, no production switch validated
+topics: inverse, likelihood-q
 parent: Frozen-f0 checkout-only merge
 moved_from: ABLATIONS.md line 17852 at b2b89c7b
 ---

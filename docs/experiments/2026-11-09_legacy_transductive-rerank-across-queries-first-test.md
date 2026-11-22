@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: transductive-rerank-across-queries-first-test
-status: legacy
-result: unknown
+status: completed
+result: transductive rerank across queries (negative): np C3 W1 .449 -> .471 with neighbours' top candidates, oracle neighbours' truths .479 (lambda tuned on same 97 queries); everything else zero; spectral neighbours mostly not close analogs
+topics: analogs, ranker-gbdt
 moved_from: ABLATIONS.md line 9592 at b2b89c7b
 ---
 ## 2026-11-09: transductive rerank across queries, first test (completed, CPU only; negative)

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: line-2c-t1-does-exact-fragment-evidence-decide-the-series
 status: legacy
-result: unknown
+result: killed: exact fragment evidence decides only .041 of single-site alternatives (tied .32, misled .61); median recoverable 0 nats vs kill line 2.5; constraint-guided completion closed
+topics: generation, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11158 at b2b89c7b
 ---

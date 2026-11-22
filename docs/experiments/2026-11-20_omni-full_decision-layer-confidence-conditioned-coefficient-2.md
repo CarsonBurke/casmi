@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: decision-layer-confidence-conditioned-coefficient-2
 status: legacy
-result: unknown
+result: confidence-conditioned g on S2o-lm: K=2 +.0020 [-.003,+.007], K=4 +.0021, C1 -.024 to -.029, missed the +.005 bar so stopped; per-channel kind AUC on failed queries only .54-.70 (c2 q .70 F vs U)
+topics: decision-layer-2q, omni
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25619 at b2b89c7b
 ---

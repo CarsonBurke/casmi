@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-slice-scorer-s0-training-trajectory
 status: legacy
-result: unknown
+result: s0 4 epochs (38,772 steps, 5.03M params) val rr .056 -> .660 (e180 .948, other .511), EMA .665, still rising; swapped-spectrum rr .175 vs chance .030; val only, not comparable to A3/W1
+topics: neural-ranker, training-recipe
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10650 at b2b89c7b
 ---

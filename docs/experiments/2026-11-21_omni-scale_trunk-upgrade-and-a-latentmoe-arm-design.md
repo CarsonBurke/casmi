@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: trunk-upgrade-and-a-latentmoe-arm-design
 status: legacy
-result: unknown
+result: pre-registration only: AttnRes trunk arms A/B (exact warm start, predicted S1 sel +.002, W1 top1 +.002) and held LatentMoE arm with leak probe; no run yet
+topics: omni, architecture
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 23126 at b2b89c7b
 ---

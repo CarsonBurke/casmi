@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: test-time-prior-adaptation-on-stage-2-do-not-serve
 status: legacy
-result: unknown
+result: label-shift EM prior tilt on Stage 2: do not serve; W1 tilt-minus-calibrated e180 .5 -.015 [-.022,-.011], A3 -.013 [-.018,-.009]; calibration alone gains only near source mix (W1 +.0125, -.006 on c3-heavy); no probe-consistent mix reproduces W1 > A3 > P6
+topics: prior-shift, decision-layer-2q
 moved_from: ABLATIONS.md line 9227 at b2b89c7b
 ---
 ## 2026-11-09: test-time prior adaptation (label-shift EM) on Stage 2: do not serve

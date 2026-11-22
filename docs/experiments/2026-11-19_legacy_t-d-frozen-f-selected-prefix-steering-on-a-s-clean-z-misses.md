@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: t-d-frozen-f-selected-prefix-steering-on-a-s-clean-z-misses
 status: legacy
-result: unknown
+result: fixed F-prefix steering fails its gate: 4 raw / 3 retained hits vs fresh restart 4 / 1 and A-prefix 2 / 0 (needed +5); uniform MRR@25 .003419 vs restart .005000; arm closed
+topics: generation, forward-model
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15448 at b2b89c7b
 ---

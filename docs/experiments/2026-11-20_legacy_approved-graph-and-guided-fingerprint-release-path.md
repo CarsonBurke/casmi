@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: approved-graph-and-guided-fingerprint-release-path
 status: legacy
-result: unknown
+result: infrastructure: staged 23.8 GB frozen guided-fingerprint overlay (17 s); guided read reproduced all 8,800 seed rows over 3,481,829 window memberships in 5.5 s; 105 tests pass
+topics: kaggle-serving, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18748 at b2b89c7b
 ---

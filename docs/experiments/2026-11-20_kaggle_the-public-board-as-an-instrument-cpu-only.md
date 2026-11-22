@@ -3,7 +3,8 @@ date: 2026-11-20
 line: kaggle
 arm: the-public-board-as-an-instrument-cpu-only
 status: legacy
-result: unknown
+result: 133-molecule board has paired MDE .03-.07; offline-to-board transfer k = .23 +- .16 near .510, so no ready candidate is visible; np_head probe pre-registered .40, read .390 (see 2026-11-21 record)
+topics: board-probes, kaggle-serving, eval-protocol
 moved_from: ABLATIONS.md line 23307 at b2b89c7b
 ---
 ### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only

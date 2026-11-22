@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: weighted-opportunity-of-pubchem-seeded-c3-generation
-status: legacy
-result: unknown
+status: completed
+result: PubChem-seeded C3: 115 PubChem-only-reachable truths carry .1097 weight (ESS 24.2); recovering them at RR .29 adds +.008 to +.031 before harm to found queries; earlier +.015 estimate not identifying
+topics: generation, c3-absent-truth
 moved_from: ABLATIONS.md line 1918 at b2b89c7b
 ---
 ### Weighted opportunity of PubChem-seeded C3 generation (2026-10-05, analysis)

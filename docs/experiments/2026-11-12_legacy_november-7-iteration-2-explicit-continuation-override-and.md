@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-iteration-2-explicit-continuation-override-and
 status: legacy
-result: unknown
+result: no-readout C3 expansion vs matched control +.0122 [+.0063,+.0184] full, -.0007 route-free headline, pub/C3 +.0546; restored-readout treatment +.0159 [+.0085,+.0244] vs frozen; fresh one-site reach A3 pub K20 62 -> 66/156; compact/ridge arms unadopted
+topics: generation, decision-layer-2q, c3-absent-truth
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7997 at b2b89c7b
 ---

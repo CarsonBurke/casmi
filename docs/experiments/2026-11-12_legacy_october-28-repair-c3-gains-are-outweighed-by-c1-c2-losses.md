@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: october-28-repair-c3-gains-are-outweighed-by-c1-c2-losses
 status: legacy
-result: unknown
+result: repair StageA headline -.0031 net (C3 +.0027, C2 -.0044, C1 -.0014); 56.6% of deterioration on not-newly-reached C3, pub C2 supplies 52.2% of gross loss; no repair-bag continuation
+topics: generation, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6664 at b2b89c7b
 ---

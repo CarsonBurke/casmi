@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-gate-profile-contrasts-complete
 status: legacy
-result: unknown
+result: gate-profile swap/full +.0013 [-.0028,+.0054] headline, LB +.0010; no replacement promoted (gate_add is the qualified arm); all six gate contrasts complete
+topics: decision-layer-2q, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7453 at b2b89c7b
 ---

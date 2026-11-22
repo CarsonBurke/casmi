@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p6-s-gain-over-a3-rests-on-the-generation-route
 status: legacy
-result: unknown
+result: P6 gain over A3 (+.030) rests on generation-route features: np/C3 .351 without them vs A3 .354; pub/C3 gain +.114 for truths with 2+ routes vs +.016 otherwise; forward is the largest contributor (-.077 when dropped)
+topics: decision-layer-2q, shortcut-leakage
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6846 at b2b89c7b
 ---

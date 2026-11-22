@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: c2-token-table-reader-latency
 status: legacy
-result: unknown
+result: c2 token-table reader: bounded input/output overlap cut eval read 142.23 -> 131.04 s scoped (scorer 120.74 s) with bit-identical FP16 outputs on 65,874,554 targets; adopted as default
+topics: speed, compute-infra
 moved_from: ABLATIONS.md line 17347 at b2b89c7b
 ---
 ## c2 token-table reader latency

@@ -3,7 +3,8 @@ date: 2026-10-09
 line: legacy
 arm: fragment-conditioned-pooling-implementation-and-feasibility
 status: legacy
-result: unknown
+result: fragment-conditioned pooling: implementation and feasibility only (query/control step 106/90 ms = 1.18x, gate <=1.5x passed; bf16 gradient error 6.57% -> 0.54% after fp32 gather); training under way, no ranking-quality result in this record
+topics: architecture, forward-model, speed
 moved_from: ABLATIONS.md line 3970 at b2b89c7b
 ---
 ### Fragment-conditioned pooling: implementation and feasibility (2026-10-09)

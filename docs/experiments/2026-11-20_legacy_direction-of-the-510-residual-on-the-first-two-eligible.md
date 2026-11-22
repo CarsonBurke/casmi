@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: direction-of-the-510-residual-on-the-first-two-eligible
 status: legacy
-result: unknown
+result: q-free analog residual on first two slots, 892 C2 queries: promoted 44 truths, demoted 271, dRR -.09252 [-.13547,-.05371], directional AUROC .464; fails as a first-place preference
+topics: decision-layer-2q, analogs
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18386 at b2b89c7b
 ---

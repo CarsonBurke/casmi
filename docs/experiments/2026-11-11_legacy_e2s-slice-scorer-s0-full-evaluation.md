@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-slice-scorer-s0-full-evaluation
 status: legacy
-result: unknown
+result: s0 likelihood-only replacement scores .080 vs W1 .5415 (paired -.427 [-.440,-.413], n 2,749); same-formula all .190 vs fwd_readout .462; swapped spectrum at chance; all predictions missed low
+topics: neural-ranker, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10674 at b2b89c7b
 ---

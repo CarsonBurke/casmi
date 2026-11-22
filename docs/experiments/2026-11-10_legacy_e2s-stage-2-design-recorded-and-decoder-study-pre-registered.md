@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-stage-2-design-recorded-and-decoder-study-pre-registered
 status: legacy
-result: unknown
+result: pre-registration only: E2S stage-2 decoder study (predicts median 60 valid completions, enumeration reach .40 of targets); no read in this record
+topics: generation, architecture
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9905 at b2b89c7b
 ---

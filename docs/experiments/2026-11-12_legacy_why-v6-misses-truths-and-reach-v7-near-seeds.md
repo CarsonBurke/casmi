@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: why-v6-misses-truths-and-reach-v7-near-seeds
 status: legacy
-result: unknown
+result: v6 misses .149 of owners within 300 rows (no one-exchange world structure .042, vocabulary .040, seed not selected .029, novelty .026); 64 near seeds lift made .851 -> .874 (3000: .881); reach v7 = 64 near, 300 rows
+topics: generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10990 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: c3-c4-were-read-at-their-sixth-update-restarts-cost-ground
 status: legacy
-result: unknown
+result: c3/c4 reads were c2 plus 6 updates (best.pt kept by dev nll); restarts dip at 1,000 updates; c5 warm-optimizer restart S1 sel .745 -> .757, other .621 -> .643
+topics: writer, checkpoints-ema, training-recipe
 parent: 2026-11-17: aligned, the board (refuted), W1 fused with the writer, and an evaluation aligned with the competition
 moved_from: ABLATIONS.md line 13606 at b2b89c7b
 ---

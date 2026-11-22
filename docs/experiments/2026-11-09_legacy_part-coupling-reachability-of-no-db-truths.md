@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: part-coupling-reachability-of-no-db-truths
-status: legacy
-result: unknown
+status: completed
+result: part-coupling probe (recall upper bounds, CPU): both parts in DB for .707 of e180 C3 unreached truths (n 464), .325 pub; part ion seen in own spectra for .683 e180 / .364 pub / .375 np (control .041-.156); premise "e180 C3 in no DB" later shown wrong
+topics: c3-absent-truth, generation, e180
 moved_from: ABLATIONS.md line 9306 at b2b89c7b
 ---
 ## 2026-11-09: part-coupling reachability of no-DB truths (completed probe, CPU only)

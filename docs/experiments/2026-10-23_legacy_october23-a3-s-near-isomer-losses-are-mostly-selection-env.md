@@ -3,7 +3,8 @@ date: 2026-10-23
 line: legacy
 arm: october23-a3-s-near-isomer-losses-are-mostly-selection-env
 status: legacy
-result: unknown
+result: A3 near-isomer losses mostly selection, env and two queries (318, 1877), not a mined8x defect: RR near part at Tanimoto>=.7 e180 -.0026 [-.0046,-.0008], about 60% env; inverse ensemble not carried to stage 2
+topics: analogs, neural-ranker, np-chemistry
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5994 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: development-panel-transfer-audit-and-candidate-scorer-bench
 status: legacy
-result: unknown
+result: ridge candidate-scorer bench loop in 3.69 s wall (fit 1,223 bags, score 1,103,145 rows .005 GPU-s); zero exact C2 targets in supervision; stage-one leader retention 23/41 H1 vs 813/885 historical; fresh 75 MassBank/102 Enveda splits frozen
+topics: dev-panels, eval-protocol, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20871 at b2b89c7b
 ---

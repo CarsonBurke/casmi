@@ -3,7 +3,8 @@ date: 2026-10-10
 line: legacy
 arm: inverse-architecture-critique-execution
 status: legacy
-result: unknown
+result: no quality result: execution log for inverse tied-fragment and acquisition-set arms; 70.8% of sampled peaks unmatched; RL-lens mined8x stage 1 ties (.4810 vs .4813); popularity shortcut concentrated in C3
+topics: inverse, architecture, compute-infra
 moved_from: ABLATIONS.md line 4058 at b2b89c7b
 ---
 ### Inverse architecture critique execution (2026-10-10)

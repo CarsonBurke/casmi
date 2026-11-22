@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-lab-on-lightgbm-s-cuda-learner-build-profile-pre
 status: legacy
-result: unknown
+result: CUDA LightGBM build: boost 255 s -> 11.2 s wall (23x), 186 -> 8.3 CPU-s; not bit-exact or deterministic, no monotone constraints; g-inc vs e-inc prediction pre-registered (read in the-cuda-learner-at-mean-1 entry)
+topics: speed, compute-infra, ranker-gbdt
 moved_from: ABLATIONS.md line 30691 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the lab on LightGBM's CUDA learner · build, profile, pre-registration (lead, bda80b92)

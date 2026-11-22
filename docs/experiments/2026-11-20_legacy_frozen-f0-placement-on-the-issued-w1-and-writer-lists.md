@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-f0-placement-on-the-issued-w1-and-writer-lists
 status: legacy
-result: unknown
+result: f0 + .1 conditional c2 q insertion vs issued .510 incumbent: -.08452 RR@25 [-.09713,-.07235] on 2,750 queries, -.15583 [-.19486,-.12064] judge; recovered 38/43 uncredited emissions; keep .510
+topics: decision-layer-2q, likelihood-q, shortcut-leakage
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11888 at b2b89c7b
 ---

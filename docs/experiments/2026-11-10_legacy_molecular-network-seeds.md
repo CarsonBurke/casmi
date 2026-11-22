@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: molecular-network-seeds
 status: legacy
-result: unknown
+result: molecular-network seeds: query-to-query links give 0 of 179 e180 C3 neighbours within Tanimoto .7 of truth; library links one exchange from truth for .34-.45 of linked C3 queries but already in the 25 analog rows for 81-91%; no network build
+topics: analogs, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10129 at b2b89c7b
 ---

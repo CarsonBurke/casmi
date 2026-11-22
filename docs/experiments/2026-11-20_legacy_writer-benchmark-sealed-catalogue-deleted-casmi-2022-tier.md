@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: writer-benchmark-sealed-catalogue-deleted-casmi-2022-tier
 status: legacy
-result: unknown
+result: pre-registration only: sealed 156-bag catalogue-deleted CASMI 2022 tier for paired natural/deletion writer comparison, rule hashes verified; no arm scored here
+topics: eval-protocol, c3-absent-truth, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16972 at b2b89c7b
 ---

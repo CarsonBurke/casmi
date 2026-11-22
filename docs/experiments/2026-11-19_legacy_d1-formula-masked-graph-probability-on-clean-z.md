@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: d1-formula-masked-graph-probability-on-clean-z
-status: legacy
-result: unknown
+status: completed
+result: formula mask leaves the writer's canonical deficit: clean z expected P512 .105 (nine paths .108) vs archive reach .180; four decode-law policies all miss the +.025 gate; no decoder rerun
+topics: generation, dev-panels
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12506 at b2b89c7b
 ---

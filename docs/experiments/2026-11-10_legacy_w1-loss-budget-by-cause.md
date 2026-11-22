@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: w1-loss-budget-by-cause
 status: legacy
-result: unknown
+result: W1 loss .4585 (headline .5415): truth absent from pool .107, cut .016, outranked .336; .323 of it to same-formula rivals, half to structures unlike the truth (Tanimoto under .6)
+topics: shortlist, ranker-gbdt
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10037 at b2b89c7b
 ---

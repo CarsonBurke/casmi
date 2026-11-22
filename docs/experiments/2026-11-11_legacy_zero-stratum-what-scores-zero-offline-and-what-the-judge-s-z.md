@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: zero-stratum-what-scores-zero-offline-and-what-the-judge-s-z
 status: legacy
-result: unknown
+result: W1 zero stratum: e180 C3 RR .165 with .763 zero (.761 absent from list), pub C3 .317 (.366 zero), np C3 .449; leaderboard Z not a stratum; hidden zero weight ~.30 mostly non-database truths (reasoned, conf ~.65)
+topics: c3-absent-truth, dev-panels
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10338 at b2b89c7b
 ---

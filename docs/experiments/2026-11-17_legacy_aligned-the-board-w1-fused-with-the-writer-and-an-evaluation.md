@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: aligned-the-board-w1-fused-with-the-writer-and-an-evaluation
 status: legacy
-result: unknown
+result: guessing board refuted (sequential-own -.004); W1+writer fusion headline .5415 -> .558 (w0), .574 (c2); np_share .85 lifts S1 other .528 -> .626; whole-bucket writer RR@25 .53-.72, top-256 keeps .94-1.00
+topics: writer, catalogue-prior, ranker-gbdt
 moved_from: ABLATIONS.md line 13490 at b2b89c7b
 ---
 ## 2026-11-17: aligned, the board (refuted), W1 fused with the writer, and an evaluation aligned with the competition

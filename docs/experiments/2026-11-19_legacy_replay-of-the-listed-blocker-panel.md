@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: replay-of-the-listed-blocker-panel
 status: legacy
-result: unknown
+result: f0 scoring speed: 145,260-view replay 97.14 s -> 38.86 s scoped with a dynamic loader (bit-exact, max 1.91e-6 nats); AOT export rejected (max error .0567 nats)
+topics: speed, compute-infra, forward-model
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15623 at b2b89c7b
 ---

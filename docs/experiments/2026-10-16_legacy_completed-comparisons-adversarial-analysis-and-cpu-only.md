@@ -2,8 +2,9 @@
 date: 2026-10-16
 line: legacy
 arm: completed-comparisons-adversarial-analysis-and-cpu-only
-status: legacy
-result: unknown
+status: completed
+result: FCP fold1 RR25 +.0056 (NP +.061, Pub -.012; prior +.01-.025 not met); anchored residual rejected (full -.168 test, all 8 cells regress); new24 generation: A/F add no truths over U (17/24 union); train lists median 8 rivals vs dev/test 31
+topics: neural-ranker, generation, dev-panels
 moved_from: ABLATIONS.md line 5365 at b2b89c7b
 ---
 ### 2026-10-16 — completed comparisons, adversarial analysis and CPU-only decision

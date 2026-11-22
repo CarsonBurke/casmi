@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: kaggle-mount-and-reachable-catalogue-decision
 status: legacy
-result: unknown
+result: Kaggle gcsfuse cold read: 128 MiB sequential 223.6 MB/s, scattered 1 MiB 2.05 MB/s, 4 KiB .047 MB/s, 32 MiB runs 88.62 MB/s; chose mass-ordered tiled reads; published catalogue differs by SHA but 91,048,415 rows match
+topics: kaggle-serving, compute-infra, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19003 at b2b89c7b
 ---

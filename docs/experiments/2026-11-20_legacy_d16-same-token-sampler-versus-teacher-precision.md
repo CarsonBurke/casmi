@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d16-same-token-sampler-versus-teacher-precision
 status: legacy
-result: unknown
+result: same 44 tokens score -10.685 incremental vs -11.130 D1 dense (CUDA BF16 paired gap .615 nat); FP32 paths agree within .00002 nat, BF16 gaps -.135/-.486; numerics not randomness
+topics: inverse, likelihood-q
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17099 at b2b89c7b
 ---

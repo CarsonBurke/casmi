@@ -3,7 +3,8 @@ date: 2026-10-15
 line: legacy
 arm: measured-alignment-cpu-integration-readiness
 status: legacy
-result: unknown
+result: no finding recorded: CPU-only wiring/census for measured-alignment training (251,978 identities, 1,781,769 acquisitions retained); no latent, decoded or MRR result
+topics: inverse, compute-infra
 moved_from: ABLATIONS.md line 4885 at b2b89c7b
 ---
 ### 2026-10-15 — measured-alignment CPU integration readiness (no model experiment)

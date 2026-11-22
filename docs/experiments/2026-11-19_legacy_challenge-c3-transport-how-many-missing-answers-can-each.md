@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-c3-transport-how-many-missing-answers-can-each
 status: legacy
-result: unknown
+result: insertion gain comes only from pool-absent truths: e180 C3 353/464 absent, 268 rescued (MRR .389); pub C3 136/585, 52 rescued; np-ex 1/97; e180-public gap .2596 = .1479 absent share + .1117 outcomes
+topics: c3-absent-truth, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11922 at b2b89c7b
 ---

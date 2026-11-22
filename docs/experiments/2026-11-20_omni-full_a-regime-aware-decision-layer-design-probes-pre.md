@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: a-regime-aware-decision-layer-design-probes-pre
 status: legacy
-result: unknown
+result: regime posterior design: oracle kind +.075 mix, oracle posterior stacker +.063; best learned evidence-only soft prior +.006 [+.003,+.009] (stage2_q) and +.002 on S2o+2q; gate log loss .503 vs .851 prior; ship rule pre-registered
+topics: decision-layer-2q, omni, prior-shift
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25376 at b2b89c7b
 ---

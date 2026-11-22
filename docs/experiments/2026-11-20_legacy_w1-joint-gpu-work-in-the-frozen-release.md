@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: w1-joint-gpu-work-in-the-frozen-release
 status: legacy
-result: unknown
+result: token buckets cut gather slots 72.2% but failed the ranking gate (XE diff .004172, top-25 changed) and were slower (45.79 vs 29.63 s), not served; exact matcher reuse cuts warm matcher CPU 7.896 -> 3.503 s (56%)
+topics: speed, kaggle-serving, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18546 at b2b89c7b
 ---

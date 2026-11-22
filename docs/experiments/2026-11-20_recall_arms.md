@@ -3,7 +3,8 @@ date: 2026-11-20
 line: recall
 arm: arms
 status: legacy
-result: unknown
+result: pre-registration only: recall fine-tune arms C0, R1 (served-roster sampled softmax), R1d (+KL to A1); predicts R1 >= C0 +.02 at np A0@1k, R1d >= R1 +.01
+topics: retrieval-recall, training-recipe
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27791 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-fread-steady-and-setup-overhead-after-precision
 status: legacy
-result: unknown
+result: 145,260-read f0 panel: combined single-thread compiler, mmap checkpoint and coalesced loader moved scorer wall 14.78 -> 13.19 s (batches 450 -> 425), max error 1.43e-6 nats; public raw 43,076 views 9.63 -> 9.54 s, anon 3.09 -> 2.65 GiB
+topics: speed, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19831 at b2b89c7b
 ---

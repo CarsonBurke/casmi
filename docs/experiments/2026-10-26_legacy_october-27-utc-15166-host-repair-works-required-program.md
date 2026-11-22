@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-27-utc-15166-host-repair-works-required-program
 status: legacy
-result: unknown
+result: MLQ 15166 host repair works (zero graph breaks, 3 Dynamo graphs, outputs byte-identical, A/C 4.02x diagnostic only) but required program provenance incomplete (2-3 program route evidence FAILED); no adoption
+topics: speed, forward-model, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6555 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-10-22
 line: legacy
 arm: october19-probe-free-corrected-api-memory-policy-mlq14179
 status: legacy
-result: unknown
+result: pre-registration only: probe-free memory policy with emulate_precision_casts (forecast exact finite direct/pooled equality with policy U); read in 2026-10-22_legacy_october20-mlq14179-exact-within-policy-memory-forecast
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5821 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: third-lead-takeover
 status: legacy
-result: unknown
+result: no finding recorded: lead takeover note; corrects fwd_readout .329 and gf_ll_80 .286 (np/pub C2/C3 macro on 2,153 scored queries) to .322 and .279 on all 2,212 truth-present queries
+topics: eval-protocol, compute-infra
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10407 at b2b89c7b
 ---

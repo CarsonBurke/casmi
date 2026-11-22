@@ -2,8 +2,9 @@
 date: 2026-10-06
 line: legacy
 arm: one-model-and-the-np-release-through-stage-2
-status: legacy
-result: unknown
+status: completed
+result: np release through stage 2 +0.017 offline (CI +.004..+.032) but LB 0.442 vs 0.466; omni/edge scorers and v6 critic tie the readout chain (v6 dev502 .5878 vs base .5885)
+topics: omni, np-chemistry, shortcut-leakage
 moved_from: ABLATIONS.md line 1640 at b2b89c7b
 ---
 ### One model (critic v5, v6) and the np release, through stage 2 (2026-10-06)

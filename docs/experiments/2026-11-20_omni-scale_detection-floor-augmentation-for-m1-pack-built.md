@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-scale
 arm: detection-floor-augmentation-for-m1-pack-built
 status: legacy
-result: unknown
+result: pre-registration only: floor-pack augmentation for m1 predicts -.002 unfloored and +.010 at 1% floor on W1; pack built (1,895,548 spectra, 66.8 mean peaks, even .25% floor halves it to 37.5); superseded by the acquisition-augmentation record
+topics: omni, spectrum-density, instrument-shift
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22581 at b2b89c7b
 ---

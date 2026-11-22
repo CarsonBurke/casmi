@@ -3,7 +3,8 @@ date: 2026-11-16
 line: legacy
 arm: aligned-writer-v0
 status: legacy
-result: unknown
+result: aligned writer w0, same-formula RR@25 on W1 shortlist: all .542 vs fwd_readout .460 (paired +.082, CI90 .066 to .100); weighted headline only ~fwd_readout; reach@128 e180 C3 .925; judge heads j0-j3 failed
+topics: writer, generation, forward-model
 moved_from: ABLATIONS.md line 13349 at b2b89c7b
 ---
 ## 2026-11-16: aligned writer v0 (de novo head; queued, job 20891)

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: fragment-coverage-against-a-size-matched-null-pre
 status: legacy
-result: unknown
+result: pre-registration only: cov_excess and cov_null (coverage vs size-matched null) features for np C2/C3, predicting +.000 to +.015; a separation check is in ...route-evidence-without-the-count-read.md
+topics: ranker-gbdt, np-chemistry, forward-model
 moved_from: ABLATIONS.md line 31134 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: fragment coverage against a size-matched null (covnull) · pre-registration

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: one-gems-heavy-bond-switch-from-blind-real-spectrum-starts
 status: legacy
-result: unknown
+result: on 564 missed clean-z queries, 11 verified one-move Type-A bond switches; upper bound on one-step reach 41; NP-like reach 3-20 of 157; blocker audit: missing NP rivals move c2 .6097 -> .6441 (25 molecules)
+topics: editsearch-guided, generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11966 at b2b89c7b
 ---

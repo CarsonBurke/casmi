@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-v3-set-full-shortlist-scoring-and-standalone
 status: legacy
-result: unknown
+result: v3_set standalone on A3 shortlist worse than fwd-v2 (truth-present RR .3805 vs .3983) but equal-LL mean better (.4169); 654 unsupported decoys over 442 queries, no unsupported truth
+topics: forward-model, shortlist
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7560 at b2b89c7b
 ---

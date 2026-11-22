@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-iteration-2-fixed-ranker-diagnostics-and-serving
 status: legacy
-result: unknown
+result: fixed control-ranker on expanded C3 pool: frozen increment full -.0021 [-.0134,+.0084] (no resolved gain from pool alone), restored route-free +.0118 [+.0034,+.0207]; fresh M0 restored full matched +.0153 [+.0079,+.0237]; serving exports replay exact
+topics: generation, decision-layer-2q, kaggle-serving
 parent: Weight-first checkpoint reading, 2026-11-07
 moved_from: ABLATIONS.md line 8697 at b2b89c7b
 ---

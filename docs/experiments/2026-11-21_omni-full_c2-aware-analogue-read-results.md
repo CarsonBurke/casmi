@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: c2-aware-analogue-read-results
-status: legacy
-result: unknown
+status: completed
+result: withholding a candidate's own structure from analogue features (S2o-nb vs S2o-lm, +2q): np C2 +.039 [+.015,+.067], np C1 -.042, mix +.0035; S2o-nbL (LIB kept) np C1 .000, mix +.0047 [-.0001,+.0095]
+topics: analogs, library-matching, shortcut-leakage
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25907 at b2b89c7b
 ---

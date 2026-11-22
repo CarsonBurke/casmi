@@ -2,8 +2,9 @@
 date: 2026-10-19
 line: legacy
 arm: policy-diagnostic-failed-api-admission-before-encoder-calls
-status: legacy
-result: unknown
+status: stopped
+result: withdrawn: policy diagnostic MLQ14116 failed API admission (wrong libdevice config namespace) before any encoder call; no policy outcome, neutrality forecast untested
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5807 at b2b89c7b
 ---

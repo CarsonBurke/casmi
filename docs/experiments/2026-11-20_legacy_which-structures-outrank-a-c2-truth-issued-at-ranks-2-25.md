@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: which-structures-outrank-a-c2-truth-issued-at-ranks-2-25
 status: legacy
-result: unknown
+result: rivals above C2 truths at ranks 2-25: both W1 and c2 prefer the rival for 39.52% (historical) / 28.43% (H1) of loss; formula agrees 98.3%; Morgan >=.7 gate misses ~42% of verified relocations; demoting opposing-scorer rivals oracle +.02976 / +.12729
+topics: decision-layer-2q, shortlist, analogs
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20860 at b2b89c7b
 ---

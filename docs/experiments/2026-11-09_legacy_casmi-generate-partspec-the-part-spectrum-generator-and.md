@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: casmi-generate-partspec-the-part-spectrum-generator-and
-status: legacy
-result: unknown
+status: completed
+result: partspec part-spectrum scorer on e180 samples (own molecule withheld): C2 MRR@25 .828 (n 86), C3 .409 (n 90); paired vs probe C2 -.003 +/-.019, C3 -.092 +/-.030 (probe used richer queries); all-1000 rows C3 MRR@25 .306 (n 464)
+topics: generation, c3-absent-truth, e180
 moved_from: ABLATIONS.md line 9487 at b2b89c7b
 ---
 ## 2026-11-09: `casmi.generate.partspec`, the part-spectrum generator and scorer as a module (completed, CPU only)
