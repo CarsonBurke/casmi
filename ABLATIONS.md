@@ -31433,8 +31433,8 @@ formula_literature, formula_np and formula_library.
   - On np/C3 the evidence alone is within .03 of e-m1 (.699 against .729).
 - **Trained on np + e180 only, unweighted and without copies, all features out of fold match e-m1** on np (.876
   against .864) and e180. That is not a better recipe: it fits dev np's membership distribution without the
-  cleared-copy hedge that e-m1 carries for non-member hidden NP. It does show that pub training adds nothing that
-  the np and e180 reads see.
+  cleared-copy hedge that e-m1 carries for non-member hidden NP. It suggests pub training adds little that the np
+  and e180 reads can see, but the hedge confounds that: the two fits differ in copies and weights as well as pools.
 
 **Reading.**
 - The binding limit on obscure NP is the evidence and the sample size, not the combiner's capacity.
