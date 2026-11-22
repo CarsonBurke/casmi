@@ -86,8 +86,8 @@ def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation()
     second.fill_(19)
     del first, second
     batch = StaticBatch(ByteShape(size), device)
+    batch.load(host)  # makes the staging buffer, on the first host batch
     assert batch.staging.data_ptr() in pointers, 'regression must exercise allocator reuse'
-    batch.load(host)
     assert torch.equal(batch.buf.cpu(), host)
     assert torch.equal(batch.staging.cpu(), host)
 
