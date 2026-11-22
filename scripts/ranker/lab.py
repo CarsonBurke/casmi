@@ -349,8 +349,10 @@ def constraints(names: list[str], kind: str | None) -> dict:
     assert kind in ("prior_additive", "routes_additive"), kind
     sets = {"prior": PRIOR} | ({"routes": lambda n: n in ROUTES} if kind == "routes_additive" else {})
     monotone = PRIOR_MONOTONE + (ROUTES if kind == "routes_additive" else ())
-    own = [[n for n in names if f(n)] for f in sets.values()]
-    rest = [n for n in names if not any(f(n) for f in sets.values())]
+    # Indices, not names: LightGBM 4.7 passes interaction sets to C++ as written, and atoi reads every name as feature
+    # 0 (e-m1-addprior's first run split on log_pc_literature alone).
+    own = [[i for i, n in enumerate(names) if f(n)] for f in sets.values()]
+    rest = [i for i, n in enumerate(names) if not any(f(n) for f in sets.values())]
     return {"interaction_constraints": [*own, rest],
             "monotone_constraints": [1 if n in monotone else 0 for n in names],
             "monotone_constraints_method": "advanced"}
