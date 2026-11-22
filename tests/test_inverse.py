@@ -246,7 +246,7 @@ def test_unseen_libraries_are_conditioned_as_unknown_or_a_proxy():
 
 def test_physics_conditioning_cannot_read_the_library_or_domain():
     """condition="physics": no library or domain parameters, embeddings blind to both fields, the conditioning API
-    refused, and the number of distinct collision energies read."""
+    refused."""
     torch.manual_seed(0)
     spectra = ToySpectra(4, np.random.default_rng(5))
     cfg = InverseConfig(**TOY, zero_init=False, condition="physics", lib_dropout=0.0)
@@ -261,24 +261,12 @@ def test_physics_conditioning_cannot_read_the_library_or_domain():
     spectra.lib_id[:] = LIB_INDEX["enveda-180"]
     spectra.domain_id[:] = (spectra.domain_id + 1) % 3
     assert torch.equal(embed(), base)
-    spectra.ce[0, :2] = [10.0, 10.0]
-    spectra.ce[0, 2:] = np.nan
-    once = embed()
-    spectra.ce[0, :2] = [10.0, 10.0 + 1e-3]  # same mean and (near) spread, one more distinct energy
-    assert not torch.allclose(embed()[0], once[0], atol=1e-4)
     for call in (lambda: model.spec.set_seen_libs(np.array([0])), lambda: model.spec.condition_domain_as("qtof"),
                  lambda: model.spec.condition_unseen_as("unknown"), model.spec.condition_all_as_unseen):
         with pytest.raises(ValueError, match="physics"):
             call()
     with pytest.raises(AssertionError, match="physics"):
         InverseConfig(**TOY, condition="physics")  # lib_dropout left on
-
-
-def test_distinct_energies_counts_distinct_finite_slots():
-    from casmi.inverse.model import distinct_energies
-
-    ce = torch.tensor([[20.0, 40.0, 20.0, float("nan")], [float("nan")] * 4, [10.0, 20.0, 30.0, 40.0]])
-    assert distinct_energies(ce).flatten().tolist() == [0.5, 0.0, 1.0]
 
 
 TOY = dict(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3)

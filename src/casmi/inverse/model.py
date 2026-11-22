@@ -80,8 +80,8 @@ class InverseConfig:
     dropout: float = 0.1
     # What a spectrum's condition token reads besides its peaks: "domain", its measured physics (precursor m/z, adduct
     # and so polarity, collision energies) plus learned embeddings of its instrument domain and library; "physics",
-    # the measured physics alone (and the number of distinct collision energies), so nothing in the conditioning
-    # can name the library or the lab a spectrum came from (the domain and library fields below must be off).
+    # the measured physics alone, so nothing in the conditioning can name the library or the lab a spectrum came
+    # from (the domain and library fields below must be off).
     condition: str = "domain"
     # Training spectra conditioned as the "unknown" library with this probability, which trains the
     # slot that spectra of libraries without training spectra (the test's) are conditioned on.
@@ -144,14 +144,6 @@ class Fourier(nn.Module):
         return torch.cat([ang.sin(), ang.cos()], -1)
 
 
-def distinct_energies(ce: torch.Tensor) -> torch.Tensor:
-    """(S, 1) share of a spectrum's collision-energy slots (S, slots; non-finite: none) holding distinct values."""
-    s = torch.where(torch.isfinite(ce), ce, torch.inf).sort(1).values
-    known = torch.isfinite(s)
-    new = torch.cat([known[:, :1], known[:, 1:] & (s[:, 1:] != s[:, :-1])], 1)
-    return new.sum(1, keepdim=True).to(ce.dtype) / ce.shape[1]
-
-
 class SpectrumEncoder(nn.Module):
     def __init__(self, cfg: InverseConfig):
         super().__init__()
@@ -171,7 +163,7 @@ class SpectrumEncoder(nn.Module):
             # "unknown", or a proxy library chosen at scoring time (see `condition_unseen_as`).
             self.register_buffer("lib_seen", torch.ones(len(LIBS), dtype=torch.bool))
             self.register_buffer("unseen_lib", torch.tensor(LIB_INDEX["unknown"]))
-        self.cond = nn.Sequential(nn.Linear(2 * cfg.n_fourier + 4 + self.physics, d), nn.GELU(), nn.Linear(d, d))
+        self.cond = nn.Sequential(nn.Linear(2 * cfg.n_fourier + 4, d), nn.GELU(), nn.Linear(d, d))
         self.layers = nn.ModuleList(
             TransformerBlock(d, cfg.n_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2)
             for _ in range(cfg.n_layers))
@@ -202,11 +194,10 @@ class SpectrumEncoder(nn.Module):
         spread = torch.where(has > 0, spread, torch.zeros_like(spread))
         cond_feats = [self.fourier(prec), has, mean / 100, spread / 100, (prec[:, None] / 1000).float()]
         adduct = torch.where(batch["adduct_id"] >= 0, batch["adduct_id"], self.adduct.num_embeddings - 1)
-        if self.physics:
-            c = self.cond(torch.cat([*cond_feats, distinct_energies(ce)], -1)) + self.adduct(adduct)
-        else:
+        c = self.cond(torch.cat(cond_feats, -1)) + self.adduct(adduct)
+        if not self.physics:
             domain, lib = self._source(batch)
-            c = self.cond(torch.cat(cond_feats, -1)) + self.adduct(adduct) + self.domain(domain) + self.lib(lib)
+            c = c + self.domain(domain) + self.lib(lib)
         x = torch.where(batch["tok_cond"][..., None], c[own], tok)  # float32 (as c): the residual stream
         allowed = (seg[:, :, None] == seg[:, None, :])[:, None]  # (R, 1, L, L), block-diagonal by spectrum
         for layer in self.layers:
