@@ -204,6 +204,49 @@ def test_an_absent_or_empty_smiles_has_no_spelling(tmp_path):
     assert score.Candidates(tmp_path).canonical.tolist() == [True, False, False]
 
 
+def test_a_stopped_spelling_resumes_from_its_parts_and_writes_the_store_it_would_have(tmp_path, monkeypatch, capsys):
+    from test_aligned_writer import VOCAB
+
+    store = ("sp_tok.npy", "sp_off.npy", "c_sp.npy", "cands.parquet")
+    rows = pl.DataFrame({"ik14": list("ABCDE"), "smiles": ["CCO", "OCC", None, "CCCO", "not a structure"]})
+    score.write_candidates(tmp_path / "whole", rows, VOCAB.tokens, 0, 1)
+    added = []
+
+    def stop(self, reading):  # the parent's tally of a structure: stopped at part 1's first structure
+        if len(added) == 2:
+            raise KeyboardInterrupt
+        added.append(reading)
+
+    monkeypatch.setattr(score.usage.Workers, "add", stop)
+    with pytest.raises(KeyboardInterrupt):
+        score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    monkeypatch.undo()
+    assert sorted(f.name for f in (tmp_path / "parts/parts").glob("?????.npz")) == ["00000.npz"]
+    report = score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    assert (report["parts"], report["parts_resumed"]) == (3, 1) and "spelled part 3/3 (0 to go)" in capsys.readouterr().err
+    assert not (tmp_path / "parts/parts").exists()
+    for name in store:
+        assert (tmp_path / "parts" / name).read_bytes() == (tmp_path / "whole" / name).read_bytes(), name
+    # parts of other structures are not read
+    (tmp_path / "parts/parts").mkdir()
+    np.savez(tmp_path / "parts/parts/00000.npz", tok=np.zeros(0, np.uint8), length=np.zeros(0, np.int64),
+             counts=np.zeros(2, np.int64), canonical=np.zeros(2, bool))
+    (tmp_path / "parts/parts/inputs.json").write_text('{"digest": "another"}')
+    report = score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    assert report["parts_resumed"] == 0 and score.Candidates(tmp_path / "parts").canonical.tolist() == [True, True, False, True, False]
+
+
+def test_a_drawn_store_counts_its_rows_and_reads_its_drawings_from_the_shared_store(tmp_path):
+    from test_aligned_writer import VOCAB
+
+    from casmi.chem import CanonicalDrawings, drawing_smiles
+
+    rows = pl.DataFrame({"ik14": ["A", "B", "A"], "smiles": ["Oc1ccccn1", "CCO", "Oc1ccccn1"]})
+    report = score.write_candidates(tmp_path / "s", rows, VOCAB.tokens, 0, 1, drawing=True, max_tautomers=256)
+    assert (report["rows"], report["candidates"]) == (3, 2)
+    assert CanonicalDrawings(256).drawings(["n1c(O)cccc1"]) == [drawing_smiles("Oc1ccccn1", 256)]
+
+
 def written_rows() -> pl.DataFrame:
     """Query 0 (written under A): a1, a shortlist row, then three structures and b2, a row beyond the shortlist;
     query 1: one structure."""

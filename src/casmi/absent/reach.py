@@ -29,8 +29,8 @@ from rdkit import Chem, RDLogger
 
 from casmi.cache import cached_values
 from casmi.chem import metric_key
-from casmi.generate.edits import EDITS
 from casmi.generate import pipeline
+from casmi.generate.edits import EDITS
 from casmi.generate.pipeline import _identities, _products
 
 SEEDS_SCHEMA = {"qid": pl.UInt32, "source": pl.String, "rank": pl.UInt32, "smiles": pl.String}

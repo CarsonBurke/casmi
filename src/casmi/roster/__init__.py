@@ -28,6 +28,7 @@ import json
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -36,7 +37,8 @@ from numba import njit
 from casmi.e2s.isomers import IsomerStore
 
 ROOT = Path(__file__).resolve().parents[3]
-ROSTER = ROOT / "data/roster/v1"
+# v1: series-guard v2 only, the Zenodo embargo only, panels on truth-centred masses and the whole library.
+ROSTER = ROOT / "data/roster/v2"
 POPULATIONS = ("train", "enveda", "np", "eval", "test")
 
 PPM = 10.0  # served `casmi.submit --ppm`
@@ -47,8 +49,8 @@ PPM = 10.0  # served `casmi.submit --ppm`
 MEASURED_LIBS = ("enveda-180", "enveda-np-examples")
 
 # Role bits (`roles.npy`, uint16).
-GUARD = 1  # a series-guard-v2 held structure (`casmi.data.held_panels`): never a training positive or negative
-EMBARGO = 2  # the Enveda external panel's keys and every row of its formulas
+GUARD = 1  # a held structure of `held_panels.CLEAN_SERIES` (series guard v2 + WFSR/Tübingen): never a bag
+EMBARGO = 2  # bench's confirmation embargo (Enveda-180 Zenodo panel, H1): their keys and every row of their formulas
 MEASURED = 4  # a corpus owner with a trainable scan: the positive of some training bag
 PANEL_TRUTH = 8  # the truth of an enveda, np, eval or test query
 LEGACY = 16  # the old split's held-out structures (`data/e2s/isomers/masks/splits/held_out`): v3 dev and val
@@ -57,14 +59,21 @@ LIBRARY = 64  # a structure of the served reference library (`data/library`): wh
 LIBRARY_TRAIN = 128  # ... with a library scan a training bag may read (none series-guard or eval held)
 C2_PRIOR = 256  # in the served c2's structure prior (`data/aligned/wpack2/prior_key.npy`): the writer saw it
 LIBRARY_EVAL = 512  # ... in the library served eval read (`eval.library.eval_library`: no C2/C3 truth's scans)
+LIBRARY_PANEL = 1024  # ... with a scan bench's panel serving reference serves (W1 corpus less the clean guard)
 ROLE_NAMES = {"guard": GUARD, "embargo": EMBARGO, "measured": MEASURED, "panel_truth": PANEL_TRUTH,
               "legacy": LEGACY, "c3_absent": C3_ABSENT, "library": LIBRARY, "library_train": LIBRARY_TRAIN,
-              "c2_prior": C2_PRIOR, "library_eval": LIBRARY_EVAL}
-LIBRARY_BIT = {"train": LIBRARY_TRAIN, "eval": LIBRARY_EVAL}  # the in_library bit a population reads (else LIBRARY)
-NEVER_TRAIN = GUARD | EMBARGO
-# What a training negative excludes by default: the contract's rows, plus the old split's held-out structures,
-# because the internal eval (v3 dev) is still read, plus eval's C3 truths, which serving's catalogue lacks.
-TRAIN_EXCLUDE = NEVER_TRAIN | LEGACY | C3_ABSENT
+              "c2_prior": C2_PRIOR, "library_eval": LIBRARY_EVAL, "library_panel": LIBRARY_PANEL}
+# The in_library bit a population reads (the rehearsal: LIBRARY).
+LIBRARY_BIT = {"train": LIBRARY_TRAIN, "eval": LIBRARY_EVAL, "enveda": LIBRARY_PANEL, "np": LIBRARY_PANEL}
+# What a training negative excludes by default (lead, 2026-11-20). Held structures (GUARD, LEGACY) stay drawable
+# as negatives: a hidden test truth is a catalogue row no one can exclude from training negatives, so a panel truth
+# is treated the same way, and excluding it would flatter self-mined models on the panels. What stays withheld is
+# their spectra and analogue scans, which never enter a bag (`build.train_bags`). Excluded: bench's confirmation
+# embargo (its keys and whole formulas, positives and negatives alike) and eval's C3 truths, which
+# serving's catalogue lacks.
+TRAIN_EXCLUDE = EMBARGO | C3_ABSENT
+# The pre-2026-11-20 rule, for a run that must reproduce it: held structures never drawn as negatives either.
+HELD_EXCLUDE = GUARD | EMBARGO | LEGACY | C3_ABSENT
 
 
 def windows(group_mass: np.ndarray, mass: np.ndarray, ppm: float = PPM) -> tuple[np.ndarray, np.ndarray]:
@@ -103,6 +112,16 @@ def window_masses(query_mass: np.ndarray, truth_mass: np.ndarray, replace: np.nd
     salt = _splitmix(np.full(len(ids), epoch, np.uint64))
     pick = errors[(_splitmix(np.asarray(ids, np.uint64) ^ salt) % np.uint64(len(errors))).astype(np.int64)]
     return np.where(swap, truth_mass * (1 + pick * 1e-6), query_mass), swap
+
+
+def seed_ranges(seed_mass: np.ndarray, mass: np.ndarray, edit_mass: float, ppm: float = PPM
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """Per bag, the seeds [lo, hi) one edit of `edit_mass` from its window centre: |seed + edit - mass| <= ppm x mass
+    (served `find_seeds`' tolerance, on the query's mass). `seed_mass` sorted; a NaN mass gives an empty range."""
+    tol = mass * ppm * 1e-6
+    lo = np.searchsorted(seed_mass, mass - edit_mass - tol, side="left")
+    hi = np.searchsorted(seed_mass, mass - edit_mass + tol, side="right")
+    return lo, np.maximum(hi, lo)
 
 
 @njit(cache=True)
@@ -313,6 +332,150 @@ class Roster:
     def writers(self) -> dict[str, dict]:
         return {p.parent.name: json.loads(p.read_text()) for p in sorted(self.path.glob("writes/*/writer.json"))}
 
+    @cached_property
+    def _edits(self) -> SimpleNamespace:
+        from casmi.generate.edits import EDITS
+
+        d = self.path / "edits"
+        arrays = {k: np.load(d / f"{k}.npy", mmap_mode="r") for k in (
+            "route_off", "route_product", "product_ik14", "product_mono", "product_group", "product_cat_row",
+            "product_in_db", "product_smiles_end")}
+        truths = d / "truth_products.parquet"  # the truths stage's metric labels; absent before it runs
+        return SimpleNamespace(seeds=pl.read_parquet(d / "seeds.parquet"), **arrays,
+                               truths=pl.read_parquet(truths) if truths.is_file() else None,
+                               smiles=np.memmap(d / "product_smiles.u8", np.uint8, "r"),
+                               edit_mass=np.array([e.mass for e in EDITS]),
+                               edit_name=pl.Series("edit_name", [e.name for e in EDITS]),
+                               c3=pl.read_parquet(d / "c3_excluded.parquet"))
+
+    def edit_routes(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """A bag's served one-edit generation as its full route table (`edit_routes_many` of the one bag)."""
+        return self.edit_routes_many([qid], exclude, smiles).drop("qid")
+
+    def edit_routes_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """Bags' served one-edit generation as one route table: a row per (bag, edit, seed, product) over every seed
+        `seed_ranges` puts one edit from the bag's window centre (an eval C3 bag less the seeds its truth implies, as
+        served), products RDKit gives no InChIKey dropped, as served. A bag's seeds under an edit are contiguous, so
+        are its routes. Per product: `ik14`, `mono`, `group` (its formula's isomer group), `cat_row` (the catalogue
+        identity of its database key; -1 none), `in_db`; `in_catalogue`, whether served would find it among the bag's
+        database candidates (a catalogue row in the window that `exclude`, defaulting per bag as in `catalogue`, does
+        not remove: an eval C3 truth an edit regenerates is a new generated row, as served); `is_truth` (the truth's
+        catalogue identity, its InChIKey14 where it is not catalogued, or a pair of `edits/truth_products.parquet`:
+        the product's metric key the truth's, as served `label_truth` reads a generated row). Product arrays are read once per distinct product, in product order (one
+        sweep of the memory maps however many bags). `product` ids are in SMILES order."""
+        out = self._routes(qids, exclude)
+        if smiles:
+            out = self._with_smiles(out)
+        return out.join(self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64)), on="seed",
+                        how="left", maintain_order="left")
+
+    def _routes(self, qids, exclude: int | None) -> pl.DataFrame:
+        """`edit_routes_many` without the seeds' provenance and the products' SMILES."""
+        x = self._edits
+        qids = np.asarray(qids, np.int64)
+        q = self.table[qids]
+        n = x.seeds.height
+        seed_mass = x.seeds["mono"].to_numpy()
+        mass = q["mass"].to_numpy()
+        b_parts, e_parts, i_parts = [], [], []
+        for e in range(len(x.edit_mass)):
+            lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
+            start, stop = np.asarray(x.route_off[e * n + lo]), np.asarray(x.route_off[e * n + hi])
+            k = stop - start
+            b_parts.append(np.repeat(np.arange(len(q)), k))
+            e_parts.append(np.full(int(k.sum()), e, np.uint8))
+            i_parts.append(np.repeat(start, k) + (np.arange(k.sum()) - np.repeat(np.cumsum(k) - k, k)))
+        bag, edit, idx = np.concatenate(b_parts), np.concatenate(e_parts), np.concatenate(i_parts).astype(np.int64)
+        order = np.argsort(idx, kind="stable")  # route order: the route arrays read front to back
+        bag, edit, idx = bag[order], edit[order], idx[order]
+        seed = np.searchsorted(x.route_off, idx, side="right") - 1 - edit.astype(np.int64) * n
+        product, inv = np.unique(np.asarray(x.route_product[idx]).astype(np.int64), return_inverse=True)
+        ik14_u = np.asarray(x.product_ik14[product])
+        keep = ik14_u[inv] != b""
+        pop, cls = q["pop"].cast(pl.String).to_numpy(), q["cls"].cast(pl.String).to_numpy()
+        c3 = np.flatnonzero((pop == "eval") & (cls == "C3"))
+        if len(c3):
+            gone = x.c3.with_columns(pl.col("qid").cast(pl.Int64)).join(
+                pl.DataFrame({"qid": qids[c3], "bag": c3}), on="qid")
+            hit = pl.DataFrame({"bag": bag, "seed": seed}).with_row_index("i").join(
+                gone.select(pl.col("bag").cast(pl.Int64), pl.col("seed").cast(pl.Int64)), on=["bag", "seed"])["i"]
+            keep[hit.to_numpy()] = False
+        bag, edit, seed, inv = bag[keep], edit[keep], seed[keep], inv[keep]
+        cat_u = np.asarray(x.product_cat_row[product])
+        cat = cat_u[inv]
+        if exclude is None:
+            excl = np.select([pop == "train", pop == "eval"], [TRAIN_EXCLUDE, C3_ABSENT], 0)[bag]
+        else:
+            excl = np.full(len(bag), exclude)
+        safe = np.maximum(cat, 0)
+        rows_u, rows_inv = np.unique(safe, return_inverse=True)
+        roles = np.asarray(self.roles[rows_u])[rows_inv]
+        w_start, w_stop = q["w_start"].to_numpy()[bag], q["w_stop"].to_numpy()[bag]
+        in_cat = (cat >= w_start) & (cat < w_stop) & ((roles & excl) == 0)
+        truth = q["truth_row"].to_numpy()[bag]
+        key = np.asarray(q["key"].fill_null("").to_list(), "S14")[bag]
+        ik14 = ik14_u[inv]
+        is_truth = np.where(truth >= 0, cat == truth, ik14 == key)
+        if x.truths is not None:  # the truth under the metric: a tautomer, or its key where the database lacks it
+            hit = pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32),
+                                "product": pl.Series(product[inv], dtype=pl.UInt32)}).with_row_index("i").join(
+                x.truths, on=["qid", "product"])["i"].to_numpy()
+            is_truth[hit] = True
+        return pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32), "edit": edit,
+                             "seed": seed, "product": product[inv]}).with_columns(
+            edit_name=x.edit_name.gather(edit), ik14=pl.Series(ik14).cast(pl.String),
+            mono=pl.Series(np.asarray(x.product_mono[product])[inv]),
+            group=pl.Series(np.asarray(x.product_group[product])[inv]), cat_row=pl.Series(cat),
+            in_db=pl.Series(np.asarray(x.product_in_db[product])[inv]), in_catalogue=pl.Series(in_cat),
+            is_truth=pl.Series(is_truth))
+
+    def product_smiles(self, products: np.ndarray) -> pl.DataFrame:
+        """(product, smiles) of sorted distinct product ids, read in one pass over the SMILES heap."""
+        x = self._edits
+        products = np.asarray(products, np.int64)
+        end = np.asarray(x.product_smiles_end[products])
+        begin = np.where(products > 0, np.asarray(x.product_smiles_end[np.maximum(products - 1, 0)]), 0)
+        heap = x.smiles
+        return pl.DataFrame({"product": products, "smiles": pl.Series(
+            [bytes(heap[b:e]).decode() for b, e in zip(begin.tolist(), end.tolist(), strict=True)], dtype=pl.String)})
+
+    def edit_products(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """A bag's generated rows as served `generate` gives them (`edit_products_many` of the one bag)."""
+        return self.edit_products_many([qid], exclude, smiles).drop("qid")
+
+    def edit_products_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """Bags' generated rows as served `generate` gives them: one per (bag, product), the provenance of its most
+        natural-product-like route (seed organisms, then literature, then seed key and edit name) and `n_routes`."""
+        seeds = self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64))
+        rank = ["seed_organisms", "seed_literature", "seed_ik14"]
+        # Only the ranking columns ride along through the sort; the rest of the seed's provenance joins after.
+        r = self._routes(qids, exclude).join(seeds.select("seed", *rank), on="seed", how="left", maintain_order="left")
+        keep = [c for c in r.columns if c not in ("qid", "edit", "product", *rank)]
+        out = r.sort([*rank, "edit_name"], descending=[True, True, False, False], maintain_order=True).group_by(
+            ["qid", "product"], maintain_order=True).agg([pl.col(c).first() for c in keep] + [pl.len().alias("n_routes")])
+        out = out.join(seeds, on="seed", how="left", maintain_order="left")
+        return self._with_smiles(out) if smiles else out
+
+    def _with_smiles(self, frame: pl.DataFrame) -> pl.DataFrame:
+        return frame.join(self.product_smiles(np.unique(frame["product"].to_numpy())), on="product", how="left",
+                          maintain_order="left")
+
+    def generated(self, qid: int, exclude: int | None = None) -> pl.DataFrame:
+        """A bag's generated structures as the served pool makes them (`generated_many` of the one bag)."""
+        return self.generated_many([qid], exclude).drop("qid")
+
+    def generated_many(self, qids, exclude: int | None = None) -> pl.DataFrame:
+        """Bags' generated structures as served `eval.pool.generated_structures` makes them for the pool: one per
+        (bag, InChIKey14), the product of its best-studied seed (organisms, then literature; served leaves ties to
+        the sort, here broken by seed key, edit name and SMILES: product ids are in SMILES order), `n_routes` summed
+        over its products."""
+        p = self.edit_products_many(qids, exclude, smiles=False)
+        keep = [c for c in p.columns if c not in ("qid", "ik14", "n_routes")]
+        out = p.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name", "product"],
+                     descending=[True, True, False, False, False], maintain_order=True).group_by(
+            ["qid", "ik14"], maintain_order=True).agg([pl.col(c).first() for c in keep] + [pl.col("n_routes").sum()])
+        return self._with_smiles(out)
+
     def library(self) -> pl.DataFrame:
         """Library-only structures (no database row shares their InChIKey14), sorted by mass. `guard`/`legacy`
         mark the keys a training bag must not see."""
@@ -321,7 +484,8 @@ class Roster:
     def library_rows(self, qid: int, library: pl.DataFrame | None = None) -> pl.DataFrame:
         """The library-only structures in a bag's window, as serving adds them: a training bag drops guard and
         legacy keys, and its own owner's entry unless the owner has another acquisition in the library; an eval bag
-        drops legacy keys (served `library_structures(train_excluded_mols)`)."""
+        drops legacy keys (served `library_structures(train_excluded_mols)`); a panel drops what bench's serving
+        reference withholds (`panel_withheld`)."""
         lib = self.library() if library is None else library
         q = self.table.row(qid, named=True)
         mono = lib["mono"].to_numpy()
@@ -330,6 +494,8 @@ class Roster:
         part = lib.slice(int(lo), int(max(hi - lo, 0)))
         if q["pop"] == "eval":
             part = part.filter(~pl.col("legacy"))
+        if q["pop"] in ("enveda", "np"):
+            part = part.filter(~pl.col("panel_withheld"))
         if q["pop"] == "train":
             part = part.filter(~pl.col("guard") & ~pl.col("legacy"))
             if not q["truth_in_library"]:
