@@ -7,6 +7,9 @@ path, unpacked --no-deps as the kernel installs them. It checks five things:
   kernel launches from it: function-level imports count, since the serving code defers most of them. `fserve.load`'s
   `from casmi.one.ftrain import ...` reaches `casmi.optim` only from inside a function, so entry modules alone pass;
 - the qualification's own `--preflight` resolves its manifest.
+- each tree's interface smokes run: calls across modules that imports alone don't exercise (`SMOKES`). The e-m1
+  overlay imported cleanly and failed every inverse batch on Kaggle after 69 min (casmi-w1-writer v6, 2026-11-22):
+  its molgraph.py, staged from the live tree, no longer wrote the graph fields its frozen inverse/data.py collates.
 - the bundle is what the kernel's push attaches (kernel-metadata.json's `dataset_sources`), and serves the torch dev
   measured: its runtime dataset (`casmi-torch.json`, `kaggle/build_assets.py --runtime`, required) pins uv.lock's torch
   closure. Its wheels are unpacked beside the
@@ -82,6 +85,13 @@ OFF_PATH = {
         "the refit CLI's serving preparation; the inverse worker reads PackedBlocks and checked only",
     ("scripts.bench.incumbent_reference", "cpu_evidence", "casmi.submit"): "called by incumbent_replay's CLI only",
 }
+# Per tree kind, code run in the tree (CPU only) that crosses module boundaries the import probe can't test. A batch
+# collate goes through inverse/data.py's layout and molgraph.py's reset_graphs, which must agree on the graph fields.
+SMOKES = {
+    "W1": {"inverse tower batch collates": "from casmi.inverse.score import tower_shape\n"
+                                            "buf, dropped = tower_shape().collate(None, [], None)\n"
+                                            "assert dropped == 0 and buf.numel() > 0"},
+}
 SITE: list[Path] = []  # the unpacked wheels on every probe's path, after the tree: the assets', then the runtime's
 RUNTIME = "casmi-torch.json"  # the kernel's (kaggle/writer/casmi_w1_writer.py RUNTIME)
 PROBE = r"""
@@ -100,8 +110,10 @@ print(json.dumps({"casmi": casmi.__file__, "failed": failed}))
 class Tree:
     """A source tree the kernel runs: its import roots (the tree, then any others on its PYTHONPATH) and its seeds."""
 
-    def __init__(self, label: str, roots: tuple[Path, ...], modules: tuple[str, ...], files: tuple[Path, ...] = ()):
+    def __init__(self, label: str, roots: tuple[Path, ...], modules: tuple[str, ...], files: tuple[Path, ...] = (),
+                 smokes: dict[str, str] | None = None):
         self.label, self.roots, self.modules, self.files = label, roots, modules, files
+        self.smokes = smokes or {}
 
     def locate(self, name: str) -> Path | None:
         for root in self.roots:
@@ -183,7 +195,7 @@ def trees(datasets: list[Path]) -> list[Tree]:
     out = []
     for d in datasets:
         if (d / "casmi-overlay.json").is_file():
-            out.append(Tree(f"{d.name}: W1", (d / "src",), W1, tuple(w / "w1.py" for w in writers)))
+            out.append(Tree(f"{d.name}: W1", (d / "src",), W1, tuple(w / "w1.py" for w in writers), SMOKES["W1"]))
             if (d / "data/models/omni/src").is_dir():
                 out.append(Tree(f"{d.name}: omni", (d / "data/models/omni/src",), OMNI))
         elif d in writers:
@@ -362,6 +374,13 @@ def check(datasets: list[Path], lock: int) -> None:
             fail(f"{tree.label}: import {module}: {error} (reached: {tree.chain(module)})")
         print(f"{'ok  ' if not report['failed'] else '    '} {tree.label}: {len(modules) - len(report['failed'])} of "
               f"{len(modules)} reachable modules import", flush=True)
+        for what, code in tree.smokes.items():
+            run = subprocess.run([python, "-c", code], cwd=tree.roots[0], env=env(*tree.roots), capture_output=True,
+                                 text=True)
+            if run.returncode:
+                fail(f"{tree.label}: {what}: {run.stderr.strip()[-500:]}")
+            else:
+                print(f"ok   {tree.label}: {what}", flush=True)
         if (src := tree.roots[0]) not in swept:
             swept.add(src)
             sweep = subprocess.run([python, HERE / "scripts/kaggle/import_sweep.py", src], capture_output=True,
