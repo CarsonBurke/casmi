@@ -13,7 +13,8 @@
 #
 # usage: tiered_check.sh TIER... -- OVERLAY [DATASET...]   (e.g. `a b c -- data/kaggle/casmi-overlay-x ...`)
 #   Tiers b and c need a GPU through gpuscope (local_e2e.sh), so run them inside an mlq job.
-#   env: ROOT (state and run dirs, default data/tmp/kaggle_tiered), MEM_B/MEM_C, VRAM (gpuscope declarations).
+#   env: ROOT (state and run dirs, default data/tmp/kaggle_tiered), MEM_B/MEM_C, VRAM (gpuscope declarations: about
+#   1.25x the measured peak. c: 22989 peaked at 7.8 GiB anon, so 10G. b: 13G until its first run is measured).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 R=/home/marvin/Documents/repositories/casmi
@@ -42,7 +43,7 @@ for tier in "${TIERS[@]}"; do
     b)
       [ -f "$ROOT/test40/test.parquet" ] ||
         PYTHONDONTWRITEBYTECODE=1 "$R/.venv/bin/python" "$HERE/scripts/kaggle/e2e_cut.py" 40 "$ROOT/test40"
-      WARM=1 DUMP=1 MEM=${MEM_B:-14G} VRAM=${VRAM:-12} \
+      WARM=1 DUMP=1 MEM=${MEM_B:-13G} VRAM=${VRAM:-12} \
         "$HERE/scripts/kaggle/local_e2e.sh" "$ROOT/b" "$ROOT/test40" "$OVERLAY" "${DATASETS[@]}" > "$ROOT/b.log" 2>&1 ||
         { tail -30 "$ROOT/b.log"; echo "tier b: the e2e failed ($ROOT/b.log)"; exit 1; }
       PYTHONDONTWRITEBYTECODE=1 "$R/.venv/bin/python" "$HERE/scripts/kaggle/e2e_rank_parity.py" "$ROOT/b" > "$ROOT/b.parity.log" ||
@@ -52,7 +53,7 @@ for tier in "${TIERS[@]}"; do
       if [ -f "$ROOT/c.passed" ] && [ "$(cat "$ROOT/c.passed")" = "$id" ]; then
         echo "tier c: skipped, passed on this bundle already ($id)"; continue
       fi
-      MEM=${MEM_C:-14G} VRAM=${VRAM:-12} \
+      MEM=${MEM_C:-10G} VRAM=${VRAM:-12} \
         "$HERE/scripts/kaggle/local_e2e.sh" "$ROOT/c" "$R/data/tmp/kaggle_20261121/e2e/test" "$OVERLAY" "${DATASETS[@]}" \
         > "$ROOT/c.log" 2>&1 || { tail -30 "$ROOT/c.log"; echo "tier c: the e2e failed ($ROOT/c.log)"; exit 1; }
       echo "$id" > "$ROOT/c.passed" ;;
