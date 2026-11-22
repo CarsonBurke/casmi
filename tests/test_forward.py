@@ -229,7 +229,7 @@ def test_pack_greedy_respects_limits():
             assert ((costs[a : b + 1].sum(0)) > limits).any()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 @pytest.mark.parametrize("optimizer", ["muon", "normuon"])
 def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     from casmi.forward.train import TrainConfig, hidden_matrices
@@ -269,7 +269,7 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     assert np.isfinite(ema_loss)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 def test_captured_step_matches_eager_steps(setup, deterministic):
     """The CUDA-graph train step follows the schedule and does exactly what the same steps do eagerly
     (bitwise, with deterministic kernels; otherwise atomics make even two eager runs drift apart)."""
@@ -303,7 +303,7 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
         assert torch.equal(a, b)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
     """A captured library-row fit trains that row toward the spectra and leaves every other weight bitwise as it was."""
     from casmi.cuda_graph import StaticBatch, compile_static

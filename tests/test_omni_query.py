@@ -19,7 +19,7 @@ from casmi.omni.contracts import PEAK_POWER, R_DIM, OmniShape, spectrum_index
 from casmi.omni.query import RHO_INIT, Layout, Query
 from casmi.spectra import MAX_CE_VALUES
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+needs_cuda = pytest.mark.gpu
 N_ADDUCTS = 5
 # Every field Q may read (`Query.forward`'s docstring): the slots' and peaks' and the counts `spectrum_index` uses.
 SPECTRUM_SIDE = {"s_adduct", "s_lib", "s_domain", "s_charge", "s_ce", "s_pmz", "s_carrier_mass", "s_carrier_h",
