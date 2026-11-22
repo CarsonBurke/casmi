@@ -372,8 +372,12 @@ ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,w
 # (congeners across folds), so the route counts and seed similarity partly encode dev's stage-1 accuracy (lead).
 GUIDED_CORE = ("guided_routes", "n_routes", "guided_sim")
 GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature")
+# nocount (lead: the guided gain is the route count, +.168 at 4+ routes and -.042 at one): the route counts dropped,
+# the best route's evidence (guided_sim: its seed's similarity to the query's top stage-1 candidates) kept, so one
+# well-supported route is not outvoted by many weak ones.
+ROUTE_COUNTS = ("guided_routes", "n_routes")
 DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
-         "noguide6": lambda n: n in GUIDED_ALL}
+         "noguide6": lambda n: n in GUIDED_ALL, "nocount": lambda n: n in ROUTE_COUNTS}
 
 
 # The popularity prior: PubChem's literature, patents, synonyms and CIDs, the combined prior relativised, the formula's
@@ -465,6 +469,7 @@ ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E1
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="nocount")}
 # The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
 # fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
 ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"max_bin": 63}),
