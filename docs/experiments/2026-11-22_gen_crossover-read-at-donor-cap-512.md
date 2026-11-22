@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: gen
 arm: crossover-read-at-donor-cap-512
-status: completed
+status: stopped
 result: "crossover at donor cap 512 under F0 + .1 A pmi (C3): clean z X-D -.001 [-.009, +.007] (registered +.010), z_np +.0045 [-.013, +.024]; its 35 new truths gain +.010 MRR but the new decoys cost the draw truths -.011"
 topics: generation, c3-absent-truth, writer, likelihood-q, np-chemistry
 ---
@@ -76,3 +76,18 @@ least 5 new NP keys present, or clean z X - D >= +.008 with its interval above 0
 - The donor order is A's draw rank at cap 512 only.
 - The S1 weight .1 was fixed before the read and not tuned. S2 is the better scorer for products here, but S2's own X
   - D is -.0054 (clean z), so no scorer turns X positive on clean z.
+
+**Lead's decision (2026-11-22): closed as "proposes, doesn't convert".**
+- A pass on the letter, with an interval three times the effect and a null on clean z, does not earn the selector
+  stage.
+- The selector problem is npchem's measured wall: keeping a product's truth while dropping its near-isomer decoys.
+  56-60% of near-isomer losses are spectrally inseparable (2026-11-22_npchem_isomer-separability), so the prior that any
+  spectrum-specific selector converts is low.
+- The selector idea is parked until the Neon advisor's C3 directions land (data/tmp/neon/DIRECTIONS.md). The generation
+  line's next step will be decided against those.
+
+**For the next generation design, reuse both:**
+- **A's pmi is mis-scoped outside its mass.** A writer's log q(G|S,f) - log q(G|f) prices structures it would write,
+  not products assembled from its draws. On the crossover truths it ranks them worse than F alone (S1 .20 vs S2 .33)
+  and worse than canon at @128 (.29 vs .51).
+- **S2 (F alone, the forward reader) is the better scorer for proposals outside the writer's mass.**
