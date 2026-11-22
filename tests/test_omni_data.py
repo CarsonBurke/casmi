@@ -5,6 +5,7 @@ them), the control's plan and buffers as rung 1's, and the per-query slot layout
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -951,3 +952,71 @@ def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_pat
         assert seen.setdefault(key, got) == got
     with pytest.raises(ValueError, match="step"):
         collate(hard, step=-1)
+
+
+@pytest.mark.parametrize("cfg", [
+    toy_cfg(arm="full"),  # rung 1's layout (no omni extras): rank units in phase A, the NLL shape alone in phase B
+    group_cfg(rank_pairs=15_000, unit_epochs=2.0, cond_dropout=0.5),  # group units, each step's own dropout bits
+], ids=["rank", "group"])
+def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monkeypatch):
+    """Every step of a plan stored (`startup.PackedSteps`, through loader workers as `prepare-startup` packs them)
+    and read back (`Steps.batches` through a loader worker as `Run.steps` reads them, and `Steps.load`) is the
+    buffer the live loader yields for it (`OmniStepBatches`, padding included: every buffer starts from zeros), in
+    its phase's shape. A resume's staging reuses the store that covers it, and reads on in it. The store is keyed by
+    the source that makes it alone (`startup.source_closure`, `startup.GLUE`): an edit to the model, the trainer's
+    loop or the evaluation finds the same store; one to a collation module, another."""
+    from torch.utils.data import DataLoader
+
+    from casmi import receipt
+    from casmi.omni import startup
+
+    _, store, ps, g, lists, _ = kg
+    plan = odata.build_plan(cfg, g, CostTables(store, ps, None), lists)
+    sized = cfg.sized(plan)
+    # The real binding's source parts; the toy run's inputs are not files the binding could list.
+    monkeypatch.setattr(startup, "binding", lambda cfg: {"source": startup.source_closure(), "glue": startup.glue_source()})
+    cache = startup.Cache(tmp_path, cfg)
+    cache.path.mkdir()
+    phases = [(b, e, r) for _, b, e, r in startup.phases(sized) if b < e]
+    assert len(phases) == (2 if cfg.units == "rank" else 1)
+    colls = {r: [OmniCollator(store, ps, sh, g, lists, dropout=cfg.cond_dropout, seed=cfg.seed)
+                 for sh in (plan.comb_shapes if r else (plan.nll_shape,))] for _, _, r in phases}
+    assert (cfg.units == "rank") == (not any(c.extras for cs in colls.values() for c in cs))
+
+    def make():
+        for b, e, r in phases:
+            yield from DataLoader(startup.PackedSteps(plan, colls[r], b, e, r), batch_size=None, num_workers=2)
+
+    stored = cache.save_steps(0, make, cfg, plan, sized)
+    resumed = cache.save_steps(3, lambda: pytest.fail("a covered resume is not packed again"), cfg, plan, sized)
+    assert resumed.first == 0 and resumed.stop == sized.steps and not (cache.path / "steps-3").exists()
+    digest = receipt.file_digest
+
+    def edited(*names):
+        return lambda path: "edited" if Path(path).relative_to(startup.PACKAGE).as_posix() in names else digest(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(receipt, "file_digest", edited("omni/model.py", "omni/train.py", "omni/evaluate.py", "omni/query.py"))
+        again = startup.Cache(tmp_path, cfg)
+        assert again.path == cache.path
+        again.save_steps(0, lambda: pytest.fail("an edit off the data path is not packed again"), cfg, plan, sized)
+        m.setattr(receipt, "file_digest", edited("e2s/kpack.py"))
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+        m.setattr(receipt, "file_digest", edited("omni/acquire.py"))  # applied by the collators, never imported
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+    for b, e, r in phases:
+        nbytes = [c.nbytes for c in colls[r]]
+        got = list(DataLoader(stored.batches(b, e, nbytes), batch_size=None, num_workers=1))
+        live = list(odata.OmniStepBatches(plan, colls[r], b, e, r))
+        assert [s for s, _, _ in got] == [s for s, _, _ in live] == list(range(b, e))
+        for (s, k, batch), (_, k_live, want) in zip(got, live, strict=True):
+            assert k == k_live and torch.equal(batch["buf"], want["buf"]), s
+            assert torch.equal(stored.load(s, nbytes[k]), want["buf"])
+    with pytest.raises(ValueError, match="bytes where its shape has"):
+        stored.load(0, int(stored.nbytes[0]) + 1)
+    stored.bucket[-1] += 1
+    with pytest.raises(ValueError, match="does not hold the plan's steps"):
+        stored.check(plan, sized)
+    (stored.path / "steps.bin").write_bytes(b"")
+    with pytest.raises(ValueError, match="changed"):
+        cache.open_steps(0)

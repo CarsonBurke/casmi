@@ -979,12 +979,12 @@ class OmniCollator:
 
     def __call__(self, nll: tuple, units=None, out: np.ndarray | None = None, step: int = -1) -> dict:
         """Step `step`'s batch (the step seeds the dropout bits and the acquisition variants: a shape with `drop`, a
-        lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`), but for rung 1's
-        own batches (`KCollator`'s, byte for byte)."""
+        lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`); rung 1's own
+        batches are `KCollator`'s byte for byte, into the same buffer."""
         sh = self.shape
         if self.acquire is not None and sh.lattice:
             raise ValueError("lattice rows read the pack's peaks: an acquisition variant would contradict them")
-        if out is None and (self.extras or isinstance(units, UnitStream)):
+        if out is None:  # rung 1's too: `np.empty` padding would hold a previous step's bytes, or NaNs
             out = fresh(self.nbytes)
         if (sh.drop or sh.lattice or self.acquire is not None) and step < 0:
             raise ValueError("a dropout, lattice or augmented batch is drawn for its step")
