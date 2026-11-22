@@ -3,7 +3,8 @@ scores, S2o-nbL's 1,371,319 shortlist rows in order): the served inverse's six s
 each mean and max) with every query's spectra read under qtof and under unknown; the "replace" set (`_rep`: qtof where
 the query's own token is timstof, own elsewhere: what the kernel would serve if it conditioned timsTOF spectra as qtof);
 and the board condition (`_pubts`: timstof for pub queries, own elsewhere: pub chemistry read as the board serves
-Enveda's timsTOF spectra).
+Enveda's timsTOF spectra). Their "own" rows are the stored stage-2 columns themselves (`STAGE2`), so a replace arm leaves
+every other query bit-identical to what stage 2 was fit on; the rescore's own differs from them by float noise.
 
 Strictness: the scores are W1's v3_frag, trained on the training split only, as the stored inv_* stage 2 already reads;
 they read no reference, so the score copy is also the fit copy.
@@ -23,6 +24,7 @@ import polars as pl
 from casmi.queries import read_queries
 
 DATA = Path("/home/marvin/Documents/repositories/casmi/data")
+STAGE2 = DATA / "tmp/anatomy_20261120/s2/cands.parquet"  # token_rescore.py's: S2o-nbL's rows, in its order
 
 
 def sha(path: Path) -> str:
@@ -52,6 +54,10 @@ def main() -> None:
     own_ts = own.select("qid", "own_is_timstof", "pub")  # (pub queries mixing orbitrap, qtof and itft stay own)
     t = s.join(own_ts, on="qid", how="left", maintain_order="left")
     scores = [f"{k}_{a}" for k in ("inv", "xe", "joint") for a in ("mean", "max")]
+    stored = pl.read_parquet(STAGE2, columns=["qid", "ik14", *scores])
+    if not stored.select(pl.col("qid").cast(pl.UInt32), "ik14").equals(t.select("qid", "ik14")):
+        raise SystemExit("the stored stage-2 rows are not the rescore's, in order")
+    t = t.with_columns(stored.select(pl.col(c).cast(pl.Float32).alias(f"{c}_own") for c in scores))
     out = t.select(
         pl.col("qid").cast(pl.UInt32), "ik14",
         *(pl.col(f"{c}_{d}") for d in ("qtof", "unknown") for c in scores),
@@ -65,7 +71,7 @@ def main() -> None:
     out.write_parquet(path)
     receipt = {"rows": out.height, "columns": out.columns[2:], "queries_own_timstof": int(own_ts["own_is_timstof"].sum()),
                "queries_pub": int(own_ts["pub"].sum()),
-               "queries": own_ts.height, "inputs": {"scores": sha(args.token / "scores.parquet")},
+               "queries": own_ts.height, "inputs": {"scores": sha(args.token / "scores.parquet"), "stage2": sha(STAGE2)},
                "score_sha256": sha(path), "source": sha(Path(__file__))}
     (args.out / "receipt.json").write_text(json.dumps(receipt, indent=1) + "\n")
     print(json.dumps(receipt, indent=1))
