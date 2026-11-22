@@ -19,6 +19,9 @@ K=$R/data/kaggle
 DATASETS=("$OVERLAY" "${@:-}")
 [ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill" "$K/casmi-t4-qualification")
 KERNEL=${KERNEL:-$HERE/kaggle/writer/casmi_w1_writer.py}
+# systemd-run --user needs the user bus, which a queued job's environment may lack.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}
 VENV=${VENV:-$R/data/kaggle_env/venv}
 mkdir -p "$(dirname "$VENV")"
 exec 9>"$VENV.lock"  # held for the whole run: the kernel installs the assets' wheels into the venv (kaggle_env.sh)
