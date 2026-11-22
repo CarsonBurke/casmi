@@ -134,12 +134,16 @@ def project(args, out):
             "query_identity": "molecule_id"}
 
 
-def conditional_rr(scope: pl.DataFrame, metric: pl.DataFrame) -> tuple[pl.DataFrame, int]:
+def conditional_rr(
+    scope: pl.DataFrame, metric: pl.DataFrame, channels: tuple[str, ...] = (),
+) -> tuple[pl.DataFrame, int]:
     from casmi.metric import grouped_rr
 
     rows = scope.join(metric, on="smiles", how="left", validate="m:1").filter(pl.col("key").is_not_null()).sort("qid")
     if rows.is_empty():
-        return pl.DataFrame(schema={"qid": pl.UInt32, "F_rr": pl.Float64, "c2_q_rr": pl.Float64}), 0
+        return pl.DataFrame(schema={"qid": pl.UInt32, "F_rr": pl.Float64, "c2_q_rr": pl.Float64,
+                                    **{f"channel_{c}_rr": pl.Float64 for c in channels},
+                                    **{f"channel_{c}_truth_scored": pl.Boolean for c in channels}}), 0
     groups = rows["qid"].to_numpy()
     starts = np.r_[0, np.flatnonzero(groups[1:] != groups[:-1]) + 1]
     targets = rows.select(pl.col("key") == pl.col("truth")).to_series().to_numpy()
@@ -148,6 +152,10 @@ def conditional_rr(scope: pl.DataFrame, metric: pl.DataFrame) -> tuple[pl.DataFr
         f"{name}_rr": pl.Series(grouped_rr(starts, targets, rows[field].to_numpy(), keys=keys)).fill_nan(None)
         for name, field in (("F", "fwd_readout"), ("c2_q", "writer"))
     }
+    for channel in channels:
+        values = rows[channel].to_numpy()
+        scores[f"channel_{channel}_rr"] = grouped_rr(starts, targets, values, keys=keys)
+        scores[f"channel_{channel}_truth_scored"] = np.logical_or.reduceat(targets & np.isfinite(values), starts)
     return pl.DataFrame({"qid": rows["qid"][starts], **scores}), len(rows)
 
 
@@ -160,12 +168,13 @@ def main() -> None:
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--shortlist", type=Path, required=True)
     parser.add_argument("--conditional", type=Path, required=True)
+    parser.add_argument("--channels", nargs="*", default=[])
     parser.add_argument("--data", type=Path, required=True)
     args = parser.parse_args()
     drawings = pl.read_parquet(args.smiles)["smiles"].unique().to_list()
     keys = metric_keys(drawings, args.workers, cache=args.data / "cache" / KEY_CACHE.parent.name / KEY_CACHE.name)
     keys.write_parquet(args.out)
-    result, rows = conditional_rr(pl.read_parquet(args.shortlist), keys)
+    result, rows = conditional_rr(pl.read_parquet(args.shortlist), keys, tuple(args.channels))
     result.write_parquet(args.conditional)
     print(rows, flush=True)
 

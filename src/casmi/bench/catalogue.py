@@ -83,6 +83,18 @@ def evaluate(data: Path, arm: str, scorer, draws: int, checkpoint: Path | None) 
     ).sort("qid")
     if rows.height != prior.height or rows.height != strata.height or set(rows["molecule_id"]) != set(scans["molecule_id"]):
         raise ValueError("roster, spectra and evaluation metadata disagree")
+    extra_columns, extra_inputs = [], {}
+    overlap = data / "bench/series-guard/formula-overlap-v1/manifest.json"
+    if overlap.is_file():
+        binding = json.loads(overlap.read_text())
+        signed(membership, binding["inputs"][f"bench/{arm}/v1/manifest.json"])
+        ledger = signed(overlap.with_name("per-query.parquet"), binding["outputs"]["per-query.parquet"])
+        measured = pl.read_parquet(ledger).filter(pl.col("arm") == arm).select("qid", "formula_shared")
+        rows = rows.join(measured, on="qid", how="left", validate="1:1", maintain_order="left")
+        if len(measured) != len(rows) or rows["formula_shared"].null_count():
+            raise ValueError("the signed formula-overlap stratum differs from the panel")
+        extra_columns.append("formula_shared")
+        extra_inputs["formula_overlap"] = receipt.file_digest(overlap)
     store = IsomerStore.open(data / "e2s/isomers", unmasked=True)
     if store.meta["build"] != manifest["isomer_store"]:
         raise ValueError("the catalogue was rebuilt after roster binding")
@@ -96,11 +108,11 @@ def evaluate(data: Path, arm: str, scorer, draws: int, checkpoint: Path | None) 
         block = slice(lo, hi)
         score = np.asarray(scorer(CatalogueBag(qid, formula, block, bags[(molecule,)], store)), dtype=np.float64)
         outcomes.append(query_rr(score, store.ident[block], truth))
-    rows = rows.select("qid", "domain", "np_db", "cluster", "weight", *PRIORS).with_columns(
+    rows = rows.select("qid", "domain", "np_db", "cluster", "weight", *extra_columns, *PRIORS).with_columns(
         scorer_rr=pl.Series([rr for rr, _ in outcomes]), truth_scored=pl.Series([scored for _, scored in outcomes]),
     ).sort("qid")
     summary = []
-    for field in ("all", "domain", "np_db"):
+    for field in ("all", "domain", "np_db", *extra_columns):
         groups = [("all", rows)] if field == "all" else [(key[0], table) for key, table in rows.group_by(field, maintain_order=True)]
         for name, table in groups:
             values = table.select("scorer_rr", *PRIORS).to_numpy()
@@ -111,7 +123,8 @@ def evaluate(data: Path, arm: str, scorer, draws: int, checkpoint: Path | None) 
                         values[:, :1] - values[:, 1:], weight, table["cluster"].to_numpy(), draws)
             summary.append(cell)
     return rows, {"arm": arm, "membership": receipt.file_digest(membership), "roster": receipt.file_digest(roster / "manifest.json"),
-                  "weighting": receipt.file_digest(weight_path), "methods": ["scorer_rr", *PRIORS], "cells": summary}
+                  "weighting": receipt.file_digest(weight_path), "methods": ["scorer_rr", *PRIORS], "cells": summary,
+                  **extra_inputs}
 
 
 def main() -> None:

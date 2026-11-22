@@ -64,3 +64,18 @@ def test_fresh_scorer_receives_blind_bags_and_arm_local_weights(tmp_path, monkey
     rows, result = evaluate(tmp_path, arm, scorer, 4, None)
     assert rows.select("qid", "cluster", "weight", "scorer_rr").row(0) == (3, 13, 2., 1.)
     assert result["cells"][0]["unweighted"]["delta"] == [0.5, 0.5, 0.5]
+
+    overlap = root / "series-guard/formula-overlap-v1"
+    overlap.mkdir()
+    ledger = overlap / "per-query.parquet"
+    pl.DataFrame({"arm": [arm, "np-series"], "qid": [3, 3], "formula_shared": [True, False]}).write_parquet(ledger)
+    binding = overlap / "manifest.json"
+    receipt.write(binding, {"inputs": {f"bench/{arm}/v1/manifest.json": receipt.file_digest(member)},
+                            "outputs": {ledger.name: receipt.file_digest(ledger)}})
+    rows, result = evaluate(tmp_path, arm, scorer, 4, None)
+    assert rows["formula_shared"].to_list() == [True]
+    assert result["formula_overlap"] == receipt.file_digest(binding)
+    cells = [cell for cell in result["cells"] if cell["field"] == "formula_shared"]
+    assert [(cell["stratum"], cell["queries"], cell["unweighted"]["delta"]) for cell in cells] == [
+        (True, 1, [0.5, 0.5, 0.5]),
+    ]

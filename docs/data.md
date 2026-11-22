@@ -1530,6 +1530,16 @@ writer-fit audit uses this mapping for 173,278 of 1,863,357 scans.
 [Guard supplement and fit audit](../scripts/bench/series_weights_overlay.py) ·
 [Signed active report](../data/bench/series-guard/weights-v3/report.json)
 
+
+`data/bench/series-guard/board-sensitivity-v1/` binds development
+weights for the 1,488 NP-series bags and 2,750 historical eval
+archive bags. It is under .15 MiB. The builder joins archived
+.510 and historical prior reads, then projects the calibrated
+C2 chemistry cells onto the guarded NP-series covariates.
+Development readers join `panel-weights.parquet` by `panel_qid`.
+The calibration receipt records input digests, covered mass,
+outputs and CPU cost. [Builder, receipt and scoring contract](../data/bench/series-guard/board-sensitivity-v1/README.md)
+
 `data/bench/series-guard/wfsr-tuebingen-v2` is the extra whole-source
 guard used by `casmi.data.held_panels.CLEAN_SERIES` for new clean
 refits. It binds all 1,289 release metric keys, 622 additional
@@ -1731,8 +1741,14 @@ compact records for the guarded F fit and selection populations.
 keeps the molecule and selected acquisition values on device and sends
 batch descriptors during fitting. `content-seal.json` binds the
 verified file identities and digests. `admission.json` binds the
-native parity and timed train-and-selection receipt to the original
-step-zero weights and the loaded source. [Builder](../src/casmi/forward/resident_data.py)
+native parity and timed train-and-selection receipt to the loaded
+source and the step-271 checkpoint used in the packed matcher proof.
+The earlier four-hit admission is archived under
+`data/tmp/bench_20261120/refit/whole-source-v2`. The same work directory
+holds the CPU window census and the six native batch references
+(about 488 MB) used to qualify the packed matcher.
+[Compact builder](../src/casmi/forward/resident_data.py) ·
+[Admission builder](../scripts/bench/refit_forward_resident_profile.py)
 
 `data/tmp/bench_20261120/oof-plan/census.json` is the
 count-only released corpus census for the cross-fit price.
@@ -1741,6 +1757,14 @@ and the counts of native formula or mass windows. It reads
 the signed joint guard, external confirmation membership and
 immutable isomer offsets. `oof-plan/census.py` reproduces the
 counts. The files use under 10 kB. [Cross-fit proposal](bench-crossfit.md)
+
+`data/bench/series-guard/formula-overlap-v1` contains 4,000 rows
+keyed by `(arm,qid)` with retained writer fit scan and owner counts
+per formula. The roughly 30 kB ledger binds the active series guard,
+corpus, writer pack and panel manifests. The catalogue reader uses
+`formula_shared` as an evaluation stratum. `existing-scores.json`
+records development-only strata from the frozen priors and clean
+inverse release. [Builder](../scripts/bench/series_formula_overlap.py)
 
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
@@ -1764,3 +1788,48 @@ pinned RDKit transform source is a profiling input. The benchmark
 records use the existing metric key and graph caches for the hit
 audit. [Sample and native profiler](../scripts/bench/key_price.py) ·
 [Worker comparison](../scripts/bench/key_topology.py).
+
+The whole-source refit work directory's private `matched-inverse/`
+binds the historical C2 query bags and truth-formula physical rows to
+the omni-full candidate counts. NP is 113 bags and 1,169,666 raw
+drawings. The e180 census covers 517 bags and 3,629,276 drawings.
+The census receives the eval pool, inverse support and frozen bench
+scope. It uses the existing metric-key projection and literal cache.
+The score controller reads the sealed inverse runtime and EMA
+checkpoint. The readout holds one paired RR row per query, a
+bootstrap aggregate and source hashes. Retain the result receipts
+and per-query RR. Retire native block payloads after scoring.
+
+`data/tmp/np_gap_20261121` contains the matched NP gap audit.
+`series-analyzed.parquet` has 1,488 development rows and
+`bench-analyzed.parquet` has 113 historical C2 rows. They bind
+f844f216's saved score rows, exact IsomerStore representative
+support, training-positive formula counts and source metadata.
+`decomposition.json` records the paired drawing controls,
+standardizations and support. The held pilot and QTOF swap
+have separate inputs, per-query metrics and aggregate receipts.
+The directory retains the builders and score manifests.
+
+The [matched bench-v3 pub C2 inverse release](../data/tmp/bench_20261120/refit/whole-source-v2/matched-inverse/pub/README.md)
+contains 769 guarded query bags and 7,207,792 truth-formula
+candidate drawings from the historical eval support. About 750 MiB
+includes the original row ordinals and projected metric keys,
+four signed f844f216 EMA 4805 score parts, the historical comparator
+projection, and the paired per-query catalogue and all-keys MRR@25
+readouts for prior2. The census, scorer and summary builders are
+adjacent to the release receipt.
+
+The [full guarded bench-v3 pub C2 inverse release](../data/tmp/bench_20261120/refit/whole-source-v2/matched-inverse/pub-full/README.md)
+includes all 779 bags and 7,256,130 physical truth-formula rows on
+prior2's pool ordinals. Five score shards total about 164 MiB. Join
+them on `qid` and `ordinal`. Its receipt binds the exact scans, sealed
+fit exclusions, prior2 sidecars, the four existing matched score
+parts and the one supplemental f844f216 EMA 4805 read. The coverage
+table retains six empty candidate sets and three further truth misses.
+
+`data/bench/v3/np-membership-v1` is the signed truth-side metadata
+sidecar for the 2,750 development bags, keyed by query and truth owner.
+It contains the COCONUT-or-LOTUS flag, source digests, pool/class counts,
+and a builder receipt. The canonical scorer report and custom v3 readers
+use it for within-stratum summaries. Build with
+`python -m casmi.bench.membership DATA`.

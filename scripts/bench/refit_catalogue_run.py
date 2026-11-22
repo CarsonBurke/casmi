@@ -15,8 +15,13 @@ from pathlib import Path
 from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_catalogue_inverse import require_canary, review_admission, strict_regime, terminal_fit
-from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, scoped, stage
+from scripts.bench.refit_catalogue_inverse import (
+    require_canary,
+    review_admission,
+    strict_regime,
+    terminal_fit,
+)
+from scripts.bench.refit_evidence_run import INVERSE_READ, REFIT_PRIORITY, ROOT, scoped, stage
 from scripts.bench.refit_reference import checked
 
 
@@ -132,7 +137,7 @@ def driver(a) -> None:
         cmd = scoped("scripts.bench.refit_inverse_scores", "read", "--data", a.data, "--prepared-fit", a.prepared,
                      "--checkpoint", weights, "--pack", pack_path(first), "--out", score_path(first),
                      "--admission", reference_pack, reference, admission,
-                     gpu=True, source=read_source)
+                     gpu=True, source=read_source, **INVERSE_READ)
         for i in remaining:
             cmd += ["--next-part", str(pack_path(i)), str(score_path(i))]
         bindings = {"parts": indices, "plan": plan_id, "checkpoint": checkpoint, "runtime": runtime,

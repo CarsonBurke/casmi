@@ -47,6 +47,17 @@ formula for a conditional diagnostic. Use its scores separately from
 formula inference. Run `python -m casmi.bench.read_cache PACK` once after a
 fresh pack build to enable the cached key grouping and graph dimensions.
 
+Bench-v3 reports by pool and class, with an additional truth NP-membership
+breakdown in each cell. The `np_member` flag means at least one standard
+IK14 recorded for the measured truth owner has COCONUT or LOTUS provenance.
+The flag is fixed independently of candidate retrieval and model scores.
+The canonical reader keeps each query's flag in its output and records the
+sidecar digest in the result. Custom v3 readers can attach the same flag
+with `casmi.bench.membership.read(data, queries)` on exact `qid`, `mol_id`
+and `truth_key`. For a new data installation, publish the sidecar once
+with `python -m casmi.bench.membership DATA`.
+[Membership binding](../data/bench/v3/np-membership-v1/binding.json)
+
 For same-roster .510 comparisons, pin the archived issued order in
 `release_order.parquet`. The builder verifies its frozen SHA-256 and
 records it in the pack binding. Readers require that binding, and both
@@ -112,20 +123,86 @@ H1 is a retired CASMI 2022 archive. Its stage-one/stage-two/W1+2q/final
 physical-order RR was .368/.385/.386/.370. Archived historical C2 was
 .733/.788/.813/.811. These are observed differences across collections.
 Development decisions use both clean arms and show their acquisition
-and chemistry results separately. Private test acquisition and chemistry
-remain unknown. The public-board decomposition's working .53–.56 for
-private catalogue-present RR is conditional on the unknown absent-truth
-share and performance.
+and chemistry results separately. The board decomposition estimates
+catalogue-present RR at .56 [.48, .63] with tied deficits or
+.62 [.48, .81] with separate deficits. The public/NP split remains
+unidentified. Follow the population posterior recorded in the shared
+brief at 6f944a8.
 [Archived transfer analysis](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) ·
 [Leaderboard decomposition](macro-2026-11-20.md)
 
-Run the clean W1 stage profile on NP-series development first. The
-current board attribution places more weight on NP/pub chemistry than
-on Enveda-like acquisitions. The clean standalone inverse reaches
+The clean standalone inverse reaches
 .50795 RR@25 on all 1,488 NP development bags and .51116 on the
 1,439 inside the nominal precursor window. Both inverse scores
-condition on the truth formula. Enveda remains a separate acquisition
-read. [Clean present-truth read](../data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev-window.json)
+condition on the truth formula. The board-proxy interpretation of the
+mixed series score was retracted after the matched NP comparison.
+[Clean present-truth read](../data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev-window.json)
+
+On the 113 bench-v3 NP C2 bags in omni-full's strict scope, the same
+refit checkpoint scores .2592 joint-mean MRR@25 within catalogue
+keys of the truth formula and .0890 when the roster also includes
+generated keys. The incumbent scores .3239 and .1517. The paired
+refit-minus-incumbent intervals are [-.1123, -.0205] and
+[-.1032, -.0272]. The refit's .508 on NP-series differs in both
+the query population and the catalogue. Preserve the matched
+population when comparing the inverse models.
+[Matched NP scores](../data/tmp/bench_20261120/refit/whole-source-v2/matched-inverse/np/result.json)
+
+The matched bench catalogue contains all 269,145 exact IsomerStore
+representatives for its 113 query/formula pairs. Using the same
+one-representative rule as NP-series gives .21382 on bench. NP-series
+still reads .50795 with expected ties. The as-issued best-drawing
+rule benefits bench, where 67 of 113 truths have several catalogue
+drawings of the same metric identity.
+
+The known-formula catalogue medians are 767 identities on bench and
+205 on NP-series. Coarsened width reweighting changes series MRR to
+.47393. Jointly matching width, truth COCONUT/LOTUS membership and
+formula presence among fitted positives gives .31847 at source
+Kish ESS 557 and all 113 bench bags covered. Matching near-rival
+counts as well covers 102 bags and gives .27289 versus .20646 on
+those bench bags. Within each width bin, bench truths have a
+closer median nearest rival than series truths with an NP flag.
+These are descriptive transports to bench demographics. All 113 bench bags come from
+`enveda-np-examples`. The 225 timsTOF series bags come from
+`enveda-180`, and one has an NP database flag. There is no source
+overlap and almost no joint instrument/membership support.
+On 76 historical NP truths with adduct- and count-matched QTOF
+alternatives, swapping acquisition bundles raises one-representative
+MRR from .21816 to .33348, paired delta .11532 [.04487, .18568].
+This comparison holds the molecules and roster fixed and combines
+collection, spectra, and model domain conditioning.
+
+Use strict bench-v3 NP C2 alongside NP-series. Report the common
+one-representative catalogue read, the best-drawing issued metric,
+and a separate W1 roster read with generated rivals and reach.
+Use series weights only for explicitly supported bench covariates.
+For a closely matched new panel, retain multiple measured congeners
+and repeated formulas within the held evaluation families and keep
+whole families out of training. The current one-formula, one-scaffold
+selection is unsuitable for calibrating joint retrieval across natural
+series. Neither panel establishes the private test mixture.
+[NP gap decomposition](../data/tmp/np_gap_20261121/decomposition.json)
+
+
+### NP-series public-probe sensitivity
+
+For development on the 1,488 NP-series bags, report the native
+catalogue MRR alongside the frozen `public_untied` and
+`stress_prior_119` weights. Use the original panel ID for the weights
+join and report both all-bag and in-window reads. The first weight
+matches annotation, obscurity and catalogue width on covered
+historical eval cells after a global fit to the public probes.
+The stress weight holds annotation and width fixed while forcing
+NP-series popularity to .119. The respective guarded inverse
+reference reads are .364 and .377, with .508 unweighted.
+
+The joint projection covers 61% of the selected historical target
+mass and gives timsTOF only 1.5% of its weight. PubChem-absent and
+timsTOF NP-member bags are rare in NP-series. Use strict historical
+NP C2 and acquisition strata alongside the weighted series results.
+The global probes constrain a set of mixture scenarios and supply
+no inverse-only anchor. [Frozen weights and scoring contract](../data/bench/series-guard/board-sensitivity-v1/README.md)
 
 ### Measured support by factor
 
@@ -464,6 +541,25 @@ and Morgan neighbours, and the supplemental read adds 51 identities.
 Use `spectrum_row` for the writer pack's physical spectrum IDs.
 The audit maps those rows back to release IDs and verifies their
 owners before counting training exposures.
+
+The formula-overlap stratum uses the 1,690,079 writer fit scans
+that survive this veto. It marks 1,427 of 1,550 Enveda development
+formulas and 754 of 1,488 NP development formulas as shared.
+The catalogue reader emits the stratum alongside its existing
+paired intervals. Use the measured fit population of a different
+checkpoint when interpreting its formula exposure.
+
+| Development scope | Shared / absent formulas | Candidate identities, shared / absent median | Clean inverse RR@25, shared / absent | NP-first prior RR@25, shared / absent |
+|---|---:|---:|---:|---:|
+| Enveda | 1,427 / 123 | 1,649 / 165 | .8311 / .9152 | .00149 / .05443 |
+| NP, all | 754 / 734 | 992.5 / 39 | .4605 / .5567 | .28713 / .62760 |
+| NP, inside the precursor window | 733 / 706 | 1,012 / 38.5 | .4675 / .5565 | .28329 / .62517 |
+
+These known-formula reads compare different sets of bags. Formula
+overlap covaries with catalogue width, so the raw RR differences
+alone cannot identify a training-overlap effect.
+[Formula ledger](../data/bench/series-guard/formula-overlap-v1/manifest.json) ·
+[Existing-score strata](../data/bench/series-guard/formula-overlap-v1/existing-scores.json)
 
 The median nearest-other measured similarity drops from .636 to
 .597 on Enveda and .646 to .542 on the chemistry arm. The largest

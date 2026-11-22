@@ -43,8 +43,8 @@ def assemble(donors: Path, roster: Path, plan: Path, scores: Path, reference_sco
             if entry[source] != origins.setdefault(source, entry[source]):
                 raise ValueError(f"mixed scoring configuration at {signed}")
             if source == "checkpoint":
-                for key in ("scorer", "runtime"):
-                    if entry.get(key) != origins.setdefault(key, entry.get(key)):
+                for field in ("scorer", "runtime"):
+                    if entry.get(field) != origins.setdefault(field, entry.get(field)):
                         raise ValueError(f"mixed inverse scorer source at {signed}")
             receipts[str(signed)] = receipt.file_digest(signed)
             for name in names:

@@ -7,11 +7,12 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.cache import KeyIndex, key_hashes
 from casmi import receipt
+from casmi.cache import KeyIndex, key_hashes
 from scripts.bench.incumbent_blocks import packed_reader, save_block
 from scripts.bench.incumbent_compare import issued_rr
 from scripts.bench.incumbent_projection import catalogue_rows, development_ids, panel_answers
+from scripts.bench.incumbent_reference import load_hits
 from scripts.bench.incumbent_replay import ordered_lookup
 from scripts.bench.series import c2_fit_rows
 
@@ -32,6 +33,32 @@ def test_writer_role_veto_uses_physical_corpus_rows(tmp_path: Path):
     pack.mkdir(parents=True)
     pl.DataFrame({"spec_id": [15, 18, 19, 101], "role": [1, 3, 4, 0]}).write_parquet(pack / "spectra.parquet")
     assert c2_fit_rows(tmp_path).to_dicts() == [{"spectrum_row": 15}, {"spectrum_row": 18}]
+
+
+def test_development_hits_require_the_same_query_role(tmp_path: Path):
+    from scripts.bench.incumbent_reference import PEAKS, digest, test_inputs
+
+    reference, test, hits = (tmp_path / name for name in ("reference", "input", "hits"))
+    for path in (reference, test / "spectra_store", hits):
+        path.mkdir(parents=True)
+    (reference / "manifest.json").write_text("{}")
+    for name in ("queries.parquet", "spectra_store/meta.parquet", *(f"spectra_store/{name}" for name in PEAKS)):
+        (test / name).touch()
+    frame = pl.DataFrame({"qid": [1], "lib_row": [5]})
+    table = hits / "analogs.parquet"
+    frame.write_parquet(table)
+    manifest = hits / "manifest.json"
+    signature = {"reference": digest(reference / "manifest.json"), "test": test_inputs(test),
+                 "outputs": {table.name: digest(table)}}
+    dev = {"role": "dev", "membership": {"sha256": "membership"}}
+    receipt.write(manifest, signature)
+    assert load_hits(hits, reference, test).equals(frame)
+    with pytest.raises(ValueError, match="another query role"):
+        load_hits(hits, reference, test, dev)
+    receipt.write(manifest, signature | {"development": dev})
+    assert load_hits(hits, reference, test, dev).equals(frame)
+    with pytest.raises(ValueError, match="another query role"):
+        load_hits(hits, reference, test)
 
 
 def test_packed_inverse_keeps_native_block_and_rejects_changed_bags(tmp_path: Path):

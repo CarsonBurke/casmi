@@ -7,12 +7,14 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
+from casmi import receipt
 from casmi.chem import metric_key
 from casmi.data.held_panels import Exclusion
 from casmi.molgraph import encode
 from casmi.rank import fold_table
 from casmi.structure.graph import drawn_graph
 from casmi.structure.skeleton import skeleton_digest
+from scripts.bench.refit_evidence import assemble
 from scripts.bench.refit_rank import (
     DRAWINGS,
     READOUT,
@@ -22,6 +24,7 @@ from scripts.bench.refit_rank import (
     remove_library_only,
     select_evidence,
     signature,
+    write_guided_pool,
     write_incremental_pool,
 )
 from scripts.bench.refit_rank_data import CandidateGuard, WholeSourceGuard, donor_queries, heavy_formula
@@ -33,6 +36,58 @@ from scripts.bench.refit_rank_graph import (
     merge_hashes,
 )
 from scripts.bench.refit_reference import refine
+
+
+def test_guided_merge_preserves_parity_when_streamed_by_query(tmp_path, monkeypatch):
+    from casmi.eval import candidates
+    from casmi.eval.pool import merge_guided
+
+    base = pl.DataFrame({"qid": [2, 7], "ik14": ["A", "C"], "smiles": ["CO", "CC"], "formula": ["CH4O", "C2H6"],
+                         "mono": [32., 30.], "query_mass": [32., 30.], "is_true": [True, False]}).with_columns(
+        *(pl.lit(False).alias(c) for c in ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated")),
+        *(pl.lit(0).alias(c) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms", "n_routes")),
+    )
+    products = pl.DataFrame({"qid": [2, 7], "ik14": ["A", "D"], "smiles": ["CO", "CCC"], "formula": ["CH4O", "C3H8"],
+                             "mono": [32., 44.], "edit_name": ["attach:methyl"] * 2, "seed_sim": [.2, .3],
+                             "seed_literature": [4, 2], "n_routes": [1, 1]})
+    truth = pl.DataFrame({"qid": [2, 7], "true_key": ["A", "D"], "true_formula": ["CH4O", "C3H8"],
+                         "true_smiles": ["CO", "CCC"]})
+    monkeypatch.setattr(candidates, "label_truth", lambda rows, truth, workers: rows["smiles"] == "CCC")
+    expected = merge_guided(base, products, truth, 1)
+    write_guided_pool(base.lazy(), products, truth, tmp_path, 1, bags_per_batch=1)
+    assert pl.read_parquet(tmp_path / "pool.parquet").equals(expected)
+    assert pl.read_parquet(tmp_path / "new.parquet").equals(expected.filter(pl.col("ik14") == "D"))
+
+
+def test_score_assembly_pairs_inverse_runtime_with_reference_part(tmp_path):
+    donors, plan, inverse, reference, output = (
+        tmp_path / name for name in ("donors", "plan", "inverse", "reference", "output")
+    )
+    for folder in (donors, plan, inverse / "0000", reference / "0000", output):
+        folder.mkdir(parents=True)
+    roster = tmp_path / "pool.parquet"
+    physical = pl.DataFrame({"qid": [5], "ik14": ["key"], "smiles": ["CC"]})
+    physical.write_parquet(roster)
+    for name in ("queries.parquet", "fold-map.parquet"):
+        physical.select("qid").write_parquet(donors / name)
+    receipt.write(donors / "manifest.json", {
+        "outputs": {p.name: receipt.file_digest(p) for p in donors.glob("*.parquet")},
+    })
+    sizes = {"start": 0, "stop": 1, "pairs": 1}
+    binding = {"roster": receipt.file_digest(roster), "donors": receipt.file_digest(donors / "queries.parquet")}
+    receipt.write(plan / "manifest.json", {**binding, "parts": [sizes]})
+    score_tables = ((inverse, {"checkpoint": "inverse", "scorer": "score", "runtime": "sealed"},
+                     ("inverse.parquet",)), (reference, {"reference": "masked"}, ("analogs.parquet", "library.parquet")))
+    for folder, origin, names in score_tables:
+        part = folder / "0000"
+        for name in names:
+            physical.write_parquet(part / name)
+        receipt.write(part / "manifest.json", {**binding, **origin, "part": sizes,
+                      "outputs": {name: receipt.file_digest(part / name) for name in names}})
+    report = assemble(donors, roster, plan, inverse, reference, output, with_library=True)
+    assert report["provenance"]["runtime"] == "sealed"
+    assert report["provenance"]["reference"] == "masked"
+    assert pl.read_parquet(output / "library.parquet").equals(physical)
 
 
 def test_donor_keeps_physical_qids_and_drops_entire_vetoed_bags():

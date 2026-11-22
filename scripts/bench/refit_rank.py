@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +24,7 @@ from casmi import rank, receipt, usage
 from casmi.cache import FingerprintCache, locked
 from casmi.eval.pool import merge_guided
 from casmi.eval.report import truth_popularity
-from casmi.ranker_artifact import RankerArtifact
+from casmi.ranker_artifact import RankerArtifact, load_boosters
 from scripts.bench.refit_rank_data import (
     DRAWINGS,
     KEYS,
@@ -318,6 +318,57 @@ def shared_guided_paths(data: Path):
             setattr(module, name, value)
 
 
+def write_guided_pool(base: pl.LazyFrame, products: pl.DataFrame, truth: pl.DataFrame, out: Path,
+                      workers: int, *, bags_per_batch: int = 24) -> None:
+    """Merge complete query spans and resolve all new truth labels in one cache pass."""
+    from casmi.eval.candidates import label_truth
+
+    keys = list(KEYS)
+    qid_type = base.collect_schema()["qid"]
+    products = products.cast({"qid": qid_type})
+    truth = truth.cast({"qid": qid_type})
+    existing = base.select(keys).join(products.select(keys).lazy(), on=keys, how="semi").collect(engine="streaming")
+    additions = products.join(existing, on=keys, how="anti", maintain_order="left")
+    hits = additions.filter(label_truth(additions, truth, workers)).select(keys).with_columns(_hit=pl.lit(True))
+    ids = truth["qid"].unique().sort()
+    if len(ids) == 0 or products.filter(~pl.col("qid").is_in(ids.implode())).height:
+        raise ValueError("guided products use a query outside the donor roster")
+    base_rows = 0
+    with ExitStack() as stack:
+        pool_writer = new_writer = None
+        for span in ids.to_frame().iter_slices(bags_per_batch):
+            low, high = span["qid"][0], span["qid"][-1]
+            mask = pl.col("qid").is_between(low, high)
+            original = base.filter(mask).collect(engine="streaming")
+            base_rows += len(original)
+            grown = merge_guided(original, products.filter(mask), None, workers)
+            grown = (grown.join(hits.filter(mask), on=keys, how="left", maintain_order="left", validate="m:1")
+                     .with_columns(is_true=pl.col("is_true") | pl.col("_hit").fill_null(False)).drop("_hit"))
+            new = grown.join(original.select(keys), on=keys, how="anti", maintain_order="left")
+            if pool_writer is None:
+                pool_writer = stack.enter_context(pq.ParquetWriter(out / "pool.parquet", grown.to_arrow().schema,
+                                                                  compression="zstd"))
+                new_writer = stack.enter_context(pq.ParquetWriter(out / "new.parquet", new.to_arrow().schema,
+                                                                 compression="zstd"))
+            pool_writer.write_table(grown.to_arrow())
+            new_writer.write_table(new.to_arrow())
+    if base_rows != base.select(pl.len()).collect().item():
+        raise ValueError("guided query spans did not cover the full base roster")
+
+
+ASSESS_CHUNK = 200_000
+
+
+def assess_chunked(guard, candidates: pl.DataFrame, workers: int, chunk: int = ASSESS_CHUNK) -> pl.DataFrame:
+    """`guard.assess` over the unique drawings in chunks. The guard decides each drawing alone, so the result is the
+    whole-frame call's. One call over the full donor roster's seeds passed 12G (OOM-killed 2026-11-22 at 2 workers),
+    above the host's 14 GB CPU pool."""
+    rows = candidates.unique(maintain_order=True)
+    if rows.height <= chunk or rows["smiles"].n_unique() != rows.height:  # a conflict is the whole call's to raise
+        return guard.assess(rows, workers)
+    return pl.concat([guard.assess(rows.slice(i, chunk), workers) for i in range(0, rows.height, chunk)])
+
+
 def guide(data: Path, work: Path, out: Path, workers: int) -> dict:
     from casmi.generate import guided, pipeline
 
@@ -339,7 +390,8 @@ def guide(data: Path, work: Path, out: Path, workers: int) -> dict:
         seeds = guided.select_seeds(masses, refs, 20 + guided.SPARE, 10.0, workers, isomers=isomers)
         c3 = queries.filter(pl.col("cls") == "C3").select("qid", "key", "smiles")
         seeds = seeds.join(pipeline.c3_seed_exclusions(seeds, c3, workers), on=["qid", "seed_ik14"], how="anti")
-        seed_status = guard.assess(seeds.select(smiles=pl.col("seed_smiles"), formula=pl.lit(None, pl.String)), workers)
+        seed_status = assess_chunked(guard, seeds.select(smiles=pl.col("seed_smiles"), formula=pl.lit(None, pl.String)),
+                                     workers)
         seeds = seeds.join(seed_status.rename({"smiles": "seed_smiles"}), on="seed_smiles", validate="m:1")
         seed_report = mask_summary(seeds.lazy())
         seeds = (seeds.filter(~veto()).drop(*REASONS, "measured")
@@ -347,19 +399,16 @@ def guide(data: Path, work: Path, out: Path, workers: int) -> dict:
                        descending=[False, False, True, True, False])
                  .group_by("qid", "edit", maintain_order=True).head(20))
         products = guided.guided_products(seeds, workers)
-        status = guard.assess(products.select("smiles", "formula"), workers)
+        status = assess_chunked(guard, products.select("smiles", "formula"), workers)
         products = products.join(status, on="smiles", validate="m:1")
         product_report = mask_summary(products.lazy())
         truth = queries.select("qid", true_key=pl.col("key"), true_formula=pl.col("formula"), true_smiles=pl.col("smiles"))
-        pool = base_pool.collect()
-        grown = merge_guided(pool, products.filter(~veto()).drop(*REASONS, "measured"), truth, workers)
-    new = grown.join(pool.select(KEYS), on=KEYS, how="anti", maintain_order="left")
-    grown.write_parquet(out / "pool.parquet")
-    new.write_parquet(out / "new.parquet")
+        write_guided_pool(base_pool, products.filter(~veto()).drop(*REASONS, "measured"), truth, out, workers)
     return binding | {"base": signature(path), "base_oof": signature(ranked), "catalogue": signature(data / "db/structures.parquet"),
                       "isomers": signature(isomers / "meta.json"), "seed_masks": seed_report, "product_masks": product_report,
-                      "seed_limit": 20, "max_spare": guided.SPARE, "new": rows_summary(new.lazy(), queries),
-                      **rows_summary(grown.lazy(), queries)}
+                      "seed_limit": 20, "max_spare": guided.SPARE,
+                      "new": rows_summary(pl.scan_parquet(out / "new.parquet"), queries),
+                      **rows_summary(pl.scan_parquet(out / "pool.parquet"), queries)}
 
 
 def apply_features(rows: pl.DataFrame, evidence: pl.DataFrame) -> pl.DataFrame:
@@ -383,6 +432,139 @@ def select_evidence(directory: Path, roster: Path, donors: Path, expected: dict,
     found = (pl.scan_parquet(roster).with_row_index("_position").select(*DRAWINGS, "_position")
              .join(short.lazy(), on=DRAWINGS, how="semi", maintain_order="left").collect(engine="streaming"))
     return load_scores(directory, roster, found.select(DRAWINGS), donors, expected, found["_position"].to_numpy())
+
+
+def base_candidate_batches(work: Path, roster: Path, donors: Path):
+    """Bound physical identity verification to one row span of the four signed Parquets."""
+    directory = work / "base-scores"
+    signed = read_manifest(directory / "manifest.json")
+    binding = donor_binding(donors) | {"roster": signature(roster)}
+    if any(signed.get(name) != value for name, value in binding.items()) or not signed.get("provenance"):
+        raise ValueError("base evidence belongs to a different donor roster")
+    pool = pq.ParquetFile(roster)
+    schema = dict(pl.read_parquet_schema(roster))
+    inputs = []
+    for name, columns in BASE_SCORES.items():
+        path = require_file(directory / name, signed["outputs"][name])
+        types = pl.read_parquet_schema(path)
+        if any(not types[col].is_float() for col in columns):
+            raise ValueError(f"nonfloating ranker evidence in {path}")
+        schema.update({col: types[col] for col in columns})
+        inputs.append(pq.ParquetFile(path).iter_batches(batch_size=ARCHIVE_BATCH, columns=[*DRAWINGS, *columns],
+                                                       use_threads=False))
+    _, features = rank.feature_exprs(pl.DataFrame(schema=schema))
+    needed = set(rank.prior_score().meta.root_names()) | set(DRAWINGS) | {"is_true", "joint_mean"}
+    needed.update(c for expr in features.values() for c in expr.meta.root_names())
+    pool_cols = [col for col in pool.schema_arrow.names if col in needed]
+    base = pool.iter_batches(batch_size=ARCHIVE_BATCH, columns=pool_cols, use_threads=False)
+    for raw, *score_batches in zip(base, *inputs, strict=True):
+        rows = pl.from_arrow(raw)
+        keys = rows.select(DRAWINGS)
+        values = [pl.from_arrow(batch) for batch in score_batches]
+        if any(not value.select(DRAWINGS).equals(keys) for value in values):
+            raise ValueError("base evidence does not preserve physical drawing order")
+        yield rows.drop("smiles").hstack([col for value in values for col in value.drop(DRAWINGS)])
+
+
+def read_base_candidates(work: Path, roster: Path, donors: Path) -> pl.DataFrame:
+    chunks = list(base_candidate_batches(work, roster, donors))
+    if not chunks:
+        raise ValueError("guarded donor roster has no candidates")
+    result = pl.concat(chunks, rechunk=False)
+    print(f"aligned base donor candidates: {len(result)} rows, {result.estimated_size('gb'):.2f} GB", flush=True)
+    return result
+
+
+def write_base_oof(args, out, inputs, base_path, donors, fold_map):
+    """Publish held-fold ranks a complete query span at a time after the staged fit."""
+    model = out / "model"
+    contract = json.loads((model / "contract.json").read_text())
+    templates = args.data / "kaggle/casmi-overlay-v10-guided/data/models/ranker/fold0.txt"
+    made = receipt.receipt(inputs | {"frozen_feature_template": templates},
+                           RECIPE | {"phase": args.phase, "num_threads": args.workers}, {"folds": fold_map})
+    old = contract["receipt"]
+    if any(old[k] != made[k] for k in ("inputs", "tables", "config", "versions")):
+        raise ValueError("the completed base ensemble belongs to another donor roster or recipe")
+    if old["source"]["casmi.rank"] != made["source"]["casmi.rank"]:
+        raise ValueError("ranker feature implementation changed after fitting")
+    models = load_boosters(model, allow_legacy=False)
+    columns = ("qid", "ik14", "is_true")
+    count = 0
+    carry = None
+
+    def ranked(frame):
+        nonlocal count
+        oof, cleared = rank.score_oof(frame, models, fold_map=fold_map, num_threads=args.workers)
+        ids = frame["qid"].to_numpy()
+        folds = rank.folds_of(ids, fold_map, RECIPE["folds"]).astype(np.int8)
+        count += len(frame)
+        return frame.select(*columns).with_columns(rank_score=oof, rank_score_non_np=cleared, fold=folds).to_arrow()
+
+    path = out / "ranked.parquet"
+    temporary = out / ".ranked.tmp.parquet"
+    schema = pl.read_parquet_schema(base_path)
+    layout = pl.DataFrame(schema={c: schema[c] for c in columns} | {
+        "rank_score": pl.Float64, "rank_score_non_np": pl.Float64, "fold": pl.Int8}).to_arrow().schema
+    with pq.ParquetWriter(temporary, layout, compression="zstd") as writer:
+        for block in base_candidate_batches(args.work, base_path, donors):
+            if carry is not None:
+                block = pl.concat([carry, block], rechunk=False)
+            if not block["qid"].is_sorted():
+                raise ValueError("base roster does not preserve query order")
+            ids = block["qid"].to_numpy()
+            split = int(np.searchsorted(ids, ids[-1], "left"))
+            if split:
+                writer.write_table(ranked(block.head(split)))
+            carry = block.slice(split)
+        if carry is not None:
+            writer.write_table(ranked(carry))
+    if count != pq.ParquetFile(base_path).metadata.num_rows:
+        raise ValueError("staged rank publication lost donor candidate rows")
+    temporary.replace(path)
+    receipt.write(path.with_suffix(".receipt.json"), made)
+    return donor_binding(donors) | {"inputs": made["inputs"], "recipe": made["config"],
+                                    "rank_columns": contract["features"], "scored_rows": count}
+
+
+def read_guided_candidates(work: Path, pool: Path, base: Path, new: Path, donors: Path, queries: pl.DataFrame) -> pl.DataFrame:
+    """Assemble the full guided features on complete query spans with signed physical score rows."""
+    schema = dict(pl.read_parquet_schema(pool))
+    bindings = donor_binding(donors)
+    sources = []
+    for path, stage, expected in ((base, "base-scores", BASE_SCORES), (new, "guided-scores", GUIDE_SCORES)):
+        directory = work / stage
+        signed = read_manifest(directory / "manifest.json")
+        expected_inputs = bindings | {"roster": signature(path)}
+        if any(signed.get(k) != v for k, v in expected_inputs.items()) or not signed.get("provenance"):
+            raise ValueError(f"score evidence belongs to a different donor roster: {directory}")
+        projections = []
+        for name, columns in expected.items():
+            file = require_file(directory / name, signed["outputs"][name])
+            types = pl.read_parquet_schema(file)
+            if any(not types[col].is_float() for col in columns):
+                raise ValueError(f"nonfloating ranker evidence in {file}")
+            schema.update({col: types[col] for col in columns})
+            projections.append(pl.scan_parquet(file).select(*DRAWINGS, *columns))
+        sources.append((pl.scan_parquet(path).select(DRAWINGS), projections))
+    _, exprs = rank.feature_exprs(pl.DataFrame(schema=schema))
+    needed = set(rank.prior_score().meta.root_names()) | set(KEYS) | {"is_true", "joint_mean"}
+    needed.update(c for expr in exprs.values() for c in expr.meta.root_names())
+    rows = pl.scan_parquet(pool).select([c for c in pl.read_parquet_schema(pool) if c in needed])
+    pieces = []
+    for ids in queries.select("qid").unique().sort("qid").iter_slices(24):
+        mask = pl.col("qid").is_between(ids["qid"][0], ids["qid"][-1])
+        channels = []
+        for roster, projections in sources:
+            keys = roster.filter(mask).collect(engine="streaming")
+            tables = [scores.filter(mask).collect(engine="streaming") for scores in projections]
+            if any(not t.select(DRAWINGS).equals(keys) for t in tables):
+                raise ValueError("guided evidence lost signed physical drawing order")
+            channels.append(keys.select(KEYS).hstack([col for t in tables for col in t.drop(DRAWINGS)]))
+        evidence = pl.concat(channels, how="diagonal").sort(*KEYS)
+        pieces.append(apply_features(rows.filter(mask).collect(engine="streaming"), evidence))
+    result = pl.concat(pieces, rechunk=False)
+    print(f"aligned guided donor candidates: {len(result)} rows, {result.estimated_size('gb'):.2f} GB", flush=True)
+    return result
 
 
 def refit(args, out: Path) -> dict | None:
@@ -415,6 +597,9 @@ def refit(args, out: Path) -> dict | None:
     origins = read_manifest(inputs["base_scores"])["provenance"]
     if origins["reference"] != base_info["reference"]:
         raise ValueError("base references changed after binding the candidate roster")
+    if args.phase == "fit-base" and not args.prepare_samples and args.train_folds is None and (out / "model/manifest.json").is_file():
+        require_file(base_path, base_info["outputs"]["pool.parquet"])
+        return write_base_oof(args, out, inputs, base_path, donors, fold_map)
     if stage2:
         # No stage-1 scores as fit features. They determine physical shortlist membership and the final lift only.
         rank_info = read_manifest(work / "fit-guided/manifest.json")
@@ -434,21 +619,26 @@ def refit(args, out: Path) -> dict | None:
         if not rows.select(DRAWINGS).equals(shortlist_physical) or not ranked.filter(pl.Series(short)).select(KEYS).equals(rows.select(KEYS)):
             raise ValueError("guided ranks, stage-2 request and scored roster disagree")
         rows = rows.drop("smiles")
-    else:
-        rows = rank.read_pool(pool)
-        popularity = truth_popularity(rows)
+    elif not guided_fit:
+        require_file(base_path, base_info["outputs"]["pool.parquet"])
+        cands = read_base_candidates(work, base_path, donors)
+        popularity = truth_popularity(cands)
 
     # Reuse base evidence on physically unchanged candidates only. Every guided addition has a new signed row.
-    require_file(base_path, base_info["outputs"]["pool.parquet"])
-    evidence = select_evidence(work / "base-scores", base_path, donors, BASE_SCORES, shortlist_physical)
     if guided_fit:
+        require_file(base_path, base_info["outputs"]["pool.parquet"])
         new_path = output(work / "guide", "new.parquet")
         inputs["new_scores"] = work / "guided-scores/manifest.json"
         new_origins = read_manifest(inputs["new_scores"])["provenance"]
         if any(new_origins.get(role) != origins.get(role) for role in ("checkpoint", "reference", "scorer", "runtime")):
             raise ValueError("base and guided evidence use different inverse or reference artifacts")
-        added = select_evidence(work / "guided-scores", new_path, donors, GUIDE_SCORES, shortlist_physical)
-        evidence = pl.concat([evidence, added], how="diagonal").sort(*KEYS)
+        if stage2:
+            evidence = select_evidence(work / "base-scores", base_path, donors, BASE_SCORES, shortlist_physical)
+            added = select_evidence(work / "guided-scores", new_path, donors, GUIDE_SCORES, shortlist_physical)
+            evidence = pl.concat([evidence, added], how="diagonal").sort(*KEYS)
+        else:
+            cands = read_guided_candidates(work, pool, base_path, new_path, donors, queries)
+            popularity = truth_popularity(cands)
     if stage2:
         if args.phase == "fit-stage2":
             inputs["forward_scores"] = work / "forward-scores/manifest.json"
@@ -458,8 +648,9 @@ def refit(args, out: Path) -> dict | None:
         for role in ("base_scores", "new_scores"):
             if signature(inputs[role]) != rank_info["inputs"][role]:
                 raise ValueError("shortlist selection and stage-2 fit use different cheap evidence")
-    cands = apply_features(rows, evidence)
-    del rows, evidence
+    if stage2:
+        cands = apply_features(rows, evidence)
+        del rows, evidence
     expected = args.data / "kaggle/casmi-overlay-v10-guided/data/models" / (
         "ranker_s2" if args.phase == "fit-stage2" else "ranker_g" if guided_fit else "ranker") / "fold0.txt"
     with expected.open() as model:
@@ -469,10 +660,28 @@ def refit(args, out: Path) -> dict | None:
     inputs["frozen_feature_template"] = expected
     params = {"num_threads": args.workers}
     made = receipt.receipt(inputs, RECIPE | {"phase": args.phase, "num_threads": args.workers}, {"folds": fold_map})
-    artifact = RankerArtifact(out / "model", made, RECIPE["folds"], names)
+    samples = work / f"{args.phase}-samples"
+    model = out / "model"
+    fit_receipt = made
+    if (samples / "manifest.json").is_file():
+        contract_file = model / "contract.json"
+        contract = json.loads(contract_file.read_text())
+        staged = json.loads((samples / "manifest.json").read_text())
+        fit_receipt = contract["receipt"]
+        # The signed sample producer can precede a change to this driver's dispatch.
+        # Its input matrices and the numerical rank implementation must still bind the same recipe.
+        if (staged["contract"] != signature(contract_file)
+                or any(fit_receipt[k] != made[k] for k in ("inputs", "config", "tables", "versions"))
+                or {k: v for k, v in fit_receipt["source"].items() if k.startswith("casmi.")}
+                != {k: v for k, v in made["source"].items() if k.startswith("casmi.")}):
+            raise ValueError("the staged ranker samples belong to another fit")
+        if not (model / "manifest.json").is_file() and not args.prepare_samples:
+            raise ValueError("train the staged ranker samples before publishing OOF")
+    artifact = RankerArtifact(model, fit_receipt, RECIPE["folds"], names)
     models = rank.fit_boosters(cands, queries, **RECIPE, popularity=popularity, fold_map=fold_map,
-                               params=params, artifact=artifact, train_folds=args.train_folds)
-    if args.train_folds is not None:
+                               params=params, artifact=artifact, train_folds=args.train_folds, scratch=work,
+                               sample_out=samples if args.prepare_samples else None)
+    if args.train_folds is not None or args.prepare_samples:
         return None
     oof, non_np = rank.score_oof(cands, models, fold_map=fold_map, num_threads=args.workers)
     if stage2:
@@ -481,8 +690,11 @@ def refit(args, out: Path) -> dict | None:
         cands = cands.with_columns(rank_score=pl.Series(oof), rank_score_non_np=pl.Series(non_np))
     rank.write_ranked(cands, fold_map, RECIPE["folds"], out / "ranked.parquet", made)
     if args.phase == "fit-guided":
-        drawn = pl.read_parquet(pool, columns=[*DRAWINGS, "formula"])
-        shortlist(drawn, cands).write_parquet(out / "shortlist.parquet")
+        kept = cands.select(rank.shortlist(TOP)).to_series()
+        drawn = rank.read_rows(pool, [*DRAWINGS, "formula"], np.flatnonzero(kept.to_numpy()))
+        if not drawn.select(KEYS).equals(cands.select(KEYS).filter(kept)):
+            raise ValueError("guided shortlist lost the signed physical drawing order")
+        drawn.write_parquet(out / "shortlist.parquet")
     return donor_binding(donors) | {"inputs": made["inputs"], "recipe": made["config"],
                                    "rank_columns": names, "scored_rows": len(oof)}
 
@@ -504,12 +716,17 @@ def main() -> None:
     parser.add_argument("--previous-work", type=Path, help="incrementally restrict an existing signed donor work directory")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--train-folds", type=int, nargs="+")
+    stages = parser.add_mutually_exclusive_group()
+    stages.add_argument("--prepare-samples", action="store_true")
+    stages.add_argument("--fit-samples", action="store_true")
     args = parser.parse_args()
     verifiable_folds = set(range(RECIPE["folds"]))
     if not 1 <= args.workers <= 8 or (args.train_folds is not None and (
             not args.phase.startswith("fit-") or not set(args.train_folds) <= verifiable_folds
             or len(set(args.train_folds)) != len(args.train_folds))):
         parser.error("expected 1..8 workers and unique requested fit folds in 0..4")
+    if (args.prepare_samples or args.fit_samples) and (not args.phase.startswith("fit-") or args.train_folds):
+        parser.error("sample staging requires a fit phase with its complete fold set")
     if args.train_folds is not None:
         args.train_folds = tuple(args.train_folds)
     args.data, args.work = args.data.resolve(), args.work.resolve()
@@ -531,8 +748,19 @@ def main() -> None:
         if args.phase.startswith("fit-"):
             with usage.Scope(whole=True, interval=.05) as meter:
                 out.mkdir(exist_ok=True)
-                result = refit(args, out)
+                if args.fit_samples:
+                    contract = json.loads((out / "model/contract.json").read_text())
+                    if contract["receipt"]["source"].get("casmi.rank") != signature(Path(rank.__file__))["sha256"]:
+                        raise ValueError("the sampled ranker uses a different numerical implementation")
+                    artifact = RankerArtifact(out / "model", contract["receipt"], contract["folds"], contract["features"])
+                    rank.fit_sampled(args.work / f"{args.phase}-samples", artifact)
+                    result = None
+                else:
+                    result = refit(args, out)
             if result is None:
+                if args.prepare_samples or args.fit_samples:
+                    name = "prepare" if args.prepare_samples else "fit"
+                    receipt.write(out / f"sample-{name}-usage.json", {"scope": meter.report()})
                 print(meter.report())
             else:
                 publish(out, result, meter)

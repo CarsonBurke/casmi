@@ -62,7 +62,10 @@ def query_rr(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.Dat
                 grouped_rr(starts[:-1][nonempty], true, selected, keys=keys), nan=0)
             result_scored[name][first:last] = (
                 np.bincount(group, weights=true & np.isfinite(selected), minlength=last - first) > 0)
-    return bench.queries.select("query_id", "panel", "stratum").with_columns(
+    labels = ["query_id", "panel", "stratum"]
+    if "np_member" in bench.queries.columns:
+        labels.append("np_member")
+    return bench.queries.select(labels).with_columns(
         truth_retrieved=pl.Series(present),
         **{name: pl.Series(rr) for name, rr in result_rr.items()},
         **{f"{name}_truth_scored": pl.Series(scored) for name, scored in result_scored.items()},
@@ -100,8 +103,15 @@ def paired_intervals(delta: np.ndarray, strata: np.ndarray, draws: int) -> np.nd
 
 def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> list[dict]:
     result = []
+    has_membership = "np_member" in per_query.columns
     for (panel,), rows in per_query.group_by("panel", maintain_order=True):
-        for stratum, block in [(None, rows), *[(k[0], v) for k, v in rows.group_by("stratum")]]:
+        cells = [(stratum, None, block) for (stratum,), block in rows.group_by("stratum", maintain_order=True)]
+        if has_membership:
+            cells.extend((stratum, member, block) for (stratum, member), block in
+                         rows.group_by("stratum", "np_member", maintain_order=True))
+        else:
+            cells.insert(0, (None, None, rows))
+        for stratum, member, block in cells:
             values = block.select(names).to_numpy()
             delta = values[:, :1] - values[:, 1:]
             pairs = paired_intervals(delta, block["stratum"].to_numpy(), draws)
@@ -118,12 +128,15 @@ def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> li
                     "delta": float(d.mean()), "ci95": pairs[j].tolist(),
                     "paired_mde80": float(2.8 * se) if len(block) > 1 else None,
                 })
-            result.append({
+            cell = {
                 "panel": panel, "stratum": stratum, "queries": len(block),
                 "truth_retrieved": int(block["truth_retrieved"].sum()),
                 "rr": float(values[:, 0].mean()), "truth_scored": int(block[f"{names[0]}_truth_scored"].sum()),
                 "comparisons": items,
-            })
+            }
+            if has_membership:
+                cell["np_member"] = member
+            result.append(cell)
     return result
 
 
@@ -144,6 +157,8 @@ def evaluate(bench: Bench, score: np.ndarray, roster: str, draws: int) -> tuple[
         if not baseline["query_id"].equals(bench.queries["query_id"]):
             raise ValueError("incumbent query order differs from the bench")
         per_query = baseline.with_columns(scorer=pl.Series(rrs), scorer_truth_scored=pl.Series(scored))
+    if "np_member" in bench.queries.columns:
+        per_query = per_query.with_columns(bench.queries["np_member"])
     return per_query, summarize(per_query, names, draws)
 
 
@@ -193,6 +208,8 @@ def main() -> None:
         }
         if "release" in bench.incumbents:
             result["release_order"] = "exact_archive" if args.roster == "all" else "formula_projection"
+        if bench.np_membership is not None:
+            result["np_membership"] = bench.np_membership
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         receipt.write(args.out / "result.json", result)

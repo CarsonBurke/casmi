@@ -16,20 +16,33 @@ from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
-REFIT_PRIORITY = 3
+REFIT_PRIORITY = 2
+# GPU leases are admitted by gpuscope on declared host memory and VRAM, so mlq's job count is only a backstop.
+GPU_PARALLEL = 8
+GPUSCOPE = ROOT.parents[1] / "scripts/host/gpuscope"
+# Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
+INVERSE_READ = {"memory_max": "2800M", "vram": 10}
+# Forward peaks, readout and stage-2 shortlist scoring have no GPU measurement yet: the old 4 GiB scope cap and a VRAM
+# bound above the forward model's batch working set. Their manifests record gpu_peak_bytes; tighten after the first.
+FORWARD_SCORE = {"memory_max": "4G", "vram": 12}
 COMPILER = ROOT.parents[1] / "data/tmp/bench_20261120/refit/compiler"
 COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "TRITON_CACHE_DIR": str(COMPILER / "triton"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
-def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
+def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
            source: Path = ROOT / "src", polars_threads: int = 2) -> list[str]:
+    """A bounded command for one stage. A GPU stage declares its measured host memory and VRAM to gpuscope, which
+    admits it beside other mlq jobs and runs it in its own capped scope; a CPU stage gets an idle-weight scope."""
     target = 10 if gpu else 19
-    scope = ["systemd-run", "--user", "--scope"]
-    if not gpu:
-        scope.extend(("--property=CPUWeight=idle", "--property=IOWeight=1"))
-    scope.extend((f"--property=MemoryMax={memory_max or ('4G' if gpu else '6G')}", "--property=MemorySwapMax=0"))
+    if gpu:
+        if memory_max is None or vram is None:
+            raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
+        scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
+    else:
+        scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
+                 "--property=IOWeight=1", f"--property=MemoryMax={memory_max or '6G'}", "--property=MemorySwapMax=0"]
     return [*scope, "env",
             f"PYTHONPATH={source}:{ROOT}", f"POLARS_MAX_THREADS={polars_threads}", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
@@ -45,7 +58,8 @@ def stage(command: list[str], out: Path) -> None:
 
 def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path,
               spectra: Path | None = None, label: str | None = None, *,
-              prepared_fit: Path | None = None) -> dict:
+              prepared_fit: Path | None = None, max_parallel_runs: int = GPU_PARALLEL,
+              priority: int = REFIT_PRIORITY) -> dict:
     record = root / "leases" / f"{idx:04d}.json"
     if (out / "manifest.json").exists() and not record.exists():
         raise ValueError("signed inverse output has no lease receipt")
@@ -54,7 +68,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
     pack_id = receipt.file_digest(pack / "manifest.json")
     source = prepared_fit / "runtime/src" if prepared_fit else ROOT / "src"
     command = scoped("scripts.bench.refit_inverse_scores", "read", "--data", data, "--pack", pack,
-                     "--checkpoint", checkpoint, "--out", out, gpu=True, source=source)
+                     "--checkpoint", checkpoint, "--out", out, gpu=True, source=source, **INVERSE_READ)
     if prepared_fit is not None:
         command.extend(["--prepared-fit", str(prepared_fit)])
     if spectra is not None:
@@ -76,7 +90,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
             key += f"-{runtime['sha256'][:16]}"
         made = subprocess.check_output([
             "mlq", "--idempotency-key", key, "submit", "--json",
-            "--name", job_name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "2", "--cwd", str(ROOT),
+            "--name", job_name, "--priority", str(priority), "--max-parallel-runs", str(max_parallel_runs), "--cwd", str(ROOT),
             "--time-limit", f"{bound}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
         ], text=True)
@@ -117,13 +131,14 @@ def evidence(a) -> None:
         serial = f"{i:04d}"
         pack, reference = a.root / "packs" / serial, a.root / "reference-scores" / serial
         score_path = a.root / "inverse-scores" / serial
-        stage(scoped("scripts.bench.refit_reference", "features", *common, "--reference", a.reference,
-                     "--hits", a.hits, "--part", i, "--out", reference), reference)
-        if not (score_path / "manifest.json").is_file():
-            source = a.prepared_fit / "runtime/src" if a.prepared_fit is not None else ROOT / "src"
-            mode = ["--compact-cache-reads"] if a.prepared_fit is not None else []
-            stage(scoped("scripts.bench.refit_inverse_scores", "pack", *common, "--recipe", a.recipe,
-                         "--part", i, "--out", pack, *mode, source=source, memory_max="4G" if mode else None), pack)
+        with locked(pack.with_suffix(".lock")):
+            stage(scoped("scripts.bench.refit_reference", "features", *common, "--reference", a.reference,
+                         "--hits", a.hits, "--part", i, "--out", reference), reference)
+            if not (score_path / "manifest.json").is_file():
+                source = a.prepared_fit / "runtime/src" if a.prepared_fit is not None else ROOT / "src"
+                mode = ["--compact-cache-reads"] if a.prepared_fit is not None else []
+                stage(scoped("scripts.bench.refit_inverse_scores", "pack", *common, "--recipe", a.recipe,
+                             "--part", i, "--out", pack, *mode, source=source, memory_max="4G" if mode else None), pack)
         return pack, score_path
 
     if not parts:

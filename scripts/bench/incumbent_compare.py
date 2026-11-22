@@ -10,6 +10,11 @@ from pathlib import Path
 
 import polars as pl
 
+SHORTLIST_CHANNELS = ("inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max",
+                      "lib_sim_max", "lib_sim_mean", "lib_frag_max",
+                      "ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "ana_s1")
+FORWARD_CHANNELS = ("fwd_ll", "fwd_explained", "fwd_readout")
+
 
 def issued_rr(bags: pl.DataFrame, issued: pl.DataFrame, keys: pl.DataFrame) -> pl.DataFrame:
     from casmi.metric import MAX_RANK, rank_of_key
@@ -23,7 +28,7 @@ def issued_rr(bags: pl.DataFrame, issued: pl.DataFrame, keys: pl.DataFrame) -> p
     return pl.DataFrame({"qid": rows["qid"], "rank": pl.Series(ranks, dtype=pl.UInt8)})
 
 
-def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -> dict:
+def compare(args, out, *, with_writer: bool = True, with_forward: bool = True, standalone: bool = False) -> dict:
     from incumbent_projection import np_mass_window, panel_answers
 
     from casmi.submit import top_answers
@@ -35,7 +40,11 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
         bags = bags.filter(pl.col("qid").is_in(selected.implode()))
     stage1 = pl.read_parquet(root / "shortlist/stage1.parquet", columns=["qid", "ik14", "smiles", "score"])
     stage2 = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=stage1.columns)
-    shortlist = pl.read_parquet(root / "shortlist/shortlist.parquet", columns=["qid", "ik14", "formula", "smiles"])
+    channels = SHORTLIST_CHANNELS if standalone else ()
+    shortlist_path = root / "shortlist/shortlist.parquet"
+    available = pl.read_parquet_schema(shortlist_path)
+    channels = tuple(c for c in channels if c in available)
+    shortlist = pl.read_parquet(shortlist_path, columns=["qid", "ik14", "formula", "smiles", *channels])
     keys = ["qid", "ik14"]
     scope = shortlist.join(bags.select("qid", "formula", pl.col("key").alias("truth")), on=["qid", "formula"], how="inner")
     scores = {"F_rr": with_forward, "c2_q_rr": with_writer}
@@ -45,6 +54,11 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
             scope = scope.join(pl.read_parquet(root / path, columns=[*keys, field]), on=keys, how="left", validate="1:1")
         else:
             scope = scope.with_columns(pl.lit(None, pl.Float64).alias(field))
+    if standalone and with_forward:
+        fields = FORWARD_CHANNELS[:-1]
+        peaks = pl.read_parquet(root / "stage2/forward.parquet", columns=[*keys, *fields])
+        scope = scope.join(peaks, on=keys, how="left", validate="1:1")
+        channels += FORWARD_CHANNELS
     stages = {"stage1": top_answers(stage1, "score", args.workers), "stage2": top_answers(stage2, "score", args.workers)}
     if with_writer:
         fused = stage2.update(pl.read_parquet(root / "writer/fused-shortlist.parquet"), on=keys)
@@ -64,6 +78,7 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
             sys.executable, str(resolver), str(drawings), str(keys_file), "--workers", str(args.workers),
             "--shortlist", str(shortlist_scores), "--conditional", str(conditional),
             "--data", str(args.test.parents[3]),
+            *(("--channels", *channels) if channels else ()),
         ], env={**os.environ, "PYTHONPATH": str(source)}, text=True)
         metric = pl.read_parquet(keys_file)
         conditional_rr = pl.read_parquet(conditional)
@@ -77,6 +92,8 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
     per_query = per_query.join(conditional_rr, on="qid", how="left", validate="1:1")
     per_query = per_query.with_columns(
         *[(1.0 / pl.col(f"{name}_rank")).fill_null(0).alias(f"{name}_rr") for name in stages],
+        *(pl.col(f"channel_{c}_rr").fill_nan(0).fill_null(0) for c in channels),
+        *(pl.col(f"channel_{c}_truth_scored").fill_null(False) for c in channels),
     ).sort("qid")
     rr_columns = [f"{name}_rr" for name in stages] + [name for name, enabled in scores.items() if enabled]
 
@@ -88,6 +105,9 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
                 "correct_stage1_heads_retained": int(((frame["stage1_rank"] == 1) & (frame["stage2_rank"] == 1)).sum())}
 
     result = summarize(per_query) | {"conditional_rows": int(stats.splitlines()[-1])}
+    if standalone:
+        result["channels"] = list(channels)
+        result["channel_scope"] = "truth-formula stage-1 shortlist, every selected query in denominator"
     if selected is not None and args.arm == "np-series":
         window, signature = np_mass_window(args.data)
         per_query = per_query.join(window, on="panel_qid", how="left", validate="1:1", maintain_order="left")

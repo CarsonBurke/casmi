@@ -131,7 +131,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                                       "stop_step": staged_inputs["stop_step"]}
                             break
                     time.sleep(5)
-            launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True)
+            launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True,
+                            memory_max="4G", vram=28)  # training: unmeasured under gpuscope, so it runs alone
             command_id = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:12]
             call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}-{command_id}", "submit", "--json",
                     "--name", name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "1", "--cwd", str(ROOT),

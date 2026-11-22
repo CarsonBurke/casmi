@@ -180,7 +180,7 @@ def run(args, out: Path) -> dict:
         return w1.issue_answers(pl.read_parquet(args.work / "rank-stage2/stage2.parquet"), q, args.workers, out)
     if args.phase == "compare":
         phase = json.loads((args.work / "rank-stage2/complete.json").read_text())
-        return compare(args, out, with_writer=False, with_forward=phase["metrics"]["forward"])
+        return compare(args, out, with_writer=False, with_forward=phase["metrics"]["forward"], standalone=True)
     with tempfile.TemporaryDirectory(dir=out) as root:
         args.w1 = Path(root)
         home = args.w1 / "data/models"
@@ -249,8 +249,10 @@ def main() -> None:
     sources = {"query_input": a.query_input, "reference": a.reference_signature, "query_range": [a.start, a.stop],
                "runtime": a.runtime}
     a.query_ids = None
+    a.development_binding = None
     if a.development:
         a.query_ids, sources["development"] = development_ids(a.data, a.arm, a.test)
+        a.development_binding = sources["development"]
     parents, checked = {}, set()
     for name in PARENTS[a.phase]:
         complete = a.work / name / "complete.json"

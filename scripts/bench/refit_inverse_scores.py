@@ -357,9 +357,11 @@ def publish_read(a) -> None:
     if len(set(destinations)) != len(parts):
         raise ValueError("inverse read parts must have distinct output directories")
     spec_path = a.spectra or a.data / "corpus/spectra_store"
+    started = perf_counter()
     spectra = SpectrumStore(spec_path)
     meta = receipt.file_digest(spec_path / "meta.parquet")
     checkpoint = receipt.file_digest(a.checkpoint)
+    print(f"bound spectra and checkpoint in {perf_counter() - started:.2f}s", flush=True)
     runtime = None
     if a.prepared_fit is not None:
         import casmi
@@ -378,6 +380,7 @@ def publish_read(a) -> None:
             if receipt.file_digest(source / relative) != expected:
                 raise ValueError(f"scorer source differs from its sealed training runtime: {relative}")
         runtime = receipt.file_digest(manifest)
+        print(f"verified sealed inverse runtime in {perf_counter() - started:.2f}s total", flush=True)
 
     reader = None
     admission = None
@@ -409,6 +412,8 @@ def publish_read(a) -> None:
                     start = perf_counter()
                     reader = load_reader(a.checkpoint, a.device)
                     restore_s = perf_counter() - start
+                    print(f"restored inverse on {a.device} in {restore_s:.2f}s", flush=True)
+                print(f"scoring part {saved['part']} from {len(saved['blocks'])} native blocks", flush=True)
                 result = read(pack, spectra, checkpoint, stage, reader, saved,
                               trace=a.trace_first_part and index == 0, pin_inputs=a.pin_inputs)
                 result["timing"]["restore_s"] = restore_s

@@ -247,7 +247,7 @@ def base_cpu(args, out: Path) -> dict:
     KeyIndex.lookup = ordered_lookup
     pool = pl.read_parquet(args.work / "prepare/pool.parquet")
     q, spectra = queries(args)
-    hits = load_hits(args.hits, args.reference, args.test)
+    hits = load_hits(args.hits, args.reference, args.test, getattr(args, "development_binding", None))
     evidence = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
     evidence.write_parquet(out / "cpu.parquet")
     return {"rows": len(evidence)}
@@ -263,7 +263,7 @@ def guide(args, out: Path) -> dict:
     KeyIndex.lookup = ordered_lookup
     pool = pl.read_parquet(args.work / "prepare/pool.parquet")
     q, spectra = queries(args)
-    hits = load_hits(args.hits, args.reference, args.test)
+    hits = load_hits(args.hits, args.reference, args.test, getattr(args, "development_binding", None))
     start = time.monotonic()
     prior = args.work / "base-cpu/cpu.parquet"
     if prior.with_name("complete.json").is_file():

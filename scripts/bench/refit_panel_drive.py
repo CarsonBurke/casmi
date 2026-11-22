@@ -12,7 +12,15 @@ from pathlib import Path
 from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, read_part, scoped, stage
+from scripts.bench.refit_evidence_run import (
+    FORWARD_SCORE,
+    GPU_PARALLEL,
+    REFIT_PRIORITY,
+    ROOT,
+    read_part,
+    scoped,
+    stage,
+)
 
 
 def panel_cpu(a, work: Path, phase: str, *extra) -> None:
@@ -25,7 +33,7 @@ def panel_cpu(a, work: Path, phase: str, *extra) -> None:
         return
     runtime = a.data / "tmp/bench_20261120/incumbent/runtime-w1/src"
     command = scoped("scripts.bench.refit_panel_cpu")
-    command[command.index(f"PYTHONPATH={ROOT / 'src'}:{ROOT}")] = f"PYTHONPATH={runtime}"
+    command[command.index(f"PYTHONPATH={ROOT / 'src'}:{ROOT}")] = f"PYTHONPATH={runtime}:{ROOT}"
     command[-2:] = [str(ROOT / "scripts/bench/refit_panel_cpu.py")]
     argv = [phase, "--data", a.data, "--work", work, "--arm", a.arm, "--start", a.start, "--stop", a.stop,
             "--workers", a.workers, "--rankers", a.rankers, "--reference", a.reference, "--hits", a.hits, *extra]
@@ -53,8 +61,10 @@ def inverse(a, phase: str, roster: Path) -> float:
         serial = f"{i:04d}"
         pack, target = work / "packs" / serial, work / "inverse-scores" / serial
         if not (target / "manifest.json").is_file():
+            settings = {"source": a.prepared_fit / "runtime/src", "memory_max": "4G"} if a.prepared_fit else {}
             stage(scoped("scripts.bench.refit_inverse_scores", "pack", *extra, "--plan", plan_path, "--part", i,
-                         "--recipe", a.inverse_recipe, "--workers", a.workers, "--out", pack), pack)
+                         "--recipe", a.inverse_recipe, "--workers", 1, "--out", pack,
+                         "--compact-cache-reads", **settings), pack)
         label = f"{a.arm}-{a.start:05d}-{phase.removeprefix('inverse-')}"
         measured = read_part(a.data, work, part, i, pack, target, a.inverse_weights, spectra, label,
                              prepared_fit=a.prepared_fit)
@@ -87,6 +97,17 @@ def view(a, read_forward: bool) -> Path:
 def outputs(a, read_forward: bool) -> None:
     target = view(a, read_forward)
     if read_forward:
+        binding = {
+            "checkpoint": receipt.file_digest(a.forward_weights),
+            "forward_scores": receipt.file_digest(a.rankers / "forward-scores/manifest.json"),
+            "stage2_fit": receipt.file_digest(a.rankers / "fit-stage2/manifest.json"),
+        }
+        manifest = target / "forward-inputs.json"
+        if manifest.exists():
+            if json.loads(manifest.read_text()) != binding:
+                raise ValueError("the forward replay belongs to different scored weights or fitted rankers")
+        else:
+            receipt.write(manifest, binding)
         forward(a, target)
     panel_cpu(a, target, "rank-stage2", *(("--forward",) if read_forward else ()))
     panel_cpu(a, target, "issue")
@@ -100,12 +121,12 @@ def forward(a, work: Path) -> None:
     if not packed.is_file():
         subprocess.run(scoped("scripts.bench.refit_panel_forward", "pack-forward", *opts), cwd=ROOT, check=True)
     staged = json.loads(packed.read_text())["native"]
-    forecast = {"stage2": (round(45 + 1.55 * staged["blocks"]), 2),
-                "readout": (round(45 + 80e-6 * staged["packed_acquisitions"]), 3)}
+    forecast = {"stage2": round(45 + 1.55 * staged["blocks"]),
+                "readout": round(45 + 80e-6 * staged["packed_acquisitions"])}
     uid = os.getuid()
     origins = receipt.file_digest(a.rankers / "forward-scores/manifest.json")["sha256"]
     shortlist = receipt.file_digest(work / "shortlist/complete.json")["sha256"]
-    for phase, (limit, parallel) in forecast.items():
+    for phase, limit in forecast.items():
         if limit > 900:
             raise ValueError(f"{phase} requires smaller held-panel tranches")
         output = work / phase / "complete.json"
@@ -114,13 +135,13 @@ def forward(a, work: Path) -> None:
             raise ValueError(f"{phase} output lacks a corresponding held-panel GPU lease receipt")
         if output.is_file() and booked.is_file() and "leased_gpu_s" in json.loads(booked.read_text()):
             continue
-        command = scoped("scripts.bench.refit_panel_forward", phase, *opts, gpu=True)
+        command = scoped("scripts.bench.refit_panel_forward", phase, *opts, gpu=True, **FORWARD_SCORE)
         if booked.exists():
             job = json.loads(booked.read_text())["job"]
         else:
             label = f"casmi-bench-clean-{a.arm}-{a.start:05d}-{phase}"
             call = ["mlq", "--idempotency-key", f"{label}-{shortlist[:16]}-{origins[:16]}", "submit", "--json",
-                    "--name", label, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
+                    "--name", label, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(GPU_PARALLEL), "--cwd", str(ROOT),
                     "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                     "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])

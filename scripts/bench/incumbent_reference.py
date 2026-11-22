@@ -235,16 +235,18 @@ def test_inputs(test: Path) -> dict:
     return {name: digest(test / name) for name in paths}
 
 
-def load_hits(path: Path, reference: Path, test: Path) -> pl.DataFrame:
+def load_hits(path: Path, reference: Path, test: Path, development: dict | None = None) -> pl.DataFrame:
     """Check that a hit table was computed for these blinded acquisitions and this reference mask."""
     path = path / "analogs.parquet" if path.is_dir() else path
     binding = read_json(path.parent / "manifest.json")
     if binding["reference"] != digest(reference / "manifest.json") or binding["test"] != test_inputs(test):
         raise ValueError("analogue hits belong to a different reference or blinded acquisition set")
+    if binding.get("development") != development:
+        raise ValueError("analogue hits belong to another query role")
     return pl.read_parquet(signed(path, binding["outputs"][path.name]))
 
 
-def search(reference: Path, test: Path, out: Path, workers: int) -> dict:
+def search(reference: Path, test: Path, out: Path, workers: int, development_arm: str | None = None) -> dict:
     from casmi import analogs
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
@@ -261,6 +263,15 @@ def search(reference: Path, test: Path, out: Path, workers: int) -> dict:
     qpath = test / "queries.parquet"
     store = SpectrumStore(test / "spectra_store")
     queries = read_queries(qpath).select("qid", "spectra")
+    selection = {}
+    if development_arm is not None:
+        from incumbent_projection import development_ids
+
+        if test.parents[1].name != development_arm:
+            raise ValueError("the development arm must match the blinded panel")
+        ids, development = development_ids(test.parents[3], development_arm, test)
+        queries = queries.join(ids.to_frame(), on="qid", how="semi", maintain_order="left")
+        selection["development"] = development
     result = analogs.search_analogs(queries, store, index, workers, rows=True,
                                   exclude_index_rows=np.flatnonzero(~usable))
     rows = result["lib_row"].to_numpy()
@@ -269,7 +280,7 @@ def search(reference: Path, test: Path, out: Path, workers: int) -> dict:
     path = out / "analogs.parquet"
     result.write_parquet(path)
     return {"reference": digest(reference / "manifest.json"), "test": test_inputs(test), "results": len(result),
-            "outputs": {path.name: digest(path)}, "adapter": digest(Path(__file__))}
+            "outputs": {path.name: digest(path)}, "adapter": digest(Path(__file__)), **selection}
 
 
 @njit(cache=True, nogil=True)
@@ -376,6 +387,7 @@ def main() -> None:
     analog.add_argument("--reference", type=Path, required=True)
     analog.add_argument("--test", type=Path, required=True)
     analog.add_argument("--workers", type=int, default=8, choices=range(1, 9))
+    analog.add_argument("--development-arm", choices=("enveda-series", "np-series"))
     for phase in (prep, analog):
         phase.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -390,7 +402,7 @@ def main() -> None:
             if args.phase == "prepare":
                 report = prepare(args.data.resolve(), args.supplement and args.supplement.resolve(), staging)
             else:
-                report = search(args.reference.resolve(), args.test.resolve(), staging, args.workers)
+                report = search(args.reference.resolve(), args.test.resolve(), staging, args.workers, args.development_arm)
         report["usage"] = meter.report()
         receipt.write(staging / "manifest.json", report)
         staging.rename(out)

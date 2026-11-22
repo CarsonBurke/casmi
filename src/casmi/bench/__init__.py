@@ -55,7 +55,21 @@ class Bench:
         self.incumbents = tuple(self.manifest.get("incumbents", INCUMBENTS))
         self.roster_scope = self.manifest.get("roster_scope", "archived_shortlist")
         self.rosters = tuple(self.manifest.get("rosters", ("predicted", "all", "truth")))
-        self.queries = pl.read_parquet(path / "queries.parquet")
+        query_file = path / "queries.parquet"
+        self.np_membership = None
+        historical_v3 = False
+        canonical = data / "bench/v3/binding.json"
+        if path.name == "dev" and canonical.is_file():
+            canonical_digest = file_digest(canonical)
+            historical_v3 = canonical_digest in (file_digest(binding_path), packed["inputs"].get("base"))
+        if historical_v3 and file_digest(query_file) != packed["dev"]["outputs"][query_file.name]:
+            raise ValueError("NP membership requires the signed historical query metadata")
+        self.queries = pl.read_parquet(query_file)
+        if historical_v3:
+            from casmi.bench.membership import read
+
+            members, self.np_membership = read(data, self.queries)
+            self.queries = self.queries.with_columns(members)
         self.scan_meta = pl.read_parquet(path / "scans.parquet")
         self.formulas = pl.read_parquet(path / "formulas.parquet")["formula"].to_numpy()
         self.query_off = self._array("query_off")
