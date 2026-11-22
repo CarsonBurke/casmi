@@ -29595,7 +29595,7 @@ If prediction 1 fails, the CUDA learner is a different model, and the lab stays 
     dataset.
   - *Off-path cuts*: 8 deferred imports read and recorded as off-path in OFF_PATH, each named by its function.
   - *Latent failures outside the closures*: writer 3 of 307 modules, the inverse snapshot 59 of 374.
-- **e2e 22744 (registered before it runs).** The mirror venv, 16 molecules, cold compile caches, all four restaged
+- **e2e 22746 (registered before it runs; 22744 failed before the kernel started: no user bus in the job's environment).** The mirror venv, 16 molecules, cold compile caches, all four restaged
   mounts. Pass criteria:
   - the submission is written;
   - every stage is reached: omni serve and the channel join, the S2o-nbL rerank, the writer's slot_fill stage, and
