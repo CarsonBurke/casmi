@@ -39,6 +39,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from packaging.utils import canonicalize_name
@@ -222,6 +224,21 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
     return skew
 
 
+@contextmanager
+def hold_venv() -> Iterator[None]:
+    """Hold the mirror venv for the whole check, as `local_e2e.sh` holds it for a run (the same `VENV.lock`): its
+    `kaggle_env.sh` sync would otherwise undo, mid-run, the wheels and runtime a running e2e kernel installed into
+    it, and a run's install would change the interpreter this checks under."""
+    VENV.parent.mkdir(parents=True, exist_ok=True)
+    with Path(f"{VENV}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"preflight: waiting for {VENV} (in use by another run)", file=sys.stderr, flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def unpacked(python: str, runtime: Path, verify) -> Path:
     """`runtime`'s wheels unpacked --no-deps, once per release: 2.9 GB of wheels take minutes to unpack, and every
     preflight of a bundle reads the same ones. Keyed by the digest of its receipts, which are checked first, so a
@@ -263,6 +280,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("datasets", nargs="+", type=Path)
     datasets = [d.resolve() for d in ap.parse_args().datasets]
+    with hold_venv():
+        check(datasets)
+
+
+def check(datasets: list[Path]) -> None:
     assets = next((d for d in datasets if (d / "casmi-assets.json").is_file()), None)
     if assets is None:
         sys.exit("pass the staged assets too: their wheels are what the kernel installs")
