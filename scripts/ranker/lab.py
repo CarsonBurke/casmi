@@ -980,8 +980,10 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         if bin_only:
             return None, None
         # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
-        # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
-        # run, prof/profile_cuda.json), so one path for all.
+        # make-fast), so one path for all. CUDA training is not deterministic run to run: float-atomic histograms
+        # move leaf values by ~1e-7 relative from the first tree, near-tied splits then flip, and two fits of the same
+        # binary differ by up to 1.4 at 50 rounds on one fold and 3e-5 on another (ABLATIONS, the per-fold CUDA fit).
+        # So the in-memory-against-reload gap (.11 at 50 rounds, prof/profile_cuda.json) is within that noise.
         ds = lgb.Dataset(str(path), params=params).construct()
         assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
         ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
