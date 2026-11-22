@@ -1,7 +1,7 @@
 """The density detection floor (`casmi.forward.kinetics.Acquisition`'s `floor="density"`, `OmniConfig.floor`): the
-floor and detection scale as piecewise-linear functions of log2 of a spectrum's peak count, reading no domain; their
-warm start from a domain-table checkpoint (`load_kinetics` seeds them, drops the domain rows, marks them fresh); and
-the domain bit's own dropout rate (`OConfig.drop_domain`). CPU only."""
+domain row plus offsets piecewise linear in log2 of a spectrum's peak count; a domain-table checkpoint loads as the
+same function (`load_kinetics`: the offsets fresh at zero); a run recorded before the field resumes; and the domain
+bit's own dropout rate (`OConfig.drop_domain`). CPU only."""
 
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.data.domains import DOMAINS
-from casmi.forward.kinetics import DENSITY_KNOTS, Acquisition
+from casmi.forward.kinetics import Acquisition
 from casmi.spectra import MAX_CE_VALUES
 
 ADDUCTS = ("[M+H]+", "[M-H]-")
@@ -31,8 +30,8 @@ def density(seed: int = 0) -> Acquisition:
     torch.manual_seed(seed)
     a = Acquisition(ADDUCTS, floor="density")
     with torch.no_grad():
-        a.floor_density.normal_()
-        a.detect_density.normal_()
+        for p in (a.floor, a.log_detect, a.floor_density, a.detect_density):
+            p.normal_()
     return a
 
 
@@ -50,53 +49,40 @@ def test_density_weights_are_hats_over_log2_counts():
     assert (w[5] > 0).sum() == 2 and w[5, 8] > 0 and w[5, 9] > 0
 
 
-def test_the_density_floor_reads_the_count_and_the_cut_never_the_domain():
+def test_the_density_floor_is_the_domain_row_plus_the_counts_offset():
     a = density()
-    peaks = torch.tensor([5, 40, 128, 400])
+    peaks, dom = torch.tensor([5, 40, 128, 400]), torch.tensor([0, 1, 2, 3])
     cut = torch.tensor([False, False, True, True])
-    terms = a(batch(peaks, [0, 1, 2, 3]), cut, peaks)
-    other = a(batch(peaks, [3, 0, 1, 1]), cut, peaks)
-    assert torch.equal(terms.floor_shift, other.floor_shift) and torch.equal(terms.log_detect, other.log_detect)
-    assert not torch.equal(terms.u1, other.u1)  # the rest of the acquisition still reads it
+    terms = a(batch(peaks, dom), cut, peaks)
     w = a.density_weights(peaks)
-    want = (w * a.floor_density[cut.long()]).sum(-1)
-    torch.testing.assert_close(terms.floor_shift, want)
-    torch.testing.assert_close(terms.log_detect, w @ a.detect_density)
+    row = a.floor[dom, cut.long()]
+    torch.testing.assert_close(terms.floor_shift, row + (w * a.floor_density[cut.long()]).sum(-1))
+    torch.testing.assert_close(terms.log_detect, a.log_detect[dom] + w @ a.detect_density)
     # Without the raw counts it reads the kept ones (u_peaks, capped at 128 here): 400 reads as 128.
-    kept = a(batch(peaks, [0, 1, 2, 3]), cut)
-    assert torch.equal(kept.floor_shift[:3], terms.floor_shift[:3]) and kept.floor_shift[3] == terms.floor_shift[2]
+    kept = a(batch(peaks, dom), cut)
+    torch.testing.assert_close(kept.floor_shift[3] - a.floor[3, 1], terms.floor_shift[2] - a.floor[2, 1])
     terms.floor_shift.sum().backward()
-    assert a.floor_density.grad.abs().sum() > 0 and not hasattr(a, "floor") and not hasattr(a, "log_detect")
+    assert a.floor_density.grad.abs().sum() > 0 and a.floor.grad.abs().sum() > 0
 
 
-def test_the_domain_floor_is_rung_2s():
+def test_at_zero_offsets_the_density_floor_is_rung_2s():
     torch.manual_seed(0)
-    a = Acquisition(ADDUCTS)
+    plain = Acquisition(ADDUCTS)
     with torch.no_grad():
-        a.floor.normal_()
-        a.log_detect.normal_()
-    peaks, dom = torch.tensor([5, 128]), torch.tensor([1, 2])
-    t = a(batch(peaks, dom), None, torch.tensor([7, 900]))  # the count does not matter here; u_peaks' cut does
-    torch.testing.assert_close(t.floor_shift, torch.stack([a.floor[1, 0], a.floor[2, 1]]))
-    torch.testing.assert_close(t.log_detect, a.log_detect[dom])
-    with pytest.raises(ValueError, match="seeds the density"):
-        a.seed_density(a.floor, a.log_detect)
+        plain.floor.normal_()
+        plain.log_detect.normal_()
+    grown = Acquisition(ADDUCTS, floor="density")
+    missing, unexpected = grown.load_state_dict(plain.state_dict(), strict=False)
+    assert sorted(missing) == ["detect_density", "floor_density"] and not unexpected
+    peaks, dom = torch.tensor([5, 128, 900]), torch.tensor([1, 2, 0])
+    for p in (None, torch.tensor([7, 300, 900])):  # the domain form reads no count
+        x, y = plain(batch(peaks, dom), None, p), grown(batch(peaks, dom), None, p)
+        assert torch.equal(x.floor_shift, y.floor_shift) and torch.equal(x.log_detect, y.log_detect)
     with pytest.raises(ValueError, match="floor in"):
         Acquisition(ADDUCTS, floor="peaks")
 
 
-def test_seed_density_is_the_domain_mean_at_every_knot():
-    a = density()
-    floor, detect = torch.randn(len(DOMAINS), 2), torch.randn(len(DOMAINS))
-    a.seed_density(floor, detect)
-    for c in (0, 1):
-        torch.testing.assert_close(a.floor_density[c], floor[:, c].mean().expand(DENSITY_KNOTS))
-    torch.testing.assert_close(a.detect_density, detect.mean().expand(DENSITY_KNOTS))
-    t = a(batch(torch.tensor([3, 300]), [0, 1]), torch.tensor([False, True]), torch.tensor([3, 300]))
-    torch.testing.assert_close(t.floor_shift, floor.mean(0))
-
-
-def test_load_kinetics_seeds_the_density_floor_and_loads_the_rest(tmp_path):
+def test_load_kinetics_leaves_the_offsets_fresh_and_loads_the_rest(tmp_path):
     from test_omni_train import _kin_checkpoint
 
     from casmi.forward.model import ForwardConfig
@@ -109,23 +95,28 @@ def test_load_kinetics_seeds_the_density_floor_and_loads_the_rest(tmp_path):
     src = _kin_checkpoint(path, cfg, ADDUCTS)
     torch.manual_seed(0)
     net = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=ADDUCTS, prior="none", query=True, floor="density"))
-    assert net.query.domain_keep.tolist().count(0.0) == 1
     rec = load_kinetics(net, path)
-    assert {"acquisition.floor", "acquisition.log_detect"} <= set(rec["dropped"])
     assert sorted(rec["fresh"]) == ["emission.acquisition.detect_density", "emission.acquisition.floor_density"]
+    assert not any(k.startswith("acquisition.") and "lib" not in k for k in rec["dropped"])
     acq, ref = net.emission.acquisition, src.emission.acquisition
-    torch.testing.assert_close(acq.floor_density, ref.floor.mean(0)[:, None].expand(2, DENSITY_KNOTS))
-    torch.testing.assert_close(acq.detect_density, ref.log_detect.mean().expand(DENSITY_KNOTS))
-    for k, t in acq.state_dict().items():
-        if k not in ("floor_density", "detect_density"):
-            assert torch.equal(t, ref.state_dict()[k]), k
-    ck = torch.load(path, weights_only=False)
-    torch.save({**ck, "model": {k: t for k, t in ck["model"].items() if k != "f.acquisition.log_detect"}},
-               tmp_path / "bad.pt")
-    with pytest.raises(ValueError, match="seeds from the domain rows"):
-        load_kinetics(net, tmp_path / "bad.pt")
+    assert not acq.floor_density.any() and not acq.detect_density.any()
+    for k, t in ref.state_dict().items():
+        assert torch.equal(acq.state_dict()[k], t), k
     with pytest.raises(ValueError, match="floor in"):
         OmniConfig(cfg, floor="density")  # the pair emission has no detection floor
+
+
+def test_a_run_recorded_before_a_network_field_resumes_at_its_default():
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig
+    from casmi.omni.train import _omni_record, recorded_omni
+
+    oc = OmniConfig(ForwardConfig(d_model=64, n_layers=2, n_heads=4, n_adducts=2, noise_gate="peak"),
+                    emission="kinetics", adducts=ADDUCTS)
+    old = {k: v for k, v in _omni_record(oc).items() if k != "floor"}
+    assert recorded_omni(old) == _omni_record(oc)
+    assert recorded_omni(old | {"floor": "density"}) != _omni_record(oc)
+    assert recorded_omni(old | {"gone": 1}) != _omni_record(oc)  # a removed field still differs
 
 
 def test_drop_domain_raises_the_domain_bit_alone():

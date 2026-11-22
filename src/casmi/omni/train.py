@@ -88,7 +88,7 @@ import math
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import MISSING, asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -550,9 +550,7 @@ KIN_LIBRARY = ("cond.lib.", "acquisition.r_lib", "acquisition.log_t_lib")
 # The model config fields a rung 2 kinetics network may differ in: the library (it reads one) and the head and its
 # adducts (`OmniConfig` carries them; checked against it apart).
 KIN_FIELDS = frozenset({"library", "head", "adducts"})
-# The acquisition's detection floor keys, per domain (rung 2's) and by peak count (`OmniConfig.floor` "density"), in
-# the emission's state (`Acquisition.seed_density`'s argument order for the first).
-DOMAIN_FLOOR = ("acquisition.floor", "acquisition.log_detect")
+# The density floor's offsets (`OmniConfig.floor`), in the emission's state: what no rung 2 checkpoint holds.
 DENSITY_FLOOR = ("acquisition.floor_density", "acquisition.detect_density")
 
 
@@ -648,9 +646,9 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     acquisition, the ppm offset and widths, and with Q off its own gate) into E. Dropped: the library's weights
     (`KIN_LIBRARY`) and, with Q on, the checkpoint's gate (`cond.*`, `peak_noise.*`: Q's replaces it). Any other key,
     a part's key the checkpoint lacks, or a checkpoint of another trunk, head or adduct vocabulary is an error. Q,
-    R and the prior keep their draws. Under the density floor (`OmniConfig.floor`) the acquisition's domain rows
-    (`DOMAIN_FLOOR`) load nowhere: they seed its density tables (`Acquisition.seed_density`), which are fresh. Returns
-    the record: what loaded into which part, what was dropped, what is fresh."""
+    R and the prior keep their draws. The density floor's offsets (`OmniConfig.floor`, `DENSITY_FLOOR`) keep their
+    zeros (fresh: the checkpoint's floor exactly). Returns the record: what loaded into which part, what was dropped,
+    what is fresh."""
     ck = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
     theirs, mine = recorded_model(ck["model_config"], type(net.cfg.model)), asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
@@ -669,16 +667,12 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     if sum(map(len, owned.values())) != len(set().union(*owned.values())):
         raise AssertionError("S's and E's keys overlap: the mapping would be ambiguous")
     gate = ("cond.", "peak_noise.") if net.cfg.query else ()
-    # The density floor (`OmniConfig.floor`) replaces the domain rows: they seed its tables, and load nowhere.
-    density = net.cfg.emission == "kinetics" and net.cfg.floor == "density"
-    rows = set(DOMAIN_FLOOR) if density else set()
     dropped = sorted(set(state) - set().union(*owned.values()))
-    if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate) and k not in rows]:
+    if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate)]:
         raise ValueError(f"{path}: keys of no part: {stray[:5]}")
-    if missing := sorted(rows - set(state)):
-        raise ValueError(f"{path}: the density floor seeds from the domain rows, and the checkpoint lacks {missing}")
     fresh = {pre + n for _, (pre, m) in parts.items() for n in fresh_attn_res(m)} if grown else set()
-    fresh |= set(DENSITY_FLOOR) if density else set()
+    if net.cfg.emission == "kinetics" and net.cfg.floor == "density":  # its offsets: zeros, the checkpoint's floor
+        fresh |= set(DENSITY_FLOOR)
     for name, (pre, m) in parts.items():
         if missing := sorted(owned[name] - set(state) - fresh):
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
@@ -686,8 +680,6 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
             raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
         # Non-strict for the fresh keys alone: every other key of the part is in the state (`missing` above).
         m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
-    if density:
-        net.emission.acquisition.seed_density(*(state[k] for k in DOMAIN_FLOOR))
     names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
             "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
@@ -2098,7 +2090,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"
         assert (recorded_model(run_cfg["model"], type(inp.model_cfg)) == asdict(inp.model_cfg)
-                and run_cfg["omni"] == _omni_record(inp.omni_cfg)), \
+                and recorded_omni(run_cfg["omni"]) == _omni_record(inp.omni_cfg)), \
             "a resumed run keeps its network"
     else:
         (out / "reads").mkdir(parents=True)
@@ -2607,6 +2599,12 @@ def matching_weight(cfg: OConfig, alpha_steps: list[int]) -> dict | None:
     n = sum(alpha_steps)
     return {"steps": {str(a): k for a, k in zip(cfg.alphas, alpha_steps, strict=True)}, "combined_steps": n,
             "zero_share": sum(k for a, k in zip(cfg.alphas, alpha_steps, strict=True) if a == 0) / max(n, 1)}
+
+
+def recorded_omni(rec: dict) -> dict:
+    """A run's recorded `OmniConfig` (`_omni_record`'s) with any field newer than the record at its default: the run
+    had it. A field the record holds that today's config lacks stays, and differs."""
+    return {f.name: f.default for f in fields(OmniConfig) if f.name != "model" and f.default is not MISSING} | rec
 
 
 def _omni_record(oc: OmniConfig) -> dict:

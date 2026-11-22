@@ -315,12 +315,13 @@ class Acquisition(nn.Module):
     adduct, never per library (rung 2's r(x) and transmissions read one); small tables read through one-hot products (`lookup`). `max_peaks`: the packing's peak cut (a
     spectrum holding that many peaks was cut, and its floor is the cut's, not the instrument's).
 
-    `floor`: what the detection floor and scale are a function of. "domain" (rung 2's): a table row per domain
-    (`floor` [domain, cut], `log_detect`). "density": of the spectrum's peak count alone, piecewise linear in
-    log2 of it over `DENSITY_KNOTS` (`floor_density` [cut, knot], `detect_density`), flat past the last knot, with
-    no domain row: how deep a spectrum was read shows in how many peaks it kept, and a domain's row is its training
-    spectra's average depth, which a spectrum of another depth in that domain (or of an unseen acquisition) does
-    not share. `seed_density` starts it from a domain-table checkpoint."""
+    `floor`: the detection floor's and scale's form. "domain" (rung 2's): a table row per domain (`floor` [domain,
+    cut], `log_detect`). "density": that row plus a function of the spectrum's peak count, piecewise linear in log2
+    of it over `DENSITY_KNOTS` (`floor_density` [cut, knot], `detect_density`), flat past the last knot, and zero at
+    its initialisation (a domain-table checkpoint loads as the same function). How deep a spectrum was read shows in
+    how many peaks it kept, and a domain's row holds only its training spectra's average depth. With the row there,
+    the curve is fitted from depth variation within domains, not from the depth differences between them (cut
+    spectra are mostly one instrument's), so it does not relearn the domain."""
 
     def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS, floor: str = "domain"):
         super().__init__()
@@ -349,12 +350,11 @@ class Acquisition(nn.Module):
         self.tau_slope = nn.Parameter(torch.zeros(D, RHO_KNOTS))
         self.precursor = nn.Parameter(torch.zeros(D, C))
         self.precursor_slope = nn.Parameter(torch.zeros(D, C))
-        if floor == "domain":
-            self.floor = nn.Parameter(torch.zeros(D, 2))  # log floor over the weakest kept peak's weight; [domain, cut]
-            self.log_detect = nn.Parameter(torch.full((D,), math.log(0.5)))
-        else:
+        self.floor = nn.Parameter(torch.zeros(D, 2))  # log floor over the weakest kept peak's weight; [domain, cut]
+        self.log_detect = nn.Parameter(torch.full((D,), math.log(0.5)))
+        if floor == "density":  # offsets of the domain row by peak count, zero at the start
             self.floor_density = nn.Parameter(torch.zeros(2, DENSITY_KNOTS))  # [cut, knot]
-            self.detect_density = nn.Parameter(torch.full((DENSITY_KNOTS,), math.log(0.5)))
+            self.detect_density = nn.Parameter(torch.zeros(DENSITY_KNOTS))
             self.register_buffer("density_knots", torch.arange(DENSITY_KNOTS, dtype=torch.float32), persistent=False)
         self.log_t_domain = nn.Parameter(torch.zeros(D, 2))  # log transmission of precursor orders 1, 2
 
@@ -404,27 +404,20 @@ class Acquisition(nn.Module):
         return F.relu(1 - (d[:, None] - self.density_knots).abs())
 
     def detection(self, dom: torch.Tensor, cut: torch.Tensor, peaks: torch.Tensor):
-        """(floor_shift, log_detect) per spectrum (S,): by its domain's row or by its peak count (`floor`)."""
+        """(floor_shift, log_detect) per spectrum (S,): its domain's row, plus with `floor` "density" the offset its
+        peak count reads."""
+        floor_shift, log_detect = lookup(self.floor.view(-1), dom * 2 + cut), lookup(self.log_detect, dom)
         if self.floor_by == "domain":
-            return lookup(self.floor.view(-1), dom * 2 + cut), lookup(self.log_detect, dom)
+            return floor_shift, log_detect
         w = self.density_weights(peaks)
-        return (w * lookup(self.floor_density, cut)).sum(-1), w @ self.detect_density
-
-    @torch.no_grad()
-    def seed_density(self, floor: torch.Tensor, log_detect: torch.Tensor) -> None:
-        """Every knot of the density tables at a domain-table checkpoint's mean over domains (`floor` (D, 2) [domain,
-        cut], `log_detect` (D,)): a level start, which the run's spectra then shape by their counts."""
-        if self.floor_by != "density":
-            raise ValueError("seed_density seeds the density tables (floor 'density')")
-        self.floor_density.copy_(floor.to(self.floor_density).mean(0)[:, None].expand_as(self.floor_density))
-        self.detect_density.fill_(log_detect.to(self.detect_density).mean())
+        return floor_shift + (w * lookup(self.floor_density, cut)).sum(-1), log_detect + w @ self.detect_density
 
     def forward(self, b: dict[str, torch.Tensor], cut: torch.Tensor | None = None,
                 peaks: torch.Tensor | None = None) -> SpectrumTerms:
         """The `SpectrumTerms` of a ragged batch's distinct spectra (its `u_*` fields), float32 under any autocast.
         `cut` (Su,) bool: whether each spectrum lost peaks to the packing's cut (its floor is then the cut's), where
         the batch knows it (omni's s_raw_peaks > s_peaks); None: a spectrum holding `max_peaks` peaks was cut.
-        `peaks` (Su,): each spectrum's peak count before any cut, which the density floor reads (omni's
+        `peaks` (Su,): each spectrum's peak count before any cut, which the density offsets read (omni's
         s_raw_peaks); None: its kept peaks (u_peaks)."""
         with torch.autocast(b["u_pmz"].device.type, enabled=False):
             ua, dom = b["u_adduct"], b["u_domain"]

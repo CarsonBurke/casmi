@@ -76,7 +76,6 @@ ROTARY_PERIODS = (5e-3, 2000.0)  # Da: the shortest separates 13C (1.00336) from
 PHASE_MASSES = 8192  # integer masses the phase table holds (m/z beyond: clamped, never in this data)
 RHO_INIT = 3.0  # the rho logit's initial value: rho = .953 for every spectrum
 SPEC_OUT = 1 + 1 + R_DIM + 1 + 1  # du1, du2, dr, floor_shift, rho logit
-FLOOR_OUT = 2 + R_DIM  # floor_shift's column
 DOMAIN_UNKNOWN = DOMAINS.index("unknown")
 
 
@@ -244,10 +243,9 @@ class QueryBlock(nn.Module):
 class Query(nn.Module):
     """Q (module docstring). d: token width; layers: `QueryBlock`s; d_z: the latent; d_q: the per-peak state q_p (0: none,
     where neither R nor G reads it, so no projection goes untrained); n_adducts: the adduct vocabulary (s_adduct's); heads: attention heads (head width d / heads, at least 16 for
-    flex attention, rotary pairs a quarter of it); fixed_floor: the per-domain offset of floor_shift held at 0 (the
-    acquisition's floor reads no domain: `casmi.forward.kinetics.Acquisition`'s density form)."""
+    flex attention, rotary pairs a quarter of it)."""
 
-    def __init__(self, d: int, layers: int, d_z: int, d_q: int, n_adducts: int, heads: int, fixed_floor: bool = False):
+    def __init__(self, d: int, layers: int, d_z: int, d_q: int, n_adducts: int, heads: int):
         super().__init__()
         if d % heads or d // heads < 16 or (d // heads) % 4:
             raise ValueError("Q's head width d / heads must be a multiple of 4 and at least 16")
@@ -270,10 +268,6 @@ class Query(nn.Module):
         self.state_out = nn.Linear(d, d_q) if d_q else None
         self.domain_out = nn.Embedding(len(DOMAINS), SPEC_OUT)  # the calibration heads' per-domain offsets
         nn.init.zeros_(self.domain_out.weight)
-        keep = torch.ones(SPEC_OUT)
-        if fixed_floor:
-            keep[FLOOR_OUT] = 0.0
-        self.register_buffer("domain_keep", keep, persistent=False)
         nn.init.zeros_(self.spec_out.weight)
         nn.init.zeros_(self.spec_out.bias)
         nn.init.constant_(self.spec_out.bias[-1], RHO_INIT)
@@ -354,11 +348,11 @@ class Query(nn.Module):
         mean = torch.zeros(shape.queries, self.d, device=h.device).index_add(0, qi, tok * sv[:, None].float())
         mean = mean / cnt.clamp(min=1)[:, None]
         z = torch.where((cnt > 0)[:, None], self.z_out(mean), 0.0)
-        so = self.spec_out(torch.cat([tok, z[qi]], -1)) + self.domain_out(dom) * self.domain_keep
+        so = self.spec_out(torch.cat([tok, z[qi]], -1)) + self.domain_out(dom)
         so = torch.where(sv[:, None], so, 0.0)
         raw = self.gate_out(pk).squeeze(-1)
         gate = NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
-        return QueryOut(z=z, du1=so[:, 0], du2=so[:, 1], dr=so[:, 2 : 2 + R_DIM], floor_shift=so[:, FLOOR_OUT],
+        return QueryOut(z=z, du1=so[:, 0], du2=so[:, 1], dr=so[:, 2 : 2 + R_DIM], floor_shift=so[:, 2 + R_DIM],
                         log_rho=torch.where(sv, F.logsigmoid(so[:, -1]), 0.0),
                         gate=torch.where(pv, gate, PEAK_NOISE_INIT),
                         state=None if self.state_out is None else torch.where(pv[:, None], self.state_out(pk), 0.0),

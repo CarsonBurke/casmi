@@ -94,8 +94,8 @@ class OmniConfig:
     inverse: bool = False  # J, the inverse channel (`casmi.omni.inverse`): added to R's per-cell term; needs Q
     inverse_grad: bool = False  # J reads S's molecule states with their gradient (an arm; C1)
     adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
-    # The kinetics acquisition's detection floor and scale: per domain, or of the peak count alone ("density", no
-    # domain row anywhere in the floor: Q's per-domain offset of it is held at 0 too; `Acquisition`).
+    # The kinetics acquisition's detection floor and scale: per domain, or per domain plus an offset by the raw peak
+    # count ("density", `casmi.forward.kinetics.Acquisition`).
     floor: str = "domain"
     d_row: int = 128
     d_psi: int = 32
@@ -194,8 +194,7 @@ class OmniModel(nn.Module):
         self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout, None if cfg.query else cfg.model,
                                 None, cfg.floor) if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
-                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads,
-                            cfg.floor == "density")
+                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
                               cfg.readout_list)
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)
