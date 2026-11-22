@@ -571,10 +571,10 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     os_, on_ = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(nll_shape))
     norms = GradNorms.of(omni, ps)  # per-step norm rows beside the totals: the step stays KStep's bitwise
     oa = OmniStep(compile_static(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
-                  [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, Totals(dev, norms, 8),
+                  [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8),
                   warmup=1)
     ob = OmniStep(compile_static(OmniLoss(omni, on_, 4)), [("core", sets["core"], params["core"])], [o_emas["core"]],
-                  StaticBatch(on_, dev), 3.0, 3.0, o_alpha, Totals(dev, norms, 8), warmup=1,
+                  StaticBatch(on_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8), warmup=1,
                   pool=lambda: oa.graph_pool())
 
     for i in range(6):

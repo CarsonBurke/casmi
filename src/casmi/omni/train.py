@@ -879,7 +879,7 @@ class OmniStep(GraphedStep):
     no likelihood term) over `nll_per`."""
 
     def __init__(self, fwd, sets: list[tuple[str, list, list]], emas: list[EMA], batch: StaticBatch, nll_per: float,
-                 units_per: float, alpha: torch.Tensor, qce_weight: float = 1.0, totals: Totals | None = None,
+                 units_per: float, alpha: torch.Tensor, *, qce_weight: float = 1.0, totals: Totals | None = None,
                  pool=lambda: None, max_grad_norm: float = 1.0, warmup: int = 3,
                  gauge_weight: torch.Tensor | None = None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, warmup, pool)
@@ -978,7 +978,7 @@ class GradCosine(GraphedStep):
     """The cosine between the NLL's and the matching loss's (CE + qce_weight QCE) gradients on the core
     parameters, on a batch, without a step (`cos`: cosine, |g_nll|, |g_match|), as rung 1's."""
 
-    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float,
+    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float, *,
                  qce_weight: float = 1.0, pool=lambda: None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, 2, pool)
         self.nll_terms = nll_terms
@@ -1752,10 +1752,12 @@ class Run:
             fwd = compile_counted(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
-            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha, cfg.qce_weight,
-                            self.totals, self.pool, gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
-            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch, cfg.qce_weight,
-                               self.pool, nll_terms(cfg)) if shape.units and cfg.diag_every else None)
+            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
+                            qce_weight=cfg.qce_weight, totals=self.totals, pool=self.pool,
+                            gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
+            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch,
+                               qce_weight=cfg.qce_weight, pool=self.pool, nll_terms=nll_terms(cfg))
+                    if shape.units and cfg.diag_every else None)
             self.graphs[key] = (step, diag)
         return self.graphs[key]
 
@@ -2627,7 +2629,7 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
             sets = step_sets(run.param_sets, run.opt_sets, shapes[b])
             steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits), sets, [run.emas[s] for s, _, _ in sets],
                                 StaticBatch(shapes[b], run.device), plan.nll_per_batch, plan.units_per_batch,
-                                run.alpha, cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
+                                run.alpha, qce_weight=cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
         return steps[b]
 
     batches = list(odata.OmniStepBatches(plan, run.collates(shapes), start, stop, with_rank))
