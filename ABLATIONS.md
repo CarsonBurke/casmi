@@ -23266,6 +23266,11 @@ domains in use moved (4 of 8).
 scalars at about 10x the shared rate, with no weight decay. Its effect on ranking is unknown. Register it with the
 next trunk run (AttnRes control). The grad clip at 1.0 that fires every window (pre-clip 1.8-7.2 on omni-kin2) is a
 separate question: m1 logs grad_norm 3.6-11 pre-clip.
+**Built** (5278432e): `--fast-params emission.acquisition.log_t_domain,emission.acquisition.floor,emission.acquisition.log_detect`
+`--fast-lr-mult 10` gives the named parameters AdamW groups of their own at 10x the rate they would have had (a
+loaded one's warm rate). They are already undecayed: none is a Linear weight. Only the three LR-limited scalars,
+not the whole acquisition: log_sigma_*, t0, beta2 and gamma were not LR-limited.
+
 ### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only
 
 No Kaggle action was taken. Scripts: `scripts/kaggle/lb_power.py` (power, transfer, candidates, probes) and
