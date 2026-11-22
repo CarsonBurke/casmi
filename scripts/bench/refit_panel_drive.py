@@ -17,6 +17,7 @@ from scripts.bench.refit_evidence_run import (
     GPU_PARALLEL,
     REFIT_PRIORITY,
     ROOT,
+    follow,
     read_part,
     scoped,
     stage,
@@ -147,7 +148,7 @@ def forward(a, work: Path) -> None:
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             receipt.write(booked, {"job": job, "limit_s": limit})
         if not output.is_file():
-            finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+            finished = follow(job)
             raw = work / "stage2/peaks/complete.json"
             if not output.is_file() and phase == "stage2" and raw.is_file():
                 recovery = scoped("scripts.bench.refit_panel_forward", phase, *opts)

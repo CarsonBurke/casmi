@@ -13,7 +13,7 @@ from casmi import receipt
 from casmi.cache import locked
 from casmi.forward.refit import lease_command
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import FORWARD_SCORE, GPU_PARALLEL, REFIT_PRIORITY, ROOT, scoped, stage
+from scripts.bench.refit_evidence_run import FORWARD_SCORE, GPU_PARALLEL, REFIT_PRIORITY, ROOT, follow, scoped, stage
 
 TERMINAL = {"completed", "culled"}
 
@@ -46,7 +46,7 @@ def fit_forward(a, history: Path) -> float:
         elif total >= a.fit_budget * 60:
             raise RuntimeError(f"forward fitting reached its review threshold at {total / 60:.2f} GPU-min")
         job = booked(record, lease_command(a.prepared, a.run, number, REFIT_PRIORITY, a.resident))
-        subprocess.run(["mlq", "follow", str(job)], check=False)
+        follow(job)
         resource = a.run / "leases" / f"{number:03d}.json"
         after = json.loads(status.read_text()) if status.exists() else {}
         valid = resource.is_file() and after.get("status") in (TERMINAL | {"paused"})
@@ -81,7 +81,7 @@ def donor_phase(a, history: Path, phase: str, output: Path, limit: int, parallel
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
     job = booked(record, args)
     if not output.exists():
-        result = subprocess.run(["mlq", "follow", str(job)], check=False)
+        result = follow(job)
         raw = a.work / "forward-peaks/peaks/complete.json"
         if phase == "peaks" and not output.exists() and raw.is_file():
             recovery = scoped("scripts.bench.refit_forward_scores", phase, *common)

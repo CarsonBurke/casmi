@@ -21,7 +21,7 @@ from scripts.bench.refit_catalogue_inverse import (
     strict_regime,
     terminal_fit,
 )
-from scripts.bench.refit_evidence_run import INVERSE_READ, REFIT_PRIORITY, ROOT, scoped, stage
+from scripts.bench.refit_evidence_run import INVERSE_READ, REFIT_PRIORITY, ROOT, follow, scoped, stage
 from scripts.bench.refit_reference import checked
 
 
@@ -160,7 +160,7 @@ def driver(a) -> None:
             scheduled = {"job": job, "bindings": bindings, "pair_count": cells, "time_limit_s": limit,
                          "estimated_s": estimate}
             receipt.write(journal, scheduled)
-        subprocess.run(["mlq", "follow", str(job)], check=False)
+        follow(job)
         measured = lease_receipt(job)
         receipt.write(journal, scheduled | measured)
         if not all(valid(i) for i in indices):

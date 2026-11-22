@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REFIT_PRIORITY = 2
 # GPU leases are admitted by gpuscope on declared host memory and VRAM, so mlq's job count is only a backstop.
 GPU_PARALLEL = 8
+LIVE = {"queued", "held", "running"}
 GPUSCOPE = ROOT.parents[1] / "scripts/host/gpuscope"
 # Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
 INVERSE_READ = {"memory_max": "2800M", "vram": 10}
@@ -66,6 +68,17 @@ def stage(command: list[str], out: Path) -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
 
+def follow(job: int) -> subprocess.CompletedProcess:
+    """`mlq follow` until the job is terminal. A daemon restart ends a subscription with an error while the job lives
+    on, so an exit is believed only once `mlq show` reports a terminal state."""
+    while True:
+        finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+        shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
+        if shown.returncode == 0 and json.loads(shown.stdout)["state"] not in LIVE:
+            return finished
+        time.sleep(10)
+
+
 def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path,
               spectra: Path | None = None, label: str | None = None, *,
               prepared_fit: Path | None = None, max_parallel_runs: int = GPU_PARALLEL,
@@ -108,7 +121,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         receipt.write(record, {"part": part, "job": job, "limit_s": bound, "runtime": runtime})
     completed = out / "manifest.json"
     if not completed.exists():
-        finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+        finished = follow(job)
         if not completed.exists():
             finished.check_returncode()
             raise RuntimeError(f"job {job} exited before publishing signed inverse scores")
@@ -118,7 +131,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         raise ValueError(f"inverse job {job} published an unexpected score manifest: {completed}")
     measured = lease_receipt(job)
     if measured["job_state"] == "running":
-        subprocess.run(["mlq", "follow", str(job)], check=False)
+        follow(job)
         measured = lease_receipt(job)
     if receipt.file_digest(out / "inverse.parquet") != actual["outputs"]["inverse.parquet"]:
         raise ValueError(f"inverse job {job} published a damaged score parquet: {out}")
