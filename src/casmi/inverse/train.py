@@ -21,8 +21,10 @@ step runs, so no loader processes are involved:
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import math
+import os
 import sys
 import time
 import uuid
@@ -1395,6 +1397,31 @@ def run_config(argv: list[str] | None = None) -> tuple[InverseTrainConfig, dict 
     return cfg, evaluated
 
 
+STALL_DUMP = "CASMI_STALL_DUMP"
+_stall_seconds = 0.0  # while `watching_stalls`: the period of its dumps; 0: off
+
+
+@contextmanager
+def watching_stalls():
+    """Dump every thread's stack to stderr when the run makes no progress (`progress`) for `CASMI_STALL_DUMP`
+    seconds, and again each period while the stall lasts. Default 600 under mlq (MLQ_JOB_ID set), else off; 0: off.
+    A stalled job then names its own wait in its log, where py-spy cannot attach."""
+    global _stall_seconds
+    _stall_seconds = float(os.environ.get(STALL_DUMP, "600" if "MLQ_JOB_ID" in os.environ else "0"))
+    progress()
+    try:
+        yield
+    finally:
+        _stall_seconds = 0.0
+        faulthandler.cancel_dump_traceback_later()
+
+
+def progress() -> None:
+    """Restart the stall clock of `watching_stalls` (a no-op outside it)."""
+    if _stall_seconds > 0:
+        faulthandler.dump_traceback_later(_stall_seconds, repeat=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg, evaluated = run_config(argv)
@@ -1584,7 +1611,10 @@ def main(argv: list[str] | None = None) -> None:
           f"{total} total; {shape}", flush=True)
 
     def evaluate() -> dict[str, float]:
-        return validate(eval_forward, model.scale().item())
+        progress()
+        metrics = validate(eval_forward, model.scale().item())
+        progress()
+        return metrics
 
     def pause(message: str) -> None:
         checkpointer.maybe_save(force=True)
@@ -1707,6 +1737,7 @@ def main(argv: list[str] | None = None) -> None:
             set_lr_scale(opts, scale)
             train_step(buf)
             step += 1
+            progress()
             in_epoch = index + 1
             if step % 100 == 0:
                 dt = time.time() - t0
@@ -1780,4 +1811,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with watching_stalls():
+        main()

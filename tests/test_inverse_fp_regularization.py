@@ -426,3 +426,25 @@ def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
         # The step's rate: the group's learning rate times Muon's shape scale.
         assert group[id(proj)]["base_lr"] * shape_scale(proj) == pytest.approx(2 * group[id(fc)]["base_lr"] * shape_scale(fc))
     assert all(group[id(m.kv.weight)]["blocks"] == 2 and group[id(m.q.weight)]["blocks"] == 1 for m in cross)
+
+
+def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monkeypatch, capfd):
+    import time
+
+    from casmi.inverse.train import STALL_DUMP, progress, watching_stalls
+
+    monkeypatch.setenv(STALL_DUMP, "0.1")
+    with watching_stalls():
+        for _ in range(6):  # progress more often than the period: no dump
+            time.sleep(0.03)
+            progress()
+        assert "most recent call first" not in capfd.readouterr().err
+        time.sleep(0.35)  # a stall: a dump, repeated
+    assert capfd.readouterr().err.count("most recent call first") >= 2
+    time.sleep(0.15)  # cancelled on leaving
+    assert capfd.readouterr().err == ""
+    monkeypatch.delenv(STALL_DUMP)
+    monkeypatch.delenv("MLQ_JOB_ID", raising=False)
+    with watching_stalls():  # off outside mlq by default
+        time.sleep(0.15)
+    assert capfd.readouterr().err == ""
