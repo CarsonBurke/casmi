@@ -23200,6 +23200,73 @@ representative as the bound.
 - Why hold: m1's split (pub/C2 +.031, np/C3 −.063) is first to be audited as a shortcut (common.md
   0c420ab, steps 1-3). Do that on CPU before adding capacity.
 
+### 2026-11-21 · omni-scale m1 audit: is the np loss carried by the instrument label? · domain-swap read, registered
+
+**Why.** In m1's training spectra, timsTOF is 98.7% Enveda-180 and only 1.2% NP-like. The
+NP-like spectra are 58% orbitrap, 35% qtof and 4% timsTOF (`data/tmp/omniscale_20261121/audit/domain.json`).
+So for omni "timstof" means e180 chemistry, which is the shortcut inverse2 found in its token
+(lead notes, 7050ba2c). omni reads the domain only on candidate-free calibration paths:
+- the acquisition's r(x) embedding and per-domain tau, floor and transmission;
+- the (domain, mode) mass offsets;
+- Q's per-domain offsets;
+- the emission gate's ConditionEncoder.
+
+r(x) still shapes per-fragment logits through the kinetics, so a domain can favour some fragmentation
+chemistry. On W1, m1 − omni-kin2 top1 follows the domain:
+- np timsTOF: np/C2 −.027, np/C3 −.063;
+- pub qtof: C2 +.042, C3 +.011;
+- pub orbitrap: C2 +.025, C3 −.009.
+
+**Read.** `data/e2s/omni/w1-domswap` is W1 with only `domain_id` changed (`audit/domswap_build.py`):
+np-pool timsTOF → qtof (619 spectra) and pub qtof → timsTOF (1,047). Rows, peaks and edges are W1's.
+Both networks read it at fp16 in one job:
+- omni-m1, ema_2832;
+- omni-kin2, ema_2822.
+
+The statistic is a difference in differences: (m1 − base) on the swapped table minus (m1 − base) on
+W1. W1's side is the fp16 pair omni-m1-fp16 (job 22706) against omni-kin2-fp16. It is read by
+stratum, top1 and RR@25, with a paired query bootstrap.
+
+**Prediction** (P(H) about .25):
+- H, the token carries the loss. np/C2+C3 top1 diff-in-diff is at least +.03, and pub/qtof's
+  m1 gain shrinks by at least .02 under the timsTOF label.
+- not H. Both are within ±.02.
+
+Either way, each model's own swap effect (swapped minus W1, per model) is reported too. It says how much
+omni's np reading depends on the label at all.
+
+### 2026-11-21 · omni-scale: are omni's calibration scalars LR-limited? · zero-GPU audit (lead's nanogpt-comparison note)
+
+**Method.** `data/tmp/omniscale_20261121/scalars/scalars.py`, output `scalars.json`. For omni-m1 and omni-kin2, both
+warm from kin2 ema_16400, the emission scalars ride the warm schedule (`warm_lr`: 2e-5 up to 8e-5, cosine back,
+integral .144 over the run). For each scalar element, the displacement between consecutive EMA checkpoints (every
+~708 steps) is divided by the integral of warm_lr over that interval. That ratio is the most an Adam update could
+move it there under a gradient of constant sign. A ratio near 1 means it moved at full rate, the same way, every
+step: LR-limited. Two caveats. These are EMA weights, so the ratio understates the raw weights' rate. Only the
+domains in use moved (4 of 8).
+
+| scalar | ratio, whole run, max (m1 / kin2-recipe) | last interval, max | monotone share |
+|---|---|---|---|
+| acquisition.log_t_domain (precursor transmission) | .84 / .86 | .94 / .97 | .75 |
+| acquisition.floor (detection floor shift) | .40 / .62 | .73 / .89 | .62 / .38 |
+| acquisition.log_detect | .26 / .52 | .58 / .83 | .25 / .50 |
+| acquisition.tau, tau_slope | .35-.51 | .57-.62 | about .2 |
+| offset_ppm | .18 / .19 | .25 | .62-.75 |
+| log_sigma_ppm, log_sigma_abs | .05-.13 | .04-.12 | |
+| t0, beta2, gamma, scale, scale2, precursor | at most .12 | at most .13 | |
+
+**Reading.**
+- log_t_domain is LR-limited: it moves at full rate and monotonically to the end.
+- floor and log_detect are still moving at most of the allowed rate in the last interval, at the run's lowest LR.
+  That is the detection model, which decides whether an unseen predicted ion is censored or missing, so it
+  is candidate-dependent.
+- log_sigma_* and the kinetics t0/beta/gamma are not LR-limited. They settled or oscillate.
+
+**Proposal.** This is an arm for the next omni training, not a separate run: an AdamW group for the acquisition
+scalars at about 10x the shared rate, with no weight decay. Its effect on ranking is unknown. Register it with the
+next trunk run (AttnRes control). The grad clip at 1.0 that fires every window (pre-clip 1.8-7.2 on omni-kin2) is a
+separate question: m1 logs grad_norm 3.6-11 pre-clip.
+
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
