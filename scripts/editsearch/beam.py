@@ -14,6 +14,10 @@ guide, for `depth` rounds (never stopping early, so every arm generates its full
            kept, uniform false bits added): what a spectrum-to-fingerprint predictor of that quality would give as
            a guide that is pure Numba in the loop. Uniform errors are a simulation: a real predictor's errors are
            chemically correlated
+  decoy    a fingerprint on the line from the selector's top seed (a wrong analogue) to the truth: the analogue's
+           bits, with each bit where the two differ switched to the truth's with probability `--noise`. Errors are
+           then the analogue's chemistry, as a predictor that recognises the series but not the edit would make them
+           (p 0 is the analogue alone, p 1 the oracle)
   random   B uniform products (the floor)
 A product whose hash equals the truth's is confirmed by canonical SMILES (RDKit, rare: only on a hash match). The
 truth's rank among all distinct products by the guide's score (ties counted against it) gives reach@K for a
@@ -74,6 +78,15 @@ def search(task: tuple) -> dict:
     th = wl_hash(t.element, t.hs, t.bonds)
     if guide == "oracle":
         targets = fingerprint(t.element, t.hs, t.bonds)[None]
+    elif guide == "decoy":
+        a = from_smiles(seeds[0]) if seeds else None
+        if a is None:
+            out["status"] = "no_refs"
+            return out
+        tb = np.unpackbits(fingerprint(t.element, t.hs, t.bonds).view(np.uint8))
+        ab = np.unpackbits(fingerprint(a.element, a.hs, a.bonds).view(np.uint8))
+        flip = (tb != ab) & (rng.random(len(tb)) < noise)
+        targets = np.packbits(np.where(flip, tb, ab)).view(np.uint64)[None]
     elif guide == "noisy":
         targets = corrupt(fingerprint(t.element, t.hs, t.bonds), noise, rng)[None]
     else:
@@ -137,7 +150,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("dir", type=Path)
     ap.add_argument("--selector", default="az")
-    ap.add_argument("--guide", choices=["oracle", "noisy", "refs", "random"], default="oracle")
+    ap.add_argument("--guide", choices=["oracle", "noisy", "decoy", "refs", "random"], default="oracle")
     ap.add_argument("--refs", default="", help="novel:az or seeds:<selector>")
     ap.add_argument("--noise", type=float, default=0.6, help="noisy guide: Tanimoto of its fingerprint to the truth's")
     ap.add_argument("--width", type=int, default=32)
@@ -170,7 +183,7 @@ def main() -> None:
         res = pool.map(search, tasks, 1)
     df = pl.DataFrame(res).with_columns(pl.col("qid").cast(pl.UInt32)).join(
         truths.select("qid", args.stratum), on="qid")
-    tag = f"-{args.refs.replace(':', '-')}" if args.refs else (f"-{args.noise:g}" if args.guide == "noisy" else "")
+    tag = f"-{args.refs.replace(':', '-')}" if args.refs else (f"-{args.noise:g}" if args.guide in ("noisy", "decoy") else "")
     if args.limit:
         print(f"{args.limit} truths: {time.perf_counter() - t0:.1f} s, {scope.report()['cpu_s']:.1f} CPU-s")
         return
