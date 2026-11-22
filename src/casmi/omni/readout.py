@@ -355,7 +355,10 @@ class Readout(nn.Module):
         self.peak_q = nn.Linear(d_q, d)
         self.peak_in = nn.Linear(PEAK_SCALARS, d, bias=False)
         self.peak_ln = nn.LayerNorm(d)
-        self.attn = nn.Linear(d, heads)
+        # No bias: a per-head constant cancels in each cell's softmax, so its gradient is 0 (omni-m1's AdamW
+        # second moment for it sat at eps, ABLATIONS 2026-11-21). A checkpoint's inert bias is dropped on load.
+        self.attn = nn.Linear(d, heads, bias=False)
+        self._register_load_state_dict_pre_hook(self._drop_attn_bias)
         self.attn_w = nn.Parameter(torch.zeros(heads))  # per head, the attention's slope in the peak's log weight
         self.value = nn.Linear(d, d)
         self.hidden = nn.Linear(d, d)
@@ -365,6 +368,10 @@ class Readout(nn.Module):
         self.lists = _list_head(lists, d_q)
         # The zero-initialised logit projections (R starts at 0).
         self.output_layers: tuple[nn.Linear, ...] = (self.out,) + (() if self.lists is None else (self.lists.h[-1],))
+
+    @staticmethod
+    def _drop_attn_bias(state, prefix, *_):
+        state.pop(prefix + "attn.bias", None)
 
     def forward(self, s: StructureOut, q: QueryOut | None, e: EmissionOut, batch: dict[str, torch.Tensor],
                 v: dict[str, torch.Tensor], shape: OmniShape, u: Units | None,

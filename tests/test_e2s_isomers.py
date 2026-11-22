@@ -598,3 +598,8 @@ def test_a_database_key_is_read_as_its_identitys_row(store):
     moved = np.array(other) != np.array(formulas)
     assert moved.any() and (store.rows_by_key(keys, other)[moved] == -1).all()  # a key under another formula
     assert store.rows_by_key(["AAAAAAAAAAAAAA", "", keys[0]], [formulas[0], formulas[0], "Xx2"]).tolist() == [-1, -1, -1]
+    # Without a formula: every identity holding the key, a duplicate's key read as its representative.
+    dup = int(np.flatnonzero(store.ident != rows)[0])
+    assert store.idents_by_key([keys[dup], "AAAAAAAAAAAAAA", ""]).tolist() == [int(store.ident[dup])]
+    assert np.array_equal(store.idents_by_key(keys), np.unique(store.ident))
+    assert len(store.idents_by_key([])) == 0
