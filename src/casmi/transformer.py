@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 
 import torch
@@ -131,7 +132,7 @@ class AttnRes(nn.Module):
         """Reader `reader`'s input: the weighted sum of its sources `values` (logits by source, `logits`); `valid`:
         `forward`'s."""
         a = torch.softmax(torch.stack([g[..., reader] for g in logits]), 0)  # (n, ...)
-        if self.trace is not None:
+        if isinstance(self.trace, list):
             n = len(values)
             ent = -(a * torch.log(a.clamp_min(1e-30))).sum(0) / math.log(n) if n > 1 else torch.ones_like(a[0])
             self.trace.append((ent[valid] if valid is not None else ent).mean().item())
@@ -141,16 +142,36 @@ class AttnRes(nn.Module):
         return h * len(values)
 
 
+class _Traced(Exception):
+    """Raised once every traced `AttnRes` has run: the rest of the call is not needed."""
+
+
 def depth_entropy(module: nn.Module, run) -> dict[str, list[float]]:
     """Each `AttnRes` in `module`'s mean normalised depth-weight entropy per reader (1: uniform, the sum
-    residual; 0: one source) over one eager call `run()`, by module name."""
+    residual; 0: one source) over its first forward in one eager call `run()`, by module name. The call stops (no
+    grad) as soon as every one has run once: what follows (the rest of a loss, its other networks) would only add
+    eager activation memory beside the step graphs' pools (job 23037: a whole loss's eager forward ran out of VRAM)."""
     found = {n: m for n, m in module.named_modules() if isinstance(m, AttnRes)}
+    pending = set(found)
+
+    def done(name):
+        def hook(m, args, out):
+            if m.trace is not None:
+                m.trace = tuple(m.trace)  # frozen: a later forward in the same call traces nothing more
+            pending.discard(name)
+            if not pending:
+                raise _Traced
+        return hook
+
     for m in found.values():
         m.trace = []
+    hooks = [m.register_forward_hook(done(n)) for n, m in found.items()]
     try:
-        with torch.no_grad():
+        with torch.no_grad(), contextlib.suppress(_Traced):
             run()
         return {n: list(m.trace) for n, m in found.items()}
     finally:
+        for h in hooks:
+            h.remove()
         for m in found.values():
             m.trace = None

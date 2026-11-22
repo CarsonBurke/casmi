@@ -172,3 +172,19 @@ def test_the_encoder_traces_atoms_and_global_tokens_not_padding():
     padded[5:8] = 0  # three padding tokens in the first row
     part = depth_entropy(enc, lambda: enc(tok_feat, padded, pair_code, mol_tok))["attn_res"]
     assert part != full and len(part) == 2 * LAYERS + 1
+
+
+def test_depth_entropy_stops_the_call_once_every_attn_res_has_run():
+    blocks, x, bias = _blocks(), _x(), _bias()
+    holder = torch.nn.Module()
+    holder.res = AttnRes(D, LAYERS).double()
+    after = []
+
+    def run():
+        holder.res(blocks, x, bias)
+        after.append(1)  # the rest of a loss: never reached
+        holder.res(blocks, x, bias)
+
+    ent = depth_entropy(holder, run)["res"]
+    assert not after and len(ent) == 2 * LAYERS + 1 and holder.res.trace is None
+    assert not holder.res._forward_hooks
