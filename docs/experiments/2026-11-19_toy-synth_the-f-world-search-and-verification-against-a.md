@@ -1,7 +1,7 @@
 ---
 date: 2026-11-19
-line: legacy
-arm: toy-synth-the-f-world-search-and-verification-against-a
+line: toy-synth
+arm: the-f-world-search-and-verification-against-a
 status: legacy
 result: unknown
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
