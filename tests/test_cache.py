@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import polars as pl
+import pytest
 
 import casmi.cache
 from casmi.cache import KEY_ARRAYS, CSRCache, FingerprintCache, KeyIndex, cached_values, merge_sorted
@@ -44,24 +45,109 @@ def test_ordered_cache_results_bound_submissions(monkeypatch):
     assert (pool.high, pool.inflight) == (4, 0)
 
 
+def _minus_one(smiles: list[str]) -> list[tuple[int]]:
+    return [(-1,) for _ in smiles]
+
+
 def test_cached_values_compute_only_missing(tmp_path):
     path = tmp_path / "lengths"
     first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
     assert first.sort("smiles").rows() == sorted((s, len(s)) for s in SMILES[:3])
-    (part,) = path.glob("*.parquet")  # mark a cached value, to see it is not recomputed
-    pl.read_parquet(part).with_columns(n=pl.when(pl.col("smiles") == "CCO").then(-1).otherwise("n")).write_parquet(part)
-    second = cached_values(path, SMILES[1:5], _lengths, {"n": pl.Int64}, workers=2)
-    assert dict(second.rows()) == {s: len(s) for s in SMILES[1:5]}
-    assert dict(cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached
+    second = cached_values(path, SMILES[1:5], _minus_one, {"n": pl.Int64}, workers=2)  # computes the missing only
+    assert dict(second.rows()) == {s: len(s) if s in SMILES[:3] else -1 for s in SMILES[1:5]}
+    assert dict(cached_values(path, ["CCN"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCN": -1}  # cached
+    assert sorted(p.name for p in (path / "values").iterdir()) == ["000000000000.arrow", "000000000003.arrow"]
 
 
-def test_cached_values_reads_a_key_held_by_two_parts_once(tmp_path):
+def test_a_value_store_keeps_the_first_commit_of_a_key(tmp_path):
+    store = casmi.cache.ValueStore(tmp_path / "s", {"n": pl.Int64})
+    assert store.put(["CCO", "CCN"], pl.DataFrame({"n": [3, 3]})) == 2
+    assert store.put(["CCO", "CC"], pl.DataFrame({"n": [-1, 2]})) == 1  # another run's CCO came first
+    assert sorted(store.get(pl.Series(["CCO", "CC", "absent"])).rows()) == [("CC", 2), ("CCO", 3)]
+
+
+def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypatch):
+    """Nested and nullable values round-trip; rows spread over many parts are found through the built key index
+    (a tail of one row is merged at each commit) as through the tail."""
+    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 7)
+    monkeypatch.setattr(casmi.cache.ValueStore, "BATCH_BYTES", 40)  # a few rows a record batch, a few batches a part
+    schema = {"products": pl.List(pl.String), "sites": pl.List(pl.Int32), "mass": pl.Float64}
+    keys = [f"k{i}" for i in range(20)]
+    vals = pl.DataFrame({"products": [[f"p{i}", "q"] if i % 3 else [] for i in range(20)],
+                         "sites": [list(range(i % 4)) for i in range(20)],
+                         "mass": [None if i % 5 == 0 else i / 7 for i in range(20)]}, schema=schema)
+    vals = pl.concat([vals[:4], vals[4:9], vals[9:]], rechunk=False)  # batches cut across the input's chunks
+    for tail in (1 << 21, 1):
+        monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", tail)
+        store = casmi.cache.ValueStore(tmp_path / f"t{tail}", schema)
+        store.put(keys[:11], vals[:11])
+        store.put(keys[11:], vals[11:])
+        assert (tmp_path / f"t{tail}" / "keys").exists() == (tail == 1)
+        ask = pl.Series(["k19", "k0", "k7", "nope", "k12", "k3"])
+        got = store.get(ask).sort("smiles")
+        want = pl.DataFrame({"smiles": keys}).hstack(vals).filter(pl.col("smiles").is_in(ask.implode())).sort("smiles")
+        assert got.equals(want)
+
+
+def test_a_value_store_imports_the_old_layout_and_later_old_parts(tmp_path, monkeypatch):
+    """`cached_values`' parquet parts (<root>/*.parquet, the key column first) are imported once, gathered into
+    commits of up to `COMMIT_ROWS`, the oldest part's row of a key held twice is read, and a part older code writes
+    afterwards is imported on the next lookup."""
+    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 3)
     path = tmp_path / "lengths"
-    cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=1)
-    (first,) = path.glob("*.parquet")
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{int(first.stem) + 1:020d}.parquet")
-    assert cached_values(path, ["CCO", "CCN"], _lengths, {"n": pl.Int64}, workers=1).sort("smiles").rows() == [
-        ("CCN", 3), ("CCO", 3)]  # the oldest part's value, once
+    path.mkdir()
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN"], "n": [3, 3]}), path / f"{1:020d}.parquet")
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{2:020d}.parquet")
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["C"], "n": [1]}), path / f"{2:019d}5.parquet")
+    got = cached_values(path, ["CCO", "CCN", "CC"], _lengths, {"n": pl.Int64}, workers=1)
+    assert sorted(got.rows()) == [("CC", 2), ("CCN", 3), ("CCO", 3)]
+    assert sorted(p.name for p in (path / "values").iterdir())[:2] == [f"{0:012d}.arrow", f"{3:012d}.arrow"]  # 2+1, 1
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [-4]}), path / f"{3:020d}.parquet")  # old code
+    assert cached_values(path, ["CCCC"], _lengths, {"n": pl.Int64}, workers=1).rows() == [("CCCC", -4)]
+    assert len(json.loads((path / "legacy.json").read_text())) == 4
+
+
+def test_a_legacy_import_conforms_streams_and_survives_a_torn_manifest(tmp_path, monkeypatch):
+    """Old-layout parts whose dtypes differ from the caller's, or that hold a column it does not ask for, import as
+    the caller's schema; a part over `COMMIT_ROWS` is read a commit at a time; an unreadable manifest re-imports
+    (rows held twice, the first read); a crash before the key index's merge is healed by the next lookup."""
+    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 2)
+    path = tmp_path / "lengths"
+    path.mkdir()
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN", "C", "CC", "CCC"], "n": [3, 3, 1, 2, 3]},
+                                        schema={"smiles": pl.String, "n": pl.Int32}), path / f"{1:020d}.parquet")
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [4], "extra": ["x"]}), path / f"{2:020d}.parquet")
+    store = casmi.cache.ValueStore(path, {"n": pl.Int64})
+    want = {"CCO": 3, "CCN": 3, "C": 1, "CC": 2, "CCC": 3, "CCCC": 4}
+    assert dict(store.get(pl.Series(list(want))).rows()) == want
+    assert len(list((path / "values").iterdir())) == 3  # 2 + 2 + (1 + 1): the big part in commits of two
+    (path / "legacy.json").write_text("")  # torn by a crash
+    assert dict(store.get(pl.Series(list(want))).rows()) == want and len(store) == 12
+    monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", 4)
+    assert not (path / "keys").exists()  # a tail of 12 rows, never merged
+    assert dict(store.get(pl.Series(["CCCC"])).rows()) == {"CCCC": 4} and (path / "keys").exists()
+
+
+def test_a_value_store_refuses_no_values_and_null_keys(tmp_path):
+    with pytest.raises(ValueError, match="value column"):
+        casmi.cache.ValueStore(tmp_path / "s", {})
+    with pytest.raises(ValueError, match="null key"):
+        cached_values(tmp_path / "s", ["CC", None], _lengths, {"n": pl.Int64}, workers=1)
+
+
+def _doubled(tasks: list[str]) -> list[tuple[str]]:
+    return [(t * 2,) for t in tasks]
+
+
+def test_a_value_column_may_be_named_smiles(tmp_path):
+    """A store keyed by another column (here "task") may hold a value column "smiles", in either layout."""
+    path = tmp_path / "couple"
+    path.mkdir()
+    casmi.cache.write_part(pl.DataFrame({"task": ["a"], "smiles": ["old"]}), path / f"{1:020d}.parquet")
+    got = cached_values(path, ["a", "b", "b"], _doubled, {"smiles": pl.String}, workers=1, key="task")
+    assert got.columns == ["task", "smiles"] and sorted(got.rows()) == [("a", "old"), ("b", "bb")]
+    assert sorted(cached_values(path, ["b", "c"], _doubled, {"smiles": pl.String}, workers=1, key="task").rows()) == [
+        ("b", "bb"), ("c", "cc")]
 
 
 def _rows(store: FingerprintStore, rows: np.ndarray) -> list[tuple[list[int], list[int]]]:
@@ -201,3 +287,35 @@ def test_add_appends_only_rows_not_held(tmp_path):
     found = dict(cache.found(pl.Series(WORDS[:7])).rows())
     assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
     assert cache.add(WORDS[:2], {"n": np.array([0, 0])}) == 0 and len(cache) == 6
+
+
+def _resident_kib(path) -> int:
+    """This process's resident pages of `path`'s maps (smaps), KiB."""
+    total, ours = 0, False
+    with open("/proc/self/smaps") as smaps:
+        for line in smaps:
+            head = line.split()
+            if "-" in head[0] and ":" not in head[0]:  # a mapping's header
+                ours = head[-1] == str(path)
+            elif ours and head[0] == "Rss:":
+                total += int(head[1])
+    return total
+
+
+def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_path):
+    """A store read at random (`random_access`) is unmapped by `release_random`: its pages leave the process's
+    resident set, a later read still sees the file. A private map is never released, even through a read-only view (its writes would go)."""
+    src, rw = tmp_path / "store.npy", tmp_path / "rw.npy"
+    want = np.arange(1 << 20, dtype=np.int64)  # 8 MiB
+    np.save(src, want)
+    np.save(rw, want)
+    store, private = np.load(src, mmap_mode="r"), np.load(rw, mmap_mode="c")
+    casmi.cache.random_access(store)
+    private[:] = -1
+    view = private[:]
+    view.flags.writeable = False  # read-only array, private map: still never released
+    casmi.cache.random_access(view)
+    assert int(store.sum()) == int(want.sum()) and _resident_kib(src) >= 8 << 10
+    casmi.cache.release_random()
+    assert _resident_kib(src) < 64 and _resident_kib(rw) >= 8 << 10
+    assert np.array_equal(store, want) and (private == -1).all()
