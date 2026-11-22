@@ -24886,6 +24886,13 @@ The release train's first customer (lead b557ebb6; contract in new-lines.md 7326
 - **Noise.** Single-arm deltas are read against ranker's fit-to-fit seed arms where they exist, and against my ±.01 per 100-query stratum otherwise.
 - **Cost.** About 7-10k CPU-s per fit at 5 threads, two fits sequential in agents.slice. No GPU.
 
+- **Arms re-pointed** (before any fit). Following the lead's ruling to read under the winning recipe and skip the incumbent-recipe fallback (86591a22), these arms are replaced by ranker's (04af004f). All are under candidate recipe e-m1 (mean-1 weights, family folds, 1,500 rounds, e180 in training), on the mk table, against `e-m1:mk` at the rung ranker's guard picks:
+  - `e-m1:mk-lr` adds `ref_lr`.
+  - `e-m1:mk-lrnm` adds `ref_lr_nm`.
+  - `e-m1-anagate:mk` sits beside them.
+  - The contrast is now f0da2a7's (LR on mk), so the predictions above carry over unchanged. Each delta is read against ranker's per-population delta SD (common.md 88dd281): np/C2 about .012, pub about .0025.
+  - The inc+LR preps (`variants/lrraw`, `variants/lrnm`) will not be fit.
+
 ### 2026-11-21 · omni-full: S2o-nbL-mk release fit, shipped for kaggle's port · release
 
 Lead 80b7508d, kaggle 00ac566f.
@@ -25720,6 +25727,874 @@ process RSS. Final paired read 9.63 CPU-s and .799 GiB anonymous. Direct hard-ve
 pairing .48 CPU-s and .079 GiB anonymous. No GPU. [Paired results](data/tmp/librival_20261121/hard/paired.json) ·
 [Direct LR comparison](data/tmp/librival_20261121/hard/prior_lr_pair.json) ·
 [Typed Bayes-factor read](data/tmp/librival_20261121/hard/types/rival_types.json).
+
+### 2026-11-21 · ranker: how the stage-2 ranker is trained and selected · design and pre-registration
+
+Scope for every read below unless stated: bench v3 dev, W1's stage-2 shortlist (1,371,319 rows, 2,749 queries),
+strict HELD_EXCLUDE (omni-full's `trainable` + `held_rows`), out of fold, all rows (known-only reported beside where
+it matters), np as issued (best drawing: omni-full a91e5d5 settles that the scorer credits any spelling). Trained
+pools np + pub (1,313 queries with a retrieved truth); e180 is scored, never trained on: the one held population.
+Reads are raw and + 2q (served), per pool × class, the board mix (C1 .22 / C2 .55 / C3 .19 renormalised, np and pub
+equal within class, as the audit) and e180 C2. Intervals: paired 95%, families resampled within cell (2,000 draws).
+Code: `scripts/ranker/lab.py` (feature cache, arms, reads), `scripts/ranker/objectives.py` (key-level objectives);
+it imports omni-full's `readout.py` and `casmi.rank` at a recorded SHA (0a93fb5) so the incumbent's features and
+rows are bit-identical. Store: `data/tmp/ranker_20261121/`.
+
+**Families.** Bench v3 dev has no family ID (bench owns panel clusters only). Families = connected components of dev
+truths joined by the same truth formula or Morgan r2/2048 Tanimoto ≥ .70 (series guard v2's threshold): 2,150
+families from 2,402 formulas, largest 81. Family folds assign families greedily to balance trained queries
+(263/262/263/262/263; formula folds 253/251/258/240/311).
+
+**A finding before any fit: the weights' scale sets the regularisation.** `query_weights` sums to ~1 over the
+training queries (.88 over the 1,313 with a truth; mean 6.7e-4), and LightGBM multiplies lambdarank gradients and
+Hessians by the weight. In the guarded S2o-nbL boosters the leaf Hessian sum has median .002-.009 and max .14-.58
+across trees 0-599, against lambda_l2 = 1. So every leaf value is shrunk ~100x toward a plain gradient step,
+min_sum_hessian_in_leaf (1e-3) blocks leaves of a few low-weight queries, and LightGBM's lambdarank pair scaling
+1/(.01 + |score gap|) runs at score gaps ~1e-4 (median |leaf value| 1e-4 to 3e-4). The model is far from the
+regime its hyperparameters were written for; that would explain why RR still rises at 600 rounds (audit item 2). The
+arm `wscale=mean1` rescales the same weights to mean 1 per trained query; nothing else changes.
+
+**Arms** (all store OOF at rounds 50 … 2,000, so rounds are read, not refit):
+- `inc` the incumbent recipe, formula folds, 600 rounds: parity with omni-full's guarded S2o-nbL OOF.
+- `inc-long` the same to 2,000 rounds; `fam` the same on family folds.
+- `fam-m1` family folds, weights at mean 1.
+- Weights (audit item 1): `fam-a0` (w^0, unweighted within class), `fam-a.5`, `fam-cap4` (cap at 4x the class mean).
+- Capacity: `fam-l15`, `fam-l63`, `fam-m200` (min_data_in_leaf 200).
+- Objective (item 4): `fam-kndcg-rows` (my LambdaRank, every row its own key: must match LightGBM's), `fam-kndcg`
+  (active rows = each key's best drawing; the truth key's other drawings get no gradient), `fam-kmrr` (|ΔRR@25| in
+  place of |ΔNDCG|), `fam-soft` (softmax over active rows).
+- Copies (item 5): `fam-nocopy` (non_np_share 0).
+- Rule: the weights, capacity, objective and copy arms run at the scale (`sum1` or `mean1`) that wins `fam` vs
+  `fam-m1` at each arm's best round on the board mix (+ 2q); within ±.003, the incumbent's `sum1`. Rounds are chosen
+  per arm as the smallest ladder round within .002 of its family-fold board-mix maximum.
+- Item 3 (forward readout served as a five-head mean, trained on one held-out head) is being measured separately
+  (subagent; GPU price first), item 5's realistic clearing waits on `fam-nocopy`.
+
+**Predictions** (board mix + 2q unless stated):
+1. `inc` reproduces S2o-nbL's OOF to max |Δ| < 1e-6.
+2. `fam` − `inc` at 600 rounds: .000 to −.015 (fewer congeners across the split), largest on pub C2/C3.
+3. Rounds, sum1: the board mix keeps rising past 600 to a peak at 1,000-1,500, +.003 to +.010 over 600, on both
+   fold schemes; e180 C2 flat or falling (.000 to −.008 from 200 to 2,000).
+4. `fam-m1` peaks by round 400; its peak is within ±.010 of `fam`'s peak (lean +.003).
+5. Weights: `fam-a.5` − `fam` +.000 to +.010; `fam-a0` −.005 to +.010 with pub C2 up and np C3 down; `fam-cap4`
+   ≈ `fam-a.5`.
+6. Capacity arms within ±.005 of `fam` at their best rounds; l63 peaks earlier.
+7. `fam-kndcg-rows` within ±.003 of `fam` on every cell (implementation check). `fam-kndcg` − `fam`: np C2 +.000 to
+   +.010, other cells ±.003. `fam-kmrr` − `fam-kndcg` +.000 to +.005. `fam-soft` − `fam` −.010 to +.005.
+8. `fam-nocopy` − `fam`: np/pub C2 +.000 to +.008; e180 C2 ±.005; read also on non-member truths.
+Price: ~1,100 CPU-s per 600-round fit (omni-full's measure), so ~3,000 CPU-s per 2,000-round arm, 15 arms ~45k
+CPU-s, one fit at a time on 5 threads (≤ 8), 4-5 GB peak, agents.slice at CPUWeight idle. No GPU.
+
+### 2026-11-21 · ranker: folds, rounds and the weights' scale · results (phase A) and amendment
+
+Scope: bench v3 dev, strict HELD_EXCLUDE, OOF, all rows, + 2q unless stated, np as issued. Read file:
+`data/tmp/ranker_20261121/read_A.json`; curves from `lab.py curve`. Intervals are 95%, families resampled within cell.
+
+**Parity (prediction 1, held).** `inc` reproduces the guarded S2o-nbL OOF to max |Δ| 2.4e-7, which is float32
+storage rounding on scores up to 5.5. Board mix + 2q .7746 for both.
+
+**Folds (prediction 2, wrong).** Family folds don't read lower. `fam` − `inc` at 600 rounds is +.003 on the board
+mix, and the two round curves match within ±.004 at every rung (`inc-long` 2,000: .7985; `fam` 2,000: .7964). At
+this granularity, congeners across formula folds neither inflate dev nor move the round choice. Family folds stay
+the protocol, because they are the conservative one.
+
+**Rounds, sum1 (prediction 3, partly wrong).** The board mix is still rising at 2,000 rounds: `fam`@2,000 −
+`fam`@600 = +.019 [+.007, +.031]. Almost all of it is C3 (np C3 +.064, pub C3 +.051). pub C2 is flat (−.003). e180 C2
+peaks at 200 (.9006) and gives back −.008 [−.017, +.002] from 600 to 2,000.
+
+**The weights' scale (prediction 4: peak by round 400, ±.010 of `fam`'s; wrong on size).** `fam-m1` (weights at
+mean 1) peaks at 1,000-1,500 rounds. Its peak is far above `fam`'s on the registered read:
+
+| fam@600 + 2q = ref | board | board, obscurity-weighted | np C2 | pub C2 | np C3 | pub C3 | e180 C2 |
+|---|---|---|---|---|---|---|---|
+| fam@2000 | +.019 [+.007, +.031] | +.007 [−.009, +.020] | +.019 | −.003 | +.064 | +.051 | −.008 [−.017, +.002] |
+| fam-m1@300 | +.042 [+.028, +.056] | +.018 [+.002, +.034] | +.041 | +.016 | +.154 | +.092 | −.025 [−.038, −.013] |
+| fam-m1@1000 | +.051 [+.037, +.066] | +.019 [+.003, +.037] | +.060 | +.029 | +.166 | +.102 | −.037 [−.052, −.024] |
+
+Diagnosis. Scaling every weight by c is exactly lambda_l2 / c, because leaf = −G/(H + λ). So the incumbent is
+LambdaRank at λ ≈ 1,500 in per-query units, set by the accident that the weights sum to 1. `fam-m1` is λ = 1. The
+extra fit buys np/pub, most of all where the truth is popular. Under the obscurity weights (OBSCURITY 1, the read at
+which the popularity prior alone predicts the board's prior-only probe, .1195: kaggle ABLATIONS "C2 obscurity
+calibration") the gain shrinks from +.051 to +.019. On e180, the one population without a catalogue or NP shortcut,
+it costs −.025 to −.037. So the gain is real on dev and partly a prior shortcut. The obscurity-weighted and e180 reads
+are the ones to trust for the board. Board14 (e180-like .14) obscurity-weighted: `fam-m1`@300 +.013 [−.001, +.027],
+`fam`@2000 +.005 [−.008, +.017].
+
+**Amendment (before any tier-2 read).** By the registered rule, `mean1` won, so tier 2 runs at mean 1, 1,500 rounds
+(arms renamed `m1-*`). Every arm is now read on four mixes: board, board14 (.86 np/pub + .14 e180 C2/C3) and their
+obscurity-weighted forms. The weighted forms decide what ships, with e180 C2 as a guard. Three arms are added,
+because λ is the real axis:
+- `m1-l2_10` and `m1-l2_100`: mean-1 weights at λ 10 and 100 (between λ 1 and the incumbent's ~1,500).
+- `m1-e180`: λ 1 with e180 in the training pools. Prediction: e180 C2 recovers to at least `fam`@600 (.893) and the
+  np/pub gains hold within ±.01. If so, the e180 loss is coverage, not shortcut reliance.
+- Predictions for λ: board14w peaks at λ 10-100, +.005 to +.015 over both ends. e180 C2 is monotone in λ.
+Tier-2 predictions stand as registered, read relative to `fam-m1` instead of `fam`.
+
+### 2026-11-21 · ranker: red-team corrections and λ 100 · results and amendment
+
+An independent review of `lab.py`, `objectives.py` and the phase-A claims found no leakage. It reproduced the
+headline numbers (board +.051, obscurity-weighted +.019). It also found the following, all fixed or reworded before
+any tier-2 read.
+
+**"Partly a prior shortcut" is withdrawn.** The data don't show it. The weighted read does shrink the gain:
+weighted − unweighted −.032 [−.046, −.018], and relatively, from 6.6% to 2.5%. But that shrinkage is not about
+popularity:
+- Over half of it is C3, where `query_weights` reweights by library-coverage bin only. In np/C3 the gain sits in
+  coverage bins 2-4 (+.18 to +.19); the 5 bin-0 queries carry ~40% of the cell's weight.
+- In pub/C2 the least popular truths gain about 0, but they don't lose.
+- e180 C2 truths are almost all popularity bin 0 (513/536) and lose −.038, while bin-0 pub/C2 truths lose nothing.
+- Under `fam-m1`, 0.7% of the rows that outscore an e180 truth are COCONUT/LOTUS members (11.8% under `fam`), so it
+  isn't an NP-membership shortcut either.
+
+The supported reading is narrower: more fit (lower λ or more rounds) helps np/pub where library coverage is high and
+transfers worse to e180. Kish ESS of `w_obs` per cell is low (np/C2 21/113, np/C3 26/97, pub/C2 99/779), so the
+weighted cells are noisy. They stay the deciding read because they are calibrated to the board, not because they are
+precise.
+
+**The λ equivalence was incomplete.** Scaling the weights by c is λ/c and also min_sum_hessian_in_leaf/c. So the
+incumbent is (λ ≈ 1,500, min_sum_hessian ≈ 1.5), and at sum-1 the Hessian floor binds (leaf Hessian medians
+.002-.009, the floor 1e-3). The mean-1 arms change both.
+
+**Custom objective fixed before any custom arm ran.**
+- The per-query norm used Σλ where LightGBM 4.x uses 2Σλ (`sum_lambdas -= 2 * p_lambda`).
+- In per-row mode, extra true drawings were paired as rivals of the last one. LightGBM skips same-label pairs and
+  scales by the inverse ideal DCG; 270/1,313 trained queries have more than one true row.
+- In key mode, a key is now true if any of its drawings is, which is how the scorer reads it (6 non-true rows share
+  the truth's metric key).
+- The test compared −g/h, in which the per-query norm cancels. It now compares per-leaf −Σg/(Σh + λ) with
+  LightGBM's leaf values on lists that have 3 true rows. Both old bugs fail it (rel. error .27 and .32).
+
+**Other fixes.**
+- Tempering (`a.5`, `a0`) and the cap now act on the importance factor w / w(obscurity 0) only. Before, they also
+  flattened the np/pub pool balance: under full weights np/C2 : pub/C2 is .024 : .421, at `a0` .224 : .221.
+- The bootstrap resamples families once per draw across cells (216 families span cells). The intervals barely move
+  (board fam-m1@1000: [+.037, +.065] vs [+.037, +.066]).
+- `m1-l2_10` aborted with heap corruption inside concurrent `LGBM_BoosterCreate` (core: SerialTreeLearner::Init →
+  Dataset::GetMultiBinFromSparseFeatures). Boosters are now created serially and only the boosting rounds run in
+  threads. Numba runs THREADS − FOLDS + 1 threads, not the default 24.
+- Provenance: the phase-A fits ran on uncommitted lab code (fit.json records ranker_sha 58dac48). Everything from
+  here runs on committed code.
+- Not fixed, noted: peak rounds are chosen on the same OOF they are read on (a small winner's curse). `m1-e180` also
+  shifts the shared cell shares, so np/pub weights move too.
+
+**λ 100 (against `fam`@600 + 2q; the λ predictions were wrong).** λ moves along the same trade-off as rounds; it
+doesn't leave it. Matched on board level, e180 C2 is the same:
+
+| arm | board | e180 C2 |
+|---|---|---|
+| `fam-m1`@100 | .804 | .876 |
+| `m1-l2_100`@300 | .801 | .879 |
+| `fam`@2000 | .796 | .886 |
+| `m1-l2_100`@150 | .791 | .885 |
+
+The board14w peak is the same at both λ:
+
+| arm | board14w + 2q, against `fam`@600 |
+|---|---|
+| `fam-m1`@200 | +.0136 [+.0006, +.0272] |
+| `m1-l2_100`@600 | +.0127 [+.0009, +.0242] |
+
+One difference: without the +2q fusion, `m1-l2_100`@600 keeps +.012 [+.002, +.023] on board14w where `fam-m1` keeps
+about 0. λ 100 has learnt more of what the fusion adds.
+
+Prediction "board14w peaks at λ 10-100, +.005 to +.015 over both ends": wrong, the peak is flat in λ. "e180 C2
+monotone in λ" holds at matched rounds. Not run, with reason: `m1-l2_10` (the rerun) and a min_sum_hessian-matched λ
+100. Both only move along a frontier that λ 1 and λ 100 already trace. The question left is whether anything moves
+*off* the board/e180 frontier: `m1-e180` (does e180 coverage close it?), the key-level objectives and the clearing
+arms.
+
+### 2026-11-21 · ranker: selection rule for tier 2 · amendment (committed before any tier-2 read)
+
+This replaces "board14w decides, e180 C2 guards" (phase-A amendment). Board14w puts .14 of its weight on e180, so
+selecting on it selects on e180. On the lead's rule:
+- **Selection.** The arm and its rounds are chosen on **boardw**: np/pub family-fold OOF, + 2q, obscurity-weighted.
+- **Confirmation.** Only the winner and the incumbent (`inc`@600) are then read on e180 C2 and board14w. e180 does
+  not pick.
+- **Selection count.** Phase A and λ 100 looked at e180 for 5 arms × up to 13 rungs. Those reads informed the
+  frontier diagnosis, not a pick. Tier 2 adds 12 arms × up to 11 rungs (m1-l2_10 is not rerun, see above). The pick is
+  the maximum over about 190 (arm, rounds) cells on boardw, and it is reported with that count beside its interval.
+- **Hyperparameters at the new scale.** At mean-1 weights, inherited values tuned at weight-sum 1 carry no
+  information. The `l15`/`l63`/`m200` arms re-read leaves and min_data; λ 1 vs 100 is already read (flat).
+
+### 2026-11-21 · ranker: reads by stratum, no mixed number · amendment (before any tier-2 read)
+
+This supersedes the boardw selection rule above, under common.md d119b47 ("No board proxy").
+- **No mix.** Board, board14 and the obscurity-weighted reads are retired as deciding numbers, because no mix is a board
+  proxy. Every read is per population: np·member (np C1/C2, 153 queries), np·non (np C3, 95), pub·member (897),
+  pub·non (443, all C3 but 8), e180·non (628). Membership means the truth is in COCONUT/LOTUS, and on dev it nearly
+  coincides with class. Each population is also read per class.
+- **Bound.** Best-of-spellings + 2q is primary. The one-representative + 2q read (truth at its canonical drawing,
+  bench np_gap's `canonical_rr`) is the bound beside it.
+- **Selection.** Selection reads are the four np/pub populations on the family folds.
+  - An arm (at a round count) is a candidate only if no np/pub population's interval lies wholly below `inc`@600 and
+    one lies wholly above.
+  - Among candidates, a choice that wins one population and loses another (point estimates beyond ±.005) goes to the
+    lead with both numbers. I won't net them.
+  - e180 is read for the candidates only, and a loss there goes to the lead the same way.
+- **Selection count.** It stays with every reported pick: about 190 (arm, rounds) cells.
+- **Phase A in these terms.** `read_strata_A.json` has phase A and λ 100 re-read per population. It is the record the
+  tier-2 reads compare against.
+
+### 2026-11-21 · ranker: analog features gated by membership (lead's arm) · pre-registration
+
+Source: kaggle's stratified ablation of .510's stage 2 (`data/tmp/kaggle_20261121/ablation_power/strata.csv`).
+Dropping the analog features helps NP-member truths and hurts non-members. The membership flags are already features,
+yet the trees don't learn the interaction. S2o-nbL's analog features are the 25 `anb_*`.
+
+Arms, at mean 1, family folds, 1,500 rounds, read against `fam-m1` and `inc`@600 per population:
+- `m1-noana`: the 25 dropped. This is the control, kaggle's ablation on this model.
+- `m1-anagate`: each analog feature replaced by `<f>@np` and `<f>@non`. Each holds the value only where the candidate
+  is (is not) a COCONUT/LOTUS member; the other side is missing. Cleared copies read as non-members.
+
+The lead's option (ii) is not run. Monotone constraints can't express a sign that flips with membership. Interaction
+constraints can only forbid splits, not force membership × analog. Explicit gating is the clean form.
+
+Predictions:
+- (a) `m1-noana` vs `fam-m1`, both at their peaks: np·member and pub·member +.000 to +.015; np·non and pub·non
+  −.02 to −.10, largest on np·non; e180 within ±.01. That reproduces kaggle's signs. I expect it smaller here: S2o-nbL
+  withholds the own-structure analogue, and at mean 1 the trees fit interactions more easily.
+- (b) `m1-anagate` vs `fam-m1`: the member gain from (a) without the non-member loss. Every np/pub population is
+  ≥ −.005, and at least one member population is ≥ +.005.
+- (c) If (b) fails while (a) reproduces, the interaction isn't the mechanism: member truths are hurt by their
+  rivals' analog evidence, not their own. The next arm then gates by the truth-vs-rival pair, a list-level feature,
+  not a row-level gate.
+
+### 2026-11-21 · ranker: the release train's integration harness · method
+
+`scripts/ranker/lab.py` refits stage 2 (S2o-nbL's matrices) over a component's inputs (new-lines.md, "Release train",
+step 2). A *variant* is a full prep over other inputs, written to `data/tmp/ranker_20261121/variants/<name>/`:
+
+    lab.py variant NAME [--neighbour TABLE] [--extra SCORES.parquet [--extra-train SCORES_TRAIN.parquet]]
+    lab.py fit RECIPE:NAME          # e.g. inc:NAME (the current stage 2's recipe), fam-m1:NAME
+    lab.py read RECIPE:NAME@K --ref RECIPE@K
+
+- `--neighbour`: a replacement neighbour-analog table, through `readout.candidates(neighbour=...)` (e.g. omni-full's
+  anb_mk). The rows must be the base's, in order, with the same held rows.
+- `--extra`: a component's per-candidate scores. Format: qid (u32), ik14 (the shortlist row's InChIKey-14; (qid, ik14)
+  is unique over the 1,371,319 rows), numeric score columns; a missing row reads as missing. Dev scores must be strict:
+  out of fold for the query, under stage 2's guards. Each column becomes `<name>.<col>` plus the five context features
+  stage 2 derives for its own scores. These are computed per table as stage 2 does: over the full list for scoring
+  rows, over the held-filtered list for training rows. Cleared copies keep them, since they are spectral.
+- `--extra-train`: the component's training copy, read on the training rows in place of `--extra` (as readout's
+  guarded LR).
+- prep.json records each input's sha256, per-pool coverage (rows, truths) and both SHAs; fit.json carries the inputs.
+
+Parity: a variant whose `--extra` is S2o-nbL's own `inv_mean` (source shuffled) reproduces the base exactly, on all
+three matrices (scoring, training, copies). The 184 base columns are identical, and the six extra columns equal the
+matrix's `inv_mean*` columns. A prep takes about 30-60 s of wall time and writes about 3 GB.
+
+This replaces a13c676's component path. That path derived the context on the full list and reused it for training
+rows, which differs from stage 2 for the training rows' query-relative features.
+
+The base for integration reads is the current stage 2 recipe, `inc`, until a ranker recipe is adopted. The adopted
+recipe is read too, so a component's gain is never confounded with the recipe change.
+
+### 2026-11-21 · ranker: guided-generation features (lead's priority arm) · pre-registration
+
+The lead's concern: dev's guided generation is seeded by ranked_v3_frag_hn_nosid, whose folds are by query, so
+congeners sit across folds. Its route counts may encode dev's stage-1 accuracy, which may not transfer.
+
+**Measured before any fit.** Truth vs rival rows, mean over rows, `X_full`:
+
+| pool / class | guided (truth / rival) | guided_routes | n_routes |
+|---|---|---|---|
+| np C1 | .84 / .55 | 4.2 / .88 | 3.5 / .89 |
+| np C2 | .89 / .62 | 3.8 / 1.00 | 4.9 / 1.17 |
+| np C3 | .92 / .57 | 4.6 / .93 | 3.2 / 1.42 |
+| pub C2 | .80 / .57 | 2.8 / .83 | 3.8 / 1.01 |
+| pub C3 | .89 / .54 | 3.3 / .80 | 2.6 / 1.11 |
+| e180 C2 | .26 / .41 | .48 / .53 | 0 / .28 |
+| e180 C3 | 1.00 / .41 | 1.73 / .53 | 0 / .22 |
+
+On np/pub, routes separate truths from rivals 3-5×. On e180 C2 they point the other way. This is a candidate
+mechanism for the frontier above: more fit leans harder on routes, which helps dev and hurts e180 C2.
+
+**Arms** (families: `fam`, read against `inc`@600 / `fam`@600 / `fam-m1` per population):
+- `inc-noguide`: the incumbent (sum-1, formula folds, 600 rounds) without `guided_routes`, `n_routes`, `guided_sim`.
+- `fam-noguide`: the same on family folds.
+- `fam-noguide6`: family folds without all six guided traces (adding `guided`, `guided_kind`,
+  `log_guided_seed_literature`).
+- `m1-noguide`: mean 1, family folds, 1,500 rounds, without the three. It tests the mechanism at the fit strength
+  where e180 C2 lost.
+
+**Predictions:**
+- (a) `inc-noguide` vs `inc`@600: np·member and pub·member −.01 to −.05; np·non and pub·non −.03 to −.12 (C3 truths
+  are 89-92% guided with the most routes); e180 C2 −.005 to +.02; e180 C3 within ±.01, because the `guided` flag is
+  kept.
+- (b) The loss from dropping is the same on family and formula folds within ±.01 per population. The leak is upstream
+  of stage 2's folds; both fold schemes share the same seeding.
+- (c) `fam-noguide6`: like (a) on np/pub, plus an e180 C3 loss of −.02 to −.08 (e180 C3 truths are 100% guided).
+- (d) `m1-noguide` vs `fam-m1`, at matched rounds: e180 C2 recovers at least half of `fam-m1`'s loss against `inc`
+  (−.014 at 200, −.030 at 1,000). np/pub keep at least half of `fam-m1`'s gains. If (d) holds, the frontier was
+  partly the route features.
+
+### 2026-11-21 · ranker: fit-to-fit noise (lead) · diagnosis and pre-registration
+
+The lead brought kaggle's finding (c4c64ac). Two OOF fits of "the same" S2o-nbL correlate .996 per row, rank the
+truth differently on 211 queries, and differ by +.013 on np.
+
+**Those two fits are not the same recipe.**
+- The shipped recipe's OOF (`ship/parity_nbl_dev.parquet`, written 11:20) asserted equality with `S2o-nbL.npy` at
+  that time.
+- omni-full then rewrote `S2o-nbL.npy` (13:06), under 95d7a99: held and confirmation-key negative rows dropped from
+  readout training, i.e. the strict HELD_EXCLUDE guard, 2,557 rows.
+- The features are identical: the lab's `anb_*` equal the parity file's on every row.
+- So the .996 is a training-set difference. The guard's effect on np is real, not noise.
+- With the recipe fixed, refitting is exact: `inc` reproduces the current `S2o-nbL.npy` to 2.4e-7 (deterministic=True,
+  seed 0, same folds).
+
+**The noise that remains** is LightGBM's seed, which draws bagging (.8) and feature_fraction (.8).
+
+Arms: `inc-s1`, `inc-s2` (incumbent recipe) and `fam-m1-s1`, `fam-m1-s2` (mean 1, family folds), identical to `inc`
+and `fam-m1` but for the seed. That gives three seeds per recipe, so 2 df per stratum. Reported: per population, the
+SD across seeds of mean RR (+2q, best-of), and the share of queries whose truth rank changes.
+
+Predictions:
+- Per-population SD for the incumbent: np·member .004-.010, np·non .008-.020, pub·member .002-.006, pub·non
+  .004-.010, e180 .002-.006. Truth rank changes on 5-12% of queries.
+- `fam-m1`'s SD is within 0.7-1.5× the incumbent's. Larger leaves give each tree more say, but the trees are better
+  determined.
+
+Material means an SD of at least a third of the decision bar (.005), i.e. ≥ .0017 on the large populations, or
+≥ .005 on np. If material, the fix comes before more arms. Candidates: no subsampling (bagging and feature_fraction
+1.0, removing the seed's role), or a seed-bagged ensemble, which is also the variance-reducing form of the diagnosis
+fork's fam ⊕ fam-m1 blend.
+
+### 2026-11-21 · ranker: the concrete guard · amendment
+
+The lead's guard, committed before any tier-2, guided or seed read. It applies to the per-population read
+(d119b47 stands; no mixed number decides). Against `inc`@600, + 2q, best-of, a candidate fails if:
+- e180 C2 is worse than −.010, or
+- any population (np·member, np·non, pub·member, pub·non, e180·non, and each pool × class) is worse than −.015.
+
+Both are on point estimates, with the interval and the seed SD reported beside them. Status before tier 2:
+- `fam-m1`@200 fails (e180 C2 −.014).
+- `fam-m1`@1000 fails (e180 C2 −.030).
+- `m1-l2_100`@600 fails narrowly (e180 C2 −.012).
+- `m1-e180`@200-1500 passes on e180 C2 (+.006 to +.011). On np·non it reads .725-.750 against `inc` .574, so it passes
+  there too.
+
+On the lead's arm "weights matched to the board's obscurity, membership- and popularity-neutral":
+- Popularity-matching already exists: training weights are `query_weights` at OBSCURITY 1. C2 queries are
+  importance-weighted to the no-spectra (coverage × popularity) cells, and `fam-m1` is that at λ 1.
+- `m1-a0` and `m1-a.5` vary the matching strength (pool balance kept).
+- Membership-matching can't be done within np/pub C1/C2 on dev: 8 of 1,068 truths there are non-members. The only
+  non-member C2 population is e180, which is what `m1-e180` adds.
+
+### 2026-11-21 · ranker: serial refits, the guard line, prior kept additive · pre-registration
+
+- **Serial refits (lead).** Every phase-A fit (`inc`, `fam`, `inc-long`, `fam-m1`, `m1-l2_100`, `m1-e180`) created its
+  five boosters concurrently, which corrupted the heap once (`m1-l2_10`).
+  - `inc-serial` and `fam-m1-serial` repeat `inc` and `fam-m1` with serial creation.
+  - Prediction: OOF identical to the concurrent fits (max |Δ| 0, or float32 rounding ≤ 1e-6), since deterministic=True
+    and `inc` already matches S2o-nbL to 2.4e-7.
+  - If not identical, every phase-A number is refit before it is relied on.
+- **Guard line.** Every read against `inc`@600 now prints PASS/FAIL per arm (`lab.guard`).
+  - Phase A: `fam-m1`@200 FAIL (e180 C2 −.014), `fam-m1`@1000 FAIL (−.030), `m1-l2_100`@600 FAIL (−.012).
+  - `fam`@2000 PASS (e180 C2 −.001, worst pub/C2 −.003).
+  - `inc-noguide`@600 FAIL (np·non −.032).
+- **`m1-addprior`** (the diagnosis fork's proposal; lead: constrain the group the attribution names). Setup: mean 1,
+  family folds, 1,500 rounds. The popularity prior (log_pc_*, prior_*, formula_literature, in_pubchem) is its own
+  interaction set, so a tree reads the prior alone or the rest alone. The score is monotone non-decreasing in
+  log_pc_literature, log_pc_synonyms and prior_pct.
+  - Prediction: e180 C2 against `inc` improves from `fam-m1`'s −.014 (200) / −.030 (1,000) to between −.015 and 0 at
+    every rung.
+  - np/pub keep ≥ 70% of `fam-m1`'s gains per population.
+  - If e180 doesn't move, the prior isn't the channel through which fit strength hurts e180, which fits the fork's
+    finding that the losses are spread over the spectral features.
+
+### 2026-11-21 · ranker: keeping e180 held out · amendment (lead's e180 budget and winner's curse)
+
+Selection follows the per-population rule above (d119b47). The lead's later reply named boardw, a mixed number; the
+per-population rule stands unless the lead overrides d119b47. The lead's two additions apply as follows.
+- **e180 is blind by default.** `lab.py read` and `curve` show e180, and so the guard, only with `--e180 WHY`. Every
+  such read is appended to `data/tmp/ranker_20261121/e180_looks.jsonl`, which holds the record of looks.
+  - Earlier looks, backfilled: phase A and the λ curves (5 arms, every rung); the diagnosis fork's attribution; the
+    per-population re-read (fam-m1@200/1000, m1-l2_100@600, fam@2000); the m1-e180 curve; and the lead's
+    inc-noguide diagnostic.
+  - `fam`@2000 is therefore not a fresh e180 read. It passed the guard on a look that was diagnostic, not part of a
+    pre-declared shortlist.
+- **The shortlist.** After tier 2 and the seed reads, I declare, committed, an ordered shortlist of at most 3
+  candidates from the np/pub selection reads: the winner plus up to 2 structurally different runners-up. e180 is read
+  for those only, and the first that passes the guard ships. If none passes, that is the finding; there is no fourth.
+  m1-e180, which trains on e180, is a separate question with the lead (is e180 release training data?).
+- **The winner's curse.** The shortlisted winner's np/pub deltas are quoted from a fresh refit with re-drawn family
+  folds (`Arm.fold_seed`; seed 7 moves 59% of queries at equal balance), not from the selection-time OOF. The
+  selection-time and fresh values are reported side by side; their gap measures selection bias plus fold noise. Seed
+  noise (`*-s1`, `*-s2`) is read separately, so the two can be told apart.
+
+### 2026-11-21 · ranker: fit-to-fit noise of the incumbent · result, and the fix · pre-registration
+
+Here `inc`, `inc-s1` and `inc-s2` are the incumbent recipe at LightGBM seeds 0, 1 and 2, identical otherwise. The
+table gives the SD across the three seeds (2 df) of each population's mean RR (+2q, best-of), and the share of queries
+whose +2q RR changes across the seeds. A single-seed paired delta has SD √2× this.
+e180 was read for this, logged as "fit-to-fit noise of the incumbent; no candidate is read". It does not draw on the
+three-candidate budget.
+
+| population | n | SD @200 | SD @600 | changed @600 |
+|---|---:|---:|---:|---:|
+| np·member | 153 | .0011 | **.0089** | 7.8% |
+| np·non | 97 | .0022 | .0016 | 25.8% |
+| pub·member | 902 | .0012 | **.0021** | 12.9% |
+| pub·non | 598 | .0020 | .0015 | 13.7% |
+| e180·non | 1000 | .0015 | .0011 | 4.0% |
+| np/C1 | 40 | .0084 | .0017 | 2.5% |
+| np/C2 | 113 | .0029 | **.0126** | 9.7% |
+| pub/C1 | 136 | .0040 | .0036 | 15.4% |
+| pub/C2 | 779 | .0019 | **.0021** | 12.2% |
+| e180/C2 | 536 | .0017 | **.0027** | 5.4% |
+
+The one-representative bound moves with best-of to within .0006 everywhere. File: `seed_noise_inc.json`.
+`inc` has no 1,000-round rung.
+
+**Material by the pre-registered bar.** That bar was ≥ .0017 on the large populations or ≥ .005 on np. At 600 rounds
+np·member (np/C2 .0126), pub·member and e180/C2 clear it. My predictions were right for pub and e180. They were too
+high for np·non and too low for np/C2.
+- The guard's bars are −.010 on e180 C2 and −.015 worst. Against them a single-seed delta has SD .0038 on e180/C2 and
+  .018 on np/C2.
+- So np/C2 alone can fail or pass an arm on the seed. The guard is decided partly by noise unless that is fixed.
+- No guard verdict so far changes: inc-noguide's FAIL is −.032 on np·non, whose single-seed delta SD is .0023.
+- The np/C2 swing is a handful of queries (113, 9.7% changed). An SD of .0126 there means about one to two truths
+  moving between rank 1 and 2–3.
+
+**The fix: two arms, read before any further tier-2 arm.**
+- `inc-s3` … `inc-s7` complete eight seeds of the incumbent. Their score means (`A&B&…@R`, a seed bag) give bag-2 SD
+  from four disjoint pairs and bag-4 SD from two disjoint quadruples. Prediction: SD falls as 1/√k within a factor
+  1.5, so bag-4 np·member ≈ .0045 and e180/C2 ≈ .0014. A bag of k costs k× the fit (about 400 s wall each) and k×
+  the serving trees. Serving stage 2 is 20k rows, .3 s for one model.
+- `inc-nosub` keeps the incumbent's rows and features (bagging and feature_fraction 1.0). The seed then plays no role:
+  SD 0 by construction, one fit per arm.
+  - Prediction: its level is within ±2 seed-SD of the inc seed mean on every population.
+  - Caveat: no subsampling removes the seed's variance, not the fit's sensitivity to small perturbations. An arm's
+    delta then carries an unmeasured chaos term. Only a perturbation read, the fresh-fold refit, sizes it.
+- Decision rule: if `inc-nosub` holds level, the lab moves to nosub, cost 1×. Otherwise every arm and its reference
+  are read as bag-4, cost 4×, reported with the bag-4 SD.
+
+### 2026-11-21 · ranker: where dev's guided-route gap comes from · diagnosis (lead's sibling check)
+
+The lead framed the dev truth-vs-rival gap in guided routes as seeding leakage: the seeding stage 1
+(`ranked_v3_frag_hn_nosid`) uses query folds, so a family member sits in another fold. Three reads say it is mostly
+something else. Script: `diag/sibling_seed.py`. Fold map: `rank.query_folds(2749, 5, 0)`. Families: formula, or
+Morgan Tanimoto ≥ .7.
+
+1. **Siblings amplify the gap; they don't create it.** Mean per-query truth − rival guided routes, split by whether
+   the family has a trained member in another seeding fold:
+
+   | population | no sibling (n, gap) | sibling (n, gap) |
+   |---|---|---|
+   | np C2 | 72, 3.87 | 41, 4.32 |
+   | pub C2 | 555, 1.64 | 214, 3.07 |
+   | pub C3 | 299, 2.22 | 136, 3.42 |
+   | e180 C2 | 507, −.07 | 10, 1.0 |
+
+   The truth's stage-1 top-5 rate is not higher with a sibling: pub C2 .82 with, .89 without.
+2. **e180's stage-1 seeding is at least as good as dev's.** The truth is in the stage-1 top 5 (the guided
+   references) for 493 of 517 e180 C2 queries (95%), against 668 of 769 on pub C2 (87%). Yet the e180 C2 routes gap
+   among those 493 is −.065, against +2.2 on pub C2 and +4.3 on np C2. The references are right, and the truth still
+   gets no extra routes.
+3. **`n_routes` does not depend on stage 1.** It counts routes from the NP-seeded generator
+   (`casmi.generate.pipeline`: COCONUT/LOTUS seeds one edit from the query mass). It shows the same pattern: np C2 +6.3,
+   pub C2 +3.1, e180 C2 −.28.
+
+Diagnosis: the gap measures how many catalogue relatives a truth has one edit away.
+- Dev truths are known catalogue compounds with dense neighbourhoods. e180 truths are not.
+- This is a population difference between dev's truths and serving-like truths, not an artifact of stage 1's folds.
+- Seeding leakage adds to it in pub, up to about 2×, but cannot explain e180's reversal.
+- The same holds for the base generator, which has no stage 1 in it.
+
+Consequence for the regeneration the lead asked to be priced:
+- Family-OOF seeding would remove the sibling amplification.
+- It would leave the density gap, and leave `n_routes` unchanged.
+- The stage-2 fix is the one these features need anyway: arms that drop or constrain them (`*-noguide*`, queued),
+  or training weights matched to serving's obscurity.
+
+Caveats:
+- Looser analogues than the family definition could still leak.
+- e180's high top-5 rate means its stage-1 is confident. It does not show that e180's stage-1 was fitted the same
+  way; I assumed the fold map rather than reading it from the run.
+
+**Result, `inc-nosub`, and serial refits.** e180 was logged as "noise-fix decision".
+- `inc-serial` reproduces `inc` bit for bit (max |Δ| 0 over every rung). The concurrent booster creation that
+  aborted m1-l2_10 did not alter the fits that finished.
+- `inc-nosub` against the incumbent's three-seed mean, +2q best-of, 600 rounds:
+
+  | population | Δ [95% family CI] | z (seed SD) |
+  |---|---|---|
+  | np·non | +.021 [+.005, +.040] | +13 |
+  | pub·non | +.005 [−.003, +.012] | +3.3 |
+  | np·member | −.009 [−.026, +.007] | −1.0 |
+  | pub·member | −.003 [−.009, +.002] | −1.6 |
+  | e180 C2 | −.006 [−.013, +.001] | −2.2 |
+  | e180·non | −.0035 | −3.2 |
+
+  At 200 rounds every population is within ±.005 except pub/C1 (+.012) and np/C1 (−.009).
+- So it fails the pre-registered "level within ±2 seed SD". Subsampling isn't only noise: removing it changes the
+  trade, more C3/non-member and less e180 and members, with growing fit like the λ/rounds frontier.
+- The seed SDs have 2 df, so the z values are rough, but the np·non interval excludes 0. nosub is not adopted as the
+  lab's base.
+- Per the rule, reads go to seed bags. The bag-k SDs come from `inc-s3`…`s7` (running).
+
+**How arms are read from here: screen, then confirm on bags.** Pre-registered before the bag SDs are in.
+- Every arm is fitted once (seed 0) and read against `inc`@R as now. Each population's delta sits beside the
+  single-seed delta SD, √2 × the incumbent's seed SD at that rung.
+- An arm is settled on the screen if, on every population the guard or the decision reads, the bar lies more than 2
+  delta-SDs from its point estimate. A clear fail ends it, and so does a clear miss of the selection bar.
+- Arms whose verdict lies within 2 delta-SD of a bar get seeds 1-3. Their bag-4, against `inc`'s bag-4
+  (`inc&inc-s1&inc-s2&inc-s3`), is the read that counts, with the bag-4 SD beside it.
+- So bags are spent where noise can change a decision, not on every arm.
+- Shortlisted candidates are always read as bag-4. The release recipe is then a bag-4 if bag-4 beats bag-1 by more
+  than its SD on the populations that matter. Otherwise it is one model.
+
+**Result, eight seeds.** `inc` plus `inc-s1`…`s7`. File: `bag_noise_inc.json`. e180 was logged as "seed-bag noise".
+SD of mean RR (+2q best-of) at 600 rounds; bag-k SDs come from disjoint seed groups:
+
+| population | bag-1 (7 df) | bag-2 (3 df) | bag-4 (1 df) | bag-8 − bag-1 level |
+|---|---:|---:|---:|---:|
+| np·member | .0059 | .0024 | .0008 | +.0026 |
+| np·non | .0072 | .0082 | .0099 | −.0017 |
+| pub·member | .0016 | .0012 | .0011 | −.0004 |
+| pub·non | .0020 | .0021 | .0018 | −.0018 |
+| e180·non | .0006 | .0007 | .0009 | .0000 |
+| np/C2 | .0082 | .0032 | .0007 | +.0035 |
+| e180/C2 | .0017 | .0014 | .0004 | +.0009 |
+
+- The 3-seed SDs above had 2 df and were rough. np·member .0089 is now .0059, and np·non .0016 is now .0072.
+- Material at 600 rounds: np·member, np·non, np/C2 and pub·non. pub·member and e180/C2 sit at the bar.
+- Bagging shrinks the SD on the member populations, roughly as 1/√k. It does not shrink it on the non-member, C3
+  populations, where bag-2 and bag-4 SDs match bag-1.
+  - With 1-3 df each, those estimates can't separate 1/√k from no reduction.
+  - If it holds, C3's variation would not be seed-to-seed averaging noise but a few queries that flip under any
+    perturbation. A bag doesn't settle those; only more queries do.
+- Bag-8's level is within ±.0035 of the single-seed mean everywhere. Bagging is variance reduction, not a gain.
+- The screen-then-confirm rule stands, with single-seed delta SDs of √2 × bag-1: np·non .010, np/C2 .012,
+  np·member .008, pub·non .0028, e180/C2 .0024.
+
+### 2026-11-21 · ranker: e180 in training · amendment (lead, 2654bacc)
+
+Enveda-180 is allowed data, and every shipped model is refit on all allowed data (6c77cb7). From here:
+- Development fits train on np, pub and e180. e180 is read strictly out of fold by family.
+- The guard (e180 C2 ≥ −.010, no population below −.015) reads against `e-inc`: the incumbent recipe on family folds
+  with e180 in training.
+- The held-out-e180 reads stay as the transfer diagnostic, not a gate. Against `inc`@600, `show` prints them as
+  TRANSFER lines.
+
+**Folds.** `arm_folds` balances family folds over the queries an arm trains on, per pool when e180 is in.
+- The lab's stored `fold_family` balanced np and pub only, and left 985 of e180's 1,000 queries in folds 1 and 3.
+- The new assignment gives 36/36/36/35/36 trained np, 227/227/226/227/227 pub and 123/123/123/123/122 e180 queries.
+  No family is split.
+- With one stratum the assignment is unchanged (asserted against the stored folds, seeds 0 and 7).
+- A formula-fold arm cannot train on e180 (asserted).
+
+**`m1-e180` was out of fold by family**, so its e180 numbers count as OOF. But its folds were the unbalanced ones:
+each e180 query was scored by a model that had seen about half of e180, or all of it, depending on the fold. It is
+refitted as `e-m1` on the balanced folds.
+
+**np·non −.015**, correcting my earlier report:
+- That figure was `m1-e180` against `fam-m1`, its own recipe without e180, at 1,000 rounds: −.015 [−.046, +.019],
+  n 97, and −.032 [−.064, +.003] at 1,500.
+- The single-seed delta SD there is about .010. So −.015 is within 1.5 delta-SD of 0 and of −.03 alike, and the
+  query bootstrap, ±.03, dominates the seed term.
+- Against `inc`@600, the guard's reference then, `m1-e180`'s np·non is +.155 to +.176 at every rung. So it was never
+  a guard question.
+- Under the amendment, the gate read is `e-m1` against `e-inc`.
+
+**Queue (lead's order: guided first, in both setups):**
+1. Held-out: `fam-noguide`, `fam-noguide6`, `m1-noguide`.
+2. e180 in training: `e-inc`, `e-noguide`, `e-noguide6`, `e-m1`, `e-m1-noguide`, then `e-inc-s1`, `e-inc-s2`, the
+   setup's own seed SD.
+3. Then `fam-m1-serial`, its seeds, and tier 2.
+
+Predictions:
+- `e-inc` against `inc`, on np/pub: within ±2 single-seed delta-SD. e180 is a new pool of 614 trained queries at
+  weight 1, and class totals are kept, so np/pub weights shrink by about a quarter. On e180 OOF C2: +.005 to +.015.
+- `e-noguide` against `e-inc`: the held-out pattern repeats on np/pub (np·non and pub·non −.02 to −.04). On e180 C2:
+  within ±.005.
+- Route features carry no e180 signal, so training on e180 neither hides nor needs them there. If e180 C2 instead
+  rises with the drop, the routes were hurting e180 even when trained on.
+
+### 2026-11-21 · ranker: guided route features dropped · result, held-out setup (`inc-noguide`, `fam-noguide`)
+
++2q best-of at 600 rounds (sum-1 weights), with the 95% family interval and the single-seed delta SD (√2 × the
+eight-seed SD). e180 is held out; that read is the transfer diagnostic. File: `read_noguide_fam_inc.json`.
+
+| population | `inc-noguide` − `inc` | `fam-noguide` − `fam` | delta SD |
+|---|---|---|---|
+| np·member | −.001 [−.016, +.011] | −.004 [−.012, +.001] | .008 |
+| np·non (= np/C3) | −.032 [−.066, +.001] | **−.074 [−.115, −.039]** | .010 |
+| pub·member | +.005 [−.002, +.011] | +.005 [−.001, +.010] | .002 |
+| pub·non | −.029 [−.042, −.016] | −.018 [−.029, −.006] | .003 |
+| pub/C2 | +.005 [−.002, +.012] | +.005 [.000, +.010] | .002 |
+| e180 C2 | −.001 [−.009, +.008] | −.004 [−.011, +.004] | .002 |
+| e180 C3 | −.001 [−.008, +.005] | −.001 [−.007, +.005] | .002 |
+
+The one-representative bound moves with best-of: it is within .003 everywhere except fam np·non, where it is −.059.
+
+- **The route features work only on C3.**
+  - On C1 and C2, in both pools, dropping them changes nothing or helps slightly (pub/C2 +.005, about 2 delta-SD).
+  - On C3, dropping them costs −.03 to −.07 on np and −.02 to −.03 on pub. C3 truths are generated products, and
+    routes are their provenance.
+  - Prediction (a) was wrong on members (predicted −.01 to −.05) and right in size on C3.
+- **e180 doesn't move:** −.001 to −.004 on C2 and C3 alike, within noise. That includes e180 C3, where routes do
+  separate truths (1.73 against .53).
+  - At this fit strength the routes neither help nor hurt e180. The e180 C2 loss on the λ/rounds frontier does not
+    run through them at 600 rounds.
+  - `m1-noguide` (1,500 rounds, mean 1) tests the strong-fit end.
+- **Prediction (b) fails on np C3.** It said the drop would cost the same on family and formula folds within ±.01.
+  - Family folds lose −.074 against formula folds' −.032 on np·non, a gap about 3 SD of the difference.
+  - pub·non goes the other way: −.018 against −.029.
+  - Seeding leakage sits upstream of stage 2's folds, so it can't explain a fold-dependent loss. A stage-2
+    explanation: with congeners held out of training, the model on family folds has less spectral memory of the
+    series, and leans harder on the route provenance for np's generated truths.
+- **Guard line** (transfer, `inc-noguide` against `inc`@600): FAIL. The worst population is np·non at −.032 (delta SD
+  .010); e180 C2 is −.001. Under the amendment the gate read is `e-noguide` against `e-inc` (queued).
+
+### 2026-11-21 · ranker: selection among guard passers on boardw · amendment (lead, 10abf0c0)
+
+- d119b47 stands: every read is per population, and the guards are as committed.
+- Among arms (at a rung) that pass the guard against `e-inc`@600, boardw picks. It is np/pub, family-fold OOF, +2q,
+  each pool × class under the obscurity weights, in the board's class mix.
+- board14w (.86 boardw + .14 on e180 C2/C3) is reported and never decides.
+- `read` and `curve` print both again, with the family-bootstrap interval for boardw's delta. The restored boardw
+  reproduces phase A: `fam-m1`@1000 − `fam`@600 = +.0191, against the recorded +.019.
+- The lead candidate is the m1-e180 recipe. The plan:
+  1. Fit `e-m1` (balanced e180 folds).
+  2. Find the rungs that pass the guard against `e-inc`@600, with seed SD beside every delta.
+  3. Pick the rung by boardw.
+  4. Quote the winner's-curse read from `e-m1-f7` against `e-inc-f7` (fold seed 7) at that rung.
+  5. Hand the recipe to omni-full.
+- Selection count: the e-setup adds `e-m1`'s 10 rungs and `e-m1-noguide`'s 10 to the about 190 cells so far.
+
+### 2026-11-21 · ranker: ref_lr, the first release-train component · pre-registration (omni-full b616ca30)
+
+- Variants over omni-full's `anb_mk` neighbour table:
+  - `mk`: the table alone.
+  - `mk-lr`: plus `ref_lr`, scoring copy `score.parquet`, guarded training copy `fit.parquet`.
+  - `mk-lrnm`: plus `ref_lr_nm`, the same LR on non-member rows only.
+  - `variant --columns` adds one column of a component per variant, so each is a separate arm.
+- Arms under the candidate recipe: `e-m1:mk`, the reference, then `e-m1:mk-lr`, `e-m1:mk-lrnm`, and beside them
+  `e-m1-anagate:mk`, the membership-gated analogs in the same recipe and table.
+- Read per population against `e-m1:mk` at the chosen rung, with the e180-in-training setup's seed SD.
+- omni-full's provisional read at the incumbent recipe (f0da2a7) was pub C3 +.008 [.002, .014] and np C2 −.014
+  [−.029, −.001] on best-of, shrinking on the one-representative bound.
+- Prediction:
+  - `mk-lr`: pub·non +.004 to +.012. np·member within ±1 delta-SD (.008) of 0: the np C2 loss there is the size of
+    the fit chaos.
+  - `mk-lrnm`: keeps the pub·non gain within .003, and the np·member change is closer to 0 than `mk-lr`'s.
+    ref_lr covers few np rows (truths are members, so null under `_nm`).
+
+The queue driver now waits until the host can spare a job's memory cap plus 6 GB and no other lab job is active. It
+also runs variant preps in the same serial slot, under a 12 GB cap.
+
+### 2026-11-21 · ranker: red-team of the e180-in-training harness · findings and fixes
+
+An independent review of 7211ae66/03a2b3f1 found no fold leak.
+- Training rows and cleared copies are filtered by the query's fold before the copy qid offset. e180 has no member
+  queries, so it has no copies.
+- Scored-but-untrained queries share their family's fold, and no family is split.
+- The stratified `family_folds` equals the plain one for one stratum (seeds 0, 7, 11) and handles empty strata.
+
+Fixed:
+- The guard labelled a read by its reference alone. `e-m1` read against `inc` printed a TRANSFER pass. The gate now
+  covers only e180-trained arms against `e-inc`, and the transfer read only held-out arms against `inc`. A bag
+  mixing the two setups is refused (`trains_e180`).
+- `fit.json` now records the fold assignment's sha256 and trained queries per pool and fold. `m1-e180` predates
+  that; it ran on the stored folds, with trained e180 per fold [3, 293, 5, 310, 3].
+
+For the lead, not changed:
+- The incumbent's class weights drop the mass of trainable queries with no truth in the shortlist.
+  `query_weights` normalises classes over trainable queries, and `has_pos` filters afterwards.
+- C3 trains at .278 of the mass against class_mix .39 in `inc`, and at .216 in `e-inc`.
+  - Only 109 of e180's 459 trainable C3 queries have a positive.
+  - e180 also takes a third of the C2 and C3 base mass: pub C2 goes from .421 to .224 and np C3 from .148 to .110.
+- So adding e180 at pool weight 1 halves pub C2's share. That is a recipe choice in the e-setup, kept as is so
+  `e-inc` stays the incumbent's rule.
+- An arm that renormalises class totals after the `has_pos` filter would test it.
+
+Open, can't be verified from the lab:
+- Some upstream models feeding stage 2 may have trained on e180: stage 1 (query folds), the guided seeding, and
+  the measured-alignment adapter, whose identities are 68.6% Enveda-180 (ABLATIONS:4621).
+- Stage 2 training on e180 can learn such a leak on e180. The e-setup's e180 OOF read assumes it doesn't.
+
+### 2026-11-21 · ranker: guided route drop at strong fit (`m1-noguide`) · result, held-out setup
+
+`m1-noguide` against `fam-m1` at matched rounds: mean 1, family folds, e180 held out, so the e180 rows are the
+transfer diagnostic. +2q best-of, 95% family interval; single-seed delta SD in the last column.
+File: `read_m1_noguide.json`.
+
+| population | @200 | @600 | @1000 | @1500 | delta SD |
+|---|---|---|---|---|---|
+| np·member | −.001 | −.005 | −.004 | +.008 | .008 |
+| np·non | −.052 [−.104, .001] | −.086 [−.137, −.038] | −.101 | −.113 [−.163, −.063] | .010 |
+| pub·member | +.001 | +.002 | −.005 | −.004 | .002 |
+| pub·non | −.042 | −.044 | −.051 | −.051 [−.069, −.033] | .003 |
+| e180 C2 | −.009 [−.021, .002] | −.013 [−.024, −.002] | −.010 [−.020, −.001] | −.013 [−.023, −.003] | .002 |
+| e180 C3 | −.001 | .000 | .000 | +.001 | .002 |
+| boardw | +.002 | −.001 | −.005 | −.001 | |
+
+- **Prediction (d) is falsified, in the opposite direction.** Without the three route features, e180 C2 doesn't
+  recover; it loses another −.010 to −.013, beyond 4 delta-SD at 600-1,500.
+  - Against `inc`@600, `fam-m1` is at −.014/−.030/−.032 (200/1,000/1,500) and `m1-noguide` at −.023/−.041/−.045.
+- The frontier's e180 C2 loss doesn't run through the routes. They help e180 C2 at strong fit, where at 600 rounds
+  and sum-1 weights they were neutral.
+- On C3 the drop costs more as the fit grows: np·non −.05 → −.11, pub·non −.04 → −.05. On members it stays within
+  noise.
+- For the lead's point 4: on a population stage 2 never trained on, the routes transfer. If their dev separation is
+  partly seeding leakage, what they carry still helps a held-out acquisition population.
+- Together with the sibling and density diagnosis, this says the routes are mostly catalogue-density signal, which
+  e180's own truths have less of but still benefit from.
+- The e180-in-training half (`e-noguide`, `e-m1-noguide`) is queued.
+- Transfer line, `m1-noguide`@1500 against `inc`@600: e180 C2 −.045, FAIL.
+
+### 2026-11-21 · ranker: make-fast pass on the harness · profile and exact wins (lead, 2b7c37e5)
+
+Profile of one fold of `inc` as `fit` runs it (1 booster thread), on a host at load 110-127/24.
+Script and output: `prof/profile_fit.py`, `prof/profile_cpu.json`.
+
+| phase | wall s | CPU s |
+|---|---|---|
+| slice raw rows (mmap page-in) | 50.9 | 8.4 |
+| construct and bin | 9.3 | 7.6 |
+| booster creation | 0.4 | 0.3 |
+| 600 rounds (p50 .39 s/round) | 255 | 186 |
+| ladder prediction | 21 | 5.7 |
+| per_query, one spec | 25 | 3.9 |
+| curve, 8 rungs | 42 | 21 |
+
+- Boosting is about 80% of a fit. A 600-round fit is about 300 s wall and 990 CPU-s; 1,500-2,000 rounds take
+  980-1,060 s and about 4,170 CPU-s. Every rung is already read from one model.
+- Exact, max |Δ| 0.0: the refit against the stored `inc` OOF; a binary-saved Dataset reloaded with weights set
+  afterwards; a Dataset constructed with wrong weights, then corrected with set_weight (50 rounds each).
+
+Changes, both exact:
+1. **Binned-Dataset cache** (`binned`, `BINNED`). Each fold's constructed Dataset is saved as binary.
+   - The key: the source's prep record, the training and copy rows, the feature view, and every parameter outside
+     `TRAIN_ONLY`. The seed is in the key, because it drives the binning's row sample.
+   - Arms that differ only in weights, wscale, λ, leaves, bagging, rounds or objective load it and set their
+     weights.
+   - Predicted 1.2× on 600-round fits, about 1.07× at 1,500.
+   - Check: `_parity50a` builds, `_parity50b` loads, both against `inc`@50.
+   - Result: both OOFs equal `inc`@50, max |Δ| 0. Datasets took 112 s to build and 3 s to load.
+   - Per fit: 142 s wall / 132 CPU-s built, against 36 s / 74 CPU-s loaded. That is 106 s and 58 CPU-s saved on
+     every fit that reuses a set: seeds, weights, λ, rounds, objective, constraints.
+3. **The boost is at the learner's CPU floor** (lead 1afc4da5, speed as a standing duty). A native py-spy profile of
+   120 rounds on one fold (`prof/boost_only.py`, cached inc fold 0, 1 thread) splits a round as:
+   - histogram construction 61%, almost all DenseBin col-wise gathers;
+   - lambdarank gradients 24%, of which 6 points are the per-query stable sort;
+   - split finding and partition about 15%.
+   One round costs .26 CPU-s for about 700k bagged rows × 147 sampled features, close to the gather-bound histogram
+   floor. Measured levers (`prof/layout_ab.py`, `prof/quant_ab.py`, 150 rounds each):
+   - row-wise histograms are bit-exact but no faster: .2656 against .264 CPU-s/round. A first run showed 6%; that
+     was host-load noise, and the repeat removed it.
+   - quantized gradients (`use_quantized_grad`) are .243 row-wise and .255 col-wise, at most 8%, and change the
+     model.
+   Nothing exact is left on the CPU learner. The remaining order-of-magnitude lever is the GPU learner, which needs a
+   reference refit in the same device. The OpenCL probe first failed: mlq's environment has no user bus for
+   `systemd-run --user`. It was resubmitted as mlq 22683 with XDG_RUNTIME_DIR set.
+2. **Read cache** (`read_base`). The bench, shortlist index, flags and query table load once per process.
+   - Verified: a stored read reproduces exactly (208 values, max diff 0). A second read takes 8.7 s against 62 s.
+
+GPU:
+- The wheel lacks the CUDA learner. The OpenCL learner probe is mlq 22666.
+- A CUDA build is priced for the lead's decision.
+
+### 2026-11-21 · ranker: is the C3 route value leakage? · sibling split on C3 (lead, 2c5822af)
+
+np/pub C3 queries, split by whether the family has a trained np/pub member in another seeding fold. That member is
+seen by the seeding stage 1 when it scores this query: the leak path. A second split is by the same fold, the lead's
+phrasing. For each group: the truth − rival route gap, and the RR the route drop costs, with − without, +2q best-of,
+95% family interval. Script: `diag/c3_sibling.py`.
+
+| C3 group | n | route gap | inc@600 | fam@600 | fam-m1@1500 |
+|---|---|---|---|---|---|
+| np, no sibling in another fold | 60 | 3.74 | +.044 [+.004, +.089] | +.080 [+.033, +.134] | +.102 [+.044, +.164] |
+| np, sibling in another fold | 37 | 5.26 | +.013 [−.042, +.071] | +.062 [.000, +.128] | +.130 [+.051, +.211] |
+| pub, no sibling | 430 | 2.22 | +.025 [+.012, +.038] | +.013 [+.001, +.024] | +.043 [+.026, +.060] |
+| pub, sibling | 155 | 3.42 | +.042 [+.004, +.072] | +.033 [−.001, +.059] | +.078 [+.028, +.114] |
+
+The same-fold split gives the same picture: pub same-fold sibling rows +.045/+.055/+.100 against +.026/+.011/+.043.
+
+- **The C3 route value is not concentrated in sibling rows.** It is clearly positive without any sibling path: np
+  +.04 to +.10, pub +.01 to +.04, every interval excluding 0.
+  - Rows without a sibling supply 56% (np) and 60% (pub) of `fam-m1`'s C3 gain.
+  - On np the no-sibling value is as large as the sibling value.
+  - On pub, sibling rows gain about 1.7-2.5× more per query. The intervals overlap, and those rows' route gap is
+    larger too: denser families sit in denser catalogue.
+- Even if all of pub's sibling excess were leakage, it would bound the leak at about 40% of pub C3's gain.
+- Under the lead's rule: the routes are honest and stay. The family-OOF regeneration is not priced.
+
+### 2026-11-21 · ranker: shortlist ordering rule · amendment (lead, 97482475; committed before any gate read)
+
+d119b47 stands: no mixed number is quoted as a board estimate. The shortlist is ordered by this rule, which is code
+(`lab.order`, tested in `tests/test_ranker_folds.py`):
+1. Only arms (at a rung) that pass every per-population guard against `e-inc`@600 qualify. `e-inc` itself
+   qualifies, since a candidate has to beat it.
+2. Arm A dominates arm B if, on every np/pub population (np·member, np·non, pub·member, pub·non, +2q best-of), A
+   ≥ B − one seed SD, and on at least one A > B + one seed SD. The SDs are the e180-in-training setup's (`e-inc`,
+   `-s1`, `-s2`), or the eight-seed incumbent SDs where those are rougher.
+3. Among the qualifying arms that no other qualifying arm dominates, boardw breaks the tie. It is an ordering
+   device and is never reported as an expected board score.
+
+The shortlist (at most three) is the top of this order. e180 is logged mechanically, and the winner's number comes
+from re-drawn folds (`e-m1-f7` against `e-inc-f7`).
+
+### 2026-11-21 · ranker: the guided-route gap by truth popularity · diagnosis (lead, db919ca2)
+
+Question: does dev's truth-minus-rival route gap hold among the least popular truths, which the board
+over-represents? Or does it live only in popular truths, making the routes a dev-population feature?
+- Script: `diag/route_popularity.py`. Data: np and pub only, no e180 look.
+- Bins: `popularity_bin` of the truth's prior_score, edges 0 / 1.5 / 4.5 / 8, as in the training weights' C2 cells.
+- Value read: per-query RR (+2q, best-of) with the routes dropped (`*-noguide`: guided_routes, n_routes,
+  guided_sim) minus with them, at three fits:
+  - `inc-noguide`@600 against the 8-seed `inc` mean;
+  - `fam-noguide` against `fam`, both @600;
+  - `m1-noguide` against `fam-m1`, both @1500.
+- SD is the 600-round single-seed delta SD per bin, from the 8 inc seeds. The 1,500-round SD is unmeasured and
+  plainly larger: C1 moves ±.03–.05 there.
+
+Popularity is confounded with class:
+- C3 truths are all in bin 0 (prior_score 0, absent from PubChem).
+- np C2 is 108 of 113 in bin 3.
+- So pub C2 is the only clean contrast.
+
+| pub C2 bin | n | board weight share | routes gap | n_routes gap | drop @600 inc | drop @600 fam | drop @1500 m1 | SD |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 140 | .62 | .73 | 1.1 | +.003 | +.004 | +.001 | .003 |
+| 1 | 201 | .30 | 1.28 | 2.9 | +.002 | +.002 | −.017 | .003 |
+| 2 | 114 | .06 | 2.23 | 4.0 | +.016 | +.016 | +.008 | .007 |
+| 3 | 314 | .02 | 3.04 | 4.1 | +.001 | +.002 | −.006 | .001 |
+
+C3, all in bin 0:
+
+| population | routes gap | drop @600 inc | drop @600 fam | drop @1500 m1 | SD |
+|---|---|---|---|---|---|
+| np C3 | 4.3 | −.040 | −.075 | −.115 | .008 |
+| pub C3 | 2.6 | −.041 | −.024 | −.070 | .003 |
+
+Reading:
+- In C2 the routes behave like a popularity feature:
+  - The gap grows about 4× from the least to the most popular truths. It persists in bin 0 at a quarter of the
+    size.
+  - The ranking value is zero within SD in bin 0 in all three fits. Bin 0 is 62% of pub C2's board weight.
+  - At 600 rounds no pub C2 bin gains from the routes. The one strong-fit loss (bin 1, −.017) is a single pair at an
+    unmeasured SD.
+- In C3 the routes are the signal, and popularity cannot be what they proxy: the truth's prior_score is 0. There
+  the gap counts how many generator paths reach a structure absent from the catalogue.
+- Whether the board's C3 truths have dev's generator neighbourhoods is an e180 C3 question this read cannot answer.
+  The held-out e180 C2 read at strong fit (ABLATIONS, `m1-noguide`) found that dropping the routes costs −.010 to
+  −.013, so they are not worthless off-dev.
+
+Consequence, arm `e-m1-addroutes`:
+- e180-in-training setup; `e-m1-addprior` plus a third interaction set holding guided_routes and n_routes alone,
+  monotone non-decreasing. guided_sim stays with the evidence.
+- Queued after `e-m1-addprior`. It shares that arm's binned Datasets, since constraints are train-only.
+- Registered predictions against `e-m1-addprior`:
+  1. np·non, np·member, pub·non and pub·member within one seed SD.
+  2. C3 keeps more than half of the routes' value, i.e. loses less than half of the C3 drop of `e-m1-noguide` vs
+     `e-m1`.
+  3. The held-out-style e180 C2 OOF is within .005. Monotone routes could cost e180 a little, because there the truth
+     has fewer routes than its rivals.
+- If prediction 2 fails, the route value in C3 is an interaction with the evidence, and the additive form is wrong
+  for it.
 
 ## Joint line (2026-11-21): rank the hidden queries jointly
 
@@ -26833,3 +27708,48 @@ All published tables passed signature verification. The prior2
 unit suite passed 10 tests.
 [Builder](scripts/prior2/fuse.py) ·
 [Fit and per-stratum receipt](data/tmp/prior2_20261121/fusion-v2/result.json).
+
+## 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
+
+Status: **proposed. Designed, red-teamed (passes with three blocking fixes, all taken), implemented and CPU-tested;
+no GPU spent.** Predictions registered here before any GPU.
+
+Arm: X replaces omni-kin2's R. The core is frozen (`--init-omni` ema_2822, `--freeze-core`, `--no-likelihood`).
+X is one cross block (width 128, 4 heads) recycled 3 times, in which:
+- peak tokens attend within their cell, with mass rotary, cross-CE;
+- peak and atom tokens attend each other only through the explanations' attribution.
+
+Training is on kmine lists_r0 with donor-centred matching and the gauge pin, 3 unit epochs, exclude
+series-guard-v2 and wfsr-tuebingen-v2. Control C is the same run with a fresh R at width 128.
+
+Context, measured (npchem mlq 22597, bench v3 dev C2): on 113 np queries, omni-kin2's predicted intensities carry no
+truth-against-rival ordering (M2 AUC .511 [.46, .56], M1 .502). Re-weighting omni's evidence alone has nothing to
+work with on NP.
+
+Registered predictions. Ranker gains are for +x_total against S2o-nbL in omni-full's integration fit (raw,
+best-of-spellings, all rows), as means with 80% ranges:
+
+| read | prediction |
+|---|---|
+| np C2 | +.008 [−.010, +.030] |
+| pub C2 | +.006 [−.003, +.015]; >25 count falls by 2 [0, 6] of 30 |
+| e180 C2 | +.003 [−.005, +.010] |
+| np C3 / pub C3 | +.010 [−.010, +.030] / +.005 [−.005, +.015] |
+| board mix | +.005 [−.003, +.013] |
+| +x_total − +c_total | +.003 [−.003, +.010] (board mix) |
+| +f_hat (donor-bank, query-independent part) | within ±.003 of base (board mix, pooled np+pub C2) |
+| +x_minus_f | keeps ≥ 2/3 of +x_total's gain |
+| +x_perm | within ±.002 of base on every cell |
+| standalone W1 same-formula RR | X − omni-kin2 +.03 [−.01, +.07]; X − C +.015 [−.01, +.04] |
+| memo/S1 ratio of X's gain over kin2 | 2 [1, 4] |
+
+The scout's prediction, for the record: np C2 +.02 [0, +.04], e180 unchanged. P(kill) ≈ .5.
+
+Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these ends the arm:
+- **No gain.** +x_total's upper ends on the board mix and on pooled np+pub C2 are both under +.005, or neither
+  interval excludes 0 while both points are under +.005.
+- **Spectrum-free gain.** +f_hat's lower end is above 0, or +x_minus_f keeps under half of the gain.
+- **Noise.** +x_perm's interval excludes 0.
+
+Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
+2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
