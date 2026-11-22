@@ -31325,6 +31325,19 @@ submit e-m1:mk@300. The token probe comes next.
   d28ea13c, 300-tree em1 boosters). 11 s, 1.05 GB.
 - **Hold (lead, via omni-full).** Submission waits for the lead's explicit go after omni-full's same-code re-check of
   the RC's +.032.
+  - **The re-check is in (omni-full 6e8db429, `data/tmp/omnifull_20261120/read_rc.json`).** CPU e-m1:mk, deterministic,
+    against e-inc@600, family folds, +2q:
+    - @300: boardw **+.037 [+.022, +.055]**, board14w +.033. The guard passes, though its binding cell is pub/C1
+      −.013 (n=136, CI [−.050, +.020]) against a −.015 limit, only .002 inside it. e180 C2 is +.004.
+    - @1500: boardw +.035, and the guard fails on pub/C1 −.026.
+    - The CUDA read of g-m1:mk@300 had +.032 [+.017, +.048]. boardw agrees within the noise; the binding cell moves
+      from np/C1 to pub/C1.
+    - Today's code reproduces mk's prep bit for bit and e-m1's OOF exactly. mk's own share against e-m1@300 is
+      +.006 [−.005, +.019].
+  - The shipped boosters are the ones read. In the overlay, `data/models/ranker_s2/` fold0–4.txt and contract.json
+    are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`. The fit-side json files aren't shipped.
+  - The forecast stays the lead's .518 [.503, .535]. The CPU read's +.005 over the CUDA one sits well inside the CI,
+    and the go remains the lead's.
 - **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
   must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
   T4 after 2.84 h.
