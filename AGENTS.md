@@ -87,14 +87,14 @@ problem, not a style problem.
 - The user works on this machine, and about 15 lines share it. Judging the load line by line froze the desktop
   (2026-11-21, memory stalls and swap), so admission is shared. Any CPU job above about 1 GB or 1 CPU-minute runs
   through `scripts/host/cpujob --mem <cap> --threads <n> --name <line-what> -- cmd`. That includes test runs beyond a
-  single file, preps, fits and reads. `--mem` is a cap the job must not hit, because at the cap it is killed, so
-  declare generously. Admission charges it what it is measured to use: 1.25 x its peak so far, and at least 0.4 x
-  the cap to cover a late peak. It is charged in full for its first 2 minutes. A job waits for room in the casmi
-  budget: 18 GB of those charges, 24 threads, and no more than 36 GB of caps in total (a bigger job runs alone). Oldest first; a younger job
-  that fits backfills while the oldest doesn't, until the oldest has waited 20 min. A test or short build declaring
-  `--minutes 5` or less, at most 2 threads and 4 GB, starts at once in a lane of that size held for it, and an
-  overrun is reported. The job runs in the kernel-capped `agents-casmi.slice` (20G high, 24G max) at nice 19 with
-  idle IO and no swap, and prints its measured peak against the cap. GPU work goes through mlq. The host memory of all GPU
+  single file, preps, fits and reads. cpujob submits the command as an mlq job (`cpujob-<name>`, `--memory <cap>
+  --cpus <n> --vram 0`, priority 2) and runs it in the foreground: it streams the job's output, exits with its exit
+  code, and cancels it on Ctrl-C or SIGTERM. mlqd's controlled admission starts it once its memory (measured from
+  past runs of the command, else the cap), CPUs and the desktop reserve fit beside everything else on the host. `--mem`
+  is a cap the job must not hit, because at the cap it is killed, so declare generously; the job sees exactly `<n>`
+  CPUs. If mlqd is unreachable, cpujob exits 200 and runs nothing. A quiet cpujob is usually queued: `mlq show <id>`
+  (cpujob prints the id) or `python3 scripts/host/lead_audit.py admission` gives the reason. At exit it prints the
+  job's measured peaks against the cap. GPU work goes through mlq. The host memory of all GPU
   jobs together is capped in `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem
   <anon peak x1.25> --vram <GiB> -- cmd` (`scripts/omni/snap_submit.py --memory-max SIZE --vram GIB` does, and
   requires both), never a bare `systemd-run --scope`: a host drop-in moves every `run-*` scope to agents.slice

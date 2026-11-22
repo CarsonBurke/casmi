@@ -2,10 +2,10 @@
 # Run lab jobs one after another. A job is an arm to fit, or `variant NAME [lab.py variant flags]` (a variant's
 # feature prep). Every job runs under the lab's LightGBM build (lab.CUDA_WHEEL; its CPU path equals the PyPI wheel's
 # bit for bit).
-# - CPU work (a variant's prep, a CPU arm) goes through the project's admission, scripts/host/cpujob (AGENTS.md):
-#   declared peak and threads, capped with no swap, queued FIFO against the casmi budget. The declarations are the
-#   measured anon peaks (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus
-#   margin; cpujob prints the measured peak beside them.
+# - CPU work (a variant's prep, a CPU arm) goes through scripts/host/cpujob (AGENTS.md), which runs it as an mlq job
+#   in the foreground: a memory cap and CPUs, admitted on measured use. The declarations are the measured anon peaks
+#   (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus margin; cpujob prints the measured
+#   peak beside them.
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard), at priority 2 (lead: 3 is for jobs a
 #   decision waits on). gpuscope admits it by its declared host memory and VRAM against the shared budget (main
