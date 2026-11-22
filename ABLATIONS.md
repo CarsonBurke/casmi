@@ -27786,6 +27786,33 @@ Script: data/tmp/omniscale_20261121/audit/routes.py; output routes.json.
     - pub/C2 qtof and orbitrap −.01 to −.02 against m1, where m1's R adds more than kin2's;
     - pub/C3/qtof about +.01.
   - That is: partly separable, at a small pub cost.
+- **The R swap, result** (audit/rswap.py, rswap.json; top1, swap − m1 with its 90% interval):
+
+  | cell | n | m1 | kin2 | swap | swap − m1 | swap − kin2 |
+  |---|---|---|---|---|---|---|
+  | e180/C2 | 517 | .652 | .665 | .656 | +.004 [−.021, +.029] | −.010 |
+  | e180/C3 | 111 | .604 | .622 | .631 | +.027 [−.045, +.091] | +.009 |
+  | np/C2 | 113 | .159 | .186 | .168 | +.009 [−.053, +.071] | −.018 |
+  | np/C3 | 95 | .084 | .179 | .168 | **+.084 [+.032, +.147]** | −.011 |
+  | pub/C1/orbitrap | 74 | .216 | .149 | .135 | −.081 [−.149, −.014] | −.013 |
+  | pub/C1/qtof | 54 | .167 | .111 | .111 | −.056 [−.111, −.019] | .000 |
+  | pub/C2/orbitrap | 405 | .235 | .215 | .207 | −.027 [−.054, .000] | −.007 |
+  | pub/C2/qtof | 330 | .182 | .139 | .151 | −.030 [−.064, +.003] | +.012 |
+  | pub/C3/orbitrap | 220 | .223 | .223 | .204 | −.018 [−.050, +.014] | −.018 |
+  | pub/C3/qtof | 189 | .222 | .222 | .217 | −.005 [−.048, +.037] | −.005 |
+
+  Both channels are joined per row, so n differs by a few queries from the routes table. Scales (SD over W1 rows): r_cell 3.23 (m1) and 2.72 (kin2); score − r_cell 5.04 and 2.50.
+  - **Against the prediction.**
+    - np/C3 recovers more than predicted: .168 against .14, within .011 of kin2.
+    - pub costs more: −.03 on C2 against −.01 to −.02, and −.06 to −.08 on C1.
+    - e180 is as predicted.
+  - **Reading: not separable.**
+    - With kin2's R, m1 ranks like kin2 in every cell (swap − kin2 within ±.02 outside C1).
+    - m1's ranking differences from kin2 are nearly all R's: the np/C3 loss and the pub gains together. That holds even though m1's ll has twice kin2's spread.
+    - So R is not one good piece and one bad piece. m1's R learned one trade, pub for np, the same trade the domain swap and step 0 locate in R.
+    - Regularising m2's R toward kin2's would return kin2's results, not keep m1's pub gain.
+  - **The target for m2.** R's pub gain without its np loss. Step 0 says the np loss rides the domain's calibrated consequences into R, so the domain arm acts on R's inputs ((i) or (ii) in step 0's decision).
+  - An instrument-gated R (kin2's on timsTOF, m1's otherwise) would score about m1's pub and kin2's np on W1. But that is a selection on W1's own strata at n = 95, and gating on instrument is the shortcut made explicit. Not proposed.
 - **Next.** Does m1's R lose np/C3 through the domain? Step 0's route read gives R's channel under each token route (the route tables' channel scores hold r_cell). Splitting the route effects into ll and r_cell says which term carries the token's np effect.
 
 ### 2026-11-22 · omni-scale step 0: which of the domain token's routes carries m1's np effect · GPU route surgery, read
