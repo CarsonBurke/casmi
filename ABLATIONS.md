@@ -27556,7 +27556,7 @@ existing logs.
    module: each S encoder block and Q block on its own, else its path to depth 2, or 3 in S's encoder). The clip is
    clip_grad_norm_'s ops unchanged, so the step stays KStep's bit for bit. result.json keeps per set its max, its
    largest ratio to its window's median and its spikes over 5x; grad_norms_summary.json has every module's and the
-   top-5 steps. The (4,) dead parameter is `readout.attn_w`.
+   top-5 steps. The (4,) dead parameter is `readout.attn.bias` (not attn_w, which moved from 0 to about .1): a per-head constant in each cell's softmax, so its gradient is 0 by construction. Removed (6c4b8b54); old checkpoints load with it dropped.
 2. Lead decision (2026-11-21): no separate no-clip arm. If the per-step logging of the retrain's first slice shows
    no spikes (no step above 5x its window median), drop the clip in both arms of the retrain and remove it from the
    code. If it shows spikes, trace them to their batches first.
