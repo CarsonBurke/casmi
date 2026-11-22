@@ -423,3 +423,23 @@ The checks instead, with their tolerances fixed now:
   - servefast's stage-2 `predict` (GPU forest, `feature_blocks`) in the S2o overlay replaces my `query_chunks`.
   - `FROZEN_W1_UPDATES` stays the 8 vendored files. graph_records.py and morgan_rows.py wait for the next restage.
   - The shipped v7 bundle is unaffected: it was staged and uploaded before the merge.
+
+### 2026-11-22 · the token pair runs beside v7 (the lead: launch it now if the quota allows); registered before the push
+
+- **How it runs:** each arm is its own kernel (`scripts/kaggle/push_token_probe.sh`: `casmi-token-probe-timstof`,
+  `-qtof`). Each carries v7's code and datasets plus the token dataset. They are not versions of casmi-w1-writer,
+  so v7's commit run is untouched.
+  - Same overlay and inverse weights as v7. `--mode inverse` ranks the database and library candidates by
+    `inv_mean`. No generation, ranker or writer.
+- **Quota.** The CLI doesn't expose what remains. This week's use from my kernels is about 9 T4-h (v5 3.0, v6 1.1,
+  v7 about 4, probes about 1). Against a standard 30 h, about 21 h remain, so both arms fit.
+- **Runtime predictions,** from v5's stage-1 profile restricted to known rows (82% of the pool):
+  - startup and torch install 250 s; candidates 45 s;
+  - fp_morgan3 + molgraph over 4.59M known rows about 2,560 s (CPU);
+  - joint scores about 960 s (GPU);
+  - total per arm 1.1 h [0.9, 1.5].
+  - If Kaggle doesn't run a second GPU session beside v7, an arm queues, and this records that.
+- **Outputs valid:** 400 rows, 25 answers each, `qualify` as the release's.
+- **The board predictions stand as registered:** A .17 [.11, .25], B .27 [.19, .34], B − A +.10 [+.04, +.15].
+  - inverse2-4a predicts B − A +.04 to +.06. Their outcome map for S1's retrain (≥ +.03, +.01 to +.03, |Δ| < .01,
+    ≤ −.01) decides S1's arms.
