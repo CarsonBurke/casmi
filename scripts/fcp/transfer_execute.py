@@ -93,10 +93,10 @@ def main():
             entries = state['jobs'].setdefault(stage, [])
             while True:
                 api.verify(manifest)
-                if not entries or entries[-1].get('exit_code') == 75:
+                if not entries or entries[-1].get('exit_code') == 75:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
                     response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{stage}-{len(entries)}',
                         '--idempotency-key', f'{api.digest(out / "manifest.json")}:{stage}:{len(entries)}',
-                        '--max-parallel-runs', '1', '--time-limit', '29m', '--cwd', str(cwd),
+                        '--cpus', '8', '--time-limit', '29m', '--cwd', str(cwd),
                         '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=8',
                         '--env', 'OMP_NUM_THREADS=4', '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2',
                         '--env', 'TORCHINDUCTOR_CACHE_DIR=' + str(out / 'compiler_cache/inductor'),
