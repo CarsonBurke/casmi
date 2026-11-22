@@ -23572,6 +23572,9 @@ reads).** Sized by `scripts/kaggle/library_probe.py` (`data/tmp/kaggle_20261120/
 | .20 | .53 | .171 | .032 | .015 |
 | .25 | 1.0 (pub-like) | .199 | .033 | .021 |
 
+- **Submitted 2026-11-22 03:35 UTC (58699964, lead-approved), from kernel marvintmb/casmi-w1-writer-probe-rows-library
+  v1.** The commit run's log reads "probe rows_library: 69 of 1000 answers kept, in 40 of 40 queries; the rest are
+  placeholders", and the submission was written at 2,081 s. Score pending.
 - Separation:
   - Alone, z is .5-1.1. Without libonly it is not worth a slot.
   - Given libonly, .16 against .25 is 2.3σ, and adjacent levels are 1.1-1.4σ. Read as roughly one bit: np-like small
@@ -24585,6 +24588,20 @@ and .41. With an e180 share e, scale the score by 1/(1−e) first. A score above
   import of the staged `w1.py`, and would have failed the kernel's `verify`. It was replaced at once by a clean version
   (247 files on Kaggle, equal to the staged set). Kernel marvintmb/casmi-w1-writer-probe-floored v1 pushed; commit run
   queued.
+
+**Result (submission 58690149, scored 2026-11-22 03:41 UTC, after about 4.9 h pending): .003.** This is below the
+registered interval even at no added floor (.097 [.028, .189]).
+- The score is the share of queries the mask keeps times their RR. At an RR of about .5 on the kept queries, the
+  board's natural pass rate at .5% is about .5-1%. That is below W1 e180's .024, and far below W1 pub's .417 and
+  np's .073 (phi_ref above).
+  - Reading: no added floor (phi_floor ≈ 0). The board's scans keep peaks below .5% of the base peak in nearly every
+    query, as Enveda-like (e180) spectra do and pub's do not.
+  - The kept queries' RR can't be separated from their count in one number. A kept set that is both small and hard
+    would read the same. Either way, the floored share is at most about e180's.
+- The map to omni-scale's mixture is out of range: w = (.003 − .038)/.163 < 0. This board is not a W1-pub/W1-np
+  mixture in its peak floors. It is not a mixture at w = 0 either, because np alone predicts about .038.
+- For the m1-aug floor prior: the board gives no support for drawing added floors. Its spectra keep their weak peaks,
+  so a model that serves them should see weak peaks in training, not have them pruned.
 
 ### 2026-11-21 · kaggle: channel-transfer probes, design and power (lead's request) · CPU only, nothing submitted
 
