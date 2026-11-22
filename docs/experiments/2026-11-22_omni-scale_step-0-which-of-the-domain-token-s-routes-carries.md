@@ -91,3 +91,20 @@ pub/C2+C3/qtof (n = 515):
     - Null np m1 stays above +.03. Pub qtof null stays negative for m1.
     - R's share of m1's np effects stays most of it.
   - If any of step 0's signs flips, the claims above that rest on it are retracted in a new dated section, not edited.
+
+### 2026-11-22 · state at night wrap-up
+- **Running overnight** (all three are paired re-reads, worth finishing):
+  - mlq 22957 (np and e180 routes) and 22958 (pub routes): tables w1-dr-{np,pub} beside their -base twins;
+  - mlq 22959: null token beside w1-null-base.
+  - Also running: the m2 draw under cpujob (omniscale-m2draw, 9G; log data/tmp/omniscale_20261121/m2draw/draw_prof.log, snapshot draw_prof.snapshot). At 395 s it was routing the generated stratum, at 6.4 GB anon.
+- **What each decides.**
+  - 22957 gives e180's row: whether the token is a chemistry prior (m1 loses e180 about as much as it gains np) or miscalibration (e180 within ±.01). The second makes per-domain serving of a dropout-trained null reading safe.
+  - 22957 and 22958 together say whether calib's np DiD survives without layout noise. If it does, arm (c) stays dead.
+  - 22959 gives the null token's paired effect, the case for (iii) dropout.
+  - The m2 draw's memory profile decides the store/table jobs' declarations.
+- **Predictions:** registered in the two sections above.
+- **Next step.**
+  1. Run domroute/read.py under cpujob (`PYTHONPATH=src cpujob --mem 4G --threads 2 -- python data/tmp/omniscale_20261121/domroute/read.py`) and report by stratum against the predictions.
+  2. Read the Q probe's result (qprobe/, dump 22945 succeeded; the probe and intervention are with the agent, whose report may not survive the night: rerun qprobe/probe.py and intervene.py if their outputs are missing).
+  3. Pick m2's domain arm. The prior is (iii) dropout plus (i) density-fitted floor/detect; R stays off domain-calibrated inputs only if the probe shows a matched-density direction.
+  4. From the draw: build the store, table, r0 score and lists, each declared from measured peaks.
