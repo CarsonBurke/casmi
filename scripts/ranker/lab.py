@@ -412,7 +412,7 @@ ARMS |= {
     "e-m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="noguide"),
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
-ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
+ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2, 3)}
 # The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
 ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"seed": s})
          for s in (1, 2, 3)}
@@ -420,6 +420,10 @@ ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E1
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+# pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
+# class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
+ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+                        class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
 ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
          "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),

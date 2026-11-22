@@ -29544,6 +29544,16 @@ setup, against fam@600:
   transfer. The clean test needs dev's guided generation re-seeded from a family-fold stage 1, which is upstream work
   (not ranker's). `e-m1-noguide` (CPU) and `g-m1-noguide` (CUDA) are queued as the transfer-safe candidate in the gate's
   setup.
+- **The leak test, read the same day: the congener path doesn't explain the guided value** (`diag/guide_leak_family.py`).
+  A query whose family has no other dev member (singleton) had no congener in the seeding ranker's training. Guided
+  gain (fam-m1@1500 minus m1-noguide@1500) on C3: np singleton +.117 [+.059, +.184] (n=46) against multi-member +.109
+  [+.031, +.181] (n=51); pub singleton +.048 [+.031, +.066] (n=383) against +.060 [+.015, +.097] (n=202). Same at
+  sum 1 (fam@600 minus fam-noguide@600): np +.087 against +.061, pub +.016 against +.023.
+  - If the value were the leak, it would sit in multi-member families. It doesn't. Hidden queries are novel, as
+    singletons are, so the guided features' C3 value most likely transfers.
+  - What this doesn't test: a leak through stage-1 training data outside dev, and seed quality that differs between
+    dev's stage 1 and the served one for other reasons.
+  - So `e-m1` with the guided features stays the main candidate; `e-m1-noguide` is its control.
 
 **Popularity (lead direction a): the gains are not in popular truths.** e-m1@800 against e-inc@600 by the truth's
 popularity bin (`popularity_bin` of prior_score; bin 0 = prior < 1.5):
