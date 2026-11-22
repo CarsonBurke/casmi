@@ -30656,6 +30656,39 @@ If prediction 1 fails, the CUDA learner is a different model, and the lab stays 
   modes this run can't see: sm_75 compilation, 4 workers instead of the local 8, fp16 instead of bf16 for A′ and F0,
   and full-scale time and memory.
 
+  Result: **failed; the prediction missed.** W1 ranked its guided pool and the forward stage scored (453 s), then
+  omni serve died in Inductor compiling its edge count (`gpumatch.EdgeCount`, `torch.compile(count, dynamic=False,
+  fullgraph=True)`): `InductorError: TypeError: list indices must be integers or slices, not NoneType`
+  (`data/tmp/kaggle_20261122/e2e/run.log`). The cause is torch 2.10's Inductor, not the bundle:
+  - `TritonSymbols.get_block_shape` indexes the block shape by `tree.tensor_dim`. That is None in a no-x-dim kernel,
+    which a split scan is: here the `torch.cumsum(valid.T.to(int32), 1)` over (1,605,312 × 42) in `peak_edges`.
+    torch 2.14 returns an empty shape for it. Whether a scan is split depends on `config.split_reductions` and the
+    device's SM count, so the failure on the T4 is likely but not shown.
+  - Omni serve alone on the e2e's tree (`data/tmp/kaggle_20261122/inductor_repro/`): the mirror venv fails the same
+    way twice, and the project's torch 2.14.1 passes (`t214.log`). With 2.14's handling patched into 2.10
+    (`hooks/backport`), the compile got past it; that run, and one with split reductions off, then died for
+    unrelated reasons (a numba cache that torch 2.14's LLVM wrote; the job's limit). Neither was rerun to completion.
+    A synthetic arange-plus-cumsum did not reproduce the failure under 2.10.
+  - Every import passed the preflight: this broke at compile time, on the GPU only.
+
+  **The image, read on its own T4** (private kernel `casmi-gpu-env-probe`, the writer's image):
+  - driver 580.178.04, which supports CUDA 13.0; 2× Tesla T4 (sm_75); 4 CPUs; glibc 2.35;
+  - torch 2.10.0+cu128 imports in 7.1 s; site-packages are writable.
+
+  **Decision: serve the project's torch, not a backport.** The lead's order was to weigh the root fix first: serve
+  what dev measured. torch 2.14.1+cu130 is the exact dev build. Its kernels start at sm_75, and CUDA 13 needs
+  driver ≥ 580, so it runs on the image. It ships as the runtime dataset `casmi-torch`: `build_assets.py --runtime`
+  stages torch's uv.lock closure for the image, 29 wheels and 2.9 GB, each checked against the lock's sha256. The
+  writer kernel installs it after the assets' wheels, then checks each pin and the device's kernels in a fresh
+  interpreter (e6a2254e, 99f6dd6d). The skew is now a preflight failure: a bundle without the runtime reads "the
+  image serves torch 2.10.0+cu128, uv.lock 2.14.1+cu130". With it, every reachable module of the fixed bundle
+  imports under 2.14.
+- **e2e 22848 (registered before it runs; 22836 died 35 s in on the kernel's runtime report, which called a
+  `torch._C` function that does not exist).** 22746's mounts plus `casmi-torch`. Pass criteria: 22746's, plus the
+  runtime check logs torch 2.14.1+cu130 with every pin met. Prediction: it passes. omni's compile is cold under 2.14,
+  so its stage times are within 1.5× of the `t214` repro (graphs 230 s), and the install adds under 2 minutes. The
+  T4's sm_75 compile is still unseen here: the 5090 runs this build's sm_120 kernels.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
