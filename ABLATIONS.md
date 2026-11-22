@@ -31346,6 +31346,18 @@ submit e-m1:mk@300. The token probe comes next.
       projection is the full T4 commit run × 1.12, the top of v4's scoring-to-commit ratio (3.4–3.7 h against
       3.32 h). Pass means ≤ 6.3 h, i.e. a commit run ≤ 5.6 h.
     - Predictions before it lands: the lead's .51–.53; mine **.52 [.50, .54]**.
+    - **How the rank check is read (registered before 22943 starts).** The kernel keeps its stage-2 table in memory,
+      so `scripts/kaggle/e2e_dump/casmi_e2e_dump.py` dumps it.
+      - It is loaded from a `.pth` in the mirror venv for this one run and removed after. It acts only under
+        local_e2e, and it changes nothing in the bundles.
+      - It wraps `casmi.submit.predict` on `ranker_s2` and writes the rows plus the returned scores.
+      - `scripts/kaggle/e2e_rank_parity.py` rescores them with main's `casmi.rank` and the managed r300 boosters.
+        omni-full's rank.py is byte-identical to main's.
+      - Pass: bit-equal scores, nulls in the same rows, 0 rank differences, and the run's own pre-writer W1
+        ranking (`tree/writer/work/ranked.parquet`) ordering the shortlist as the dump does.
+      - Self-test on 20 dev queries: the identical copy passes, bit-equal with 0 rank differences; a 1e-9
+        perturbation of one score fails `bit_equal`.
+      - Prediction: it passes, since the overlay's chunked predict was already bit-exact on 199,903 dev rows.
 - **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
   must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
   T4 after 2.84 h.
