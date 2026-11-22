@@ -49,6 +49,7 @@ HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
 VENV = REPO / "data/kaggle_env/venv"
 LOCK_FD = 9  # the venv lock's descriptor, as kaggle_env.sh expects it from a caller that holds the venv
+BUSY = 75  # exit status when the venv is held by another run (EX_TEMPFAIL): preflight.sh waits outside cpujob, retries
 RUNTIMES = REPO / "data/kaggle_env/runtime"  # each runtime dataset's wheels unpacked once, by its receipts' digest
 PACKAGES = ("casmi", "scripts")  # the trees' own top-level packages; everything else is the image's or a wheel's
 # What the kernel launches from each tree (kaggle/writer/casmi_w1_writer.py `main`, the writer's w1.py, the overlay's
@@ -230,14 +231,18 @@ def hold_venv() -> Iterator[None]:
     """Hold the mirror venv for the whole check, as `local_e2e.sh` holds it for a run (the same `VENV.lock`): its
     `kaggle_env.sh` sync would otherwise undo, mid-run, the wheels and runtime a running e2e kernel installed into
     it, and a run's install would change the interpreter this checks under. The lock is on `LOCK_FD`, which
-    `kaggle_env.sh` inherits (`pass_fds`) and so is granted at once, as under `local_e2e.sh`."""
+    `kaggle_env.sh` inherits (`pass_fds`) and so is granted at once, as under `local_e2e.sh`.
+
+    It never waits for the lock: under `cpujob` a wait would hold admitted memory while the pool queues behind it. A
+    held venv exits `BUSY` at once, and `preflight.sh` waits for the lock outside the pool and tries again."""
     VENV.parent.mkdir(parents=True, exist_ok=True)
     with Path(f"{VENV}.lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print(f"preflight: waiting for {VENV} (in use by another run)", file=sys.stderr, flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            print(f"preflight: {VENV} is in use by another run; exiting {BUSY} without waiting", file=sys.stderr,
+                  flush=True)
+            sys.exit(BUSY)
         os.dup2(lock.fileno(), LOCK_FD)
         try:
             yield
