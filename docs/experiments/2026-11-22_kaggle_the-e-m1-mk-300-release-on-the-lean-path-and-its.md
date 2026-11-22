@@ -407,3 +407,19 @@ The checks instead, with their tolerances fixed now:
 - **For the token pair this read is the right frame.** Submissions A and B rank exactly the known
   `build_candidates` lists. So the A/B board predictions above stand. A novel truth scores 0 in both arms, which
   shrinks the board's B − A by the share of novel truths: already in the mixes' levels, not an extra correction.
+
+### 2026-11-22 · tier (b) resubmitted as 23022 under mlq's resource-aware admission; its run is fully warm
+
+- The lead cancelled 23005, which had only waited in gpuscope, and resubmitted it unchanged as 23022, declaring
+  `--memory 13G --vram 13G` to mlq.
+- Before it started, I also seeded 22989's molecule cache (`tree/data/cache`, 554 MB, the same bundle) into
+  `kaggle_tiered/b`.
+  - Without it, `local_e2e.sh`'s WARM=1 would have treated the directory as cold and wiped the compile caches seeded
+    earlier.
+  - So 23022 is tier (b)'s steady state: compile caches warm, the 16 base molecules cached, the 24 others not.
+- **Prediction:** 9 min [6, 14] of running, the warm figure. Anon 10 GiB [8.5, 12.5]. VRAM about 12.5 GiB.
+  Rank parity bit-exact.
+- **Merged main into kaggle** (88b3b493):
+  - servefast's stage-2 `predict` (GPU forest, `feature_blocks`) in the S2o overlay replaces my `query_chunks`.
+  - `FROZEN_W1_UPDATES` stays the 8 vendored files. graph_records.py and morgan_rows.py wait for the next restage.
+  - The shipped v7 bundle is unaffected: it was staged and uploaded before the merge.
