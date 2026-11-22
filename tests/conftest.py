@@ -26,8 +26,9 @@ Per test, too, the peak memory over its start, less what module loads add (first
 CASMI_TEST_MEM_BUDGET MB (default 300), and the tests over it are listed after the run (report only). The peak is the
 larger of this process's (`VmHWM`, reset per test through `/proc/self/clear_refs`) and, when the run has a cgroup to
 itself (`scripts/host/cpujob`, `systemd-run --scope`), the cgroup's (`memory.peak`, reset per test), which counts its
-subprocesses, pool workers and the tmpfs files it writes. After the run come the files costing the most CPU and memory,
-and with CASMI_TEST_USAGE=path every test's CPU and memory as a TSV.
+subprocesses, pool workers and the tmpfs files it writes. After the run come the files costing the most CPU and memory.
+With CASMI_TEST_USAGE=path, every test's CPU, peak and the resident size after it go to that TSV as each test ends, so
+a run killed for its memory still names the tests before it and shows what they left resident.
 """
 
 import contextlib
@@ -93,8 +94,15 @@ _USAGE: list[tuple[str, float, float, float | None]] = []  # (test, CPU-s, own p
 _STRAYS: list[tuple[str, list[int]]] = []  # (test, pids of its subprocesses still running after it)
 
 
+_USAGE_TSV = None  # CASMI_TEST_USAGE's file, a row written as each test ends
+
+
 def pytest_configure(config) -> None:
+    global _USAGE_TSV
     config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
+    if out := os.environ.get("CASMI_TEST_USAGE"):
+        _USAGE_TSV = open(out, "w", buffering=1)  # noqa: SIM115 (open for the session, closed at its finish)
+        _USAGE_TSV.write("test\tcpu_s\tmb\tcgroup_mb\trss_mb\n")
 
 
 def pytest_report_header(config) -> list[str]:
@@ -108,6 +116,8 @@ def pytest_report_header(config) -> list[str]:
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     shutil.rmtree(_CACHES, ignore_errors=True)
+    if _USAGE_TSV is not None:
+        _USAGE_TSV.close()
 
 
 def pytest_terminal_summary(terminalreporter) -> None:
@@ -131,10 +141,6 @@ def pytest_terminal_summary(terminalreporter) -> None:
         top += [f for f in sorted(files, key=lambda f: -files[f][1])[:10] if f not in top]
         for name in top:
             terminalreporter.line(f"{files[name][0]:8.2f} {files[name][1]:8.0f}  {name}")
-    if out := os.environ.get("CASMI_TEST_USAGE"):
-        with open(out, "w") as f:
-            f.write("test\tcpu_s\tmb\tcgroup_mb\n")
-            f.writelines(f"{n}\t{c:.3f}\t{o:.1f}\t{'' if g is None else f'{g:.1f}'}\n" for n, c, o, g in _USAGE)
     if _STRAYS:
         terminalreporter.section(f"subprocesses left running after their test ({len(_STRAYS)})")
         for nodeid, pids in _STRAYS:
@@ -417,6 +423,9 @@ def pytest_runtest_makereport(item, call):
         cpu, own = _cpu() - item.stash[_START], max(0, _own_peak() - own - loads) / _MB
         group = None if group is None else max(0, _CGROUP.peak() - group - loads) / _MB
         _USAGE.append((item.nodeid, cpu, own, group))
+        if _USAGE_TSV is not None:
+            _USAGE_TSV.write(f"{item.nodeid}\t{cpu:.3f}\t{own:.1f}\t{'' if group is None else f'{group:.1f}'}"
+                             f"\t{_rss() / _MB:.0f}\n")
         report.user_properties += [("cpu_s", round(cpu, 3)), ("mb", round(own, 1))] + (
             [] if group is None else [("cgroup_mb", round(group, 1))])
     elif call.when == "setup":
