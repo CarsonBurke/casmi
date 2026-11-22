@@ -298,3 +298,23 @@ The checks instead, with their tolerances fixed now:
 - **Local e2e 22989** runs the same command as 22956, with a 2 h limit: 22956's 1 h counted 76 min of GPU admission.
   Predictions as registered for 22956: it passes; anon peak 8–14 GiB; under 25 min of running; VRAM under 10 GiB;
   the rank parity is bit-exact.
+
+### 2026-11-22 · e2e 22989 passed; rank parity and (a) pass; casmi-w1-writer v7 pushed (12:49 MST)
+
+- **22989: passed.** Submission written at 583 s of kernel time; 1,013 s wall, including 419 s of gpuscope
+  admission. One stage-2 dump (`stage2/3196196-0.parquet`, 8,000 rows of 16 queries).
+  - Anon peak 8.4 GiB, inside the predicted 8–14 GiB. memory.peak 10.7 GiB with page cache.
+  - VRAM peak 12.5 GiB, above the 12 declared. The registered "VRAM under 10 GiB" is falsified. Future declarations
+    use 13.
+  - Running time about 10 min, under the predicted 25.
+  - The T4 qualification failed locally as expected (the card isn't SM75); the submission stands.
+- **Stage-2 rank parity (`e2e_rank_parity.py`): pass.** 8,000 rows: bit-equal scores (max |Δ| 0), 0 rows or queries
+  ranked differently; the run's ranked.parquet order matches on all 8,000 rows. As predicted.
+- **(a): pass, as predicted.** Against `data/tmp/kaggle_20261121/e2e/tree`:
+  - W1's candidate set: 253,660 (qid, ik14) pairs, identical;
+  - `analogs.parquet` (400 × 4): every column bit-equal.
+- **(b) omni_hook_parity:** not run before the push. The stage-2 rank parity above covers the served stage-2 scoring
+  given its own omni channels, but not those channels against dev's. It stays open.
+- **Pushed:** casmi-w1-writer v7 on the em1 overlay at 33dffa86.
+  - Prediction, registered before: T4 commit 3.9 h [3.4, 4.6]; private ×1.12 = 4.4 h [3.8, 5.2].
+  - The submit goes when the run passes: total < 5.6 h, valid outputs.
