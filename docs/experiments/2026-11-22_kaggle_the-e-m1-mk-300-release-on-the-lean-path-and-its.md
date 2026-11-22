@@ -465,3 +465,21 @@ The checks instead, with their tolerances fixed now:
 - **Throughput, also checked:** FingerprintCache.rows with workers 1 vs 4, pinned to 4 CPUs locally. v5's T4
   featurised 4,200 rows/s with 4 workers. One local core does 13,300 fingerprints/s. If the T4's vCPUs are about
   3× slower, the pool is not scaling there.
+
+### 2026-11-22 · the token pair is held for 23080; the featurisation-scaling check
+
+- **The pair is held.** Kaggle allows 2 batch GPU sessions in all, queued ones included. v7 running plus arm A
+  queued filled both, so arm B's push was refused ("Maximum batch GPU session count of 2 reached").
+  - Then the lead held the probe until omni-scale's 23080 reads. If forcing qtof everywhere is net positive on
+    the board mix, the pair becomes (A) the current stack against (B) inverse and omni both served as qtof.
+  - Arm A's kernel was deleted while still queued, so it spent no quota. `push_token_probe.sh` recreates either
+    arm in one command if the inverse-only pair goes ahead.
+- **Featurisation scaling** (the lead asked whether generated-row featurisation uses all 4 vCPUs). Measured on
+  the real FingerprintCache.rows, pinned to 4 CPUs, on 60k distinct SMILES from 22989's pool:
+  - 1 worker: 3,522 rows/s;
+  - 4 workers: 12,577 rows/s, a 3.6× scaling.
+  - On the database head's smaller molecules the rates are 12,666 and 35,405 (2.8×).
+  - The pool scales. Workers are `min(affinity, 8)`, so 4 on Kaggle.
+  - v5's T4 rate on the same featuriser, 3,700 rows/s, is what 4 hyperthreaded Kaggle vCPUs give at about half
+    this machine's per-core speed. That per-core ratio is inferred, not measured on Kaggle.
+  - So there is no free ~3× here. The saving has to come from precomputing the catalogue side (step 1+4).
