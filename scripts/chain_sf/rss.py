@@ -130,8 +130,15 @@ if claim.get("mem_gib") and report is not None:
 if claim.get("vram_gib"):
     summary += f", {claim['vram_gib']:g} GiB VRAM (peak {vram[0] / claim['vram_gib']:.0%} of it)"
 if path is not None and high[0]:
-    summary += (f"; WARNING: throttled at MemoryHigh {high[0]} times (the job slowed, it did not fail): declare "
-                f"--memory-max higher, or shrink its memory")
+    # memory.events `high` counts every reclaim at MemoryHigh, page cache included: a job reading mmapped stores
+    # logs many at no cost. It is a throttle only when the job's own memory (anon) nears MemoryHigh, which gpuscope
+    # sets 5% (at least 128 MiB) below the cap.
+    cap = claim.get("mem_gib")
+    near = report is not None and cap and report["anon_peak_gb"] >= 0.9 * (cap - max(0.125, 0.05 * cap))
+    summary += (f"; WARNING: throttled at MemoryHigh {high[0]} times with anon near it (the job slowed, it did not "
+                f"fail): declare --memory-max higher, or shrink its memory" if near else
+                f"; page cache reclaimed at MemoryHigh {high[0]} times (anon well below it, so no throttle: "
+                f"don't raise the cap for this)")
 if wait is not None and wait > 10:
     summary += f"; {wait:.0f} s of the wall waiting for admission"
 print(f"[rss] {label}: exit {code}, {time.time() - start:.0f} s, {summary}; largest waited process {waited:.1f} GiB",

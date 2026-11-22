@@ -1,0 +1,392 @@
+"""Experiment records (`casmi.records`): the split moves ABLATIONS.md's text verbatim, a branch's ABLATIONS.md changes
+become records when it merges the cutover, and the repository's records stay well-formed (`check`)."""
+
+import re
+import subprocess
+
+import pytest
+
+from casmi import records
+
+LOG = """# Ablations
+
+Intro.
+
+## Validation protocol
+
+Protocol text.
+
+### The headline
+
+How it is read.
+
+## Completed ablations
+
+### Old study (2026-10-05)
+
+<a id="record-old"></a>
+Old result.
+
+```bash
+## not a heading inside a fence
+```
+
+~~~
+```
+## nor inside a tilde fence holding a backtick one
+~~~
+
+### Speed | memory (2026-10-06)
+
+A title with a pipe.
+
+## Queued
+
+| ablation | jobs |
+
+## Planned, in order
+
+1. Next thing.
+
+### Plan: a shared model (2026-10-03)
+
+Plan text.
+
+## 2026-11-20: omni-full, a readout (agent omni-full; scratch `x/`)
+
+Journal intro.
+
+### 2026-11-20 · omni-full: decision layer · results
+
+Decision result.
+
+Its table.
+
+Its caveat.
+
+### Notes without a date
+
+#### Old study (2026-10-05)
+
+Notes.
+
+## Undated tail entry
+
+Tail text.
+
+## Undated tail entry
+
+A repeated title.
+"""
+
+NOTES = """See [the study](../ABLATIONS.md#old-study-2026-10-05), [its record](../ABLATIONS.md#record-old),
+[the protocol](../ABLATIONS.md#validation-protocol), [the queue](../ABLATIONS.md#queued),
+[the repeat](../ABLATIONS.md#undated-tail-entry-1) and [a sub-heading](../ABLATIONS.md#old-study-2026-10-05-1).
+"""
+TYPO = "[A typo](../ABLATIONS.md#no-such-entry).\n"
+
+
+def git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / "ABLATIONS.md").write_text(LOG)
+    (root / "docs/validation.md").write_text("# Evaluation contract\n\nPrinciples.\n")
+    (root / "docs/notes.md").write_text(NOTES)
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "t")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "base")
+    monkeypatch.setattr(records, "ROOT", root)
+    return root
+
+
+def cut(root):
+    records.split("HEAD")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "cutover")
+
+
+def test_the_split_moves_every_line_verbatim_and_keeps_the_queue_and_plan(repo):
+    with open(repo / "docs/notes.md", "a") as f:
+        f.write(TYPO)
+    git(repo, "commit", "-qam", "a typo")
+    cut(repo)
+    recs = records.records()
+    names = sorted(recs)
+    committed = git(repo, "log", "-1", "--format=%cs", "HEAD~2").strip()
+    # dated by their title, else by the commit that wrote their heading; the line by an agent tag, a line name
+    # opening the title (stripped from the arm), else the parent entry's
+    assert names == ["2026-10-03_legacy_plan-a-shared-model.md", "2026-10-05_legacy_old-study.md",
+                     "2026-10-06_legacy_speed-memory.md",
+                     "2026-11-20_omni-full_a-readout.md", "2026-11-20_omni-full_decision-layer-results.md",
+                     f"{committed}_legacy_undated-tail-entry-2.md", f"{committed}_legacy_undated-tail-entry.md",
+                     f"{committed}_omni-full_notes-without-a-date.md"]
+    assert recs["2026-10-05_legacy_old-study.md"][1].startswith("### Old study (2026-10-05)\n\n<a id=\"record-old\"></a>\nOld result.\n\n```bash")
+    assert recs["2026-11-20_omni-full_decision-layer-results.md"][0]["parent"].startswith("2026-11-20: omni-full")
+    # every line of the old file is in exactly one place, rebuilt from what the split wrote: the records (each at
+    # the line its header says it moved from), the sections ABLATIONS.md keeps, and the protocol docs/validation.md
+    # took; only the preamble and the container headings are new
+    log = (repo / "ABLATIONS.md").read_text()
+    assert log.startswith(records.PREAMBLE) and "## Queued\n\n| ablation | jobs |" in log
+    assert "## Planned, in order\n\n1. Next thing.\n" in log and "Plan text" not in log
+    old = {e.key: e for e in records.split_log(LOG)}
+    pieces = {int(f["moved_from"].split()[2]) - 1: body for f, body in recs.values()}
+    pieces |= {old[e.key].start: e.text for e in records.split_log(log) if e.kind == "stay"}
+    validation = (repo / "docs/validation.md").read_text()
+    assert validation.startswith("# Evaluation contract\n\nPrinciples.\n\n" + records.VALIDATION_HEADING + "\n")
+    protocol = old[(2, "Validation protocol", 1)]
+    pieces[protocol.start] = protocol.lines[0] + validation.split(records.VALIDATION_HEADING + "\n", 1)[1]
+    pieces |= {e.start: e.text for e in old.values() if e.kind in ("preamble", "container")}
+    assert "".join(pieces[i] for i in sorted(pieces)) == LOG
+    # links into moved anchors follow them; one to an anchor that never existed is left for check to report
+    assert (repo / "docs/notes.md").read_text() == (
+        NOTES.replace("../ABLATIONS.md#old-study-2026-10-05-1", f"experiments/{committed}_omni-full_notes-without-a-date.md")
+        .replace("../ABLATIONS.md#old-study-2026-10-05", "experiments/2026-10-05_legacy_old-study.md")
+        .replace("../ABLATIONS.md#record-old", "experiments/2026-10-05_legacy_old-study.md")
+        .replace("../ABLATIONS.md#validation-protocol",
+                 "validation.md#historical-validation-protocol-moved-from-ablationsmd-2026-11-21")
+        .replace("../ABLATIONS.md#undated-tail-entry-1", f"experiments/{committed}_legacy_undated-tail-entry-2.md")
+        + TYPO)
+    assert records.problems(repo) == ["docs/notes.md links ABLATIONS.md#no-such-entry, which is no heading there: "
+                                      "link the record"]
+
+
+def test_a_branch_converts_its_hunks_into_records_and_merges_main(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    text = (LOG.replace("Decision result.\n", "Decision result.\n\nA branch amendment.\n")
+            .replace("| ablation | jobs |\n", "| ablation | jobs |\n| npchem arm | 22900 |\n")
+            + "\n## 2026-11-21: npchem, an NP fine-tune\n\nIts result.\n")
+    (repo / "ABLATIONS.md").write_text(text)
+    git(repo, "commit", "-qam", "npchem work")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    notes = repo / "docs/experiments/2026-11-20_omni-full_decision-layer-results.md"
+    notes.write_text(notes.read_text() + "Main's later note.\n\n")
+    git(repo, "commit", "-qam", "main appends")
+    git(repo, "checkout", "-q", "npchem")
+    assert records.convert("main") == 0
+    merged = notes.read_text()
+    assert "A branch amendment.\n" in merged and "Main's later note.\n" in merged and "<<<<<<<" not in merged
+    new = repo / "docs/experiments/2026-11-21_npchem_an-np-fine-tune.md"
+    assert records.parse(new.read_text()) == ({"date": "2026-11-21", "line": "npchem", "arm": "an-np-fine-tune",
+                                               "status": "unknown", "result": "unknown"},
+                                              "## 2026-11-21: npchem, an NP fine-tune\n\nIts result.\n")
+    assert "| npchem arm | 22900 |" in (repo / "ABLATIONS.md").read_text()
+    git(repo, "commit", "-qm", "merge main")
+    assert records.problems(repo) == []
+
+
+def test_both_sides_appending_to_one_record_is_a_conflict_left_for_the_line(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG.replace("Its caveat.\n", "Its caveat.\n\nThe branch's note.\n"))
+    git(repo, "commit", "-qam", "npchem note")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    notes = repo / "docs/experiments/2026-11-20_omni-full_decision-layer-results.md"
+    notes.write_text(notes.read_text().replace("Its caveat.\n", "Its caveat.\n\nMain's note.\n"))
+    git(repo, "commit", "-qam", "main note")
+    git(repo, "checkout", "-q", "npchem")
+    assert records.convert("main") == 1
+    merged = notes.read_text()
+    assert records.parse(merged)[0]["line"] == "omni-full"
+    assert "<<<<<<< branch\n" in merged and "The branch's note." in merged and "Main's note." in merged
+
+
+def test_check_reports_a_stale_index_a_bad_header_a_log_entry_and_a_missing_citation(repo):
+    cut(repo)
+    path = repo / "docs/experiments/2026-10-05_legacy_old-study.md"
+    path.write_text(path.read_text().replace("status: legacy", "status: done"))
+    with open(repo / "ABLATIONS.md", "a") as f:
+        f.write("\n## 2026-11-22: a new entry here\n\nsee docs/experiments/2026-11-22_x_missing.md\n")
+    found = records.problems(repo)
+    assert any("status 'done'" in p for p in found) and any("README.md is stale" in p for p in found)
+    assert any("'## 2026-11-22: a new entry here' is an experiment" in p for p in found)
+    assert any("cites docs/experiments/2026-11-22_x_missing.md" in p for p in found)
+    records.index()
+    assert not any("stale" in p for p in records.problems(repo))
+
+
+def test_the_repository_records_are_well_formed():
+    if not records.at(records.INDEX).exists():
+        pytest.skip("before the cutover")
+    assert records.problems() == []
+
+
+def branch_then_cut(repo, edit, main_edit=None):
+    """A branch `npchem` forked before the cutover with `edit` applied to its ABLATIONS.md, then the cutover on main
+    (and `main_edit` to main's records after it); left on the branch."""
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(edit((repo / "ABLATIONS.md").read_text()))
+    git(repo, "commit", "-qam", "npchem work")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    if main_edit:
+        main_edit(repo / "docs/experiments")
+        git(repo, "commit", "-qam", "main after the cutover")
+    git(repo, "checkout", "-q", "npchem")
+
+
+def converted(repo, rc=0):
+    assert records.convert("main") == rc
+    return sorted(p.name for p in (repo / "docs/experiments").glob("20*.md"))
+
+
+def test_an_entry_the_branch_has_from_main_is_not_a_new_record(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    git(repo, "checkout", "-q", "main")
+    (repo / "ABLATIONS.md").write_text(LOG + "\n## 2026-11-19: side, a shared entry\n\nShared.\n")
+    git(repo, "commit", "-qam", "main's entry")
+    git(repo, "checkout", "-q", "npchem")
+    git(repo, "cherry-pick", "-x", "main")  # the branch has main's entry; its merge base with main does not
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    git(repo, "checkout", "-q", "npchem")
+    names = converted(repo)
+    assert sum("shared-entry" in n for n in names) == 1, names
+
+
+def test_an_amendment_to_an_entry_whose_title_holds_a_pipe_lands_in_its_record(repo):
+    branch_then_cut(repo, lambda t: t.replace("A title with a pipe.\n", "A title with a pipe.\n\nAmended.\n"))
+    names = converted(repo)
+    assert "Amended." in (repo / "docs/experiments/2026-10-06_legacy_speed-memory.md").read_text()
+    assert not any(n.startswith("2026-10-06_npchem") for n in names)
+
+
+def test_appending_an_entry_after_the_last_does_not_conflict_with_main_appending_to_it(repo):
+    tail = lambda d: next(d.glob("*_legacy_undated-tail-entry-2.md"))  # noqa: E731
+    branch_then_cut(repo, lambda t: t + "\n## 2026-11-21: npchem, after the tail\n\nNew.\n",
+                    lambda d: tail(d).write_text(tail(d).read_text() + "Main's addendum.\n"))
+    converted(repo)
+    assert "Main's addendum." in tail(repo / "docs/experiments").read_text()
+
+
+@pytest.mark.parametrize(("gone", "until", "record"), [
+    ("### Old study", "### Speed | memory", "2026-10-05_legacy_old-study.md"),
+    ("### Speed | memory", "## Queued", "2026-10-06_legacy_speed-memory.md"),  # short: alike only in blank lines
+])
+def test_a_deletion_beside_an_addition_is_not_a_retitle(repo, gone, until, record):
+    def swap(text):
+        entry = text[text.index(gone):text.index(until)]
+        return text.replace(entry, "### Unrelated work (2026-11-21)\n\nNothing like it.\n\n")
+
+    branch_then_cut(repo, swap)
+    old = git(repo, "show", f"main:docs/experiments/{record}")
+    names = converted(repo)
+    assert (repo / "docs/experiments" / record).read_text() == old
+    assert "2026-11-21_npchem_unrelated-work.md" in names
+
+
+def test_an_entry_the_branch_moved_is_still_its_record(repo):
+    def reorder(text):
+        old = text[text.index("### Old study"):text.index("### Speed | memory")]
+        speed = text[text.index("### Speed | memory"):text.index("## Queued")]
+        return text.replace(old + speed, "### Mine (2026-11-21)\n\nMine.\n\n" + speed
+                            + "### Mine too (2026-11-21)\n\nAlso mine.\n\n" + old)
+
+    branch_then_cut(repo, reorder)
+    before = set(git(repo, "ls-tree", "-r", "--name-only", "main", "docs/experiments").split())
+    names = converted(repo)
+    assert {n for n in names if f"docs/experiments/{n}" not in before} == {"2026-11-21_npchem_mine.md",
+                                                                           "2026-11-21_npchem_mine-too.md"}
+
+
+def test_a_title_reused_elsewhere_is_a_new_entry_not_a_move(repo):
+    notes = "### Notes without a date\n\n#### Old study (2026-10-05)\n\nNotes.\n\n"
+    branch_then_cut(repo, lambda t: t.replace(notes, "") + "\n## 2026-11-21: npchem, another readout\n\nIntro.\n\n"
+                    "### Notes without a date\n\nIts own notes, unlike the others.\n")
+    record = next(n for n in git(repo, "ls-tree", "-r", "--name-only", "main").split()
+                  if n.endswith("_omni-full_notes-without-a-date.md"))
+    old = git(repo, "show", f"main:{record}")
+    names = converted(repo)
+    assert (repo / record).read_text() == old
+    assert any("Its own notes" in (repo / "docs/experiments" / n).read_text() for n in names if "_npchem_" in n)
+
+
+def test_links_in_files_the_branch_brings_follow_the_entries_to_their_records(repo):
+    plan = ("[old](../ABLATIONS.md#old-study-2026-10-05), [mine](../ABLATIONS.md#2026-11-21-npchem-new-entry), "
+            "[queue](../ABLATIONS.md#queued)\n")
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "docs/plan.md").write_text(plan)
+    (repo / "ABLATIONS.md").write_text(LOG + "\n## 2026-11-21: npchem, new entry\n\nNew.\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "npchem plan")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    assert (repo / "docs/plan.md").read_text() == (
+        "[old](experiments/2026-10-05_legacy_old-study.md), [mine](experiments/2026-11-21_npchem_new-entry.md), "
+        "[queue](../ABLATIONS.md#queued)\n")
+    git(repo, "commit", "-qm", "merge main")
+    assert records.problems(repo) == []
+
+
+def test_a_merge_that_does_not_start_changes_nothing(repo):
+    branch_then_cut(repo, lambda t: t + "\n## 2026-11-21: npchem, new\n\nNew.\n")
+    git(repo, "checkout", "-q", "main~1")  # before the cutover, MOVED.md is untracked here and in the merge's way
+    git(repo, "checkout", "-q", "npchem")
+    (repo / "docs/experiments").mkdir(exist_ok=True)
+    (repo / "docs/experiments/MOVED.md").write_text("in the way\n")
+    log = (repo / "ABLATIONS.md").read_text()
+    with pytest.raises(SystemExit, match="did not start"):
+        records.convert("main")
+    assert (repo / "ABLATIONS.md").read_text() == log and not git(repo, "diff", "--cached", "--name-only")
+
+
+def test_a_preamble_edit_is_reported_and_a_header_field_main_added_survives(repo, capsys):
+    name = "2026-11-20_omni-full_decision-layer-results.md"
+    def main_edit(d):
+        (d / name).write_text((d / name).read_text().replace("result: unknown\n", "result: unknown\njobs: 22900\n"))
+    branch_then_cut(repo, lambda t: t.replace("Intro.\n", "Intro, amended.\n").replace("Its caveat.\n",
+                                                                                       "Its caveat, amended.\n"),
+                    main_edit)
+    converted(repo, rc=1)
+    fields, body = records.parse((repo / "docs/experiments" / name).read_text())
+    assert fields["jobs"] == "22900" and "Its caveat, amended." in body
+    command = re.search(r"`(git diff [^`]+)`", capsys.readouterr().out)[1]  # the way it says to see the change
+    assert "+Intro, amended." in git(repo, *command.split()[1:])
+
+
+def test_past_the_cutover_a_conflicted_record_is_left_unmerged_and_check_names_it(repo):
+    cut(repo)
+    name = "docs/experiments/2026-10-05_legacy_old-study.md"
+    git(repo, "checkout", "-qb", "npchem")
+    path = repo / name
+    path.write_text(path.read_text().replace("result: unknown", "result: the branch's"))
+    git(repo, "commit", "-qam", "branch result")
+    git(repo, "checkout", "-q", "main")
+    path.write_text(path.read_text().replace("result: unknown", "result: main's"))
+    git(repo, "commit", "-qam", "main result")
+    git(repo, "checkout", "-q", "npchem")
+    assert records.convert("main") == 1
+    assert name in git(repo, "diff", "--name-only", "--diff-filter=U").split()
+    assert any(name.split("/")[-1] in p and "merge conflict" in p for p in records.problems(repo))
+
+
+def test_past_the_cutover_an_edit_to_the_kept_preamble_merges(repo):
+    cut(repo)
+    git(repo, "checkout", "-qb", "npchem")
+    log = repo / "ABLATIONS.md"
+    log.write_text(log.read_text().replace("This file\nkeeps what", "This file\nstill keeps what"))
+    git(repo, "commit", "-qam", "branch preamble")
+    git(repo, "checkout", "-q", "main")
+    log.write_text(log.read_text().replace("| ablation | jobs |\n", "| ablation | jobs |\n| main's arm | 7 |\n"))
+    git(repo, "commit", "-qam", "main queues")
+    git(repo, "checkout", "-q", "npchem")
+    git(repo, "merge", "-q", "main")  # main is in the branch now: convert merges nothing
+    converted(repo)
+    text = log.read_text()
+    assert "This file\nstill keeps what" in text and "| main's arm | 7 |" in text
+
+
+def test_check_flags_an_entry_left_in_the_kept_log(repo):
+    cut(repo)
+    with open(repo / "ABLATIONS.md", "a") as f:
+        f.write("\n### 2026-11-22 · npchem: under the plan\n\nText.\n")
+    assert any("'### 2026-11-22 · npchem: under the plan' is an experiment" in p for p in records.problems(repo))

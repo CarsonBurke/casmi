@@ -114,7 +114,7 @@ def _assert_close(actual, ref, args, bf16):
     torch.testing.assert_close(maximum, target_max, rtol=2e-3 if bf16 else 1e-5, atol=mlp)
 
 
-GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires queued GPU")
+GPU = pytest.mark.gpu
 
 
 @pytest.mark.gpu

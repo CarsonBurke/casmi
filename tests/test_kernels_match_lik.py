@@ -38,7 +38,7 @@ from casmi.kernels.match_lik import (
     _compact_op as compact_candidate,
 )
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+pytestmark = pytest.mark.gpu
 
 
 def fixture(device="cuda"):

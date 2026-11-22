@@ -409,7 +409,7 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
         torch.testing.assert_close(other[k], read[k], rtol=0, atol=0, msg=k)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.gpu
 def test_compiled_graphed_emission_equals_the_cpu_reference(case):
     """The emission compiled (fullgraph, static shapes), under bf16 autocast and captured in a CUDA graph, against the
     eager CPU path (`gpumatch.match` and `mixture_likelihood`): likelihoods, edge table and the row terms' gradient;
@@ -484,7 +484,7 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
     assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.gpu
 @pytest.mark.parametrize("price_shift", [None, 0.0, 120.0], ids=["unpriced", "priced", "priced-past-overflow"])
 def test_the_fused_row_path_is_the_dense_one(case, price_shift):
     """`casmi.kernels.kinetic_rows` against `casmi.forward.kinetics.Emission`'s dense row path, both on CUDA: the
