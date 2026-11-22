@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import resource
 import time
 from functools import partial
 
@@ -126,6 +127,7 @@ def main() -> None:
         step(ds.build(collator, *ds.plan(start)))  # the collator's first fresh batch: its stream and kernels warm
         torch.cuda.synchronize()
         parts = dict.fromkeys(("plan", "collator.plan", "issue", "step"), 0.0)
+        faults = resource.getrusage(resource.RUSAGE_SELF)
         cpu, main_cpu, t = time.process_time(), time.thread_time(), time.perf_counter()
         for b in range(start + 1, start + 1 + args.batches):
             t0 = time.perf_counter()
@@ -142,6 +144,9 @@ def main() -> None:
         torch.cuda.synchronize()
         dt, cpu, main_cpu = time.perf_counter() - t, time.process_time() - cpu, time.thread_time() - main_cpu
         n = args.batches
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        print(f"page faults per step: {(after.ru_majflt - faults.ru_majflt) / n:.1f} major, "
+              f"{(after.ru_minflt - faults.ru_minflt) / n:.0f} minor")
         print(f"pipeline: {1e3 * dt / n:.1f} ms/step wall, {1e3 * cpu / n:.1f} ms/step host CPU (all threads), "
               f"{1e3 * main_cpu / n:.1f} of it the main thread's, {dt / n * 1000:.0f} GPU-s per 1k steps; main thread "
               f"wall per step: " + ", ".join(f"{k} {1e3 * v / n:.1f} ms" for k, v in parts.items()))
