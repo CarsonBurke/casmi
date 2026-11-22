@@ -16,7 +16,7 @@ HELD_EXCLUDE). This lab refits it under other training procedures, all else fixe
 
 Stages (CPU; agents.slice, at most 8 threads):
     python scripts/ranker/lab.py prep              # feature matrices, query table, families; once
-    python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P]]  # a component's matrices
+    python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--replace]]  # a component's matrices
     python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder (ARM:VARIANT)
     python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
     python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
@@ -172,8 +172,19 @@ def with_extra(cands: pl.DataFrame, path: Path, name: str,
     return cands.join(src, on=["qid", "ik14"], how="left", maintain_order="left"), [f"{name}.{c}" for c in cols]
 
 
+def replaced(cands: pl.DataFrame, path: Path, columns: list[str] | None, features: list[str]) -> pl.DataFrame:
+    """`cands` with its score columns overwritten by parquet `path`'s same-named ones (`with_extra`'s contract; a row
+    the component lacks is missing, as a missing native score is): each must be a stage-2 model score, the raw column
+    of a feature in `features`, so stage 2 derives its features from it exactly as from the native score."""
+    joined, cols = with_extra(cands, path, "_r", columns)
+    names = [c.removeprefix("_r.") for c in cols]
+    if bad := [n for n in names if n not in features or n not in cands.columns]:
+        raise ValueError(f"{path}: {bad} are not stage-2 score columns to replace")
+    return joined.with_columns(pl.col(c).cast(cands.schema[n]).alias(n) for c, n in zip(cols, names, strict=True)).drop(cols)
+
+
 def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path | None = None,
-         extra_train: Path | None = None, columns: list[str] | None = None) -> None:
+         extra_train: Path | None = None, columns: list[str] | None = None, replace_native: bool = False) -> None:
     """Feature matrices (scoring rows: every shortlist row; training rows: the held-row-filtered list, whose
     query-relative features `fit_boosters` computes without the held rows; cleared copies of the member-truth training
     queries), and for the base (variant None) the row and query tables and the families.
@@ -184,7 +195,9 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     guards), each column adding the six `context` features, computed per table exactly as stage 2's own scores are
     (over the full list for scoring rows, the held-filtered list for training rows); `extra_train` the component's
     training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`); `columns`
-    the subset of the component's score columns to add (all by default)."""
+    the subset of the component's score columns to add (all by default). With `replace_native` the component's columns
+    instead overwrite the native scores of the same names (`replaced`: a retrained or re-conditioned model in place of
+    the one stage 2 reads), so the feature set and its names are the base's."""
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -203,7 +216,10 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         assert (held == base["held"].to_numpy()).all()
     extra_cols: list[str] = []
     train_cands = cands
-    if extra is not None:
+    if extra is not None and replace_native:
+        train_cands = replaced(cands, extra_train or extra, columns, names)
+        cands = replaced(cands, extra, columns, names)
+    elif extra is not None:
         cands, extra_cols = with_extra(cands, extra, variant, columns)
         train_cands = (cands if extra_train is None
                        else with_extra(cands.drop(extra_cols), extra_train, variant, columns)[0])
@@ -255,7 +271,15 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
                  .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
                       truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
             cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
+        if replace_native:
+            cols = [c for c in pl.read_parquet_schema(extra) if c not in ("qid", "ik14") and (columns is None or c in columns)]
+            q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+            c = (cands.select("qid", "is_true", cols[0]).join(q, on="qid").group_by("pool")
+                 .agg(rows=pl.col(cols[0]).is_not_null().mean(),
+                      truths=pl.col(cols[0]).filter("is_true").is_not_null().mean()))
+            cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
         rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols, "coverage": cov,
+               "replaced_columns": cols if replace_native else [],
                "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
                           for k, v in spec.items() if v is not None},
                "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
@@ -1185,13 +1209,17 @@ def main() -> None:
     ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
     ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
     ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
+    ap.add_argument("--replace", action="store_true",
+                    help="variant: the component's columns overwrite stage 2's same-named native scores")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
     elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--columns C..]]
         (name,) = args.arms
-        prep(name, args.neighbour, args.extra, args.extra_train, args.columns)
+        if args.replace and args.extra is None:
+            ap.error("--replace takes the component's --extra")
+        prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
