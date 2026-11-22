@@ -310,3 +310,30 @@ def test_ema_selection_epochs_schedule_and_guards():
         cfg = InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad))
         with pytest.raises(ValueError, match="EMA-only"):
             validate_objective_config(cfg)
+
+
+def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypatch):
+    """val_mix_mrr searches the cross head's weight, so a checkpoint ranks the same at any learned scale the grid
+    spans (here 16x apart: 16 grid steps), where the plain sum (val_mrr) moves with it; the weight moves with the
+    scale. Every metric is a finite float, as the JSON record requires."""
+    from types import SimpleNamespace
+
+    from casmi.inverse.train import DECOY, OWNER, IsomerEval
+
+    ev = object.__new__(IsomerEval)
+    ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY})
+    ev.cand_src = np.array([OWNER, DECOY, DECOY] * 2)
+    ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1], 3), np.array([0, 3]), np.arange(2)
+    cos = torch.tensor([0.9, 0.5, 0.95, 0.2, 0.8, 0.1])  # the cosine ranks both truths 2nd
+    cross = torch.tensor([3.0, 0.0, 0.0, 2.0, 0.0, 1.0])  # the cross head ranks both first
+    got = {}
+    for scale in (5.0, 80.0):
+        monkeypatch.setattr(ev, "scores", lambda *_, s=scale: (s * cos, cross))
+        got[scale] = ev(None, scale, "cpu")
+        assert all(np.isfinite(v) for v in got[scale].values())
+    assert got[5.0]["val_sum_mrr"] != got[80.0]["val_sum_mrr"]
+    assert got[5.0]["val_mix_mrr"] == got[80.0]["val_mix_mrr"] == 1.0
+    w = {k: m["val_mix_cross_share"] / (1 - m["val_mix_cross_share"]) for k, m in got.items()}
+    assert w[5.0] == pytest.approx(2 ** (3 / 4)) and w[80.0] == pytest.approx(16 * w[5.0])  # first w past 0.3 scale
+    ce = [got[5.0][f"val_isomer_ce_x{f:g}"] for f in (0.5, 1, 2)]
+    assert ce[1] == got[5.0]["val_isomer_ce"] and len(set(ce)) == 3

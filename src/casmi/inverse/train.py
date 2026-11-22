@@ -898,6 +898,12 @@ ISOMER_SETS = {"val": (OWNER, DECOY), "val_hard": (OWNER, DECOY, HARD), "val_mix
                "val_sf": (OWNER, DECOY, HARD, MINED, GENERATED)}
 # Cross-head weights of the summed score also reported (`val_sum{w}_mrr`): the plain sum is not the best mix.
 CROSS_WEIGHTS = (2.0, 4.0)
+# Cross-head weights searched by `val_mix_mrr` (the best of bi + w * cross): 1/16 .. 64 in quarter octaves, with
+# either channel alone (0, inf). The plain sum weighs the cross head 1/scale per unit of cosine, which drifts as the
+# scale trains, so a selection on it compares checkpoints through their scales as much as through their scores.
+MIX_WEIGHTS = (0.0, *(2.0 ** (k / 4) for k in range(-16, 25)), math.inf)
+# Multiples of the learned scale at which the retrieval cross-entropy is also reported (`val_isomer_ce_x{f}`).
+CE_SCALES = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 
 
 def rank_true(score: torch.Tensor, among: torch.Tensor, cand_spec: torch.Tensor, first: torch.Tensor,
@@ -920,7 +926,10 @@ class IsomerEval:
     retrieval score's), among those and its hard decoys (`val_hard_*`, `val_hard_mrr` as `val_mrr`), as a
     test query's truth competes with its database relatives, among the same-formula decoys and its
     near-mass decoys of other formulas (`val_mixed_*`), as a test query mixes formulas, and, with the mined and
-    generated decoys loaded, among the same-formula candidates of every kind (`val_sf_*`, `val_sf_mrr`).
+    generated decoys loaded, among the same-formula candidates of every kind (`val_sf_*`, `val_sf_mrr`). Per set,
+    `*_mix_mrr` is the best MRR of bi + w * cross over `MIX_WEIGHTS` (a selection that does not depend on the
+    learned scale) with the cross head's share of it, and `*_isomer_ce_x{f}` the retrieval cross-entropy at f times
+    the scale (`CE_SCALES`).
 
     Each spectrum's candidates (the true structure, then its decoys) are scored in units of up to C,
     laid out as training batches lay out a spectrum and its slots; batches of units are collated by `collator`
@@ -1084,6 +1093,13 @@ class IsomerEval:
                 metrics[f"{prefix}_sum_mrr"] = self._rank(bi + cross, among, device)["mrr"]
                 for w in CROSS_WEIGHTS:
                     metrics[f"{prefix}_sum{w:g}_mrr"] = self._rank(bi + w * cross, among, device)["mrr"]
+                # The best MRR and the first (least cross) weight reaching it, as the cross head's share w / (1 + w)
+                # (0: bi alone, 1: cross alone; w = share / (1 - share)), which a JSON record holds where inf is not.
+                mix = [(self._rank(cross if w == math.inf else bi + w * cross, among, device)["mrr"],
+                        1.0 if w == math.inf else w / (1 + w)) for w in MIX_WEIGHTS]
+                metrics[f"{prefix}_mix_mrr"], metrics[f"{prefix}_mix_cross_share"] = max(mix, key=lambda m: m[0])
+            for f in CE_SCALES:
+                metrics[f"{prefix}_isomer_ce_x{f:g}"] = self._rank(f * bi, among, device)["ce"]
             metrics[f"{prefix}_mrr"] = metrics[f"{prefix}_sum_mrr" if cross is not None else f"{prefix}_isomer_mrr"]
         metrics.pop("val_mixed_mrr", None)
         metrics["val_decoys"] = float((self.cand_src == DECOY).sum() / len(self.specs))
@@ -1397,15 +1413,24 @@ def main(argv: list[str] | None = None) -> None:
         return kind, metrics[cfg.select], {k: v.clone() for k, v in model.state_dict().items()}, \
             isomer_eval.last_scores.copy() if cfg.ranking_manifest else None, dict(metrics)
 
+    def candidate(kind: str, value: float, weights: dict, metrics: dict) -> dict:
+        return {"model": weights, "config": asdict(cfg), "step": step, "weights": kind, "selection": cfg.select,
+                "selection_value": value, "metrics": metrics, "split_binding": binding}
+
+    def keep_candidates(candidates: list[tuple]) -> None:
+        """With EMA-only selection, each evaluated EMA as its own checkpoint (`ema-step{step}.pt`): a later read can
+        take one the selection passed over without retraining."""
+        for kind, value, weights, _, metrics in candidates:
+            if kind == "ema":
+                save_atomic(candidate(kind, value, weights, metrics), run / f"ema-step{step}.pt")
+
     def keep_best(candidates: list[tuple]) -> None:
         nonlocal best
         kind, value, weights, selected_scores, selected_metrics = max(candidates, key=lambda c: c[1])
         if value <= best:
             return
         best = value
-        save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind,
-                     "selection": cfg.select, "selection_value": value,
-                     "metrics": selected_metrics, "split_binding": binding}, run / "best.pt")
+        save_atomic(candidate(kind, value, weights, selected_metrics), run / "best.pt")
         if selected_scores is not None:
             from casmi.forward.ranking import query_ranks
             scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))
@@ -1544,6 +1569,8 @@ def main(argv: list[str] | None = None) -> None:
             record(metrics)
             if not ema_only:
                 decision = hook(**{k: metrics[k] for k in metrics_spec})
+            else:
+                keep_candidates(candidates)
             keep_best(candidates)
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
