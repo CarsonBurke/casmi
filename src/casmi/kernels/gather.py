@@ -65,35 +65,6 @@ def _block_sums_kernel(grad, perm, keys, offsets, out, partial, nnz, rows, F, st
 
 
 @triton.jit
-def _row_finish_kernel(offsets, out, partial, F, stride_o, BLOCK: tl.constexpr, BLOCK_F: tl.constexpr,
-                       BLOCK_B: tl.constexpr):
-    """The row-grid finish, for an uninitialized output (`frag_mlp`'s table sum). Row n: zero if it has no entries;
-    if its entries span blocks b0 < b1, the sum of its partials in block order (b0's last row, unless the row starts
-    b0, then the first row of every later block, in a fixed order); else already stored."""
-    n = tl.program_id(0)
-    cols = tl.program_id(1) * BLOCK_F + tl.arange(0, BLOCK_F)
-    fmask = cols < F
-    lo = tl.load(offsets + n)
-    hi = tl.load(offsets + n + 1)
-    dst = out + n.to(tl.int64) * stride_o + cols
-    if hi == lo:
-        tl.store(dst, tl.zeros((BLOCK_F,), tl.float32).to(out.dtype.element_ty), mask=fmask)
-    else:
-        b0 = lo // BLOCK
-        b1 = (hi - 1) // BLOCK
-        if b1 > b0:
-            which = tl.where(lo == b0 * BLOCK, 0, 1)
-            acc = tl.load(partial + (b0 * 2 + which).to(tl.int64) * F + cols, mask=fmask, other=0.0)
-            j = tl.arange(0, BLOCK_B)
-            tile = tl.zeros((BLOCK_B, BLOCK_F), tl.float32)
-            for c in range(b0 + 1, b1 + 1, BLOCK_B):
-                bb = c + j
-                tile += tl.load(partial + ((bb * 2).to(tl.int64) * F)[:, None] + cols[None, :],
-                                mask=(bb <= b1)[:, None] & fmask[None, :], other=0.0)
-            tl.store(dst, (acc + tl.sum(tile, 0)).to(out.dtype.element_ty), mask=fmask)
-
-
-@triton.jit
 def _block_finish_kernel(keys, offsets, out, partial, rows, F, stride_o, BLOCK: tl.constexpr, BLOCK_F: tl.constexpr,
                          BLOCK_B: tl.constexpr):
     """Block b's first row, if it began in an earlier block and ends in this one (each row cut by block boundaries
@@ -115,7 +86,8 @@ def _block_finish_kernel(keys, offsets, out, partial, rows, F, stride_o, BLOCK: 
             acc = tl.load(partial + (b0 * 2 + which).to(tl.int64) * F + cols, mask=fmask, other=0.0)
             j = tl.arange(0, BLOCK_B)
             tile = tl.zeros((BLOCK_B, BLOCK_F), tl.float32)
-            for c in range(b0 + 1, b1 + 1, BLOCK_B):
+            # Unrolled: a long row's (the padding's) chain of partials keeps 8 loads in flight; the adds stay in order.
+            for c in tl.range(b0 + 1, b1 + 1, BLOCK_B, loop_unroll_factor=8):
                 bb = c + j
                 tile += tl.load(partial + ((bb * 2).to(tl.int64) * F)[:, None] + cols[None, :],
                                 mask=(bb <= b1)[:, None] & fmask[None, :], other=0.0)
@@ -127,10 +99,12 @@ _BLOCK = 64
 
 
 @triton_op("casmi::segment_sum", mutates_args={})
-def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool = False) -> torch.Tensor:
     """(rows, F): row n is the sum of the rows m of `grad` (M, F) with n among `idx[m]` (idx (M,) or (M, K): each
     grad row then counts once per occurrence), in a fixed order, accumulated in fp32 and cast to `grad`'s dtype.
-    Indices outside [0, rows) contribute nothing.
+    Indices outside [0, rows) contribute nothing. `presorted`: the caller's claim that `idx` (M,) is nondecreasing,
+    so its stable sort is itself and is skipped (the same sums, bit for bit). Unchecked on CUDA, where a false claim
+    sums wrongly; the CPU kernel checks it, so the CPU suites catch a caller that breaks it.
 
     Load-balanced for any skew (one row may own most entries: a molecule's slots, the padding slots' shared row):
     the entries, stably sorted by row, are cut into fixed blocks rather than given a program per row. Each block
@@ -140,7 +114,12 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tenso
         raise ValueError(f"segment_sum needs grad (M, F) and idx (M,) or (M, K), not {tuple(grad.shape)} and {tuple(idx.shape)}")
     grad = grad.contiguous()
     K = 1 if idx.dim() == 1 else idx.shape[1]
-    keys, perm = torch.sort(idx.reshape(-1), stable=True)
+    if presorted:
+        if K != 1:
+            raise ValueError("presorted needs idx (M,)")
+        keys, perm = idx.contiguous(), torch.arange(idx.shape[0], device=idx.device)
+    else:
+        keys, perm = torch.sort(idx.reshape(-1), stable=True)
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, F = keys.shape[0], grad.shape[1]
     blocks = triton.cdiv(nnz, _BLOCK)
@@ -159,8 +138,10 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tenso
 
 
 @segment_sum.register_kernel("cpu")
-def _segment_sum_cpu(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
-    """The same sums on the CPU (sequential `index_add_`: deterministic there), in fp32."""
+def _segment_sum_cpu(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool = False) -> torch.Tensor:
+    """The same sums on the CPU (sequential `index_add_`: deterministic there), in fp32; `presorted` is checked."""
+    if presorted and (idx.dim() != 1 or bool((idx[1:] < idx[:-1]).any())):
+        raise ValueError("presorted idx must be (M,) and nondecreasing")
     flat = idx.reshape(-1)
     src = grad.float().repeat_interleave(1 if idx.dim() == 1 else idx.shape[1], 0)
     keep = (flat >= 0) & (flat < rows)
@@ -169,9 +150,9 @@ def _segment_sum_cpu(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.
 
 class _Gather(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    def forward(ctx, x: torch.Tensor, idx: torch.Tensor, presorted: bool) -> torch.Tensor:
         ctx.save_for_backward(idx)
-        ctx.rows = x.shape[0]
+        ctx.rows, ctx.presorted = x.shape[0], presorted
         if idx.dim() == 1:
             return x.index_select(0, idx)
         return x.index_select(0, idx.reshape(-1)).view(*idx.shape, *x.shape[1:]).sum(1)
@@ -179,14 +160,16 @@ class _Gather(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad: torch.Tensor):
         (idx,) = ctx.saved_tensors
-        return segment_sum(grad.reshape(grad.shape[0], math.prod(grad.shape[1:])), idx, ctx.rows).view(ctx.rows, *grad.shape[1:]), None
+        flat = grad.reshape(grad.shape[0], math.prod(grad.shape[1:]))
+        return segment_sum(flat, idx, ctx.rows, ctx.presorted).view(ctx.rows, *grad.shape[1:]), None, None
 
 
-def gather(x: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+def gather(x: torch.Tensor, idx: torch.Tensor, presorted: bool = False) -> torch.Tensor:
     """`x[idx]` along dim 0 for `idx` (M,); for `idx` (M, K), the sum over k of `x[idx[:, k]]` (one output row from K
     source rows, never materialising the K gathered rows under compile). The backward is `segment_sum`:
-    deterministic, atomic-free, fp32 accumulation. Indices must be in range."""
-    return _Gather.apply(x, idx)
+    deterministic, atomic-free, fp32 accumulation. Indices must be in range. `presorted`: `idx` (M,) is
+    nondecreasing (`segment_sum`'s claim: the backward skips its sort)."""
+    return _Gather.apply(x, idx, presorted)
 
 
 class _SegmentPool(torch.autograd.Function):
@@ -194,22 +177,32 @@ class _SegmentPool(torch.autograd.Function):
     gather, as the backward."""
 
     @staticmethod
-    def forward(ctx, x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+    def forward(ctx, x: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool) -> torch.Tensor:
         ctx.save_for_backward(idx)
         ctx.rows = rows
-        return segment_sum(x, idx, rows)
+        return segment_sum(x, idx, rows, presorted)
 
     @staticmethod
     def backward(ctx, grad: torch.Tensor):
         (idx,) = ctx.saved_tensors
         inside = (idx >= 0) & (idx < ctx.rows)
-        return grad.index_select(0, idx.clamp(0, ctx.rows - 1)) * inside[:, None].to(grad.dtype), None, None
+        return grad.index_select(0, idx.clamp(0, ctx.rows - 1)) * inside[:, None].to(grad.dtype), None, None, None
 
 
-def segment_pool(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+def segment_pool(x: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool = False) -> torch.Tensor:
     """(rows, F): the sum of the rows of `x` (M, F) with each index of `idx` (M,), deterministic (fp32 accumulation),
-    indices outside [0, rows) dropped; differentiable in `x`."""
-    return _SegmentPool.apply(x, idx, rows)
+    indices outside [0, rows) dropped; differentiable in `x`. `presorted`: `idx` is nondecreasing (`segment_sum`'s
+    claim: the sort is skipped)."""
+    return _SegmentPool.apply(x, idx, rows, presorted)
+
+
+def segment_amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+    """(rows, *x.shape[1:]) the max of the rows of `x` with each index of `idx` (dim 0), 0 where a group is empty or
+    its max is not finite (indices in [0, rows)); detached: a log-sum-exp's shift, order-free and so deterministic."""
+    x = x.detach()
+    out = torch.full((rows, *x.shape[1:]), -torch.inf, device=x.device, dtype=x.dtype)
+    out = out.scatter_reduce(0, idx.view(-1, *([1] * (x.dim() - 1))).expand_as(x), x, "amax")
+    return torch.where(torch.isfinite(out), out, 0.0)
 
 
 def _keep(mask: torch.Tensor | None, out: torch.Tensor, dim: int) -> torch.Tensor:

@@ -1,9 +1,10 @@
 import numpy as np
 import polars as pl
 import pytest
+from rdkit import Chem
 
 from casmi.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
-from casmi.chem import morgan_fingerprints, tanimoto
+from casmi.chem import MetricKeys, metric_key, morgan_fingerprints, tanimoto
 from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
 
@@ -92,6 +93,37 @@ def test_features_reward_candidates_like_the_analogs():
     a, b = f.row(0, named=True), f.row(1, named=True)
     assert a["ana_max"] > b["ana_max"] and a["ana_t1"] > b["ana_t1"] and a["ana_s1"] == pytest.approx(0.9)
     assert f.filter(pl.col("qid") == 2)["ana_max"].is_null().all()  # no analogs for that query
+
+
+def test_withholding_own_scores_a_measured_candidate_as_an_unmeasured_one():
+    analogs = pl.DataFrame({"qid": [0, 0, 0], "mol_id": [0, 2, 1], "sim": [0.9, 0.6, 0.2]})
+    mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values()),
+                         "key": [metric_key(s) for s in SMILES.values()]})
+    # Row 0 is analog 0 as the library draws it. Row 1 is analog 0 drawn as another tautomer: its standard ik14
+    # differs, its metric key does not, so it is the same answer and its own reference must be withheld too.
+    # Row 2 is no analog.
+    tautomer, other = "COC(=O)/C=C/C1=CCC(=O)C=C1", "Oc1ccccc1"
+    assert metric_key(tautomer) == metric_key(SMILES[0])
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles(tautomer))[:14] != Chem.MolToInchiKey(Chem.MolFromSmiles(SMILES[0]))[:14]
+    smiles = [SMILES[0], tautomer, other]
+    cands = pl.DataFrame({"qid": [0, 0, 0], "ik14": [Chem.MolToInchiKey(Chem.MolFromSmiles(x))[:14] for x in smiles],
+                          "smiles": smiles})
+    full = analog_features(cands, analogs, mols, workers=2)
+    own = analog_features(cands, analogs, mols, workers=2, withhold_own=True)
+    assert full["ana_max"][0] == pytest.approx(0.9) and full["ana_t1"][0] == pytest.approx(1.0)
+    # Withheld, both spellings are read against analogs 2 and 1 alone, as a candidate without spectra of its own
+    # would be. ana_s1, the query's best analog similarity, is the query's for every row, or it would mark them.
+    rest = analog_features(cands.head(2), analogs.filter(pl.col("mol_id") != 0), mols, workers=2)
+    for r in (0, 1):
+        assert own.drop("ik14", "ana_s1").row(r) == pytest.approx(rest.drop("ik14", "ana_s1").row(r))
+        assert own["ana_s1"][r] == pytest.approx(0.9)
+    assert own["ana_t1"][0] < 1.0
+    assert own.row(2) == full.row(2)  # a row that is no analog is unchanged
+    # Keys the caller already has are used as given, not recomputed from the smiles.
+    keyed = cands.with_columns(key=pl.Series([metric_key(x) for x in smiles]))
+    assert analog_features(keyed, analogs, mols, workers=2, withhold_own=True).equals(own)
+    unkeyed = cands.with_columns(key=pl.Series([None, None, None], dtype=pl.String))
+    assert analog_features(unkeyed, analogs, mols, workers=2, withhold_own=True).drop("ana_s1").equals(full.drop("ana_s1"))
 
 
 def test_morgan_fingerprints_are_rdkit_bit_vectors():
@@ -245,3 +277,32 @@ def test_library_matching_skips_each_querys_withheld_spectra(store):
     assert plain["lib_n"].to_list() == [1, 1] and plain["lib_sim_max"].to_list()[0] > 0.8
     assert held.row(1) == plain.row(1)
     assert held.filter(pl.col("qid") == 0).select("lib_n", "lib_sim_max").rows() == [(0, None)]
+
+
+def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
+    from casmi.analogs import own_keys
+
+    # Query 0's analog is acetic acid, query 1's is 4-pyridone. The carboxylate and the 13C acid share the acid's
+    # metric key with other H counts or isotopes (a formula filter would miss the carboxylate); the hydroxypyridine
+    # tautomer shares the pyridone's. Methylamine shares no analog's heavy atoms, and the same pyridine drawn under
+    # query 0 has no analog of its composition there.
+    a_qid = pl.Series([0, 1])
+    a_smiles = pl.Series(["CC(=O)O", "O=c1cc[nH]cc1"])
+    qid = pl.Series([0, 0, 0, 0, 1, 1])
+    smiles = pl.Series("smiles", ["CC(=O)[O-]", "[13CH3]C(=O)O", "CN", "CCCC", "Oc1ccncc1", "CCO"])
+    want = [metric_key(s) for s in smiles]
+    analog = {q: metric_key(s) for q, s in zip(a_qid, a_smiles, strict=True)}
+    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)  # an empty key store (conftest): the filter alone
+    for q, g, w in zip(qid, got, want, strict=True):
+        assert g == w or (g is None and w != analog[q])  # a row left unkeyed could never have matched
+    assert got[0] == got[1] == analog[0] and got[4] == analog[1]
+    assert got[2] is None and got[3] is None and got[5] is None
+    # Keys the store holds are read from it, whether or not the filter would have kept their rows.
+    MetricKeys().keys(["CN", "CCO"])
+    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)
+    assert got[2] == want[2] and got[5] == want[5] and got[3] is None
+    assert got[0] == got[1] == analog[0] and got[4] == analog[1]
+    # A null row, and one the store holds with no key (RDKit cannot parse it), withhold nothing.
+    MetricKeys().keys(["not a smiles"])
+    got = own_keys(pl.Series([0, 0, 1]), pl.Series("smiles", [None, "not a smiles", "Oc1ccncc1"]), a_qid, a_smiles, 1)
+    assert got.tolist() == [None, None, analog[1]]

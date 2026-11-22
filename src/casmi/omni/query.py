@@ -346,7 +346,8 @@ class Query(nn.Module):
         qi = lay.query
         cnt = torch.zeros(shape.queries, device=h.device).index_add(0, qi, sv.float())
         mean = torch.zeros(shape.queries, self.d, device=h.device).index_add(0, qi, tok * sv[:, None].float())
-        z = torch.where((cnt > 0)[:, None], self.z_out(mean / cnt.clamp(min=1)[:, None]), 0.0)
+        mean = mean / cnt.clamp(min=1)[:, None]
+        z = torch.where((cnt > 0)[:, None], self.z_out(mean), 0.0)
         so = self.spec_out(torch.cat([tok, z[qi]], -1)) + self.domain_out(dom)
         so = torch.where(sv[:, None], so, 0.0)
         raw = self.gate_out(pk).squeeze(-1)
@@ -355,4 +356,5 @@ class Query(nn.Module):
                         log_rho=torch.where(sv, F.logsigmoid(so[:, -1]), 0.0),
                         gate=torch.where(pv, gate, PEAK_NOISE_INIT),
                         state=None if self.state_out is None else torch.where(pv[:, None], self.state_out(pk), 0.0),
-                        gate_cap=cap_stats(raw, NOISE_GATE_BOUND, pv))
+                        gate_cap=cap_stats(raw, NOISE_GATE_BOUND, pv), query_h=mean, peak_h=pk,
+                        peak_query=qi[lay.peak_slot], peak_valid=pv)

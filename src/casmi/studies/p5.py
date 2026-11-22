@@ -33,7 +33,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place_expr
 
 ROOT = Path(__file__).resolve().parents[3]
 SHORT = ROOT / "data/tmp/repair_top_20261025/gate/a3_short.parquet"
@@ -135,8 +135,8 @@ def standalone(t: pl.DataFrame, scores: list[str]) -> dict[str, float]:
     out: dict[str, float] = {}
     for c in scores:
         x = pl.col(c).cast(pl.Float64).fill_null(-np.inf)
-        best = x.filter(pl.col("is_true")).max()
-        r = (t.group_by(g).agg(better=((x > best) & neg).sum(), tied=((x == best) & neg).sum())
+        above, level = place_expr(x, x.filter(pl.col("is_true")).max())
+        r = (t.group_by(g).agg(better=(above & neg).sum(), tied=(level & neg).sum())
              .sort("better").group_by("qid").first())  # a query's truths in several formula groups: the best one
         out[c] = float(expected_rr(r["better"].to_numpy(), r["tied"].to_numpy()).mean())
     out["queries"] = t["qid"].n_unique()

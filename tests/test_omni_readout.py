@@ -247,7 +247,7 @@ def permuted_edges(c: Case, perm: torch.Tensor) -> EmissionOut:
     return c.table(**{f: getattr(t, f)[perm] for f in EdgeTable._fields if f != "n"})
 
 
-def test_edge_order_within_and_across_peaks_does_not_matter():
+def test_edge_order_within_a_peak_does_not_matter_and_across_peaks_is_required():
     c = case(3)
     r = perturbed(3)
     base = c.run(r)
@@ -258,9 +258,10 @@ def test_edge_order_within_and_across_peaks_does_not_matter():
     key = t.peak[:n].double() + torch.rand(n, generator=g, dtype=torch.float64) * 0.5
     within = torch.cat([torch.argsort(key), torch.arange(n, E)])
     torch.testing.assert_close(c.run(r, e=permuted_edges(c, within)), base, rtol=1e-6, atol=1e-6)
-    # Any order of the real edges.
+    # Real edges out of peak order break the contract R's presorted segment sums rely on: refused, not misread.
     anyorder = torch.cat([torch.randperm(n, generator=g), torch.arange(n, E)])
-    torch.testing.assert_close(c.run(r, e=permuted_edges(c, anyorder)), base, rtol=1e-6, atol=1e-6)
+    with pytest.raises(ValueError, match="presorted"):
+        c.run(r, e=permuted_edges(c, anyorder))
 
 
 def test_padding_edges_have_no_effect():
@@ -433,8 +434,9 @@ def model_cfg(names) -> ForwardConfig:
 def omni(names, **kw):
     from casmi.omni.model import OmniConfig, OmniModel
 
-    cfg = OmniConfig(model_cfg(names), emission="kinetics", adducts=names, query=True, readout=True, matching="donor",
-                     prior="none", d_row=24, query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4, **kw)
+    cfg = OmniConfig(model_cfg(names), **dict(
+        emission="kinetics", adducts=names, query=True, readout=True, matching="donor", prior="none", d_row=24,
+        query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4) | kw)
     torch.manual_seed(0)
     return OmniModel(cfg)
 

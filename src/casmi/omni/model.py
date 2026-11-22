@@ -60,6 +60,7 @@ from casmi.omni.contracts import (
 )
 from casmi.omni.edit import EditHead
 from casmi.omni.emission import Emission, PairHead
+from casmi.omni.inverse import Inverse
 from casmi.omni.prior import Prior, ScalarPrior
 from casmi.omni.query import Query
 from casmi.omni.readout import Readout
@@ -90,6 +91,8 @@ class OmniConfig:
     gate_detach: bool = False  # "pair" without Q: rung 1's `KConfig.gate_detach`
     readout_grad: bool = False  # R reads S's row states and E's edge numbers with their gradient (an arm; C1)
     readout_list: bool = False  # R's list term, R_list (`casmi.omni.readout`); its evidence detached in every arm
+    inverse: bool = False  # J, the inverse channel (`casmi.omni.inverse`): added to R's per-cell term; needs Q
+    inverse_grad: bool = False  # J reads S's molecule states with their gradient (an arm; C1)
     adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
     d_row: int = 128
     d_psi: int = 32
@@ -101,6 +104,8 @@ class OmniConfig:
     readout_dim: int = 64
     readout_heads: int = 4
     edit_dim: int = 64
+    inverse_dim: int = 128
+    inverse_heads: int = 4
 
     def __post_init__(self):
         if isinstance(self.model, dict):  # a JSON round trip
@@ -120,6 +125,8 @@ class OmniConfig:
             raise ValueError("R and G read Q's peak states (q_p): readout and edit need query")
         if (self.readout or self.edit) and self.d_q < 1:
             raise ValueError("R and G read Q's peak states: d_q > 0")
+        if self.inverse and not self.query:
+            raise ValueError("J reads Q's per-query and per-peak states: inverse needs query")
         if self.readout_list and not self.readout:
             raise ValueError("R's list term is part of R: readout_list needs readout")
         if self.readout and self.emission != "kinetics":
@@ -186,6 +193,8 @@ class OmniModel(nn.Module):
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
                               cfg.readout_list)
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)
+        self.inverse = _fresh(cfg.inverse, Inverse, cfg.query_dim, cfg.model.d_model, cfg.inverse_dim,
+                              cfg.inverse_heads, cfg.inverse_grad)
 
     # The pair-reduction protocol `RaggedModel` checks (scatter reduction; nothing of a batch to admit).
     pair_lse_backend = "scatter"
@@ -232,6 +241,7 @@ class OmniModel(nn.Module):
                    reads them detached), G's
           q_state  Q's per-peak state projection (q_p): R's, G's
           readout  R: the matching
+          inverse  J: the matching (Q's trunk, which J also reads, is core's)
           edit     G: the edit CE
           prior    rung 1's prior head: its CE, in unit steps
         A set no loss reaches is left out, untrained: S's row head under the pair emission with R reading its states
@@ -244,13 +254,15 @@ class OmniModel(nn.Module):
         q_rho = [q.z_out, q.spec_out, q.domain_out] if q is not None and cfg.emission == "pair" else []
         split = {id(p) for m in s_state + q_state + q_rho for p in m.parameters()}
         core = [m for m in (self.structure, self.emission, q) if m is not None]
-        hidden = {id(w) for m in core + [self.readout, self.edit] if m is not None for w in hidden_matrices(m)}
+        hidden = {id(w) for m in core + [self.readout, self.edit, self.inverse] if m is not None
+                  for w in hidden_matrices(m)}
         sets = {"core": (self._rung1_ordered([p for m in core for p in m.parameters() if id(p) not in split]), LOSSES),
                 "s_state": ([p for m in s_state for p in m.parameters()],
                             ({"units"} if cfg.readout and cfg.readout_grad else set()) | edit),
                 "q_rho": ([p for m in q_rho for p in m.parameters()], {"units"}),
                 "q_state": ([p for m in q_state for p in m.parameters()], ({"units"} if cfg.readout else set()) | edit),
                 "readout": ([] if self.readout is None else list(self.readout.parameters()), {"units"}),
+                "inverse": ([] if self.inverse is None else list(self.inverse.parameters()), {"units"}),
                 "edit": ([] if self.edit is None else list(self.edit.parameters()), {"edit"}),
                 "prior": ([] if self.prior is None else list(self.prior.parameters()), {"units"})}
         return {k: ParamSet(ps, [p for p in ps if id(p) in hidden], frozenset(ls))
@@ -304,6 +316,9 @@ class OmniModel(nn.Module):
                 re = e._replace(table=t._replace(dmz=t.dmz.detach(), ppm=t.ppm.detach(),
                                                  log_share=t.log_share.detach()))
             readout, lists = self.readout(rs, q, re, batch, v, shape, units(v, shape) if shape.units else None, read)
+        if self.inverse is not None and shape.units:
+            j = self.inverse(s.glob, q, units(v, shape))  # R's per-cell term gains J's: centred and pinned with it
+            readout = j if readout is None else readout + j
         if self.edit is not None:
             edit = self.edit(s, q, batch, edits(v, shape))
         if q is None:

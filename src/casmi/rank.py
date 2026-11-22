@@ -76,7 +76,7 @@ from casmi.eval.report import (
     truth_popularity,
 )
 from casmi.generate.editprior import EDIT_SCORES
-from casmi.metric import MAX_RANK
+from casmi.metric import MAX_RANK, place_expr
 from casmi.queries import read_queries
 from casmi.ranker_artifact import RankerArtifact, load_boosters
 from casmi.receipt import receipt, write
@@ -92,7 +92,18 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "gui
 # Scores where larger is better, relativised within each query (and within the formula group).
 SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max", "fwd_ll", "fwd_ll_mean", "fwd_explained", "fwd_matched", "fwd_entsim", "fwd_ll_b3", "fwd_score", "fwd_readout", "comb_readout", "omni_score", "omni_novel_bonus", "lib_sim_max", "lib_sim_mean",
           "lib_frag_max", "ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "tana_max", "tana_wmean", "tana_t1",
-          "env_ratio", "env_np", "env_np_min", "env_seen", "occam_support", "occam_prior", "occam_exact", *(c for c in EDIT_SCORES if c.endswith("_g")))  # `casmi.envprior.ENV_SCORES`
+          "env_ratio", "env_np", "env_np_min", "env_seen", "occam_support", "occam_prior", "occam_exact",
+          # An omni network's score parts (`casmi.omni.evaluate.channels`) and c2's q split into PMI and its
+          # formula-conditioned structure prior, for a readout over the channels (`scripts/omni/readout.py`).
+          "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_prior", "omni_spec_max", "omni_spec_mean",
+          "omni_spec_min", "c2_q", "c2_pmi", "c2_prior", "lm_llr",
+          # librival's continuous library likelihood ratio per metric key (`scripts/omni/readout.py`, `ref_lr`), and
+          # the same on rows in neither COCONUT nor LOTUS alone (`ref_lr_nm`).
+          "ref_lr", "ref_lr_nm",
+          # The analog features with the candidate's own structure withheld, and the self-match they leave out
+          # (`casmi.analogs.analog_features(withhold_own=True)`).
+          "anb_max", "anb_wmean", "anb_t1", "anb_tmax5", "ana_self",
+          *(c for c in EDIT_SCORES if c.endswith("_g")))  # `casmi.envprior.ENV_SCORES`
 # What the query's spectra are like (the same on each of its candidates), read as they are: through
 # interactions, they let stage 2 weigh the forward scores by the spectrum (kept peaks per spectrum, spectra,
 # entropy and largest share of the peak weights).
@@ -156,7 +167,7 @@ def feature_exprs(cands: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, pl.Expr]
     for c in FLAGS:
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
-    for c in ("np_likeness", "seed_np_likeness", "n_routes", "ana_s1", "tana_s1", "tana_c1", "guided_sim",
+    for c in ("np_likeness", "seed_np_likeness", "n_routes", "ana_s1", "anb_s1", "tana_s1", "tana_c1", "guided_sim",
               "guided_routes", *SPECTRUM_CONTEXT):
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
@@ -309,9 +320,10 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
     # The metric keys the report reads (`tie_counts`), for the rows that can take a slot above a truth: the shortlist
     # (stage 2 lifts it above every other row, so a truth off it ranks beyond MAX_RANK while it holds that many keys:
     # it does, as a shortlist shorter than MAX_RANK is the whole query), the truths, and the rows at or above their
-    # truth by the prior, which is not lifted.
+    # truth by the prior (or tied with it, `casmi.metric.place`), which is not lifted.
     prior = prior_score().cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
-    above = full.select(pl.col("is_true") | (prior >= prior.filter(pl.col("is_true")).max().over("qid"))).to_series()
+    above = full.select(pl.col("is_true") | pl.any_horizontal(*place_expr(prior, prior.filter(pl.col("is_true")).max().over("qid"))))
+    above = above.to_series()
     rows = np.flatnonzero(short | above.fill_null(False).to_numpy())
     return with_pool_keys(full, pool, rows), short
 
@@ -334,15 +346,17 @@ def with_pool_keys(cands: pl.DataFrame, pool: Path, rows: np.ndarray, at: np.nda
 
 
 def above_shortlist(stage1: np.ndarray, short: np.ndarray, stage2: np.ndarray, bound: float | None = None) -> np.ndarray:
-    """`stage1` with the `short` rows' scores replaced by `stage2`, lifted above every other row of their
-    query (which keep their stage-1 order). `bound`: the largest |stage-1 score| of the whole table when
-    `stage1` holds only some of its rows (`shortlist_view`), so that the lift, and with it every value
-    (ties from rounding included), is the whole table's. A non-finite score would put a shortlisted row
-    among (or below) the rows the view drops, so the view requires finite ones."""
+    """`stage1` with the `short` rows' scores replaced by `stage2`, the shortlist above every other row of its
+    query (which keep their stage-1 order). The shortlist keeps stage 2's own values and the rest go below them
+    by a lift: a shift of the shortlist would scale its tie tolerance (`casmi.metric.place`, relative to the
+    truth's score) by the lift. `bound`: the largest |stage-1 score| of the whole table when `stage1` holds only
+    some of its rows (`shortlist_view`), so that the lift, and with it every value (ties from rounding
+    included), is the whole table's. A non-finite score would put a shortlisted row among (or below) the rows
+    the view drops, so the view requires finite ones."""
     assert bound is None or np.isfinite(stage2).all() and np.isfinite(bound), "shortlist_view needs finite scores"
     lift = 2 * max(float(np.abs(stage1).max()) if bound is None else bound, float(np.abs(stage2).max())) + 1
     out = stage1 - lift
-    out[short] = stage2 + lift
+    out[short] = stage2
     return out
 
 
@@ -371,13 +385,14 @@ def shortlist_view(full: pl.DataFrame, short: np.ndarray) -> tuple[pl.DataFrame,
 
 def contenders(cands: pl.DataFrame, scores: list[str]) -> pl.DataFrame:
     """The rows of `cands` that its ranking metrics (`casmi.eval.report`) read for `scores`: the true ones and
-    those scored at least as high as their query's best true one by some score (`true_ranks` counts no
-    other), so the metrics are those of `cands` at a fraction of the work."""
+    those above or tied with their query's best true one by some score (`casmi.metric.place`; `true_ranks` counts
+    no other), so the metrics are those of `cands` at a fraction of the work."""
     def score(c: str) -> pl.Expr:  # as `true_ranks` reads it
         return pl.col(c).cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
 
     best = (score(c).filter(pl.col("is_true")).max().over("qid") for c in scores)
-    return cands.filter(pl.col("is_true") | pl.any_horizontal(score(c) >= b for c, b in zip(scores, best, strict=True)))
+    return cands.filter(pl.col("is_true") | pl.any_horizontal(pl.any_horizontal(*place_expr(score(c), b))
+                                                              for c, b in zip(scores, best, strict=True)))
 
 
 def as_non_np(cands: pl.DataFrame) -> pl.DataFrame:
@@ -448,7 +463,8 @@ PARAMS = {
 # candidate feature is prior knowledge about the candidate (databases, popularity, NP annotations, generation
 # routes, environment, how populated its formula is). `QUERY_SHAPE` features are constant within a query, so a
 # ranking objective reads them only through interactions; `MEMBERSHIP` says which databases list the candidate.
-SPECTRAL = ("inv_", "xe_", "joint_", "fwd_", "comb_readout", "omni_", "lib_sim_", "lib_frag_", "ana_", "tana_", "spec_", "occam_")
+SPECTRAL = ("inv_", "xe_", "joint_", "fwd_", "comb_readout", "omni_", "lib_sim_", "lib_frag_", "ana_", "anb_", "tana_", "spec_", "occam_",
+            "lm_", "ref_lr")
 SPECTRAL_NAMES = ("guided_sim", "ppm", "abs_ppm")
 QUERY_SHAPE = ("query_mass", "n_cands", "n_formulas")
 MEMBERSHIP = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated")
@@ -577,7 +593,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             fold_map: pl.DataFrame | None = None,
             artifact: RankerArtifact | None = None,
             train_folds: tuple[int, ...] | None = None,
-            factorize: Factorization | None = None) -> list[lgb.Booster | None]:
+            factorize: Factorization | None = None,
+            query_scale: pl.DataFrame | None = None) -> list[lgb.Booster | None]:
     """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
@@ -598,7 +615,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     the ensemble incomplete, so one fit can be spread over several bounded invocations of the same receipt; the
     boosters of untrained folds are returned as None. Each fold keeps its thread share (`num_threads // folds`),
     so the boosters are those of a single invocation. `factorize` fits spectral-evidence and prior trees apart
-    as it describes (`factorized_constraints`).
+    as it describes (`factorized_constraints`). `query_scale` (qid, scale) multiplies those queries' weights (a
+    reweighting the caller normalises; queries it leaves out keep theirs).
     """
     wall, cpu = monotonic(), process_time()
     if folds < 2 or rounds < 1:
@@ -635,6 +653,10 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     label = cands["is_true"].cast(pl.Int32).to_numpy()
     popularity = truth_popularity(cands) if popularity is None else popularity
     w = dict(query_weights(queries, popularity, pools=pools, class_mix=class_mix).iter_rows())
+    if query_scale is not None:
+        for q, k in query_scale.iter_rows():
+            if q in w:
+                w[q] *= k
     # Per query (`uq`, `qi` its index per row): fold, weight, whether trained on, whether its truth is a member.
     uq, qi = np.unique(qids, return_inverse=True)
     fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]

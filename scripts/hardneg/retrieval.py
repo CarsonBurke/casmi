@@ -168,7 +168,7 @@ def catalogue_keys(data, rows):
 
 def key_lookup(data, want):
     """Actual drawings only. A graph SID or an as-drawn digest is not a metric key."""
-    from casmi.eval.candidates import KEY_CACHE
+    from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
 
     parts = sorted(KEY_CACHE.glob("*.parquet"))
     cache = (
@@ -331,9 +331,9 @@ def resolve(args):
 
 def measured_key_batch(smiles, usage_dir):
     """Record a worker's cumulative process() after each batch; only the last sample per PID is summed."""
-    from casmi.eval.candidates import _keys
+    from casmi.chem import metric_key
 
-    keys = _keys(smiles)
+    keys = [(metric_key(s),) for s in smiles]
     stats = process()
     (Path(usage_dir) / f"{stats['pid']}.json").write_text(json.dumps(stats))
     return keys
@@ -341,7 +341,7 @@ def measured_key_batch(smiles, usage_dir):
 
 def signed_keys(missing, args):
     from casmi.cache import cached_values
-    from casmi.eval.candidates import KEY_CACHE
+    from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
 
     workers = Workers()
     with TemporaryDirectory(dir=args.out, prefix=".key-usage-") as usage_dir:
