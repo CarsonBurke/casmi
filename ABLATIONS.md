@@ -22500,3 +22500,26 @@ GPU-min of matched reads (np 4, e180 6) per arm and served variant, so about 105
   the architecture pair is about 265.
 - Stage-2 use of b_null / b_own: diagnostics only, unless they pass the ranker's popularity rule (no pub gain bought
   at bin-0 or obscure-NP cost).
+
+### S1 architecture pair, pre-registration (lead-funded, 70 GPU-min; run as S1 arms on the winning domain recipe, after item 2)
+
+Both arms share one control: the winning S1 domain arm, rerun only if its config changes. Same steps and selection
+as the control, at matched compute: neither arm adds more than 3% to the step (to be profiled on invfast's path
+before queueing; if it adds more, the control gets the same wall-clock budget instead).
+- S1-RoPE, the scout's arm C (mass-RoPE plus cross-CE bag packing): q/k rotated by peak m/z after QK-norm, with
+  float64 phases and periods log-spaced from 1 mDa to 2,000 Da (the Fourier bank's). 2 of the 8 heads stay
+  content-only. All scans of a bag, across CEs, are packed into one attention segment, so peaks attend across
+  energies; the condition token carries each scan's CE. The scout's arm B (RoPE without packing) is dropped to
+  stay in budget: C minus control answers whether the combined change pays, and a win would then justify the B
+  attribution read. Lead-registered predictions: NP catalogue xe MRR@25 C - A +.04 [0, +.08]; e180 within +-.01.
+  Kill if C - A < +.01 on both np and e180, or if the gain survives a swapped-spectrum control.
+- S1-AttnRes (lead's trunk arm). Attention residuals in both trunks, the SpectrumEncoder and the graph tower's
+  GraphEncoder: each sublayer's input is a softmax-weighted mix of the embedding and every earlier sublayer's output,
+  replacing the fixed residual sum. The weights are alpha_l = softmax_i(w_l . RMSNorm(v_i)), with a learned
+  d-vector w_l per sublayer, initialised to 0 (a uniform mix at the start). The final LayerNorm reads the same mix.
+  Hyper-connections (mHC) were rejected for this arm: 4 residual streams quadruple residual-stream activations on
+  a step already at 22-24 GiB of 31.4. Prediction: np113 joint_mean +.01 [-.01, +.03]; e180 +.005 [-.005, +.015];
+  pub C2 +.005. Mechanism expected to be small at 6 layers: the model's losses are shortcuts and rival choice, not
+  depth. A null here closes this implementation at this depth, not trunk upgrades.
+Reads: np113 and e180 matched packs, catalogue, as issued plus one-representative, NP-member stratum; the winner
+also gets the shortlist read and a lab.py integration read.
