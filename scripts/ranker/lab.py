@@ -420,6 +420,10 @@ ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E1
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+# The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
+# fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
+ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"max_bin": 63}),
+         "e-m1-lr1": Arm(folds="family", rounds=750, wscale="mean1", pools=E180, params={"learning_rate": 0.1})}
 # pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
 # class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
 ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
@@ -478,8 +482,11 @@ ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
 # The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
 # against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
 # (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
-ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
-         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0})}
+# Both without the guided-trace features (lead: noguide ships until they are leak-free; attention could pool a trace
+# across a formula group), so the GBDT reference is e-m1-noguide.
+ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide"),
+         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide",
+                      net={"layers": 0})}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
