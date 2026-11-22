@@ -3,7 +3,7 @@
 # - the datasets are mounted under input/ as Kaggle mounts them, and are read-only for the run, as /kaggle/input is;
 # - a fresh tree and output, and cold compile caches (inductor's and Triton's), as a fresh Kaggle session's are;
 # - the Kaggle image's packages: a venv built from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), into
-#   which the kernel pip-installs the assets' wheels itself. Serving under the project's newer torch and numpy is how
+#   which the kernel pip-installs the assets' wheels itself, and an attached runtime dataset's torch. Serving under the project's newer torch and numpy is how
 #   the S2o-nbL bundle's omni import failure (torch 2.10 has no torch.compile(recompile_limit=...)) passed locally;
 # - a 4-CPU quota (cgroup CPUQuota, not taskset: pinned cores starve under host load).
 #
@@ -33,7 +33,12 @@ ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
 # Every mount, the competition's included, is read-only for the run: a write into one fails on Kaggle, and locally
 # it would corrupt the staged copy.
-restore() { for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done; }
+# The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch,
+# into it. The next kaggle_env.sh call would sync it back anyway; whoever reads the venv before then should not see them.
+restore() {
+  for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done
+  "$HERE/scripts/kaggle/kaggle_env.sh" "$VENV" >/dev/null
+}
 trap restore EXIT
 for ds in "$TEST" "${DATASETS[@]}"; do chmod -R a-w "$(realpath "$ds")"; done
 cp "$KERNEL" "$D/kernel.py"

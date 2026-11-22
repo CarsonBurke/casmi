@@ -24,6 +24,10 @@ A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible tes
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
 so such a version cannot be submitted.
 
+A runtime dataset (`casmi-torch.json`; `kaggle/build_assets.py --runtime`) holds the torch the project locks and its
+CUDA libraries as wheels; attached, they are installed over the image's torch (2.10, whose Inductor fails omni's
+compiled edge count), so the release serves under the torch dev measured. What it serves under is logged either way.
+
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
 CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
@@ -52,6 +56,20 @@ QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualificat
 LIMIT_S = 9 * 3600  # Kaggle's run limit
 QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
+RUNTIME = "casmi-torch.json"  # an optional torch runtime dataset (kaggle/build_assets.py --runtime)
+# Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
+RUNTIME_REPORT = r"""
+import importlib.metadata, json, sys, time
+start = time.monotonic()
+import torch
+seconds = time.monotonic() - start
+devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
+print(json.dumps({
+    "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
+    "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
+    "driver": torch._C._cuda_getDriverVersion() if devices else None,
+    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
+"""
 
 
 def find(name: str, required: bool = True) -> Path | None:
@@ -124,6 +142,32 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def install_runtime() -> None:
+    """The torch the release serves under: an attached runtime dataset's (`RUNTIME`), installed over the image's, or
+    else the image's own. Either way the version, its CUDA, kernels and the devices are logged; the run fails if an
+    installed package is not the runtime's pin or no device has kernels in this torch."""
+    if (manifest := find(RUNTIME, required=False)) is not None:
+        verify(manifest.parent, "torch runtime")
+        runtime = json.loads(manifest.read_text())
+        wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
+        subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+        stamp(f"torch runtime installed: {len(wheels)} wheels")
+    pinned = {} if manifest is None else runtime["packages"]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    out = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted({"torch", "triton", *pinned}))],
+                         check=True, env=env, capture_output=True, text=True).stdout
+    report = json.loads(out.strip().splitlines()[-1])
+    print("torch runtime:", "image" if manifest is None else manifest.parent, json.dumps(report), flush=True)
+    if wrong := {n: (v, report["packages"][n]) for n, v in pinned.items() if report["packages"][n] != v}:
+        raise ValueError(f"the torch runtime's install did not take: {wrong} (pinned, installed)")
+    for device in report["devices"]:
+        major, minor = device["capability"]
+        ptx = [int(a.removeprefix("compute_")) for a in report["arch"] if a.startswith("compute_")]
+        if f"sm_{major}{minor}" not in report["arch"] and not any(p <= 10 * major + minor for p in ptx):
+            raise ValueError(f"torch {report['packages']['torch']} has no kernels for {device['name']} "
+                             f"(sm_{major}{minor}; built for {report['arch']})")
 
 
 def reported(value: object, key: str):
@@ -216,6 +260,7 @@ def main() -> None:
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+    install_runtime()
 
     # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
     shutil.copytree(overlay / "src", TREE / "src")

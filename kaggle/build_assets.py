@@ -74,22 +74,36 @@ run only:
     uv run python kaggle/build_assets.py --qualification casmi-t4-qualification \
         --spec data/tmp/gpufast_20261120/t4-serving/sm75-preflight/spec-rehearsal-pinned.json --runner 8188e0d \
         --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390
+
+`--runtime SLUG` stages the torch the project locks (uv.lock: torch and its closure on the Kaggle image, its CUDA 13
+libraries and triton included) as wheels under `casmi-torch.json`. The writer kernel installs them over the image's
+torch when attached, so serving runs the torch dev measured; scripts/kaggle/preflight.py fails a bundle that would not:
+
+    uv run python kaggle/build_assets.py --runtime casmi-torch
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
-import io
 import tarfile
 import tempfile
+import tomllib
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote
+from urllib.request import urlopen
+
+from packaging import tags
+from packaging.markers import Marker
+from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from casmi.cache import locked
 from casmi.data import curated as curated_db
@@ -812,6 +826,90 @@ def stage_probe(slug: str, probe: str, data_root: Path | None = None) -> None:
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
+# The Kaggle image a release serves on (kaggle/writer/kernel-metadata.json's): CPython 3.12 on x86_64, glibc 2.35, and
+# a CUDA 13.0 driver (580.178, read by a T4 run on it, 2026-11-22: ABLATIONS "e2e 22746").
+RUNTIME = "casmi-torch.json"
+RUNTIME_ROOT = "torch"
+RUNTIME_MARKERS = {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
+                   "python_version": "3.12", "python_full_version": "3.12.13", "implementation_name": "cpython",
+                   "platform_python_implementation": "CPython"}
+RUNTIME_PLATFORMS = (*(f"manylinux_2_{minor}_x86_64" for minor in range(35, 4, -1)), "manylinux2014_x86_64",
+                     "manylinux2010_x86_64", "manylinux1_x86_64", "linux_x86_64")
+
+
+def runtime_closure(locked: list[dict] | None = None, root: str = RUNTIME_ROOT) -> dict[str, dict]:
+    """`root` and everything it needs on the Kaggle image (`RUNTIME_MARKERS`), as locked (uv.lock's packages, by
+    default this tree's): name to its lock entry."""
+    if locked is None:
+        locked = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+    packages = {canonicalize_name(p["name"]): p for p in locked}
+    closure: dict[str, dict] = {}
+    extras: dict[str, set[str]] = {}
+    pending = [(canonicalize_name(root), frozenset())]
+    while pending:
+        name, wanted = pending.pop()
+        if name in closure and wanted <= extras[name]:
+            continue
+        package = packages[name]
+        closure[name] = package
+        extras.setdefault(name, set()).update(wanted)
+        for dep in [*package.get("dependencies", ()),
+                    *(d for e in wanted for d in package.get("optional-dependencies", {}).get(e, ()))]:
+            if "marker" not in dep or Marker(dep["marker"]).evaluate(RUNTIME_MARKERS):
+                pending.append((canonicalize_name(dep["name"]), frozenset(dep.get("extra", ()))))
+    return closure
+
+
+def runtime_wheel(package: dict) -> dict:
+    """The lock's wheel of `package` the image installs: its most specific tag the image supports."""
+    supported = [*tags.cpython_tags((3, 12), platforms=RUNTIME_PLATFORMS),
+                 *tags.compatible_tags((3, 12), platforms=RUNTIME_PLATFORMS)]
+    rank = {tag: i for i, tag in enumerate(supported)}
+    scored = []
+    for wheel in package.get("wheels", ()):
+        _, _, _, wheel_tags = parse_wheel_filename(unquote(wheel["url"].rsplit("/", 1)[-1]))
+        if hits := [rank[t] for t in wheel_tags if t in rank]:
+            scored.append((min(hits), wheel))
+    if not scored:
+        raise ValueError(f"no locked wheel of {package['name']} {package['version']} installs on the image")
+    return min(scored, key=lambda s: s[0])[1]
+
+
+def stage_runtime(slug: str, data_root: Path | None = None) -> None:
+    """Stage the torch runtime dataset `slug`: every wheel of torch's closure as uv.lock pins it for the image (its
+    CUDA 13 libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than
+    the image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746"). The kernel installs
+    them over the image's after the assets' wheels; `RUNTIME` names each with its version."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("runtime slug must be a single dataset name other than assets")
+    out = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    closure = runtime_closure()
+    wheels = {name: runtime_wheel(package) for name, package in closure.items()}
+
+    def build(staging: Path) -> None:
+        (staging / "wheels").mkdir()
+        for wheel in (wheels[name] for name in sorted(wheels)):
+            file = unquote(wheel["url"].rsplit("/", 1)[-1])
+            target, algorithm, digest = staging / "wheels" / file, *wheel["hash"].split(":", 1)
+            if algorithm != "sha256":
+                raise ValueError(f"{file}: the lock's hash is {algorithm}, not sha256")
+            previous = out / "wheels" / file  # the staged release's copy, already checked against the same pin
+            if previous.is_file() and file_digest(previous)["sha256"] == digest:
+                snapshot(previous, target)
+            else:
+                with urlopen(wheel["url"]) as response, target.open("wb") as stream:
+                    shutil.copyfileobj(response, stream, 1 << 24)
+            if file_digest(target)["sha256"] != digest:
+                raise ValueError(f"{file} does not match uv.lock's {digest}")
+        _write_json(staging / RUNTIME, {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
+                                        "packages": {n: closure[n]["version"] for n in sorted(closure)},
+                                        "wheels": sorted(p.name for p in (staging / "wheels").glob("*.whl"))})
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(out, build)
+
+
 def writer_probes() -> dict:
     """The probes the writer entry point knows, from the entry point itself."""
     spec = importlib.util.spec_from_file_location("writer_entry", WRITER)
@@ -856,6 +954,7 @@ def main() -> None:
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
+    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
     ap.add_argument("--runner", help="qualification: the commit of scripts/serving_parity's runner")
@@ -883,8 +982,14 @@ def main() -> None:
         ap.error("--commit-queries requires --writer")
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
-    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification):
-        ap.error("--data-root requires --overlay, --writer, --probe-release or --qualification")
+    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
+                                           or args.runtime):
+        ap.error("--data-root requires --overlay, --writer, --probe-release, --qualification or --runtime")
+    if args.runtime:
+        if args.writer or args.overlay or args.probe_release or args.qualification:
+            ap.error("a runtime dataset is staged on its own")
+        stage_runtime(args.runtime, data_root=args.data_root)
+        return
     if args.qualification:
         if args.spec is None or args.runner is None or args.bench is None:
             ap.error("--qualification requires --spec, --runner and --bench")

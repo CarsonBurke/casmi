@@ -3,11 +3,11 @@
 import hashlib
 import importlib.util
 import json
-import time
 import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import polars as pl
@@ -268,6 +268,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
     if compiler_mode != "none":
         (bootstrap.INPUT / "writer/compile_cache.py").touch()
@@ -311,6 +312,7 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     if case == "rerun":
         monkeypatch.setenv(bootstrap.RERUN, "Batch")
     calls = []
@@ -340,6 +342,7 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     calls = []
     monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
     if check:
@@ -485,3 +488,73 @@ def test_the_writer_reports_values_are_found_at_any_depth(bootstrap):
     report = {"rows": 3, "slot_fill": {"f0": {"spectra_unknown_adduct": 2}, "variants": [{"spectra_unknown_adduct": 0}]}}
     assert list(bootstrap.reported(report, "spectra_unknown_adduct")) == [2, 0]
     assert list(bootstrap.reported({"rows": 3}, "spectra_unknown_adduct")) == []
+
+
+def runtime_report(torch="2.14.1+cu130", arch=("sm_75", "sm_120"), capability=(7, 5), **packages):
+    return json.dumps({"packages": {"torch": torch, "triton": "3.8.0", **packages}, "import_s": 7.0, "cuda": "13.0",
+                       "arch": list(arch), "driver": 13000,
+                       "devices": [{"name": "Tesla T4", "capability": list(capability)}]})
+
+
+@pytest.fixture
+def runtime(bootstrap, monkeypatch):
+    """An attached runtime dataset and a stubbed interpreter: `calls` gets each command, `report` is what the
+    post-install check prints."""
+    root = bootstrap.INPUT / "casmi-torch"
+    (root / "wheels").mkdir(parents=True)
+    (root / bootstrap.RUNTIME).write_text(json.dumps({
+        "packages": {"torch": "2.14.1+cu130", "triton": "3.8.0", "sympy": "1.14.0"},
+        "wheels": ["sympy-1.14.0-py3-none-any.whl", "torch-2.14.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl"]}))
+    verified = []
+    monkeypatch.setattr(bootstrap, "verify", lambda root, what: verified.append(what))
+    calls, state = [], {"report": runtime_report(sympy="1.14.0")}
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=state["report"] if "-c" in args else "")
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", run)
+    return root, calls, state, verified
+
+
+def test_an_attached_runtime_is_verified_installed_over_the_image_and_checked_in_a_fresh_interpreter(bootstrap, runtime):
+    root, calls, _, verified = runtime
+    bootstrap.install_runtime()
+    install, check = calls
+    assert verified == ["torch runtime"]
+    assert install[-2:] == [str(root / "wheels/sympy-1.14.0-py3-none-any.whl"),
+                            str(root / "wheels/torch-2.14.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl")]
+    assert {"--no-index", "--no-deps"} <= set(install)
+    assert set(json.loads(check[-1])) == {"torch", "triton", "sympy"}
+
+
+def test_a_runtime_whose_install_did_not_take_fails_the_run(bootstrap, runtime):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(torch="2.10.0+cu128", sympy="1.14.0")
+    with pytest.raises(ValueError, match="did not take.*torch"):
+        bootstrap.install_runtime()
+
+
+@pytest.mark.parametrize("arch, fails", [(("sm_80", "sm_90"), True), (("sm_80", "compute_70"), False),
+                                         (("sm_75",), False)])
+def test_a_torch_without_kernels_for_the_device_fails_the_run(bootstrap, runtime, arch, fails):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(arch=arch, sympy="1.14.0")
+    if fails:
+        with pytest.raises(ValueError, match="no kernels for Tesla T4"):
+            bootstrap.install_runtime()
+    else:
+        bootstrap.install_runtime()
+
+
+def test_without_a_runtime_the_images_torch_is_reported_and_nothing_installed(bootstrap, monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=runtime_report(torch="2.10.0+cu128"))
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", run)
+    bootstrap.install_runtime()
+    (check,) = calls
+    assert set(json.loads(check[-1])) == {"torch", "triton"}

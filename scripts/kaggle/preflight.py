@@ -1,12 +1,16 @@
 """The CPU pre-flight a staged bundle passes before any upload or local end-to-end run. It runs under the Kaggle image's
 packages: a venv from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), with the assets' wheels on the
-path, unpacked --no-deps as the kernel installs them. It checks three things:
+path, unpacked --no-deps as the kernel installs them. It checks four things:
 
 - every staged dataset's receipts verify, by the kernel's own `verify`;
 - every module the kernel can reach in each source tree imports. A tree's reach is the import closure of what the
   kernel launches from it: function-level imports count, since the serving code defers most of them. `fserve.load`'s
   `from casmi.one.ftrain import ...` reaches `casmi.optim` only from inside a function, so entry modules alone pass;
 - the qualification's own `--preflight` resolves its manifest.
+- the bundle serves the torch dev measured: an attached runtime dataset (`casmi-torch.json`, `kaggle/build_assets.py
+  --runtime`) pins uv.lock's torch closure, or the image's own torch is uv.lock's. Its wheels are unpacked beside the
+  assets', so the imports above run under the torch the kernel serves. The image's torch 2.10 against dev's 2.14
+  passed every import and failed omni's compiled edge count in Inductor, on the GPU only (e2e 22746, 2026-11-22).
 
 A failure here costs minutes of CPU. The same failure on Kaggle cost a 4 h T4 run: the S2o-nbL bundle's omni import,
 torch 2.10's `torch.compile` has no `recompile_limit`, 2026-11-22. The GPU check after it is scripts/kaggle/local_e2e.sh.
@@ -66,6 +70,7 @@ OFF_PATH = {
         "the refit CLI's serving preparation; the inverse worker reads PackedBlocks and checked only",
     ("scripts.bench.incumbent_reference", "cpu_evidence", "casmi.submit"): "called by incumbent_replay's CLI only",
 }
+RUNTIME = "casmi-torch.json"  # the kernel's (kaggle/writer/casmi_w1_writer.py RUNTIME)
 PROBE = r"""
 import importlib, json, sys, traceback
 failed = {}
@@ -184,6 +189,30 @@ def env(*paths: Path) -> dict:
             "HOME": os.environ.get("HOME", "/tmp")}
 
 
+def runtime_skew(python: str, runtime: Path | None) -> list[str]:
+    """How the torch the bundle serves differs from uv.lock's, the one dev measured: the runtime dataset's pins
+    against the lock's closure, and what the image's interpreter then imports (its own torch, or the runtime's
+    unpacked beside the assets' wheels) against the runtime's pins. Empty when they all agree."""
+    spec = importlib.util.spec_from_file_location("build_assets", HERE / "kaggle/build_assets.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    locked = {name: package["version"] for name, package in build.runtime_closure().items()}
+    if runtime is None:  # the image's own torch: the rest of its closure is the image's business
+        pinned, skew = {n: locked[n] for n in ("torch", "triton")}, []
+    else:
+        pinned = json.loads((runtime / RUNTIME).read_text())["packages"]
+        skew = [f"{runtime.name} pins {n} {v}, uv.lock {locked.get(n)}" for n, v in sorted(pinned.items())
+                if locked.get(n) != v]
+        skew += [f"{runtime.name} lacks uv.lock's {n} {v}" for n, v in sorted(locked.items()) if n not in pinned]
+    probe = "import importlib.metadata as m, json, sys; print(json.dumps({n: m.version(n) for n in sys.argv[1:]}))"
+    served = json.loads(subprocess.run([python, "-c", probe, *sorted(pinned)], env=env(), check=True,
+                                       capture_output=True, text=True).stdout)
+    where = "the image" if runtime is None else f"the image with {runtime.name}"
+    hint = "; attach the runtime (kaggle/build_assets.py --runtime)" if runtime is None else ""
+    skew += [f"{where} serves {n} {served[n]}, uv.lock {v}{hint}" for n, v in sorted(pinned.items()) if served[n] != v]
+    return skew
+
+
 def caches(datasets: list[Path]) -> set[Path]:
     return {p for d in datasets for p in d.rglob("__pycache__")}
 
@@ -195,17 +224,28 @@ def main() -> None:
     assets = next((d for d in datasets if (d / "casmi-assets.json").is_file()), None)
     if assets is None:
         sys.exit("pass the staged assets too: their wheels are what the kernel installs")
+    runtime = next((d for d in datasets if (d / RUNTIME).is_file()), None)
     python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
                             text=True).stdout.strip().splitlines()[-1]
-    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects.
+    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
+    # runtime's after the assets', as the kernel installs them; ahead of the venv's own on the path, as over the image.
+    wheels = sorted((assets / "wheels").glob("*.whl"))
+    if runtime is not None:
+        wheels += [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
     subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
-                    *sorted((assets / "wheels").glob("*.whl"))], check=True)
+                    *wheels], check=True)
     before = caches(datasets)
     failed: list[str] = []
 
     def fail(what: str) -> None:
         failed.append(what)
         print(f"FAIL {what}", flush=True)
+
+    for skew in (skews := runtime_skew(python, runtime)):
+        fail(f"torch runtime: {skew}")
+    if not skews:
+        print(f"ok   torch runtime: serves uv.lock's torch ({'from ' + runtime.name if runtime else 'the image'})",
+              flush=True)
 
     spec = importlib.util.spec_from_file_location("kernel", HERE / "kaggle/writer/casmi_w1_writer.py")
     kernel = importlib.util.module_from_spec(spec)

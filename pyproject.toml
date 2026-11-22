@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.4", "ruff>=0.12"]
+dev = ["pytest>=8.4", "ruff>=0.12", "packaging>=24"]  # packaging: kaggle/build_assets.py reads uv.lock's wheels
 
 [tool.uv]
 package = true

@@ -889,3 +889,42 @@ def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):
     # both ship (as structure/__init__.py once was) trips that guard on every S2o build
     patch = {str(f.relative_to(builder.S2O_PATCH / "casmi")) for f in builder.S2O_PATCH.rglob("*.py")}
     assert patch and not patch & set(builder.FROZEN_W1_UPDATES)
+
+
+def lock_package(name, version, wheels=(), dependencies=(), optional=None):
+    return {"name": name, "version": version, "dependencies": list(dependencies),
+            "optional-dependencies": optional or {},
+            "wheels": [{"url": f"https://example.org/{w}", "hash": "sha256:0"} for w in wheels]}
+
+
+def test_the_runtime_closure_follows_the_images_markers_and_requested_extras(builder):
+    locked = [
+        lock_package("torch", "2.14.1", dependencies=[
+            {"name": "triton", "marker": "sys_platform == 'linux'"},
+            {"name": "windows-only", "marker": "sys_platform == 'win32'"},
+            {"name": "cuda-toolkit", "extra": ["cublas"], "marker": "sys_platform == 'linux'"}]),
+        lock_package("triton", "3.8.0"), lock_package("windows-only", "1"), lock_package("nvidia-cublas", "13"),
+        lock_package("nvidia-cufft", "12"),
+        lock_package("cuda-toolkit", "13.0.3", optional={"cublas": [{"name": "nvidia-cublas"}],
+                                                         "cufft": [{"name": "nvidia-cufft"}]}),
+    ]
+    assert sorted(builder.runtime_closure(locked)) == ["cuda-toolkit", "nvidia-cublas", "torch", "triton"]
+
+
+def test_the_runtime_takes_the_wheel_the_image_installs(builder):
+    package = lock_package("torch", "2.14.1+cu130", wheels=[
+        "torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl",
+        "torch-2.14.1%2Bcu130-cp312-cp312-win_amd64.whl",
+        "torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "torch-2.14.1%2Bcu130-cp313-cp313-manylinux_2_28_x86_64.whl"])
+    assert builder.runtime_wheel(package)["url"].endswith("cp312-cp312-manylinux_2_28_x86_64.whl")
+    too_new = lock_package("x", "1", wheels=["x-1-py3-none-manylinux_2_39_x86_64.whl"])
+    with pytest.raises(ValueError, match="no locked wheel of x 1"):
+        builder.runtime_wheel(too_new)
+
+
+def test_the_locked_torch_has_a_wheel_for_the_image_in_every_package_of_its_closure(builder):
+    closure = builder.runtime_closure()
+    assert {"torch", "triton", "nvidia-cudnn-cu13", "nvidia-cublas"} <= set(closure)
+    for package in closure.values():
+        assert builder.runtime_wheel(package)["hash"].startswith("sha256:")
