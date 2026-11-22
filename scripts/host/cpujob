@@ -41,8 +41,8 @@ milliseconds.
 
 One copy runs host-wide: a cpujob in a worktree re-execs the main checkout's (`git --git-common-dir`), so every job
 on the host is admitted by the same rule however stale its worktree. CASMI_CPUJOB_LOCAL=1 runs this copy instead
-(the re-exec sets it, so it can't loop; set it to try a worktree's edits to cpujob). A main copy that is missing or
-fails to import is skipped, with a note: this one runs.
+(the re-exec sets it, so it can't loop; set it to try a worktree's edits to cpujob). A main copy that is missing,
+has uncommitted edits (it or its casmi_admission.py) or fails to import is skipped, with a note: this one runs.
 """
 import argparse
 import contextlib
@@ -449,6 +449,13 @@ def reexec(script: Path, argv: list[str], execv=os.execve) -> None:
         return
     if not main.exists():
         print(f"cpujob: note: no {main}; running {script}", file=sys.stderr, flush=True)
+        return
+    # Only what main has committed goes host-wide: an edit in progress there (staged or not) runs nowhere but there.
+    edited = subprocess.run(["git", "-C", str(main.parents[2]), "diff", "--quiet", "HEAD", "--", "scripts/host/cpujob",
+                             "scripts/host/casmi_admission.py"], capture_output=True, timeout=30).returncode
+    if edited != 0:
+        print(f"cpujob: note: {main} or its casmi_admission.py has uncommitted edits"
+              f"{'' if edited == 1 else ' (or git cannot say)'}, so running {script}", file=sys.stderr, flush=True)
         return
     probe = subprocess.run([sys.executable, "-I", "-c", PROBE, str(main)], capture_output=True, text=True, timeout=60)
     if probe.returncode != 0:

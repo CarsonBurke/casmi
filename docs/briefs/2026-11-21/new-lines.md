@@ -7,7 +7,8 @@ Then read docs/briefs/2026-11-21/state.md, and common.md's newest sections: gene
 multiplicity, and the board posterior.
 
 The lead is a colleague, not the user; reply to the lead's messages through cagents. Register predictions before every
-read. Record results in your worktree's ABLATIONS.md, with scope stated: panel, class, strict HELD_EXCLUDE or not,
+read. Record results in your experiment's record (`python -m casmi.records new <line> <arm>` starts one), with
+scope stated: panel, class, strict HELD_EXCLUDE or not,
 known-only or all rows, single- or multi-truth for np. Report each finished milestone to the lead.
 
 ## What the board looks like (why these lines)

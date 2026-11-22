@@ -266,7 +266,7 @@ Reopen the evidence mechanisms with explicit route-free controls: a multi-gate f
 spectral hubness correction, full-shortlist v3_set, continuous fragment-aligned analog transfer,
 and mass-indexed existing-site chimera reach. Stage-1 no-cross-head recall is a separate audit;
 Stage-2 feature drops cannot answer it. Frozen protocol and pre-fit predictions are in the
-[ABLATIONS entry](../../ABLATIONS.md#november-6-architectural-program--protocol-frozen-before-new-poe-fits).
+[ABLATIONS entry](../experiments/2026-11-12_legacy_november-6-architectural-program-protocol-frozen-before-new.md).
 No new model training. At most two memory-heavy jobs and exclusive queued GPU scoring.
 
 Source checks revise several launch assumptions: inverse means and cosine hubness have different
@@ -291,7 +291,7 @@ The historical 71.5-minute T4 total lacks the component timing needed for exact 
 
 All 22 prescribed fixed-shortlist arms completed five-fold paired readouts. Complete commands,
 all-cell values/CIs, input/source hashes and runtime scopes are in the
-[ABLATIONS synthesis](../../ABLATIONS.md#november-7-1946-utc-feature-program-complete-synthesis-and-calibration-decision)
+[ABLATIONS synthesis](../experiments/2026-11-12_legacy_november-7-19-46-utc-feature-program-complete-synthesis-and.md)
 and [durable results JSON](refactor-poe-results-2026-11-06.json). The frozen A3 substrate is
 1,371,319 rows / 2,749 queries, original folds, expected-tie RR@25, 78/22 annotation clearing,
 .03 smoothing and paired 2,000-draw cell-stratified 90% intervals. They exclude program-selection
@@ -377,7 +377,7 @@ this new source, not model ranking. WS9 core passed 22 CPU and two compiled-BF16
 checks (53.69 s); the effectiveness probe is pending. V4 implementation is authorized, but its
 resource pilot failed capacity after 311 s without removing owners; exposure/packing remain
 unfrozen and no training-efficacy result exists. Detailed evidence and active user-set knobs:
-[Iteration 2 log](../../ABLATIONS.md#november-7-iteration-2-explicit-continuation-override-and-first-outcomes)
+[Iteration 2 log](../experiments/2026-11-12_legacy_november-7-iteration-2-explicit-continuation-override-and.md)
 and [canonical active program](codex_phase2_global_optimum.md#iteration-2-authorization-active-controls-and-measured-status).
 
 Five of ten compact/ridge fits complete. Default compact is negative in full points and its
@@ -461,7 +461,7 @@ owner cohort differs from v4's 260,552 complete positive+three-hard groups (2,68
 rival eligibility, common to A–D). Current admission/CPU tests do not measure objective quality;
 legacy-parent provenance and unfinished GPU/cost/exposure qualification remain. All cells,
 matched controls, source commands, timers and detailed limits are in the
-[completed Iteration 2 log](../../ABLATIONS.md#november-7-iteration-2-completed-matched-c3-compact-matrix-and-score-ensembles).
+[completed Iteration 2 log](../experiments/2026-11-12_legacy_november-7-iteration-2-completed-matched-c3-compact-matrix.md).
 The measured .75 correlation is not a causal variance partition or evidence that 25% is due to
 the noise gate.
 

@@ -203,7 +203,7 @@ gate/v3/CSLS feature stack are not implicitly added by selecting PoE.
 [W1 manifest](../data/kaggle/casmi-overlay-v10-guided/casmi-overlay.json): inverse v3_frag, forward v2,
 ordinary/guided stage-1 rankers, ranker_v3frag_g_s2, readout_fwd_v2_g.pt; combined/critic unset.
 Its archived omni source adds guided edits and [per-peak readout](../data/organization/v13-20261011/omni/source/src/casmi/forward/readout.py).
-Recorded public score 0.484; [dated result](../ABLATIONS.md#v10-w0-leaderboard-probe-outcome-2026-10-09).
+Recorded public score 0.484; [dated result](experiments/2026-10-09_legacy_v10-w0-leaderboard-probe-outcome.md).
 Use staged source+manifest for reproduction; live worktree code can differ.
 
 | Experimental implementation | Role |

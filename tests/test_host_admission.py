@@ -564,6 +564,7 @@ def checkouts(tmp_path):
     (main / "scripts/host").mkdir(parents=True)
     (main / "scripts/host/cpujob").write_text("import os, sys\nif __name__ == '__main__':\n"
                                               "    print('main', os.environ.get('CASMI_CPUJOB_LOCAL'), sys.argv[1:])\n")
+    (main / "scripts/host/casmi_admission.py").write_text("")
     git("-C", str(main), "init", "-q")
     git("-C", str(main), "add", ".")
     git("-C", str(main), "commit", "-qm", "x")
@@ -586,9 +587,18 @@ def test_a_worktrees_cpujob_hands_over_to_the_main_checkouts_once(checkouts):
     assert "usage" in run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="1").stdout  # local on request
 
 
-def test_a_main_cpujob_missing_or_broken_runs_the_worktrees_with_a_note(checkouts):
+def test_a_main_cpujob_edited_missing_or_broken_runs_the_worktrees_with_a_note(checkouts):
     main, tree = checkouts
+    committed = main.read_text()
+    for edit in (main, main.with_name("casmi_admission.py")):  # an edit in progress in main, either file
+        edit.write_text("x = 1\n")
+        out = run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="")
+        assert "usage" in out.stdout and "uncommitted edits" in out.stderr, out
+        subprocess.run(["git", "-C", str(main.parents[2]), "checkout", "-q", "HEAD", "--", "."], check=True)
+    assert main.read_text() == committed
     main.write_text("raise SystemExit(3)\n")
+    subprocess.run(["git", "-C", str(main.parents[2]), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam",
+                    "broken"], check=True)  # committed, yet it can't import
     out = run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="")
     assert "usage" in out.stdout and "fails to import" in out.stderr, out
     main.unlink()

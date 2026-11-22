@@ -128,7 +128,8 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
 - One RTX 5090 (32 GB), 24 cores, shared. GPU only through `mlq` (`scripts/e2s/submit.sh`), slices of 15 min or less.
   Bring anything over 15 GPU-min total to the lead with a measured price. The NVML driver mismatch cleared with
   today's reboot; do not force `expandable_segments:False` unless NVML init fails again.
-- Record experiments in `ABLATIONS.md` on your branch (predictions before runs, results after). Commit and push
+- Record each experiment in a record of its own on your branch (`python -m casmi.records new <line> <arm>`;
+  predictions before runs, results after). Commit and push
   your branch freely; the lead merges into the trunk. No Co-Authored-By or any self-credit in commits.
 - No Kaggle actions of any kind (datasets, kernels, submissions) without the lead's approval. The user has delegated
   that decision to the lead (2026-11-21).
