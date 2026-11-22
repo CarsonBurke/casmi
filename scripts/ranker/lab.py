@@ -641,6 +641,10 @@ ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180
 # class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
 ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
                         class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
+# Trained at the board's class mix (BOARD_MIX, C3 .20 against CLASS_MIX's .39): qfeat's diagnosis (diag/qfeat), where
+# q as formula-relative features lifts C3 and costs C1/C2, all of it within-formula order.
+ARMS |= {"e-m1-bm": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+                         class_mix={c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()})}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
 ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
          "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),
