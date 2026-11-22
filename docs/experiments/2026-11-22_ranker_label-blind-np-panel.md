@@ -64,6 +64,8 @@ account.
 - casmi-ce's correction: no splitting that adds setup or contention. This supersedes the 12:40 table's shard plan. Shard 0 runs blind, then guard, in one job, with the guard reusing blind's inverse scores where the pools overlap (to be measured). Shards 1-11 run in one job, in sequence, with `curve_panel.py` read as they land.
 - Code ref: np-rank (launched 12:48) runs on `a0186235` (branch `fix/graph-cache-partial`). Its tree is byte-identical to bench's working tree at launch. It holds bench's uncommitted tree (`100fc9ae`, branch `bench-tree`, mostly bench's work, with the ranker's edits listed in its message) plus the graph-cache fix.
 
+**Constraint (omnirow, for casmi-ce's verifier read, 2026-11-22).** casmi-ce's novel-NP verifier read uses a stratified subset of about 500 np-series-v1 queries; omnirow will send the qid list. These are the same panel as np-panel's development lists. A combiner trained on np-panel lists must never be read on those queries in-sample: either hold them out of the training lists, or score them out of fold by family. When the list arrives, `lists.py` takes it as an explicit hold. omnirow's fusion (a fixed z-sum, fit on nothing) is unaffected.
+
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
 2. Build omni for both shard-0 shortlists (`np-clean-00000`, `np-blind-00000`). Then `lists.py assemble/prep`,
