@@ -53,7 +53,7 @@ cd "$D"
 # Workers as on Kaggle's 4 CPUs (CASMI_WORKERS; the kernel otherwise takes min(affinity, 8)), and the kernel pinned to
 # 4 CPUs as Kaggle's are: every pool that sizes itself from the affinity (polars, BLAS, the featurisers' threads) then
 # sees 4, as there. Unpinned, the 16-molecule e2e ran 8.6 cores' worth of threads and outgrew a 12 GiB cap (22943).
-CPUS=${CPUS:-$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[-4:])))')}
+CPUS=${CPUS:-$("$R/.venv/bin/python" -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[-4:])))')}
 "$R/.venv/bin/python" "$R/scripts/chain_sf/rss.py" kaggle-e2e "$D/rss.jsonl" -- "$R/scripts/host/gpuscope" --mem "${MEM:-14G}" --vram "${VRAM:-14}" -- \
   taskset -c "$CPUS" env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
   TORCHINDUCTOR_CACHE_DIR="$D/inductor" TRITON_CACHE_DIR="$D/triton" PATH="$(dirname "$PY"):/usr/bin:/bin" \
