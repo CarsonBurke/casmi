@@ -66,6 +66,7 @@ Every field the omni contract adds is written in full every batch (padding zeroe
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -619,6 +620,8 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     # after the run, from the reads), and a field no forward reads would only be collated.
     query, prior_inputs, drop = cfg.query, False, cfg.emission == "kinetics"
     if cfg.arm == "mle" or cfg.units == "rank":
+        if cfg.pin_shapes:
+            raise ValueError("--pin-shapes pins group-unit plans (`pin_shapes`); rank units are rung 1's plan")
         base = ktrain.build_plan(cfg, g, ct)
         plan = OmniPlan(**{f: getattr(base, f) for f in base.__dataclass_fields__}, units="rank")
         q_nll = int(np.diff(np.r_[0, plan.nll.ends]).max())
@@ -704,7 +707,60 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     plan.info["seconds"] = time.monotonic() - t0
     q_comb = size_class(int((np.diff(np.r_[0, nll.ends]) + terms).max()), SIZE_BITS["queries"])
     plan = _omni_shapes(plan, query, prior_inputs, drop, 0, q_comb, weighted=lists.weighted)
+    if cfg.pin_shapes:
+        plan = pin_shapes(plan, need, load_shapes(Path(cfg.pin_shapes)), cfg.pin_shapes)
     return _with_negatives(plan, g, lists)
+
+
+# Shape fields a pin must match exactly: layout flags and the grid's fixed widths, not capacities.
+PIN_EXACT = ("row_len", "chunk_len", "cands", "lattice_sample")
+
+
+def load_shapes(path: Path) -> tuple[OmniShape, ...]:
+    """Combined-step shapes from a JSON file: a list of `asdict(OmniShape)`, or an object holding one as
+    "comb_shapes" (what `train.py plan` prints)."""
+    raw = json.loads(path.read_text())
+    return tuple(OmniShape(**d) for d in (raw["comb_shapes"] if isinstance(raw, dict) else raw))
+
+
+def pin_shapes(plan: OmniPlan, need: np.ndarray, pinned: tuple[OmniShape, ...], source: str = "") -> OmniPlan:
+    """The group plan with its combined steps laid out in `pinned`, shapes fixed outside the run, so that runs whose
+    own size classes differ (fine-tune arms over a few percent more or less data) compile the same graphs and hit
+    the persistent caches (docs/briefs/2026-11-20/common.md, "Compiles must hit the persistent cache"). The steps
+    are as packed under the run's own fitted capacities; only their padding changes. Each step goes to the
+    smallest pinned shape that holds its fragment chunks and token rows (`need`, per step); every other capacity of
+    the run's own shapes must fit under every pinned shape's, and flags and fixed widths must match. Raises
+    `ValueError` naming what does not fit: a pin never truncates."""
+    if not pinned:
+        raise ValueError(f"pin {source}: no shapes")
+    chunks, rows = np.array([s.chunks for s in pinned]), np.array([s.rows for s in pinned])
+    if (np.diff(chunks) <= 0).any():
+        raise ValueError(f"pin {source}: shapes must be in increasing chunk order, not {chunks.tolist()}")
+    derived = {"rows", "atoms", "codes", "chunks", "frags"}  # per shape: the bucket's (tested per step below)
+    problems = []
+    for name in asdict(plan.comb_shapes[0]):
+        for own in plan.comb_shapes:
+            mine = getattr(own, name)
+            for p in pinned:
+                theirs = getattr(p, name)
+                if isinstance(mine, bool) or name in PIN_EXACT:
+                    if mine != theirs:
+                        problems.append(f"{name} {mine} vs pinned {theirs}")
+                elif name not in derived and mine > theirs:
+                    problems.append(f"{name} {mine} > pinned {theirs}")
+    fits = (need[:, 1, None] <= chunks[None]) & (need[:, 0, None] <= rows[None])
+    if not (fit := fits.any(axis=1)).all():
+        worst = need[~fit].max(axis=0)
+        problems.append(f"{int((~fit).sum())} steps need up to {int(worst[0])} rows / {int(worst[1])} "
+                        f"chunks, over every pinned (rows, chunks) {list(zip(rows.tolist(), chunks.tolist(), strict=True))}")
+    if problems:
+        raise ValueError(f"pin {source}: the plan does not fit: " + "; ".join(dict.fromkeys(problems)))
+    bucket = fits.argmax(axis=1)
+    plan.comb_shapes, plan.comb_bucket = pinned, bucket
+    plan.info["comb"] |= {"pinned": source, "chunks": chunks.tolist(), "rows": rows.tolist(),
+                          "steps": np.bincount(bucket, minlength=len(pinned)).tolist(),
+                          "chunks_padded_mean": float(chunks[bucket].mean())}
+    return plan
 
 
 def _with_negatives(plan: OmniPlan, g: Groups, lists: Lists | None) -> OmniPlan:
