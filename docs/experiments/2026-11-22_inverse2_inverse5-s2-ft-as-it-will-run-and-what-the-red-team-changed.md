@@ -230,3 +230,38 @@ run_arms.sh).
   compile take about 3. Without a cull: 11 x 7.3 + 3 = about 83 GPU-min. Time limit 170 min (2x), and I look at
   it if it passes 2x. Analytic minimum: 11 x 3.2 min of steps plus about 1 min of scoring an arm. What is left over
   is the step-0 evaluation (24 s an arm, the same model and val set every time) and about 25 s of setup an arm.
+
+#### 2026-11-22 · recipe probe read (23002): no continuation keeps internal val; ema-x4 chosen, against the registered rule
+
+| val_mrr at step 1,000 (step 0: .7854) | raw | EMA | predicted EMA / raw |
+|---|---|---|---|
+| ctl-ema-x1 | .7773 | .7758 | .786 / .783 (wrong) |
+| ctl-ema-x4 | .7651 | .7748 | .779 / .766 (raw right, EMA in its interval) |
+
+- Neither EMA is within .003 of .7854. The registered rule sends that to a longer-warmup probe, on the theory that
+  the restart itself does the damage. f844f216's own run says otherwise. Its EMA val_mrr peaks at epoch 5
+  (.7779 at step 4805, under its own masks) and falls to .7689 by epoch 7 (step 6727) at its decaying final rates,
+  with no restart. So training further on this data lowers internal val, and our 1,000 steps at x1 (-.008) are the
+  same trajectory. A warmup cannot fix that. The "control within noise of .7854" target was set without
+  checking f844f216's own end of run, and no continuation can meet it.
+- Library pattern: every library falls except e180 (x1 EMA .9117 against .9073). That is continued-training
+  drift towards the largest training library, the same direction as f844f216's epochs 5-7.
+- The EMA earns its keep at x4 (+.010 over raw), not at x1 (-.002). The warm-start EMA averages about the last 100
+  steps of 1,000, as noted earlier.
+- Choice: ema-x4. Its EMA is equal to x1's within .001, and the release gets 4x the movement per step. The arms are
+  decided on the downstream read of the step-1,000 EMA against control's (same recipe), as registered. Internal val
+  is not the objective, and the held fold is not in it.
+- Leak check on configs-ema-x4 (run dirs inverse2-s2ft-ema-x4-ARM): PASS (`leak_check-ema-x4.json`).
+- Make-fast, measured on 23002's training, one minute:
+  - GPU at 100% utilisation for the whole minute.
+  - Data workers at 1.4% CPU; the main process at 95% of a core.
+  - Page-cache refault about 13 MB/s (workingset_refault_file +197k pages/min, pgmajfault +13.5k/min). That is
+    reclaim of mmapped stores at a small, harmless rate, so the memory_high events cost no time.
+  - So the run is GPU-bound at 5.2 steps/s (1,333 spectra/s), which is f844f216's own training rate.
+  - Peaks: VRAM 24.1 GiB (23 was declared), anon 4.87 GB.
+  - The job runs the training subprocesses under `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, to measure
+    whether 24 GiB is allocator caching. The molecule store alone is 8.24 GiB on the GPU.
+  - Left over, not fixed: the step-0 evaluation repeats in every arm (same weights, same val, 24 s, 4 min in all).
+    Skipping it would take a trainer change on invfast's branch.
+- Declarations: host 9G (training anon 4.9 plus the job's scorer held between arms, about 2.5), VRAM 26 (24.1
+  measured plus the scorer's CUDA context). Predicted 83 min without a cull, limit 170 min.

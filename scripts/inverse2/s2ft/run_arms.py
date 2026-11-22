@@ -124,9 +124,14 @@ if __name__ == "__main__":
     order = sys.argv[4:] or ORDER
     out.mkdir(parents=True, exist_ok=True)
     (out / "order.json").write_text(json.dumps(order))
+    # the trainer of the tree this script is in (release, release_per_batch), whatever casmi the venv installs;
+    # the train and arm_check subprocesses inherit it
+    os.environ.setdefault("CASMI_SRC", str((here / "../../../src").resolve()))
     import casmi
+    from casmi.inverse.train import InverseTrainConfig
 
     assert casmi.__file__.startswith(os.environ["CASMI_SRC"]), casmi.__file__
+    assert hasattr(InverseTrainConfig(), "release") and hasattr(InverseTrainConfig(), "release_per_batch")
     log(out, event="start", casmi=casmi.__file__, order=order)
     scorer = arm_read.Scorer()
     log(out, arm="f844", event="scored", **scorer.score(F844, False, out / "f844.parquet"))
