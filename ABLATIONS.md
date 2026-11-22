@@ -23235,6 +23235,39 @@ stratum, top1 and RR@25, with a paired query bootstrap.
 Either way, each model's own swap effect (swapped minus W1, per model) is reported too. It says how much
 omni's np reading depends on the label at all.
 
+**Result** (job 22853; `audit/domswap_read.py`, output `domswap.json`; 90% paired query bootstrap). Job: 268 s wall,
+host anon peak 3.20 GB (memory.peak 4.80 GB), sharing the card with two or three other jobs: 313-383 W mean over its
+window by `gpulog` and 13.2-29.8 GiB card total, so neither power nor VRAM is this job's alone.
+
+| cell | n | metric | m1 − base, W1 | m1 − base, swapped | diff-in-diff | swap effect m1 / base |
+|---|---|---|---|---|---|---|
+| np/C2+C3 | 208 | top1 | −.058 [−.106, −.014] | −.019 | **+.039 [−.005, +.087]** | +.048 / +.010 |
+| | | RR@25 | −.045 [−.079, −.012] | −.028 | +.018 [−.011, +.044] | +.031 / +.014 |
+| pub/C2+C3/qtof | 526 | top1 | +.029 [+.002, +.055] | .000 | **−.029 [−.059, +.002]** | −.025 / +.004 |
+| | | RR@25 | +.012 [−.007, +.031] | −.004 | −.016 [−.034, +.002] | −.021 / −.005 |
+| np/C2 | 113 | top1 | −.027 | −.009 | +.018 [−.044, +.080] | +.035 / +.018 |
+| np/C3 | 95 | top1 | −.095 [−.158, −.032] | −.032 | +.063 [.000, +.126] | +.063 / .000 |
+| pub/C2/qtof | 334 | top1 | +.036 [+.003, +.066] | +.003 | −.033 [−.072, +.003] | −.024 / +.009 |
+| pub/C3/qtof | 188 | top1 | +.011 | −.005 | −.016 [−.064, +.032] | −.027 / −.011 |
+| pub/C2/orbitrap (label unchanged) | 401 | top1 | +.025 | +.032 | +.008 [.000, +.018] | +.008 / .000 |
+| pub/C3/orbitrap (label unchanged) | 221 | top1 | −.009 | .000 | +.009 [−.005, +.023] | +.005 / −.005 |
+| e180/C3 (label unchanged) | 111 | top1 | −.018 | −.018 | .000 | .000 / .000 |
+
+**Reading.**
+- Both registered H thresholds are met on the point estimates: np/C2+C3 top1 DiD +.039 (bar +.03), and pub qtof's
+  m1 gain shrinks by .029 (bar .02). Neither 90% interval excludes zero on its own, and both upper or lower ends sit
+  at about zero.
+- The sign is the same in all four swapped cells (np C2, np C3, qtof C2, qtof C3) and on both metrics. The cells whose
+  label did not change (orbitrap, e180) move by .009 or less.
+- The effect is m1's: m1's own swap effect is +.048 on np and −.025 on qtof, the base's +.010 and +.004. So m1
+  learned a reading of the timsTOF label that kin2 does not have. Reading np spectra as qtof recovers two thirds of
+  m1's np/C2+C3 top1 loss (−.058 to −.019), and reading pub qtof as timsTOF removes all of its qtof gain.
+- Verdict: H, at the strength the registration allowed (point thresholds, joint sign, model-specific). It is not a
+  clean bootstrap exclusion. One swap realisation, one checkpoint each.
+- Decision, as registered: m2 gets a domain arm (acquisition-matching augmentation or a domain-decorrelated
+  calibration path), not only new negatives. The np/C3 loss is mostly, not wholly, the label: −.032 remains under the
+  swap.
+
 ### 2026-11-21 · omni-scale: are omni's calibration scalars LR-limited? · zero-GPU audit (lead's nanogpt-comparison note)
 
 **Method.** `data/tmp/omniscale_20261121/scalars/scalars.py`, output `scalars.json`. For omni-m1 and omni-kin2, both
