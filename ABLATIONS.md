@@ -30731,6 +30731,19 @@ If prediction 1 fails, the CUDA learner is a different model, and the lab stays 
   - mean power under 100 W. Each side is one short serve, and compiling the code at both commits is what the
     test needs.
 
+  Result: **not bit-identical, so the prediction missed.** 26,074 rows on each side, with equal columns.
+  - Six channels differ on 89–97% of rows: score, ll, r_cell, spec_max, spec_mean, spec_min. Max abs diff is 0.018
+    (score), 0.0061 (ll), 0.017 (r_cell) and ≤ 0.0076 (spec_*). The relative diffs are large only near zero. No
+    NaN disagrees.
+  - Measured peaks: anon 3.68 / 3.58 GB (memory.peak 6.4 GB with page cache), VRAM 7.86 GiB, against 8G and 8
+    declared. Wall 145 s and 192 s.
+  - That size, at fp16, fits run-to-run nondeterminism (atomics in the scatter reductions, autotuned kernel choice)
+    as well as a real numeric change from the refactor. I read neither cause yet.
+  - The control 22921 serves base twice. Bit-identical means servecut changed the numbers, and the next step is to
+    bisect its three commits. The same order of diff means bit parity is the wrong criterion for this serve, so the
+    check becomes the diff distribution against the control's, plus per-query rank agreement.
+  - Servecut doesn't merge until then.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
