@@ -1,6 +1,10 @@
 """The pre-flight's import closure (scripts/kaggle/preflight.py): what the kernel can reach in a staged tree."""
 
+import fcntl
 import importlib.util
+import os
+import signal
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -63,3 +67,51 @@ def test_seed_files_and_further_roots(src, tmp_path_factory):
     # casmi.studies is absent, so `table` may be its attribute: the missing package stays, its member doesn't
     assert reach.closure() == ["casmi.cli", "casmi.studies", "scripts", "scripts.run"]
     assert reach.chain("casmi.studies") == "casmi.studies <- casmi.cli:main <- scripts.run <- w1.py"
+
+
+@pytest.fixture
+def mirror(tmp_path, monkeypatch):
+    """A built mirror venv (stamped with the image requirements' digest) and a no-op `uv` ahead on the path, so
+    `kaggle_env.sh` runs its real lock and sync logic without building or installing anything."""
+    import hashlib
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin/python").write_text("#!/bin/sh\ncat >/dev/null\n")
+    (venv / "bin/python").chmod(0o755)
+    req = Path(preflight.HERE) / "kaggle/image-requirements.txt"
+    (venv / ".image-requirements.sha256").write_text(hashlib.sha256(req.read_bytes()).hexdigest() + "\n")
+    (venv / ".image-packages.txt").write_text("numpy==2.0.0\n")
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "uv").write_text("#!/bin/sh\nexit 0\n")
+    (stub / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}:{os.environ['PATH']}")
+    monkeypatch.setattr(preflight, "VENV", venv)
+    return venv
+
+
+def test_the_preflight_gets_the_mirror_python_under_its_own_venv_lock(mirror):
+    # kaggle_env.sh flocks the venv again; only the inherited descriptor keeps it from waiting on its parent forever
+    with preflight.hold_venv() as lock:
+        assert preflight.mirror_python(lock, timeout=30) == f"{mirror}/bin/python"
+
+
+def test_kaggle_env_opening_the_lock_afresh_would_wait_on_the_preflight(mirror):
+    # the control: without the inherited descriptor the same call blocks behind the preflight's own hold
+    with preflight.hold_venv():
+        proc = subprocess.Popen([preflight.HERE / "scripts/kaggle/kaggle_env.sh", mirror], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                proc.communicate(timeout=3)
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+
+
+def test_a_venv_another_run_holds_exits_busy_at_once(mirror):
+    with Path(f"{mirror}.lock").open("w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit) as busy, preflight.hold_venv():
+            pass
+    assert busy.value.code == preflight.BUSY
