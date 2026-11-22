@@ -352,7 +352,8 @@ class Roster:
         """A bag's served one-edit generation as its full route table (`edit_routes_many` of the one bag)."""
         return self.edit_routes_many([qid], exclude, smiles).drop("qid")
 
-    def edit_routes_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+    def edit_routes_many(self, qids, exclude: int | None = None, smiles: bool = True,
+                         group=None) -> pl.DataFrame:
         """Bags' served one-edit generation as one route table: a row per (bag, edit, seed, product) over every seed
         `seed_ranges` puts one edit from the bag's window centre (an eval C3 bag less the seeds its truth implies, as
         served), products RDKit gives no InChIKey dropped, as served. A bag's seeds under an edit are contiguous, so
@@ -362,14 +363,16 @@ class Roster:
         not remove: an eval C3 truth an edit regenerates is a new generated row, as served); `is_truth` (the truth's
         catalogue identity, its InChIKey14 where it is not catalogued, or a pair of `edits/truth_products.parquet`:
         the product's metric key the truth's, as served `label_truth` reads a generated row). Product arrays are read once per distinct product, in product order (one
-        sweep of the memory maps however many bags). `product` ids are in SMILES order."""
-        out = self._routes(qids, exclude)
+        sweep of the memory maps however many bags). `product` ids are in SMILES order. `group` (one isomer group per
+        bag, or None): only the routes whose product is in its bag's group, dropped before any other column is read
+        (a bag's edits reach ~1,650 products, most of them of other formulas)."""
+        out = self._routes(qids, exclude, group)
         if smiles:
             out = self._with_smiles(out)
         return out.join(self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64)), on="seed",
                         how="left", maintain_order="left")
 
-    def _routes(self, qids, exclude: int | None) -> pl.DataFrame:
+    def _routes(self, qids, exclude: int | None, group=None) -> pl.DataFrame:
         """`edit_routes_many` without the seeds' provenance and the products' SMILES."""
         x = self._edits
         qids = np.asarray(qids, np.int64)
@@ -388,8 +391,15 @@ class Roster:
         bag, edit, idx = np.concatenate(b_parts), np.concatenate(e_parts), np.concatenate(i_parts).astype(np.int64)
         order = np.argsort(idx, kind="stable")  # route order: the route arrays read front to back
         bag, edit, idx = bag[order], edit[order], idx[order]
+        routed = np.asarray(x.route_product[idx]).astype(np.int64)
+        if group is not None:
+            group = np.asarray(group, np.int64)
+            if group.shape != qids.shape:
+                raise ValueError("one group a bag")
+            on = np.asarray(x.product_group[routed]).astype(np.int64) == group[bag]
+            bag, edit, idx, routed = bag[on], edit[on], idx[on], routed[on]
         seed = np.searchsorted(x.route_off, idx, side="right") - 1 - edit.astype(np.int64) * n
-        product, inv = np.unique(np.asarray(x.route_product[idx]).astype(np.int64), return_inverse=True)
+        product, inv = np.unique(routed, return_inverse=True)
         ik14_u = np.asarray(x.product_ik14[product])
         keep = ik14_u[inv] != b""
         pop, cls = q["pop"].cast(pl.String).to_numpy(), q["cls"].cast(pl.String).to_numpy()

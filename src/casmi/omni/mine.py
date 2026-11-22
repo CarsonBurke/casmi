@@ -594,7 +594,7 @@ def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Dat
             .with_columns((pl.col("part") // chunk).first().over("group")))
     raws, parts, done = [], [], 0
     for (_,), b in bags.partition_by("part", as_dict=True, maintain_order=True).items():
-        rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False)
+        rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False, group=b["tgroup"].to_numpy())
         # A database product in the bag's window is a catalogue row, or one of a role no negative may hold; one
         # outside it (its record of another formula) serving shows as generated.
         listed = pl.col("cat_row").is_between(pl.col("w_start"), pl.col("w_stop"), closed="left")
