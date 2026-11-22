@@ -468,3 +468,125 @@ def test_a_sub_entry_naming_another_line_is_that_lines():
     assert [records.named_line(t, lines) for t in ("Omni-full: x", "omni-scale step 0: x", "One model (v5)",
                                                    "2026-11-19: one writer w0, x", "Ranker results")] == \
         ["omni-full", "omni-scale", None, "one", None]
+
+
+def holding(repo, needle):
+    return sorted(p.name for p in (repo / "docs/experiments").glob("20*.md") if needle in p.read_text())
+
+
+OMNI_FULL = "2026-11-20_omni-full_decision-layer-results.md"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("Its caveat.\n", "Its caveat.\n\nnpchem's cross-line note.\n"),  # an insertion
+    ("Decision result.\n", "Decision result (npchem's correction).\n"),  # an edit
+])
+def test_a_branch_writing_inside_another_lines_entry_meant_it_there(repo, old, new):
+    git(repo, "branch", "omni-full")
+    branch_then_cut(repo, lambda t: t.replace(old, new))
+    converted(repo)
+    assert holding(repo, new) == [OMNI_FULL]
+    if old not in new:
+        assert holding(repo, old) == []
+
+
+def test_another_lines_commits_the_branch_holds_stay_in_that_lines_entry(repo):
+    """A line branched from another holds its commits: their text is the other line's, even at the tail (servefast
+    holds kaggle's, whose headings main has and whose later text it does not)."""
+    later = "\n## 2026-11-21: omni-full, a later read\n\nIts first result.\n"
+    git(repo, "checkout", "-qb", "omni-full")
+    (repo / "ABLATIONS.md").write_text(LOG + later)
+    git(repo, "commit", "-qam", "omni-full's read")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "omni-full")
+    git(repo, "checkout", "-q", "omni-full")
+    (repo / "ABLATIONS.md").write_text(LOG + later + "\nomni-full's later note.\n")
+    git(repo, "commit", "-qam", "omni-full's note")
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG + later + "\nomni-full's later note.\n" + ARM)
+    git(repo, "commit", "-qam", "npchem's arm")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    assert holding(repo, "omni-full's later note.") == holding(repo, "Its first result.") == \
+        ["2026-11-21_omni-full_a-later-read.md"]
+
+
+def test_a_heading_the_line_later_put_over_its_own_text_keeps_it(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM + "\nA second finding.\n")
+    git(repo, "commit", "-qam", "npchem's arm")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM + "\n### 2026-11-21 · npchem: the second finding\n\nA second finding.\n")
+    git(repo, "commit", "-qam", "npchem gives the finding its own entry")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    assert holding(repo, "A second finding.") == ["2026-11-21_npchem_the-second-finding.md"]
+
+
+def test_an_addendum_follows_its_entry_through_a_retitle(repo):
+    git(repo, "branch", "ranker")
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM)
+    git(repo, "commit", "-qam", "npchem's arm")
+    git(repo, "checkout", "-q", "main")
+    ranker = "\n### 2026-11-21 · ranker: a read\n\nRanker text.\n"
+    (repo / "ABLATIONS.md").write_text(LOG + ranker)
+    git(repo, "commit", "-qam", "ranker's read")
+    git(repo, "checkout", "-q", "npchem")
+    merge_resolving(repo, LOG + ARM + ranker)
+    addendum = "\nAddendum: the arm's second read.\n"
+    (repo / "ABLATIONS.md").write_text(LOG + ARM + ranker + addendum)
+    git(repo, "commit", "-qam", "npchem's addendum")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM.replace("an arm", "an arm (closed)") + ranker + addendum)
+    git(repo, "commit", "-qam", "npchem closes its arm")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    closed = holding(repo, "## 2026-11-21: npchem, an arm (closed)\n")
+    assert len(closed) == 1 and holding(repo, "Addendum: the arm's second read.") == closed
+
+
+def test_a_title_both_sides_wrote_keeps_each_sides_text(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    ours, theirs = "\n## Notes\n\nnpchem note.\n", "\n## Notes\n\nmain note.\n"
+    (repo / "ABLATIONS.md").write_text(LOG + ours)
+    git(repo, "commit", "-qam", "npchem notes")
+    git(repo, "checkout", "-q", "main")
+    (repo / "ABLATIONS.md").write_text(LOG + theirs)
+    git(repo, "commit", "-qam", "main notes")
+    git(repo, "checkout", "-q", "npchem")
+    merge_resolving(repo, LOG + theirs + ours)  # the resolution puts main's first: occurrence 1 is now main's
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    mains = {p.name: p.read_text() for p in (repo / "docs/experiments").glob("20*.md")}
+    git(repo, "checkout", "-q", "npchem")
+    records.convert("main")
+    assert {n: (repo / "docs/experiments" / n).read_text() for n in mains} == mains
+
+
+def test_rehome_of_a_file_opening_with_a_section_keeps_every_line_once(tmp_path, monkeypatch):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "t")
+    monkeypatch.setattr(records, "ROOT", root)
+    text = "## 2026-11-20: a, x\n\nA.\n"
+    (root / "ABLATIONS.md").write_text(text)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "a")
+    (root / "ABLATIONS.md").write_text(text + "\nmore\n")
+    git(root, "commit", "-qam", "b")
+    assert records.rehome(git(root, "rev-parse", "HEAD~").strip(), records.split_log(text), "a", set())[0] == \
+        text + "\nmore\n"
+
+
+def test_an_archived_line_is_named_only_as_its_branch_spells_it_before_a_colon():
+    lines = {"one": True, "make-fast": True, "ranker": False}
+    assert [records.named_line(t, lines) for t in ("2026-10-19: one cast-preserving policy", "Make-fast: x",
+                                                   "2026-10-19 · make-fast: x", "Ranker: x", "one: x")] == \
+        [None, None, "make-fast", "ranker", "one"]

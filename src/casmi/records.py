@@ -70,6 +70,7 @@ ANCHOR = re.compile(r'<a (?:id|name)="([^"]+)"')
 LINES = re.compile(r"[^\n]*\n|[^\n]+\Z")
 CONFLICT = re.compile(r"^(<{7}|>{7}|\|{7})( |$)", re.M)
 ATTRIBUTES = f"{INDEX} merge=union\n"  # .gitattributes: the index's rows from both sides; `index` then tidies
+Lines = set[str] | dict[str, bool]  # line names, or `known_lines`' map of them to whether they are only archived
 
 
 @dataclass
@@ -159,26 +160,33 @@ def kebab(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "unknown"
 
 
-def named_line(title: str, lines: set[str]) -> str | None:
+def named_line(title: str, lines: Lines) -> str | None:
     """The line a title names: an "(agent X" tag, or a known line name opening it, before a colon or a "·" in any
     case ("2026-11-21 · ranker: ...", "Omni-full: ...") or before a space spelled as its branch is ("omni-scale m1
-    diagnosis: ...", not "One model ...")."""
+    diagnosis: ...", not "One model ..."). An archived line (`lines[name]` true, see `known_lines`) counts only
+    spelled as its branch is before a colon or a "·": archived names include words that open other titles
+    ("one cast-preserving ...", "Make-fast: ...")."""
     if m := AGENT.search(title):
         return m[1].lower()
     rest = DATE.sub("", title, count=1).strip(" ·:—-")
-    if (m := re.match(r"([A-Za-z0-9][\w-]*)\s*[:·]", rest)) and m[1].lower() in lines:
-        return m[1].lower()
-    if (m := re.match(r"([a-z0-9][a-z0-9-]*)(?=[\s,]|$)", rest)) and m[1] in lines:
+
+    def archived(name: str) -> bool:
+        return isinstance(lines, dict) and lines[name]
+
+    if (m := re.match(r"([A-Za-z0-9][\w-]*)\s*[:·]", rest)) and (name := m[1].lower()) in lines \
+            and (m[1] == name or not archived(name)):
+        return name
+    if (m := re.match(r"([a-z0-9][a-z0-9-]*)(?=[\s,]|$)", rest)) and m[1] in lines and not archived(m[1]):
         return m[1]
     return None
 
 
-def line_of(title: str, parent: str | None, lines: set[str]) -> str | None:
+def line_of(title: str, parent: str | None, lines: Lines) -> str | None:
     """The line an entry's title names, else the one its parent's names."""
     return named_line(title, lines) or (named_line(parent, lines) if parent else None)
 
 
-def reparent(entries: list[Entry], lines: set[str]) -> None:
+def reparent(entries: list[Entry], lines: Lines) -> None:
     """A "###" record whose title names a line other than its "##" parent's is that line's: every line appended to
     the file's tail, so its entries sit under whichever line's "##" was last. Its parent becomes the nearest "##"
     before it that names its line, else none."""
@@ -240,14 +248,16 @@ def blame_dates(rev: str, path: str = LOG) -> list[str]:
     return out
 
 
-def known_lines() -> set[str]:
-    """The lines' names: the branches, the archived branches (refs/archive/<name>) and the worktrees."""
+def known_lines() -> dict[str, bool]:
+    """The lines' names, each mapped to whether it is only archived: the branches and the worktrees (False), and
+    the archived branches (refs/archive/<name>) that are neither (True)."""
     heads = git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+    trees = [p.name for p in (ROOT / ".worktrees").glob("*") if p.is_dir()]
     archived = [r.removeprefix("refs/archive/") for r in git("for-each-ref", "--format=%(refname)", "refs/archive").split()]
-    return {n.lower() for n in heads + archived} | {p.name.lower() for p in (ROOT / ".worktrees").glob("*") if p.is_dir()}
+    return {n.lower(): True for n in archived} | {n.lower(): False for n in heads + trees}
 
 
-def name_records(entries: list[Entry], dates: list[str] | None, lines: set[str], taken: set[str],
+def name_records(entries: list[Entry], dates: list[str] | None, lines: Lines, taken: set[str],
                  default_line: str = "legacy", today: str | None = None) -> dict[tuple, str]:
     """A file name per record entry (by key), unique against `taken` (which it extends)."""
     names = {}
@@ -602,13 +612,27 @@ def written_under(rev: str, added: list[int], path: str = LOG) -> dict[int, tupl
     return out
 
 
-def rehome(base: str, based: list[Entry], line: str, lines: set[str], rev: str = "HEAD") -> tuple[str, list[str]]:
-    """ABLATIONS.md at `rev` with every line under the entry it was written for: a line `base` has, under its
-    entry there; a line the branch (of `line`) added, under the nearest entry above it, in the commit that wrote it,
-    that is not another line's from main. Every line went to the file's tail, so the heading above an addendum
-    was whichever line's had last written there, and a merge of main interleaves: main's entries land between a
-    line's heading and its later addenda, and a line's new heading between main's entry and the rest of it.
-    Returns the text, and what moved."""
+def own_commits(base: str, line: str, rev: str = "HEAD") -> set[str]:
+    """The commits since `base` that only the branch of `line` holds: reachable from `rev` and from no other line's
+    ref (a branch or an archived one). A line branched from another, or merging one, holds that line's commits too,
+    and their text is that line's, wherever it sits. A ref of another name pointing into this line's history (a
+    backup) makes its commits look shared: then they stay where they are, and the report says how many lines did."""
+    selves = {line, kebab(git("rev-parse", "--abbrev-ref", rev).strip())}
+    others = [r for r in git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/archive").split()
+              if kebab(r.removeprefix("refs/heads/").removeprefix("refs/archive/")) not in selves]
+    return set(git("rev-list", rev, "--not", base, *others).split())
+
+
+def rehome(base: str, based: list[Entry], line: str, lines: Lines, rev: str = "HEAD") -> tuple[str, list[str]]:
+    """ABLATIONS.md at `rev` with every line under the entry it was written for. A line `base` has goes under its
+    entry there. A line the branch (of `line`) added that now sits in another line's entry goes back under the
+    nearest entry above it, in the commit that wrote it, that is not another line's, when that commit is the line's
+    own (`own_commits`) and appended it at the file's tail. Every line went to the tail, so the heading above an
+    addendum was whichever line's had last written there, and a merge of main interleaves: main's entries land
+    between a line's heading and its later addenda, and a line's new heading between main's entry and the rest of
+    it. Anything else stays: an edit or an insertion inside an entry is where its writer meant it, and so is text
+    a later commit of the line moved. An entry is found at `rev` by where its heading line went (a diff), not by its
+    title, which may repeat. Returns the text, and what moved or stayed under another line's entry."""
     text = git("show", f"{rev}:{LOG}")
     rows, entries = lines_of(text), split_log(text)
     same, added = owners(base, rev)
@@ -616,10 +640,8 @@ def rehome(base: str, based: list[Entry], line: str, lines: set[str], rev: str =
     for e in entries:
         for i in range(e.start, e.start + len(e.lines)):
             owner[i] = e
+    starting = {e.start: e for e in entries if e.kind != "preamble"}
     by_key = {e.key: e for e in entries}
-    by_title: dict[tuple, Entry] = {}
-    for e in entries:
-        by_title.setdefault(e.key[:2], e)
     to_base = align(based, entries)
     from_base = {b.key: by_key[k] for k, b in to_base.items()}
     base_owner = {}
@@ -630,38 +652,71 @@ def rehome(base: str, based: list[Entry], line: str, lines: set[str], rev: str =
     for i, j in enumerate(same):
         if j >= 0 and (b := base_owner.get(j)) is not None and (e := from_base.get(b.key)) is not None:
             home[i] = e
-    splits: dict[str, list[Entry]] = {}
-    added_heads = {e.key for e in entries if same[e.start] < 0}
+    writers = written_under(rev, added)
+    own = own_commits(base, line, rev)
 
-    def now(c: Entry) -> Entry | None:  # an entry of a past version, as it is at `rev`
-        return by_key.get(c.key) or by_title.get(c.key[:2])
+    def foreign(e: Entry) -> bool:  # another line's entry, not one this line wrote
+        return (e.kind == "record" and named_line(e.title, lines) not in (None, line)
+                and not (same[e.start] < 0 and writers.get(e.start, ("",))[0] in own))
 
-    def foreign(e: Entry) -> bool:  # another line's entry, from main
-        return (e.kind == "record" and e.key not in added_heads
-                and named_line(e.title, lines) not in (None, line))
+    then: dict[str, tuple[list[Entry], dict[int, int], int]] = {}  # per commit: entries, its line -> rev's, tail
 
-    for i, (sha, orig) in written_under(rev, added).items():
-        if sha not in splits:
-            splits[sha] = split_log(git("show", f"{sha}:{LOG}", check=False))
-        then = splits[sha]
-        k = next((k for k, c in enumerate(then) if c.start <= orig < c.start + len(c.lines)), None)
-        if k is None or (held := now(then[k])) is None:
+    def version(sha: str) -> tuple[list[Entry], dict[int, int], int]:
+        if sha not in then:
+            parents = git("rev-list", "--parents", "-n1", sha).split()[1:]
+            tail = 1 << 62  # a merge's lines are its resolution, an edit
+            if len(parents) == 1:
+                kept, _ = owners(parents[0], sha)
+                tail = 1 + max((k for k, j in enumerate(kept) if j >= 0), default=-1)
+            to_sha, _ = owners(sha, rev)
+            then[sha] = (split_log(git("show", f"{sha}:{LOG}")), {j: i for i, j in enumerate(to_sha) if j >= 0}, tail)
+        return then[sha]
+
+    def locate(c: Entry, to_rev: dict[int, int]) -> Entry | None:
+        """A past entry at `rev`: the one its heading line went to, or, for a heading since retitled, the one most
+        of its text went to."""
+        if (e := starting.get(to_rev.get(c.start, -1))) is not None:
+            return e
+        went = Counter(owner[to_rev[j]].key for j in range(c.start + 1, c.start + len(c.lines))
+                       if j in to_rev and rows[to_rev[j]].strip())
+        return by_key[went.most_common(1)[0][0]] if went else None
+
+    stayed: Counter = Counter()
+    for i, (sha, orig) in writers.items():
+        if not foreign(owner[i]):
             continue
-        home[i] = held  # unless an entry above it is the line's own, with only other lines' between
-        for c in reversed(then[:k + 1]):
-            if (e := now(c)) is not None and not foreign(e):
-                home[i] = e if e.kind == "record" or e is held else held
+        text_line = bool(rows[i].strip())  # blank lines move with their text, and are not counted
+        if sha not in own:
+            stayed["written by a commit another line's ref also holds"] += text_line
+            continue
+        past, to_rev, tail = version(sha)
+        if orig < tail:
+            stayed["an edit or an insertion, not an append at the tail"] += text_line
+            continue
+        k = next(k for k, c in enumerate(past) if c.start <= orig < c.start + len(c.lines))
+        for c in reversed(past[:k + 1]):
+            e = None if c.kind == "preamble" else locate(c, to_rev)
+            if e is None:
+                stayed["written under an entry since retitled or removed"] += text_line
                 break
-    for e in entries:  # a heading stays its own entry's
+            if not foreign(e):
+                if e.kind == "record":
+                    home[i] = e
+                else:
+                    stayed["with no entry of the line's above it"] += text_line
+                break
+    for e in starting.values():  # a heading stays its own entry's
         home[e.start] = e
     held: dict[tuple, list[int]] = {e.key: [] for e in entries}
     for i, e in enumerate(home):
         held[e.key].append(i)
     moves = Counter((owner[i].title, home[i].title) for i in range(len(rows)) if home[i] is not owner[i]
                     and rows[i].strip())
-    out = "".join(rows[i] for e in entries for i in [e.start] + [i for i in held[e.key] if i != e.start])
+    out = "".join(rows[i] for e in entries for i in ([] if e.kind == "preamble" else [e.start])
+                  + [i for i in held[e.key] if i != e.start or e.kind == "preamble"])
     return out, [f"{n} line{'s' * (n > 1)} written under {b!r} moved there from under {a!r}"
-                 for (a, b), n in moves.items()]
+                 for (a, b), n in moves.items()] + [
+        f"{n} line{'s' * (n > 1)} left under another line's entry: {why}" for why, n in stayed.items() if n]
 
 
 def convert(main: str = "main", line: str | None = None) -> int:
