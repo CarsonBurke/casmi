@@ -84,7 +84,7 @@ makes; r, nearest, known and key are in owners_r.parquet), a part being whole on
 Its wrong-formula rows follow as decoy_rows_NNNN.parquet and decoy_owners_NNNN.parquet (the second marks them
 as whole); `seal` wants them for every part.
 
-Held-out structures (`casmi.e2s.data.held_out_keys`) are owners too, for validation: their lists are what
+Held-out structures (`casmi.holdout.held_out_keys`) are owners too, for validation: their lists are what
 serving would write from their seeds, no product left out but the owner (`unblocked`; their seeds are limited
 by `r` and held-out-free as every owner's), and a trainer must not train on them. For every other owner
 no row has a held-out key and no row a skeleton the store's masks block (`IsomerStore.blocked_skeletons`: those
@@ -152,7 +152,7 @@ from casmi.generate.products import (
     skeleton_digest,
     smiles_hash,
 )
-from casmi.holdout import STRUCTURES
+from casmi.holdout import STRUCTURES, held_out_keys
 from casmi.receipt import file_digest
 from casmi.structure.certify import certificates
 from casmi.usage import Scope, Workers, process
@@ -188,14 +188,6 @@ DECOY_SCHEMA = {"mol_id": pl.UInt32, "group": pl.Int32, **{k: v for k, v in ROW_
 DECOY_OWNER_SCHEMA = {"mol_id": pl.UInt32, "group": pl.Int32, "rows": pl.UInt16, "short": pl.Boolean}
 OWNER_SCHEMA = {"mol_id": pl.UInt32, "seeds": pl.UInt16, "rows": pl.UInt16, "self_rows": pl.UInt16, "made": pl.UInt16,
                 "made_smiles": pl.String, "short": pl.Boolean, "unblocked": pl.Boolean, "status": pl.String}
-
-
-def held_out_keys(splits: Path) -> np.ndarray:
-    """`casmi.e2s.data.held_out_keys`, imported where it is called: that module imports torch (0.9 GB a
-    process), which no worker here needs."""
-    from casmi.e2s.data import held_out_keys as keys
-
-    return keys(splits)
 
 
 # --- nearest seeds -------------------------------------------------------------------------------------------

@@ -1488,14 +1488,15 @@ def main(argv: list[str] | None = None) -> None:
         return
     if cfg.init_model:
         # The whole model, kept from what this run is kept from; a run under an audited manifest started from one
-        # trained under the held-out-key masks alone records those (`initialised_binding`).
+        # trained under weaker exclusions its manifest contains records those (`initialised_binding`).
         initial = torch.load(ROOT / cfg.init_model, map_location="cpu", weights_only=False)
         architecture = {k: v for k, v in asdict(cfg.model).items() if k not in RECIPE_FIELDS}
         recorded = asdict(InverseConfig(**initial["config"]["model"]))  # fields added since at their defaults
         if changed := differences({k: recorded[k] for k in architecture}, architecture):
             raise ValueError(f"{cfg.init_model} has another model architecture; differs in {', '.join(changed)}")
         binding = initialised_binding(ROOT / cfg.init_model, initial, binding, cfg.splits,
-                                      legacy_negatives=trained_negatives(ROOT / cfg.init_model, initial["config"]))
+                                      legacy_negatives=trained_negatives(ROOT / cfg.init_model, initial["config"]),
+                                      exclusions=resolve(cfg.negative_exclusions) if cfg.negative_exclusions else None)
         model.load_state_dict(initial["model"])
         seen_libraries(model, spectra.lib_id[train])
         print(f"model from {cfg.init_model} ({initial.get('weights', 'raw')} weights, step {initial['step']}); "

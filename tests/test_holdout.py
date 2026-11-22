@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from casmi.forward import train as forward_train
-from casmi.holdout import ROOT, binding_changes, key_digest, require_kept_from, split_binding
+from casmi.holdout import ROOT, binding_changes, held_out_keys, key_digest, require_kept_from, split_binding
 from casmi.inverse import pretrain
 from casmi.inverse.train import InverseTrainConfig, init_graph_tower, kept_from, trained_negatives
 
@@ -29,6 +29,13 @@ def corpus(tmp_path):
     pl.DataFrame({"mol_id": np.arange(5, dtype=np.uint32), "key": ["KEYA", "KEYB", "KEYC", "KEYD", "KEYE"]}).write_parquet(path)
     return path
 
+
+
+def test_held_out_keys_are_every_query_key_and_every_excluded_molecule_key(tmp_path, corpus):
+    # KEYA is a C1 query (its molecule is not excluded); KEYB a query whose molecule is; KEYD an excluded molecule no
+    # query holds. KEYC and KEYE stay trainable.
+    splits = write_split(tmp_path / "splits", held_out=(1, 3), queries=("KEYB", "KEYA", "KEYB"))
+    assert held_out_keys(splits, corpus).tolist() == ["KEYA", "KEYB", "KEYD"]
 
 def checkpoints(tmp_path, binding, splits="data/splits"):
     """A pretraining and a forward checkpoint of one tiny tower graph, trained under `binding` (None: written

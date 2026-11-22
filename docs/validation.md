@@ -116,8 +116,8 @@ its updates climbing back; ABLATIONS.md 2026-11-18, "Writer A/Bs by anneal ablat
 - Architecture changes: paired from-scratch runs (the trunk's recipe with the change, same seed), branched at the
   same step and read the same way.
 
-Commands (each through `scripts/omni/snap_submit.py NAME 15m --max-parallel-runs 1 -- ...`; the trunk is
-`scripts/aligned/trunk.sh runs/aligned/trunk`, one slice a job):
+Commands (each through `scripts/omni/snap_submit.py NAME 15m --memory-max SIZE --vram GIB --max-parallel-runs 1 --
+...`; the trunk is `scripts/aligned/trunk.sh runs/aligned/trunk`, one slice a job):
 
     bash scripts/aligned/branch.sh runs/aligned/ab/NAME-ctl runs/aligned/trunk/step<N>.pt
     bash scripts/aligned/branch.sh runs/aligned/ab/NAME runs/aligned/trunk/step<N>.pt '{"np_share": 0.5}'  # the treatment
