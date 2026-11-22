@@ -1,10 +1,12 @@
 """`casmi.omni.evaluate`: the within-formula reorder that gives a same-formula score W1's headline (W1 by its own
 scores is W1; a group keeps its positions; ties, unscored rows and unscored groups), the table's per-query cells,
 the table reader's layout (every cell read once, on the toy store), a run's recorded config in this tree, and on
-the GPU the table reader against the training reads' own per-query read."""
+the GPU the table reader against the training reads' own per-query read, and its captured graphs reading another
+network loaded in place; the configs a shared compile groups (`graph_key`) and the fields it assumes unread."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 from pathlib import Path
@@ -96,6 +98,69 @@ def toy_tables(toy, tmp_path):  # noqa: F811
     other = odata.QueryReadSet("part", store, ps, part, cfg.cands)
     edges = tmp_path / "edges.npz"
     return cfg, {"table": (cells, (rs, edges, None)), "part": (part, (other, edges, None))}
+
+
+def guarded(cfg: OConfig) -> OConfig:
+    """`cfg`, raising on any read of an `evaluate.UNREAD` field: what a shared compile assumes no read sees."""
+
+    class Guarded(type(cfg)):
+        def __getattribute__(self, name):
+            if name in ev.UNREAD:
+                raise AssertionError(f"the read read {name}, listed in evaluate.UNREAD")
+            return super().__getattribute__(name)
+
+    g = object.__new__(Guarded)
+    g.__dict__.update(cfg.__dict__)
+    return g
+
+
+def test_the_table_layout_reads_no_unread_field(toy, tmp_path):  # noqa: F811
+    """`TableReader`'s fit under a config that raises on every `UNREAD` field: the layout of the plain config (its
+    graphs and read: `test_table_reads_are_the_training_reads`, on the GPU)."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    plain = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    with pytest.raises(AssertionError, match="UNREAD"):
+        guarded(cfg).seed  # noqa: B018
+    cfg, tables = toy_tables(toy, tmp_path)
+    got = ev.TableReader(guarded(cfg), 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    assert got.shapes == plain.shapes and got.layout == plain.layout
+
+
+def test_graph_key_groups_runs_differing_in_training_alone():
+    """Every `UNREAD` name is a run config field (a stale name would hide a renamed one); configs differing in unread
+    fields alone share a key, in a read one (the candidates read) they do not, and another network structure never
+    does, nor loads into this one's tensors."""
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniModel
+
+    names = {f.name for f in dataclasses.fields(OConfig)}
+    assert names >= ev.UNREAD, ev.UNREAD - names
+
+    def net_of(cfg: OmniConfig) -> OmniModel:  # graph_key and load_in_place's refusal read the config alone
+        net = OmniModel.__new__(OmniModel)
+        net.cfg = cfg
+        return net
+
+    cfg, net = OConfig(**LADDER["omni"] | {"ladder": "omni"}), net_of(OmniConfig(model=ForwardConfig()))
+    key = ev.graph_key(cfg, net)
+    assert ev.graph_key(dataclasses.replace(cfg, seed=cfg.seed + 1, steps=cfg.steps + 1, init="x.pt"), net) == key
+    assert ev.graph_key(dataclasses.replace(cfg, cands=cfg.cands + 1), net) != key
+    other = net_of(dataclasses.replace(net.cfg, d_row=net.cfg.d_row * 2))
+    assert ev.graph_key(cfg, other) != key
+    with pytest.raises(ValueError, match="structure"):
+        ev.load_in_place(net, other)
+
+
+def test_a_family_reads_each_member_under_one_capture_a_precision():
+    """`read_order`: every read paired with its own member, the reads grouped by precision (members and reads in
+    their given order within one), and a capture before the first read of each precision only; another family's
+    reads are not its."""
+    a, b = (Path("a.pt"), False, "cfg-a", "net-a", {}), (Path("b.pt"), False, "cfg-b", "net-b", {})
+    reads = [ev.Read("a16", Path("a.pt")), ev.Read("b32", Path("b.pt"), amp=torch.float32),
+             ev.Read("b16", Path("b.pt")), ev.Read("a32", Path("a.pt"), amp=torch.float32),
+             ev.Read("x16", Path("x.pt"))]
+    got = [(m[3], r.name, c) for m, r, c in ev.read_order([a, b], reads)]
+    assert got == [("net-a", "a16", True), ("net-b", "b16", False), ("net-a", "a32", True), ("net-b", "b32", False)]
 
 
 def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
@@ -367,7 +432,8 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
     sel = kdirs[2]
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
-    t = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    # Fitted, compiled, captured and read under a config raising on every field a shared compile assumes unread.
+    t = ev.TableReader(guarded(cfg), inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
     t.graphs(run.net, run.pool, q.amp_dtype)
     r = t("table")
     got = r["score"]
@@ -376,6 +442,20 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     assert np.isfinite(got[ids]).all()
     assert not r["r_list"].any()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
+    # Another network of the structure loaded into the captured one's tensors (`load_in_place`: `score`'s one
+    # compile for several checkpoints) reads as its own graphs read it.
+    other = copy.deepcopy(run.net)
+    torch.manual_seed(1)
+    with torch.no_grad():
+        for p in other.parameters():
+            p.mul_(1 + 0.05 * torch.randn_like(p))
+    own = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    own.graphs(other, run.pool, q.amp_dtype)
+    want = own("table")["score"]
+    ev.load_in_place(run.net, other)
+    moved = t("table")["score"]
+    assert not np.allclose(moved[ids], got[ids])
+    np.testing.assert_allclose(moved[ids], want[ids], rtol=1e-5, atol=1e-5)
 
 
 def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
@@ -517,3 +597,95 @@ def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
     assert ev.count_basis(tmp_path, ("[M+Na]+",)) != a
     (tmp_path / "build.json").write_text('{"inputs": {"table": "b"}}')
     assert ev.count_basis(tmp_path, ("[M+H]+",)) != a
+
+
+def test_a_count_plan_makes_counts_host_checks(tmp_path):
+    """`count_plan` (`count`'s every step before the GPU, `score --check`'s): a count its count.json records under
+    this basis is reused only if it holds exactly the read set's instances (22957 failed on that after 9.7 h
+    queued); one it does not record is counted, less what an edge base holds; a non-kinetics network has no count.
+    `count` follows the plan: with every instance in the base it counts none, and its count is then reused."""
+    kin, other = dataclasses.replace(OConfig(), emission="kinetics"), dataclasses.replace(OConfig(), emission="pair")
+    adducts, corpus = ("[M+H]+",), tuple(ev.otrain.corpus_adducts())
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
+    keys = np.array([3, 5, 9], np.int64)
+    np.savez(tmp_path / "edges.npz", keys=keys, edges=np.ones(3, np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS))
+    assert ev.count_plan(tmp_path, kin, adducts, keys).summary() == {"instances": 3, "reuse": False, "from_base": 0, "to_count": 3}
+    (tmp_path / "count.json").write_text(json.dumps({"basis": ev.count_basis(tmp_path, adducts)}))
+    assert ev.count_plan(tmp_path, kin, adducts, keys).summary() == {"instances": 3, "reuse": True}
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.count_plan(tmp_path, kin, adducts, keys[:2])
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.count(tmp_path, kin, adducts, keys[:2], print)
+    assert not ev.count_plan(tmp_path, kin, ("[M+Na]+",), keys[:2]).reuse  # another vocabulary recounts
+    with pytest.raises(ValueError, match="kinetics"):
+        ev.count_plan(tmp_path, other, adducts, keys)
+    base = tmp_path / "base.npz"
+    np.savez(base, keys=np.array([3, 9], np.int64), edges=np.array([7, 8], np.int32), widest=np.int64(6),
+             hits=np.int64(ev.COUNT_HITS))
+    plan = ev.count_plan(tmp_path, kin, corpus, keys, base)
+    assert plan.summary() == {"instances": 3, "reuse": False, "from_base": 2, "to_count": 1}
+    assert plan.edges.tolist() == [7, 0, 8] and plan.widest == 6 and plan.missing.tolist() == [False, True, False]
+    np.savez(base, keys=keys, edges=np.array([7, 1, 8], np.int32), widest=np.int64(6), hits=np.int64(ev.COUNT_HITS))
+    got = ev.count(tmp_path, kin, corpus, keys, print, base)  # the whole count from the base: no GPU
+    assert got["from_base"] == 3 and got["widest"] == 6 and "count" not in got
+    assert np.load(tmp_path / "edges.npz")["edges"].tolist() == [7, 1, 8]
+    assert ev.count_plan(tmp_path, kin, corpus, keys, base).reuse
+    np.savez(base, keys=keys, edges=np.ones(3, np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS + 1))
+    (tmp_path / "count.json").unlink()
+    with pytest.raises(AssertionError, match="window cap"):
+        ev.count_plan(tmp_path, kin, corpus, keys[:1], base)
+
+
+def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  # noqa: F811
+    """`score --check` keys each table once for all its networks: a read set's instances are every cell against its
+    query's spectra, whatever `cands` units it is cut into (one query here is longer than any width's unit)."""
+    store, ps, _, _ = toy
+    _, tables = toy_tables(toy, tmp_path)
+    for cells, _ in tables.values():
+        keys = [np.unique(keys_of(rs.i_mol, rs.i_spec)) for rs in
+                (odata.QueryReadSet("w", store, ps, cells, c) for c in (1, 3, 4, 16))]
+        assert all(np.array_equal(keys[0], k) for k in keys[1:]) and len(keys[0])
+
+
+def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch):  # noqa: F811
+    """`score(check=True)` builds the networks and each table's read set and plans its count, touching no GPU and
+    writing nothing: it passes on a count of the read set's instances and refuses one of other instances, as the
+    read itself would only after its queue wait."""
+    store, ps, _, _ = toy
+
+    def gpu(*a, **k):
+        raise AssertionError("the check reached the GPU")
+
+    for name in ("TableReader", "count", "write_unscored"):
+        monkeypatch.setattr(ev, name, gpu)
+    monkeypatch.setattr(ev.torch.cuda, "graph_pool_handle", gpu)
+    monkeypatch.setattr(ev.otrain._Bypasses, "installed", gpu)
+    monkeypatch.setattr(ev, "rows_id", lambda p: "r1")
+    monkeypatch.setattr(ev, "PackedStore", lambda p: store)
+    monkeypatch.setattr(ev.PackedSpectra, "load", lambda p: ps)
+    monkeypatch.setattr(ev.odata, "store_peak_counts", lambda s, src=None: np.ones(4, np.int64))
+    ckpt = omni_checkpoint(tmp_path / "ema_7.pt")
+    out = tmp_path / "table"
+    out.mkdir()
+    (out / "build.json").write_text(json.dumps({"rows_id": "r1", "inputs": {"table": "t"}}))
+    t = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"], "row": [0, 1, 2], "ok": [True, True, True]},
+                     schema_overrides={"qid": pl.UInt32})
+    t.write_parquet(out / "table.parquet")
+    q = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 2], [1]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    q.write_parquet(out / "queries.parquet")
+    cfg, net, _ = ev.network(ckpt, None)
+    rs = odata.QueryReadSet("t", store, ps, ev.read_cells(t, q), cfg.cands)
+    keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
+    (out / "count.json").write_text(json.dumps({"basis": ev.count_basis(out, net.cfg.adducts)}))
+    np.savez(out / "edges.npz", keys=keys, edges=np.ones(len(keys), np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS))
+    before = {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+    plan = ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt)], check=True)
+    assert plan == {f"{ckpt} | {out}": {"instances": len(keys), "reuse": True}}
+    assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before  # nothing written
+    assert not torch.cuda.is_initialized()
+    np.savez(out / "edges.npz", keys=keys[:-1], edges=np.ones(len(keys) - 1, np.int32), widest=np.int64(4),
+             hits=np.int64(ev.COUNT_HITS))
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.score([out], [ev.Read("a", ckpt)], check=True)
+    with pytest.raises(ValueError, match="share a name"):
+        ev.score([out], [ev.Read("a", ckpt), ev.Read("a", ckpt)], check=True)

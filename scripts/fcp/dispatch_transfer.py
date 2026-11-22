@@ -36,7 +36,7 @@ def launch(manifest, readiness):
     journal_path = out / 'journal.json'
     journal = json.loads(journal_path.read_text()) if journal_path.exists() else {'jobs': {}}
     journal['dispatch_policy'] = {'executor_sha256': api.digest(Path(__file__)),
-        'gpu': 'mlq normal priority, max1, hard29m',
+        'gpu': 'mlq normal priority, 8 CPUs, controlled admission, hard29m',
         'cpu': 'systemd scope, 4-core quota, 12G memory, no swap, nice10, hard29m'}
     for stage, cwd, arguments in api.stages(manifest):
         api.verify(manifest)
@@ -52,10 +52,10 @@ def launch(manifest, readiness):
                     unit = f'fcp-v3-{stage}-{ordinal}'
                     entries.append({'execution': 'cpu_scope', 'unit': unit,
                         'stdout': str(logs / f'{unit}.stdout'), 'stderr': str(logs / f'{unit}.stderr')})
-                else:
+                else:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
                     response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{stage}-{ordinal}',
                         '--idempotency-key', f'{api.digest(out / "manifest.json")}:{stage}:{ordinal}',
-                        '--max-parallel-runs', '1', '--time-limit', '29m', '--cwd', str(cwd),
+                        '--cpus', '8', '--time-limit', '29m', '--cwd', str(cwd),
                         '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=8',
                         '--env', 'OMP_NUM_THREADS=4', '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2',
                         '--env', 'TORCHINDUCTOR_CACHE_DIR=' + str(out / 'compiler_cache/inductor'),

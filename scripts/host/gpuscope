@@ -6,8 +6,8 @@
 Why admission here: mlq admits by job count only (`--max-parallel-runs`). An omni trainer can hold 8-12 GB of host
 anon, so nearly every job declared 2, and two ~3 GB jobs ran while ten waited and the card idled for about 40% of
 queued time (gpulog, 2026-11-21). So each job declares its peak host memory (`--mem`) and VRAM (`--vram`), and waits
-in a ledger shared by every gpuscope (CASMI_GPU_LEDGER, default $XDG_RUNTIME_DIR/casmi-gpujob; `casmi_admission`,
-the one cpujob uses) until both fit: oldest waiter first, with a younger job that fits starting beside an oldest one
+in a ledger shared by every gpuscope (CASMI_GPU_LEDGER, default $XDG_RUNTIME_DIR/casmi-gpujob; `casmi_admission`)
+until both fit: oldest waiter first, with a younger job that fits starting beside an oldest one
 that doesn't (backfill) until the oldest has waited 20 minutes (`casmi_admission.STARVE_S`). The job count stays
 mlq's, as a backstop.
 
@@ -231,6 +231,10 @@ def main() -> None:
     cmd = sys.argv[split + 1:]
     if not cmd:
         raise SystemExit("gpuscope: no command after --")
+    if os.environ.get("MLQ_ADMISSION") == "controlled":
+        # mlq admitted this job on its measured (or declared) VRAM and memory, in a capped scope of its own: a
+        # second ledger would only hold the lease while it waits. Run the command as it is.
+        os.execvp(cmd[0], cmd)
     uid = os.getuid()
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")

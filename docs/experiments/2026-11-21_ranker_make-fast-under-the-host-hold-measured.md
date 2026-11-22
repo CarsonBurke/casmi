@@ -4,7 +4,6 @@ line: ranker
 arm: make-fast-under-the-host-hold-measured
 status: legacy
 result: unknown
-parent: 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 moved_from: ABLATIONS.md line 31438 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: make-fast under the host HOLD (lead, HOLD-2026-11-21) · measured

@@ -196,9 +196,9 @@ def launch(manifest, readiness):
         while True:
             if not stage['sessions'] or stage['sessions'][-1].get('exit_code') == 75:
                 verify(manifest)
-                session = len(stage['sessions'])
+                session = len(stage['sessions'])  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
                 response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{name}-{session}',
-                    '--idempotency-key', f'{digest(out / "manifest.json")}:{name}:{session}', '--max-parallel-runs', '1',
+                    '--idempotency-key', f'{digest(out / "manifest.json")}:{name}:{session}', '--cpus', '8',
                     '--time-limit', '29m', '--cwd', str(cwd), '--env', 'PYTHONPATH=' + str(cwd / 'src'),
                     '--env', 'POLARS_MAX_THREADS=8', '--env', 'OMP_NUM_THREADS=4',
                     '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2', '--env', 'PYTHONUNBUFFERED=1',
