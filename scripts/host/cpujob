@@ -13,7 +13,12 @@ builds that unblock other work; an overrun of its minutes is reported, not kille
 in `agents-casmi.slice` (`~/.config/systemd/user/agents-casmi.slice`, a kernel cap on the project as a whole) as
 its own scope, capped at the declared memory with no swap, at nice 19 and idle IO. At exit it prints its peak anon
 memory (the job's own) and its peak with page cache (what the cap counts; cache is reclaimed before a kill) beside
-the declaration. A declaration far above the peak wastes the budget; a peak at the cap is a kill.
+the declaration, and names an OOM kill as one. A declaration far above the peak wastes the budget; a peak at the cap
+is a kill. Processes the job leaves in its scope (a forkserver, a daemonised child) are stopped before its share is
+released, and a failed scope is reset, so neither outlives the job.
+
+A cpujob says once that it waits and then nothing until its job starts, and nothing at all through a pipe into
+`tail`, so a quiet one is usually queued: `python3 scripts/host/lead_audit.py admission` lists the queue.
 
 Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 24; the slice's 16-core quota is
 what bounds CPU, so threads only guard against oversubscribing it badly), shared through a ledger in $XDG_RUNTIME_DIR
@@ -48,9 +53,10 @@ def gib(text: str) -> float:
 
 
 def available_gib() -> float:
-    for line in open("/proc/meminfo"):
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) / 2**20
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2**20
     return 0.0
 
 
@@ -97,18 +103,70 @@ def admit(book: admission.Ledger, job: dict, mem_budget: float, thread_budget: i
     return admission.admit(book, job, assess, waiting)
 
 
+def scope_dir(unit: str) -> Path:
+    return admission.USER_CGROUP / "agents.slice" / SLICE / f"{unit}.scope"
+
+
 def watch_peak(unit: str, stop: threading.Event, out: list) -> None:
     """The scope's memory.peak (anon plus page cache, what the cap counts) and its peak anon (the job's own memory,
-    sampled from memory.stat each second), read until it exits (its cgroup goes with it)."""
-    base = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
-    scope = base / "agents.slice" / SLICE / f"{unit}.scope"
-    while not stop.wait(1.0):
+    sampled from memory.stat), read until it exits (its cgroup goes with it). A quarter second, so a job of a few
+    seconds still reports a peak."""
+    scope = scope_dir(unit)
+    while not stop.wait(0.25):
         try:
             out[0] = max(out[0], int((scope / "memory.peak").read_text()))
             stat = dict(line.split() for line in (scope / "memory.stat").read_text().splitlines())
             out[1] = max(out[1], int(stat["anon"]))
         except (FileNotFoundError, ValueError, KeyError, OSError):
             pass
+
+
+def systemctl(*args: str) -> str:
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def show(unit: str, run=systemctl) -> dict[str, str]:
+    """The scope's load and active state, result and memory peak ({} if systemd can't be asked)."""
+    out = run("show", f"{unit}.scope", "-p", "LoadState,ActiveState,Result,MemoryPeak")
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05) -> tuple[dict[str, str], int]:
+    """Once the job's own process has exited: the scope's final state, and how many processes it left behind.
+
+    The scope stays active while any process in it lives, so a job's leftovers (a forkserver, a daemonised child)
+    would hold memory and CPU after the ledger has released the job's share. Those get `grace` seconds, then the
+    scope is stopped (SIGTERM, then SIGKILL after systemd's stop timeout). A scope that ends cleanly is unloaded at
+    once. One the kernel OOM-killed is left failed (Result=oom-kill, with its true MemoryPeak) and would stay listed
+    until reset, so its state is read and then reset."""
+    end, left = time.monotonic() + grace, 0
+    while (state := show(unit, run)).get("LoadState") == "loaded" and state.get("ActiveState") in ("active",
+                                                                                                    "deactivating"):
+        if time.monotonic() > end:
+            if state["ActiveState"] == "active":
+                try:
+                    left = len((scope_dir(unit) / "cgroup.procs").read_text().split())
+                except OSError:
+                    left = -1
+            run("stop", f"{unit}.scope")  # waits for the stop to finish
+            state = show(unit, run)
+            break
+        time.sleep(poll)
+    if state.get("LoadState") == "loaded" and state.get("ActiveState") == "failed":
+        run("reset-failed", f"{unit}.scope")
+    return state, left
+
+
+def outcome(rc: int, state: dict[str, str], mem: float) -> str:
+    """How the job ended, for the exit line: an OOM kill by name (OOMPolicy=stop then SIGTERMs the rest of the
+    scope, so the job's own exit may read -15, not -9)."""
+    result = state.get("Result", "success")
+    if result == "oom-kill":
+        return f"exit {rc}: OOM-killed at its {mem:g} GB cap"
+    return f"exit {rc}" + ("" if result == "success" else f" (scope result: {result})")
 
 
 def main() -> int:
@@ -156,14 +214,23 @@ def main() -> int:
                               "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
                               "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
     finally:
-        stop.set()
         overrun.cancel()
-        admission.release(book, ticket)
+        try:
+            state, left = settle(unit)  # before release: a leftover process still holds the job's share
+        finally:
+            stop.set()
+            admission.release(book, ticket)
+    if left:
+        print(f"cpujob: WARNING: {name} left {'some' if left < 0 else left} process(es) running in its scope after "
+              f"it exited; they were stopped", file=sys.stderr, flush=True)
+    if state.get("MemoryPeak", "").isdigit():
+        peak[0] = max(peak[0], int(state["MemoryPeak"]))
     if pool == admission.LANE and time.monotonic() - t0 > a.minutes * 60:
         print(f"cpujob: WARNING: {name} ran {(time.monotonic() - t0) / 60:.1f} min in the small-job lane, over its "
               f"{a.minutes:g}-minute declaration", file=sys.stderr, flush=True)
-    print(f"cpujob: {name} exit {rc}, {time.monotonic() - t0:.0f} s wall, peak anon {peak[1] / 2**30:.2f} GB, "
-          f"with page cache {peak[0] / 2**30:.2f} GB, of {a.mem:g} declared (1 s sampling)",
+    print(f"cpujob: {name} {outcome(rc, state, a.mem)}, {time.monotonic() - t0:.0f} s wall, "
+          f"peak anon {peak[1] / 2**30:.2f} GB, with page cache {peak[0] / 2**30:.2f} GB, of {a.mem:g} declared "
+          f"(anon sampled each 0.25 s)",
           file=sys.stderr, flush=True)
     return rc
 
