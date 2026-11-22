@@ -29964,3 +29964,24 @@ Reading:
   seeds and edit kinds converge on a product (diversity of routes), and that is a count again.
 - **Decision (lead's rule):** e-m1, with the counts, goes to omni-full. nocount keeps none of the 4+ gain, and it is
   worse on series-absent (+.002 against +.036) and nn < .4 (+.010 against +.039).
+
+**covnull: built, and a separation check made before the arms read (no change to the predictions).**
+- Coverage is defined on 99.1% of rows (pub 98.4%, every np and e180 truth).
+- Truth means: cov_k3 .753, cov_null .392, cov_excess .360, 317 formulas. Rival means: .601, .378, .223 and 326
+  formulas.
+- The truth's percentile among its own formula's rivals (`diag/covnull_sep.py`, ties half):
+
+| | cov_k3 | cov_excess | fwd_explained | omni_total | fewer formulas |
+|---|---|---|---|---|---|
+| np/C2 | .615 | .720 | .768 | .918 | .665 |
+| np/C3 | .542 | .643 | .661 | .933 | .664 |
+| pub/C2 | .622 | .690 | .737 | .895 | .597 |
+| pub/C3 | .608 | .697 | .744 | .912 | .604 |
+
+- The null lifts raw coverage by 7–10 points, which is npchem's finding at shortlist scale.
+- fwd_explained already separates better than the corrected coverage, though, and omni_total far better. The forward
+  model's normalisation over its items already discounts much of the basis size.
+- The truth having fewer formulas than its rivals separates about as well as raw coverage. No native column carries
+  it, and it is cov_null's main content within a formula.
+- So any gain likely comes from that formula count, or from discounting fwd_explained by it, not from the excess.
+  This leans toward the low end of the registered +.000 to +.015.
