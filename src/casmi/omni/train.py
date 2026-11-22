@@ -333,6 +333,11 @@ class OConfig(KConfig):
     # difference from the read before; sel's gain over the last two reads fires when under `cull_gain` by more than
     # `cull_trend_se` SE. A culled run takes the full read where it stops.
     cull: bool = False
+    # A control run (its run directory; "" none) of this run's plan and reads, read at every step this run reads: each
+    # read is paired with the control's of its step ("vs_control": sel and the NLL, this run minus the control's), and
+    # the autocull's reference line pairs with it in place of the reference, with no gain line (a control's own
+    # plateau is not this arm's failure). A trunk change arm's same-step cull (casmi-ce, 2026-11-22).
+    control_dir: str = ""
     cull_after: int = 3000
     cull_se: float = 2.0
     cull_gain: float = 0.003
@@ -2019,6 +2024,12 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
     against_mle = cfg.arm == "full" and cfg.reference == "mle"
+    control_dir = Path(cfg.control_dir) if cfg.control_dir else None
+    if control_dir is not None:
+        same_index(index, control_dir / "index.npz", "the control")
+        theirs = json.loads((control_dir / "config.json").read_text())
+        if (theirs["read_every"], theirs["steps"], theirs["fast_reads"]) != (cfg.read_every, cfg.steps, cfg.fast_reads):
+            raise ValueError(f"{control_dir}: another read schedule (read_every, steps, fast_reads) than this run's")
     if against_mle:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the reference saw another NLL stream"
@@ -2147,6 +2158,9 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                 raw = kread.s1_subset(index, raw, reader.fast_q)[1]
                 mle_raw = None if mle_raw is None else kread.s1_subset(index, mle_raw, reader.fast_q)[1]
             summ = kread.summarise(idx, raw, base, cfg.lambdas, mle=mle_raw, glob=glob, tol=cfg.nll_tol)
+            if control_dir is not None and step and (control_dir / "reads" / f"{step}.npz").is_file():
+                summ["vs_control"] = vs_control(idx, raw, summ, control_dir, step, cfg, base,
+                                                reader.fast_q if is_fast else None, index)
             if "s1_conf_u" in raw:  # the test-conformed np read beside its queries' own read
                 summ["np_conformed"] = conformed_summary(index, raw)
             # S1 without the near-duplicate queries, and without the truths the exclusion holds, against base's alike
@@ -2446,6 +2460,23 @@ def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
             "e180": s.e180, "nll_q": np.asarray(idx["nll_q"])}
 
 
+def vs_control(idx: dict, raw: dict, summ: dict, control: Path, step: int, cfg: OConfig, base: dict,
+               fast_q: np.ndarray | None, index: dict) -> dict:
+    """This read (`raw`, summarised as `summ`, over `idx`) minus the control run's read of its step, paired
+    (`OConfig.control_dir`): sel at each run's own cross-fitted lambdas, e180-balanced as the reference comparison,
+    and the guard's NLL, cluster-robust by query (tol 0: the excess is the difference). A fast read pairs the
+    control's on the fast queries (`fast_q`, of the full `index`)."""
+    theirs = dict(np.load(control / "reads" / f"{step}.npz"))
+    if fast_q is not None:
+        theirs = kread.s1_subset(index, theirs, fast_q)[1]
+    their = kread.summarise(idx, theirs, base, cfg.lambdas, tol=cfg.nll_tol)
+    d = cull_trend(cull_trace(idx, raw, summ), cull_trace(idx, theirs, their))
+    # Whether both read the same S1 rows (a read's unread rows are NaN): a fast draw or layout of another plan would not.
+    same_rows = bool(np.array_equal(np.isnan(raw["s1_u"]).any(1), np.isnan(theirs["s1_u"]).any(1)))
+    return {"control": str(control), "sel": d["sel"], "nll": d["nll"], "control_sel": their["sel"]["sel"],
+            "same_rows": same_rows}
+
+
 def cull_trend(now: dict, before: dict) -> dict:
     """Read `now` minus read `before` (`cull_trace`s of one population), paired: sel (e180-balanced, as the
     reference comparison) and the guard's NLL (cluster-robust by query); each {"mean", "se"}."""
@@ -2477,7 +2508,8 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     c["trend"] = {"vs_last": trend[-1] if trend else None, "vs_two_before": trend[0] if len(trend) == 2 else None}
     if not cfg.cull or step < cfg.cull_after:
         return None
-    vs, g = summ["vs_ref"]["sel"], summ["nll"]["guard"]
+    controlled = "vs_control" in summ
+    vs, g = summ["vs_control" if controlled else "vs_ref"]["sel"], summ["nll"]["guard"]
     own, swap = summ["s1"]["all"]["own_vs_ref"]["rr"]["mean"], summ["swap_gate"]["gain"]
     c["below"] = c["below"] + 1 if vs["mean"] + cfg.cull_se * vs["se"] < 0 else 0
     c["nll_over"] = c["nll_over"] + 1 if cfg.likelihood and g["excess"] > g["tol"] + 2 * g["se"] else 0
@@ -2489,12 +2521,12 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     rising = last is not None and math.isfinite(last["sel"]["se"]) and last["sel"]["mean"] > k * last["sel"]["se"]
     falling = last is not None and math.isfinite(last["nll"]["se"]) and last["nll"]["mean"] < -k * last["nll"]["se"]
     if c["below"] >= 2 and not rising:
-        return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads, not rising"
+        return f"sel below the {'control' if controlled else 'reference'} by over {cfg.cull_se} SE at two consecutive reads, not rising"
     if c["nll_over"] >= 2 and not falling:
         return "NLL excess over tol + 2 SE at two consecutive reads, not falling"
     if c["swap_over"] >= 2:
         return "swap share of the own-spectra gain over 1/3 at two consecutive reads"
-    if two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
+    if not controlled and two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
         return f"sel gained under {cfg.cull_gain} by over {k} SE over two reads"
     return None
 
