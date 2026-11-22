@@ -22614,3 +22614,31 @@ its interval mostly above 0. It must also hold e180 C2 at -.010 or better at sta
 Budget: S1-A, S1-P and S1-PF are about 75 GPU-min of training, 3 of b pre-training and 30 of reads (108 in all,
 against the 140 registered). The interventions add 2 x 10 GPU-min of reads per arm read (np113 and e180 under (a)
 and (b)), so they run on the two arms that matter after the standard reads: about 40 more.
+
+#### S1 checkpoint selection (amendment, before any S1 arm trains; lead inbox item 1, modded-nanogpt comparison)
+val_mrr ranks on scale*cos + 1.0*cross, so its channel weight moves with the learned scale. On
+guarded-w1-whole-source-v2 (EMA weights, step 4805 = best.pt against 6727 = last), the numbers are:
+
+| channel | step 4805 | step 6727 |
+|---|---|---|
+| bi MRR | .703 | .716 |
+| bi CE | 1.334 | 1.379 |
+| cross MRR | .7875 | .7866 |
+| cross CE | .954 | 1.032 |
+| sum MRR, cross weight 1 | .778 | .769 |
+| sum MRR, cross weight 2 | .785 | .778 |
+| sum MRR, cross weight 4 | .787 | .782 |
+
+So 4805 wins at every measured weight and on cross alone, and 6727 wins only on bi alone. The scale was 56 at step
+4800 and 60 at 6700 (23 at step 1000), so late drift moves the effective weight about 10%. On that run, selection
+was a real bi-against-cross trade-off, not a scale artefact. The S1 arms can differ in scale trajectory, so S1
+uses a scale-free criterion all the same:
+- Selection: val_mix_mrr, the max over w of MRR(bi + w*cross) on a log grid 2^(k/4), w from 1/16 to 64, plus each
+  channel alone, recording the chosen w.
+- Every EMA candidate (epochs 5, 7, final) is kept.
+- Bi CE is recorded over scale x {.5, .75, 1, 1.25, 1.5, 2} (comparison item 3).
+- Arms are compared both on the val_mix-selected checkpoint and on the final EMA checkpoint (same epoch, no
+  selection). If the verdicts differ, both are reported and no arm ships on that read.
+- Diagnostic read, beside S1: last.pt's EMA against best.pt through the shortlist read and lab.read. No prediction
+  on sign, since the ranker refits channel weights and the sum, the selection metric, favours best.pt by
+  .005-.009 while bi favours last by .012.
