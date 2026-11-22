@@ -47,6 +47,20 @@ descheduled (24 threads trained 100x slower than 5 teams of 4). Training is dete
 boosters depend only on the threads per fold: on the full pool, a different count moves leaf values in their
 last bits (prediction differences ~1e-15).
 
+Speed (`boost_folds`, `cached_dataset`, `predict_ladder`). The CPU learner is at its floor: 94% of a fit is the
+boost, .26 CPU-s per round on 877k rows x 184 features, 61% histogram gathers and 24% lambdarank gradients; row-wise
+histograms and quantized gradients buy nothing exact (ranker ABLATIONS, make-fast). Three things do:
+- `device="cuda"` (`--device cuda`): LightGBM's CUDA learner, 23x the CPU learner's wall and 22x fewer CPU-s on the
+  boost. It needs LightGBM built with CUDA (`CUDA_WHEEL`, run under `uv run --with`; the project keeps the PyPI
+  wheel, which Kaggle's kernel installs) and a GPU admitted by mlq. Folds then train one after another. Its boosters
+  are not the CPU learner's (another summation order) and differ run to run in their last bits, so compare a CUDA fit
+  with CUDA fits. It has no monotone constraints, and refuses them rather than drop them.
+- `dataset_cache` (`--dataset-cache DIR`): each fold's constructed Dataset is saved under a key of everything its
+  bins depend on (rows, labels, groups, features, binning parameters), so fits that differ in weights or training
+  parameters skip construction. A loaded set trains bit-identically to the constructed one on the CPU.
+- `predict_ladder`: a model scored at several round counts by increments, one prediction in all, instead of one
+  model per round count.
+
     uv run python -m casmi.rank --scores data/eval/scores/inv_base.parquet --out data/eval/ranked.parquet
     uv run python -m casmi.rank --scores ... data/eval/scores/fwd.parquet --rerank data/eval/ranked.parquet \
         --out data/eval/ranked_s2.parquet
@@ -55,6 +69,10 @@ last bits (prediction differences ~1e-15).
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -518,6 +536,100 @@ def _dataset(x: np.ndarray, names: list[str], label: np.ndarray, qids: np.ndarra
                        categorical_feature=[c for c in CATEGORICAL if c in names], params=params).construct()
 
 
+DEVICES = ("cpu", "cuda")
+# LightGBM 4.7.0 built with its CUDA learner for this host (sm_120, the system's shared NCCL); its CPU path equals
+# the PyPI wheel's bit for bit. `uv run --with CUDA_WHEEL python ...` puts it over the project's environment.
+CUDA_WHEEL = ROOT / "data/wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
+# Parameters that act on training only, never on a constructed Dataset's bins (`cached_dataset` keys on the rest).
+TRAIN_ONLY = frozenset({
+    "objective", "metric", "eval_at", "lambdarank_truncation_level", "label_gain", "learning_rate", "num_leaves",
+    "max_depth", "lambda_l1", "lambda_l2", "min_sum_hessian_in_leaf", "bagging_fraction", "bagging_freq",
+    "feature_fraction", "num_threads", "verbosity", "deterministic", "force_col_wise", "force_row_wise",
+    "num_iterations", "interaction_constraints", "monotone_constraints", "monotone_constraints_method",
+    "device_type"})
+
+
+def device_params(params: dict, device: str) -> dict:
+    """LightGBM parameters for `device` ("cpu" or "cuda"; see the module docstring)."""
+    if device not in DEVICES:
+        raise ValueError(f"device must be one of {DEVICES}, not {device!r}")
+    if device == "cpu":
+        return params
+    if any(params.get("monotone_constraints") or ()):
+        raise ValueError("LightGBM's CUDA learner has no monotone constraints; fit them on the CPU")
+    return {**params, "device_type": "cuda"}
+
+
+def cached_dataset(cache: Path | None, key: Iterable[bytes | str], build: Callable[[dict], lgb.Dataset],
+                   params: dict, label: np.ndarray, weight: np.ndarray) -> lgb.Dataset:
+    """A constructed training set: `build(params)` (on the CPU), or, with a `cache`, the set saved there under `key`
+    (everything its bins depend on besides the binning parameters, which join it here) and `build` only when absent.
+    The weights are set on the returned set (binning never reads them), so fits differing in weights share it."""
+    cpu = {k: v for k, v in params.items() if k != "device_type"}
+    if cache is None:
+        ds = build(cpu)
+        ds.set_weight(weight)
+        return ds
+    h = hashlib.blake2b(digest_size=20)
+    for part in (*key, json.dumps({k: v for k, v in sorted(params.items()) if k not in TRAIN_ONLY}, default=str)):
+        h.update(part if isinstance(part, bytes) else part.encode())
+    path = cache / f"{h.hexdigest()}.bin"
+    if not path.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        build(cpu).save_binary(str(tmp))
+        tmp.rename(path)
+    ds = lgb.Dataset(str(path), params=params).construct()
+    if ds.num_data() != len(label) or not np.array_equal(ds.get_label(), label):
+        raise ValueError(f"{path}: the cached set does not hold these rows")
+    ds.set_weight(weight)
+    return ds
+
+
+def boost_folds(datasets: Mapping[int, Callable[[], lgb.Dataset]], params: dict, rounds: int, folds: int, *,
+                device: str = "cpu", done: Callable[[int, lgb.Booster], None] | None = None,
+                progress: Callable[[str], None] = print) -> dict[int, lgb.Booster]:
+    """Boosters for the folds of `datasets` (fold -> its training set, made when called), `rounds` each. On the CPU
+    the folds train concurrently on `num_threads // folds` threads each (see the module docstring); on CUDA one after
+    another, each with every thread. `done(f, booster)` runs as each fold finishes (saving it, say)."""
+    params = device_params(params, device)
+    concurrent = device == "cpu"
+    fold_params = {**params, "num_threads": max(1, params["num_threads"] // folds) if concurrent else params["num_threads"]}
+
+    def train_fold(f: int) -> lgb.Booster:
+        def checkpoint(env) -> None:
+            iteration = env.iteration + 1
+            if iteration % max(1, min(100, rounds)) == 0 or iteration == rounds:
+                progress(f"fold {f} iteration {iteration}/{rounds}")
+
+        booster = lgb.train(fold_params, datasets[f](), num_boost_round=rounds, callbacks=[checkpoint])
+        if done is not None:
+            done(f, booster)
+        return booster
+
+    if not concurrent:
+        return {f: train_fold(f) for f in datasets}
+    with ThreadPoolExecutor(len(datasets) or 1) as pool:
+        return dict(zip(datasets, pool.map(train_fold, datasets), strict=True))
+
+
+def predict_ladder(booster: lgb.Booster, x: np.ndarray, ladder: Sequence[int],
+                   num_threads: int | None = None) -> np.ndarray:
+    """The booster's raw scores of `x` (lambdarank's predictions) at each round count of `ladder` (increasing),
+    (len(ladder), len(x)), by increments: one prediction of the deepest rung in all. It sums the trees in another
+    grouping than separate predictions do, so it agrees with them to rounding (~1e-12), not bitwise."""
+    if list(ladder) != sorted(set(ladder)) or not ladder or ladder[0] < 1:
+        raise ValueError("ladder: increasing positive round counts")
+    kwargs = {} if num_threads is None else {"num_threads": num_threads}
+    out = np.empty((len(ladder), len(x)))
+    prev, acc = 0, np.zeros(len(x))
+    for j, k in enumerate(ladder):
+        acc += booster.predict(x, start_iteration=prev, num_iteration=k - prev, raw_score=True, **kwargs)
+        out[j] = acc
+        prev = k
+    return out
+
+
 def parse_mix(specs: list[str]) -> dict[str, float]:
     """`C1=.. C2=.. C3=..` as a class mix."""
     mix = {c: float(v) for c, v in (s.split("=") for s in specs)}
@@ -594,7 +706,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             artifact: RankerArtifact | None = None,
             train_folds: tuple[int, ...] | None = None,
             factorize: Factorization | None = None,
-            query_scale: pl.DataFrame | None = None) -> list[lgb.Booster | None]:
+            query_scale: pl.DataFrame | None = None,
+            device: str = "cpu", dataset_cache: Path | None = None) -> list[lgb.Booster | None]:
     """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
@@ -616,7 +729,8 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     boosters of untrained folds are returned as None. Each fold keeps its thread share (`num_threads // folds`),
     so the boosters are those of a single invocation. `factorize` fits spectral-evidence and prior trees apart
     as it describes (`factorized_constraints`). `query_scale` (qid, scale) multiplies those queries' weights (a
-    reweighting the caller normalises; queries it leaves out keep theirs).
+    reweighting the caller normalises; queries it leaves out keep theirs). `device` and `dataset_cache`: see the
+    module docstring (speed); a CUDA fit's receipt must say so.
     """
     wall, cpu = monotonic(), process_time()
     if folds < 2 or rounds < 1:
@@ -694,35 +808,36 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             n_aug += len(xa)
     assert n == len(train_rows) and n_aug == len(aug_rows)
 
-    # Concurrent folds on a share of the threads each (see the module docstring).
+    # The binning parameters of every fold's set (`boost_folds` sets the threads per fold).
     fold_params = {**params, "num_threads": max(1, params["num_threads"] // folds)}
+    # The sets' content key: the gathered matrices once, then each fold's rows (`cached_dataset`).
+    content = [] if dataset_cache is None else [hashlib.blake2b(m.data, digest_size=20).digest() for m in (x, aug_x)]
+    content += [json.dumps(names), json.dumps([c for c in CATEGORICAL if c in names])]
     datasets = {}
     for f in pending:
         tr, aug = fold[train_rows] != f, fold[aug_rows] != f
-        datasets[f] = _dataset(np.concatenate([x[tr], aug_x[aug]]), names,
-                               np.concatenate([label[train_rows[tr]], label[aug_rows[aug]]]),
-                               np.concatenate([qids[train_rows[tr]].astype(np.int64),
-                                               qids[aug_rows[aug]].astype(np.int64) + NON_NP_QID]),
-                               np.concatenate([weight[qi[train_rows[tr]]], weight_copy[qi[aug_rows[aug]]]]),
-                               fold_params)
+        fold_label = np.concatenate([label[train_rows[tr]], label[aug_rows[aug]]])
+        fold_qids = np.concatenate([qids[train_rows[tr]].astype(np.int64), qids[aug_rows[aug]].astype(np.int64) + NON_NP_QID])
+        fold_weight = np.concatenate([weight[qi[train_rows[tr]]], weight_copy[qi[aug_rows[aug]]]])
+        ds = cached_dataset(
+            dataset_cache, [*content, np.flatnonzero(tr).tobytes(), np.flatnonzero(aug).tobytes(), fold_qids.tobytes(),
+                            fold_label.tobytes()],
+            lambda p, x=x, aug_x=aug_x, tr=tr, aug=aug, fold_label=fold_label, fold_qids=fold_qids,
+            fold_weight=fold_weight: _dataset(np.concatenate([x[tr], aug_x[aug]]), names, fold_label, fold_qids,
+                                              fold_weight, p),
+            fold_params, fold_label, fold_weight)
+        datasets[f] = lambda ds=ds: ds
     del x, aug_x
     progress("training datasets constructed")
 
-    def train_fold(f: int) -> lgb.Booster:
-        def checkpoint(env) -> None:
-            iteration = env.iteration + 1
-            if iteration % max(1, min(100, rounds)) == 0 or iteration == rounds:
-                progress(f"fold {f} iteration {iteration}/{rounds}")
-
-        booster = lgb.train(fold_params, datasets[f], num_boost_round=rounds, callbacks=[checkpoint])
+    def done(f: int, booster: lgb.Booster) -> None:
         if artifact is not None:
             artifact.save_fold(f, booster)
         progress(f"fold {f} complete" + (" and saved" if artifact is not None else ""))
-        return booster
 
-    with ThreadPoolExecutor(folds) as pool:
-        for f, booster in zip(pending, pool.map(train_fold, pending), strict=True):
-            boosters[f] = booster
+    boosters_by_fold = boost_folds(datasets, params, rounds, folds, device=device, done=done, progress=progress)
+    for f, booster in boosters_by_fold.items():
+        boosters[f] = booster
     if artifact is not None and all(b is not None for b in boosters):
         artifact.complete()
         progress("inference ensemble complete")
@@ -778,11 +893,12 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
             popularity: pl.DataFrame | None = None, class_mix: dict[str, float] = CLASS_MIX,
             fold_map: pl.DataFrame | None = None,
             artifact: RankerArtifact | None = None,
-            factorize: Factorization | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
+            factorize: Factorization | None = None, device: str = "cpu",
+            dataset_cache: Path | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
     """Fit the ranker and compute its OOF scores; use fit_boosters for inference export alone."""
     boosters = fit_boosters(cands, queries, folds, rounds, params, seed, max_neg, drop, pools,
                             non_np_share, hard_neg, hard_by, popularity, class_mix, fold_map, artifact,
-                            factorize=factorize)
+                            factorize=factorize, device=device, dataset_cache=dataset_cache)
     oof, non_np = score_oof(cands, boosters, seed=seed, fold_map=fold_map,
                            num_threads=(params or {}).get("num_threads"))
     return oof, non_np, boosters
@@ -863,6 +979,10 @@ def main() -> None:
                     help="with --factorize: features in both blocks (e.g. the MEMBERSHIP features)")
     ap.add_argument("--factor-shape", choices=SHAPE_BLOCKS, default="both",
                     help="with --factorize: the blocks the query-shape features enter")
+    ap.add_argument("--device", choices=DEVICES, default="cpu",
+                    help="LightGBM learner; cuda needs CUDA_WHEEL (`uv run --with`) and an mlq GPU admission")
+    ap.add_argument("--dataset-cache", type=Path, default=None,
+                    help="directory of constructed training sets, reused by fits differing only in weights or training parameters")
     ap.add_argument("--fold-map", type=Path, default=None,
                     help="(qid, fold) parquet fixing each query's fold (default: stage 1 splits its queries; stage 2 "
                          "takes the --rerank table's split)")
@@ -907,7 +1027,7 @@ def main() -> None:
               **({} if args.rerank is None else {"rerank": args.rerank})}
     config = {**{k: v for k, v in vars(args).items() if k not in ("pool", "queries", "scores", "rerank", "out",
                                                                   "model_out", "fold_map", "model_only", "no_report",
-                                                                  "train_folds")},
+                                                                  "train_folds", "dataset_cache")},
               "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
     made = receipt(inputs, config, {"folds": folds})
     names = features(cands.head(0))[1]
@@ -921,7 +1041,7 @@ def main() -> None:
                             hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
                             class_mix=parse_mix(args.class_mix), fold_map=folds, artifact=artifact,
                             train_folds=None if args.train_folds is None else tuple(args.train_folds),
-                            factorize=factorize)
+                            factorize=factorize, device=args.device, dataset_cache=args.dataset_cache)
     if args.model_only or args.train_folds is not None:
         return
     oof, oof_non_np = score_oof(cands, boosters, fold_map=folds)
