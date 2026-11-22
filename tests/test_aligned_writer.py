@@ -10,7 +10,6 @@ import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from casmi import usage
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
 from casmi.aligned.pack import (
     ROLE_EVAL,
@@ -161,7 +160,7 @@ def test_held_out_rows_finds_tautomers_the_plain_key_misses():
     held = held.with_columns(key=pl.Series([metric_key("Oc1ccccn1")]))
     structures = pl.DataFrame({"smiles": ["O=c1cccc[nH]1", "Oc1cccnc1", "CCO", "Oc1ccccn1"],
                                "formula": ["C5H5NO", "C5H5NO", "C2H6O", "C5H5NO"]})
-    assert held_out_rows(structures, held, 2, usage.Workers()).tolist() == [True, False, False, True]
+    assert held_out_rows(structures, held, 2).tolist() == [True, False, False, True]
 
 
 # A pack on disk: 5 molecules (0-2 train, 3 an S1 query, 4 an evaluation query), spectra with 1-6 peaks.
