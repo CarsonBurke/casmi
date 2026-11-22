@@ -30786,6 +30786,33 @@ submit e-m1:mk@300. The token probe comes next.
 - Kernel `marvintmb/casmi-w1-writer` with the em1 overlay in place of casmi-overlay-s2o-nbl.
 - Board forecast (lead): **.518 [.503, .535]**, written into the submission description. The score is read against it.
 
+**Token probe, amended by the lead (b7278aa6): an inverse-only pair instead of the release under qtof.**
+- The pair:
+  - Submission A ranks every query's database and library candidates (`build_candidates`, the list the prior probes
+    rank) by the served inverse's `inv_mean` alone, under the timstof token, the board's own.
+  - Submission B is the same under qtof.
+  - Neither uses a prior, membership, generation, ranker or writer. Both are cut at 25.
+- Why a pair: it is a paired read on the same hidden molecules. If the hidden set is NP-like, the delta should be
+  about .1 or more, which resolves where a stack-level +.015 can't. No ranker fit to one token sits in between.
+- Code:
+  - `casmi.submit --mode inverse` (`inverse_only`) in S2o's served submit.py.
+  - The kernel runs that mode directly when a `casmi-token-probe.json` dataset is attached (`casmi-token-timstof`,
+    `casmi-token-qtof`).
+  - `INVERSE_DOMAIN` hands the inverse a store view with every spectrum under the token.
+- **Dev read first** (`scripts/kaggle/invonly_rescore.py`, mlq, registered before it runs):
+  - v3_frag over the dev pool's 22.0M known rows (the 2,749 queries' build_candidates lists), under timstof and qtof.
+  - Parity: timstof must reproduce the stored stage-1 `inv_mean` on np and e180 (their own token) to float noise:
+    median |Δ| ≤ .005, as the 22716 own-parity read.
+  - Predicted standalone RR@25 deltas (qtof − timstof): np +.08 to +.15, e180 −.07 to −.12, pub +.04 to +.09.
+  - Levels: below 22716's shortlist levels (np own .065, e180 .249, pub-timstof .089), since a full pool has about
+    8,000 rows a query against the shortlist's 500.
+  - Cost: two tokens over 22M rows, sharing the molecule tower, about 15-25 GPU-min from 22716's rate. Host anon
+    under 10 GB in blocks of 200 queries; declared 12G. Mean power under 300 W: the pair head saturates the card
+    on 8,000-row queries.
+- The board predictions for A and B (boardw and board14w mixes under obscurity weights, which reproduce the board's
+  prior-only probe) are registered from this read before either is submitted. Order: the release first, then A and
+  B.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).

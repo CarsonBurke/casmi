@@ -349,9 +349,42 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
         tree = ast.parse(open(submit.__file__).read())
         calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
         scored = [c for c in calls if c.func.id == "score_candidates"]
-        assert len(scored) == 2 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+        assert len(scored) == 3 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
             [ast.unparse(c) for c in scored]
-        assert sum(c.func.id == "inverse_store" for c in calls) == 2
+        assert sum(c.func.id == "inverse_store" for c in calls) == 3
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_the_inverse_only_mode_ranks_by_inv_mean_with_unscored_rows_last(tree):
+    done = run(tree, """
+        import numpy as np
+        import polars as pl
+        from casmi import submit
+        from casmi.inverse import score
+
+        cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": ["A", "B", "C", "D", "E"],
+                              "smiles": ["C", "CC", "CCC", "CO", "CCO"], "formula": ["x"] * 5})
+        seen = {}
+        score.load_inverse = lambda ckpt, device, lib: (seen.setdefault("lib", lib), {})
+        def scored(model, cfg, c, queries, spectra, device, workers):
+            seen["store"] = spectra
+            return c.select("qid", "ik14").with_columns(inv_mean=pl.Series([1.0, 3.0, np.nan, 2.0, 5.0], dtype=pl.Float32),
+                                                        inv_max=pl.lit(0.0))
+        score.score_candidates = scored
+        store = object()
+        out = submit.inverse_only(cands, None, store, "inverse.pt", "unknown", 2)
+        assert seen == {"lib": "unknown", "store": store} and out.columns == [*cands.columns, "score"]
+        top = submit.top_answers(out, "score", 1)
+        assert top.sort("qid")["smiles"].to_list() == [["CC", "C", "CCC"], ["CCO", "CO"]], top
+        score.score_candidates = lambda model, cfg, c, *a, **k: scored(model, cfg, c.reverse(), *a, **k)
+        try:
+            submit.inverse_only(cands, None, store, "inverse.pt", "unknown", 2)
+            raise AssertionError("rows out of order must fail")
+        except ValueError:
+            pass
         print("ok")
     """)
     assert done.returncode == 0, done.stderr

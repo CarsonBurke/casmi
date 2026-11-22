@@ -257,7 +257,6 @@ def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstra
 def test_a_token_probe_sets_the_inverse_domain_on_an_s2o_overlay_only(bootstrap, tmp_path):
     assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"  # the name build_assets stages
     s2o = {"mode": "ranker", "stage2_omni": {}}
-    assert bootstrap.inverse_domain_env(None, s2o) == {}
     marker = tmp_path / bootstrap.TOKEN_PROBE
     marker.write_text(json.dumps({"inverse_domain": "qtof"}))
     assert bootstrap.inverse_domain_env(marker, s2o) == {"CASMI_INVERSE_DOMAIN": "qtof"}
@@ -366,7 +365,7 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
 
 
 @pytest.mark.parametrize("check", [False, True])
-def test_a_token_probe_dataset_reaches_the_served_submit_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
+def test_a_token_probe_ranks_by_the_inverse_alone_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
     for bundle, marker, content in (("competition", "test.parquet", {}), ("assets", "casmi-assets.json", {}),
                                     ("overlay", "casmi-overlay.json", {"mode": "ranker", "stage2_omni": {}}),
                                     ("writer", "casmi-writer.json", {"arguments": {}}),
@@ -386,8 +385,11 @@ def test_a_token_probe_dataset_reaches_the_served_submit_and_refuses_a_stage_che
             bootstrap.main()
         return
     bootstrap.main()
+    # The inverse alone ranks the answers: the overlay's submit in its inverse mode, not the writer's entry point.
     args, kwargs = calls[-1]
-    assert "--probe" not in args and kwargs["env"]["CASMI_INVERSE_DOMAIN"] == "qtof"
+    assert args[1:3] == ["-m", "casmi.submit"] and args[args.index("--mode") + 1] == "inverse"
+    assert kwargs["env"]["CASMI_INVERSE_DOMAIN"] == "qtof" and kwargs["env"]["PYTHONPATH"] == str(bootstrap.TREE / "src")
+    assert not any("w1.py" in str(a) for args, _ in calls for a in args)
     assert all("CASMI_INVERSE_DOMAIN" not in kw.get("env", {}) for _, kw in calls[:-1])
 
 

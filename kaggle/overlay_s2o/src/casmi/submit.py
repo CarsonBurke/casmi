@@ -33,6 +33,10 @@ Modes:
   generation reaches times their reciprocal rank among the generated candidates: what a perfect
   known-or-novel decision could add (ABLATIONS.md, "Known or novel"), and the share the LB calibration
   cannot separate from the truths no system finds.
+* `inverse`: the primary inverse model's `inv_mean` alone over the same candidates the prior probes rank
+  (`inverse_only`). A token probe pairs two runs of it differing only in the domain token the inverse reads
+  every spectrum under (`INVERSE_DOMAIN`), so the pair reads that token's worth on the hidden set with no
+  ranker fit to one token in between.
 
 `--gate-library T` leaves queries whose best library spectral similarity is >= T (likely class 1)
 without an answer, so the probe's score comes from classes 2 and 3 only.
@@ -102,6 +106,27 @@ def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
     view.domain_id = np.full_like(qstore.domain_id, DOMAIN_INDEX[domain])
     print(f"inverse: every query spectrum read under the {domain} token ({INVERSE_DOMAIN})", flush=True)
     return view
+
+
+def inverse_only(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, ckpt: Path, unseen_lib: str,
+                 workers: int) -> pl.DataFrame:
+    """`cands` scored by the primary inverse model's `inv_mean` alone (`score`), read through `inverse_store`: a token
+    probe's ranking, with no prior, membership, generation or ranker, so a pair of runs differing only in
+    `INVERSE_DOMAIN` reads what the domain token is worth on the hidden set. A row the model leaves unscored ranks
+    last."""
+    import torch
+
+    from casmi.inverse.score import load_inverse, score_candidates
+
+    device = torch.device("cuda")
+    model, cfg = load_inverse(ckpt, device, unseen_lib)
+    scored = score_candidates(model, cfg, cands.select("qid", "ik14", "smiles", "formula"), queries, inverse_store(qstore),
+                              device, workers=workers)
+    if not scored.select("qid", "ik14").equals(cands.select("qid", "ik14")):
+        raise ValueError("the inverse scores are not the candidates' rows, in order")
+    print(f"inverse only: {cands.height} candidates of {cands['qid'].n_unique()} queries by inv_mean "
+          f"({scored['inv_mean'].is_nan().sum()} unscored)", flush=True)
+    return cands.with_columns(score=scored["inv_mean"].cast(pl.Float64).fill_nan(None))
 
 
 def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
@@ -481,7 +506,7 @@ def check_submission(path: Path, sample: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["ranker", "novel-first", "prior", "np-prior", "np-last"], required=True)
+    ap.add_argument("--mode", choices=["ranker", "novel-first", "prior", "np-prior", "np-last", "inverse"], required=True)
     ap.add_argument("--test", type=Path, default=ROOT / "data/test", help="output of casmi.data.test_set")
     ap.add_argument("--sample", type=Path, default=ROOT / "data/raw/competition/sample_submission.csv")
     ap.add_argument("--out", type=Path, required=True)
@@ -547,6 +572,8 @@ def main() -> None:
             lift = 2 * float(cands["score"].abs().max()) + 1
             cands = cands.with_columns(pl.when(known()).then(pl.col("score")).otherwise(pl.col("score") + lift).alias("score"))
             print(f"novel first: {cands.select((~known()).mean()).item():.3f} of the candidates are novel", flush=True)
+    elif args.mode == "inverse":
+        cands = inverse_only(cands, queries, qstore, inverse_models(args.inverse)[None], args.unseen_lib, args.workers)
     elif args.mode == "prior":
         cands = cands.with_columns(prior_score().alias("score"))
     else:
