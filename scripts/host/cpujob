@@ -248,10 +248,16 @@ def free_unit(name: str, run=systemctl) -> str:
 def foreground() -> bool:
     """Whether cpujob runs in its terminal's foreground process group, where the terminal's SIGINT reaches the job
     too."""
-    try:
-        return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    try:  # the controlling terminal itself: stdin may be redirected while Ctrl-C still reaches the group
+        fd = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
     except OSError:  # no terminal
         return False
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, scope: Path | None = None
@@ -365,8 +371,8 @@ def main() -> int:
         child = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
                                   "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
                                   "-p", "TimeoutStopSec=10s", "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
-        with book as s:  # systemd-run execs the job: until it is in its scope, its pid is all that holds it
-            if ticket in s["running"]:
+        with contextlib.suppress(OSError), book as s:  # systemd-run execs the job: its pid holds it until it is in
+            if ticket in s["running"]:                     # its scope (a failed write mustn't stop the job)
                 s["running"][ticket]["child"] = child.pid
         for signum in pending:
             with contextlib.suppress(ProcessLookupError):
@@ -381,11 +387,13 @@ def main() -> int:
         finally:
             stop.set()
             watcher.join(10)
-            if empty:  # else the share stays, held by the scope's cgroup (`casmi_admission.held`) until it empties
-                admission.release(book, ticket)
-            for signum, before in handled.items():  # settled: a caller in process (the tests) gets its own back
-                if before is not None:
-                    signal.signal(signum, before)
+            try:
+                if empty:  # else the share stays, held by the scope's cgroup (`casmi_admission.held`) until it empties
+                    admission.release(book, ticket)
+            finally:
+                for signum, before in handled.items():  # settled: a caller in process (the tests) gets its own back
+                    if before is not None:
+                        signal.signal(signum, before)
     if left:
         print(f"cpujob: WARNING: {name} left {left} process(es) running in its scope after it exited: "
               + ("they were stopped" if empty else "stopping them failed, so its share stays held while they run"),

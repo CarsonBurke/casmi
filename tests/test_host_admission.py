@@ -356,6 +356,7 @@ def admitted(tmp_path, name: str, *cmd: str, ignore: tuple = ()) -> tuple[subpro
     with (tmp_path / "err").open("w") as err:
         proc = subprocess.Popen(["python3", "-I", str(HOST / "cpujob"), "--mem", "64M", "--threads", "1", "--name",
                                  name, "--", *cmd], env=env, stderr=err, stdin=subprocess.DEVNULL,
+                                start_new_session=True,  # no controlling terminal, as under a supervisor
                                 preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN) for s in ignore])
     for _ in range(1200):  # a minute: nice 19 on a busy host
         with admission.Ledger(tmp_path / "casmi-cpujob") as s:
@@ -398,10 +399,10 @@ def test_cpujob_stops_what_a_job_leaves_running_before_releasing_its_share(monke
         release(book, ticket)
 
     monkeypatch.setattr(cpujob.admission, "release", watched)
-    before = signal.getsignal(signal.SIGTERM)
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", f"sleep 300 & echo $! > {pid}")
     assert empty_at_release == [True]  # settled before the share went
-    assert signal.getsignal(signal.SIGTERM) is before  # its handlers are gone with it
+    assert {s: signal.getsignal(s) for s in before} == before  # its handlers are gone with it
     assert rc == 0 and "left 1 process(es) running" in err, err
     assert not admission.alive(int(pid.read_text())) and not lingering(name)
     with admission.Ledger(tmp_path / "casmi-cpujob") as s:
@@ -543,3 +544,11 @@ def test_an_ignored_hangup_stays_ignored_by_the_job(tmp_path, name):
     assert proc.poll() is None and admission.populated(job["cgroup"])
     proc.send_signal(signal.SIGTERM)
     assert proc.wait(timeout=30) == 128 + signal.SIGTERM
+
+
+@USER_SYSTEMD
+def test_an_interrupt_sent_to_cpujob_alone_reaches_the_job(tmp_path, name):
+    # Not in a terminal's foreground (its own session here), so no terminal's SIGINT reaches the job beside it.
+    proc, job = admitted(tmp_path, name, "sleep", "60")
+    proc.send_signal(signal.SIGINT)
+    assert proc.wait(timeout=30) == 128 + signal.SIGINT and not admission.populated(job["cgroup"])
