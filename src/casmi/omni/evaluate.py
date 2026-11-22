@@ -641,6 +641,14 @@ def load_in_place(net: OmniModel, other: OmniModel) -> None:
         net.load_state_dict(other.state_dict())
 
 
+def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read, bool]]:
+    """A family's reads (`score`; members `(path, kin, cfg, net, record)`) in the order its one reader reads them:
+    by precision, so each precision is captured once (stably: within one, members and their reads as given), each
+    with its member and whether the graphs are captured before it (the first read of its precision)."""
+    todo = sorted(((m, r) for m in family for r in reads if (r.path, r.kin) == m[:2]), key=lambda mr: str(mr[1].amp))
+    return [(m, r, i == 0 or r.amp != todo[i - 1][1].amp) for i, (m, r) in enumerate(todo)]
+
+
 def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) -> None:
     """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
     its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
@@ -650,7 +658,11 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
     captured graphs read the weights where they lie), as `<name>-noJ`: J's share of the score, the rest of the
     network as training J left it; the weights are restored after. A table without a cell to read (no `ok` row with
     a spectrum: a cut whose source scored none of its queries, 2026-11-21's recond w1-fix) is left out of the
-    reader, which has no shape to fit to it, with a warning, and its every read written unscored (`write_unscored`)."""
+    reader, which has no shape to fit to it, with a warning, and its every read written unscored (`write_unscored`).
+    Every network is built on the host before the first is read (each family's first copied to the GPU), so host
+    memory holds all of them at once: a score over many checkpoints of a large network is bounded by that. A read's
+    `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
+    family's reader fit and counts on the family's first."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
@@ -688,8 +700,11 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
     # Every network built (on the host) before anything is paid, and grouped by the graphs it reads under.
     families: dict[str, list] = {}
+    built = {}  # seconds each network's build took, recorded on its first read
     for path, kin in networks:
+        b0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
+        built[path, kin] = time.monotonic() - b0
         if without_inverse and net.inverse is None:
             raise ValueError(f"{path}: its network has no J to drop")
         families.setdefault(graph_key(cfg, net), []).append((path, kin, cfg, net, record))
@@ -721,16 +736,15 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
             f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
         # Each member's reads, by precision (one capture each), every member loaded in before its own.
-        todo = sorted(((m, r) for m in family for r in reads if (r.path, r.kin) == m[:2]), key=lambda mr: str(mr[1].amp))
-        captured = None
-        for (path, _, own_cfg, own, record), read in todo:
+        for (path, kin, own_cfg, own, record), read, capture in read_order(family, reads):
             torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
             graphs, compiled = 0.0, {}
-            if read.amp != captured:
+            setup += built.pop((path, kin), 0.0)
+            if capture:
                 g0, c0 = time.monotonic(), otrain.compile_record()
                 reader.graphs(net, lambda: handle, read.amp)
                 otrain.prewarm(reader.warm_inputs())
-                graphs, compiled, captured = time.monotonic() - g0, otrain.compile_record(c0), read.amp
+                graphs, compiled = time.monotonic() - g0, otrain.compile_record(c0)
                 log(f"{read.name}: graphs {graphs:.1f} s, compile {json.dumps(compiled)}")
             load_in_place(net, own)
             if path != first:

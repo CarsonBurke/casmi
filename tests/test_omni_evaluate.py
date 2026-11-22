@@ -151,6 +151,18 @@ def test_graph_key_groups_runs_differing_in_training_alone():
         ev.load_in_place(net, other)
 
 
+def test_a_family_reads_each_member_under_one_capture_a_precision():
+    """`read_order`: every read paired with its own member, the reads grouped by precision (members and reads in
+    their given order within one), and a capture before the first read of each precision only; another family's
+    reads are not its."""
+    a, b = (Path("a.pt"), False, "cfg-a", "net-a", {}), (Path("b.pt"), False, "cfg-b", "net-b", {})
+    reads = [ev.Read("a16", Path("a.pt")), ev.Read("b32", Path("b.pt"), amp=torch.float32),
+             ev.Read("b16", Path("b.pt")), ev.Read("a32", Path("a.pt"), amp=torch.float32),
+             ev.Read("x16", Path("x.pt"))]
+    got = [(m[3], r.name, c) for m, r, c in ev.read_order([a, b], reads)]
+    assert got == [("net-a", "a16", True), ("net-b", "b16", False), ("net-a", "a32", True), ("net-b", "b32", False)]
+
+
 def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
     """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
     a second table, the first's later queries alone, read beside it under the one shape family; the layout fitted
