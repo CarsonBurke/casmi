@@ -25,7 +25,9 @@ conflict in it is resolved by regenerating it.
 `split` made docs/experiments/ from ABLATIONS.md once (the cutover), moving text verbatim: every "### " entry under
 "Completed ablations" and "Planned, in order", and every later "## " entry (its text before its first "### " one
 record, each "### " in it another), named from its title's date (else the date git blame gives its heading), its
-line (an "(agent X" tag, a known line name opening its title, its parent entry's, else "legacy") and its title.
+line (an "(agent X" tag, a known line name opening its title, its parent entry's, else "legacy") and its title;
+a "###" whose title names another line than its "##" does is put under that line's latest "##" (lines all appended
+to the tail, under whichever "##" was last).
 MOVED.md maps each old heading to its file. ABLATIONS.md keeps what is not per-experiment: the queue, the plan's
 list and the current-state table; its validation protocol moved to docs/validation.md.
 """
@@ -157,16 +159,36 @@ def kebab(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "unknown"
 
 
-def line_of(title: str, parent: str | None, lines: set[str]) -> str | None:
-    """The line an entry's title names: an "(agent X" tag, or a known line name opening it ("2026-11-21 · ranker:
-    ...", "omni-full: ...")."""
-    for t in (title, parent or ""):
-        if m := AGENT.search(t):
-            return m[1].lower()
-        rest = DATE.sub("", t, count=1).strip(" ·:—-")
-        if (m := re.match(r"([A-Za-z0-9][\w-]*)\s*[:·]", rest)) and m[1].lower() in lines:
-            return m[1].lower()
+def named_line(title: str, lines: set[str]) -> str | None:
+    """The line a title names: an "(agent X" tag, or a known line name opening it, before a colon or a "·" in any
+    case ("2026-11-21 · ranker: ...", "Omni-full: ...") or before a space spelled as its branch is ("omni-scale m1
+    diagnosis: ...", not "One model ...")."""
+    if m := AGENT.search(title):
+        return m[1].lower()
+    rest = DATE.sub("", title, count=1).strip(" ·:—-")
+    if (m := re.match(r"([A-Za-z0-9][\w-]*)\s*[:·]", rest)) and m[1].lower() in lines:
+        return m[1].lower()
+    if (m := re.match(r"([a-z0-9][a-z0-9-]*)(?=[\s,]|$)", rest)) and m[1] in lines:
+        return m[1]
     return None
+
+
+def line_of(title: str, parent: str | None, lines: set[str]) -> str | None:
+    """The line an entry's title names, else the one its parent's names."""
+    return named_line(title, lines) or (named_line(parent, lines) if parent else None)
+
+
+def reparent(entries: list[Entry], lines: set[str]) -> None:
+    """A "###" record whose title names a line other than its "##" parent's is that line's: every line appended to
+    the file's tail, so its entries sit under whichever line's "##" was last. Its parent becomes the nearest "##"
+    before it that names its line, else none."""
+    last: dict[str, str] = {}  # line -> the title of the latest "##" record naming it
+    for e in entries:
+        if e.level == 2 and e.kind == "record" and (line := named_line(e.title, lines)):
+            last[line] = e.title
+        elif e.level == 3 and e.parent and (line := named_line(e.title, lines)) \
+                and named_line(e.parent, lines) not in (None, line):
+            e.parent = last.get(line)
 
 
 def header(fields: dict[str, str]) -> str:
@@ -219,8 +241,10 @@ def blame_dates(rev: str, path: str = LOG) -> list[str]:
 
 
 def known_lines() -> set[str]:
-    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
-    return {n.lower() for n in names} | {p.name.lower() for p in (ROOT / ".worktrees").glob("*") if p.is_dir()}
+    """The lines' names: the branches, the archived branches (refs/archive/<name>) and the worktrees."""
+    heads = git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+    archived = [r.removeprefix("refs/archive/") for r in git("for-each-ref", "--format=%(refname)", "refs/archive").split()]
+    return {n.lower() for n in heads + archived} | {p.name.lower() for p in (ROOT / ".worktrees").glob("*") if p.is_dir()}
 
 
 def name_records(entries: list[Entry], dates: list[str] | None, lines: set[str], taken: set[str],
@@ -265,7 +289,9 @@ def split(rev: str = "HEAD") -> None:
     text = git("show", f"{rev}:{LOG}")
     sha = git("rev-parse", "--short=8", rev).strip()
     entries = split_log(text)
-    names = name_records(entries, blame_dates(rev), known_lines(), set())
+    lines = known_lines()
+    reparent(entries, lines)
+    names = name_records(entries, blame_dates(rev), lines, set())
     at(DIR).mkdir(parents=True, exist_ok=True)
     for e in entries:
         if e.kind == "record":
@@ -537,9 +563,112 @@ def moved_table(text: str) -> tuple[str, dict[tuple, str]]:
     return (sha[1] if sha else ""), out
 
 
-def convert(main: str = "main") -> int:
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def owners(base: str, rev: str = "HEAD", path: str = LOG) -> tuple[list[int], list[int]]:
+    """Per line of `path` at `rev`: the line of `path` at `base` it is (-1 for a line `rev` added), and the added
+    lines' indices."""
+    lines = lines_of(git("show", f"{rev}:{path}"))
+    same, added, prev_b, prev_r = [-1] * len(lines), [], 0, 0
+    diff = git("diff", "--no-ext-diff", "--histogram", "-U0", base, rev, "--", path)
+    for m in HUNK.finditer(diff):
+        b, nb, r, nr = int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)
+        b0, r0 = (b if nb == 0 else b - 1), (r if nr == 0 else r - 1)  # 0-based start of each side's lines
+        for k in range(r0 - prev_r):
+            same[prev_r + k] = prev_b + k
+        added += range(r0, r0 + nr)
+        prev_b, prev_r = b0 + nb, r0 + nr
+    for k in range(len(lines) - prev_r):
+        same[prev_r + k] = prev_b + k
+    return same, added
+
+
+def written_under(rev: str, added: list[int], path: str = LOG) -> dict[int, tuple[str, int]]:
+    """For each of `added` (0-based lines of `path` at `rev`): the commit that wrote it, and its 0-based line
+    there (git blame)."""
+    if not added:
+        return {}
+    spans, start = [], added[0]
+    for a, b in zip(added, added[1:] + [None], strict=True):
+        if b != a + 1:
+            spans += ["-L", f"{start + 1},{a + 1}"]
+            start = b
+    out, sha = {}, None
+    for row in git("blame", "--line-porcelain", *spans, rev, "--", path).splitlines():
+        if m := re.match(r"^([0-9a-f]{40}) (\d+) (\d+)", row):
+            sha, orig, final = m[1], int(m[2]) - 1, int(m[3]) - 1
+            out[final] = (sha, orig)
+    return out
+
+
+def rehome(base: str, based: list[Entry], line: str, lines: set[str], rev: str = "HEAD") -> tuple[str, list[str]]:
+    """ABLATIONS.md at `rev` with every line under the entry it was written for: a line `base` has, under its
+    entry there; a line the branch (of `line`) added, under the nearest entry above it, in the commit that wrote it,
+    that is not another line's from main. Every line went to the file's tail, so the heading above an addendum
+    was whichever line's had last written there, and a merge of main interleaves: main's entries land between a
+    line's heading and its later addenda, and a line's new heading between main's entry and the rest of it.
+    Returns the text, and what moved."""
+    text = git("show", f"{rev}:{LOG}")
+    rows, entries = lines_of(text), split_log(text)
+    same, added = owners(base, rev)
+    owner = [None] * len(rows)
+    for e in entries:
+        for i in range(e.start, e.start + len(e.lines)):
+            owner[i] = e
+    by_key = {e.key: e for e in entries}
+    by_title: dict[tuple, Entry] = {}
+    for e in entries:
+        by_title.setdefault(e.key[:2], e)
+    to_base = align(based, entries)
+    from_base = {b.key: by_key[k] for k, b in to_base.items()}
+    base_owner = {}
+    for b in based:
+        for i in range(b.start, b.start + len(b.lines)):
+            base_owner[i] = b
+    home = list(owner)
+    for i, j in enumerate(same):
+        if j >= 0 and (b := base_owner.get(j)) is not None and (e := from_base.get(b.key)) is not None:
+            home[i] = e
+    splits: dict[str, list[Entry]] = {}
+    added_heads = {e.key for e in entries if same[e.start] < 0}
+
+    def now(c: Entry) -> Entry | None:  # an entry of a past version, as it is at `rev`
+        return by_key.get(c.key) or by_title.get(c.key[:2])
+
+    def foreign(e: Entry) -> bool:  # another line's entry, from main
+        return (e.kind == "record" and e.key not in added_heads
+                and named_line(e.title, lines) not in (None, line))
+
+    for i, (sha, orig) in written_under(rev, added).items():
+        if sha not in splits:
+            splits[sha] = split_log(git("show", f"{sha}:{LOG}", check=False))
+        then = splits[sha]
+        k = next((k for k, c in enumerate(then) if c.start <= orig < c.start + len(c.lines)), None)
+        if k is None or (held := now(then[k])) is None:
+            continue
+        home[i] = held  # unless an entry above it is the line's own, with only other lines' between
+        for c in reversed(then[:k + 1]):
+            if (e := now(c)) is not None and not foreign(e):
+                home[i] = e if e.kind == "record" or e is held else held
+                break
+    for e in entries:  # a heading stays its own entry's
+        home[e.start] = e
+    held: dict[tuple, list[int]] = {e.key: [] for e in entries}
+    for i, e in enumerate(home):
+        held[e.key].append(i)
+    moves = Counter((owner[i].title, home[i].title) for i in range(len(rows)) if home[i] is not owner[i]
+                    and rows[i].strip())
+    out = "".join(rows[i] for e in entries for i in [e.start] + [i for i in held[e.key] if i != e.start])
+    return out, [f"{n} line{'s' * (n > 1)} written under {b!r} moved there from under {a!r}"
+                 for (a, b), n in moves.items()]
+
+
+def convert(main: str = "main", line: str | None = None) -> int:
     """On a line's branch: merge `main` (holding the cutover) and turn the branch's ABLATIONS.md changes into
-    records. An entry the branch changed is merged three ways into its record: base is the entry at the branch's
+    records. First each line of the branch's file goes back under the entry it was written for (`rehome`), and a
+    "###" naming a line goes under that line's "##" (`reparent`). `line` names the branch's line (default: the
+    branch's name). An entry the branch changed is merged three ways into its record: base is the entry at the branch's
     merge base, or, where that lacks it (the branch had it from main), at the cutover; main's side is the record as
     main has it now. An entry in neither is a new record of the branch's line. The kept sections of ABLATIONS.md
     are merged three ways in place. The merge is left staged, for the line to look over and commit; what it cannot
@@ -557,12 +686,14 @@ def convert(main: str = "main") -> int:
 
     past = ancestor(cut, "HEAD")  # then the branch's ABLATIONS.md is the kept one, and only additions to it convert
     base = git("merge-base", "HEAD", main if past else pre).strip()
-    ours_text = git("show", f"HEAD:{LOG}")
-    ours = split_log(ours_text)
     based = split_log(git("show", f"{base}:{LOG}"))
+    branch = kebab(line or git("rev-parse", "--abbrev-ref", "HEAD").strip())
+    lines = known_lines()
+    ours_text, rehomed = rehome(base, based, branch, lines)
+    ours = split_log(ours_text)
+    reparent(ours, lines)
     before_text = git("show", f"{pre}:{LOG}")
     before = split_log(before_text)
-    branch = kebab(git("rev-parse", "--abbrev-ref", "HEAD").strip())
     if not ancestor(main, "HEAD"):
         r = subprocess.run(["git", "merge", "--no-commit", "--no-ff", main], cwd=ROOT, capture_output=True)
         if not (ROOT / git("rev-parse", "--git-path", "MERGE_HEAD").strip()).exists():
@@ -576,8 +707,8 @@ def convert(main: str = "main") -> int:
     base_to_before = {} if past else align(before, based)  # the branch's base entries in the cutover's file
     taken = {p.name for p in at(DIR).glob("*.md")}
     news = [e for e in ours if e.kind == "record" and e.key not in to_base and e.key not in to_before]
-    new_names = name_records(news, None, known_lines(), taken, default_line=branch)
-    report, unclean, written = [], [], []
+    new_names = name_records(news, None, lines, taken, default_line=branch)
+    report, unclean, written = rehomed, [], []
     placed = {}  # the branch's entry key -> the record it is now, for its links
     kept = {e.key for e in to_base.values()}
     report += [f"the branch deleted {e.title!r}; its record stays" for e in based
@@ -603,7 +734,7 @@ def convert(main: str = "main") -> int:
             name = moved.get(at_cut.key) if at_cut is not None else None  # its record, by its key at the cutover
             path = at(DIR) / name if name else None
             if path is None or not path.exists():
-                name = placed[e.key] = name_records([e], None, known_lines(), taken, default_line=branch)[e.key]
+                name = placed[e.key] = name_records([e], None, lines, taken, default_line=branch)[e.key]
                 (at(DIR) / name).write_text(record_text(e, name, status="unknown"))
                 written.append(f"{DIR}/{name}")
                 unclean.append(f"changed entry {e.title!r} has no record on {main}: wrote it whole as {name}")
@@ -661,6 +792,7 @@ def main() -> int:
     s.add_argument("--rev", default="HEAD")
     c = sub.add_parser("convert", help="on a branch: merge main and turn its ABLATIONS.md changes into records")
     c.add_argument("--main", default="main")
+    c.add_argument("--line", help="the line's name, where it is not its branch's")
     a = ap.parse_args()
     if a.cmd == "index":
         index()
@@ -671,7 +803,7 @@ def main() -> int:
     elif a.cmd == "split":
         split(a.rev)
     else:
-        return convert(a.main)
+        return convert(a.main, a.line)
     return 0
 
 
