@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: omni-scale
 arm: step-0-which-of-the-domain-token-s-routes-carries
-status: unknown
-result: unknown
+status: completed
+result: "calib's np DiD survives the paired re-check (+.058 [+.010, +.101]); m1 holds e180 under the relabel (−.005), so the timsTOF label is miscalibration; m2's domain arm is (iii) token dropout + (i) density-fitted floor/detect"
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 ---
 ### 2026-11-22 · omni-scale step 0: which of the domain token's routes carries m1's np effect · GPU route surgery, read
@@ -126,3 +126,42 @@ pub/C2+C3/qtof (n = 515):
 - **Resubmitted unchanged otherwise:** 22986 (np and e180), 22987 (pub).
 - **22959 (null beside w1-null-base) succeeded.** Its read waits for read.py, which needs all three.
 - **Q probe** (its own record): dr's domain direction is inert under intervention, so the m2 arm is provisional, (iii) plus (i), and final once this re-check reads.
+
+### 2026-11-22 · paired re-check read (22986, 22987, 22959; domroute/read.py, route.json)
+Top1 effect, m1 / kin2 (DiD m1 − kin2, 90% paired query bootstrap). Each route read is paired with its same-layout twin in the same `score` call.
+
+- **Diagnostics against the predictions.**
+  - Layout noise was predicted at a mean within ±.01 and a mean |.| of .01–.04. It is **0** on every reached cell: the twin's top1 equals W1's solo read, apart from .0025–.0045 on pub orbitrap's null-base cells and a kin2 e180 |.| of .003. So step 0's unpaired comparison was not layout-noisy for these tables; the .056 figure came from other shape families.
+  - Determinism was predicted at a max |score| below 1e-3, bitwise 0 if the captured graphs are deterministic. It is not bitwise: max |score| is 6.4e-4 (np/m1), 7.9e-4 (np/kin2), 1.1e-3 (pub/m1) and 4.2e-4 (pub/kin2). One is just over the line. No top1 changes, since the layout rows are all 0.
+  - Step 0's effects were predicted to re-read within ±.03, and they reproduce within .011 everywhere. The largest gap is np/C3 full m1, +.074 against +.063.
+- **np (pooled C2+C3, n 208; every query reached).**
+  - chem: +.024 / .000 (DiD +.024 [−.005, +.053])
+  - calib: +.038 / −.019 (DiD **+.058 [+.010, +.101]**): positive and above 0, as predicted (+.03 to +.07), so **arm (c) stays dead**.
+  - detect: +.019 / −.019 (DiD +.038 [+.010, +.067])
+  - full: +.053 / +.010 (DiD +.043 [.000, +.087])
+  - null: +.053 / −.034 (DiD +.087 [+.039, +.130]). m1 is above +.03, as predicted.
+  - R's share of m1's effect: calib .024 of .038, detect .038 of .019, full .038 of .053, null .048 of .053. Most of it, as predicted.
+  - By cell: np/C3 (n 95) carries most of it (full +.074 [+.032, +.116]). np/C2 (n 113) moves the same way at about half that (full +.035 [−.018, +.089]). np/C1 (n 40) is flat to negative: calib −.025, detect −.05, intervals ±.1.
+- **pub qtof (pooled C2+C3, n 526).**
+  - full: −.025 / .000 (DiD −.025 [−.051, +.004]).
+  - null: −.030 / −.019. m1 is negative, as predicted.
+  - calib: −.019 / −.004; chem: −.008 / +.006; detect: −.002 / +.015.
+  - By cell: C2 qtof (n 337) full −.024 / +.006, C3 qtof (n 189) full −.027 / −.011, C1 qtof (n 53) full −.038 / −.038.
+- **e180 (pooled C2+C3, n 628; C2 517, C3 111). The predictions here were wrong for the routes.**
+  - Predicted for m1: chem −.02, calib −.02, detect −.01, full −.04, with kin2 about −.01 under every route.
+  - Observed, m1 / kin2:
+    - chem +.005 / +.006
+    - calib −.006 / −.048
+    - detect −.006 / −.008
+    - full −.005 [−.027, +.016] / −.035
+  - **So m1 keeps e180 within ±.01 under the full relabel** while gaining +.053 on np. By the registered rule, the timsTOF label is **miscalibration, not a chemistry prior** for m1. kin2's label does carry e180 (calib −.048, full −.035).
+  - Null (predicted C2 −.03 / −.01, C3 −.04 / −.01):
+    - C2: −.039 / −.079
+    - C3: −.054 / −.054
+    - pooled: −.041 [−.070, −.014] / −.075
+  - m1's null cost is about as predicted; kin2's is far larger than predicted. The untrained null token costs e180 in both models, which relabelling to row 7 does not. That points to the null token being out of distribution, not to the domain information it removes.
+- **Decision: m2's domain arm is final as (iii) + (i).** Token dropout at .5 makes a domain-free reading in-distribution. Floor and detection are fitted to spectrum density, not domain.
+  - The re-check kills the alternative: the calib-only route carries m1's np effect without layout noise.
+  - e180 holding under the relabel says a domain-free timsTOF reading need not cost e180.
+  - Today's null token does cost e180 (−.041), so m2's reads must check e180 on its trained null reading. Registered for m2: e180 C2+C3 null-reading top1 within ±.015 of its labelled reading. np C2+C3 null-reading against labelled: +.02 to +.06.
+- **Caveats.** One checkpoint per model and one relabel realisation. The np cells are small (95–208), and np/C1 runs the other way at n 40.
