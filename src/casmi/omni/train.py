@@ -90,6 +90,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -303,6 +304,12 @@ class OConfig(KConfig):
     # steps had also trained less).
     warm_lr_mult: float = 0.0
     warm_lr_warmup: int = 100
+    # Parameters (comma-separated names, `OmniModel.named_parameters`') trained at `fast_lr_mult` times the rate they
+    # would have, in AdamW groups of their own (no weight decay: none is a Linear weight). The arm the scalar audit
+    # proposed (ABLATIONS 2026-11-21): E's acquisition scalars still moving at the allowed rate at the end of
+    # omni-kin2 and m1 (log_t_domain, floor, log_detect) are LR-limited. "": none.
+    fast_params: str = ""
+    fast_lr_mult: float = 10.0
     # The decay of both schedules (the run's, `lr_at`; the warm start's, `warm_lr_scale`): "cosine" over every step
     # after the warm-up, or "wsd" (warmup-stable-decay): each rate held at its peak until the last `decay_share` of
     # the steps, then 1 - sqrt of their elapsed share down to its floor. A WSD run's checkpoints before the decay are
@@ -373,6 +380,8 @@ class OConfig(KConfig):
             raise ValueError(f"schedule in {SCHEDULES}; decay_share in (0, 1]")
         if self.warm_lr_mult and not self.init:
             raise ValueError("warm_lr_mult schedules what --init loads: give --init")
+        if self.fast_params and self.fast_lr_mult <= 0:
+            raise ValueError("fast_lr_mult is a positive factor")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
             raise ValueError("fast_reads is a share in [0, 1), with the query read layout")
         if self.arm not in ("full", "mle"):
@@ -575,16 +584,25 @@ def decay_steps(cfg: OConfig) -> int:
     return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
 
 
-def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None) -> dict[str, list[torch.optim.Optimizer]]:
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None,
+                    fast: dict[str, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
     """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
     `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
-    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`)."""
-    warm, lr_scale = set(), None
+    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`). `fast`: parameter name -> a factor on
+    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own."""
+    warm, lr_scale = set(), {}
+    hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
     if kin is not None:
         warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
-        hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
         lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
-    opts = net.optimizers(tcfg, lr_scale)
+    named = dict(net.named_parameters())
+    for name, k in (fast or {}).items():
+        if name not in named:
+            raise ValueError(f"fast parameter {name!r} is not one of the network's")
+        if id(named[name]) in hidden:
+            raise ValueError(f"fast parameter {name!r} is a NorMuon matrix: its updates are orthogonalised, not scaled")
+        lr_scale[id(named[name])] = lr_scale.get(id(named[name]), 1.0) * k
+    opts = net.optimizers(tcfg, lr_scale or None)
     for opt in (o for os in opts.values() for o in os):
         for g in opt.param_groups:
             ids = {id(p) for p in g["params"]}
@@ -662,27 +680,147 @@ TOTALS_REDUCE = {f"{m}_cap_{k}": k for m in CAPPED for k in CAP_EXTREMES} | {"lo
 class Totals:
     """A log window's totals (`TOTALS`), float64 on the device (`t`): `fold` adds a step's, in place (a CUDA graph
     captures it), `take` reads and restarts them (each reduction's identity: 0 for a sum, -inf for a max, inf for a
-    min)."""
+    min). With `norms` (`GradNorms`), each step's pre-clip gradient norms too, one row a step (`record`, in place:
+    a ring of `cap` rows, so a window longer than `cap` keeps its last `cap`), read with the totals (`take_all`)."""
 
-    def __init__(self, device: torch.device | str):
+    def __init__(self, device: torch.device | str, norms: GradNorms | None = None, cap: int = 0):
         start = {"max": -math.inf, "min": math.inf}
         self.init = torch.tensor([start.get(TOTALS_REDUCE.get(k), 0.0) for k in TOTALS], dtype=torch.float64,
                                  device=device)
         self.t = self.init.clone()
         self.is_max, self.is_min = (torch.tensor([TOTALS_REDUCE.get(k) == r for k in TOTALS], device=device)
                                     for r in ("max", "min"))
+        if norms is not None and cap < 1:
+            raise ValueError("per-step norms need a ring of at least one row")
+        self.norms, self.cap = norms, cap
+        self.rows = torch.zeros((cap, len(norms.cols) if norms else 0), dtype=torch.float32, device=device)
+        self.n = torch.zeros((), dtype=torch.int64, device=device)
 
     def fold(self, now: torch.Tensor) -> None:
         t = self.t
         t.copy_(torch.where(self.is_max, torch.maximum(t, now), torch.where(self.is_min, torch.minimum(t, now), t + now)))
 
+    def record(self, row: torch.Tensor) -> None:
+        """A step's norms (`GradNorms.cols`) as the window's next row."""
+        self.rows.index_copy_(0, torch.remainder(self.n, self.cap).view(1), row.view(1, -1).float())
+        self.n.add_(1)
+
     def reset(self) -> None:
         self.t.copy_(self.init)
+        self.n.zero_()
+
+    def take_all(self) -> tuple[dict[str, float], np.ndarray]:
+        """The window's totals and its steps' norm rows, in step order (the last `cap` of a longer window)."""
+        tot = dict(zip(TOTALS, self.t.tolist(), strict=True))  # synchronises
+        n = int(self.n)
+        rows = self.rows.cpu().numpy()
+        rows = np.roll(rows, -(n % self.cap), axis=0) if n > self.cap else rows[:n].copy()
+        self.reset()
+        return tot, rows
 
     def take(self) -> dict[str, float]:
-        tot = dict(zip(TOTALS, self.t.tolist(), strict=True))  # synchronises
-        self.reset()
-        return tot
+        return self.take_all()[0]
+
+
+def grad_group(name: str) -> str:
+    """A parameter's module for the per-step gradient norms (`GradNorms`): its path to a numbered block of a
+    `layers` or `blocks` list (each transformer block on its own), else to depth two, three in S's encoder."""
+    parts = name.split(".")
+    for i in range(1, len(parts) - 1):
+        if parts[i].isdigit() and parts[i - 1] in ("layers", "blocks"):
+            return ".".join(parts[: i + 1])
+    return ".".join(parts[:3] if len(parts) > 3 and parts[1] == "encoder" else parts[:2])
+
+
+class GradNorms(NamedTuple):
+    """What a step's norm row holds (`cols`): per parameter set its pre-clip gradient norm (`set/<name>`, what the
+    clip reads), then per module (`grad_group`) its gradient's norm (`mod/<group>`), over every trained parameter.
+    A set a step does not train, and the modules only it holds, read NaN that step. `group`: per parameter (by id)
+    its module's column."""
+
+    cols: tuple[str, ...]
+    group: dict[int, int]
+
+    @classmethod
+    def of(cls, net: nn.Module, param_sets: dict) -> GradNorms:
+        trained = {id(p) for ps in param_sets.values() for p in ps.params}
+        names = [(id(p), grad_group(n)) for n, p in net.named_parameters() if id(p) in trained]
+        mods = list(dict.fromkeys(g for _, g in names))
+        cols = (*(f"set/{k}" for k in param_sets), *(f"mod/{g}" for g in mods))
+        at = {c: i for i, c in enumerate(cols)}
+        return cls(cols, {i: at[f"mod/{g}"] for i, g in names})
+
+
+NORMS = "grad_norms.f32"  # a run's per-step norm rows (`open_norms`)
+
+
+def open_norms(out: Path, cols: tuple[str, ...]):
+    """The run's per-step norms file, for appending: float32 rows (step, *cols), the columns in grad_norms.json
+    (a resumed run's must be the same)."""
+    head, cols = out / "grad_norms.json", ["step", *cols]
+    if head.exists():
+        if json.loads(head.read_text())["cols"] != cols:
+            raise ValueError(f"{head} records other norm columns than this run's")
+    else:
+        head.write_text(json.dumps({"cols": cols, "dtype": "float32", "rows": NORMS}, indent=1) + "\n")
+    return (out / NORMS).open("ab")
+
+
+def read_norms(out: Path) -> tuple[np.ndarray, np.ndarray, tuple[str, ...]]:
+    """A run's per-step norms (`open_norms`): steps, rows, columns."""
+    cols = json.loads((out / "grad_norms.json").read_text())["cols"]
+    a = np.fromfile(out / NORMS, np.float32).reshape(-1, len(cols))
+    return a[:, 0].astype(np.int64), a[:, 1:], tuple(cols[1:])
+
+
+def truncate_norms(path: Path, upto: int) -> None:
+    """Drops the rows of steps from `upto` on (a resumed run redoes them; a step's row is step + 1's log)."""
+    if path.exists():
+        cols = len(json.loads((path.parent / "grad_norms.json").read_text())["cols"])
+        a = np.fromfile(path, np.float32).reshape(-1, cols)
+        a[a[:, 0] < upto].tofile(path)
+
+
+def summarise_norms(out: Path, window: int) -> dict:
+    """The run's per-step norms summarised (`norm_summary`, in grad_norms_summary.json); the result keeps per set
+    its max, largest ratio to its window's median, and spike count."""
+    full = norm_summary(*read_norms(out), window=window)
+    (out / "grad_norms_summary.json").write_text(json.dumps(full, indent=1) + "\n")
+    return {c: {k: full[c][k] for k in ("median", "max", "max_ratio", "spikes", "nonfinite")} for c in full
+            if c.startswith("set/")}
+
+
+def norm_summary(steps: np.ndarray, rows: np.ndarray, cols: tuple[str, ...], *, window: int, spike: float = 5.0,
+                 top: int = 5) -> dict:
+    """Per column (`GradNorms.cols`) of a run's per-step norms (`rows`, one a step of `steps`; NaN where the step
+    did not train it, inf where its norm was not finite): the finite norms' mean, median and max, the count of
+    non-finite ones, the `top` largest steps (step, norm), and the spikes: steps over `spike` x the median of their
+    log window (`window` steps, by step // window), and every non-finite step, with the largest ratio
+    (None where some ratio is unbounded: a non-finite norm, or a nonzero one over a window's median of 0)."""
+    out = {}
+    win = steps // window
+    for j, c in enumerate(cols):
+        x = rows[:, j].astype(np.float64)
+        ok = ~np.isnan(x)
+        if not ok.any():
+            continue
+        s, v, w = steps[ok], x[ok], win[ok]
+        fin = np.isfinite(v)
+        _, inv = np.unique(w, return_inverse=True)
+        med = np.array([np.median(v[(inv == k)]) for k in range(inv.max() + 1)])[inv]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(med > 0, v / med, np.where(v > 0, np.inf, 1.0))
+        over = (ratio > spike) | ~fin
+        order = np.argsort(-np.where(fin, v, np.finfo(np.float64).max), kind="stable")[:top]
+        r = ratio[np.isfinite(ratio)]
+        out[c] = {"n": int(ok.sum()), "nonfinite": int((~fin).sum()),
+                  "mean": float(v[fin].mean()) if fin.any() else None,
+                  "median": float(np.median(v[fin])) if fin.any() else None,
+                  "max": float(v[fin].max()) if fin.any() else None,
+                  "top": [[int(s[i]), float(v[i]) if fin[i] else "inf"] for i in order], "spikes": int(over.sum()),
+                  "spike_steps": [int(t) for t in s[over][:top]],
+                  "max_ratio": float(r.max()) if len(r) and np.isfinite(ratio).all() else None}
+    return out
 
 
 def cap_record(tot: dict[str, float]) -> dict[str, float]:
@@ -741,7 +879,7 @@ class OmniStep(GraphedStep):
     no likelihood term) over `nll_per`."""
 
     def __init__(self, fwd, sets: list[tuple[str, list, list]], emas: list[EMA], batch: StaticBatch, nll_per: float,
-                 units_per: float, alpha: torch.Tensor, qce_weight: float = 1.0, totals: Totals | None = None,
+                 units_per: float, alpha: torch.Tensor, *, qce_weight: float = 1.0, totals: Totals | None = None,
                  pool=lambda: None, max_grad_norm: float = 1.0, warmup: int = 3,
                  gauge_weight: torch.Tensor | None = None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, warmup, pool)
@@ -753,6 +891,40 @@ class OmniStep(GraphedStep):
         dev = alpha.device
         self.totals = Totals(dev) if totals is None else totals
         self.no_cap = cap_empty(dev)  # a capped quantity the step does not report (`cap_stats` of no entries)
+        nm = self.totals.norms
+        if nm is not None:  # the norm row's layout (`GradNorms`): NaN where this step trains nothing
+            at = {c: i for i, c in enumerate(nm.cols)}
+            self.norm_sets = torch.tensor([at[f"set/{k}"] for k, _, ps in sets if ps], device=dev)
+            base = torch.full((len(nm.cols),), math.nan, device=dev)
+            base[self.norm_sets] = 0
+            for _, _, ps in sets:
+                base[[nm.group[id(q)] for q in ps]] = 0
+            self.norm_base = base
+            self.norm_idx: dict[tuple, torch.Tensor] = {}  # per (set, which of its parameters have gradients)
+
+    def _clip(self, name: str, params: list) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Clips the set's gradients to `max_grad_norm` (`clip_grad_norm_`'s ops, so its result bit for bit):
+        their pre-clip norm, and with per-step norms the squares of its parameters' norms summed into their
+        modules' columns."""
+        have = tuple(q.grad is not None for q in params)
+        grads = [q.grad for q in params if q.grad is not None]
+        if not grads:
+            return torch.zeros((), device=self.alpha.device), None
+        if len({(g.device, g.dtype) for g in grads}) > 1:
+            raise ValueError(f"set {name}'s gradients mix devices or dtypes: clip_grad_norm_ would group them")
+        per = torch._foreach_norm(grads)
+        total = torch.linalg.vector_norm(torch.stack(per))
+        torch.nn.utils.clip_grads_with_norm_(params, self.max_grad_norm, total, foreach=True)
+        nm = self.totals.norms
+        if nm is None:
+            return total, None
+        if (name, have) not in self.norm_idx:  # an eager call's (warm-up): a capture makes no host tensors
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError(f"set {name}'s gradients changed at capture: warm the step first")
+            self.norm_idx[name, have] = torch.tensor([nm.group[id(q)] for q, h in zip(params, have, strict=True) if h],
+                                                     device=total.device)
+        sq = torch.zeros(len(nm.cols), device=total.device)
+        return total, sq.index_add_(0, self.norm_idx[name, have], torch.stack(per).float().square())
 
     def _prepare(self) -> None:
         for opt in self.opts:
@@ -773,8 +945,15 @@ class OmniStep(GraphedStep):
         with torch.profiler.record_function(f"{SCOPE}backward"):
             loss.backward()
         with torch.no_grad(), torch.profiler.record_function(f"{SCOPE}optimiser"):
-            norms = {name: torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm, foreach=True) if params else zero
-                     for name, _, params in self.sets}
+            clipped = {name: self._clip(name, params) if params else (zero, None) for name, _, params in self.sets}
+            norms = {name: n for name, (n, _) in clipped.items()}
+            if self.totals.norms is not None:
+                # NaN is "not trained": a non-finite norm is recorded as inf (the run is killed for it after).
+                inf = lambda x: torch.where(torch.isnan(x), math.inf, x)  # noqa: E731
+                sq = [q for _, q in clipped.values() if q is not None]
+                row = self.norm_base + inf(torch.stack(sq).sum(0).sqrt()) if sq else self.norm_base.clone()
+                at = inf(torch.stack([norms[name] for name, _, ps in self.sets if ps]).float())
+                self.totals.record(row.index_copy_(0, self.norm_sets, at))
             for opt in self.opts:
                 opt.step()
             for ema in self.emas:
@@ -799,7 +978,7 @@ class GradCosine(GraphedStep):
     """The cosine between the NLL's and the matching loss's (CE + qce_weight QCE) gradients on the core
     parameters, on a batch, without a step (`cos`: cosine, |g_nll|, |g_match|), as rung 1's."""
 
-    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float,
+    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float, *,
                  qce_weight: float = 1.0, pool=lambda: None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, 2, pool)
         self.nll_terms = nll_terms
@@ -1519,7 +1698,9 @@ class Run:
         self.param_sets = self.net.param_sets()  # in checkpoint order (core first, prior last: rung 1's)
         if self.init is not None and cfg.warm_lr_mult:
             self.init["lr"] = kinetics_lr(Path(cfg.init))
-        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None)
+        fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
+        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
+                                        fast)
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
@@ -1539,7 +1720,8 @@ class Run:
         units = info.get("units", {})
         per_epoch = units["counts"]["units"] / units["epochs"] if units else 0
         self.unit_epochs = np.cumsum(self.counts["units"]) / per_epoch if per_epoch else None
-        self.totals = Totals(device)
+        self.norms = GradNorms.of(self.net, self.param_sets)
+        self.totals = Totals(device, self.norms, cfg.log_every)  # a window is log_every steps at most
         self.graphs: dict[tuple, tuple] = {}
         handle = torch.cuda.graph_pool_handle()
         self.pool = lambda: handle
@@ -1570,10 +1752,12 @@ class Run:
             fwd = compile_counted(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
-            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha, cfg.qce_weight,
-                            self.totals, self.pool, gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
-            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch, cfg.qce_weight,
-                               self.pool, nll_terms(cfg)) if shape.units and cfg.diag_every else None)
+            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
+                            qce_weight=cfg.qce_weight, totals=self.totals, pool=self.pool,
+                            gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
+            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch,
+                               qce_weight=cfg.qce_weight, pool=self.pool, nll_terms=nll_terms(cfg))
+                    if shape.units and cfg.diag_every else None)
             self.graphs[key] = (step, diag)
         return self.graphs[key]
 
@@ -1692,7 +1876,8 @@ class Run:
               closes: frozenset[int] = frozenset()) -> None:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
         the phase's end, where a gradient cosine was taken, and after each step count in `closes`: the reads, so a
-        checkpoint there leaves no window's totals unread) `on_log(step, record, totals)`; after every step
+        checkpoint there leaves no window's totals unread) `on_log(step, record, totals, (idle, wall), norms)`,
+        `norms` the window's steps' rows (`Totals.take_all`: steps step + 1 - len(norms) .. step); after every step
         `on_step(step)`, which may raise to stop."""
         cfg, plan = self.cfg, self.inp.plan
         shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
@@ -1731,7 +1916,7 @@ class Run:
                 marks[n_marked][1].record()
                 n_marked += 1
             if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None or step + 1 in closes:
-                tot = self.totals.take()  # synchronises
+                tot, norms = self.totals.take_all()  # synchronises
                 wall, wait = time.monotonic() - t_log, loader.take()
                 t_log = time.monotonic()
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
@@ -1749,6 +1934,9 @@ class Run:
                        "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"],
                        "instances_per_s": inst / max(wall, 1e-9), "nll_epochs": float(self.nll_epochs[step]),
                        "first_window": step + 1 - start <= cfg.log_every} | cap_record(tot)
+                for j, col in enumerate(self.norms.cols[:len(self.param_sets)]):  # the window's largest pre-clip norms
+                    if len(norms) and not np.isnan(norms[:, j]).all():
+                        rec[f"{col.removeprefix('set/')}_grad_norm_max"] = float(np.nanmax(norms[:, j]))
                 inst = 0
                 if with_rank:  # C1: ce and train_top1 are what training ranks (donor-centred under donor matching)
                     # The units' truth cells' NLL per spectrum (with group units part of the likelihood).
@@ -1763,7 +1951,7 @@ class Run:
                                 "gauge_weight": float(self.gauge_weight)}
                 if cos is not None:
                     rec |= dict(zip(("grad_cos", "grad_nll", "grad_ce"), cos, strict=True))  # rung 1's keys
-                on_log(step, rec, tot, (max(wall - busy, 0.0), wall))
+                on_log(step, rec, tot, (max(wall - busy, 0.0), wall), norms)
                 t_log = time.monotonic()
             if on_step is not None and on_step(step):
                 t_log = time.monotonic()
@@ -1860,7 +2048,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
              "cull": json.loads(json.dumps(CULL_STATE)), "gauge_weight": None}
     progress = [0]
     last_full: dict = {}  # the last full read (`fit_prior` reads it)
-    reads_log = train_log = board = None
+    reads_log = train_log = board = norms_log = None
     try:
         run = Run(cfg, inp, device, stored)
         if cfg.resume:  # before any capture: every tensor a graph reads is loaded in place
@@ -1877,11 +2065,13 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                 run.gauge_sized = True
             for name in ("log.jsonl", "reads.jsonl"):
                 truncate_jsonl(out / name, state["step"])
+            truncate_norms(out / NORMS, state["step"])
             log(f"resumed at step {state['step']}")
         elif run.init:
             log(f"init: {json.dumps(run.init | {'dropped': len(run.init['dropped'])})}")
         progress[0] = state["step"]
         reads_log, train_log = (out / "reads.jsonl").open("a"), (out / "log.jsonl").open("a")
+        norms_log = open_norms(out, run.norms.cols)
         board = OmniBoard(out)
         run.alpha.fill_(cfg.alphas[state["alpha_i"]])
         read_at, full_reads = set(cfg.read_steps()), cfg.full_reads()
@@ -1973,9 +2163,12 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
             save_live(step)
             return summ
 
-        def on_log(step, rec, tot, idle_wall):
+        def on_log(step, rec, tot, idle_wall, norms):
             if not rec.pop("first_window"):  # a loader's first window is its startup (workers, cold pages)
                 waits.append((step, *idle_wall))
+            ids = np.arange(step + 1 - len(norms), step + 1, dtype=np.float32)
+            norms_log.write(np.column_stack([ids, norms]).astype(np.float32).tobytes())
+            norms_log.flush()
             for k in ("edge_overflow", "hit_overflow"):
                 state[k] += int(tot[k])
             train_log.write(json.dumps(rec) + "\n")
@@ -2075,10 +2268,12 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         result["gauge_weight"] = state.get("gauge_weight")
         result["seconds"] = time.monotonic() - t_start
         result["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
-        (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
-        for f in (reads_log, train_log, board):
+        for f in (reads_log, train_log, board, norms_log):
             if f is not None:
                 f.close()
+        if (out / NORMS).exists():
+            result["grad_norms"] = summarise_norms(out, cfg.log_every)
+        (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     log(json.dumps(result))
     return result
 
@@ -2434,7 +2629,7 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
             sets = step_sets(run.param_sets, run.opt_sets, shapes[b])
             steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits), sets, [run.emas[s] for s, _, _ in sets],
                                 StaticBatch(shapes[b], run.device), plan.nll_per_batch, plan.units_per_batch,
-                                run.alpha, cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
+                                run.alpha, qce_weight=cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
         return steps[b]
 
     batches = list(odata.OmniStepBatches(plan, run.collates(shapes), start, stop, with_rank))
@@ -2771,7 +2966,7 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
         seconds["prewarm"] = lap()  # compile and the warm-up calls; each graph captures in its first step
         warm["compile"] = compile_record()
         windows = []
-        run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw: windows.append(rec))
+        run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw, norms: windows.append(rec))
         seconds["steps"] = lap()
     out = {"ladder": cfg.name, "phase": phase, "stored_steps": stored is not None, "steps": [start, stop], "windows": windows,
            "steady": steady(windows),
