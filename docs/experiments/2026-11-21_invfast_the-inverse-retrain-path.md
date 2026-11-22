@@ -136,3 +136,13 @@ adjacent windows) normalises for the card's other load.
 - Prediction (anon): cgroup anon minus the main process's about 0 under the 64d4ba0c fix, so the 5 GiB of "GPU-side
   host anon" in 22764 was the pre-fix store concatenation. Main-process anon peak about 5 GiB, as S1-A's.
 - The sync-debug and native py-spy arms run only if blocking fails: they name the wait to fix in the collator.
+
+## 2026-11-22 (later): selection evaluates raw and EMA at every evaluated epoch (850bc74c); chain on snapshot 9159bc384b9b
+- Correction to the section above: epoch selection now also evaluates the raw weights, and ema_eval_epochs are
+  selected too (lead, from inverse5's check). Each evaluation keeps raw-step*.pt and ema-step*.pt, and best.pt is the
+  best of all of them. A 7-epoch arm therefore writes about 2.1 GB of candidates and runs about 7 more evals than
+  S1-A. The mode without ema_selection_epochs is unchanged (reviewed).
+- Snapshot 9159bc384b9b is built from branch invfast-sel c4618e2f: S1-A's code (2e271c19) plus this commit only, so
+  training stays S1-A's. Jobs: b0 22973, b1 22974, S1-P 22975, S1-APF 22976 (held), W2/W8/NC/MP 22977-22980.
+- Known limits, unchanged: the cull-reach guard refuses 8+ evaluations at cull_warmup + cull_patience = 8. If
+  keep_best writes best.pt and the job crashes before last.pt is saved, the resume refuses.
