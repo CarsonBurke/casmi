@@ -1,0 +1,307 @@
+"""Build clean forward and held-fold W1 readout features for a signed donor shortlist."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import tempfile
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi import rank, receipt, usage
+from casmi.cache import locked
+from casmi.checkpoint import save_atomic
+from casmi.config import apply_overrides
+from casmi.cuda_graph import use_expandable_segments
+from casmi.eval.report import TRAIN_POOLS, query_weights, truth_popularity
+from casmi.forward import predict, refit
+from casmi.forward.readout import PeakCache
+from casmi.forward.readout_fit import fit_oof
+from casmi.forward.train import TrainConfig
+from casmi.molstore import MolStore, mol_cache
+from casmi.spectra import SpectrumStore
+from scripts.bench.incumbent_blocks import save_block
+from scripts.bench.refit_rank_data import DRAWINGS, KEYS, output, read_manifest, require_file
+
+SCORE_FILES = ("forward.parquet", "readout.parquet", "readout-model.pt", "readout-fit.parquet")
+WARM_FILES = ("mol-rows.npy", "labels.parquet", "query-weights.parquet")
+
+
+@dataclass(frozen=True)
+class Donors:
+    binding: dict
+    freeze: dict
+    candidates: pl.DataFrame
+    queries: pl.DataFrame
+    folds: pl.DataFrame
+    pool: Path
+    ranked: Path
+    ranked_receipt: dict
+
+    @classmethod
+    def open(cls, work: Path) -> Donors:
+        donor, guided, fitted = work / "freeze", work / "guide", work / "fit-guided"
+        inputs = read_manifest(donor / "manifest.json")
+        folds = output(donor, "fold-map.parquet")
+        roster = output(fitted, "shortlist.parquet")
+        binding = {"donors": receipt.file_digest(donor / "manifest.json"), "folds": receipt.file_digest(folds),
+                   "roster": receipt.file_digest(roster)}
+        guide = read_manifest(guided / "manifest.json")
+        stage1 = read_manifest(fitted / "manifest.json")
+        if any(info.get(name) != binding[name] for name in ("donors", "folds") for info in (stage1, guide)):
+            raise ValueError("the forward shortlist does not bind the guided donor folds")
+        pool_digest = guide["outputs"]["pool.parquet"]
+        if stage1["inputs"]["pool"] != pool_digest:
+            raise ValueError("forward labels and stage-one shortlist used different guided pools")
+        pool = guided / "pool.parquet"
+        queries = pl.read_parquet(output(donor, "queries.parquet"))
+        map_ = rank.read_fold_map(folds)
+        if not queries["qid"].sort().equals(map_["qid"]):
+            raise ValueError("the frozen donor queries and assigned folds differ")
+        candidates = pl.read_parquet(roster, columns=list(DRAWINGS))
+        if (not candidates.height or candidates.select(*KEYS).n_unique() != candidates.height
+                or not candidates["qid"].is_sorted() or any(candidates[k].null_count() for k in DRAWINGS)):
+            raise ValueError("forward shortlist must contain unique, complete, physically ordered donor rows")
+        rank.folds_of(candidates["qid"].to_numpy(), map_, 5)
+        return cls(binding, inputs, candidates, queries, map_, pool, fitted / "ranked.parquet", stage1)
+
+    def labels_and_weights(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        path = require_file(self.ranked, self.ranked_receipt["outputs"]["ranked.parquet"])
+        ranked = (pl.scan_parquet(path).select(*KEYS, "is_true", "fold")
+                  .join(self.candidates.select(*KEYS).lazy(), on=KEYS, how="semi").collect(engine="streaming"))
+        labels = self.candidates.select(*KEYS).join(ranked, on=KEYS, how="left", validate="1:1", maintain_order="left")
+        expected = pl.Series("fold", rank.folds_of(labels["qid"].to_numpy(), self.folds, 5).astype(np.int8))
+        if labels["is_true"].null_count() or not labels["fold"].equals(expected):
+            raise ValueError("stage-one truth labels or fold assignments do not align to the shortlist")
+        cols = rank.prior_score().meta.root_names()
+        pool = require_file(self.pool, self.ranked_receipt["inputs"]["pool"])
+        true = (pl.scan_parquet(pool).filter(pl.col("is_true")).select("qid", "is_true", *cols)
+                .collect(engine="streaming"))
+        return labels, query_weights(self.queries, truth_popularity(true), pools=TRAIN_POOLS)
+
+    def acquisitions(self, spectra: SpectrumStore) -> dict:
+        q = self.queries.join(self.candidates.select("qid").unique(), on="qid", how="semi")
+        specs = q.select("qid", "mol_id", "spectra").explode("spectra", empty_as_null=False)
+        ids = specs["spectra"]
+        if (ids.null_count() or ids.min() < 0 or ids.max() >= len(spectra) or ids.n_unique() != len(ids)
+                or not np.array_equal(spectra.mol_id[ids.to_numpy()], specs["mol_id"].to_numpy())):
+            raise ValueError("donor bags do not match bound physical spectrum ordinals and owners")
+        return dict(q.select("qid", "spectra").iter_rows())
+
+
+def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -> tuple[Path, dict]:
+    fit = refit.PreparedFit.open(prepared)
+    donor_inputs = donors.freeze["inputs"]
+    if (fit.data != data or fit.manifest["corpus_meta"] != donor_inputs["spectra"]
+            or fit.manifest["guard"]["series-guard/v2/manifest.json"] != donor_inputs["series_manifest"]
+            or fit.manifest["guard"]["series-guard/weights-v3/report.json"] != donor_inputs["series_supplement"]
+            or fit.manifest["zenodo"]["descriptor"] != donor_inputs["embargo"]):
+        raise ValueError("the guarded forward fit and donor freeze do not share the same corpus and vetoes")
+    last, best = run / "last.pt", run / "best.pt"
+    completed = torch.load(last, map_location="cpu", weights_only=False)
+    selection = torch.load(best, map_location="cpu", weights_only=False)
+    if completed.get("split_binding") != selection.get("split_binding"):
+        raise ValueError("last and selected forward checkpoints use different guarded inputs")
+    for record in (completed, selection):
+        fit.require_checkpoint(record, prepared)
+        cfg = record["config"]
+        if cfg.get("init") or cfg.get("fit_lib") or cfg.get("ranking_manifest") or cfg["architecture"] != "graph":
+            raise ValueError("the forward checkpoint has inherited weights or used a different selection")
+    if (completed["status"] not in ("culled", "completed")
+            or selection["selection_metric"] != "val_ll"
+            or selection["step"] > completed["step"]
+            or selection["selection_value"] != completed["best"]):
+        raise ValueError("the forward refit has not published its terminal, guard-selected best checkpoint")
+    return best, {"checkpoint": receipt.file_digest(best), "terminal": receipt.file_digest(last),
+                  "guarded_fit": fit.binding["guarded_forward"], "selected_step": selection["step"]}
+
+
+def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
+                 workers: int, max_bytes: int) -> dict:
+    out.mkdir()
+    (out / "blocks").mkdir()
+    queries = donors.acquisitions(spectra)
+    cands = donors.candidates.select(*DRAWINGS)
+    qids = predict.validate_inputs(cands, queries, spectra)
+    host = predict._host_binding(cands, qids, queries, spectra)
+    plan, loader = predict.host_inputs(out, cands, qids, queries, spectra, cfg, records, workers)
+    np.savez(out / "plan.npz", offsets=plan.offsets, acquisitions=plan.acquisitions, supported=plan.supported)
+    block_bytes = 0 if plan.shape is None else plan.shape.layout()[1]
+    limit = min(max_bytes, shutil.disk_usage(out).free)
+    lower_bound = 0 if plan.shape is None else block_bytes * len(loader.dataset.parts)
+    if lower_bound > limit:
+        raise ValueError(f"forward pack needs at least {lower_bound:,} bytes; scratch cap is {limit:,}")
+    blocks, stored, covered = [], 0, 0
+    for i, batch in enumerate(loader):
+        if stored + block_bytes > limit:
+            raise ValueError(f"forward pack exceeded the {limit:,}-byte scratch budget")
+        batch = {"buf": batch["buf"], "base": batch["base"],
+                 "spectrum_position": batch["spectrum_position"], "n_spectra": int(batch["n_spectra"])}
+        path = out / "blocks" / f"{i:06d}.pt"
+        record = save_block(batch, path) | {"ctime_ns": path.stat().st_ctime_ns}
+        blocks.append(record)
+        stored += record["bytes"]
+        if stored > limit:
+            raise ValueError(f"forward pack exceeded the {limit:,}-byte scratch budget")
+        covered += batch["n_spectra"]
+    if covered != int(plan.acquisitions.sum()):
+        raise ValueError("forward packing lost candidate acquisitions")
+    meta = {"format": 1, "host": host, "shape": asdict(plan.shape) if plan.shape else None,
+            "recipe": predict.host_recipe(cfg), "spectrum_rows": len(spectra), "blocks": blocks,
+            "query_acquisitions": plan.query_acquisitions,
+            "outputs": {n: receipt.file_digest(out / n) for n in (*predict.HOST_TABLES, "plan.npz")}}
+    receipt.write(out / "manifest.json", meta)
+    return {"staged": receipt.file_digest(out / "manifest.json"), "blocks": len(blocks),
+            "bytes": stored, "apparent_minimum_bytes": lower_bound, "packed_acquisitions": covered}
+
+
+def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, max_bytes: int) -> dict:
+    labels, weights = donors.labels_and_weights()
+    labels.write_parquet(out / "labels.parquet")
+    weights.write_parquet(out / "query-weights.parquet")
+    cache = mol_cache(data / "cache")
+    rows = cache.rows(donors.candidates["smiles"], workers=workers, chunk=256)
+    np.save(out / "mol-rows.npy", rows)
+    fit = refit.PreparedFit.open(prepared)
+    if fit.data != data or fit.manifest["corpus_meta"] != donors.freeze["inputs"]["spectra"]:
+        raise ValueError("the packed forward input must share the signed corpus with its guarded fit")
+    cfg = TrainConfig()
+    apply_overrides(cfg, fit.manifest["recipe"])
+    packed = stage_native(donors, SpectrumStore(data / "corpus/spectra_store"), cfg, (MolStore(cache), rows),
+                          out / "native", min(workers, 4), max_bytes)
+    return {"cache_recipe": cache.root.name, "cache_generation": cache.generation(),
+            "outputs": {name: receipt.file_digest(out / name) for name in WARM_FILES}, "rows": len(rows),
+            "native": packed, "guarded_fit": fit.binding["guarded_forward"]}
+
+
+def require_warm(donors: Donors, warm_dir: Path) -> dict:
+    preparation = read_manifest(warm_dir / "manifest.json")
+    if any(preparation[k] != v for k, v in donors.binding.items()):
+        raise ValueError("the forward CPU preparation used a different donor shortlist")
+    return preparation
+
+
+def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run: Path, out: Path, workers: int) -> dict:
+    preparation = require_warm(donors, warm_dir)
+    ckpt, provenance = complete_checkpoint(prepared, model_run, donors, data)
+    if preparation["guarded_fit"] != provenance["guarded_fit"]:
+        raise ValueError("the staged forward batches were bound to a different guarded fit")
+    stage = warm_dir / "native"
+    require_file(stage / "manifest.json", preparation["native"]["staged"])
+    path = out / "peaks"
+    queries = dict(donors.queries.select("qid", "spectra").iter_rows())
+    if (path / "complete.json").is_file():
+        host = predict._staged_header(stage, donors.candidates, queries)["host"]
+        raw = predict._reuse(path, predict._bindings(ckpt, host, torch.bfloat16))
+    else:
+        use_expandable_segments()
+        if not torch.cuda.is_bf16_supported(including_emulation=False):
+            raise RuntimeError("guarded donor forward export requires native CUDA BF16")
+        raw = predict.forward_scores_with_peaks(ckpt, donors.candidates, queries, None, workers, peaks=path, staged=stage)
+    if not raw.select(*KEYS).equals(donors.candidates.select(*KEYS)):
+        raise ValueError("forward peaks altered or reordered the physical roster")
+    return provenance | {"native_export": receipt.file_digest(path / "complete.json"),
+                         "native_input": preparation["native"]["staged"], "precision": "native CUDA BF16",
+                         "scored": raw["fwd_ll"].is_not_null().sum()}
+
+
+def final_outputs(donors: Donors, cache: PeakCache, raw: pl.DataFrame, labels: pl.DataFrame,
+                  weights: pl.DataFrame, out: Path, device: torch.device) -> dict:
+    if not raw.select(*KEYS).equals(donors.candidates.select(*KEYS)):
+        raise ValueError("forward scores must follow the exact physical shortlist")
+    expected_folds = rank.folds_of(raw["qid"].to_numpy(), donors.folds, 5).astype(np.int8)
+    if (not labels.select(*KEYS).equals(raw.select(*KEYS))
+            or not labels["fold"].equals(pl.Series("fold", expected_folds))):
+        raise ValueError("forward readout labels lost their physical order or assigned fold")
+    values, model, members = fit_oof(cache, labels, donors.folds, weights, device)
+    participation = members.join(donors.folds, on="qid", validate="m:1")
+    if participation.height != members.height or (participation["fold"] == participation["head"]).any():
+        raise ValueError("one readout fit consumed its own held-out donor")
+    physical = donors.candidates.select(*DRAWINGS)
+    physical.hstack(raw.select("fwd_ll", "fwd_explained")).write_parquet(out / "forward.parquet")
+    physical.with_columns(labels["fold"], pl.Series("fwd_readout", values, nan_to_null=True)).write_parquet(
+        out / "readout.parquet")
+    participation.write_parquet(out / "readout-fit.parquet")
+    save_atomic(model, out / "readout-model.pt")
+    return {"readout_oof": True, "readout_recipe": model["config"], "readout_precision": "FP32",
+            "readout_labels": donors.ranked_receipt["outputs"]["ranked.parquet"],
+            "readout_training_counts": participation.group_by("head").len().sort("head").to_dicts(),
+            "forward_rows": raw["fwd_ll"].is_not_null().sum(), "readout_rows": int(np.isfinite(values).sum())}
+
+
+def readout(donors: Donors, source: Path, warm_dir: Path, out: Path) -> dict:
+    signed = read_manifest(source / "manifest.json")
+    if any(signed[k] != v for k, v in donors.binding.items()):
+        raise ValueError("the native forward peak export used a different shortlist")
+    path = source / "peaks"
+    complete = require_file(path / "complete.json", signed["native_export"])
+    native = json.loads(complete.read_text())
+    if native["complete"] is not True or native["bindings"]["checkpoint"] != signed["checkpoint"]["sha256"]:
+        raise ValueError("the native peak export lacks a bound guarded checkpoint")
+    for name, sha in native["outputs"].items():
+        if receipt.file_digest(path / name)["sha256"] != sha:
+            raise ValueError(f"the completed native peak payload changed: {name}")
+    raw = pl.read_parquet(path / "scores.parquet")
+    preparation = require_warm(donors, warm_dir)
+    labels, weights = (pl.read_parquet(require_file(warm_dir / name, preparation["outputs"][name]))
+                       for name in ("labels.parquet", "query-weights.parquet"))
+    if not torch.cuda.is_available():
+        raise RuntimeError("donor readout fitting requires a CUDA lease")
+    provenance = final_outputs(donors, PeakCache(path, raw), raw, labels, weights, out, torch.device("cuda"))
+    return {"provenance": provenance | {"checkpoint": signed["checkpoint"], "guarded_fit": signed["guarded_fit"],
+                                       "peak_export": signed["native_export"],
+                                       "readout_inputs": receipt.file_digest(warm_dir / "manifest.json")},
+            "outputs": {name: receipt.file_digest(out / name) for name in SCORE_FILES}}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("warm", "peaks", "readout"))
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--data", required=True, type=Path)
+    parser.add_argument("--prepared", type=Path)
+    parser.add_argument("--model-run", type=Path)
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--max-pack-gib", type=int, default=96)
+    args = parser.parse_args()
+    if not 1 <= args.workers <= 8 or args.max_pack_gib < 1:
+        parser.error("expected 1–8 workers and a positive pack budget")
+    if (args.phase in ("warm", "peaks") and args.prepared is None
+            or args.phase == "peaks" and args.model_run is None):
+        parser.error("warm and peaks require --prepared; peaks also requires --model-run")
+    work, data = args.work.resolve(), args.data.resolve()
+    folder = {"warm": "forward-warm", "peaks": "forward-peaks", "readout": "forward-scores"}[args.phase]
+    out = work / folder
+    with locked(work / f".{folder}.lock"):
+        persistent = args.phase == "peaks"
+        if (out / "manifest.json").exists() or (out.exists() and not persistent):
+            raise FileExistsError(out)
+        if persistent:
+            out.mkdir(exist_ok=True)
+        location = nullcontext(out) if persistent else tempfile.TemporaryDirectory(prefix=f".{folder}.", dir=work)
+        with location as name:
+            stage = Path(name)
+            with usage.Scope(whole=True) as scope:
+                donors = Donors.open(work)
+                if args.phase == "warm":
+                    report = warm(data, donors, args.prepared.resolve(), stage, args.workers, args.max_pack_gib << 30)
+                elif args.phase == "peaks":
+                    report = peaks(data, donors, work / "forward-warm", args.prepared.resolve(),
+                                   args.model_run.resolve(), stage, args.workers)
+                else:
+                    report = readout(donors, work / "forward-peaks", work / "forward-warm", stage)
+            receipt.write(stage / "manifest.json", {"format": 1, **donors.binding, **report,
+                                                   "scope": scope.report(), "source": receipt.source_digests()})
+            if stage != out:
+                stage.rename(out)
+    print(out / "manifest.json")
+
+
+if __name__ == "__main__":
+    main()

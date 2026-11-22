@@ -252,13 +252,29 @@ class SynthStore:
 
     def __init__(self, path: Path):
         self.path = Path(path)
+        eligibility = self.path / "eligible.npy"
+        self.eligible = np.load(eligibility, mmap_mode="r") if eligibility.exists() else None
+        self.rows = np.load(self.path / "rows.npy", mmap_mode="r") if self.eligible is not None else None
         for k in ("cond_adduct", "cond_ce", "cond_pmz", "present", "adduct_line"):
-            setattr(self, k, np.load(self.path / f"{k}.npy"))
-        self.at = np.load(self.path / "c_at.npy")
+            setattr(self, k, np.load(self.path / f"{k}.npy", mmap_mode="r"))
+        self.at = np.load(self.path / "c_at.npy", mmap_mode="r")
+        if self.rows is not None and (self.rows.ndim != 1 or self.rows.dtype.kind not in "iu"
+                                      or len(self.rows) != len(self.present) or (self.rows[1:] <= self.rows[:-1]).any()
+                                      or self.eligible.ndim != 1 or self.eligible.dtype != np.dtype(bool)
+                                      or self.present.shape != self.at.shape or self.present.shape != self.cond_adduct.shape):
+            raise ValueError("invalid writer synthetic projection")
         for k in ("ion_mz", "ion_logp"):  # the compact view: asked into the page cache whole, once
             x = np.load(self.path / f"c_{k}.npy", mmap_mode="r")
             x._mmap.madvise(mmap.MADV_WILLNEED)
             setattr(self, k, x)
+
+    def position(self, prior_row: int) -> int:
+        if self.rows is None:
+            return prior_row
+        pos = int(np.searchsorted(self.rows, prior_row))
+        if pos == len(self.rows) or self.rows[pos] != prior_row:
+            raise ValueError(f"synthetic row {prior_row} was not staged for this writer stream")
+        return pos
 
     def energies(self, width: int) -> np.ndarray:
         """(n, C, width) each condition's collision energies: the first alone (`cond_ce`, width 1) or the first
@@ -317,6 +333,11 @@ class Templates:
         return int(rows[first + rng.integers(window)])
 
 
+def draw_synth_conditions(rng: np.random.Generator, counts: np.ndarray, available: np.ndarray) -> np.ndarray:
+    count = min(int(rng.choice(len(counts), p=counts)), len(available))
+    return np.sort(rng.choice(available, count, replace=False))
+
+
 class SynthRows:
     """Synthesised spectra of prior rows as batch rows (the module's "Synthesised rows"): `has` the rows the store
     holds an acquisition of."""
@@ -325,8 +346,12 @@ class SynthRows:
         self.store, self.pack, self.config, self.counts = SynthStore(path), pack, config, counts
         self.templates = Templates(pack, self.store.adduct_line, config.energies)
         self.energies = self.store.energies(config.energies)
-        assert len(self.store.present) == len(pack.prior_off) - 1, "the synthesised store is of another pack's prior rows"
-        self.has = np.asarray(self.store.present).any(1) & ~pack.synth_held  # a held-out pack's rows withheld
+        eligible = self.store.eligible
+        if eligible is None:
+            eligible = np.asarray(self.store.present).any(1)
+        if len(eligible) != len(pack.prior_off) - 1 or bool(pack.guard) != (self.store.eligible is not None):
+            raise ValueError("the synthesised store is of another pack's prior rows or guard")
+        self.has = eligible & ~pack.synth_held
         self.ions = self.store.ion_mz.shape[1]
 
     def fill(self, v: dict, i: int, r: int, rng: np.random.Generator) -> None:
@@ -334,10 +359,16 @@ class SynthRows:
         count drawn from `counts`, each precursor with its template's error; the row's `source` is set."""
         store, pack = self.store, self.pack
         v["source"][i] = 1
+        r = store.position(r)
         conds = np.flatnonzero(store.present[r])
-        k = min(int(rng.choice(len(self.counts), p=self.counts)), len(conds))
+        if not len(conds):
+            raise ValueError("the requested prior row has no synthetic acquisition")
+        selected = draw_synth_conditions(rng, self.counts, conds)
+        k = len(selected)
         t = 0
-        for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
+        for slot, cond in enumerate(selected):
+            if store.at[r, cond] < 0:
+                raise ValueError("a requested synthetic acquisition was not staged for this writer stream")
             pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
             energies = self.energies[r, cond]
             template = self.templates.draw(adduct, energies, pmz, rng)
