@@ -401,6 +401,9 @@ ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for 
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+# The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
+ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
+         "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
 ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50)}
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
