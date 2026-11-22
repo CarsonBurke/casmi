@@ -4,6 +4,7 @@ matcher, ties included. On the CPU the kernels run in Triton's interpreter."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from types import SimpleNamespace
 
@@ -180,7 +181,13 @@ def test_device_collate_matches_host_collate(graphs, fps, dropout, on_host):
 def test_molecule_part_streamed_to_disk_equals_the_part_in_memory(graphs, fps, tmp_path):
     """A part written chunk by chunk (`_PartWriter`, fingerprints a slice of rows at a time) reads back as the
     arrays built whole in memory."""
-    from casmi.inverse.store import _load_part, _PartWriter, molecule_arrays, molecule_part_arrays, write_molecule_part
+    from casmi.inverse.store import (
+        _load_part,
+        _PartWriter,
+        molecule_arrays,
+        molecule_part_arrays,
+        write_molecule_part,
+    )
 
     rows = np.array([0, 2, 3, 5])
     chunks = [molecule_arrays(*graphs.gather(rows[a : a + 3]), 2) for a in range(0, len(rows), 3)]
@@ -390,8 +397,15 @@ def _sealed_pairs(store: GraphStore, rows: np.ndarray, row: np.ndarray, start: n
     """Pair codes as the host collation of the sealed bench runtime wrote them (`casmi.molgraph._fill` before the
     device build, f268987a): per molecule a breadth-first `shortest_paths`, its global token's codes, then its bonds'
     types added."""
-    from casmi.forward.data import (N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_MASKED, SPD_SELF,
-                                    shortest_paths)
+    from casmi.forward.data import (
+        N_BOND_CODES,
+        NO_BOND,
+        SPD_GLOBAL_IN,
+        SPD_GLOBAL_OUT,
+        SPD_MASKED,
+        SPD_SELF,
+        shortest_paths,
+    )
     from casmi.molgraph import HEADER, MAX_ATOMS
     from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
@@ -437,3 +451,37 @@ def test_graph_pairs_equal_the_sealed_runtimes_host_pair_codes(graphs, device):
     expect = _sealed_pairs(graphs, rows, *packed[0], R, L)
     got = graph_pairs({k: torch.from_numpy(v).to(device) for k, v in out.items()}).cpu().numpy()
     np.testing.assert_array_equal(got, expect)
+
+
+def test_tower_embeddings_equal_the_models_on_one_host_batch(graphs, fps, monkeypatch):
+    """casmi.inverse.towers: spectra and molecules embedded alone, over several device batches, equal the model's
+    embeddings of all of them in one host-collated batch."""
+    from casmi.inverse import towers
+    from casmi.inverse.collate import DeviceCollator, SpectrumSide
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    monkeypatch.setattr(towers, "SPECTRA", 3)
+    monkeypatch.setattr(towers, "MOLS", 4)
+    torch.manual_seed(0)
+    rng = np.random.default_rng(7)
+    full = _shape(cross_peaks=0, fragment_cuts=0)
+    spectra = Spectra(graphs, 11, rng, full.peaks)
+    part, mstore = _parts(spectra, graphs, fps, full, np.array([1, 3]))
+    model = InverseModel(InverseConfig(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3,
+                                       zero_init=False, mol_tower="graph", graph_d=32, graph_layers=2,
+                                       graph_heads=4)).eval()
+    shape = towers.tower_shape(full.row_len, full.peaks, True, full.graph_row_len)
+    dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cpu", True), mstore, "cpu")
+
+    ids = rng.permutation(len(spectra.mol_id))
+    got = towers.spectrum_embeddings(dc, model.spec, ids)
+    one = dataclasses.replace(full, spectra=len(ids), rows=len(ids), mols=1, graph_rows=0)
+    ref = model.spec(one.views(one.collate(spectra, ids.tolist(), None)[0]))
+    torch.testing.assert_close(got, ref, atol=1e-5, rtol=0)
+
+    rows = rng.permutation(len(SMILES) - 1)  # every molecule with a graph
+    got = towers.molecule_embeddings(dc, lambda v: model.molecules(v)[0], OWNER, rows)
+    one = dataclasses.replace(full, spectra=0, rows=0, mols=len(rows) + 1, graph_rows=len(rows))
+    batch = _molbatch(np.zeros(len(rows), np.int64), rows, np.arange(len(rows)), graphs, fps, np.zeros(len(rows)))
+    ref = model.molecules(one.views(one.collate(spectra, [], batch)[0]))[0][: len(rows)]
+    torch.testing.assert_close(got, ref, atol=1e-5, rtol=0)
