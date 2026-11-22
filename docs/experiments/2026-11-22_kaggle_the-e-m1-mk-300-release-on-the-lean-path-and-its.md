@@ -521,3 +521,32 @@ The checks instead, with their tolerances fixed now:
     configs differ in data and schedule only: npft arms, the `boost_r8` weights, cosine, and init from kin2's
     ema_2822, i.e. a 1,500-step fine-tune of kin2.
   - Lead's prediction, adopted: C − v7 = +.006 [−.002, +.012].
+
+### 2026-11-22 · v7 submitted (58747217); probes B and C pushed
+
+- **v7's commit run:** COMPLETE at 16:45. The submission was written at 13,937 s and the run ended at 14,075 s
+  (3.91 h), against a prediction of 3.9 h [3.4, 4.6] and the 5.6 h gate. It has 400 rows, all answered, with the
+  sample's columns.
+  - The T4 serving qualification after the submission failed on its hardware check ("select exactly one SM75 GPU
+    with CUDA_VISIBLE_DEVICES"). It runs after the submission is written and doesn't touch it. It is a defect in
+    the qualification runner's GPU selection on Kaggle's image, not yet looked into.
+  - Writer stage at 400 queries: 488 s to write.
+  - Log: `data/tmp/kaggle_20261122/v7_out/casmi-w1-writer.log`, for step 6's stage-2 profile.
+- **Submitted 16:46 as 58747217** with the forecast .518 [.503, .535] and the stage-1 frame caveat. The best public
+  score so far is .510; .518 is a forecast that nothing has yet scored. Predictions on record: the lead's .51–.53,
+  mine .52 [.50, .54].
+- **Probes, staged from v7's own tree** (branch `kaggle-v7-probes`, 512c8cd6: 0db699d6 with the frozen-W1 updates
+  from 90826586, as v7's overlay holds them, plus omni_store and the checkpoint override). Each staged overlay differs
+  from v7's (`casmi-overlay-s2o-nbl-mk-em1`) only as listed:
+  - B, `casmi-overlay-s2o-nbl-mk-em1-dom`: submit.py (omni_store, inert without its env), plus the
+    `casmi-token-qtof-full` marker. Kernel `casmi-arm-tok-qtof-full` v1. B is a measurement of which population the
+    board resembles, not a fix: the timstof token is the settled e180 shortcut.
+  - C, `casmi-overlay-s2o-nbl-mk-em1-npft`: the same submit.py, plus ema_1500.pt and omni.json in place of
+    ema_2822.pt. Kernel `casmi-arm-omni-npft` v1.
+  - The kernel file differs from v7's only in `token_env` (checked against `kaggle kernels pull` of v7).
+- **The fast overlay's step-2 e2e (23098)** matched v7's e2e on 9 of 16 submissions, not 16. In its stage-2 dump,
+  the GPU-only channels (forward, omni) differ on about 95% of rows. Step 2 doesn't touch them, so the e2e isn't
+  bit-reproducible run to run on this GPU. Stage-2 forest parity inside the run passed bit-equal (e2e_rank_parity).
+  The control is 23176: v7's own overlay, rerun.
+- **Quota:** v7 3.9 h, then B and C at about 3.9 h each, so about 11.7 T4-h this week. That is over the 8 h asked
+  before the fast path lands, though B and C were approved after that limit.
