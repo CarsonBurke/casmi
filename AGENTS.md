@@ -57,22 +57,6 @@ unresolved questions and evidence links. Preserve measurement scope; keep interp
 - Evaluate a component standalone against what it is meant to replace. Its gain when fused with existing scores is a diagnostic.
 - The served pipeline, earlier designs, and proposals from the user or other agents are inputs. Replace instead of extending when analysis no longer supports them. State disagreement with the reason.
 - Subagent briefs carry the goal, the reasons and what is undecided. The agent chooses the method.
-- Audit observations and objectives for provenance shortcuts before training, not after a surprising read. A model
-  learns whatever in its inputs predicts the label in its training data. When a variable describing where a row came
-  from does that (instrument, source library or collection, dataset, candidate origin such as generated or catalogue,
-  pool, list size, spectrum density, the dev mask), the model learns provenance instead of spectrum-to-structure
-  evidence, and fails on the board, whose provenance mix differs. Each case so far was found late, by one line:
-  - the timsTOF token stood for Enveda chemistry, because every timsTOF truth is Enveda's;
-  - generated candidates are over-represented among negatives, so "generated loses", which penalises C3 truths;
-  - the dev library mask keeps rivals' references from the truth's own collection;
-  - pool-dependent feature scales misroute pooled trees.
-  For each new model, objective, feature set or negative-sampling scheme, state:
-  - which provenance variables its inputs carry or can recover (the spectrum itself can encode instrument and
-    density, so deleting a column is not enough);
-  - how well each predicts the label within a list in its training data;
-  - how its distribution differs between training and the board.
-  Then fix the data, the input or the dev panel. Make a needed prior an explicit, board-fitted channel rather than a
-  shortcut. Don't compensate downstream. The check is `casmi.audit.shortcuts` (once merged).
 
 # Compute and data
 
