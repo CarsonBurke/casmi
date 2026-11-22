@@ -102,6 +102,12 @@ def test_cpujob_main_pool_counts_only_main_jobs_and_runs_a_big_job_alone():
     assert cpujob.place(cpu(1, 1), [{"mem": 2.0, "threads": 2}], 18, 24, 100) == "main"  # an old entry is main's
 
 
+@pytest.fixture(autouse=True)
+def ramp_room(monkeypatch):
+    """The start-rate room at its value on the host's slice (24G max, 18 GB budget), whatever this host's slice."""
+    monkeypatch.setenv("CASMI_CPU_RAMP_ROOM", "6")
+
+
 def started(mem: float, threads: int = 2, age: float = 3600.0, peak: float = 0.0, unit: str | None = None,
             pool: str = "main") -> dict:
     """A running entry as this cpujob writes it, `age` seconds after it started."""
@@ -138,16 +144,27 @@ def test_a_job_is_charged_its_forecast_from_its_start_and_a_burst_of_starts_is_b
     # Just started at 14 GB, charged 5.6: an 8 GB waiter's 3.2 fits the budget (5.6 + 3.2 <= 14), but both loading
     # at once would reach 14 + 8 = 22, past the budget plus the 6 GB to the slice's cap (14 + 6): it waits.
     assert starts(ledger([started(14, age=10)], waiter(8)), "000000001") is None
-    assert starts(ledger([started(14, age=cpujob.YOUNG_S)], waiter(8)), "000000001") == "main"  # loaded: 5.6 + 8
-    # Beside a young 10 GB job, a 9 GB one fits (10 + 9 <= 20), an 11 GB one doesn't; a settled job's charge counts.
+    # Two young 7 GB jobs may both still load (2.8 + 4.2 each); once loaded, only one is counted to peak late.
+    pair = lambda age: [started(7, age=age, unit="a"), started(7, age=age, unit="b")]  # noqa: E731
+    assert starts(ledger(pair(10), waiter(6)), "000000002") == "main"  # 14 + 6
+    assert starts(ledger(pair(10), waiter(6.5)), "000000002") is None
+    assert starts(ledger(pair(cpujob.YOUNG_S), waiter(6.5)), "000000002") == "main"  # 5.6 + 4.2 + 6.5
+    # Beside a young 10 GB job, a 9 GB one fits (10 + 9 <= 20), an 11 GB one doesn't. A settled 5 GB job counts its
+    # charge, 2, and the 3 it may still grow by late: 2 + 10 + 9 + 3 > 20, 2 + 10 + 5 + 3 = 20.
     assert starts(ledger([started(10, age=10)], waiter(9)), "000000001") == "main"
     assert starts(ledger([started(10, age=10)], waiter(11)), "000000001") is None
-    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(9)), "000000002") is None  # 2 + 10 + 9
-    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(7)), "000000002") == "main"
-    # No young job, but the new one loads too: 7 GB charged and a 14 GB job reaching its declaration would pass
-    # the slice's cap, though its 5.6 fits the budget; beside 0.8 charged it starts.
+    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(9)), "000000002") is None
+    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(6)), "000000002") is None
+    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(5)), "000000002") == "main"
+    # No young job, but the new one loads, and the settled one may peak late: 7 GB charged plus its 3 and a 14 GB
+    # job's declaration pass the slice's cap, though its 5.6 fits the budget; beside 0.8 (and 1.2 late) it starts.
     assert starts(ledger([started(10, peak=5.6)], waiter(14)), "000000001") is None
+    assert starts(ledger([started(10, peak=5.6)], waiter(10)), "000000001") == "main"  # 7 + 3 + 10
     assert starts(ledger([started(2)], waiter(14)), "000000001") == "main"
+    # Only the largest late peak counts (one job peaking late at a time): two settled 10 GB jobs at their floor
+    # leave 4 + 4 + 6 (one's late room) + 6 = 20 for a 6 GB job, not 26.
+    assert starts(ledger([started(10, unit="a"), started(10, unit="b")], waiter(6)), "000000002") == "main"
+    assert starts(ledger([started(10, unit="a"), started(10, unit="b")], waiter(6.5)), "000000002") is None
 
 
 def test_a_late_peak_is_charged_as_it_grows_and_its_peak_is_kept_after_it_falls():
@@ -167,8 +184,8 @@ def test_the_declared_ceiling_holds_however_small_the_forecasts():
     assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=20) is None  # 16 + 2 > 20 - 4
     assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=22) == "main"  # 18, at the line
     five = [started(6, threads=1, unit=f"s{i}") for i in range(5)]  # 30 declared, 12 forecast: the forecast binds
-    assert starts(ledger(five, waiter(4.5)), "000000005", use=0.01, ceiling=100) == "main"  # its floor 1.8: 13.8
-    assert starts(ledger(five, waiter(5.5)), "000000005", use=0.01, ceiling=100) is None
+    assert starts(ledger(five, waiter(4)), "000000005", use=0.01, ceiling=100) == "main"  # its floor 1.6: 13.6
+    assert starts(ledger(five, waiter(5.5)), "000000005", use=0.01, ceiling=100) is None  # 12 + 2.2 > 14
 
 
 def test_admissions_never_break_the_ceiling_or_the_budget_at_their_start():
@@ -189,11 +206,13 @@ def test_admissions_never_break_the_ceiling_or_the_budget_at_their_start():
             charged_now, _ = cpujob.charged(state, NOW, read=lambda j, use=use: use.get(j["unit"]))
             main = [j for j in charged_now if j["pool"] != admission.LANE]
             own = cpujob.starting_charge(state["waiting"][ticket])
-            ramping = sum(j["mem"] - j["charge"] for j in main if j["young"])
-            charges = sum(j["charge"] for j in main)
+            # the slice's worst case: each young job and this one at its cap, and the one settled job with the most
+            # room at its cap too, the others at their charges, the lane at its share
+            worst = (sum(j["mem"] if j["young"] else j["charge"] for j in main) + mem
+                     + max((j["mem"] - j["charge"] for j in main if not j["young"]), default=0.0))
             assert not main or (sum(j["mem"] for j in main) + mem <= ceiling - cpujob.LANE_MEM
-                                and charges + own <= 18 - cpujob.LANE_MEM
-                                and charges + ramping + mem <= 18 - cpujob.LANE_MEM + cpujob.ramp_room(18))
+                                and sum(j["charge"] for j in main) + own <= 18 - cpujob.LANE_MEM
+                                and worst + cpujob.LANE_MEM <= 24)
             running.append(started(mem, threads=state["waiting"][ticket]["threads"], unit=f"j{i}",
                                    age=rng.choice([0, 60, 600]), pool=pool))
 
@@ -398,7 +417,8 @@ def name(request):
 
 @USER_SYSTEMD
 def test_cpujob_names_an_oom_kill_and_leaves_no_failed_scope(monkeypatch, capsys, tmp_path, name):
-    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, sys.executable, "-c", "b = bytearray(256 * 2**20)")
+    # written: a bytearray's zeros can be calloc's lazy pages, never resident, so never at the cap
+    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, sys.executable, "-c", "b = b'x' * (256 * 2**20)")
     assert rc == 128 + signal.SIGKILL and "OOM-killed at its 0.0625 GB cap" in err, err
     assert not lingering(name)
 
@@ -638,3 +658,14 @@ def test_a_clean_exit_goes_into_the_history_and_a_failed_one_does_not(monkeypatc
     assert [r["cmd"] for r in runs] == [cpujob.command_key(["true"]), cpujob.command_key(["true", "x"])]
     assert all(r["name"] == name and r["mem"] == 0.0625 and r["wall"] >= 0 and "resident" in r for r in runs)
     assert cpujob.command_key(["true", "x"]) != cpujob.command_key(["true x"])  # argv, not a joined string
+
+
+def test_the_start_rate_room_is_what_lies_between_the_budget_and_the_slices_cap(tmp_path, monkeypatch):
+    monkeypatch.delenv("CASMI_CPU_RAMP_ROOM")
+    monkeypatch.setattr(cpujob, "SLICE_DIR", tmp_path)
+    (tmp_path / "memory.max").write_text(f"{24 * 2**30}\n")
+    assert (cpujob.ramp_room(18), cpujob.ramp_room(10), cpujob.ramp_room(30)) == (6, 14, 0)
+    (tmp_path / "memory.max").write_text("max\n")  # no cap set: the host's 24G
+    assert cpujob.ramp_room(18) == 6
+    monkeypatch.setenv("CASMI_CPU_RAMP_ROOM", "2.5")
+    assert cpujob.ramp_room(18) == 2.5
