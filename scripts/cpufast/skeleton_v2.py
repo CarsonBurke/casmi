@@ -1,6 +1,6 @@
 """Carry the digest store over to skeleton definition certificate-v2 (bonds to a metal cut), without recomputing it.
 
-certificate-v2 differs from certificate-v1 only on a graph with a bond to a metal (`casmi.structure.certify.METAL`),
+certificate-v2 differs from certificate-v1 only on a graph with a bond to a metal (`casmi.structure.inchi.METAL`),
 and the digests' code digest (`casmi.structure.digests._code_digest`) names a new store directory. This proves that
 no row of the old store has such a bond, then reflink-copies it to the new directory (old-code readers keep the old
 one), records the new tag and the evidence in its `meta.json`, and records the new code in the e2s pack's
@@ -32,7 +32,7 @@ from rdkit import Chem, RDLogger
 from casmi import usage
 from casmi.cache import _fsync_dir, locked
 from casmi.e2s.pack import PACK
-from casmi.structure.certify import METAL
+from casmi.structure.inchi import METAL
 from casmi.structure.digests import ATOMIC_NUMBER, NO_GRAPH, DigestStore, _code_digest, graph_digests
 from casmi.structure.graph import graph_cache
 from casmi.structure.skeleton import SKELETON

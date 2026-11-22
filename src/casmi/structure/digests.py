@@ -52,7 +52,7 @@ from numba import njit, prange
 from rdkit import Chem, RDLogger
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.structure import certify
+from casmi.structure import certify, inchi
 from casmi.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
 from casmi.structure.skeleton import SKELETON, check_skeleton, elementgraph_hash, skeleton_digest, skeleton_of
 
@@ -208,12 +208,13 @@ TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}  # SMILES text of a graph t
 
 
 def _code_digest() -> str:
-    """Identity of the digests: the kernel's, the fallback's and the certificate's code."""
+    """Identity of the digests: the kernel's, the fallback's and the certificate's code, and which bonds they cut
+    (`casmi.structure.inchi`)."""
     from casmi.generate.products import _smiles_digest, graph_arrays
     from casmi.molstore import _without_docstrings
 
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x))))
-            for x in (certify, row_digests, rdkit_digests, _refused_skeleton, _refused_identity, skeleton_of, skeleton_digest, elementgraph_hash,
+            for x in (certify, inchi, row_digests, rdkit_digests, _refused_skeleton, _refused_identity, skeleton_of, skeleton_digest, elementgraph_hash,
                       graph_arrays, _smiles_digest)]
     return hashlib.sha1("\n".join([*code, repr(ELEMENTS)]).encode()).hexdigest()[:12]
 

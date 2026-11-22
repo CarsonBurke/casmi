@@ -33,12 +33,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-# Atomic numbers whose bonds the standard InChI keeps; it disconnects every bond to any other element (measured with
-# RDKit's InChI on CC[X]CC for every X up to Lr, 2026-11-21). A drawing with a metal bonded (CC(=O)O[Na]) and its
-# salt (CC(=O)[O-].[Na+]) have one metric key, so the skeleton cuts those bonds too.
-INCHI_BONDED = (1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 32, 33, 34, 35, 36, 52, 53, 54, 85, 86)
-METAL = np.ones(128, np.bool_)
-METAL[list(INCHI_BONDED)] = False
+from casmi.structure.inchi import INCHI_BONDED, METAL  # noqa: F401  (METAL: the bonds a skeleton cuts)
+
 
 LEAVES = 4096  # search leaves past which a graph is refused (the caller falls back to RDKit)
 SKELETON_BOND = 1

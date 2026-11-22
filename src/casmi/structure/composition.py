@@ -29,7 +29,7 @@ import polars as pl
 from numba import njit
 from rdkit import Chem
 
-from casmi.structure.certify import METAL
+from casmi.structure.inchi import METAL
 
 UNKNOWN_RINGS = -1
 

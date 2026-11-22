@@ -3,7 +3,7 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi.structure.certify import METAL
+from casmi.structure.inchi import METAL
 from casmi.structure.composition import UNKNOWN_RINGS, composition_rings
 
 READ = [

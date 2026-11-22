@@ -8,7 +8,7 @@ ElementGraph hash of the same graph (`elementgraph_hash`) where the certificate 
 
 Why it is shared within a metric key: stereo removal and tautomer canonicalisation move hydrogens, bond orders and
 charges, never a heavy atom's neighbours; the InChI main layer the key hashes moves protons out and disconnects every
-bond to a metal (`certify.METAL`), which the skeleton cuts too. So two structures of one key have one skeleton (the
+bond to a metal (`casmi.structure.inchi.METAL`), which the skeleton cuts too. So two structures of one key have one skeleton (the
 converse does not hold: a skeleton holds every isomer that differs in bond orders or hydrogens alone).
 
 `SKELETON` names this definition. Every stored skeleton records it (the isomer store's `meta.json`, its masks'
@@ -29,7 +29,8 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdMolHash
 
-from casmi.structure.certify import METAL, digest, skeleton_certificate
+from casmi.structure.certify import digest, skeleton_certificate
+from casmi.structure.inchi import METAL
 
 SKELETON = "certificate-v2"
 SAME_AS = frozenset({SKELETON, "certificate-v1"})  # definitions whose stores read as this one's (module docstring)
