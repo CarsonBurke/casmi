@@ -3,16 +3,21 @@
     python scripts/host/lead_audit.py            # both sections
     python scripts/host/lead_audit.py cpu        # CPU by worktree and root job, against the host's load
     python scripts/host/lead_audit.py branches   # per branch: commits not in main, commits of main it lacks, dirty files
+    python scripts/host/lead_audit.py admission  # cpujob's admitted jobs: declared memory against what each uses now
 
 Run it every lead cycle (AGENTS.md, "Lead"). CPU: every casmi job using more than a core should be one whose price
 (CPU-s against its analytic minimum) the lead has seen; anything else is a question to its owner. Branches: an
-established result or speedup that sits off main is a defect, as is a worktree far behind main's fixes.
+established result or speedup that sits off main is a defect, as is a worktree far behind main's fixes. Admission:
+cpujob admits by declaration, so a job holding a large declaration at a small fraction of it for long (over-declared,
+or blocked on a lock or the network after admission) idles the pool for everyone waiting; ask its owner.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import time
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -108,8 +113,39 @@ def branches() -> None:
           "`git log main..BRANCH --oneline --no-merges` lists them.")
 
 
+def admission() -> None:
+    uid = os.getuid()
+    try:
+        state = json.loads(Path(f"/run/user/{uid}/casmi-cpujob/ledger.json").read_text())
+    except (OSError, ValueError):
+        print("cpujob ledger unreadable")
+        return
+    slice_ = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/agents.slice/agents-casmi.slice")
+    scopes = {}
+    for d in slice_.glob("cpujob-*.scope"):
+        try:
+            stat = dict(line.split() for line in (d / "memory.stat").read_text().splitlines())
+            scopes[d.name] = int(stat["anon"]) / 2**30
+        except (OSError, ValueError, KeyError):
+            continue
+    now, running, waiting = time.time(), state.get("running", {}), state.get("waiting", {})
+    held = sum(j["mem"] for j in running.values())
+    used = 0.0
+    print(f"cpujob: {len(running)} admitted ({held:.1f} GB declared), {len(waiting)} waiting "
+          f"({sum(j['mem'] for j in waiting.values()):.0f} GB declared)")
+    for j in sorted(running.values(), key=lambda j: -j["mem"]):
+        # The unit is cpujob-<name>-<6 hex>; a name shared by two running jobs reads the larger.
+        anon = max((a for u, a in scopes.items() if u.rsplit("-", 1)[0] == f"cpujob-{j['name']}"), default=None)
+        used += anon or 0.0
+        mins = (now - j["since"]) / 60
+        flag = "  <- idle declaration?" if anon is not None and mins > 10 and anon < 0.25 * j["mem"] else ""
+        print(f"  {j['name']:<32} {j.get('pool') or 'main':<5} {j['mem']:5.1f} GB declared, "
+              f"{'?' if anon is None else f'{anon:.2f}'} GB anon now, {mins:4.0f} min since queued{flag}")
+    print(f"  anon in use {used:.1f} of {held:.1f} GB held")
+
+
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["cpu", "branches"]
+    which = sys.argv[1:] or ["cpu", "admission", "branches"]
     for name in which:
-        {"cpu": cpu, "branches": branches}[name]()
+        {"cpu": cpu, "admission": admission, "branches": branches}[name]()
         print()
