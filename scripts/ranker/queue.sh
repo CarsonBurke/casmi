@@ -7,9 +7,9 @@
 #   measured anon peaks (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus
 #   margin; cpujob prints the measured peak beside them.
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
-#   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard); mlq admits it to the GPU beside up
-#   to five other jobs (--max-parallel-runs 6: a fit takes 2-3 GB of the card's 32 and 1.2-3 GB host anon, and cannot
-#   fill the card alone), at priority 2 (lead: 3 is for jobs a decision waits on).
+#   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard), at priority 2 (lead: 3 is for jobs a
+#   decision waits on). gpuscope admits it by its declared host memory and VRAM against the shared budget (main
+#   4274cf3c); mlq's --max-parallel-runs 4 is only the backstop.
 # - Jobs run one at a time: the driver waits for each to end. One driver at a time.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments.
@@ -44,14 +44,16 @@ run() {
       return
     fi
     # The fit runs in its own capped scope in mlq-jobs.slice (scripts/host/gpuscope; a bare systemd-run scope lands in
-    # agents.slice whatever its --slice), so its casmi.usage record is its alone. --mem is the measured peak plus
-    # margin: a GBDT fit 2.8 GB anon (all folds resident; per fold ~1.2 predicted), the set ranker 3.5 GB.
+    # agents.slice whatever its --slice), so its casmi.usage record is its alone. --mem is the scope's MemoryMax
+    # (MemoryHigh 80% of it), so 1.25x the measured anon peak: a GBDT fit 1.18 GB (_g-m1-perfold, one fold resident),
+    # the set ranker 3.53 GB (n-m1). --vram: a GBDT fit holds 2-3 GiB of the card; the set ranker's is unmeasured, so
+    # declared high until its next fit's gpuscope report gives it.
     # The CPU work goes outside the lease: the arm's binned sets are built under cpujob first (the set ranker has none).
     [[ $1 == n-* ]] || cpu "bin-$1" 4G 4 bin "$1" > "$LOGS/$1.bin.log" 2>&1 || { echo "$1: bin failed"; return; }
-    local mem=4G
-    [[ $1 == n-* ]] && mem=5G
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 6 --time-limit "$((4 * wall))s" -- \
-      "$PWD/scripts/host/gpuscope" --mem "$mem" -- \
+    local mem=1536M vram=3 limit=$((4 * wall))s
+    [[ $1 == n-* ]] && { mem=4608M; vram=8; }
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 4 --time-limit "$limit" -- \
+      "$PWD/scripts/host/gpuscope" --mem "$mem" --vram "$vram" --time-limit "$limit" -- \
       bash -c "nice -n 19 uv run --with $WHEEL python scripts/ranker/lab.py fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
     mlq follow "$job" > /dev/null 2>&1
