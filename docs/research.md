@@ -393,9 +393,9 @@ define the current next steps and their expected information/cost.
 ### Historical October16 preparation and measurements
 
 The following launch-readiness statements describe the pre-execution state; the October17 result
-and current decisions above supersede their unexecuted/next-test status. The `casmi.action_evidence`
-package, `scripts/v13` and the v13 de novo modules were retired on November 21;
-[maintenance](maintenance.md#retired-code-november-21) says how to recover them.
+and current decisions above supersede their unexecuted/next-test status. The code they name
+(`casmi.action_evidence`, `scripts/v13`, the v13 de novo modules and these one-off scripts) was retired on
+November 21; [maintenance](maintenance.md#retired-code-november-21) says how to recover it.
 
 Implemented next steps: `casmi.action_evidence train --training-view` consumes verified score-hard
 training views while leaving evaluation untouched. The current up-to8 view only reorders candidates;
@@ -586,7 +586,7 @@ main cannot replace a hash-bound historical runtime.
 | NP weighting alternatives | Historical I^.5 control, I^.65 and top32 recipes; `configs/experiments/intensity_views.json` (retired, see [maintenance](maintenance.md#retired-code-november-21)) | The533179 gap was in DETAIL, not the complete W1 dump. Fresh bound v2 density now supports the new p.5-versus-added-p0 arithmetic summary contrast. Missing original gates and historical PubChem regressions still prevent adopting the old selected NP recipe. |
 | Mined8x / RL lens | Preserved stage2 arm/control arrays and frozen RL-lens protocol | +.0112 bag MRR remains uncertain with C1 regression and failed chain gate. No2b or automatic continuation. Superseded by the P1 A3 judge pass against C (October 23); C' unmeasured. A new mechanism/control must distinguish query uncertainty and C1 cost. |
 | v13 generator / B1 | Main generator implementation, frozen source/checkpoint packets; `run_baseline --stop-after` and hard `stop_requested.json` guard | B1 STOP covers rescoring/full-chain/deployment. Preserve444 shards. Learned-only33 truths are first409 ordered queries, all 33 in the `pub` pool (n350; the pub pool is COCONUT/LOTUS structures, not PubChem) and none of 59 NP. Learned-only is relative to B1's capped edits (`baseline_reach`), not W1's pool: 24/33 are already W1 guided-pool rows (mean RR .545) and 9 are absent from W1 (headline weight .0055); merge ceiling about +.003-.004 judge, below resolution (`../data/tmp/c3_audit_20261024/`, October 24). Not a full benchmark or uplift. Future changed methods require independent scoring and matched recall/cost budgets. |
-| FCP and acquisition alternatives | `scripts/fcp/run_transfer_followup.py`, `quick_rank_increment.py`; preserved inverse acquisition entry points | Engineering/exports and two-ranker contrast completed. Current work is saved-output CPU analysis; no new model/fit jobs authorized. Preserve original failures and held acquisition fit5. |
+| FCP and acquisition alternatives | `scripts/fcp/run_transfer_followup.py`, `quick_rank_increment.py` ([retired](maintenance.md#retired-code-november-21)); preserved inverse acquisition entry points | Engineering/exports and two-ranker contrast completed. Current work is saved-output CPU analysis; no new model/fit jobs authorized. Preserve original failures and held acquisition fit5. |
 
 Use one canonical implementation per method and explicit source/config bindings. The new source-bound
 alignment trainer supersedes the old untracked draft; the draft remains archived with its measured
