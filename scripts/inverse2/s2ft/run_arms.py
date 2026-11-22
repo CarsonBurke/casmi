@@ -77,7 +77,14 @@ def train(configs: Path, arm: str, steps: int, out: Path) -> Path:
     assert not (run / "last.pt").exists(), f"{run} holds an unchecked run: resume or clear it by hand"
     t0 = time.time()
     log(out, arm=arm, event="train")
-    subprocess.run([sys.executable, "-m", "casmi.inverse.train", "--config", str(configs / f"{arm}.json")], check=True)
+    # S2FT_VRAM_CAP_GIB caps the trainer's CUDA allocator (it frees its cache and retries before failing), so the
+    # job can be admitted at what it allocates rather than at what an uncapped cache grows to
+    cap = os.environ.get("S2FT_VRAM_CAP_GIB")
+    launch = ["-m", "casmi.inverse.train"] if cap is None else ["-c", (
+        "import runpy, sys, torch; "
+        f"torch.cuda.set_per_process_memory_fraction({float(cap)} * 2**30 / torch.cuda.get_device_properties(0).total_memory); "
+        "sys.argv = ['casmi.inverse.train', *sys.argv[1:]]; runpy.run_module('casmi.inverse.train', run_name='__main__')")]
+    subprocess.run([sys.executable, *launch, "--config", str(configs / f"{arm}.json")], check=True)
     subprocess.run([sys.executable, str(here / "arm_check.py"), str(run), str(configs / f"{arm}.json"), str(steps)],
                    check=True)
     ema_check(run, cfg, steps)
@@ -132,7 +139,7 @@ if __name__ == "__main__":
 
     assert casmi.__file__.startswith(os.environ["CASMI_SRC"]), casmi.__file__
     assert hasattr(InverseTrainConfig(), "release") and hasattr(InverseTrainConfig(), "release_per_batch")
-    log(out, event="start", casmi=casmi.__file__, order=order)
+    log(out, event="start", casmi=casmi.__file__, order=order, vram_cap_gib=os.environ.get("S2FT_VRAM_CAP_GIB"))
     scorer = arm_read.Scorer()
     log(out, arm="f844", event="scored", **scorer.score(F844, False, out / "f844.parquet"))
     p = parity(out)
