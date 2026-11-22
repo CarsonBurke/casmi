@@ -352,7 +352,8 @@ def run_cpujob(monkeypatch, capsys, tmp_path, name: str, *cmd: str) -> tuple[int
 def admitted(tmp_path, name: str, *cmd: str, ignore: tuple = ()) -> tuple[subprocess.Popen, dict]:
     """The cpujob script itself running `cmd` on its own ledger (with the signals `ignore` ignored, as nohup
     does), once its job runs: the process and the job's ledger entry."""
-    env = {**os.environ, "CASMI_CPU_LEDGER": str(tmp_path / "casmi-cpujob"), "CASMI_DESKTOP_RESERVE": "0"}
+    env = {**os.environ, "CASMI_CPU_LEDGER": str(tmp_path / "casmi-cpujob"), "CASMI_DESKTOP_RESERVE": "0",
+           cpujob.LOCAL: "1"}  # this tree's copy, not the main checkout's
     with (tmp_path / "err").open("w") as err:
         proc = subprocess.Popen(["python3", "-I", str(HOST / "cpujob"), "--mem", "64M", "--threads", "1", "--name",
                                  name, "--", *cmd], env=env, stderr=err, stdin=subprocess.DEVNULL,
@@ -552,3 +553,61 @@ def test_an_interrupt_sent_to_cpujob_alone_reaches_the_job(tmp_path, name):
     proc, job = admitted(tmp_path, name, "sleep", "60")
     proc.send_signal(signal.SIGINT)
     assert proc.wait(timeout=30) == 128 + signal.SIGINT and not admission.populated(job["cgroup"])
+
+
+@pytest.fixture
+def checkouts(tmp_path):
+    """A main checkout whose cpujob reports how it ran, and a worktree holding this tree's cpujob."""
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
+                                    check=True, capture_output=True)
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    (main / "scripts/host").mkdir(parents=True)
+    (main / "scripts/host/cpujob").write_text("import os, sys\nif __name__ == '__main__':\n"
+                                              "    print('main', os.environ.get('CASMI_CPUJOB_LOCAL'), sys.argv[1:])\n")
+    (main / "scripts/host/casmi_admission.py").write_text("")
+    git("-C", str(main), "init", "-q")
+    git("-C", str(main), "add", ".")
+    git("-C", str(main), "commit", "-qm", "x")
+    git("-C", str(main), "worktree", "add", "-q", str(tree))
+    for f in ("cpujob", "casmi_admission.py"):
+        (tree / "scripts/host" / f).write_text((HOST / f).read_text())
+    return main / "scripts/host/cpujob", tree / "scripts/host/cpujob"
+
+
+def run_copy(script: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["python3", "-I", str(script), *args], capture_output=True, text=True, timeout=60,
+                          env={k: v for k, v in {**os.environ, **env}.items() if k != "CASMI_CPUJOB_LOCAL" or v})
+
+
+def test_a_worktrees_cpujob_hands_over_to_the_main_checkouts_once(checkouts):
+    main, tree = checkouts
+    out = run_copy(tree, "--mem", "1G", "--", "true", CASMI_CPUJOB_LOCAL="")
+    assert out.stdout == "main 1 ['--mem', '1G', '--', 'true']\n", out  # marked, so main's copy runs itself
+    assert cpujob.main_copy(main) is None  # main's own copy: no hand-over, so no loop
+    assert "usage" in run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="1").stdout  # local on request
+
+
+def test_a_main_cpujob_edited_missing_or_broken_runs_the_worktrees_with_a_note(checkouts):
+    main, tree = checkouts
+    committed = main.read_text()
+    for edit in (main, main.with_name("casmi_admission.py")):  # an edit in progress in main, either file
+        edit.write_text("x = 1\n")
+        out = run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="")
+        assert "usage" in out.stdout and "uncommitted edits" in out.stderr, out
+        subprocess.run(["git", "-C", str(main.parents[2]), "checkout", "-q", "HEAD", "--", "."], check=True)
+    assert main.read_text() == committed
+    main.write_text("raise SystemExit(3)\n")
+    subprocess.run(["git", "-C", str(main.parents[2]), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam",
+                    "broken"], check=True)  # committed, yet it can't import
+    out = run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="")
+    assert "usage" in out.stdout and "fails to import" in out.stderr, out
+    main.unlink()
+    out = run_copy(tree, "--help", CASMI_CPUJOB_LOCAL="")
+    assert "usage" in out.stdout and "note: no" in out.stderr, out
+
+
+@USER_SYSTEMD
+def test_the_job_does_not_inherit_the_local_mark(monkeypatch, capsys, tmp_path, name):
+    monkeypatch.setenv("CASMI_CPUJOB_LOCAL", "1")
+    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", 'test -z "$CASMI_CPUJOB_LOCAL"')
+    assert rc == 0, err

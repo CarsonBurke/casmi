@@ -38,6 +38,11 @@ badly), CASMI_CPU_DECLARED_CEILING (GB, default 1.5 x the slice's MemoryMax) and
 default 10). They are shared through a ledger in $XDG_RUNTIME_DIR/casmi-cpujob (CASMI_CPU_LEDGER; `casmi_admission`,
 the one gpuscope uses for GPU jobs). GPU work goes through mlq, not this. Stdlib only, so it starts in
 milliseconds.
+
+One copy runs host-wide: a cpujob in a worktree re-execs the main checkout's (`git --git-common-dir`), so every job
+on the host is admitted by the same rule however stale its worktree. CASMI_CPUJOB_LOCAL=1 runs this copy instead
+(the re-exec sets it, so it can't loop; set it to try a worktree's edits to cpujob). A main copy that is missing,
+has uncommitted edits (it or its casmi_admission.py) or fails to import is skipped, with a note: this one runs.
 """
 import argparse
 import contextlib
@@ -330,6 +335,7 @@ def main() -> int:
     peak, stop = {"cache": 0.0, "anon": 0.0, "resident": 0.0}, threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, ticket, run, stop, peak), daemon=True)
     env = {**os.environ, "CASMI_THREADS": str(a.threads)}
+    env.pop(LOCAL, None)  # a cpujob the job starts picks its copy afresh
     # The venv's casmi_threads.pth sizes native pools from CASMI_THREADS, but other interpreters (`uv run --with`
     # overlays, system python) skip it and start one thread per core. So set the pools here, keeping a caller's
     # smaller value (e.g. 1 per worker) and capping a larger one at the declaration.
@@ -411,5 +417,54 @@ def main() -> int:
     return 128 - rc if rc < 0 else rc  # a job killed by signal n exits 128 + n, as from a shell
 
 
+LOCAL = "CASMI_CPUJOB_LOCAL"
+PROBE = """import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("cpujob_probe", sys.argv[1])
+loader.exec_module(importlib.util.module_from_spec(importlib.util.spec_from_loader("cpujob_probe", loader)))"""
+
+
+def main_copy(script: Path) -> Path | None:
+    """The main checkout's cpujob, if it is another file than `script` (None where there is none: no git, or
+    `script` is that copy)."""
+    try:
+        common = subprocess.run(["git", "-C", str(script.parent), "rev-parse", "--path-format=absolute",
+                                 "--git-common-dir"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if common.returncode != 0:
+        return None
+    main = Path(common.stdout.strip()).parent / "scripts/host/cpujob"
+    try:
+        return None if main.samefile(script) else main
+    except FileNotFoundError:  # `reexec` says so
+        return main
+    except OSError:
+        return None
+
+
+def reexec(script: Path, argv: list[str], execv=os.execve) -> None:
+    """Hand over to the main checkout's cpujob (`main_copy`) unless this run is asked to be local; returns only if
+    this copy is to run."""
+    if os.environ.get(LOCAL) or (main := main_copy(script)) is None:
+        return
+    if not main.exists():
+        print(f"cpujob: note: no {main}; running {script}", file=sys.stderr, flush=True)
+        return
+    # Only what main has committed goes host-wide: an edit in progress there (staged or not) runs nowhere but there.
+    edited = subprocess.run(["git", "-C", str(main.parents[2]), "diff", "--quiet", "HEAD", "--", "scripts/host/cpujob",
+                             "scripts/host/casmi_admission.py"], capture_output=True, timeout=30).returncode
+    if edited != 0:
+        print(f"cpujob: note: {main} or its casmi_admission.py has uncommitted edits"
+              f"{'' if edited == 1 else ' (or git cannot say)'}, so running {script}", file=sys.stderr, flush=True)
+        return
+    probe = subprocess.run([sys.executable, "-I", "-c", PROBE, str(main)], capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0:
+        print(f"cpujob: note: {main} fails to import, so running {script}: {probe.stderr.strip()[-300:]}",
+              file=sys.stderr, flush=True)
+        return
+    execv(sys.executable, [sys.executable, "-I", str(main), *argv], {**os.environ, LOCAL: "1"})
+
+
 if __name__ == "__main__":
+    reexec(Path(__file__).resolve(), sys.argv[1:])
     sys.exit(main())
