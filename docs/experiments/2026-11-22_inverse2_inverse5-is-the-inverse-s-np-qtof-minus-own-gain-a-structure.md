@@ -190,3 +190,69 @@ own queries, whose truths are training structures, it ranks them at .19. Project
 gain along with the shortcut, so it is not the fix to test. The finding to carry forward: the qtof gain on np is
 largely "demote structures the model trained on". That prior is valid exactly as far as test truths are novel, and
 e180's own-pool score under timstof (truth AUC .976) leans on memorised membership.
+
+#### 2026-11-22 · added (casmi-ce): is "not a trained-on structure" a valid prior on the board? Registered before the read
+
+From existing outputs only: the token rescore's own and qtof columns, and 22971's per-row axis. np and pub queries,
+split by whether the truth's key is one of v3_frag's training structures (data/splits, high-res, not excluded), as
+(a) an e180 training structure, the axis's membership, and (b) any library's. By class, with a family-resampled
+qtof - own RR@25 delta per stratum. Correction first: my report to the lead said np and pub truths are "never e180
+training structures", which I had not checked. This read checks it.
+
+| read | prediction |
+|---|---|
+| share of np / pub truths that are e180 training structures | .02 / .03, each [0, .10] |
+| share that are any library's training structure, np / pub | .05 / .15 [0, .35] |
+| RR delta (qtof - own), truth an e180 training structure | -.15 [-.35, +.02] (few queries: wide) |
+| RR delta, truth trained on in another library only | -.02 [-.10, +.06] |
+| RR delta, novel truth, np | +.15 [+.10, +.20] |
+| truth's within-query axis AUC, e180-trained truths / novel truths | .15 / .75 |
+
+Board pricing then uses the class mix and an estimate of the share of board C1 truths in training (from the dev C1
+share as a proxy, unless a better source turns up), with the novel and trained strata's deltas applied.
+
+#### 2026-11-22 · trained-on read result (`scripts/inverse2/token_trained.py`, CPU, 1 s; `token_sides/trained.json`)
+
+Truth strata, by the truth's key against v3_frag's training structures:
+
+| pool / class | e180-trained | other-library trained | novel |
+|---|---|---|---|
+| np C1 / C2 / C3 | 0 / 0 / 0 | 40 / 0 / 0 | 0 / 113 / 97 |
+| pub C1 / C2 / C3 | 0 / 0 / 0 | 107 / 0 / 0 | 29 / 778 / 585 |
+| e180 C2 / C3 | 0 / 0 | 0 / 0 | 536 / 464 |
+
+No truth in any pool is an Enveda-180 training structure (predicted .02 / .03 for np / pub). np's 40 C1 truths are
+all trained in other libraries (predicted share .05; it is .16 of np).
+
+| qtof - own RR@25 delta [CI90, families] | prediction | result |
+|---|---|---|
+| truth trained in another library, np C1 (n 40) | -.02 [-.10, +.06] | **+.225 [+.13, +.32]**; truth axis AUC .85 |
+| same, pub C1 (n 107) | - | .000 [-.03, +.03] |
+| novel, np C2 / C3 | +.15 (np overall) | +.154 [+.11, +.20] / +.081 [+.04, +.12] |
+| novel, pub | - | -.012 [-.02, -.01] |
+| novel, e180 C2 / C3 | - | -.174 [-.20, -.15] / -.047 [-.06, -.03]; truth axis AUC .18 / .21 |
+
+**Corrections to what I reported above and to the lead:**
+- u is not a "trained on this structure" axis. No dev truth is an e180 training structure, yet e180's truths sit at
+  .19 on the axis and np's trained-on truths at .85. It is an Enveda-180 chemistry-likeness axis, with exact members
+  at its far end (pooled AUC .08). The "member" AUCs above stand; my reading of them overreached.
+- So e180's own-pool truth AUC under timstof (.976) does not rest on memorised membership; e180 truths are held. It
+  rests on a chemistry prior that matches e180's own queries: qtof costs e180 C2 -.17. That still bears on every e180
+  dev number: they include a prior worth about .17 RR on e180 C2. On np (the board-like pool) the same prior costs
+  .08-.23 by class. e180 dev gains do not carry to the board where they come through that prior.
+- casmi-ce's C1 worry, at least on dev, runs the other way: trained-on np truths gain the most from dropping the
+  timstof prior. They are not Enveda-180-like. A board C1 truth is only demoted if it is Enveda-180 chemistry.
+  Dev np C1 has 0 of 40 such truths (one-sided 95% bound .07).
+- pub shows nothing about the token: its own token is mostly its own non-timstof domain, so own and qtof nearly
+  coincide (deltas within .015).
+
+**Board pricing of the token-free retrain, before it runs.** Assumptions: it behaves like qtof against the native
+timstof token, the board resembles np by class, and board C1 truths are e180-like at np's rate (0, at most about .07).
+- Class mix C1 .22 / C2 .55 / C3 .19 (the fusion objective's): .22 x .225 + .55 x .154 + .19 x .081 = **+.15 RR@25**
+  over native timstof.
+- casmi-ce's C1 .16, the rest in proportion (C2 .62, C3 .22): also **+.15**.
+- Ranges: about +.10 to +.20 from the class intervals. If a share s of board C1 truths were e180-like and lost as
+  e180 C2 does (-.17 against +.225), C1's term falls by .4 s x .22: under .01 for s < .1.
+- Against the inverse as served (already tokened as qtof), this mechanism adds about 0. The retrain's value is
+  removing the token's prior from training rather than overriding it at serve time, and whatever it does to the
+  scores beyond the token. S1 and S2-full measure that.
