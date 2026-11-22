@@ -3,7 +3,7 @@
     python scripts/host/lead_audit.py            # both sections
     python scripts/host/lead_audit.py cpu        # CPU by worktree and root job, against the host's load
     python scripts/host/lead_audit.py branches   # per branch: commits not in main, commits of main it lacks, dirty files
-    python scripts/host/lead_audit.py admission  # cpujob's admitted jobs: declared memory against what each uses now
+    python scripts/host/lead_audit.py admission  # cpujob's jobs: declared memory against use now; the queue
 
 Run it every lead cycle (AGENTS.md, "Lead"). CPU: every casmi job using more than a core should be one whose price
 (CPU-s against its analytic minimum) the lead has seen; anything else is a question to its owner. Branches: an
@@ -17,8 +17,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import time
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -142,6 +142,10 @@ def admission() -> None:
         print(f"  {j['name']:<32} {j.get('pool') or 'main':<5} {j['mem']:5.1f} GB declared, "
               f"{'?' if anon is None else f'{anon:.2f}'} GB anon now, {mins:4.0f} min since queued{flag}")
     print(f"  anon in use {used:.1f} of {held:.1f} GB held")
+    for _, j in sorted(waiting.items()):  # tickets count up: oldest first, the order they are admitted in
+        minutes = "" if j.get("minutes") is None else f", --minutes {j['minutes']:g}"
+        print(f"  {j['name']:<32} wait  {j['mem']:5.1f} GB declared, {j['threads']} threads{minutes}, pid {j['pid']}, "
+              f"{(now - j['since']) / 60:4.0f} min since queued")
 
 
 if __name__ == "__main__":
