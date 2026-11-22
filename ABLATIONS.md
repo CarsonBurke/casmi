@@ -29417,6 +29417,87 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
 
+### 2026-11-22 · kaggle: which domain token the served inverse should read hidden spectra under · registered before the read
+
+**Question** (the lead's inverse/kaggle item, after inverse2 7050ba2c): the kernel conditions every test spectrum as its
+own `instrument_type`'s domain (`casmi.data.test_set` → `instrument_domain`), so Enveda's timsTOF spectra get the
+timstof token. Every timsTOF training spectrum is Enveda-180's. The served inverse is W1's `runs/inverse/v3_frag`
+(sha 844936b4; `domain_dropout` none, `serve_domain` own); forward v2 and omni-kin2's trunk read the same token, and the
+library token is "unknown". inverse2's reads were on bench's guarded model, which is not served. Dev pub queries are
+read under their own qtof/orbitrap tokens, so no dev panel reads pub chemistry the way the board serves it (Enveda
+timsTOF spectra under timstof). Only np (250 queries) reads non-e180 chemistry under timstof.
+
+**Run** (`scripts/kaggle/token_rescore.py`): v3_frag over S2o-nbL's 1,371,319 shortlist rows (inverse2's roster),
+under own, qtof, orbitrap, timstof and unknown in one pass. The new `score_joint(domains=...)` shares collation and the
+molecule tower across domains (CUDA parity test in the same job). The lead added "unknown" (497c29d6): an untrained row
+(inverse2 22270), so it reads what "not timstof" alone is worth. The first submission (mlq 22709, snapshot 4a22f4ae,
+four domains) was cancelled before it started and resubmitted with five.
+- Cost: 3.37M (spectrum, candidate) pairs per domain, 16.9M in all. Scaled from the 41.5M-row pool's ~1,300 s, the
+  estimate is 5–7 GPU-min. The minimum is one molecule-tower pass over the shortlist's structures plus 13.5M cross-head
+  pairs.
+- Peak RSS predicted at 6–10 GB (the roster, the blocks and four domains' reductions); cap 16 GB.
+
+**Predictions**:
+- Parity: "own" reproduces the stored stage-2 `inv_mean`/`inv_max` (from `data/eval_v2g/scores/inv_v3_frag.parquet`)
+  to ≤ .02 absolute in every pool. A larger gap means the stored scores came from another conditioning, and nothing
+  below gets read until that is explained.
+- Standalone: `inv_mean` alone ranking each query's shortlist, best-of-spellings RR@25, paired by pool:
+
+  | arm | prediction |
+  |---|---|
+  | np, qtof − own | +.06 [+.02, +.12] |
+  | np, orbitrap − own | +.05 [+.01, +.10] |
+  | e180, qtof − own | −.08 [−.14, −.03] |
+  | pub, timstof − own (the board's condition for pub-like chemistry) | −.04 [−.09, .00] |
+  | np, unknown − own | +.04 [.00, +.10] (v3_mined8x on npx: .253 → .364, ABLATIONS ~9718; part of qtof's gain is qtof-specific) |
+  | e180, unknown − own | −.06 [−.12, −.02] |
+- Integration (lab.py, only if the lead approves the fits): "replace" (timsTOF queries read under qtof) gives np +.015
+  [−.01, +.04] and e180 −.010 [−.025, +.003]. "both" (own and qtof columns) gives np +.015 with e180 ≥ −.005. pub ±.005
+  in each.
+- Decision arithmetic: on the board's mix (e180-like .14 [.08, .23]) and k ≈ .23, a probe is worth spending only if
+  the predicted board delta is ≥ .025.
+
+### 2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
+
+`metric_key` strips stereo before tautomer canonicalisation; the scorer (`scorer_key`) keeps it. Read on bench v3 dev
+(`scripts/kaggle/scorer_key_audit.py` → `data/tmp/kaggle_20261122/scorer_key/report.json`): each query's top 5 distinct
+metric keys under the lab incumbent `inc`@600 (out of fold), each key issued at its best-scored drawing. 18,056
+structures keyed, 4 workers.
+- Split keys: 8 of 13,745 answer keys have shortlist drawings carrying more than one scorer key.
+- Lost hits: 0 of 1,929 truth hits (e180 603, np 218, pub 1,108) have an issued drawing whose scorer key differs from
+  the truth SMILES's. RR lost: 0 in every pool.
+- Scope: the truth drawing is the corpus's. The hidden set's own drawings are unknown, but the split rate (.06% of
+  answer keys) bounds the exposure.
+- **Not material. No change.**
+
+### 2026-11-22 · kaggle: what the NP-seeded (unguided) move edits add to S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
+
+`scripts/kaggle/move_edit_audit.py` → `data/tmp/kaggle_20261122/move_edit/report.json`. Bench v3 dev, the lab incumbent
+`inc`@600 out of fold, scores held fixed. Each query's answers are its distinct metric keys ordered by their best
+remaining drawing, RR@25 best of spellings, paired, by pool × truth NP-database membership.
+- **Which rows are the edits' own.** All 36,155 database-member unguided move products in the shortlist were also
+  returned by retrieval (`data/eval_v2/candidates.parquet`), so dropping the edits doesn't remove them. A first pass that
+  dropped every unguided move row read −.024 [−.034, −.016] on pub/member. It was removing retrieved candidates, which is
+  not what dropping the edits does, so that read is void. The edits' own rows are the move products retrieval didn't
+  return: 6,986,107 of the pool's 41,518,496 (16.8%), and 28,566 of the shortlist's 1,370,803 (2.1%), carrying 14 truths.
+- **Dropping them** (Δ RR, 90% bootstrap, queries worse/better):
+
+  | stratum | n | Δ | worse/better |
+  |---|---|---|---|
+  | e180 / non-member | 1000 | .0000 | 0/0 |
+  | np / member | 153 | +.0001 [.0000, +.0002] | 0/1 |
+  | np / non-member | 97 | .0000 | 0/0 |
+  | pub / member | 897 | +.0009 [.0000, +.0026] | 0/3 |
+  | pub / non-member | 603 | +.0008 [−.0008, +.0026] | 1/12 |
+- **Reading.** At stage 2 the edits' own products are rivals, not answers: none of their 14 truths reaches a top-25 that
+  dropping them would cost. The serving cost is 16.8% of the pool's rows through stage 1 (inverse, library, analogs,
+  ranker: on Kaggle about 6,800 s for 5.6M rows, so roughly 10–19 min of T4 if the share holds there).
+- **Not read.** Stage 1's top-500 refill when the rows leave, and the context features' shift. Both are second order at
+  2.1% of the shortlist, and both are paid for only by a stage-1 refit. Absent truths: these rows are the only
+  database-free supply from unguided moves, and they place no truth.
+- **Proposal to the lead:** drop the unguided move edits from the served pool at the next release that refits stage 1
+  (keep guided moves). Not as a standalone kernel change: stage 1 was fit with them in its pool.
+
 
 ### 2026-11-21 — Reuse forward acquisition templates within a query
 
@@ -29484,3 +29565,52 @@ Registered predictions, `g-inc` against `e-inc` (both @600, + 2q best-of), befor
 3. A 600-round CUDA fit takes under 300 s wall.
 
 If prediction 1 fails, the CUDA learner is a different model, and the lab stays on the CPU until the cause is found.
+
+## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
+
+Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
+A row gets a key computed only if it can share one with a target. Each stage is a necessary condition for the next:
+1. composition and ring count, read from the SMILES text (`casmi.structure.composition`, a numba scan);
+2. the skeleton (`casmi.structure.skeleton`, certificate-v2: bonds to a metal cut, hydrogens left out, as the
+   key's InChI does);
+3. the key.
+
+Stored keys are read first. This replaces three private gates: omni-full's `analogs.own_keys` pools, the pack's
+`held_out_rows`, and kaggle's text prefilter (d7bbb579), which read a ring closure across a dot (`C1.C1`, ethane) as
+no bond. It also replaces `chem.skeleton_key`.
+
+The gate is exact, measured three ways:
+- **Text stage.** Over 3,726,917 rows of `metric_keys_s14` (every row of the 796,000 multi-member key groups plus
+  2M random rows), the scan's composition never differs from RDKit's unsanitised parse, and no key group is split by
+  composition or by ring count. The scan leaves composition unknown on 9 rows and ring count unknown on 7,325
+  (`verify_composition.log`). The scan takes 0.26 µs a row. The check cost 822 CPU-s with an anon peak of 1.6 GB.
+- **Skeleton stage.** certificate-v1 split 6 key groups (26 rows, bonds to Na or Au); v2 splits none
+  (`verify_skeleton.log`).
+- **End to end.** I took 40 eval_v2g queries' full pools (588,852 rows) against 1,000 analogs, with empty key and
+  skeleton stores, so every row goes through all three stages. The gate matched the same 41 rows as keying every row
+  from the real store: 0 differ, and 0 gate keys are wrong. It computed 183 keys and drew 55,379 skeletons, in
+  4.7 CPU-s (`ownkeys/gate.log`).
+
+The digest store moved to certificate-v2 (`digests_793d0874df4c`) by a reflink copy, not a rebuild (121 CPU-s,
+0.99 GB anon). The proof checks every committed row for a bond to a metal:
+- Drawn graph rows have 2 metal atoms in all and 0 metal bonds.
+- Of the 14,607 rows the graph store could not draw, one has a metal bond: row 99631315, the tributyltin aryl
+  `CCCC[Sn](CCCC)(CCCC)c1ccc(...)`.
+
+The migration rewrites that row's skeleton (identity is unchanged) and records it in `meta.json`. A uniform sample
+of 1,000,000 kernel-route rows re-digested under v2 matches exactly. Correction to 0f1856ba: "no v1 store holds a
+bond to a metal" holds for the isomer store, the corpus and the library, but not for the digest store. So
+`DigestStore.check` now refuses a v1 store; the other stores still read v1 as v2 (`SAME_AS`). The e2s pack records
+the new code in `identity.equal_under`, since identity digests do not read the skeleton.
+
+Serving (`aligned.serve.distinct_rows`, kernel path) now partitions a query's rows by `skeleton_text`, a sanitised
+`skeleton_of`, instead of `skeleton_key`. Expected diff: keys `skeleton_key` wrongly split now deduplicate. These
+are a salt and its metal-bonded drawing (`CC(=O)O[Na]` / `CC(=O)[O-].[Na+]`) and labelled hydrogens
+(`[2H]C(=O)O` / `C(=O)O`).
+
+Measured on eval_lists/v1 (639 queries, 429,856 rows, metric keys from the rows' `metric_key`), the kept rows are
+identical to main's: 407,881 = the number of distinct (query, key), with no twins either way. So the expected diff
+does not occur in that sample. Skeleton CPU is 72 s against `skeleton_key`'s 89. The first port read SMILES
+unsanitised and gave a skeleton to 133 keyless written rows with a hypervalent halogen (`C(=O)Cl(C)C`), which
+distinct_rows would then have kept. `skeleton_text` now returns None for them, as `skeleton_key` did
+(`data/tmp/maint_20261121/distinct/`). kaggle reruns its serving parity before the next bundle.

@@ -60,6 +60,7 @@ from numba import njit, set_num_threads
 
 from casmi import usage
 from casmi.aligned.annotate import ALTS, annotate_spectra
+from casmi.chem import KEY, keys_sharing
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
 from casmi.spectra import SpectrumStore
 
@@ -361,39 +362,16 @@ def build(out: Path, workers: int, sample: int) -> None:
     print(json.dumps(report, indent=1))
 
 
-def _skeletons(smiles: list[str]) -> tuple[np.ndarray, dict]:
-    from casmi.structure.skeleton import skeleton_digest
-
-    return np.array([skeleton_digest(x) for x in smiles], np.uint64), usage.process()
-
-
-def _metric_keys(smiles: list[str]) -> tuple[list[str | None], dict]:
-    from casmi.chem import metric_key
-
-    return [metric_key(x) for x in smiles], usage.process()
-
-
-def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int, pool_usage: usage.Workers) -> np.ndarray:
+def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int) -> np.ndarray:
     """Which of `structures` (smiles, formula) have a held-out metric key (`held`: key, smiles, formula of the
-    held-out molecules). Tautomers share formula and skeleton, so only rows sharing both with a held-out molecule
-    get a metric key (3.6 ms each; a skeleton is ~0.3 ms)."""
+    held-out molecules). Tautomers share formula and skeleton, so only rows sharing the formula of a held-out
+    molecule are looked at, and of those only the ones whose skeleton is one's get a key (`casmi.chem.keys_sharing`,
+    through the project's skeleton and key stores)."""
     row_bytes = lambda f: np.ascontiguousarray(formula_counts(f)).view(f"V{2 * N_ELEMENTS}").ravel()  # noqa: E731
     rows = np.flatnonzero(np.isin(row_bytes(structures["formula"].to_list()), row_bytes(held["formula"].to_list())))
-    chunks = lambda xs, n: [xs[i:i + n] for i in range(0, len(xs), n)]  # noqa: E731
-    with mp.get_context("forkserver").Pool(workers) as pool:
-        def run(fn, items: list[str], n: int) -> list:
-            parts = []
-            for part, used in pool.imap(fn, chunks(items, n)):
-                parts.append(part)
-                pool_usage.add(used)
-            return parts
-
-        held_skel = np.concatenate(run(_skeletons, held["smiles"].to_list(), 512))
-        skel = np.concatenate(run(_skeletons, structures["smiles"].gather(rows).to_list(), 4096) or [np.zeros(0, np.uint64)])
-        rows = rows[np.isin(skel, held_skel)]
-        keys = [k for part in run(_metric_keys, structures["smiles"].gather(rows).to_list(), 256) for k in part]
+    keys = keys_sharing(structures["smiles"].gather(rows), held["smiles"], workers)
     out = np.zeros(len(structures), bool)
-    out[rows] = pl.Series(keys, dtype=pl.String).is_in(held["key"].to_list()).fill_null(False).to_numpy()
+    out[rows] = np.isin(keys, held["key"].drop_nulls().cast(pl.Binary).to_numpy().astype(KEY)) & (keys != b"")
     return out
 
 
@@ -422,7 +400,7 @@ def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_u
     if sample:
         lf = lf.head(sample * 4)
     t = lf.collect()
-    leak = held_out_rows(t, held, workers, pool_usage)
+    leak = held_out_rows(t, held, workers)
     t = t.filter(~pl.Series(leak)).drop("smiles")
     assert t["tokens"].list.max().max() < len(v.tokens) <= 255
     lens = t["tokens"].list.len().to_numpy().astype(np.int64) + 2

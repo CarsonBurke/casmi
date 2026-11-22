@@ -23,14 +23,18 @@ isomorphic graphs, both of a pair are refused alike.
 
 Labels: `atom_label` packs what a molecule's identity is under RDKit's canonical SMILES of a stereo-free
 structure (element, formal charge, total hydrogens, radical electrons, isotope); `skeleton_label` keeps the
-element alone and every bond is 1: the heavy-atom skeleton, which tautomers and every drawing of one metric key
-share (`casmi.structure.skeleton.elementgraph_hash` is RDKit's hash of the same graph).
+element alone and every bond is 1, with every bond to a metal cut (`METAL`): the heavy-atom skeleton, which
+tautomers and every drawing of one metric key share (`casmi.structure.skeleton.elementgraph_hash` is RDKit's hash of
+the same graph).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from numba import njit
+
+from casmi.structure.inchi import INCHI_BONDED, METAL  # noqa: F401  (METAL: the bonds a skeleton cuts)
+
 
 LEAVES = 4096  # search leaves past which a graph is refused (the caller falls back to RDKit)
 SKELETON_BOND = 1
@@ -277,12 +281,24 @@ def certificates(label: np.ndarray, element: np.ndarray, ends: np.ndarray, bond:
     n = len(label)
     off, nbr, lab = csr_of(n, ends, bond)
     cert = certificate(label, off, nbr, lab)
-    skeleton = certificate(element, off, nbr, np.full(len(lab), SKELETON_BOND, np.int64), SKELETON_RADIX)
+    skeleton = skeleton_certificate(element, ends)
     return cert, digest(cert), digest(skeleton), len(skeleton) == 0
 
 
 @njit(cache=True)
+def skeleton_ends(element: np.ndarray, ends: np.ndarray) -> np.ndarray:
+    """The bonds `ends` (k, 2) of a skeleton: those between two atoms of which neither is a `METAL` (by atomic number
+    `element`)."""
+    keep = np.empty(len(ends), np.bool_)
+    for e in range(len(ends)):
+        keep[e] = not (METAL[element[ends[e, 0]]] or METAL[element[ends[e, 1]]])
+    return ends[keep]
+
+
+@njit(cache=True)
 def skeleton_certificate(element: np.ndarray, ends: np.ndarray) -> np.ndarray:
-    """The certificate of a heavy-atom skeleton: atoms labelled by atomic number, every bond `SKELETON_BOND`."""
-    off, nbr, lab = csr_of(len(element), ends, np.full(len(ends), SKELETON_BOND, np.int64))
+    """The certificate of a heavy-atom skeleton: atoms labelled by atomic number, every bond `SKELETON_BOND`, bonds
+    to a metal cut (`skeleton_ends`)."""
+    kept = skeleton_ends(element, ends)
+    off, nbr, lab = csr_of(len(element), kept, np.full(len(kept), SKELETON_BOND, np.int64))
     return certificate(element, off, nbr, lab, SKELETON_RADIX)
