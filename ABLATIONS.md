@@ -29954,8 +29954,9 @@ Reading:
   it.
   - A product that several independent seed edits converge on sits where the query's top candidates' analog spaces
     overlap: a consensus.
-  - How similar the best route's seed is to the query's top candidates says much less. The seeds were already chosen
-    by that similarity, so it is high for every guided product and does not separate them.
+  - How similar the best route's seed is to the query's top candidates says much less. A likely reason, not checked
+    here: the seeds were already chosen by that similarity, so it may be high for every guided product and not
+    separate them.
 - **The 1-route cost belongs to the guided columns, not the count.** It is present without the count, so it comes
   from guided being set at all. A single route is a weak, noisy hint the trees partly trust.
 - **The per-route score the lead asked about is not worth building.** The best route already carries it, and route

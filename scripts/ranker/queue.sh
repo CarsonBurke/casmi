@@ -39,7 +39,7 @@ run() {
     wait_for 7 'ranker-*'
     unit="ranker-gfit-${1//:/_}-$$"
     local job
-    job=$(mlq submit --name "ranker-fit-$1" --priority 3 --max-parallel-runs 3 --time-limit "$((4 * wall))s" -- \
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 3 --time-limit "$((4 * wall))s" -- \
       env XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" \
       bash -c "$(declare -f scope); WHEEL=$WHEEL; cd $PWD; scope $unit 7 fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
