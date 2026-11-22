@@ -4,6 +4,7 @@ line: ranker
 arm: label-blind-np-panel
 status: running
 result: pending: guard mask confirmed label-dependent (12.7% of same-formula rivals removed vs 6.4% base); blind reference built, shard 0 replay and probe queued
+topics: ranker-gbdt, dev-panels, shortcut-leakage, analogs
 ---
 
 ## 2026-11-22: label-blind-np-panel (ranker)

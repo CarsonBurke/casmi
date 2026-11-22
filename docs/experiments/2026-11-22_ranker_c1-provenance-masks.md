@@ -4,6 +4,7 @@ line: ranker
 arm: c1-provenance-masks
 status: completed
 result: the served model barely leans on same-provenance references; own-collection mask boardw -.0024 [-.0041,-.0011], own-domain -.0021 [-.0051,+.0004]; pub/C1 -.013 and +.014; the predicted own-domain collapse (-.10 to -.20) did not happen
+topics: ranker-gbdt, library-matching, shortcut-leakage
 scratch: data/tmp/ranker_20261121/c1_loco/
 ---
 

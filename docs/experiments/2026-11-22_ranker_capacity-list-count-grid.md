@@ -3,7 +3,8 @@ date: 2026-11-22
 line: ranker
 arm: capacity-list-count-grid
 status: completed
-result: not over-parameterised; at 100% +2q no lower capacity beats e-m1's (L8 -.020 [-.041,-.001], L4 -.015, tuned L31 +.004, linear -.073), so the panel plan stands
+result: not over-parameterised; at 100% +2q no lower capacity beats e-m1's (L8 -.020 [-.041,-.001], L4 -.015, tuned L31 +.004, linear -.073), so the panel plan stands; the raw +.016 of L4 was stale (+.0057 on disk) and is redundant with q within the formula (2q follow-up)
+topics: ranker-gbdt, training-recipe, decision-layer-2q, likelihood-q
 scratch: data/tmp/ranker_20261121/diag/grid/
 ---
 
