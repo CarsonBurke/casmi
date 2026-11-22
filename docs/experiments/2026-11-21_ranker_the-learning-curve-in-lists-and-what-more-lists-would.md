@@ -3,7 +3,7 @@ date: 2026-11-21
 line: ranker
 arm: the-learning-curve-in-lists-and-what-more-lists-would
 status: completed
-result: dev np MRR rises with list count across 25-100% (curve in diag/bound/list_curve.json); more lists need cross-fit producers, costed in supply/NOTES.md
+result: dev np MRR still rises from 12.5 to 100% of the training lists (evidence-only .607 to .742, all features .745 to .876, +2q); pub lists buy less per list; more lists need cross-fit producers (supply/NOTES.md)
 ---
 ### 2026-11-21 · ranker: the learning curve in lists, and what more lists would cost · read, costing
 
