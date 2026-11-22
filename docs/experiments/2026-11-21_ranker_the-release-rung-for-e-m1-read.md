@@ -4,7 +4,6 @@ line: ranker
 arm: the-release-rung-for-e-m1-read
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 31242 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the release rung for e-m1 (omni-full's bundle, 75976049) · read

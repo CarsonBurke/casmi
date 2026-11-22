@@ -4,7 +4,6 @@ line: kaggle
 arm: board-probes-for-the-hidden-population-cpu-only
 status: legacy
 result: unknown
-parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 23438 at b2b89c7b
 ---
 ### 2026-11-20 · kaggle: board probes for the hidden population (design, no submission) · CPU only

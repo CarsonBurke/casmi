@@ -4,7 +4,6 @@ line: ranker
 arm: guided-route-features-dropped-result-held-out-setup
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 29117 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided route features dropped · result, held-out setup (`inc-noguide`, `fam-noguide`)

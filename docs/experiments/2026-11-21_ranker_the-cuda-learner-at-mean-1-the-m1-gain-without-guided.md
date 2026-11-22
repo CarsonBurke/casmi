@@ -4,7 +4,6 @@ line: ranker
 arm: the-cuda-learner-at-mean-1-the-m1-gain-without-guided
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 30737 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the CUDA learner at mean 1, the m1 gain without guided features, popularity bins, pub/C1 losers · reads

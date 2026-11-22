@@ -4,7 +4,7 @@ line: omni-scale
 arm: m1-s-strict-read-at-fp16-and-what-precision-alone
 status: legacy
 result: unknown
-parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
+parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 27534 at b2b89c7b
 ---
 ### 2026-11-21 · omni-scale: m1's strict read at fp16 (job 22706), and what precision alone moves
