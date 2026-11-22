@@ -27866,6 +27866,14 @@ pub/C2+C3/qtof (n = 515):
 - **The routes are not additive** (chem +.024 and calib +.038 against full +.048). The rows interact through the emission and R.
 - One swap realisation, one checkpoint per model, and n = 95–208 per np cell. The intervals are wide; the joint signs are consistent.
 
+**e180 under the routes (lead: e180 is timsTOF too, and decides it), registered before the read.**
+- If the null token helps np but costs e180, it removes the "timsTOF means e180 chemistry" prior. If e180 holds, the token is just bad calibration.
+- The route tables relabelled only np timsTOF and pub qtof, so e180 needs its own direction: e180 timsTOF → row 7, rows set as for np. The null table already covers e180.
+- Predictions (top1, m1 / kin2):
+  - null: e180/C2 −.03 / −.01; e180/C3 −.04 / −.01;
+  - routes, m1: chem −.02, calib −.02, detect −.01, full −.04; kin2 about −.01 under every route.
+- If m1 loses e180 by about what it gains on np, the token is a chemistry prior. If e180 holds within ±.01, it is miscalibration, and per-domain serving of a dropout-trained null reading on timsTOF is safe for e180 too.
+
 **Decision for m2's domain arm.** Neither re-routing the token (c) nor dropping it at serve is enough on its own.
 - The token's consequences reach R through calibrated quantities.
 - The Q probe (registered above) tests the parallel route: the domain inferred from the peaks.
