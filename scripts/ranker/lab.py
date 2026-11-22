@@ -66,6 +66,9 @@ import objectives  # noqa: E402
 
 DATA = CASMI / "data"
 LAB = DATA / "tmp/ranker_20261121"
+# Per bench query, its richest cleaned spectrum's peak count and peak stratum ("single" <= 1 peak, else "multi"):
+# `casmi.bench.Bench.cleaned_peaks` on main, written by npchem's scripts/npchem/peak_strata.py (receipt beside it).
+PEAKS = DATA / "tmp/npchem_20261121/peaks/bench_v3_dev.parquet"
 NET = "omni-kin2"
 INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
 FOLDS = 5
@@ -978,6 +981,10 @@ def read_base(scope: str = "all") -> tuple:
     member = flags.filter("is_true").group_by("qid").agg(truth_member=pl.col("member").any())
     q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(
         pl.col("truth_member").fill_null(False))
+    q = q.join(pl.read_parquet(PEAKS, columns=["qid", "peaks"]), on="qid", how="left", validate="1:1",
+               maintain_order="left")
+    if q["peaks"].null_count():
+        raise ValueError(f"{PEAKS}: {q['peaks'].null_count()} lab queries without a peak stratum")
     q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")),
                        cell=pl.col("pool") + "/" + pl.col("cls"))
     # Obscurity weights (query_weights at OBSCURITY 1, the training weights' importance part), mean 1 within each
@@ -1053,15 +1060,23 @@ def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: 
 E180_LOOKS = LAB / "e180_looks.jsonl"  # every read that showed e180 (the lead's e180 budget: ABLATIONS)
 
 
+PEAK_UNITS = ("·single", "·multi")  # peak strata: reported beside the populations, never in the guard or the mixes
+
+
 def units(per: pl.DataFrame, e180: bool = False) -> dict[str, np.ndarray]:
     """The read's populations (query masks): each pool x truth NP membership, then each pool x class within it.
-    Never pooled across them (common.md, "No board proxy"). e180 is held out of selection: shown only when asked."""
+    Never pooled across them (common.md, "No board proxy"). e180 is held out of selection: shown only when asked.
+    Then each pool that has single-peak queries split by peak stratum (`pool·single`, `pool·multi`): visible, not
+    filtered, and not gating (a handful of queries; `guard` skips them)."""
     out = {}
     for u in ("np·member", "np·non", "pub·member", "pub·non", *(("e180·non",) if e180 else ())):
         out[u] = (per["unit"] == u).to_numpy()
     for p in ("np", "pub", *(("e180",) if e180 else ())):
         for c in ("C1", "C2", "C3"):
             out[f"{p}/{c}"] = ((per["pool"] == p) & (per["cls"] == c)).to_numpy()
+        if ((per["pool"] == p) & (per["peaks"] == "single")).any():
+            for k in PEAK_UNITS:
+                out[p + k] = ((per["pool"] == p) & (per["peaks"] == k[1:])).to_numpy()
     return {k: m for k, m in out.items() if m.any()}
 
 
@@ -1155,7 +1170,7 @@ def guard(res: dict) -> dict:
             continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
         if gate_of(arm_spec) != gate_of(res["ref"]):
             continue  # each LightGBM learner against its own incumbent; the set ranker against e-inc
-        d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
+        d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items() if not u.endswith(PEAK_UNITS)}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
         out[spec] = {"kind": kind, "pass": e >= GUARD_E180_C2 and d[worst] >= GUARD_ANY, "e180_C2": e,
