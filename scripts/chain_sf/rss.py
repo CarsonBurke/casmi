@@ -76,13 +76,19 @@ def declared(cmd: list[str]) -> dict:
     return out
 
 
-def watch_vram(path: Path, stop: threading.Event, peak: list) -> None:
-    """The largest sum of nvidia-smi's per-process memory over the processes in cgroup `path`, until `stop`."""
+def watch_vram(path: Path, stop: threading.Event, peak: list, high: list) -> None:
+    """Until `stop`: the largest sum of nvidia-smi's per-process memory over the processes in cgroup `path` into
+    `peak[0]`, and the cgroup's memory.events `high` count (times it was throttled at MemoryHigh) into `high[0]`."""
     key = "/" + str(path.relative_to("/sys/fs/cgroup"))
     while True:
         card = casmi_admission.gpu_memory()
         if card is not None:
             peak[0] = max(peak[0], card[2].get(key, 0.0))
+        try:
+            events = dict(line.split() for line in (path / "memory.events").read_text().splitlines())
+            high[0] = max(high[0], int(events["high"]))
+        except (OSError, ValueError, KeyError):
+            pass
         if stop.wait(VRAM_INTERVAL):
             return
 
@@ -94,12 +100,12 @@ own = Scope(INTERVAL)  # started before the command, in case it never leaves thi
 child = subprocess.Popen(cmd)
 for s in (signal.SIGTERM, signal.SIGINT):
     signal.signal(s, lambda n, _f: child.send_signal(n))
-scope, wait, vram, stop = own, None, [0.0], threading.Event()
+scope, wait, vram, high, stop = own, None, [0.0], [0], threading.Event()
 if (path := moved(child, cmd)) is not None:
     own.stop()
     scope = Scope(INTERVAL, path=path, whole=True)
     wait = time.time() - start
-    threading.Thread(target=watch_vram, args=(path, stop, vram), daemon=True).start()
+    threading.Thread(target=watch_vram, args=(path, stop, vram, high), daemon=True).start()
 code = child.wait()
 stop.set()
 scope.stop()
@@ -110,7 +116,8 @@ with open(out, "a") as f:
     f.write(json.dumps({"label": label, "exit": code, "wall_s": round(time.time() - start, 1),
                         "largest_waited_rss_gb": round(waited, 2), "scope": report,
                         "wait_s": None if wait is None else round(wait, 1),
-                        "vram_peak_gib": None if path is None else round(vram[0], 2), "declared": claim or None,
+                        "vram_peak_gib": None if path is None else round(vram[0], 2),
+                        "memory_high_events": None if path is None else high[0], "declared": claim or None,
                         "ended": time.strftime("%F %T")}) + "\n")
 summary = "no cgroup accounting" if report is None else (
     f"CPU {report['cpu_s']:.0f} s, anon peak {report['anon_peak_gb']:.1f} GiB, memory.peak "
@@ -119,9 +126,19 @@ if path is not None:
     summary += f", VRAM peak {vram[0]:.1f} GiB"
 if claim.get("mem_gib") and report is not None:
     summary += (f"; declared {claim['mem_gib']:g} GiB host (anon peak {report['anon_peak_gb'] / claim['mem_gib']:.0%} "
-                f"of it, MemoryHigh at 80%)")
+                f"of it)")
 if claim.get("vram_gib"):
     summary += f", {claim['vram_gib']:g} GiB VRAM (peak {vram[0] / claim['vram_gib']:.0%} of it)"
+if path is not None and high[0]:
+    # memory.events `high` counts every reclaim at MemoryHigh, page cache included: a job reading mmapped stores
+    # logs many at no cost. It is a throttle only when the job's own memory (anon) nears MemoryHigh, which gpuscope
+    # sets 5% (at least 128 MiB) below the cap.
+    cap = claim.get("mem_gib")
+    near = report is not None and cap and report["anon_peak_gb"] >= 0.9 * (cap - max(0.125, 0.05 * cap))
+    summary += (f"; WARNING: throttled at MemoryHigh {high[0]} times with anon near it (the job slowed, it did not "
+                f"fail): declare --memory-max higher, or shrink its memory" if near else
+                f"; page cache reclaimed at MemoryHigh {high[0]} times (anon well below it, so no throttle: "
+                f"don't raise the cap for this)")
 if wait is not None and wait > 10:
     summary += f"; {wait:.0f} s of the wall waiting for admission"
 print(f"[rss] {label}: exit {code}, {time.time() - start:.0f} s, {summary}; largest waited process {waited:.1f} GiB",

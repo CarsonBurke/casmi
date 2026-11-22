@@ -23235,6 +23235,39 @@ stratum, top1 and RR@25, with a paired query bootstrap.
 Either way, each model's own swap effect (swapped minus W1, per model) is reported too. It says how much
 omni's np reading depends on the label at all.
 
+**Result** (job 22853; `audit/domswap_read.py`, output `domswap.json`; 90% paired query bootstrap). Job: 268 s wall,
+host anon peak 3.20 GB (memory.peak 4.80 GB), sharing the card with two or three other jobs: 313-383 W mean over its
+window by `gpulog` and 13.2-29.8 GiB card total, so neither power nor VRAM is this job's alone.
+
+| cell | n | metric | m1 − base, W1 | m1 − base, swapped | diff-in-diff | swap effect m1 / base |
+|---|---|---|---|---|---|---|
+| np/C2+C3 | 208 | top1 | −.058 [−.106, −.014] | −.019 | **+.039 [−.005, +.087]** | +.048 / +.010 |
+| | | RR@25 | −.045 [−.079, −.012] | −.028 | +.018 [−.011, +.044] | +.031 / +.014 |
+| pub/C2+C3/qtof | 526 | top1 | +.029 [+.002, +.055] | .000 | **−.029 [−.059, +.002]** | −.025 / +.004 |
+| | | RR@25 | +.012 [−.007, +.031] | −.004 | −.016 [−.034, +.002] | −.021 / −.005 |
+| np/C2 | 113 | top1 | −.027 | −.009 | +.018 [−.044, +.080] | +.035 / +.018 |
+| np/C3 | 95 | top1 | −.095 [−.158, −.032] | −.032 | +.063 [.000, +.126] | +.063 / .000 |
+| pub/C2/qtof | 334 | top1 | +.036 [+.003, +.066] | +.003 | −.033 [−.072, +.003] | −.024 / +.009 |
+| pub/C3/qtof | 188 | top1 | +.011 | −.005 | −.016 [−.064, +.032] | −.027 / −.011 |
+| pub/C2/orbitrap (label unchanged) | 401 | top1 | +.025 | +.032 | +.008 [.000, +.018] | +.008 / .000 |
+| pub/C3/orbitrap (label unchanged) | 221 | top1 | −.009 | .000 | +.009 [−.005, +.023] | +.005 / −.005 |
+| e180/C3 (label unchanged) | 111 | top1 | −.018 | −.018 | .000 | .000 / .000 |
+
+**Reading.**
+- Both registered H thresholds are met on the point estimates: np/C2+C3 top1 DiD +.039 (bar +.03), and pub qtof's
+  m1 gain shrinks by .029 (bar .02). Neither 90% interval excludes zero on its own, and both upper or lower ends sit
+  at about zero.
+- The sign is the same in all four swapped cells (np C2, np C3, qtof C2, qtof C3) and on both metrics. The cells whose
+  label did not change (orbitrap, e180) move by .009 or less.
+- The effect is m1's: m1's own swap effect is +.048 on np and −.025 on qtof, the base's +.010 and +.004. So m1
+  learned a reading of the timsTOF label that kin2 does not have. Reading np spectra as qtof recovers two thirds of
+  m1's np/C2+C3 top1 loss (−.058 to −.019), and reading pub qtof as timsTOF removes all of its qtof gain.
+- Verdict: H, at the strength the registration allowed (point thresholds, joint sign, model-specific). It is not a
+  clean bootstrap exclusion. One swap realisation, one checkpoint each.
+- Decision, as registered: m2 gets a domain arm (acquisition-matching augmentation or a domain-decorrelated
+  calibration path), not only new negatives. The np/C3 loss is mostly, not wholly, the label: −.032 remains under the
+  swap.
+
 ### 2026-11-21 · omni-scale: are omni's calibration scalars LR-limited? · zero-GPU audit (lead's nanogpt-comparison note)
 
 **Method.** `data/tmp/omniscale_20261121/scalars/scalars.py`, output `scalars.json`. For omni-m1 and omni-kin2, both
@@ -23266,6 +23299,11 @@ domains in use moved (4 of 8).
 scalars at about 10x the shared rate, with no weight decay. Its effect on ranking is unknown. Register it with the
 next trunk run (AttnRes control). The grad clip at 1.0 that fires every window (pre-clip 1.8-7.2 on omni-kin2) is a
 separate question: m1 logs grad_norm 3.6-11 pre-clip.
+**Built** (5278432e): `--fast-params emission.acquisition.log_t_domain,emission.acquisition.floor,emission.acquisition.log_detect`
+`--fast-lr-mult 10` gives the named parameters AdamW groups of their own at 10x the rate they would have had (a
+loaded one's warm rate). They are already undecayed: none is a Linear weight. Only the three LR-limited scalars,
+not the whole acquisition: log_sigma_*, t0, beta2 and gamma were not LR-limited.
+
 ### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only
 
 No Kaggle action was taken. Scripts: `scripts/kaggle/lb_power.py` (power, transfer, candidates, probes) and
@@ -27493,6 +27531,21 @@ Lead 80b7508d, kaggle 00ac566f.
 - Host: 127 CPU-s, 2.7 GiB, 7.1 GB disk.
 - LR coverage of truths: np .129 / pub .075 / e180 0 raw; .072 / .022 / 0 gated.
 
+### 2026-11-21 · omni-scale: m1's strict read at fp16 (job 22706), and what precision alone moves
+- **Read:** omni-m1 re-read at fp16 over w1, w1-rest and w1-fix in one process (setup 11 s, graphs and compile 130 s,
+  read 57 s), against omni-kin2-fp16. Integration parquet: data/e2s/omni/integration/omni-m1-fp16.parquet (1.37M
+  rows, 0.04% unscored; omni-kin2 merged the same way reproduces omni-full's omni_total exactly).
+- **W1 top1, m1 minus omni-kin2, best-of-spellings (canonical bound):**
+  - np/C2 −.027 [−.089, +.035] (.000)
+  - np/C3 **−.095 [−.158, −.032]** (−.074 [−.137, −.011])
+  - pub/C2 **+.029 [+.007, +.051]** (+.025)
+  - pub/C3 +.002; e180/C2 −.014; e180/C3 −.018; all +.005 [−.008, +.018]
+- **RR@25:** np/C3 −.079 [−.126, −.033]; pub/C2 +.017 [+.001, +.033]. NP-db member +.019 [+.006, +.032],
+  non-member −.013 [−.025, −.001].
+- **Precision:** at bf16 np/C3 read −.063. From bf16 to fp16, omni-kin2 gains 2 of the 95 np/C3 queries and m1
+  loses 1: np/C3 sits on near-ties, and precision alone is worth about ±.02 there. The m1 np/C3 loss stands and
+  reads larger at fp16; every other stratum moves by .01 or less.
+
 ### 2026-11-21 · omni-scale: what the grad clip clips · zero-GPU audit, and the no-clip arm planned (lead's "compensating patches")
 
 **How the clip works** (`train.py` `_body`). `clip_grad_norm_(params, 1.0)` runs once per parameter set
@@ -27537,10 +27590,132 @@ existing logs.
      folded as window mean and max;
    - the top-5 step norms per window with their step ids, so a spike can be traced to its batch.
    Same graph, a few foreach norms (cost about 0).
+   **Built** (f6c4b0f3): one row a step in the run's grad_norms.f32 (step; per set the norm the clip reads; per
+   module: each S encoder block and Q block on its own, else its path to depth 2, or 3 in S's encoder). The clip is
+   clip_grad_norm_'s ops unchanged, so the step stays KStep's bit for bit. result.json keeps per set its max, its
+   largest ratio to its window's median and its spikes over 5x; grad_norms_summary.json has every module's and the
+   top-5 steps. The (4,) dead parameter is `readout.attn.bias` (not attn_w, which moved from 0 to about .1): a per-head constant in each cell's softmax, so its gradient is 0 by construction. Removed (6c4b8b54); old checkpoints load with it dropped.
 2. Lead decision (2026-11-21): no separate no-clip arm. If the per-step logging of the retrain's first slice shows
    no spikes (no step above 5x its window median), drop the clip in both arms of the retrain and remove it from the
    code. If it shows spikes, trace them to their batches first.
 3. The scalar-LR group (above) stays worth reading.
+
+### 2026-11-21 · omni-scale m1 diagnosis: rival composition, NP-likeness and the npdb removal · CPU only, and the round-2 masks
+Scripts and results are in data/tmp/omniscale_20261121/: audit/composition{,_kin2}.py and .json, audit/ab.{py,json}, and maskfix/{check,attrib}.{py,json}. Classes come from data/db/structures.parquet by ik14: npdb is COCONUT or LOTUS; pubchem is PubChem and not npdb; nodb is neither.
+
+- **The lead's hypothesis.** m1's mined negatives are DB members, while the served lists of non-member and C3 truths are generated rivals. **It doesn't fit.**
+  - m1 trains against more generated and nodb rivals than kin2: 45–50% vs 39%.
+  - m1's np/C3 new overtakers are no more generated than the ones it stopped ranking above (57% vs 64%), and no more npdb (11.6% vs 13.5%).
+- **Composition, NP-like groups, as negative mass:**
+  - kin2's kgroups lists: npdb 6.2%, pubchem 55%, nodb 39%.
+  - m1, by importance weight: npdb **0.2%**, pubchem 55%, nodb 45%.
+  - Served: all W1 rivals (non-e180) are npdb 11–14%, pubchem 18%, nodb 68–71%; kin2's top 10 are npdb 6–10%, pubchem 15%, nodb 75–78%.
+  - Both regimes train against the wrong mix. The weights make the list CE an estimate over the whole uncut catalogue, which is mostly PubChem, not over the table serving ranks.
+- **Margins: not ties.**
+  - np/C3 |margin| < .1 for 3% (m1) and 4% (kin2).
+  - Median margin −1.70 (m1) vs −0.99 (kin2); 40 vs 20 queries below −2.
+  - m1's rival SD is 2.56 vs 1.85, which puts the margin at −.66 vs −.54 in SD units.
+- **(a) NP-likeness: no signature.**
+  - np/C3 NP_Score medians: truth 1.38, new overtakers 1.88, removed 2.05.
+  - Per query, new minus removed relative to the truth: −.02 [−.14, +.09]. Every cell is null in the same way.
+  - The whole-list rank shift is uncorrelated with NP_Score (domain_npl.json: r −.01 to −.02 in every cell × domain).
+- **(b) npdb removal, by query formula.**
+  - Only 4 of 95 np/C3 formulas had npdb negatives in kin2's lists.
+  - Top1 loss: −.17 [−.31, −.06] where neither regime listed npdb (n=35), and −.04 [−.13, +.05] where no list group has the formula (n=56).
+  - The npdb removal is not the cause.
+  - The loss's concentration in trained formulas rests on top1 alone: the SD-unit margin moves alike (−.14 vs −.20).
+  - Open check: whether m1's hard negatives in those formulas are close analogues of the eval truths.
+- **Masks (commit 2d102b16).**
+  - Fixed V1–V3 of the red-team (redteam/REDTEAM.md).
+  - Per the lead, every row (truth or rival) of every read panel is banned (w1, w1-rest, w1-fix, enveda-s1, np-roster, enveda-roster), plus fresh-enveda's truths.
+  - Round 1's store loses 41,041 of 3,865,296 candidates.
+  - 8,686 of m1's 1,016,863 negatives would be banned: enveda-roster 6,086, np-roster 1,728, S1 828, S2 5, fresh-enveda 4.
+  - So m1's enveda-roster panel read (+.003) was against rivals it partly trained on. No m1 retrain (lead).
+- **Correction to (b).** The loss is not established as concentrated in trained formulas. In np/C3, trained minus untrained is top1 −.14 [−.31, +.01] and SD-unit margin +.10 [−.14, +.37]. The −.17 is one class's mean, not a difference between classes.
+- **Analogue check (audit/analog.{py,json}): null.** For W1 queries whose formula has training lists, I took the Morgan-2 Tanimoto of the truth (best spelling) to its formula's listed negatives: kin2's unweighted, m1's by exp(logw).
+  - np/C3 mean max similarity: m1 .356 vs kin2 .361, m1 minus kin2 −.005 [−.025, +.015].
+  - Negative mass at Tanimoto ≥ .5: .005 vs .009.
+  - Spearman of the per-query change with the top1 change: .01.
+  - m1 did not train against closer analogues of the eval truths, and closeness does not track the loss. With domain_npl, proximity and near_truth also null, I have no mechanism for np/C3: 95 queries and about 9 flips.
+- **Masks, round 2 (commit a093ae60).**
+  - Added to the bans: H1 (panel_policy_fresh: key and drawing); each roster's (v1, v2) non-training query keys; the metric keys of rows whose roles include GUARD, LEGACY, C3_ABSENT or PANEL_TRUTH; and the clean series guard.
+  - Banned keys: 2,175,728. Round 1's store loses 41,125 candidates in 4,754 of 18,418 groups. 8,697 of m1's negatives would be banned.
+  - Every red-team panel's still-kept count is 0: before this commit, H1 had 7 and the v2 guard and roster test about 38 each (maskfix/check_all.json).
+- **m2's target (lead: draw negatives from the served pool per group). Measured, not built.** Scripts are audit/strata.py, pools.py, pools2.py and pools_check.py.
+  - Roster v2 reproduces serving's spectrum-free generation. On 300 sampled eval bags, the per-bag truth-formula edit products (`Roster.edit_routes_many`) match eval_v2g's served edit rows: Spearman .98, median count ratio 1.04.
+  - Per kmine group, the served uncut truth-formula pool is a median of 2,832 catalogue identities plus 208 new edit products (3,584 groups have none). That is 115M rows in all, 21% generated in aggregate, with a per-group median of 5%.
+  - m1's generated stratum is not serving's: kmine's reach rows' per-group size correlates with the served edit count at Spearman .37. GEN_SHARE then lifts that stratum to .43 of every group's mass.
+  - Eval's uncut truth-formula pool (eval_v2g) is 35% PubChem catalogue, 46% edits and 19% guided. W1's post-cut table is about 15% PubChem and 75% generated. The stage-1 cut, which is spectrum-dependent, moves the mix.
+  - Guided seeds and the cut both depend on in-sample models on training bags. Proposed: per-group strata weighted by their real sizes, with the cut carried by r0-hard rows across strata; guided only after a CPU pilot.
+  - Price for edits at 128 per group: ≤1.53M records, about 3.4 CPU-h, about 27 GB and about 3 GPU-min of r0 scoring.
+- **Fragment richness (lead, after npchem 0ebc6cbc; audit/fragrich.{py,json}): omni does not reward it mechanically.**
+  - Method:
+    - Per W1 candidate: U, its unique fragment formulas; coverage, the weight share of the query's peaks within 3σ of any valid omni item of those formulas.
+    - Within-query OLS on log U, bootstrapped over queries.
+    - Queries: np/C2 113, np/C3 95, pub/C2 241, pub/C3 244.
+  - Alone, ll rises with log U in every cell: kin2 +.66 to +1.14, m1 +1.55 to +2.33, all CIs above 0. Total score's slope alone is null for kin2; for m1 it is null except pub/C3, +1.6 [+.4, +2.9].
+  - Holding coverage fixed (coverage and its square), the slope turns negative:
+    - kin2 ll: np/C2 −.51 [−.92, −.10], np/C3 −.68 [−1.06, −.32], pub/C2 −.45 [−.72, −.19], pub/C3 −.11 [−.37, +.12].
+    - m1 ll: −.89, −1.07, −.74, −.21.
+    - Total score: −1.0 to −2.8, every CI below 0.
+  - Matched rival pairs (coverage within .02, U at least 1.1x): the richer candidate scores the higher ll in .45–.49 of pairs.
+  - Reading: richer candidates cover more peaks (coverage on log U +.11 to +.15). At equal fit the emission's softmax over a larger item set costs mass, so the effect is a size penalty, not a reward. Normalising by fragment-set size would push the wrong way, so m2 doesn't.
+  - In np/C3 the rivals are about 1.12x richer (U median 209 vs the truth's 186) and so reach the truth's coverage (.741 vs .746). In pub the truths keep their coverage edge (.75–.77 vs .71–.73).
+  - So NP truths' own fragments explain the peaks barely better than a richer isomer's, which is a fragment-model question, not a likelihood bias.
+  - Caveats: coverage is a proxy for fit (nearest item at the initial measurement model, not the learned shares), and the reading is observational within query.
+
+### 2026-11-21 · omni-scale: m1's negatives by instrument, the structure-only term, and m2's origin term · CPU only, design decision
+Scripts and outputs: data/tmp/omniscale_20261121/negdom/negdom.{py,json} and fcterm/fcterm.{py,json}.
+
+- **m1's negatives by instrument × source (lead: do the mined negatives teach the timsTOF shortcut?). No rival-side confound.** Per formula group, by its members' instruments:
+
+  | group's members | groups | e180 share of members | generated mass, negatives | generated share, truths |
+  |---|---|---|---|---|
+  | timsTOF only | 7,174 | 100% | .434 | .368 |
+  | mixed | 8,671 | 53% | .431 | .341 |
+  | no timsTOF | 2,573 | 0% | .495 | .296 |
+
+  - The negatives' generated mass is flat across instruments (.43–.50).
+  - The truths are what differ: generated-form truths are .368 of timsTOF-only groups' and .296 of no-timsTOF groups'.
+  - So the ratio of a generated row's truth share to its negative mass is .85 under timsTOF and .60 without it.
+  - Under donor-centred matching that contrast is learnable as domain × origin. It points the same way as the domain swap (timsTOF reads favour generated rows relatively).
+- **The structure-only term f(c) on S1: omni training does not grow it.**
+  - Per (query, donor) cell, the truth's standing among the rivals under another molecule's spectra is what its structure alone earns. Compared on the 527 e180 / 594 other cells finite in all four reads:
+
+    | read | truth AUC over rivals, e180 / other | RR@25, e180 / other |
+    |---|---|---|
+    | rung 2 kin2 (16400, both omni runs' init) | .490 / .567 | .048 / .077 |
+    | omni-kin2 step 0 | .486 / .565 | .045 / .078 |
+    | omni-kin2 2822 | .452 / .541 | .043 / .068 |
+    | omni-m1 2832 | .442 / .531 | .041 / .078 |
+
+    SE about .012 on the AUCs and .005–.008 on the RRs.
+  - Each read's swap gate says the same: omni-kin2 and omni-m1's swap RR never rises against the base at any read step (gains −.008 to +.001).
+  - Correction: a first version averaged each read over its own scored cells and showed .49 → .66 on e180. That was coverage, not the model: rung 2's ktrain read scores 34% of donor cells, omni's 2822 read 62%.
+  - What donor centring predicts holds: f(c) gets no gradient. Shared parameters let it drift, and here it drifts slightly down.
+  - S1 holds no generated-form rows (kinds 1–3 only), so the generated / database split is not readable on S1. It is S2's P1/P2 probes' job (`kread`).
+- **m2's generated-truth cue: origin as an explicit nuisance term, not reweighted lists.** The lead offered two options: (A) weight lists so the generated-truth share matches a board estimate per class, or (B) give origin to the model as an explicit input.
+  - What the spectrum model can learn here: under donor centring, any c-only term cancels, the origin flag included. So the cue reaches the network only as an interaction of origin with what x says about the query's class: domain, and e180 vs public chemistry. That is the contrast the negdom table shows.
+  - m2's draw changes the joint distribution. Its generated stratum is serving's (21% of mass in aggregate, median 5% a group), while training truths stay kgroups' (about .35 generated-form). That turns origin from a cue against the truth (m1) into a cue for it, and the board's C3 truths are the ones only generation reaches.
+  - **Pick: B, as a training-only offset.**
+    - Add β[s] · 1[row is generated-form] to every row's logit, where s is the query's training stratum: domain × e180/public. It is a learned table, zero-initialised.
+    - It is dropped at serve (β = 0), so omni serves an origin-neutral score.
+    - The ranker gets the origin flag as a feature and fits its weight per class on board-like data.
+    - The table has exactly the function class the shortcut has under centring (origin × class of x). Once it fits, which a few dozen parameters do far faster than the trunk, it absorbs the identifiable part of P(truth | origin, class) at its strata, and the network's gradient to encode that part is zero. Joint learning is a race only in the first steps.
+    - It may read training-only labels (source collection) because it never serves.
+  - **Why not A.**
+    - It needs a per-class board estimate of the generated-truth share. The C3 share is a posterior from kaggle's board probes with wide uncertainty, and an error in it is trained straight into the spectrum model.
+    - Class is not observed at serve. So the spectrum model carries one baked-in mixture, which can only be corrected by retraining.
+    - Reweighting the truth side down-weights or up-weights the rare generated-only truths, which raises the CE's variance where m2 most needs signal.
+    - It leaves a prior in the spectrum model, the thing the lead's principle says to keep out of it.
+  - **Limits of B.**
+    - The network can still encode origin through x features finer than the table's strata, for example spectrum density.
+    - The table can't see that leak. S2's probes can: P1 by u (drawn vs database form of the same compounds) and P2.
+  - **Registered check for m2.**
+    - P1 by u within .5 ± 2 SE.
+    - The fitted β table reported by stratum. Its spread is the size of the cue the network would otherwise have carried.
+    - The gap between e180 and public strata at the same domain is the board-shift risk, measured (lead). A large gap means origin's weight is class-specific, so a ranker fitted on a class mix unlike the board's would misweight it.
+    - The origin AUC among served rivals by stratum against omni-kin2's.
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 

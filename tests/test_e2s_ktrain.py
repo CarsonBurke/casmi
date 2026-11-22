@@ -852,7 +852,7 @@ def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
     return net.cuda()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
     """The read path: `KRead` compiled and captured, in fp32 (the agreement read; autocast to fp32 must be fp32) and
@@ -885,7 +885,7 @@ def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
     assert fp32.graph is not None and bf16.graph is not None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_captured_kstep_follows_uncaptured_steps(toy):
     """The training step: compiled `KLoss` equals eager in fp32; the captured step differs from the same compiled
     step uncaptured no more than two uncaptured runs differ from each other (atomics), and far less than a change of
@@ -931,7 +931,7 @@ def test_captured_kstep_follows_uncaptured_steps(toy):
     torch.testing.assert_close(tb[:4], ta[:4], rtol=1e-3, atol=1e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_prior_trains_in_phase_a_and_is_frozen_in_phase_b(toy):
     """The real optimisers (`KNet.optimizers`: NorMuon + AdamW on the likelihood model, AdamW on the prior): captured
     steps on a rank batch move the prior; then steps on an NLL-only batch leave it and its average bitwise as they
@@ -1018,7 +1018,6 @@ def kdirs(setup, tmp_path_factory):  # noqa: F811
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     """`prepare`, then `train` of the mle arm, a killed and resumed copy of it, and the full arm, on the toy stores:
     41 steps (phase B from step 31), reads at 10, 20, 30, 31, 40 and 41 (full at 30, 31 and 41), gradient cosines every 5 phase-A steps. A

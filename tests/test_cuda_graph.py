@@ -62,7 +62,7 @@ class ByteShape:
         return views(buffer, self.layout()[0])
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for cross-stream allocation reuse')
+@pytest.mark.gpu
 def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation():
     """Pending allocation-stream writes cannot overwrite the first staged input.
 
@@ -111,7 +111,6 @@ def _mlp_loss(net, x):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for graph capture')
 def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
     """Two shapes' graphs warmed (`prewarm`) before either captures into one pool replay what the eager body
     computes, and hold under 1.3x the memory of the larger alone; in a pool each, the same two hold well over it

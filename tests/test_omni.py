@@ -502,7 +502,7 @@ def test_edit_ce_against_a_brute_force_reference():
     assert out["edit_pairs"].item() == 3
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_all_off_on_the_gpu_is_rung1_compiled_and_captured(toy):  # noqa: F811
     """On CUDA (the fused fragment, pair and match kernels `KForward.emit` dispatches to): the all-off `OmniRead`,
     compiled and captured in fp32, and the all-off `OmniLoss`, compiled, equal rung 1's eager outputs; the eager

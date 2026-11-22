@@ -1,11 +1,13 @@
 """lab.py's release-train variants: an empty spec reproduces the base (`inc`'s) matrices bit for bit.
 
-Needs the lab's base prep (data/tmp/ranker_20261121, `lab.py prep`); about a minute, 3 GB of disk and up to 10 GB of
-memory, so run it through the host's admission:
-    scripts/host/cpujob --mem 10G --threads 4 --name ranker-test-variant -- uv run pytest tests/test_ranker_variant.py
+The tests on a lab of their own (tmp_path) always run. Those on the lab's real scratch (LAB_SCRATCH: its base prep,
+data/tmp/ranker_20261121, `lab.py prep`) are integration checks that write variants into it, take about a minute,
+3 GB of disk and up to 10 GB of memory, so they run only when asked, through the host's admission:
+    CASMI_LAB=1 scripts/host/cpujob --mem 10G --threads 4 --name ranker-test-variant -- uv run pytest tests/test_ranker_variant.py
 """
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -17,9 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/ranker"))
 lab = pytest.importorskip("lab")
 
 NAME = "_test_empty"
+LAB_SCRATCH = pytest.mark.skipif(os.environ.get("CASMI_LAB") != "1" or not (lab.LAB / "prep.json").exists(),
+                                 reason="on the lab's scratch: opt in with CASMI_LAB=1, after `lab.py prep`")
 
 
-@pytest.mark.skipif(not (lab.LAB / "prep.json").exists(), reason="the lab's base prep is absent")
+@LAB_SCRATCH
 def test_empty_variant_reproduces_the_base_matrices():
     out = lab.VARIANTS / NAME
     try:
@@ -54,7 +58,7 @@ def test_replaced_overwrites_only_the_named_native_scores(tmp_path):
         lab.replaced(cands, tmp_path / "c.parquet", None, ["fwd_ll"])  # not a stage-2 score
 
 
-@pytest.mark.skipif(not (lab.LAB / "prep.json").exists(), reason="the lab's base prep is absent")
+@LAB_SCRATCH
 def test_a_replace_variant_of_the_native_inverse_reproduces_the_base_matrices(tmp_path):
     native = tmp_path / "native.parquet"
     lab.R.candidates(lab.NET, ["qid", "ik14", *INVERSE]).write_parquet(native)
@@ -125,6 +129,7 @@ def test_restack_refuses_a_variant_whose_leading_columns_are_not_the_parents(tmp
 FULL_ADDITIVE = ["qlib", "covnull", "mk-lr"]
 
 
+@LAB_SCRATCH
 @pytest.mark.slow(reason="computes a variant's contexts over the 1.37M shortlist rows; run under cpujob")
 @pytest.mark.parametrize("name", FULL_ADDITIVE)
 def test_the_column_path_reproduces_a_variants_own_columns(name):

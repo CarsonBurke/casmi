@@ -29,5 +29,17 @@ def test_scope_lands_in_the_gpu_slice_with_its_caps_under_gpuscopes_pid(tmp_path
     assert proc.returncode == 0
     path, high_max, high, swap, pid = out.split()
     assert "mlq-jobs.slice" in Path(path).parts and Path(path).name.startswith("casmi-gpu-")
-    assert (int(high_max), int(high), int(swap)) == (2 * 2**30, int(0.8 * 2 * 2**10) * 2**20, 0)
+    assert (int(high_max), int(high), int(swap)) == (2 * 2**30, (2048 - 128) * 2**20, 0)  # 128 MiB, the slack's floor
     assert int(pid) == proc.pid
+
+
+def test_memory_high_leaves_headroom_at_the_declared_peak():
+    """Under the 1.25x declaration rule a job running at its measured anon peak must sit below MemoryHigh, or it is
+    throttled rather than killed and slows silently (22885)."""
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("gpuscope", str(GPUSCOPE))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gpuscope", loader))
+    loader.exec_module(mod)
+    for peak_mib in (2400, 8000, 20000):
+        high = int(mod.memory_high(f"{int(peak_mib * 1.25)}M")[:-1])
+        assert high >= peak_mib * 1.15

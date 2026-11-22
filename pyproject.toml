@@ -54,4 +54,4 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]  # this tree's casmi in the pytest process, however pytest is started (tests/conftest.py)
-markers = ["gpu: requires explicit queued GPU admission"]
+markers = ["gpu: needs a CUDA device: runs in an mlq job, skips elsewhere (tests/conftest.py)"]
