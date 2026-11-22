@@ -99,7 +99,7 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
-    if workers == 0:
+    if workers <= 1 or len(tasks) <= 1:  # a pool of one, or for one task, only adds a process start (torch's imports)
         yield from map(fn, tasks)
         return
     with mp.get_context("forkserver").Pool(workers) as pool:
