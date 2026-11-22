@@ -504,7 +504,9 @@ def extract(commit: str, path: str, dst: Path) -> None:
 
 def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
-    `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
+    `base.json` beside it; the patch's other files are new to the frozen tree, e.g. `casmi/structure/`, links to this
+    repository's own modules, copied as they are at staging and recorded in the header's `patch` digests),
+    `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
     ones plus `S2O_FEATURES`, and for S2o-nbL `WITHHELD_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
     it: `omni_commit`'s `src` (this repository's), whose serve call (`casmi.omni.serve`) reads the channels, the
     checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_PRECISION`). The serve
@@ -548,9 +550,12 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
         if imported.returncode:
             raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
         (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
-        for f in sorted(S2O_PATCH.rglob("*.py")):
+        for f in sorted(S2O_PATCH.rglob("*.py")):  # a file not cut from the frozen tree is new to it
             rel = Path("src") / f.relative_to(S2O_PATCH)
-            (out / rel).unlink()
+            if str(f.relative_to(S2O_PATCH)) in cut_from:
+                (out / rel).unlink()
+            elif (out / rel).exists():
+                raise ValueError(f"the S2o patch adds {rel}, which the frozen W1 already has: list it in base.json")
             snapshot(f, out / rel)
         for f in frozen:
             f.unlink()

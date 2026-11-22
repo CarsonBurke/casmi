@@ -224,46 +224,6 @@ def heavy_composition(smiles: str) -> str | None:
 _NON_METALS = frozenset({1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 33, 34, 35, 36, 52, 53, 54, 85, 86})
 
 
-_NON_METAL_SYMBOLS = frozenset(Chem.GetPeriodicTable().GetElementSymbol(z) for z in _NON_METALS)
-_AROMATIC = {"b": "B", "c": "C", "n": "N", "o": "O", "p": "P", "s": "S", "se": "Se", "as": "As", "te": "Te"}
-# One SMILES token: a bracket atom (isotope, element), an organic-subset atom, a ring-closure label, or a bond, branch
-# or dot. A bracket element followed by a further lowercase letter is not read (left to RDKit).
-_SMILES_TOKEN = re.compile(
-    r"\[\d*(?P<bracket>se|as|te|[A-Z][a-z]?|[bcnops]|\*)(?![a-z])[^\]\[]*\]"
-    r"|(?P<organic>Cl|Br|[BCNOSPFI]|[bcnops]|\*)"
-    r"|(?P<ring>%\(\d+\)|%\d\d|\d)"
-    r"|[-=#$:/\\.()]")
-
-
-def heavy_composition_rings(smiles: str) -> tuple[str | None, int | None]:
-    """`heavy_composition`, read from the SMILES text without a parse, and the heavy-atom skeleton's ring count
-    (cyclomatic number), or None for it where the text holds an explicit hydrogen, a metal or a dummy atom (atoms the
-    skeleton removes or cuts bonds of). Two structures can share a `heavy_skeleton` only if they share both: in a
-    SMILES the chain and branch bonds span each component, so the ring-closure bonds number E - V + C, a property of
-    the graph, not the spelling. Text outside the subset this reads (any unrecognised character or bracket atom) is
-    parsed by `heavy_composition`, ring count None."""
-    counts: Counter[str] = Counter()
-    closures, unknown, at = 0, False, 0
-    for m in _SMILES_TOKEN.finditer(smiles):
-        if m.start() != at:
-            break
-        at = m.end()
-        if m["ring"]:
-            closures += 1
-            continue
-        symbol = m["bracket"] or m["organic"]
-        if symbol is None:
-            continue
-        symbol = _AROMATIC.get(symbol, symbol)
-        if symbol == "H" or symbol not in _NON_METAL_SYMBOLS:
-            unknown = True
-        if symbol != "H":
-            counts[symbol] += 1
-    if at != len(smiles):
-        return heavy_composition(smiles), None
-    return "".join(f"{e}{counts[e]}" for e in sorted(counts)), None if unknown else closures // 2
-
-
 def heavy_skeleton(smiles: str) -> str | None:
     """A structure's heavy-atom graph as a canonical SMILES: hydrogens, bond orders, aromaticity, charges, isotopes,
     radicals and stereo dropped, and every bond to a metal cut. Tautomerism and protonation move hydrogens and bond

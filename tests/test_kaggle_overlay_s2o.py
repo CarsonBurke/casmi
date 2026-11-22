@@ -67,7 +67,8 @@ ADDUCTS = "[M+H]+\n[M-H]-\n"  # the network's vocabulary and the test store's
 def tree(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("overlay")
     shutil.copytree(FROZEN, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
-    for f in PATCH.rglob("*.py"):
+    for f in PATCH.rglob("*.py"):  # links (casmi/structure: this repository's modules) copied as files
+        (root / "src" / f.relative_to(PATCH)).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, root / "src" / f.relative_to(PATCH))
     (root / "store").mkdir()
     (root / "store/adducts.txt").write_text(ADDUCTS)
@@ -214,6 +215,29 @@ def test_withheld_analog_features_leave_out_only_the_candidates_own_structure(tr
         np.testing.assert_allclose(both[0, n:], [.4 * .6, .4 * w[0], .4, .4, .9], rtol=1e-6)
         assert np.isnan(both[3, n:n + 4]).all() and both[3, n + 4] == np.float32(.7)
         assert plain[0, 0] == np.float32(.9) and plain[3, 0] == np.float32(.7)  # each its own top analog, unwithheld
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_own_keys_key_exactly_the_rows_that_share_a_key_with_an_analog(tree):
+    """The text gate is main's (`casmi.structure.composition`): a ring closure across a dot is a bond (`C1.C1` is
+    ethane, the old tokenizer's miss), an unknown composition or ring count matches any, a salt meets its
+    metal-bonded drawing, and the result is keying every row then keeping those an analog of the query shares."""
+    done = run(tree, """
+        import polars as pl
+        from casmi.analogs import own_keys
+        from casmi.chem import own_key
+
+        rows = pl.DataFrame({"qid": [0, 0, 0, 0, 1, 1, 1], "smiles": [
+            "C1.C1", "CCO", "OC(=O)C", "[Na+].[O-]C(=O)C", "CC(=O)O[Na]", "c1ccccc1", "C[C@H](N)C(=O)O"]})
+        analogs = pl.DataFrame({"qid": [0, 0, 1, 1], "smiles": ["CC", "CC(=O)O", "CC(=O)[O-].[Na+]", "CC(N)C(=O)O"]})
+        got = own_keys(rows["qid"], rows["smiles"], analogs["qid"], analogs["smiles"], 1)
+        theirs = {(q, own_key(s)) for q, s in analogs.iter_rows()}
+        want = [own_key(s) if (q, own_key(s)) in theirs else None for q, s in rows.iter_rows()]
+        assert want[0] == own_key("CC") and want[1] is None and want[5] is None and want[6] is not None, want
+        assert list(got) == want, (list(got), want)
         print("ok")
     """)
     assert done.returncode == 0, done.stderr
