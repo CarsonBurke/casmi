@@ -5,6 +5,7 @@ Scopes (all strict HELD_EXCLUDE, f844f216, joint_mean primary; xe_mean and inv_m
 - np76: bench's within-truth swap bags (data/tmp/np_gap_20261121), on its catalogue roster: a 2 x 2 of spectra
   (timsTOF np-examples / public QTOF of the same truth) x token, plus placebo (untrained "unknown") and orbitrap.
 - e180: the 517 matched e180 C2 bags, catalogued keys.
+Strata: all, heavy-atom bands of the truth, and (np scopes) truth NP-database membership.
 Reads per query: as issued (best of spellings, metric-correct), canonical drawing (one truth spelling, the most
 popular), and one representative per IsomerStore identity (bench's one-representative bound). Paired bootstrap
 intervals resample scaffold clusters (np) or queries (e180).
@@ -116,8 +117,11 @@ def compare(frame: pl.DataFrame, arms: dict[str, str], base: str, meta: pl.DataF
                 table = rr if table is None else table.join(rr, on="qid", validate="1:1")
             table = table.join(meta, on="qid", validate="1:1")
             cell = {}
-            for label, sub in [("all", table), *((name, table.filter(pl.col("n_heavy").is_between(lo, hi)))
-                                                 for lo, hi, name in BANDS)]:
+            strata = [("all", table), *((name, table.filter(pl.col("n_heavy").is_between(lo, hi)))
+                                        for lo, hi, name in BANDS)]
+            if "np_db" in table.columns:
+                strata += [("np_db", table.filter("np_db")), ("not_np_db", table.filter(~pl.col("np_db")))]
+            for label, sub in strata:
                 if sub.is_empty():
                     continue
                 entry = {"n": len(sub), **{arm: float(sub[arm].mean()) for arm in arms}}
@@ -141,7 +145,7 @@ def main() -> dict:
     rng = np.random.default_rng(20261121)
     store = IsomerStore.open(DATA / "e2s/isomers", unmasked=True)
     cohort = pl.read_parquet(GAP / "bench.parquet", columns=["qid", "n_heavy", "scaffold", "np_db"])
-    meta_np = cohort.select("qid", "n_heavy", pl.col("scaffold").alias("cluster"))
+    meta_np = cohort.select("qid", "n_heavy", "np_db", pl.col("scaffold").alias("cluster"))
     report = {"checkpoint": CHECKPOINT}
 
     # np113: rows aligned to np-roster (one packed part).
@@ -179,6 +183,9 @@ def main() -> dict:
     arms76 = {f"timsspec:{a}": f"timsspec:{a}:" for a in np_arms}
     arms76 |= {a: f"{a}:" for a, s in q_arms.items() if s is not None}
     report["np76"] = compare(t76, arms76, "timsspec:timstof", meta_np, store, rng)
+    # The 2 x 2's other margin: on QTOF spectra, every token against the qtof token they were scored with.
+    report["np76_vs_qtofspec"] = compare(t76, {a: p for a, p in arms76.items() if a.startswith("qtofspec:")},
+                                         "qtofspec:qtof", meta_np, store, rng)
 
     # e180: catalogue roster, three packed parts.
     eroster = with_flags(keyed(pl.read_parquet(MATCH / "e180-catalogue-roster.parquet")))
