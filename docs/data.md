@@ -266,7 +266,7 @@ The `*_fp` directories hold the same fingerprint definition as `fp_morgan3-4096_
 
 | path | size (excl) | rows | consumers | status |
 |---|---|---|---|---|
-| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`); action_evidence (sha-pinned) **I** | current: fwd-v2 training store |
+| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`) | current: fwd-v2 training store |
 | `fcp_dev` | 6.0G | FCP dev candidates | forward/rag_eval `dev` set, scripts/fcp, weight_space **I** | frozen FCP; mtime 10-09 |
 
 These hold the same records as `molstore_k3_*` for the same SMILES. The FCP protocol needs file-hash-stable
