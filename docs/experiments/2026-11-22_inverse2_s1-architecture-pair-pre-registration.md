@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-architecture-pair-pre-registration
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: S1-RoPE (np +.04 [0,+.08]) and S1-AttnRes (np113 +.01) on the S1 winner; red-team revised S1-PF to a frozen cross-fitted b(lib, domain, m) and deferred PM (no e180-class rivals: np113 MRR +.000); measured on f844f216's run: step 4805 beats 6727 at every cross weight (.778 vs .769), late grad norm 1.87-3.05; optimiser arms W2/W8/MP/NC registered, none run
+topics: architecture, training-recipe, domain-token, checkpoints-ema
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### S1 architecture pair, pre-registration (lead-funded, 70 GPU-min; run as S1 arms on the winning domain recipe, after item 2)

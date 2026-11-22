@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-1-pre-registration-is-the-domain-token-the-cause-of
-status: unknown
-result: unknown
+status: completed
+result: pre-registration only: domain-token 2x2 re-read of bench's 76-bag swap (+.115), predicting qtof - timstof token +.05 [-.01,+.11]; the unknown token was never trained (a placebo); read in item-1-result-the-timstof-token-is-the-whole-76-bag-swap (+.161 [+.088,+.238])
+topics: domain-token, inverse, instrument-shift
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 1, pre-registration: is the domain token the cause of bench's within-truth QTOF gain? (GPU about 12 min)

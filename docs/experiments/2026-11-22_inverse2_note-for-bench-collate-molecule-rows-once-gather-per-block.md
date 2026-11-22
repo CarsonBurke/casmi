@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: note-for-bench-collate-molecule-rows-once-gather-per-block
-status: unknown
-result: unknown
+status: completed
+result: note: invfast's device-built pair codes (67418f6c) cut the S1 qtof read pack 2.2 -> 1.4 GB and collation 235 -> 85 s; a collate-once molecule store with per-block GPU gather is offered to bench, not built
+topics: speed, compute-infra
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Note for bench (unreachable now): collate molecule rows once, gather per block on the GPU

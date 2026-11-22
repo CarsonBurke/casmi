@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: acquisition-matching-pre-test-fails-not-registered-as-an-arm
-status: unknown
-result: unknown
+status: completed
+result: acquisition matching fails its pre-test: Enveda-180 re-rendered as public (peaks + every CE) is still identified at refit AUC .985 (as recorded .9999, precursor only .793); a frozen detector falls to .683; not registered as an arm
+topics: domain-token, instrument-shift, spectrum-density
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Acquisition matching (lead's idea, 11-21): pre-test fails, not registered as an arm

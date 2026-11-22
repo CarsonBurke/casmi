@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: serve-time-acquisition-render-result
-status: unknown
-result: unknown
+status: completed
+result: serve-time acquisition render loses everywhere (22829, RR@25, 90% CI): np render+qtof - qtof -.027 [-.045,-.010], render+own - own -.018 [-.028,-.010] (pred +.05); e180 -.066 / -.079; pub -.013 / -.008; serving keeps plain qtof
+topics: domain-token, spectrum-density, instrument-shift, kaggle-serving
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Serve-time acquisition render, result (22829; `render_read.py`, data/tmp/inverse2_20261121/render/read.json)

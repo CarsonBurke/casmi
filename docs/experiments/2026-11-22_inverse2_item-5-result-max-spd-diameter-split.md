@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-5-result-max-spd-diameter-split
-status: unknown
-result: unknown
+status: completed
+result: MAX_SPD diameter > 16 split: held np-series f844f216 inv_mean -.087 [-.157,-.015], joint -.040 [-.109,+.032]; eval pub inv_v3 +.122 (opposite sign); no dose-response, glycoside-confounded (adjusted -.123); ceiling about .013 joint; no MAX_SPD=32 retrain
+topics: architecture, inverse, np-chemistry
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 5, result: MAX_SPD diameter split (CPU analysis, no retrain; 3,240 CPU-s, ~1,190 of it wasted on an OOM and a kill)

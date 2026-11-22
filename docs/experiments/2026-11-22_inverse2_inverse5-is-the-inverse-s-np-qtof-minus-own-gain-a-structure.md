@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: inverse5-is-the-inverse-s-np-qtof-minus-own-gain-a-structure
-status: unknown
-result: unknown
+status: completed
+result: np qtof - timstof gain is a structure prior: one common shift u_other (no np input) recovers 1.00 [.93,1.08] of np's RR gain (22968); u is an Enveda-180 chemistry-likeness axis (truth AUC np .75, e180 .19); token-free board pricing +.15 RR@25 vs native timstof; per-query routing +.003 [-.005,+.010], dropped
+topics: domain-token, shortcut-leakage, inverse, instrument-shift
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### 2026-11-22 · inverse5: is the inverse's np qtof-minus-own gain (+.138) a structure prior or spectrum calibration? (lead, shortcut audit red team) · registered before the read

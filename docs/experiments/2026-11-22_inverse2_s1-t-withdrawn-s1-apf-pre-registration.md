@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-t-withdrawn-s1-apf-pre-registration
-status: unknown
-result: unknown
+status: planned
+result: S1-T withdrawn before queueing (every timsTOF training spectrum is Enveda-180's); pre-registration only: S1-APF (S1-A plus cross-fitted b0/b1 source priors) predicts np timstof - qtof -.02 [-.07,+.03], np timstof .14 [.09,.20], e180 own -.04 vs S1-A; no read in this record
+topics: domain-token, inverse, training-recipe
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### S1-T withdrawn; S1-APF, pre-registration (lead, approved 21:40)

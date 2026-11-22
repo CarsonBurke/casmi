@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: inverse2
 arm: lead-s-two-levers-s2-full-the-token-free-retrain-on-full
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: S2-full (token-free S1-PF at K512 plus explained_share < .6 filter; predicts np113 +.12 [+.05,+.19] vs S1-A) and S2-ft (cross-fitted np-examples fine-tune; predicts np113 own +.10 [+.04,+.17]); planning measured: top-128 drops 19.4% of e180 sqrt intensity (66% over 128 peaks), K512 2.04x tokens; S2-ft runs in inverse5-s2-ft-as-it-will-run
+topics: inverse, spectrum-density, training-recipe, domain-token
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Lead's two levers (2026-11-21 late): S2-full, the token-free retrain on full peak lists, and S2-ft, cross-fitted in-regime fine-tuning on Enveda's NP examples · design and predictions, before any GPU

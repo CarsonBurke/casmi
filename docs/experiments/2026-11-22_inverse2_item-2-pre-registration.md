@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-2-pre-registration
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: lists-objective fine-tune of f844f216 (24-molecule ANCE-mined, generated and database rival lists, guarded splits); predicts np113 C2 +.06 [+.01,+.11], pub NP-member C2 +.04, e180 C2 -.01 [-.03,+.01], stage 2 np C2 +.01 [-.01,+.03]; no read in this record
+topics: inverse, training-recipe
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 2, pre-registration (design and predictions; held until invfast's trainer path lands)

@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-2-standalone-bar-against-f844f216
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: item 2 beats f844f216 if np113 own delta >= +.03 with CI excluding 0, np113 qtof >= 0 and e180 517 own >= -.02 (P all three .45); f844f216 levels np113 own .259, qtof .420, e180 own .794; no read in this record
+topics: inverse, eval-protocol, domain-token
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 2, standalone bar against f844f216 (registered before submit; lead's request)

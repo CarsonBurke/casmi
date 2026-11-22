@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-1-red-team-and-the-rival-membership-test
-status: unknown
-result: unknown
+status: completed
+result: red-team: no bug; training timsTOF is 100% Enveda-180 (776,699 spectra); the token is a spectrum-independent chemistry prior: qtof moves np113 NP-member rivals +.206 SD, e180-train rivals -.746, bulk -.004 (e180 NP rivals +.408)
+topics: domain-token, shortcut-leakage, np-chemistry, inverse
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 1, red-team (two independent reviews; data/tmp/inverse2_20261121/redteam/ scripts a-j, redteam1/) and the rival-membership test

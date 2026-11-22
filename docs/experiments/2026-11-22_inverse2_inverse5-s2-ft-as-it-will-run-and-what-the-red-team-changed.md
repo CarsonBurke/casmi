@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: inverse5-s2-ft-as-it-will-run-and-what-the-red-team-changed
-status: unknown
-result: unknown
+status: running
+result: S2-ft as run: 11 arms, leak check PASS; recipe probe 23002: no continuation keeps internal val (step-1,000 EMA x1 .7758, x4 .7748 vs .7854), ema-x4 chosen; explained_share < .6 filter removes 51.2% NP-member spectra vs 16.9% kept; 18 GiB cap OOMed, resubmitted as 23120; no fold read yet
+topics: inverse, training-recipe, np-chemistry, checkpoints-ema
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### 2026-11-22 · inverse5: S2-ft as it will run, and what the red-team changed in S2-full · amendment, before any GPU

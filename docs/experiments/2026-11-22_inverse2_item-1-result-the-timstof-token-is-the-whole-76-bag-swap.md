@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-1-result-the-timstof-token-is-the-whole-76-bag-swap
-status: unknown
-result: unknown
+status: completed
+result: the 76-bag QTOF swap gain is the token: timsTOF spectra qtof - timstof token +.161 [+.088,+.238] (pred +.05), spectra under a fixed token +.006 [-.040,+.053]; np113 qtof - own +.161 [+.101,+.226]; e180 517 qtof - own -.127 [-.153,-.101]
+topics: domain-token, inverse, instrument-shift, shortcut-leakage
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 1, result: the timsTOF token is the whole 76-bag swap gain, and it is an Enveda-180 selector (red-team pending)

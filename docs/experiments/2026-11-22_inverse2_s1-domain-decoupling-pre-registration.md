@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-domain-decoupling-pre-registration
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: S1-A / S1-P / S1-PF (stop-gradient prior head) / S1-PM arms; predicts S1-PF np113 +.10 [+.04,+.16], e180 -.07 [-.11,-.03], S1-PM np113 +.08; PM pools same-formula same-domain median timstof 28, qtof 1; revised by the red-team in s1-architecture-pair-pre-registration
+topics: domain-token, inverse, training-recipe, shortcut-leakage
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### S1 domain decoupling, pre-registration (design for invfast's path; lead's revised fix plus a prior-factored arm)

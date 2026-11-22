@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: inverse5-can-the-inverse-learn-the-corpus-like-structure
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: structure-only corpus-vs-database origin probe (LightGBM on Morgan bits and descriptors, 4,000 f844f216 lists); predicts training truth vs db decoys AUC .78 [.70,.85], np250 board proxy .55 [.48,.62]; standing-bias bar .65; no read in this record
+topics: inverse, shortcut-leakage, catalogue-prior
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### 2026-11-22 · inverse5: can the inverse learn "the corpus-like structure wins" from structure alone? (lead, e2bb4562) · registered before the read

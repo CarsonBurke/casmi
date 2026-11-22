@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: inverse5-pricing-astra-s-bet-1-a-multi-acquisition-reader-in
-status: unknown
-result: unknown
+status: planned
+result: pre-registration only: astra bet 1 on a family-held split, A (S1-PF + S2-ft) vs B (+ cross-instrument view objective) vs C (+ acquisition-matched decoys); predicts B - A np113 +.01 [-.02,+.04], C - A +.02 [-.01,+.05]; about 3.6 GPU-h, approved, nothing run
+topics: inverse, instrument-shift, domain-token, training-recipe
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### 2026-11-22 · inverse5: pricing astra's bet 1, a multi-acquisition reader in place of token-conditioned inverse evidence (lead, 007d2cf0) · design, prediction and cost before any GPU

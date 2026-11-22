@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: serve-time-acquisition-render-on-the-board-condition-pre
-status: unknown
-result: unknown
+status: completed
+result: pre-registration only: serve-time render of query spectra to a public QTOF acquisition (floor, count, CE from 200,000 qtof spectra); predicts np render+qtof - qtof .00 [-.04,+.04], render+own +.05; read in serve-time-acquisition-render-result (-.027 / -.018)
+topics: domain-token, spectrum-density, instrument-shift
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Serve-time acquisition render on the board condition, pre-registration (lead 21:55; `render_rescore.py`, `render_read.py`)

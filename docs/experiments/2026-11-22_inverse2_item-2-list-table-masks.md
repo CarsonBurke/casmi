@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: inverse2
 arm: item-2-list-table-masks
-status: unknown
-result: unknown
+status: completed
+result: list-table masks built over five tables (novel-z superset): selection-masked mined 358,446, generated 194,363, decoys 54,794, foreign 84,866, hard 230,423; red-team: 0 leaks, first build's 177 protected decoy/foreign/hard rows (19 list-reachable) now masked; 8 keyless protected keys rely on the stored-key filter
+topics: shortcut-leakage, inverse, metric-key
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
 ### Item 2, list-table masks (built and red-teamed; data/tmp/inverse2_20261121/refit/lists-novel-z-all-s1)

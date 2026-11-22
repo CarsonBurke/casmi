@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: inverse2
 arm: fix-the-inverse-model-and-build-its-release-fit
-status: unknown
-result: unknown
+status: running
+result: line overview: reference model f844f216 (bench's clean refit, EMA 4,805, strict HELD_EXCLUDE, series-guard v2 + whole-source v2); no measurement in this record, reads in its child records
+topics: inverse, release
 ---
 ## 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 
