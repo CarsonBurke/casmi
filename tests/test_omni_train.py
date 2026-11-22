@@ -479,6 +479,21 @@ def test_warm_start_groups_and_schedule(tmp_path):
     plain = [o for os in warm_optimizers(net, tcfg, None).values() for o in os]  # no warm start: no warm group
     assert not any(g["warm"] for o in plain for g in o.param_groups)
 
+    # Fast parameters (`OConfig.fast_params`): AdamW groups of their own, undecayed, at the factor times the rate
+    # they had (the warm start's for a loaded one); a NorMuon matrix or an unknown name is refused.
+    names = ["emission.acquisition.floor", "emission.acquisition.log_detect", "emission.acquisition.log_t_domain"]
+    named = dict(net.named_parameters())
+    fast = [o for os in warm_optimizers(net, tcfg, kin, dict.fromkeys(names, 10.0)).values() for o in os]
+    for n in names:
+        g = next(g for o in fast for g in o.param_groups if any(q is named[n] for q in g["params"]))
+        assert {id(q) for q in g["params"]} <= {id(named[m]) for m in names}
+        assert g["warm"] and g["weight_decay"] == 0 and g["base_lr"] == pytest.approx(10 * kin["lr"])
+    with pytest.raises(ValueError, match="not one of"):
+        warm_optimizers(net, tcfg, kin, {"emission.nope": 10.0})
+    matrix = next(n for n, q in net.named_parameters() if any(q is h for ps in net.param_sets().values() for h in ps.hidden))
+    with pytest.raises(ValueError, match="NorMuon"):
+        warm_optimizers(net, tcfg, kin, {matrix: 10.0})
+
 
 def test_warm_lr_needs_init():
     with pytest.raises(ValueError, match="warm_lr_mult"):
@@ -513,7 +528,6 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     """`OmniStep` with every switch off against `KStep`, from the same weights, with the real optimisers (NorMuon,
     AdamW, the prior's AdamW) and averages: captured steps on a combined batch, then on an NLL-only batch (the prior
@@ -526,7 +540,7 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     from casmi.forward.train import TrainConfig
     from casmi.omni.contracts import OmniShape
     from casmi.omni.model import OmniLoss
-    from casmi.omni.train import TOTALS, OmniStep
+    from casmi.omni.train import TOTALS, GradNorms, OmniStep, Totals
     from casmi.training import EMA
 
     monkeypatch.setattr(torch._inductor.config, "deterministic", True)
@@ -554,10 +568,13 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     o_emas = {k: EMA(params[k], 0.9) for k in ps}
     o_alpha = torch.tensor(0.3, device=dev)
     os_, on_ = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(nll_shape))
+    norms = GradNorms.of(omni, ps)  # per-step norm rows beside the totals: the step stays KStep's bitwise
     oa = OmniStep(compile_static(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
-                  [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, warmup=1)
+                  [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8),
+                  warmup=1)
     ob = OmniStep(compile_static(OmniLoss(omni, on_, 4)), [("core", sets["core"], params["core"])], [o_emas["core"]],
-                  StaticBatch(on_, dev), 3.0, 3.0, o_alpha, warmup=1, pool=lambda: oa.graph_pool())
+                  StaticBatch(on_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8), warmup=1,
+                  pool=lambda: oa.graph_pool())
 
     for i in range(6):
         for step, buf in ((ka, comb), (oa, comb)) if i < 4 else ((kb, only), (ob, only)):
@@ -578,10 +595,25 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
         k = dict(zip(K_TOTALS, ks_step.totals.tolist(), strict=True))
         assert all(o[x] == k[x] for x in K_TOTALS), {x: (o[x], k[x]) for x in K_TOTALS if o[x] != k[x]}
         assert o["qce"] == 0 and o["readout_grad_norm"] == 0
+    # The norm rows: one a step (eager warm-up, capture, replays), each set's the norm the clip read (their sum the
+    # totals'), each set the root sum of its modules' squares; the NLL-only step trains no prior: NaN.
+    col = {c: i for i, c in enumerate(norms.cols)}
+    mods = {s: sorted({norms.group[id(q)] for q in params[s]}) for s in ("core", "prior")}
+    assert not set(mods["core"]) & set(mods["prior"]) and len(mods["core"]) > 6
+    for os_step, n, sets_on in ((oa, 4, ("core", "prior")), (ob, 2, ("core",))):
+        tot, rows = os_step.totals.take_all()
+        assert rows.shape == (n, len(norms.cols))
+        for s in ("core", "prior"):
+            x = rows[:, col[f"set/{s}"]]
+            if s not in sets_on:
+                assert np.isnan(x).all() and np.isnan(rows[:, mods[s]]).all()
+                continue
+            np.testing.assert_allclose(x.sum(), tot[{"core": "grad_norm", "prior": "prior_grad_norm"}[s]], rtol=1e-6)
+            np.testing.assert_allclose(np.sqrt((rows[:, mods[s]].astype(np.float64) ** 2).sum(1)), x, rtol=1e-5)
+        assert os_step.totals.take_all()[1].shape == (0, len(norms.cols))  # taken: the next window starts empty
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # noqa: F811
     """On the toy stores (`test_e2s_ktrain`'s end-to-end setup): rung 1's prepare, mle and full runs, without the
     library embedding (no omni arm has it: `ForwardConfig.library`); then omni's control-mle and control runs, which
@@ -684,7 +716,6 @@ def _toy_base(kdirs):  # noqa: F811
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic):  # noqa: F811
     """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
     instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
@@ -721,7 +752,6 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
     """The whole model (`LADDER["omni"]`, sized in steps) on the toy stores, under the pair emission and so without R (the toy
     has no kinetics edges, and R reads the kinetics emission's edge table): per-query reads against the base read,
@@ -871,6 +901,70 @@ def test_cull_on_the_recorded_ladder_runs(run):
         assert all(np.array_equal(a[k], b[k], equal_nan=True) for k in a)
 
 
+def test_per_step_norms_ring_file_and_summary(tmp_path):
+    """`Totals.record` keeps a window's step rows in order (the last `cap` of a longer one); the norms file round
+    trips and a resume truncates it at its step; `norm_summary` finds a step over 5x its window's median, its top
+    steps, and skips what a step did not train (NaN); `grad_group` puts each numbered block on its own."""
+    from types import SimpleNamespace
+
+    from torch import nn
+
+    from casmi.omni.train import (
+        NORMS,
+        GradNorms,
+        Totals,
+        grad_group,
+        norm_summary,
+        open_norms,
+        read_norms,
+        truncate_norms,
+    )
+
+    assert grad_group("structure.encoder.mol.layers.3.qkv.weight") == "structure.encoder.mol.layers.3"
+    assert grad_group("query.blocks.0.attn.weight") == "query.blocks.0"
+    assert grad_group("structure.encoder.frag_mlp.0.weight") == "structure.encoder.frag_mlp"
+    assert grad_group("emission.acquisition.floor") == "emission.acquisition"
+    assert grad_group("readout.attn_w") == "readout.attn_w"
+    net = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))
+    sets = {"core": SimpleNamespace(params=list(net[0].parameters())),
+            "readout": SimpleNamespace(params=list(net[1].parameters()))}
+    gn = GradNorms.of(net, sets)
+    assert gn.cols == ("set/core", "set/readout", "mod/0.weight", "mod/0.bias", "mod/1.weight", "mod/1.bias")
+    assert gn.group[id(net[1].bias)] == 5
+    t = Totals("cpu", gn, cap=3)
+    for i in range(5):
+        t.record(torch.full((len(gn.cols),), float(i)))
+    tot, rows = t.take_all()
+    assert rows[:, 0].tolist() == [2.0, 3.0, 4.0] and tot["steps"] == 0
+    t.record(torch.full((len(gn.cols),), 7.0))
+    assert t.take_all()[1][:, 0].tolist() == [7.0]
+
+    steps = np.arange(300)
+    x = np.ones((300, 2), np.float32)
+    x[:, 1] = np.nan  # a set no step trains
+    x[150, 0] = 6.0  # over 5x its window's median
+    x[250, 0] = 4.0  # large, not a spike
+    summ = norm_summary(steps, x, ("set/core", "set/edit"), window=100)
+    assert list(summ) == ["set/core"]
+    c = summ["set/core"]
+    assert c["spikes"] == 1 and c["spike_steps"] == [150] and c["max_ratio"] == 6.0 and c["top"][:2] == [[150, 6.0], [250, 4.0]]
+    assert c["nonfinite"] == 0
+    x[20, 0] = np.inf  # a non-finite step: a spike, counted, never dropped
+    c = norm_summary(steps, x, ("set/core", "set/edit"), window=100)["set/core"]
+    assert c["nonfinite"] == 1 and c["spikes"] == 2 and c["spike_steps"] == [20, 150] and c["max_ratio"] is None
+    assert c["top"][0] == [20, "inf"] and c["max"] == 6.0
+    json.dumps(c, allow_nan=False)
+
+    f = open_norms(tmp_path, gn.cols)
+    f.write(np.column_stack([np.arange(4, dtype=np.float32), np.ones((4, len(gn.cols)), np.float32)]).tobytes())
+    f.close()
+    truncate_norms(tmp_path / NORMS, 3)
+    s_, r_, cols = read_norms(tmp_path)
+    assert s_.tolist() == [0, 1, 2] and r_.shape == (3, len(gn.cols)) and cols == gn.cols
+    with pytest.raises(ValueError, match="other norm columns"):
+        open_norms(tmp_path, gn.cols[:-1])
+
+
 def test_cap_stats_and_their_log_record():
     """`cap_stats` counts the valid entries near (|x| > CAP_NEAR cap) and over the cap, with their |x| sums, and
     takes their signed extremes; `merge_cap` joins two (`cap_empty` its identity); a log window's `Totals` sum the
@@ -963,7 +1057,6 @@ def test_wsd_schedules():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU (the toy's prepare)")
 def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, monkeypatch, tmp_path):  # noqa: F811
     """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
     spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""

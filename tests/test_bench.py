@@ -78,3 +78,34 @@ def test_projected_rr_preserves_ties_empty_queries_and_unscored_truth():
     )
     np.testing.assert_allclose(rr, [.75, 0, 0])
     np.testing.assert_array_equal(scored, [True, False, False])
+
+
+def test_cleaned_peaks_take_each_querys_richest_spectrum_and_count_no_spectra_as_zero():
+    # three scans: query 0 holds scans 0 and 1, query 1 none, query 2 scan 2
+    mz = np.array([50.0, 80.0, 120.0, 99.5, 60.0, 60.01, 150.0])
+    intensity = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-4, 1.0])
+    b = SimpleNamespace(
+        mz=mz, intensity=intensity, peak_off=np.array([0, 3, 4, 7]),
+        scan_meta=pl.DataFrame({"peak_row": [0, 1, 2], "precursor_mz": [200.0, 100.0, 100.0]}),
+        scan_off=np.array([0, 2, 2, 3]),
+    )
+    # scan 1's only peak sits inside the precursor window; scan 2 keeps 60 (the 1e-4 shoulder is noise, 150 > precursor)
+    counts = Bench.cleaned_peaks(b)
+    np.testing.assert_array_equal(counts, [3, 0, 1])
+    np.testing.assert_array_equal(bench.peak_strata(counts), ["multi", "single", "single"])
+
+
+def test_summary_reports_peak_strata_beside_the_panel_and_its_strata():
+    from casmi.bench.__main__ import summarize
+
+    per_query = pl.DataFrame({
+        "panel": ["p"] * 4, "stratum": ["a", "a", "b", "b"], "peaks": ["single", "multi", "multi", "multi"],
+        "truth_retrieved": [True] * 4, "scorer": [1.0, .5, 0.0, 1.0], "inc": [0.0, .5, 0.0, .5],
+        "scorer_truth_scored": [True] * 4, "inc_truth_scored": [True] * 4,
+    })
+    cells = summarize(per_query, ("scorer", "inc"), 16)
+    by = {(c["stratum"], c.get("peaks")): c for c in cells}
+    assert set(by) == {(None, None), ("a", None), ("b", None), (None, "single"), (None, "multi")}
+    assert by[None, None]["queries"] == 4
+    assert by[None, "single"]["queries"] == 1 and by[None, "single"]["comparisons"][0]["delta"] == 1.0
+    assert by[None, "multi"]["queries"] == 3 and by[None, "multi"]["rr"] == pytest.approx(.5)

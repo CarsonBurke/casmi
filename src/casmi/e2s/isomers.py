@@ -990,6 +990,21 @@ class IsomerStore:
             out[i] = np.where(self.ik14[row] == keys[i], self.ident[row].astype(np.int64), -1)
         return out
 
+    def idents_by_key(self, ik14: list[str] | np.ndarray) -> np.ndarray:
+        """The representative rows, ascending, of every identity with a row whose database key is one of `ik14`, in
+        any formula: how a set known only by stored keys (no structures) is read as identities. A join on stored keys
+        over the whole store; for bulk use."""
+        keys = np.unique(np.asarray(ik14, "S14"))
+        keys = keys[keys != b""]
+        if not len(keys):
+            return np.zeros(0, np.int64)
+        hit = []
+        for lo in range(0, len(self), CHUNK):
+            x = np.asarray(self.ik14[lo:lo + CHUNK])
+            at = np.minimum(np.searchsorted(keys, x), len(keys) - 1)
+            hit.append(lo + np.flatnonzero(keys[at] == x))
+        return np.unique(self.ident[np.concatenate(hit)].astype(np.int64))
+
     def identity_mask(self, rows: np.ndarray) -> np.ndarray:
         """A mask over the store of the rows of the identities of `rows` (each with its tautomeric duplicates)."""
         mask = np.zeros(len(self), bool)
@@ -1232,7 +1247,7 @@ def build_masks(out: Path, splits: Path, corpus: Path, lists: list[Path], worker
                 its unlabelled one.
     refused     the part of held_out that is a `train_excluded_mols` structure: what may not anchor a list.
     competitor  what an evaluation ranks a held-out structure against (the `competitor_keys` rule of
-                ABLATIONS.md, stage 3 build, 2026-10-04, as `casmi.forward.v4_data` spells it: every decoy owned
+                ABLATIONS.md, stage 3 build, 2026-10-04, as the retired forward v4 data spelled it: every decoy owned
                 by a held-out structure and every pooled decoy of its formula), by skeleton: every row that
                 shares its heavy-atom skeleton with a listed structure. That is every row that is one under the
                 metric (tautomers share their skeleton) and its skeleton's other rows (1.55M rows against about

@@ -32,7 +32,7 @@ def record_cuda_source_proof(request):
 
 
 @pytest.mark.parametrize('arm', ['set', 'independent', 'scalar'])
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='queue CUDA correctness through mlq')
+@pytest.mark.gpu
 def test_permutation_padding_empty_and_gradients(arm):
     torch.manual_seed(37)
     model = AcquisitionReadout(AcquisitionConfig(input_dim=11, width=16, heads=4), arm).cuda()
@@ -110,7 +110,7 @@ def test_evidence_identity_audit_rejects_upstream_and_split_leakage(tmp_path):
         workflow.load_evidence(evidence, manifest_file)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='queue CUDA validation through mlq')
+@pytest.mark.gpu
 @pytest.mark.parametrize('arm', ['set', 'independent', 'scalar'])
 def test_cuda_bf16_compiled_captured_parity(arm):
     model = AcquisitionReadout(AcquisitionConfig(280), arm).cuda().eval()
@@ -191,7 +191,7 @@ def test_ranking_scores_all_equivalents_then_deduplicates_and_counts_empty_queri
     assert filtered[0]['rank'] == 1
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='queue spectrum encoding parity through mlq')
+@pytest.mark.gpu
 @torch.no_grad()
 def test_captured_spectrum_tail_padding_preserves_real_states():
     import numpy as np

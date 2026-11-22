@@ -287,7 +287,7 @@ def test_peak_edges_is_exact_inside_the_search_widening(packed):
         assert widened.item() > per_peak.sum().item()  # the moved rows were in the widening, and trimmed
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_graphed_edge_count_equals_eager(packed):
     """`EdgeCount` (compiled, one CUDA graph) gives `count_edges`' eager counts on different batches through one
     graph, and accumulates the widest window."""
@@ -466,7 +466,7 @@ def test_fit_and_pack_on_real_instances(packed):
     assert seen == len(i_mol)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_fp16_serving_matches_float32(packed):
     """Trained in bf16, served in fp16 on a T4: the device path in fp16 autocast must agree with float32."""
     _, spectra = packed
@@ -484,7 +484,7 @@ def test_fp16_serving_matches_float32(packed):
     assert torch.equal(torch.argsort(half), torch.argsort(full))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_compiled_graphed_step_equals_eager(packed):
     """The served path: `RaggedModel` compiled and captured as a CUDA graph (expansion and matching inside the
     step) gives the eager result, on two different batches through the same graph."""

@@ -13,34 +13,36 @@ import polars as pl
 import pytest
 from test_forward import setup  # noqa: F401  (module fixture)
 
-from casmi.e2s.kgroups import NEAREST, REACH_GEN
+from casmi.e2s.kgroups import KINDS, NEAREST, REACH_GEN
 from casmi.omni.data import MINED
 from casmi.omni.mine import (
-    GEN_SHARE,
     allocate,
     append,
+    draw_regime,
+    edit_sample,
     lists,
     margins,
     round_lists,
+    same_regime,
     table,
     tanimoto_max,
+    unbanned,
     universe_table,
 )
 
-# Group 3: three list rows (a NEAREST pair of owner 7, a generated one), two near and five uniform catalogue rows (the
+UNIFORM = KINDS.index("uniform")
+# Group 3: three list rows (a NEAREST pair of owner 7, a uniform one), two near and five uniform catalogue rows (the
 # last unfeaturised), three generated rows.
 POOL = pl.DataFrame({
     "cand": list(range(13)), "group": [3] * 13,
-    "src": ["list"] * 3 + ["near"] * 2 + ["uniform"] * 5 + ["reach"] * 3,
-    "kind": [NEAREST, NEAREST, REACH_GEN] + [MINED] * 7 + [REACH_GEN] * 3, "owner": [7, 7, 7] + [-1] * 7 + [8] * 3,
+    "src": ["list"] * 3 + ["near"] * 2 + ["uniform"] * 5 + ["edit"] * 3,
+    "kind": [NEAREST, NEAREST, UNIFORM] + [MINED] * 7 + [REACH_GEN] * 3, "owner": [7, 7, 7] + [-1] * 7 + [8] * 3,
     "row": [100, 101, 102, 200, 201, 300, 301, 302, 303, 304, 400, 401, 402], "key": list("ABCDEFGHIJKLM"),
-    "prow": [-1, -1, -1, 50, 51, 60, 61, 62, 63, 64, -1, -1, -1],
+    "prow": [-1, -1, -1, 50, 51, 60, 61, 62, 63, 64, -1, -1, -1], "krow": [10, 11, 12] + [-1] * 10,
     "featurised": [True] * 9 + [False] + [True] * 3,
-    "drawn": [False, False, True] + [False] * 7 + [True] * 3})
+    "drawn": [False] * 10 + [True] * 3})
 GROUPS_T = pl.DataFrame({"group": [3], "formula": ["C6H6O"], "pool": [1000], "gen_pool": [500]})
 TRUTHS = pl.DataFrame({"group": [3, 3], "drawn": [True, False]})
-N_GEN = 1000 * GEN_SHARE / (1 - GEN_SHARE)  # the generated stratum's mass: serving's share of the negatives
-W_GEN = N_GEN / 500  # what each of its 500 rows stands for
 
 
 def mg(**m) -> pl.DataFrame:
@@ -48,37 +50,58 @@ def mg(**m) -> pl.DataFrame:
                          "beats": [int(v > 0) for v in m.values()], "queries": [1] * len(m)})
 
 
+# The strata of POOL: certain (list and near rows) 5, the catalogue sample 4 featurised of a frame of 1000 - 5, the
+# generated sample 3 of 500. A sampled row stands for its stratum's size over its rows here.
+B_CAT, B_GEN = 995 / 4, 500 / 3
+
+
 def test_round_lists_take_hard_rows_by_margin_then_uniform_rows_weighted_per_stratum():
     budget = np.zeros(4, np.int64)
     budget[3] = 4
     t, stats = round_lists(budget, POOL, GROUPS_T, mg(c0=2.0, c1=-1.0, c2=3.0, c5=1.0, c9=9.0), TRUTHS, hard_share=0.5)
     assert t.columns == ["group", "row", "kind", "key", "near", "logw"]
-    # Two hard rows (the unfeaturised c9 never enters), highest margin first; then one uniform row a stratum.
-    # The generated hard row stands for what each generated row does; the catalogue one for itself.
-    assert t["row"].head(2).to_list() == [102, 100] and np.allclose(t["logw"].head(2).to_numpy(), [math.log(W_GEN), 0])
+    # Two hard rows (the unfeaturised c9 never enters), highest margin first: both enumerated, each standing for
+    # itself; then the two uniform rows go to the strata of most mass left, the catalogue and the generated one.
+    assert t["row"].head(2).to_list() == [102, 100] and np.allclose(t["logw"].head(2).to_numpy(), 0)
     cat, gen = t.row(2, named=True), t.row(3, named=True)
     assert cat["row"] in {300, 301, 302, 303} and cat["kind"] == MINED and gen["row"] in {400, 401, 402}
-    # c0 leaves the catalogue's mass and the generated c2 one row of the generated stratum's (serving's share).
-    assert np.isclose(cat["logw"], math.log(999)) and np.isclose(gen["logw"], math.log(W_GEN * 499))
+    # One row of each stands for its stratum's whole sample: b |R| / m.
+    assert np.isclose(cat["logw"], math.log(B_CAT * 4)) and np.isclose(gen["logw"], math.log(B_GEN * 3))
     assert t["near"].to_list() == [-1, 7, -1, -1]  # c0 is owner 7's first NEAREST row listed
-    assert stats["hard"] == 2 and stats["uniform"] == {"catalogue": 1, "generated": 1} and stats["hard_beaters"] == 2
-    # Negatives drawn: c2 and the generated row, half the rows; by weight, serving's share of the whole mass.
+    assert stats["hard"] == 2 and stats["uniform"] == {"certain": 0, "catalogue": 1, "generated": 1}
+    assert stats["hard_beaters"] == 2
+    # Negatives drawn: the generated row, a quarter of the rows; by weight, the pool's own generated share.
     o = stats["origin"]
-    assert o["truths_drawn"] == 0.5 and o["negatives_drawn"]["unweighted"] == 0.5
-    share = N_GEN / (1000 + N_GEN)
+    assert o["truths_drawn"] == 0.5 and o["negatives_drawn"]["unweighted"] == 0.25
+    share = 500 / (2 + 995 + 500)
     assert np.isclose(o["negatives_drawn"]["weighted"], share) and np.isclose(o["auc"]["weighted"], 0.5 * (1.5 - share))
+    assert np.isclose(stats["generated_mass"]["group_median"], 500 / 1500)
+
+
+def test_a_hard_row_of_a_sampled_stratum_keeps_its_sampling_weight():
+    """Two-phase sampling: a hard row drawn from the generated sample stands for b = N / s rows, as it did before
+    the cut, and the stratum's rest carries the remainder."""
+    budget = np.array([0, 0, 0, 2])
+    t, stats = round_lists(budget, POOL, GROUPS_T, mg(c11=4.0, c5=1.0), TRUTHS, hard_share=0.5)
+    assert t["row"].to_list()[0] == 401 and np.isclose(t["logw"][0], math.log(B_GEN))
+    rest = t.row(1, named=True)  # the one uniform row: the catalogue's mass (995) beats the generated rest's (333)
+    assert rest["row"] in {300, 301, 302, 303} and np.isclose(rest["logw"], math.log(B_CAT * 4))
+    # The listed weights estimate the strata's sizes: 1 hard generated row + 1 for the catalogue's 4 rows.
+    assert np.isclose(t["logw"].exp().sum(), B_GEN + 995)
+    assert stats["hard_by_src"] == {"edit": 1}
 
 
 def test_hard_rows_beyond_the_margins_cut_the_budget_to_uniform_rows():
-    """With fewer scored rows than the hard share, the rest of the budget is uniform; when the uniform rows run
-    short, the group says so and the list is shorter."""
-    budget = np.array([0, 0, 0, 12])
-    t, stats = round_lists(budget, POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
-    assert t["row"].to_list()[0] == 200 and t.height == 1 + 4 + 3  # one hard; every featurised uniform row
-    assert stats["groups_short_uniform"] == 1
-    gen = t.filter(pl.col("row") >= 400)
-    assert np.allclose(t.filter(pl.col("row").is_between(300, 304))["logw"].to_numpy(), math.log(999 / 4))
-    assert gen.height == 3 and np.allclose(gen["logw"].to_numpy(), math.log(N_GEN / 3))
+    """With fewer scored rows than the hard share, the rest of the budget is uniform, every stratum's rows standing
+    for its mass; when the uniform rows run short, the group says so and the list is shorter."""
+    t, stats = round_lists(np.array([0, 0, 0, 12]), POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
+    assert t["row"].to_list()[0] == 200 and t.height == 12 and stats["groups_short_uniform"] == 0
+    logw = dict(zip(t["row"].to_list(), t["logw"].to_list(), strict=True))
+    assert np.allclose([logw[r] for r in (100, 101, 102, 201)], 0)  # the enumerated rest: each itself
+    assert np.allclose([logw[r] for r in (300, 301, 302, 303)], math.log(B_CAT))
+    assert np.allclose([logw[r] for r in (400, 401, 402)], math.log(B_GEN))
+    t, stats = round_lists(np.array([0, 0, 0, 20]), POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
+    assert t.height == 12 and stats["groups_short_uniform"] == 1
 
 
 def test_allocate_splits_the_uniform_rows_by_mass_with_one_each_while_rows_allow():
@@ -133,15 +156,15 @@ def test_slice_rows_are_catalogue_rows_of_the_uniform_stratum_and_hard_rows_by_m
     """`widen`'s rows (src "slice") are uniform draws over the same catalogue: hard by margin like any row, and
     otherwise in the catalogue stratum beside the draw's uniform rows."""
     extra = pl.DataFrame({"cand": [13, 14, 15], "group": [3] * 3, "src": ["slice"] * 3, "kind": [MINED] * 3,
-                          "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72],
+                          "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72], "krow": [-1] * 3,
                           "featurised": [True] * 3, "drawn": [False] * 3})
     pool = pl.concat([POOL, extra])
-    budget = np.array([0, 0, 0, 12])
+    budget = np.array([0, 0, 0, 15])  # every row: the uniform rows then stand for their sample alone
     t, stats = round_lists(budget, pool, GROUPS_T, mg(c14=5.0, c3=0.5), TRUTHS, hard_share=0.5)
     assert t["row"].head(2).to_list() == [501, 200] and stats["hard_by_src"] == {"slice": 1, "near": 1}
-    cat = t.filter(pl.col("row").is_between(300, 304) | pl.col("row").is_in([500, 502]))
-    # Every featurised uniform and slice row left, one stratum: the catalogue less its one hard catalogue row.
-    assert cat.height == 6 and np.allclose(cat["logw"].to_numpy(), math.log(998 / 6))
+    # The slice joins the uniform rows as one sample of the catalogue's frame: 7 rows of 995, the hard one too.
+    cat = t.filter(pl.col("row").is_between(300, 304) | pl.col("row").is_in([500, 501, 502]))
+    assert cat.height == 7 and np.allclose(cat["logw"].to_numpy(), math.log(995 / 7))
 
 
 def test_a_table_of_one_source_reads_its_groups_queries_only(tmp_path):
@@ -164,7 +187,7 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     dest, out = tmp_path / "store", tmp_path / "work"
     dest.mkdir()
     extra = pl.DataFrame({"cand": [13], "group": [3], "src": ["slice"], "kind": [MINED], "owner": [-1], "row": [500],
-                          "key": ["N"], "prow": [70], "featurised": [True], "drawn": [False]})
+                          "key": ["N"], "prow": [70], "krow": [-1], "featurised": [True], "drawn": [False]})
     pl.concat([POOL, extra]).write_parquet(dest / "pool.parquet")
     GROUPS_T.write_parquet(dest / "groups.parquet")
 
@@ -174,6 +197,9 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
         l_drawn = np.array([True, False, False, False, False, False])
 
     monkeypatch.setattr(mine, "load_groups", lambda groups: (G, None, None))
+    # Banned since the store was drawn: list row 1 by its structure's key (its stored key B is not), uniform row 5 by key.
+    monkeypatch.setattr(mine, "banned_keys", lambda groups, held, exclude: (np.array(["F", "Z"]), set()))
+    monkeypatch.setattr(mine, "structure_keys", lambda groups: pl.DataFrame({"row": [10, 11], "key": ["A", "Z"]}))
 
     def scored(name, cands, scores):
         d = out / name
@@ -188,6 +214,8 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     lists(out, dest, "base", "r", also=[("wide", "r")], out_name="r1")
     t = pl.read_parquet(dest / "lists_r1.parquet")
     assert t["row"].head(2).to_list() == [500, 100]  # the slice row's margin (4) above the list row's (1)
+    assert not set(t["row"]) & {101, 300}
+    assert json.loads((dest / "lists_r1.json").read_text())["banned_candidates"] == 2
     scored("again", [13], [1.0])
     with pytest.raises(AssertionError, match="two tables"):
         lists(out, dest, "wide", "r", also=[("again", "r")], out_name="r2")
@@ -263,7 +291,7 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
         d.mkdir(parents=True)
     for f in ("members.parquet", "build.json", "smiles.parquet", "smiles.json"):
         (groups / f).write_text("{}")
-    cands = pl.DataFrame({"cand": [0, 1, 2, 3], "group": [3] * 4, "src": ["list", "near", "uniform", "reach"],
+    cands = pl.DataFrame({"cand": [0, 1, 2, 3], "group": [3] * 4, "src": ["list", "near", "uniform", "edit"],
                           "kind": [NEAREST, MINED, MINED, REACH_GEN], "owner": [7, -1, -1, 8], "krow": [1, -1, -1, -1],
                           "key": list("ABCD"), "smiles": ["S1", "S3", "S4", "S3"]})
     for d in (groups, out):
@@ -308,7 +336,7 @@ def _old_store(store, tmp_path):
     dest = tmp_path / "kmine"
     pack_store([(store, i) for i in (0, 1, 2, 1, 0)], dest / "packed")
     (dest / "store.json").write_text(json.dumps({"base_records": 2, "records": 5}))
-    pool = pl.DataFrame({"cand": [0, 1, 2, 0, 1], "group": [4, 4, 4, 3, 3], "src": ["list", "near", "uniform", "near", "reach"],
+    pool = pl.DataFrame({"cand": [0, 1, 2, 0, 1], "group": [4, 4, 4, 3, 3], "src": ["list", "near", "uniform", "near", "edit"],
                          "kind": [NEAREST, MINED, MINED, MINED, REACH_GEN], "owner": [7, -1, -1, -1, 8],
                          "key": list("ABCDE"), "row": [1, 3, 2, 4, 3], "featurised": [True] * 5},
                         schema_overrides={"row": pl.Int64})
@@ -460,3 +488,126 @@ def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_stor
         mine.reorder(dest, [], log=lambda m: None)
     assert rows_id(dest / "packed") is None and pl.read_parquet(dest / "pool.parquet")["row"].to_list() == [1, 3, 2, 4, 3]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
+
+
+def test_unbanned_drops_a_row_banned_by_its_stored_key_or_its_list_rows_structure_key():
+    c = pl.DataFrame({"key": ["A", "B", "", "C", "D"], "krow": [10, 11, 12, -1, 13]})
+    structure = pl.DataFrame({"row": [10, 11, 12, 13], "key": ["A", "S", "S", "D"]})
+    # B's row is an S2 truth's structure under another stored key; the empty stored key (a drawn row) too.
+    assert unbanned(c, np.array(["S", "C"]), structure)["key"].to_list() == ["A", "D"]
+    assert unbanned(c, np.array([], str), structure).equals(c)
+    # An empty ban key bans no row off the lists, and a null key is kept, not silently dropped.
+    assert unbanned(c, np.array(["", "C"]), structure)["key"].to_list() == ["A", "B", "", "D"]
+    nulls = pl.DataFrame({"key": [None, "A"], "krow": [-1, -1]}, schema={"key": pl.String, "krow": pl.Int64})
+    assert unbanned(nulls, np.array(["A"]), structure)["key"].to_list() == [None]
+
+
+def test_a_widen_takes_its_draws_regime_and_refuses_a_pool_under_another(tmp_path):
+    from types import SimpleNamespace
+
+    dest, d = tmp_path / "store", tmp_path / "draw"
+    dest.mkdir()
+    d.mkdir()
+    (tmp_path / "roster").mkdir()
+    (dest / "store.json").write_text(json.dumps({"draw": str(d)}))
+    (d / "draw.json").write_text(json.dumps({"config": {"roster": str(tmp_path / "roster"), "exclude": 51}}))
+    regime = draw_regime(dest)
+    assert regime == {"roster": str(tmp_path / "roster"), "exclude": 51, "draw": str(d)}
+    same_regime(SimpleNamespace(exclude=51, roster=SimpleNamespace(path=tmp_path / "x/../roster")), regime)
+    with pytest.raises(ValueError, match="not its draw's"):
+        same_regime(SimpleNamespace(exclude=34, roster=SimpleNamespace(path=tmp_path / "roster")), regime)
+    with pytest.raises(ValueError, match="not its draw's"):
+        same_regime(SimpleNamespace(exclude=51, roster=SimpleNamespace(path=tmp_path / "v2")), regime)
+    (d / "draw.json").write_text(json.dumps({"config": {"near": 32}}))
+    with pytest.raises(ValueError, match="records no regime"):
+        draw_regime(dest)
+
+
+def test_round_lists_refuse_a_reach_era_store():
+    with pytest.raises(ValueError, match="reach-era"):
+        round_lists(np.array([0, 0, 0, 4]), POOL.with_columns(src=pl.lit("reach")), GROUPS_T, mg(c0=1.0), TRUTHS)
+
+
+class _EditRoster:
+    """A roster's table and served one-edit routes: bags 0 and 1 are member 10's (one bag a member is routed), bag 2
+    member 11's, bag 3 another group's member. Window rows [0, 100)."""
+    path = Path("fake-roster")
+    table = pl.DataFrame({"qid": [0, 1, 2, 3], "pop": ["train"] * 4, "mol_id": [10, 10, 11, 12],
+                          "formula": ["C6H6O"] * 3 + ["C7H8O"], "kgroup": [3, 3, 3, 4], "tgroup": [5, 5, 5, 6],
+                          "w_start": [0] * 4, "w_stop": [100] * 4}, schema_overrides={"qid": pl.UInt32})
+    # product: (ik14, group, cat_row, is_truth). 2 is of another formula, 3 a database row of the window, 4 the bag's
+    # truth; 11 a database compound whose record is outside the window (served as generated); 12 another spelling
+    # of 1's compound.
+    ROUTES = {0: [(1, "I1", 5, -1, False), (2, "I2", 6, -1, False), (3, "I3", 5, 7, False), (4, "I4", 5, -1, True),
+                  (5, "I5", 5, -1, False), (12, "I1", 5, -1, False)],
+              1: [(9, "I9", 5, -1, False)],
+              2: [(5, "I5", 5, -1, False), (6, "I6", 5, -1, False), (7, "I7", 5, -1, False), (8, "I8", 5, -1, False),
+                  (11, "I11", 5, 500, False)]}
+
+    def __init__(self):
+        self.routed, self.calls = [], []
+
+    def edit_routes_many(self, qids, exclude, smiles):
+        self.routed += list(qids)
+        self.calls.append(sorted(int(q) for q in qids))
+        rows = [(q, *r) for q in qids for r in self.ROUTES.get(int(q), [])]
+        return pl.DataFrame(rows, schema={"qid": pl.UInt32, "product": pl.Int64, "ik14": pl.String, "group": pl.Int32,
+                                          "cat_row": pl.Int64, "is_truth": pl.Boolean}, orient="row")
+
+    def product_smiles(self, products):
+        return pl.DataFrame({"product": np.asarray(products, np.int64), "smiles": [f"P{p}" for p in products]})
+
+
+def _edit_run(monkeypatch, k, chunk=4096, other=False):
+    from types import SimpleNamespace
+
+    keys = {"P1": "K1", "P5": "BAN", "P6": "OWN", "P7": "K7", "P8": "TAK", "P11": "K11"}
+    monkeypatch.setattr("casmi.e2s.isomers.metric_keys_of", lambda sm, w: np.array([keys[s] for s in sm], "S14"))
+    monkeypatch.setattr("casmi.structure.digests.skeletons",
+                        lambda sm, w, extend=True: np.array([99 if s == "P7" else 1 for s in sm], np.uint64))
+    roster = _EditRoster()
+    pool = SimpleNamespace(roster=roster, exclude=0, skels=np.array([99], np.uint64))
+    g = SimpleNamespace(mol_id=np.array([10, 11, 12]))
+    info = [(3, "C6H6O", 100, np.array([0, 1]))] + ([(4, "C7H8O", 100, np.array([2]))] if other else [])
+    own = pl.DataFrame({"group": [3], "key": ["OWN"]})
+    taken = pl.DataFrame({"group": [3], "key": ["TAK"]})
+    return roster, *edit_sample(g, info, pool, np.array(["BAN"]), own, taken, k,
+                                np.random.default_rng(0), 1, log=lambda m: None, chunk=chunk)
+
+
+def test_edit_sample_reads_the_members_served_edit_products_in_their_formula(monkeypatch):
+    """The generated stratum: one training bag a member, its products in the group's formula that are neither its
+    truth nor a database row of its window, one per (group, compound); then the key and skeleton filters, and the
+    stratum's size as its distinct compounds times the sample's survival."""
+    roster, t, sizes, counts = _edit_run(monkeypatch, 8)
+    assert sorted(roster.routed) == [0, 2]  # member 10's second bag is not routed
+    # Compounds 1 (two spellings, one row), 5 (from both members), 6, 7, 8 and 11: all sampled (k + k // 4 >= 6).
+    assert counts["edit_products"] == 6 and counts["edit_blocked"] == 1 and counts["edit_keyed_out"] == 3
+    assert sorted(t.rows()) == [(3, 10, "K1", "P1"), (3, 11, "K11", "P11")]
+    assert sizes == {3: 2} and counts["edit_bags"] == 2
+
+
+def test_edit_sample_sizes_its_stratum_by_the_survival_of_a_smaller_sample(monkeypatch):
+    _, t, sizes, counts = _edit_run(monkeypatch, 4)  # 5 of the 6 compounds sampled
+    assert counts["edit_sampled"] == t.height and set(t["key"]) <= {"K1", "K11"}
+    assert sizes.get(3, 0) == round(6 * t.height / 5)
+
+
+def test_edit_sample_routes_a_groups_bags_in_one_chunk(monkeypatch):
+    """Chunks end only at a group's end: a compound both members reach is still one row with chunks of one bag."""
+    roster, t, sizes, counts = _edit_run(monkeypatch, 8, chunk=1, other=True)
+    assert roster.calls == [[0, 2], [3]]
+    assert counts["edit_products"] == 6 and sizes == {3: 2}
+    assert sorted(t.rows()) == [(3, 10, "K1", "P1"), (3, 11, "K11", "P11")]
+
+
+def test_edit_sample_refuses_a_member_whose_training_bag_is_of_another_group():
+    from types import SimpleNamespace
+
+    roster = _EditRoster()
+    pool = SimpleNamespace(roster=roster, exclude=0, skels=np.zeros(0, np.uint64))
+    with pytest.raises(ValueError, match="another kgroups group or formula"):
+        edit_sample(SimpleNamespace(mol_id=np.array([12])), [(3, "C6H6O", 1, np.array([0]))], pool, np.array([]),
+                    pl.DataFrame({"group": [], "key": []}, schema={"group": pl.Int64, "key": pl.String}),
+                    pl.DataFrame({"group": [], "key": []}, schema={"group": pl.Int64, "key": pl.String}), 4,
+                    np.random.default_rng(0), 1, log=lambda m: None)

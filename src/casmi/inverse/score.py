@@ -61,9 +61,10 @@ def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: b
     training library: as `unseen_lib` (SpectrumEncoder.condition_unseen_as). With `own_library`,
     spectra of training libraries keep their library's conditioning instead. Test spectra are conditioned as
     `domain` too (None: the model's `serve_domain`; "": their own domain)."""
-    state = torch.load(ckpt, map_location=device, weights_only=False)
-    model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    model = InverseModel(InverseConfig(**state["config"]["model"]))
     model.load_state_dict(state["model"])
+    model.to(device)
     model.spec.condition_unseen_as(unseen_lib)
     if own_library and domain is not None:
         raise ValueError("a domain conditions test spectra; own_library keeps every spectrum's own conditioning")

@@ -3,7 +3,7 @@ import torch
 
 from casmi.optim import Muon, polar_express
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+cuda = pytest.mark.gpu
 
 
 @cuda
@@ -97,8 +97,9 @@ def test_muon_refuses_a_stack_whose_weights_change():
 
 def test_import_compiles_nothing(monkeypatch):
     """Serving imports casmi.optim through shared training code, on an older torch (the Kaggle image's 2.10) whose
-    `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import."""
-    import importlib
+    `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import. The module runs
+    as a private copy: reloading `casmi.optim` itself would leave every other test with a second `Muon` class."""
+    import importlib.util
 
     import casmi.optim
 
@@ -106,4 +107,5 @@ def test_import_compiles_nothing(monkeypatch):
         raise AssertionError("torch.compile at import")
 
     monkeypatch.setattr(torch, "compile", refuse)
-    importlib.reload(casmi.optim)
+    spec = importlib.util.spec_from_file_location("casmi_optim_import_probe", casmi.optim.__file__)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))

@@ -78,15 +78,28 @@ problem, not a style problem.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
 - The user works on this machine, and about 15 lines share it. Judging the load line by line froze the desktop
   (2026-11-21, memory stalls and swap), so admission is shared. Any CPU job above about 1 GB or 1 CPU-minute runs
-  through `scripts/host/cpujob --mem <peak+margin> --threads <n> --name <line-what> -- cmd`. That includes test runs
-  beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
-  first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
-  peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
-  `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem <max> -- cmd`
-  (`scripts/omni/snap_submit.py` does), never a bare `systemd-run --scope`: a host drop-in moves every `run-*`
-  scope to agents.slice whatever `--slice` says, so until 2026-11-21 late no GPU job was in the GPU cap at all. So a GPU job's host side is held to the same standard: set
-  `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
-  wait. The wait is the host telling you the work is too big or too many; make the job leaner.
+  through `scripts/host/cpujob --mem <cap> --threads <n> --name <line-what> -- cmd`. That includes test runs beyond a
+  single file, preps, fits and reads. `--mem` is a cap the job must not hit, because at the cap it is killed, so
+  declare generously. Admission charges it what it is measured to use: 1.25 x its peak so far, and at least 0.4 x
+  the cap to cover a late peak. It is charged in full for its first 2 minutes. A job waits for room in the casmi
+  budget: 18 GB of those charges, 24 threads, and no more than 36 GB of caps in total (a bigger job runs alone). Oldest first; a younger job
+  that fits backfills while the oldest doesn't, until the oldest has waited 20 min. A test or short build declaring
+  `--minutes 5` or less, at most 2 threads and 4 GB, starts at once in a lane of that size held for it, and an
+  overrun is reported. The job runs in the kernel-capped `agents-casmi.slice` (20G high, 24G max) at nice 19 with
+  idle IO and no swap, and prints its measured peak against the cap. GPU work goes through mlq. The host memory of all GPU
+  jobs together is capped in `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem
+  <anon peak x1.25> --vram <GiB> -- cmd` (`scripts/omni/snap_submit.py --memory-max SIZE --vram GIB` does, and
+  requires both), never a bare `systemd-run --scope`: a host drop-in moves every `run-*` scope to agents.slice
+  whatever `--slice` says, so until 2026-11-21 late no GPU job was in the GPU cap at all. gpuscope admits a job when
+  its declarations fit in 18 GiB host and 30 GiB VRAM beside the running GPU jobs (each at the larger of its
+  declaration and its measured use, plus whatever else the slice and the card hold), oldest first with the same
+  bounded backfill; a job that can't fit beside the display's VRAM runs alone. The wait does not eat `--time-limit`
+  (gpuscope raises the attempt's limit by it). The wait happens inside an mlq lease, so a low `--max-parallel-runs`
+  lets waiting jobs hold every lease while the card idles: declare 8, and 1 only for an exclusive timed window. A job
+  that is mostly CPU work runs under cpujob, not on a GPU lease. `scripts/chain_sf/rss.py` prints each job's peaks against its declarations; declare from
+  them, since an over-declaration idles the card and an under-declaration spends room promised to other jobs. Never
+  start work outside these two queues to get round a wait. The wait is the host telling you the work is too big or
+  too many; make the job leaner.
 - The card's idle capacity is a cost too. Per-job efficiency let the 5090 sit at 60 W while 28 jobs waited behind one
   exclusive benchmark compiling cold (2026-11-21). `scripts/host/gpulog report` (service `casmi-gpulog`) shows power,
   util and memory by running-job set, and the share of time the card idled while work was queued. Every GPU entry

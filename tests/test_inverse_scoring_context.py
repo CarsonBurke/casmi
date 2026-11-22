@@ -88,7 +88,7 @@ def test_context_buffers_reuse_float32_and_boolean_without_truncating(monkeypatc
         assert context.buffer("valid", (5, 2), torch.bool).dtype == torch.bool
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="queue captured scorer parity through mlq")
+@pytest.mark.gpu
 @torch.no_grad()
 def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatch):
     from test_inverse import JOINT, TOY, ToySpectra
@@ -255,7 +255,7 @@ def test_domain_scoring_reduces_to_columns_only():
         score.score_joint(None, {}, None, None, None, "cpu", 0, domains=())
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="queue captured scorer parity through mlq")
+@pytest.mark.gpu
 @torch.no_grad()
 def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch):
     from test_inverse import JOINT, TOY, ToySpectra
