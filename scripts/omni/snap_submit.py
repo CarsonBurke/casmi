@@ -204,7 +204,7 @@ def prune() -> list[str]:
     return gone
 
 
-CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more than cpujob's pool
+CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more
 
 
 def is_score(cmd: list[str]) -> bool | None:
@@ -220,14 +220,14 @@ def is_score(cmd: list[str]) -> bool | None:
 def precheck(name: str, cmd: list[str], snap: Path, memory_max: str, mib: float, env: dict[str, str]) -> None:
     """A score's `--check` run as the job runs it (the snapshot's code and cwd, the job's environment), with no GPU
     visible, under the project's CPU admission at the job's memory declaration (`mib` of it), capped at
-    `CHECK_MEM_CAP` (within the small-job lane's 4G it may start ahead of the queue). A failure refuses the submit
+    `CHECK_MEM_CAP` (an mlq job, through cpujob, so it waits for room as any job does). A failure refuses the submit
     with the check's output's tail; a pass prints its plan. A snapshot from before `--check` is not checked."""
     if '"--check"' not in (snap / "src/casmi/omni/evaluate.py").read_text() or not (snap / "scripts/host/cpujob").exists():
         print(f"snap_submit: snapshot {snap.name} predates `score --check`; {name} is queued unchecked", file=sys.stderr)
         return
     mem = memory_max if mib <= CHECK_MEM_CAP else f"{CHECK_MEM_CAP}M"
-    job = [str(snap / "scripts/host/cpujob"), "--mem", mem, "--threads", "2", "--name", f"check-{name}",
-           *(["--minutes", "5"] if mib <= 4096 else []), "--", *cmd, "--check"]
+    job = [str(snap / "scripts/host/cpujob"), "--mem", mem, "--threads", "2", "--name", f"check-{name}", "--", *cmd,
+           "--check"]
     out = subprocess.run(job, cwd=snap, env=os.environ | env | {"CUDA_VISIBLE_DEVICES": ""}, capture_output=True, text=True)
     lines = (out.stdout + out.stderr).splitlines()
     if out.returncode:

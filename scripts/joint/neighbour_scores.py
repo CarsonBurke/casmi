@@ -94,7 +94,7 @@ def main() -> None:
                      "--recipe", FIT / "config.json", "--workers", 1, "--out", pack, "--compact-cache-reads",
                      source=FIT / "runtime/src", memory_max="4G"), pack)
         result = read_part(DATA, out, part, i, pack, out / f"score-{i:04d}", CHECKPOINT,
-                           label="joint-np-c1c3", prepared_fit=FIT, max_parallel_runs=1, priority=2)
+                           label="joint-np-c1c3", prepared_fit=FIT, priority=2)
         print(result, flush=True)
 
 

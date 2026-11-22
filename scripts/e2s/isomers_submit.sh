@@ -8,8 +8,9 @@ LIMIT=$1; shift
 mkdir -p data/tmp/e2s_20261109/isomers
 after=()
 for stage in "$@"; do
+  # TODO(mlq): no --memory/--cpus: nothing records a stage's peak or width; declare them from a measured run
   id=$(mlq submit --json --name "casmi-e2s-isomers-$stage" --priority 1 --time-limit "$LIMIT" --cwd "$M" \
-         --max-parallel-runs 2 --max-attempts 3 --retry-delay 30s "${after[@]}" \
+         --vram 0 --max-attempts 3 --retry-delay 30s "${after[@]}" \
          -- bash scripts/e2s/isomers_run.sh "$stage" \
        | .venv/bin/python -c 'import json,sys;print(json.load(sys.stdin)["id"])')
   echo "$stage $id" | tee -a data/tmp/e2s_20261109/isomers/jobs.txt

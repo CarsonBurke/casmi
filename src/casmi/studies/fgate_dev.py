@@ -9,7 +9,7 @@ queries are used for selection, so standalone reports should also read e180 with
 Batches are collated with the per-peak spectrum features (`casmi.forward.data.peak_features`), which models
 with the fwd-v2 gate ignore, so one manifest ranks both. The equal-cell macro covers all six cells.
 
-    mlq submit --max-parallel-runs 2 -- .venv/bin/python -m casmi.studies.fgate_dev
+    mlq submit -- .venv/bin/python -m casmi.studies.fgate_dev
 """
 
 from __future__ import annotations
