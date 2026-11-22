@@ -75,7 +75,7 @@ from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
 from casmi.spectra import MAX_CE_VALUES
-from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale, take
 
 
 @dataclass
@@ -552,8 +552,7 @@ def run(args: argparse.Namespace) -> None:
         if recipe.keep_every and step % recipe.keep_every == 0:
             checkpoints.save(state(), out / f"step{step}.pt")
         if step % recipe.log_every == 0:
-            sums = totals.cpu().numpy().copy()
-            totals.zero_()
+            sums = take(totals)
             if not np.isfinite(sums).all():
                 raise FloatingPointError(f"non-finite training loss by step {step}")
             seconds = time.perf_counter() - began
@@ -562,8 +561,7 @@ def run(args: argparse.Namespace) -> None:
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
             if recipe.lists:
-                x = dict(zip(BOARD_TOTALS, list_totals.cpu().numpy().copy(), strict=True))
-                list_totals.zero_()
+                x = dict(zip(BOARD_TOTALS, take(list_totals), strict=True))
                 if not np.isfinite(x["nll"]):
                     raise FloatingPointError(f"non-finite board loss by step {step}")
                 turn = ("a training turn of the guessing game (casmi.aligned.writer.Guess): the truth read given the "
