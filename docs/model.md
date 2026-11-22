@@ -13,7 +13,7 @@ mechanisms are settled, what is closed and what is open. It replaces re-deriving
   - **(R) relayed**: stated in a handoff, brief or inbox note (`data/tmp/handoff_20261121/...`) but not (yet) in a
     record under `docs/experiments/`, or a record quoting another line's read without the artifact.
   - **(I) interpretation**: an inference from (M)/(R) claims. Treat it as a hypothesis with the stated support.
-- **Citation shorthand.** `x:STEM` means `docs/experiments/STEM.md`. Other paths are repo-relative.
+- **Citation shorthand.** `x:STEM` means `docs/experiments/<STEM>.md`. Other paths are repo-relative.
   `HO/` means `data/tmp/handoff_20261121/`. `A2/` means `data/tmp/astra2/`. `BUDGET` means
   `data/tmp/budget_20261121/BUDGET.md`. `AUDIT` means `data/tmp/shortcut_audit/REPORT.md`. `LOST25` means
   `data/tmp/lead_20261121/lost25/REPORT.md`.
