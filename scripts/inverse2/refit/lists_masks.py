@@ -18,13 +18,23 @@ The vetoes do not depend on the split (no owner scope), so one pass serves every
 <out>/masks; each `--arm NAME=PREPARED=DEST` writes DEST/negative-identity.json, the arm's own manifest plus the two
 sources, with the arm's splits and masks copied beside it so the manifest stays valid if its source directory goes.
 
-Not yet run. The key-equality step is the one to replace: in negative_masks, a row is a key candidate when its
-formula's heavy composition is a protected one (`key_candidate`), each distinct candidate drawing is keyed through
-the legacy literal cache (`checked`, keying what is `missing` in-process), and a row is vetoed when its key joins
-`protected`. For these tables that keys ~440k uncached drawings (~10k CPU-s, mostly generated_far's). A skeleton-gated
-primitive (two structures can share a metric key only if they share a metal-cut heavy-atom skeleton) plugs in by
-narrowing `key_candidate` to drawings whose skeleton is a protected structure's and answering key equality for those
-alone; the scaffold and confirmation-formula vetoes and the mask/manifest writing stay as they are.
+Key equality goes through main's skeleton-gated gate (`casmi.chem.keys_sharing`, cpufast 15a91eb6), in three runs:
+in negative_masks, a row is a key candidate when its formula's heavy composition is a protected one
+(`key_candidate`), each distinct candidate drawing is looked up in the legacy literal cache (`checked`), and what is
+`missing` there (~440k drawings, mostly generated_far's) would be keyed in-process (~10k CPU-s).
+1. `--emit DIR` (bench's sealed tool source) stops at that point and writes DIR/missing.parquet (the drawings, in
+   negative_masks' order, with their table formula) and DIR/targets.parquet (each protected key, with every SMILES
+   the corpus or the library holds for it, and its formulas).
+2. `list_keys.py DIR` (main's source) answers key equality for the missing drawings with keys_sharing against the
+   targets' SMILES. A drawing whose skeleton no target shares can hold no protected key, and gets a null key. A
+   protected key with no SMILES anywhere falls back to full keying of the drawings of its heavy composition. A sample
+   of the gated-out drawings is fully keyed as a check, and none may hold a protected key. It writes DIR/keys.parquet.
+3. `--keys DIR` (bench's sealed tool source) reruns with those keys in place of in-process keying, after checking
+   that the missing drawings are exactly the emitted ones. The gated keys never enter the shared literal cache: a
+   null there would mean "RDKit gives none".
+The scaffold and confirmation-formula vetoes and the mask and manifest writing are bench's, unchanged.
+`--population` picks the protected keys: bench's guarded population, or novel-z's superset
+(prepare_arm.novel_z_population, the S1 splits).
 
 Run with PYTHONPATH=<paths.TOOL_SRC>:<this worktree>.
 """
@@ -37,7 +47,10 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import polars as pl
+
 from casmi import receipt, usage
+from scripts.inverse2.refit import prepare_arm
 from scripts.inverse2.refit import refit_inverse as base
 from scripts.inverse2.refit.paths import BENCH_COMMIT, DATA, TOOL_SRC
 
@@ -45,6 +58,54 @@ LEGACY = DATA / "tmp/inv_sameformula_20261108/exclusions/negative_identity_audit
 LEGACY_SHA = "bc804c80a610a3c7985f54a2c6e58707c2e8985a5ae09b09c8e8bb350d32195c"
 LISTS = ("mined", "generated")
 TABLES = {"mined": "data/decoys/mined.parquet", "generated": "data/decoys/generated_far.parquet"}
+POPULATIONS = {"bench": prepare_arm.guarded_population, "novel-z": prepare_arm.novel_z_population}
+
+
+class Emitted(Exception):
+    """negative_masks stopped once its missing drawings were written (`--emit`)."""
+
+
+def emit_targets(data: Path, keys: pl.Series, out: Path) -> dict:
+    """Each protected key with every SMILES and formula the corpus (by stored or audited key) or the library holds."""
+    archived = pl.read_parquet(base.bound(data / base.AUDIT / "corrected_corpus_metric_keys.parquet",
+                                          base.CORPUS_KEYS_SHA), columns=["smiles", "key", "metric_key", "formula"])
+    library = pl.read_parquet(data / "library/structures.parquet", columns=["key", "smiles", "formula"])
+    zenodo = pl.read_parquet(base.bound(data / base.ZENODO, base.ZENODO_SHA), columns=["key", "formula"])
+    wanted = keys.unique().implode()
+    rows = pl.concat([
+        archived.filter(pl.col("key").is_in(wanted)).select("key", "smiles", "formula"),
+        archived.filter(pl.col("metric_key").is_in(wanted)).select(key="metric_key", smiles="smiles", formula="formula"),
+        library.filter(pl.col("key").is_in(wanted)).select("key", "smiles", "formula"),
+        zenodo.filter(pl.col("key").is_in(wanted)).select("key", smiles=pl.lit(None, pl.String), formula="formula"),
+    ]).unique()
+    rows = keys.unique().to_frame("key").join(rows, on="key", how="left")
+    rows.write_parquet(out / "targets.parquet")
+    with_smiles = rows.filter(pl.col("smiles").is_not_null())["key"].n_unique()
+    return {"protected_keys": keys.n_unique(), "keys_with_smiles": with_smiles,
+            "keys_without_smiles": keys.n_unique() - with_smiles, "target_rows": rows.height}
+
+
+def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: dict) -> None:
+    """Replace negative_masks' in-process keying of the drawings missing from the literal cache (`cached_values`)."""
+    import casmi.cache
+
+    def emitted(cache, missing, fn, schema, workers):
+        formulas = pl.concat([pl.scan_parquet(data.parent / TABLES[name]).select("smiles", "formula")
+                              .filter(pl.col("smiles").is_in(pl.Series(missing).implode())).collect()
+                              for name in LISTS]).group_by("smiles").agg(pl.col("formula").unique())
+        frame = pl.DataFrame({"smiles": missing}).with_row_index("order").join(formulas, on="smiles", how="left")
+        frame.sort("order").drop("order").write_parquet(directory / "missing.parquet")
+        record.update(missing=len(missing), **emit_targets(data, keys, directory))
+        raise Emitted
+
+    def gated(cache, missing, fn, schema, workers):
+        answered = pl.read_parquet(directory / "keys.parquet")
+        if answered["smiles"].to_list() != list(missing):
+            raise ValueError("the missing drawings differ from those list_keys.py answered")
+        record.update(gate=receipt.file_digest(directory / "keys.json"), missing=len(missing))
+        return answered.select("smiles", pl.col("key").cast(pl.String))
+
+    casmi.cache.cached_values = emitted if phase == "emit" else gated
 
 
 def legacy_sources() -> dict:
@@ -94,8 +155,12 @@ def write_arm(name: str, prepared: Path, stage: Path, published: Path, lists: di
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--arm", action="append", required=True, metavar="NAME=PREPARED=DEST")
+    p.add_argument("--population", choices=tuple(POPULATIONS), required=True)
+    phase = p.add_mutually_exclusive_group(required=True)
+    phase.add_argument("--emit", type=Path, metavar="DIR", help="write the missing drawings and targets, then stop")
+    phase.add_argument("--keys", type=Path, metavar="DIR", help="build the masks with list_keys.py's answers in DIR")
+    p.add_argument("--out", type=Path)
+    p.add_argument("--arm", action="append", default=[], metavar="NAME=PREPARED=DEST")
     p.add_argument("--workers", type=int, default=4, choices=range(1, 9))
     a = p.parse_args()
     import casmi
@@ -103,6 +168,11 @@ def main() -> None:
 
     if Path(casmi.__file__).resolve().parents[1] != TOOL_SRC:
         raise ValueError(f"run with PYTHONPATH={TOOL_SRC} first")
+    if a.emit is None and (a.out is None or not a.arm):
+        p.error("--keys builds masks: give --out and at least one --arm")
+    if a.emit is not None:
+        emit(a)
+        return
     arms = {name: (Path(prepared).resolve(), Path(dest).resolve())
             for name, prepared, dest in (item.split("=", 2) for item in a.arm)}
     if "out" in arms:
@@ -119,14 +189,17 @@ def main() -> None:
         masks = stage / "masks"
         masks.mkdir(parents=True)
         with usage.Scope(whole=True) as meter:
-            keys, heavy, external, owners, scans, _ = base.protected_population(DATA)
+            keys, heavy, external, owners, scans, _ = POPULATIONS[a.population](DATA)
+            gate = {}
+            gate_keys("keys", a.keys.resolve(), DATA, keys, gate)
             base.SOURCES = LISTS  # negative_masks and scaffold_veto iterate the module's source names
             # No ordinary_formulas or selection_owners: every row of both tables is in scope.
             lists = base.negative_masks(DATA, masks, out / "masks", legacy_sources(), keys, heavy, external,
                                         a.workers, scaffold_guard=CandidateGuard.read(DATA))
         record = {"bench_commit": BENCH_COMMIT, "builder": receipt.file_digest(Path(__file__)),
                   "bench_builder": receipt.file_digest(Path(base.__file__)), "legacy_audit": base.record(LEGACY),
-                  "protected_keys": keys.len(), "owner_scope": "all rows", "usage": meter.report(),
+                  "protected_keys": keys.len(), "population": a.population, "key_gate": gate,
+                  "owner_scope": "all rows", "usage": meter.report(),
                   **{k: v for k, v in lists.items() if k != "sources"},
                   "sources": {name: {k: v for k, v in entry.items() if k in ("rows", "composition_candidates",
                                                                                "selection_veto", "training_veto")}
@@ -139,6 +212,29 @@ def main() -> None:
         for name, (_, dest) in arms.items():
             (Path(scratch) / name).rename(dest)
     print(json.dumps(record, indent=2))
+
+
+def emit(a) -> None:
+    """Run negative_masks up to its in-process keying, writing what it would key (`gate_keys`)."""
+    from scripts.inverse2.refit.refit_rank_data import CandidateGuard
+
+    directory = a.emit.resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    record = {"population": a.population, "builder": receipt.file_digest(Path(__file__))}
+    keys, heavy, external, _, _, _ = POPULATIONS[a.population](DATA)
+    gate_keys("emit", directory, DATA, keys, record)
+    base.SOURCES = LISTS
+    with tempfile.TemporaryDirectory(prefix=".emit-", dir=directory) as scratch:
+        try:
+            base.negative_masks(DATA, Path(scratch), Path(scratch), legacy_sources(), keys, heavy, external,
+                                a.workers, scaffold_guard=CandidateGuard.read(DATA))
+        except Emitted:
+            pass
+        else:
+            raise RuntimeError("negative_masks keyed nothing in-process; nothing to emit")
+    receipt.write(directory / "emit.json", record | {
+        "files": {name: receipt.file_digest(directory / name) for name in ("missing.parquet", "targets.parquet")}})
+    print(json.dumps(record, indent=1))
 
 
 if __name__ == "__main__":
