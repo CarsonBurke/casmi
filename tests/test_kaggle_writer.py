@@ -618,6 +618,7 @@ def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(os.environ.get("CUDA_VISIBLE_DEVICES") == "", reason="devices hidden outside mlq (tests/conftest.py)")
 def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
     """The report's GPU-only paths (device properties, the driver API's version), which a CPU run never reaches."""
     run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(["torch"])], capture_output=True,
