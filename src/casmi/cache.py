@@ -41,7 +41,9 @@ import rdkit
 from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "data/cache" / f"rdkit-{rdkit.__version__}"
+# CASMI_CACHE_ROOT stands in for data/cache (the test suite points it at a private directory before anything imports
+# casmi, so every module's cache paths, and every subprocess's, derive from it). Not resolved: a link stays a link.
+CACHE = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / f"rdkit-{rdkit.__version__}"
 
 
 @contextmanager
