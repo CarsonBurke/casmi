@@ -108,3 +108,14 @@ pub/C2+C3/qtof (n = 515):
   2. Read the Q probe's result (qprobe/, dump 22945 succeeded; the probe and intervention are with the agent, whose report may not survive the night: rerun qprobe/probe.py and intervene.py if their outputs are missing).
   3. Pick m2's domain arm. The prior is (iii) dropout plus (i) density-fitted floor/detect; R stays off domain-calibrated inputs only if the probe shows a matched-density direction.
   4. From the draw: build the store, table, r0 score and lists, each declared from measured peaks.
+
+### 2026-11-22 · the m2 draw OOM-killed after the wrap-up (state correction)
+- **What happened.** cpujob omniscale-m2draw was OOM-killed at its 9 GB cap after 626 s, in the generated stratum at 69,634 of 88,743 bags. Peak anon was 8.93 GB, in the keyed stage's successor rather than the keys. It is not resubmitted.
+- **Where the memory goes.** The snapshot (m2draw/draw_prof.snapshot) peaks at 8.2 GB in `Roster._routes` (roster/__init__.py:388–429) under `edit_routes_many`, called from `mine.edit_sample` (mine.py:597).
+  - Each 4,096-bag chunk materialises every edit route of its bags as numpy arrays and then as a polars frame: about 1,650 products per bag, so 6–7M rows a chunk across about 15 columns.
+  - Only after that does edit_sample filter to `pgroup == tgroup`, so the product in the bag's own formula group is the only thing kept.
+  - Under that sit the 28 GB cumulative of joins and 3.3 GB of `np.unique` cumsum.
+- **Next step (fix, not a bigger cap).** Push the group filter into the route read: an optional per-bag target group in `_routes`, applied right after `product`/`inv` are known (`product_group[product][inv] == tgroup[bag]`) and before the per-route columns are gathered.
+  - That drops the off-group routes, most of them, before any column exists.
+  - Then re-measure under cpujob at 9G and declare from the measured peak.
+  - The same edit also makes the keyed stage's route read cheaper.
