@@ -32703,3 +32703,13 @@ on C relative to B, because astra's own census locates the shortcut in the posit
   About a day of work.
 - Order: after S2-ft is submitted and token-sides is read. If token-sides says S, C goes first, alone (about 1.3
   GPU-h with its fine-tune and reads), and B is decided on C's result.
+
+#### Lead's notes on the multi-acquisition pricing (109522ed: approved as designed, in that order)
+
+- Arm C reports the share of timsTOF positives that get a full matched set: all 15 decoy slots drawn from
+  same-formula structures measured on timsTOF. If that share is under .5, C's read is restricted to queries whose
+  truth would have had a full matched set. The census median is 28 in-domain owners, so most should.
+- A against f844f216 is read on the same family-held queries and reported as such. f844f216 trained on structures
+  of the 250's families that the new split holds, so A - f844f216 on these queries prices how much of f844f216's
+  dev number came from structure-level rather than family-level holdout. That is a property of the old split, kept
+  apart from any arm effect.
