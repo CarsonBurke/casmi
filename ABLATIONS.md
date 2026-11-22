@@ -30785,6 +30785,18 @@ submit e-m1:mk@300. The token probe comes next.
 **Release (if the e2e passes and the T4 probe is clean).**
 - Kernel `marvintmb/casmi-w1-writer` with the em1 overlay in place of casmi-overlay-s2o-nbl.
 - Board forecast (lead): **.518 [.503, .535]**, written into the submission description. The score is read against it.
+- **T4 probe kernel (`casmi-torch-probe` v1): clean.**
+  - On 2× Tesla T4 (sm_75, driver CUDA 13.0), the runtime installed torch 2.14.1+cu130 with every pin met. It took
+    197 s on Kaggle, against 32 s locally; the import took 9.7 s.
+  - omni's compiled edge count compiles cold in 7.6 s (0.02 s warm) and equals the eager count; the matmul is close.
+  - The only warning is "Not enough SMs to use max_autotune_gemm mode", which is harmless: Inductor falls back to
+    its default GEMMs.
+- **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
+  must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
+  T4 after 2.84 h.
+  - The commit run answers the whole visible test: the writer release sets no `commit_queries`.
+  - That kernel version is the one submitted.
+  - If it runs over 6 h, the dominating stage goes to the lead before any submission.
 
 **Token probe, amended by the lead (b7278aa6): an inverse-only pair instead of the release under qtof.**
 - The pair:
