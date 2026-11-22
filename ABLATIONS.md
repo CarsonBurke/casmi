@@ -31338,6 +31338,14 @@ submit e-m1:mk@300. The token probe comes next.
     are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`. The fit-side json files aren't shipped.
   - The forecast stays the lead's .518 [.503, .535]. The CPU read's +.005 over the CUDA one sits well inside the CI,
     and the go remains the lead's.
+  - **Go (lead, c115874f), conditional on two checks.** When both pass, the submit goes without another ask.
+    - **Ranks match dev.** The local e2e on the shipped bundles (22943, replacing the cancelled 22920) must reproduce
+      the dev ranks exactly. The kernel's own stage-2 rows, rescored with the dev path (`score_served`, the managed
+      r300 boosters), must give identical per-query ranks.
+    - **Wall-time headroom.** The projected private-set wall time needs 30% headroom under the 9 h limit. The
+      projection is the full T4 commit run × 1.12, the top of v4's scoring-to-commit ratio (3.4–3.7 h against
+      3.32 h). Pass means ≤ 6.3 h, i.e. a commit run ≤ 5.6 h.
+    - Predictions before it lands: the lead's .51–.53; mine **.52 [.50, .54]**.
 - **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
   must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
   T4 after 2.84 h.
