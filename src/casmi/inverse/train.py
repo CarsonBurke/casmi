@@ -617,6 +617,18 @@ class ContrastiveBatches:
         buf, _ = collator.collate(**self.request(chunk, spec, src, rows, slots, drop))
         return buf
 
+    def batches(self, collator, start: int, stop: int):
+        """(index, batch) of batches start..stop-1, each planned and collated by `collator` as it is asked for (while
+        the previous step runs), its spectra announced a batch earlier (`DeviceCollator.read_ahead`)."""
+        upcoming = self.plan(start) if start < stop else None
+        if upcoming is not None:
+            collator.read_ahead(upcoming[1])
+        for b in range(start, stop):
+            planned, upcoming = upcoming, self.plan(b + 1) if b + 1 < stop else None
+            if upcoming is not None:
+                collator.read_ahead(upcoming[1])
+            yield b, self.build(collator, *planned)
+
     def request(self, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
                 drop: np.ndarray | None) -> dict:
         """A planned batch as the collator's arguments."""
@@ -1149,7 +1161,7 @@ class IsomerEval:
         """(index, batch) of every batch, in order: each planned and collated while the previous one is scored, or
         collated ahead by `workers` loader processes."""
         if not self.workers:
-            return ((i, self.batch(i)) for i in range(len(self.plans)))
+            return self._announced()
         from torch.utils.data import DataLoader
 
         assert isinstance(self.collator, HostCollator), "loader processes collate on the host"
@@ -1189,6 +1201,16 @@ class IsomerEval:
             return ["val"]
         loaded = self.mols.enabled_sources
         return [k for k, sources in ISOMER_SETS.items() if k != "val_sf" or {MINED, GENERATED} <= loaded]
+
+    def _announced(self):
+        """`batches` in this process: each batch's spectra announced a batch before it is collated
+        (`DeviceCollator.read_ahead`)."""
+        for i in range(len(self.plans)):
+            if i == 0:
+                self.collator.read_ahead(self.specs[self._rows(self.plans[0])[0]])
+            if i + 1 < len(self.plans):
+                self.collator.read_ahead(self.specs[self._rows(self.plans[i + 1])[0]])
+            yield i, self.batch(i)
 
     @torch.no_grad()
     def __call__(self, forward: GraphedForward, scale: float, device) -> dict[str, float]:
@@ -1633,7 +1655,7 @@ def main(argv: list[str] | None = None) -> None:
                                 **({"prefetch_factor": 2} if cfg.workers else {}))
             items = ((item["index"], item["buf"]) for item in loader)
         else:  # planned here while the previous step runs, collated on the device
-            items = ((b, ds.build(collator, *ds.plan(b))) for b in range(in_epoch, stop))
+            items = ds.batches(collator, in_epoch, stop)
         for index, buf in items:
             next_evaluates = step + 1 == next_eval
             elapsed = time.monotonic() - session_start

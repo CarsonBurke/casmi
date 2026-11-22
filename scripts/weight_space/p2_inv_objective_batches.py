@@ -75,6 +75,7 @@ class Plans(Dataset):
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
         formulas.reshape(B * C, -1)[slots] = mols.formula_of(src, rows)
         cross_only = slots[src == MINED] if shape.cross_only else None
+        self.collator.read_ahead(spec)  # its reads issued together, not faulted in one at a time
         buf, _ = self.collator.collate(spec, (src, rows, slots), target_hash=mols.hashes[OWNER][chunk], drop=drop,
                                        formulas=formulas, cross_only=cross_only)
         M = shape.mols
@@ -108,6 +109,7 @@ class FormulaGroups(Dataset):
         slots = np.arange(len(chunk)) * C
         src = np.full(len(chunk), OWNER)
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
+        self.collator.read_ahead(spec)
         buf, _ = self.collator.collate(spec, (src, chunk.astype(np.int64), slots), target_hash=mols.hashes[OWNER][chunk],
                                        formulas=formulas)
         return {"buf": buf, "chunk": chunk, "spec": np.asarray(spec)}

@@ -69,9 +69,10 @@ def main() -> None:
         start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         start.record(collator.stream)
         t = time.perf_counter()
-        for b in range(1, args.batches + 1):
+        batches = ds.batches(collator, 1, args.batches + 1)
+        for _ in range(args.batches):
             t0 = time.perf_counter()
-            batch = ds.build(collator, *ds.plan(b))
+            _, batch = next(batches)
             host += time.perf_counter() - t0
             batch.free.record(torch.cuda.current_stream())
         end.record(collator.stream)
@@ -128,10 +129,15 @@ def main() -> None:
         torch.cuda.synchronize()
         parts = dict.fromkeys(("plan", "collator.plan", "issue", "step"), 0.0)
         faults = resource.getrusage(resource.RUSAGE_SELF)
+        upcoming = ds.plan(start + 1)
+        collator.read_ahead(upcoming[1])
         cpu, main_cpu, t = time.process_time(), time.thread_time(), time.perf_counter()
         for b in range(start + 1, start + 1 + args.batches):
             t0 = time.perf_counter()
-            request = ds.request(*ds.plan(b))
+            # As training plans them (`ContrastiveBatches.batches`): the next batch planned and announced first.
+            planned, upcoming = upcoming, ds.plan(b + 1)
+            collator.read_ahead(upcoming[1])
+            request = ds.request(*planned)
             t1 = time.perf_counter()
             plan = collator.plan(**request)
             t2 = time.perf_counter()

@@ -129,34 +129,56 @@ class MoleculeStore:
 
 
 class SpectrumSide:
-    """A spectrum part's arrays where the collator reads them: the plan's (offsets, base peaks, queries, formulas) on
-    the host, the values (peaks, annotations) on the device or, with `on_host`, in the part's own memory maps, read
-    into the page cache once here: the host gathers each batch's few values (`casmi.inverse.collate._Upload` stages
-    them through its small pinned ring), and no private copy of the part is made. The annotation table is the
-    peaks', then the precursors', then one empty record (on the host, three arrays indexed as one: `ann_rows`)."""
+    """A spectrum part's arrays where the collator reads them: the plan's (offsets, base peaks, queries, formulas) in
+    host memory, the values (peaks, annotations) on the device or, with `on_host`, in the part's own memory maps: the
+    host gathers each batch's few values (`casmi.inverse.collate._Upload` stages them through its small pinned ring),
+    and no private copy of them is made. Those reads are announced a batch ahead (`read_ahead`). The annotation table
+    is the peaks', then the precursors', then one empty record (on the host, three arrays indexed as one:
+    `ann_rows`)."""
 
     def __init__(self, part: SpectrumPart, n_spectra: int, device, on_host: bool):
         self.part, self.on_host = part, on_host
         self.row = np.full(n_spectra, -1, np.int64)
         self.row[np.asarray(part.spec)] = np.arange(len(part.spec))
-        self.peak_off = np.asarray(part.peak_off)
-        self.base = np.asarray(part.base, np.int64)
-        self.q_off = np.asarray(part.q_off)
-        self.formula = np.asarray(part.formula)
+        # Copies, not views of the maps: every batch reads them at random, and a page the cache has dropped is a
+        # blocking read.
+        self.peak_off = np.array(part.peak_off)
+        self.base = np.array(part.base, np.int64)
+        self.q_off = np.array(part.q_off)
+        self.q_idx = np.array(part.q_idx)
+        self.formula = np.array(part.formula)
         self.n_peaks = int(self.peak_off[-1])
         self.prec_base = self.n_peaks
         self.zero = self.n_peaks + len(part.spec)
         if on_host:
-            from casmi.cache import read_ahead
+            from casmi.cache import random_access
 
             for a in (part.mz, part.inten, part.ann, part.ann_prec):
-                read_ahead(a, np.zeros(1, np.int64), np.array([len(a)]))
+                random_access(a)
             return
         ann = np.concatenate([np.asarray(part.ann), np.asarray(part.ann_prec), np.zeros((1, ANN_BYTES), np.uint8)])
         self.mz = _to_device(part.mz, device)
         self.inten = _to_device(part.inten, device)
         self.ann = _to_device(ann, device)
         del ann
+
+    def read_ahead(self, spec_ids) -> None:
+        """Starts reading these spectra's values (peaks, annotations) from the part's maps into the page cache
+        (`casmi.cache.read_ahead`), without waiting: call it for the next batch's spectra, so collating that batch
+        finds them there instead of faulting them in a page at a time, each fault a blocking read under the GIL. Per
+        batch and not once for the part: on a host whose page cache turns over, pages read ahead and not yet used
+        are the first evicted (measured on this host: all 2.5 GB of a part's annotations read ahead at once, none
+        of them left 10 s later). Nothing on the device."""
+        if not self.on_host:
+            return
+        from casmi.cache import read_ahead
+
+        p = self.row[np.asarray(spec_ids, np.int64)]
+        p = p[p >= 0]
+        first, end = self.peak_off[p], self.peak_off[p + 1]
+        for a in (self.part.mz, self.part.inten, self.part.ann):
+            read_ahead(a, first, end)
+        read_ahead(self.part.ann_prec, p, p + 1)
 
     def ann_rows(self, idx: np.ndarray) -> np.ndarray:
         """Host annotation records (idx.shape, ANN_BYTES) of indices into the table (`on_host`)."""
@@ -288,6 +310,10 @@ class DeviceCollator:
     def sizes(self, spec_ids: np.ndarray, drop: np.ndarray | None = None) -> np.ndarray:
         return self.side.sizes(spec_ids, self.shape.peaks, drop)
 
+    def read_ahead(self, spec_ids) -> None:
+        """Announces a batch's spectra before it is collated (`SpectrumSide.read_ahead`)."""
+        self.side.read_ahead(spec_ids)
+
     # ------------------------------------------------------------------------------------------------ the plan
 
     def collate(self, spec_ids, mols: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
@@ -363,7 +389,7 @@ class DeviceCollator:
             for k in ks.tolist():
                 kept = jj[first_valid[k] : first_valid[k] + sizes[k] - 1] if drop is not None else None
                 if kept is None:
-                    top = np.asarray(side.part.q_idx[side.q_off[p[k]] : side.q_off[p[k] + 1]], np.int64)
+                    top = np.asarray(side.q_idx[side.q_off[p[k]] : side.q_off[p[k] + 1]], np.int64)
                     peaks = top
                 else:
                     o = side.peak_off[p[k]]
@@ -756,6 +782,9 @@ class HostCollator:
         from casmi.inverse.data import spectrum_sizes
 
         return spectrum_sizes(self.spectra, np.asarray(spec_ids, np.int64), self.shape.peaks, drop)
+
+    def read_ahead(self, spec_ids) -> None:
+        """Nothing: the reference collation reads the spectrum store, which is not announced."""
 
     def collate(self, spec_ids, mols=None, mol_hash=None, target_hash=None, drop=None, formulas=None, pair_mol=None,
                 pair_pos=None, cross_only=None, fallback_key=None) -> tuple[torch.Tensor, int]:

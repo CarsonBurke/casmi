@@ -170,6 +170,7 @@ def test_device_collate_matches_host_collate(graphs, fps, dropout, on_host):
         cross_only = slots[src == DECOY][::3]
         ref, dropped = shape.collate(spectra, spec.tolist(), _molbatch(src, rows, slots, graphs, fps, mh),
                                      target_hash=target, drop=drop, formulas=formulas, cross_only=cross_only)
+        dc.read_ahead(spec)  # advice only: the batch is the same
         got, d2 = dc.collate(spec, (src, rows, slots), mol_hash=mh, target_hash=target, drop=drop, formulas=formulas,
                              cross_only=cross_only)
         assert dropped == d2

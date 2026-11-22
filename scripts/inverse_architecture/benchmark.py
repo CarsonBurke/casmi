@@ -100,16 +100,17 @@ def production_steps(ds, collator, step, iterations, check=None):
     torch.cuda.synchronize()
     host_before = host_usage()
     tick = time.monotonic()
-    batch = ds.build(collator, *ds.plan(0))
+    batches = ds.batches(collator, 0, iterations)  # as training plans them, each announced a batch ahead
+    _, batch = next(batches)
     host_build_seconds = time.monotonic() - tick
     batch.ready.synchronize()
     first_batch_seconds = time.monotonic() - tick
     step(batch)
-    for b in range(1, iterations):
+    for _ in range(1, iterations):
         if check is not None:
             check()
         build = time.monotonic()
-        batch = ds.build(collator, *ds.plan(b))
+        _, batch = next(batches)
         host_build_seconds += time.monotonic() - build
         step(batch)
     torch.cuda.synchronize()

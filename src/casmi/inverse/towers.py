@@ -74,8 +74,10 @@ def _read(collator: DeviceCollator, batch: DeviceBatch, tower: Callable, take: i
 def spectrum_embeddings(collator: DeviceCollator, tower: Callable, spec_ids: np.ndarray) -> torch.Tensor:
     """(n, d) embeddings of `spec_ids` by `tower` (the spectrum encoder), SPECTRA per batch."""
     outs = []
+    collator.read_ahead(spec_ids[:SPECTRA])
     for a in range(0, len(spec_ids), SPECTRA):
         ids = spec_ids[a : a + SPECTRA]
+        collator.read_ahead(spec_ids[a + SPECTRA : a + 2 * SPECTRA])  # the next batch's, while this one is read
         batch, _ = collator.collate(ids)
         outs.append(_read(collator, batch, tower, len(ids)))
     return torch.cat(outs) if outs else torch.zeros((0, 0))
