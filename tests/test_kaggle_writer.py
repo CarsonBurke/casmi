@@ -558,3 +558,13 @@ def test_without_a_runtime_the_images_torch_is_reported_and_nothing_installed(bo
     bootstrap.install_runtime()
     (check,) = calls
     assert set(json.loads(check[-1])) == {"torch", "triton"}
+
+
+def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
+    names = ["torch", "triton", "sympy"]
+    run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(names)], capture_output=True,
+                         text=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout.strip().splitlines()[-1])
+    assert set(report["packages"]) == set(names) and report["devices"] == [] and report["driver"] is None
+    assert report["arch"] and report["cuda"]

@@ -59,7 +59,14 @@ ENTROPY_REFERENCE = Path("data/analog_reference")
 RUNTIME = "casmi-torch.json"  # an optional torch runtime dataset (kaggle/build_assets.py --runtime)
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
-import importlib.metadata, json, sys, time
+import ctypes, importlib.metadata, json, sys, time
+
+
+def driver_version():  # the CUDA version the driver supports, by the driver API's own call (13000 for 13.0)
+    version = ctypes.c_int()
+    return version.value if ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(version)) == 0 else None
+
+
 start = time.monotonic()
 import torch
 seconds = time.monotonic() - start
@@ -67,7 +74,7 @@ devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_
 print(json.dumps({
     "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
     "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
-    "driver": torch._C._cuda_getDriverVersion() if devices else None,
+    "driver": driver_version() if devices else None,
     "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
 """
 
@@ -156,9 +163,11 @@ def install_runtime() -> None:
         stamp(f"torch runtime installed: {len(wheels)} wheels")
     pinned = {} if manifest is None else runtime["packages"]
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    out = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted({"torch", "triton", *pinned}))],
-                         check=True, env=env, capture_output=True, text=True).stdout
-    report = json.loads(out.strip().splitlines()[-1])
+    check = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted({"torch", "triton", *pinned}))],
+                           env=env, capture_output=True, text=True)
+    if check.returncode:
+        raise RuntimeError(f"torch does not import as served:\n{check.stderr[-4000:]}")
+    report = json.loads(check.stdout.strip().splitlines()[-1])
     print("torch runtime:", "image" if manifest is None else manifest.parent, json.dumps(report), flush=True)
     if wrong := {n: (v, report["packages"][n]) for n, v in pinned.items() if report["packages"][n] != v}:
         raise ValueError(f"the torch runtime's install did not take: {wrong} (pinned, installed)")
