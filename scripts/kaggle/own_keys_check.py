@@ -3,9 +3,10 @@
 
   keys TREE OUT   `own_keys` from the source tree TREE (4 workers, timed); writes (qid, smiles, key) per row to OUT.
                   Run on two trees and compare the outputs to show a change to the narrowing keys the same rows.
-  structure       under the overlay's tree: `heavy_composition_rings`' composition equals RDKit's
-                  `heavy_composition` on every unique pool and corpus structure, and its ring count is one value
-                  within each skeleton group of a 500k-structure sample.
+  structure       under the overlay's tree: the text gate's composition and ring count
+                  (`casmi.structure.composition`) are each one known value within every `heavy_skeleton` group of a
+                  500k-structure sample of the pool and corpus structures (main's exactness check against RDKit:
+                  ABLATIONS "cpufast key gate").
 
     PYTHONPATH=TREE python scripts/kaggle/own_keys_check.py keys TREE OUT
     PYTHONPATH=TREE python scripts/kaggle/own_keys_check.py structure
@@ -47,33 +48,26 @@ def keys(tree: Path, out: Path) -> None:
                       "keyed": int(got["key"].is_not_null().sum())}))
 
 
-def _rdkit_composition(smiles: list[str]) -> list[str | None]:
-    from casmi.chem import heavy_composition
-
-    return [heavy_composition(s) for s in smiles]
-
-
 def structure() -> None:
     import casmi.analogs as an
+    from casmi.structure.composition import composition_rings
 
     rows, _ = sample()
     corpus = pl.read_parquet(D / "corpus/structures.parquet", columns=["smiles"])
-    u = pl.concat([rows["smiles"], corpus["smiles"]]).unique().drop_nulls().to_list()
+    u = pl.concat([rows["smiles"], corpus["smiles"]]).unique().drop_nulls()
+    comp, rings = composition_rings(u)
+    df = pl.DataFrame({"smiles": u, "comp": comp, "rings": rings})
+    part = df.sample(500_000, seed=3)
     with an._pool(4) as ex:
-        df = pl.DataFrame(an._map(ex, an._composition_chunk, u, 4), schema={"comp": pl.String, "rings": pl.Int32},
-                          orient="row").with_columns(smiles=pl.Series(u, dtype=pl.String),
-                                                     ref=pl.Series(an._map(ex, _rdkit_composition, u, 4), dtype=pl.String))
-        part = df.sample(500_000, seed=3)
         skel = an._tag(ex, an._skeleton_chunk, part["smiles"].to_list(), "skel", 4)
-    groups = (part.join(skel, on="smiles").drop_nulls(["skel", "rings"]).group_by("skel")
-              .agg(pl.col("rings").n_unique().alias("ring_counts"), pl.len().alias("members")))
+    known = part.join(skel, on="smiles").drop_nulls("skel")
+    groups = known.group_by("skel").agg(
+        comps=pl.col("comp").filter(pl.col("comp") != 0).n_unique(),
+        ring_counts=pl.col("rings").filter(pl.col("rings") >= 0).n_unique(), members=pl.len())
     print(json.dumps({
-        "unique": len(u),
-        "composition_mismatch_where_rdkit_parses": df.filter(pl.col("ref").is_not_null()
-                                                             & pl.col("comp").ne_missing(pl.col("ref"))).height,
-        "rdkit_unparsable_tokenizer_composition": df.filter(pl.col("ref").is_null() & pl.col("comp").is_not_null()).height,
-        "ring_count_unknown": int(df["rings"].is_null().sum()),
+        "unique": len(u), "composition_unknown": int((comp == 0).sum()), "ring_count_unknown": int((rings < 0).sum()),
         "skeleton_groups": groups.height, "multi_member_groups": groups.filter(pl.col("members") > 1).height,
+        "groups_with_two_compositions": groups.filter(pl.col("comps") > 1).height,
         "groups_with_two_ring_counts": groups.filter(pl.col("ring_counts") > 1).height}))
 
 

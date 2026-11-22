@@ -63,6 +63,7 @@ from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from casmi.cache import release_random
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.data.held_panels import SERIES, Exclusion, exclusion
@@ -825,7 +826,9 @@ class StepBatches(IterableDataset):
     it (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random): the reads run in
     parallel, and collation waits on reads in flight rather than starting each one. Without it, a store larger than
     the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does not use
-    (`casmi.e2s.kio`, which measures both: off is its baseline).
+    (`casmi.e2s.kio`, which measures both: off is its baseline). Collated, the step's pages are unmapped from the
+    worker (`casmi.cache.release_random`; they stay cached), so a worker holds one step's records, not every page it
+    has read.
 
     Not a step earlier: a worker ahead of the trainer then waits on the DataLoader's prefetch limit, for about
     workers x prefetch_factor of the trainer's steps (~0.5 s at 80 ms a step), while the pages it asked for sit unused
@@ -855,7 +858,10 @@ class StepBatches(IterableDataset):
             b, batches = self.step(s)
             if self.read_ahead:
                 self.collates[b].read_ahead(*batches)
-            yield s, b, self.collate(s, b, batches)
+            batch = self.collate(s, b, batches)
+            if self.read_ahead:
+                release_random()
+            yield s, b, batch
 
 
 # --------------------------------------------------------------------------------------------------------- model

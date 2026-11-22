@@ -96,8 +96,8 @@ The .510 replay's frozen full-reference entropy index is shared by the H1 and pi
 | standard InChIKey14, formula, mono mass | drawn | DB rows: `db/structures.parquet`, `isomers/ik14.npy`. Products: `identities` | |
 | identity digest, drawn (`products.database_identities`[0]) and tautomer ([1]) | certificate | drawn, every DB row: `data/tmp/datacore_20261112/digests/identity.npy` (interim) **V**; stable: `DigestStore.identity` (a duplicate's is its own drawing's, equal to its representative's on 3 of 375,599 rows; equal to the interim on every row) **V**. Tautomer: the tautomer-digest store, reach `skeletons/identities_v1` (`reach.read_identities`: row i64, drawn u64, canonical u64; `manifest.json` names the store build; rows of another build, or of none, are refused). Extended lazily, once ever a row, by each rows build for the rows its products' skeletons reach (1,576,991 rows, 28 MB, after the full v6 build); read by the rows builds and by serving (`reach.serve(..., identities=)`, `ServedRows`), which makes a row it lacks once a process. Not made for every row: 3,000 uniform rows take 5.5 ms each (median 0.9, p99 126, max 957), ~140 CPU-h for 90.8M, against ~0.025 CPU-s a served query. Kept in the definition: 3.2% of parts_c owner-list database hits (11,101 of 350,743) and 2.0% of decoy-list hits (1,015 of 50,521) match only as the row's tautomer | `DigestStore.identity` equals reach's stored drawn digest on all 371,482 rows **V** |
 | seed graph and cuts (`products.Seed`: atom labels, elements, bonds, attach points; per cut core, substituent, atoms, formula) | drawn, as `products.seed_of` makes it | reach `graphs/structures.arrow` (`products.SeedGraphs`, by `smiles_hash`; 728,756 seed-world and corpus structures since 2026-11-12: 659,737, plus the 69,019 uncut world natural products that `reach extend` added (job 19930), from architect-decode's cuts, `data/tmp/reach_20261111/v7/precut.parquet`) **V** | `seed_of` on a stored SMILES (RDKit, ~2 ms) |
-| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Guided selection reads physical DB rows through `db_to_row.npy` matched to the DB SHA in `meta.json`. References and uncovered drawings use `morgan2-2048` (35.2M SMILES) | call `morgan_fingerprints` on database SMILES |
-| inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (38.0M SMILES). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
+| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Guided selection reads physical DB rows through `db_to_row.npy` matched to the DB SHA in `meta.json`. References and uncovered drawings use `morgan2-2048` (47.8M SMILES, 6.3G, 2026-11-21) | call `morgan_fingerprints` on database SMILES |
+| inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (113.2M SMILES, 90G, 2026-11-21; append-only, so it grows). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
 | per-spectrum peaks | | `corpus/spectra_store`, `library/spectra_store` (`spectra.SpectrumStore`) | |
 
 ## `casmi.structure`: the canonical per-structure layer (data-core, in progress)
@@ -512,6 +512,25 @@ for the 96 affected truth rows. `c2_roster.py` writes
    (tautomer form).
 8. **Formula and mass**: `identities`, `part_identities`, molstore per-molecule `formulas`, isomer group formulas, and
    the DB columns.
+
+## Removed 2026-11-21
+
+The lead approved the "ready" set of the 2026-11-21 survey (`data/tmp/handoff_20261121/cleanup.md`), once a check of
+what inside data/tmp still reads it was done. Every directory and its listed size is in
+`data/tmp/archive/deleted_2026-11-21.txt`. data/tmp went from 3,303 to 3,286 GiB used. The listed total is 40.6G, but
+much of it was reflinked extents shared with kept files (`poe_release_20261107` with `data/kaggle/casmi-poe-assets-20261107`).
+- Deleted whole: 71 data/tmp directories, 14.5G, that are cited nowhere. The largest are kin_speed_20261115,
+  omni_fast_20261116, action_evidence_20261016_v1, inverse_architecture_packed_resume_v1 and fast_20261113.
+- Stripped of bulky files: 193 directories, 26.1G. Kept: json, md, txt and code, files under 2 MB, and every path cited
+  in ABLATIONS.md, docs/, predictions files or code on any branch.
+- The check moved 11 of the survey's "cited nowhere" directories from delete to strip. Code on main reads them, for
+  example `tests/test_inverse_atom_masks.py`, which reads `inverse_architecture_fast_v3/profile_snapshot`, and
+  `casmi.data.generated`'s `gen_decoys` work directory.
+- Kept whole: `data_survey_20261108`, whose parquets the toys line reads, and 17 strip candidates read by code in
+  directories touched in the last 3 days. Among the 17 are anatomy_20261120 (omni-full, writer, ranker),
+  insert_20261119 and mirror_20261120 (toys), and kaggle_dry (aligned).
+- runs/forward/fcp_ctl and fcp_query: the 100 intermediate `eval_*_{ema,raw}.pt` (2.7 GB). Kept: best.pt, last.pt, and
+  step 2960's pair, which the 2026-11-06 P4 entry in ABLATIONS.md compares against.
 
 ## Removed 2026-11-18
 
