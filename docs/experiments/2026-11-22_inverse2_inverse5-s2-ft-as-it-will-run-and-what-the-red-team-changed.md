@@ -139,3 +139,13 @@ and r1 differs from fk only in its step fields.
 The configs were regenerated from the checked set and asserted equal to it. S2-ft was submitted by the gate
 (`s2ft/submit_gate.sh`, only on the recheck's exit 0) from inverse-s2 at 09c8a875, clean snapshot 737e0896f790:
 mlq 22981, 11 arms in sequence, each checked by arm_check before the next.
+
+#### 2026-11-22 · split for iteration speed (lead: an answer within 15 min)
+
+22981 ran the 11 arms in one job. Control finished and passed arm_check at 12:35: 1,000 steps at 5.2 steps/s, about
+5 min an arm with setup and both evaluations, so about 55 min for the job. The answer came only at the end, so I
+cancelled it during f0, which resumes from its own last.pt. It is resubmitted as one job per fold, fk then r1-fk,
+predicted 11 min each, limit 25 min: mlq 22994-22998 (f0..f4), same snapshot 737e0896f790. Each fold's r8 and r1
+arms land within 15 min of the fold job starting.
+Control's best.pt is the initialiser. val_mrr was .7854 at step 0 against .7654 at step 1,000 (val_mix .7948
+against .7834). One epoch at 4x rates lowered the internal validation, which says nothing yet about the np reads.
