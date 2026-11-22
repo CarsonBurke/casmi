@@ -119,3 +119,10 @@ pub/C2+C3/qtof (n = 515):
   - That drops the off-group routes, most of them, before any column exists.
   - Then re-measure under cpujob at 9G and declare from the measured peak.
   - The same edit also makes the keyed stage's route read cheaper.
+
+### 2026-11-22 · paired re-check: 22957 and 22958 failed, resubmitted as 22986 and 22987
+- **Failure.** Both failed at count time after about 9.7 h of queue wait. `score` asserts that a table's edges.npz holds exactly the instances it reads, and the restricted tables had symlinked W1's full count.
+- **Fix.** build.py's `sub_edges` writes W1's count restricted to the ok rows' instances: 797,382 for np, 521,736 for pub. check_count.py confirms they equal `score`'s instance sets for both networks.
+- **Resubmitted unchanged otherwise:** 22986 (np and e180), 22987 (pub).
+- **22959 (null beside w1-null-base) succeeded.** Its read waits for read.py, which needs all three.
+- **Q probe** (its own record): dr's domain direction is inert under intervention, so the m2 arm is provisional, (iii) plus (i), and final once this re-check reads.
