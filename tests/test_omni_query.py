@@ -94,10 +94,10 @@ def run(q: Query, v, shape):
     return q(v, shape, spectrum_index(v, shape))
 
 
-def perturbed(seed: int = 0, d: int = 64, layers: int = 2, heads: int = 4) -> Query:
+def perturbed(seed: int = 0, d: int = 64, layers: int = 2, heads: int = 4, fixed_floor: bool = False) -> Query:
     """A Q with every parameter moved off its initialisation (zero-initialised branches would hide the trunk)."""
     torch.manual_seed(seed)
-    q = Query(d, layers, 8, 16, N_ADDUCTS, heads)
+    q = Query(d, layers, 8, 16, N_ADDUCTS, heads, fixed_floor)
     with torch.no_grad():
         for p in q.parameters():
             p.add_(0.1 * torch.randn_like(p))
@@ -344,6 +344,27 @@ def test_labels_reach_the_calibration_heads_alone():
         assert torch.equal(x, y), f
     assert torch.equal(dom.gate, base.gate) and torch.equal(dom.state, base.state) and torch.equal(dom.z, base.z)
     assert not torch.equal(dom.du1, base.du1) and not torch.equal(dom.log_rho, base.log_rho)
+
+
+def test_a_fixed_floor_holds_the_domain_out_of_floor_shift_alone():
+    """`fixed_floor` (the density floor's Q): another domain leaves floor_shift bit for bit and still moves du1 and
+    rho; the per-domain floor column gets no gradient; and the same weights without it read the domain there."""
+    rng = np.random.default_rng(9)
+    net, free = perturbed(fixed_floor=True), perturbed()
+    v, shape = pack(random_queries(rng, 3))
+    v = dict(v, s_drop=torch.zeros_like(v["s_drop"]))
+    moved = dict(v, s_domain=(v["s_domain"] + 1) % 5)
+    with torch.no_grad():
+        base, dom = run(net, v, shape), run(net, moved, shape)
+        assert not torch.equal(run(free, v, shape).floor_shift, run(free, moved, shape).floor_shift)
+    assert torch.equal(dom.floor_shift, base.floor_shift)
+    assert not torch.equal(dom.du1, base.du1) and not torch.equal(dom.log_rho, base.log_rho)
+    run(net, v, shape).floor_shift.sum().backward()
+    g = net.domain_out.weight.grad
+    assert not g[:, query_module.FLOOR_OUT].any() and g.abs().sum() == 0  # floor_shift reads no other column
+    net.zero_grad()
+    run(net, v, shape).du1.sum().backward()
+    assert net.domain_out.weight.grad[:, 0].abs().sum() > 0
 
 
 def test_head_width_is_checked():

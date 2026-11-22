@@ -43,7 +43,7 @@ from torch import nn
 
 from casmi.e2s.gpumatch import RaggedModel, expand
 from casmi.e2s.ktrain import MATCH_INFO, prior_optimizers
-from casmi.forward.kinetics import adduct_tables
+from casmi.forward.kinetics import FLOORS, adduct_tables
 from casmi.forward.model import INDEX_FIELDS, NOISE_GATES, ForwardConfig, ForwardModel, build_forward
 from casmi.forward.train import hidden_matrices
 from casmi.omni import objective
@@ -94,6 +94,9 @@ class OmniConfig:
     inverse: bool = False  # J, the inverse channel (`casmi.omni.inverse`): added to R's per-cell term; needs Q
     inverse_grad: bool = False  # J reads S's molecule states with their gradient (an arm; C1)
     adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
+    # The kinetics acquisition's detection floor and scale: per domain, or of the peak count alone ("density", no
+    # domain row anywhere in the floor: Q's per-domain offset of it is held at 0 too; `Acquisition`).
+    floor: str = "domain"
     d_row: int = 128
     d_psi: int = 32
     query_dim: int = 128
@@ -114,6 +117,8 @@ class OmniConfig:
         self.model = replace(self.model, library=False)  # no arm embeds the library: a label, not a measurement
         if self.emission not in EMISSIONS or self.matching not in MATCHINGS or self.prior not in PRIORS:
             raise ValueError(f"emission in {EMISSIONS}, matching in {MATCHINGS}, prior in {PRIORS}")
+        if self.floor not in FLOORS or (self.floor != "domain" and self.emission != "kinetics"):
+            raise ValueError(f"floor in {FLOORS}, and other than 'domain' only under the kinetics emission")
         if self.lattice and self.emission != "kinetics":
             raise ValueError("lattice rows are scored only by the kinetics emission")
         if self.emission == "kinetics" and (len(self.adducts) != self.model.n_adducts or self.model.noise_gate != "peak"):
@@ -186,10 +191,11 @@ class OmniModel(nn.Module):
         if cfg.query and not kinetics:
             pair.drop_gate()  # Q's per-peak gate replaces it
         # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
-        self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout, None if cfg.query else cfg.model)
-                         if kinetics else pair)
+        self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout, None if cfg.query else cfg.model,
+                                None, cfg.floor) if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
-                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
+                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads,
+                            cfg.floor == "density")
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
                               cfg.readout_list)
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)

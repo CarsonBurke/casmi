@@ -132,7 +132,7 @@ from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_mod
 from casmi.omni import data as odata
 from casmi.omni import startup
 from casmi.omni.acquire import Acquire
-from casmi.omni.contracts import OmniShape, cell_sum
+from casmi.omni.contracts import DROP_BITS, OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
@@ -241,6 +241,14 @@ class OConfig(KConfig):
     # The acquisition dropout per bit (domain, adduct; rung 2's `cond_dropout` is .2): 0, both are known at test, and a
     # Q trunk trained to do without the domain learns to recover the dataset from the acquisition (`casmi.omni.query`).
     cond_dropout: float = 0.0
+    # The domain bit's own rate where above cond_dropout (the adduct's stays cond_dropout): one uniform draw per slot
+    # and bit against each bit's rate, so raising it drops the domain of more slots and leaves every other bit's
+    # draw as it was. Trains Q's domain-free path (its calibration offsets, r(x)'s unknown domain) for a test
+    # acquisition no training domain's row describes.
+    drop_domain: float = 0.0
+    # The kinetics acquisition's detection floor (`OmniConfig.floor`): "domain" rung 2's per-domain rows, "density"
+    # a function of the raw peak count alone (seeded from the warm start's domain rows: `load_kinetics`).
+    floor: str = "domain"
     # Acquisition augmentation (`casmi.omni.acquire`): the count curves of `groups`' spectra ("" off), the target set
     # the prior matches training to (FILE[:SET], a JSON of its quantiles, `acq_stats.py`'s, "" training itself: no
     # matched floor or cap), and the share drawn from the broad prior instead.
@@ -357,6 +365,8 @@ class OConfig(KConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if not (0 <= self.cond_dropout <= 1 and 0 <= self.drop_domain <= 1):
+            raise ValueError("cond_dropout and drop_domain are probabilities")
         if self.acquire_target and not self.acquire:
             raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
         if self.acquire and self.lattice:
@@ -447,7 +457,7 @@ class OConfig(KConfig):
                           query_dim=self.query_dim, query_layers=self.query_layers, d_z=self.d_z, d_q=self.d_q,
                           readout_dim=self.readout_dim, readout_heads=self.readout_heads,
                           readout_list=self.readout_list, inverse=self.inverse, inverse_grad=self.inverse_grad,
-                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads)
+                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads, floor=self.floor)
 
     def edges_path(self) -> Path:
         """`edges`, else: with lattice rows the `lattice` stage's (the lattice rows' edges too); group units' counts
@@ -540,6 +550,10 @@ KIN_LIBRARY = ("cond.lib.", "acquisition.r_lib", "acquisition.log_t_lib")
 # The model config fields a rung 2 kinetics network may differ in: the library (it reads one) and the head and its
 # adducts (`OmniConfig` carries them; checked against it apart).
 KIN_FIELDS = frozenset({"library", "head", "adducts"})
+# The acquisition's detection floor keys, per domain (rung 2's) and by peak count (`OmniConfig.floor` "density"), in
+# the emission's state (`Acquisition.seed_density`'s argument order for the first).
+DOMAIN_FLOOR = ("acquisition.floor", "acquisition.log_detect")
+DENSITY_FLOOR = ("acquisition.floor_density", "acquisition.detect_density")
 
 
 def kinetics_parts(net: OmniModel) -> dict[str, tuple[str, nn.Module]]:
@@ -634,7 +648,9 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     acquisition, the ppm offset and widths, and with Q off its own gate) into E. Dropped: the library's weights
     (`KIN_LIBRARY`) and, with Q on, the checkpoint's gate (`cond.*`, `peak_noise.*`: Q's replaces it). Any other key,
     a part's key the checkpoint lacks, or a checkpoint of another trunk, head or adduct vocabulary is an error. Q,
-    R and the prior keep their draws. Returns the record: what loaded into which part, what was dropped."""
+    R and the prior keep their draws. Under the density floor (`OmniConfig.floor`) the acquisition's domain rows
+    (`DOMAIN_FLOOR`) load nowhere: they seed its density tables (`Acquisition.seed_density`), which are fresh. Returns
+    the record: what loaded into which part, what was dropped, what is fresh."""
     ck = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
     theirs, mine = recorded_model(ck["model_config"], type(net.cfg.model)), asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
@@ -653,10 +669,16 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     if sum(map(len, owned.values())) != len(set().union(*owned.values())):
         raise AssertionError("S's and E's keys overlap: the mapping would be ambiguous")
     gate = ("cond.", "peak_noise.") if net.cfg.query else ()
+    # The density floor (`OmniConfig.floor`) replaces the domain rows: they seed its tables, and load nowhere.
+    density = net.cfg.emission == "kinetics" and net.cfg.floor == "density"
+    rows = set(DOMAIN_FLOOR) if density else set()
     dropped = sorted(set(state) - set().union(*owned.values()))
-    if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate)]:
+    if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate) and k not in rows]:
         raise ValueError(f"{path}: keys of no part: {stray[:5]}")
+    if missing := sorted(rows - set(state)):
+        raise ValueError(f"{path}: the density floor seeds from the domain rows, and the checkpoint lacks {missing}")
     fresh = {pre + n for _, (pre, m) in parts.items() for n in fresh_attn_res(m)} if grown else set()
+    fresh |= set(DENSITY_FLOOR) if density else set()
     for name, (pre, m) in parts.items():
         if missing := sorted(owned[name] - set(state) - fresh):
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
@@ -664,6 +686,8 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
             raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
         # Non-strict for the fresh keys alone: every other key of the part is in the state (`missing` above).
         m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
+    if density:
+        net.emission.acquisition.seed_density(*(state[k] for k in DOMAIN_FLOOR))
     names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
             "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
@@ -1656,9 +1680,15 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
     return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire)
 
 
+def drop_rates(cfg: OConfig) -> tuple[float, ...]:
+    """Each `DROP_BITS` bit's dropout rate, in its order (`OConfig.drop_domain`)."""
+    rates = {"domain": max(cfg.cond_dropout, cfg.drop_domain)}
+    return tuple(rates.get(k, cfg.cond_dropout) for k in DROP_BITS)
+
+
 def training_collates(inp: Inputs, shapes) -> list[odata.OmniCollator]:
     return [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists, raw_peaks=inp.raw_peaks,
-                               dropout=inp.cfg.cond_dropout, seed=inp.cfg.seed, acquire=inp.acquire)
+                               dropout=drop_rates(inp.cfg), seed=inp.cfg.seed, acquire=inp.acquire)
             for sh in shapes]
 
 
@@ -2063,7 +2093,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         schedule = ("steps", "phase_b", "read_every", "full_read_every", "schedule", "decay_share")
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
-        same = ("seed", "cond_dropout", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
+        same = ("seed", "cond_dropout", "drop_domain", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"

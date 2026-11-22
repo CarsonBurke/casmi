@@ -655,7 +655,7 @@ class Read:
 UNREAD = frozenset({
     "steps", "nll_pairs", "rank_pairs", "phase_b", "read_every", "full_read_every", "diag_every", "log_every", "seed",
     "lambdas", "kill_wait", "kill_wait_steps", "kill_nll", "kill_nll_after", "kill_donor", "nll_tol", "run_dir",
-    "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout",
+    "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout", "drop_domain",
     "init", "warm_lr_mult", "warm_lr_warmup", "fast_params", "fast_lr_mult", "schedule", "decay_share", "cull",
     "cull_after", "cull_se", "cull_gain", "cull_trend_se", "unit_epochs", "read_epochs", "cull_epochs"})
 

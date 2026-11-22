@@ -950,7 +950,8 @@ class OmniCollator:
 
     def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: OmniShape, g: Groups,
                  lists: Lists | None = None, prior: tuple[np.ndarray, np.ndarray] | None = None,
-                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, acquire=None):
+                 raw_peaks: np.ndarray | None = None, dropout: float | tuple[float, ...] = 0.0, seed: int = 0,
+                 acquire=None):
         self.k = KCollator(store, spectra, shape, g)
         self.acquire = acquire  # `casmi.omni.acquire.Acquire`: each step's spectra read as another acquisition
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
@@ -1093,7 +1094,7 @@ class OmniCollator:
         if self.acquire is not None:
             self.acquire(v, slot_spec, step, self.has_raw)
         if sh.drop:  # rung 2's draw (`ktrain.KCollator`, rung 2): every slot of the shape, padding too
-            bits = np.random.default_rng((self.seed, 2, step)).random((sh.uspectra, len(DROP_BITS))) < self.dropout
+            bits = np.random.default_rng((self.seed, 2, step)).random((sh.uspectra, len(DROP_BITS))) < np.asarray(self.dropout)
             v["s_drop"][:] = bits @ np.array(list(DROP_BITS.values()), np.uint8)
         if self.lat is not None:  # fills its fields whole; raises on overflow (the plan's capacity bounds it)
             # The sampled rows' draws: fresh each step, and a function of the step (a resumed run draws the same).
