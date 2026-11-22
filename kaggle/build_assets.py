@@ -471,11 +471,12 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
                   entropy_reference: Path | None = None, s2o: Path | None = None,
-                  omni: str | None = None, smoke: bool = False) -> None:
+                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
-    S2o: `stage_s2o`. `smoke`: a frozen W1 copy is published only if the CPU smoke on its staged tree passes
+    S2o: `stage_s2o`; `omni_checkpoint` serves another checkpoint of the same network in place of the one S2o's channels
+    came from (a checkpoint probe: S2o's boosters read its channels unrefitted). `smoke`: a frozen W1 copy is published only if the CPU smoke on its staged tree passes
     (`kaggle/bundle_smoke.py`: real test queries through the served inverse scoring and both stages' boosters)."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
@@ -506,6 +507,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError("the entropy reference asset requires --frozen-w1")
     if (s2o is None) != (omni is None) or (s2o is not None and frozen_w1 is None):
         raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
+    if omni_checkpoint is not None and s2o is None:
+        raise ValueError("an omni checkpoint override needs S2o's omni release")
     if frozen_w1 is not None and (packed or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
@@ -549,7 +552,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
             if s2o is not None:
-                header["stage2_omni"] = stage_s2o(out, s2o, omni)
+                header["stage2_omni"] = stage_s2o(out, s2o, omni, omni_checkpoint)
             # After S2o's patch: the index must match the analogs.py the run serves, not the one the patch replaced.
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base,
@@ -599,7 +602,7 @@ def extract(commit: str, path: str, dst: Path) -> None:
         archive.extractall(dst, filter="data")
 
 
-def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
+def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it; the patch's other files are new to the frozen tree, e.g. `casmi/structure/`, links to this
     repository's own modules, copied as they are at staging and recorded in the header's `patch` digests),
@@ -607,7 +610,8 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     ones plus `S2O_FEATURES`, and for S2o-nbL `WITHHELD_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
     it: `omni_commit`'s `src` (this repository's), whose serve call (`casmi.omni.serve`) reads the channels, the
     checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_PRECISION`). The serve
-    call must import from its own tree.
+    call must import from its own tree. `override`: a checkpoint of the same network (its `model_config` equal to the
+    fitted one's) served in its place, recorded as `omni_checkpoint_override`.
     Returns the header's record."""
     import lightgbm as lgb
 
@@ -635,6 +639,13 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     if len(fitted) != 1 or not (ROOT / fitted[0]).is_file():
         raise ValueError(f"S2o's contract names no one omni checkpoint here ({fitted})")
     checkpoint = ROOT / fitted[0]
+    if override is not None:
+        import torch
+
+        configs = [torch.load(c, map_location="cpu", weights_only=False)["model_config"] for c in (checkpoint, override)]
+        if configs[0] != configs[1]:
+            raise ValueError(f"{override} is not the network S2o's channels came from")
+        checkpoint = override
     commit = resolve_commit(omni_commit)
     header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION}
     with tempfile.TemporaryDirectory() as scratch:
@@ -664,6 +675,7 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
             "features": len(next(iter(names))), "withheld_analogs": withheld, "omni": header, "omni_checkpoint": fitted[0],
             "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
+            **({"omni_checkpoint_override": str(override)} if override is not None else {}),
             "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
 
 
@@ -909,16 +921,23 @@ def stage_probe(slug: str, probe: str, data_root: Path | None = None) -> None:
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
-def stage_token_probe(slug: str, domain: str, data_root: Path | None = None) -> None:
+def stage_token_probe(slug: str, domain: str, data_root: Path | None = None, omni_domain: str | None = None,
+                      full: bool = False) -> None:
     """Stage token probe dataset `slug`: `casmi-token-probe.json` naming the domain whose token the kernel has the
-    inverse models read every test spectrum under (`casmi_w1_writer.inverse_domain_env`), beside an unchanged release."""
-    if domain not in DOMAINS:
-        raise ValueError(f"unknown domain {domain!r}")
+    inverse models read every test spectrum under (`casmi_w1_writer.token_env`), beside an unchanged release. `full`:
+    the release's whole stack ranks (`"stack": "full"`), not the inverse alone; `omni_domain` (full only): the domain
+    omni reads every test spectrum under."""
+    if domain not in DOMAINS or (omni_domain is not None and omni_domain not in DOMAINS):
+        raise ValueError(f"unknown domain {domain!r} or {omni_domain!r}")
+    if omni_domain is not None and not full:
+        raise ValueError("omni's domain applies only to the full stack")
+    marker = {"inverse_domain": domain} | ({"omni_domain": omni_domain} if omni_domain else {}) | (
+        {"stack": "full"} if full else {})
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("token probe slug must be a single dataset name other than assets")
 
     def build(out: Path) -> None:
-        _write_json(out / "casmi-token-probe.json", {"inverse_domain": domain})
+        _write_json(out / "casmi-token-probe.json", marker)
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
@@ -1054,8 +1073,12 @@ def main() -> None:
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
+    ap.add_argument("--omni-checkpoint", type=Path,
+                    help="frozen W1 copy (with --s2o): serve this checkpoint of the same omni network in place of S2o's")
     ap.add_argument("--token-probe", metavar="SLUG", help="stage a token probe dataset (with --inverse-domain)")
     ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
+    ap.add_argument("--omni-domain", choices=DOMAINS, help="token probe (with --full-stack): the domain omni reads them as")
+    ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
@@ -1108,7 +1131,8 @@ def main() -> None:
     if args.token_probe:
         if args.writer or args.overlay:
             ap.error("a token probe dataset is staged on its own")
-        stage_token_probe(args.token_probe, args.inverse_domain, data_root=args.data_root)
+        stage_token_probe(args.token_probe, args.inverse_domain, data_root=args.data_root, omni_domain=args.omni_domain,
+                          full=args.full_stack)
         return
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
@@ -1142,7 +1166,7 @@ def main() -> None:
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
                       args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
-                      smoke=args.frozen_w1 is not None and not args.no_smoke)
+                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

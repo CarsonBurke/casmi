@@ -621,6 +621,11 @@ def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_pa
     assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-token-probe.json"}
     with pytest.raises(ValueError, match="unknown domain"):
         builder.stage_token_probe("token-x", "tof", data_root=tmp_path)
+    builder.stage_token_probe("token-qtof-full", "qtof", data_root=tmp_path, omni_domain="qtof", full=True)
+    marker = json.loads((tmp_path / "kaggle/token-qtof-full/casmi-token-probe.json").read_text())
+    assert marker == {"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}
+    with pytest.raises(ValueError, match="only to the full stack"):
+        builder.stage_token_probe("token-y", "qtof", data_root=tmp_path, omni_domain="qtof")
 
 
 def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
@@ -848,6 +853,32 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni
     assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
     assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
+
+    # A checkpoint probe serves another checkpoint of the same network; one of another network is refused.
+    import torch
+
+    torch.save({"model_config": {"d": 8}, "model": {}}, fitted)
+    same, other = tmp_path / "runs/omni/same.pt", tmp_path / "runs/omni/other.pt"
+    torch.save({"model_config": {"d": 8}, "model": {"w": torch.ones(1)}}, same)
+    torch.save({"model_config": {"d": 16}, "model": {}}, other)
+
+    def probe(slug: str, checkpoint: Path) -> Path:
+        builder.stage_overlay(slug, None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=s2o, omni=good, omni_checkpoint=checkpoint)
+        return tmp_path / "shared/kaggle" / slug
+
+    with pytest.raises(ValueError, match="not the network"):
+        probe("other-ckpt", other)
+    out = probe("same-ckpt", same)
+    assert (out / "data/models/omni/same.pt").read_bytes() == same.read_bytes()
+    assert not (out / "data/models/omni/ema.pt").exists()
+    assert json.loads((out / "data/models/omni/omni.json").read_text())["ckpt"] == "same.pt"
+    header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
+    assert header["omni_checkpoint_override"] == str(same)
+    assert header["omni_ckpt_sha256"] == builder.file_digest(same)["sha256"]
+    with pytest.raises(ValueError, match="needs S2o"):
+        builder.stage_overlay("no-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", omni_checkpoint=same)
 
 
 FAKE_RUNNER = '''
