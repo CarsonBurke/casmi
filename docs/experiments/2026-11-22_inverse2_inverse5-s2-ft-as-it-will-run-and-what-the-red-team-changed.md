@@ -265,3 +265,22 @@ run_arms.sh).
     Skipping it would take a trainer change on invfast's branch.
 - Declarations: host 9G (training anon 4.9 plus the job's scorer held between arms, about 2.5), VRAM 26 (24.1
   measured plus the scorer's CUDA context). Predicted 83 min without a cull, limit 170 min.
+
+## Amendment (c), 2026-11-22 15:45: the 18 GiB allocator cap failed; resubmitted uncapped as 23120
+
+- 23030 and 23054 never started: 26 GiB VRAM needs a near-empty card.
+- 23055 capped the trainer's CUDA allocator at 18 GiB (`S2FT_VRAM_CAP_GIB`) and declared 20 GiB.
+  - Host memory: it thrashed at its 9G cap (anon 3.5G plus the 8.24 GiB molecule store's mmapped page cache;
+    about 680 MB/s refault, GPU near 2%). It kept thrashing after the lead raised it to 15G. Raised again to
+    MemoryHigh 20G / MemoryMax 21G, after which refault fell to 13 MB/s.
+  - Measured: anon peak 6.6 GiB, memory.peak 15.1 GiB with page cache.
+  - Outcome: CUDA OOM at the cap in control's first train_step, 345 s in. It tried to allocate a 520 MiB bf16
+    graph buffer of 4096×65×1024.
+  - So 18 GiB is below the allocator's real working set, and expandable_segments did not close the gap. The
+    probe's 24.1 GiB is mostly live, not cache.
+- Halving the train micro-batch to fit the cap was rejected: it halves the contrastive negatives and so changes
+  the recipe the probe validated.
+- Resubmitted as job 23120: VRAM 26, no cap, host 18G (anon 6.6 plus the 8.24 GiB hot store plus margin),
+  snapshot 8d49f1231d17 (clean, 49b897c2).
+  - The predictions in (a) and (b) are unchanged.
+  - The failed control run dir was moved aside unread.
