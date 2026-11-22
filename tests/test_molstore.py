@@ -22,6 +22,7 @@ from casmi.molstore import (
     build_store,
     process_smiles,
     record_from_graph,
+    store_digest,
     unique_formulas,
 )
 
@@ -133,7 +134,8 @@ def test_record_from_graph_is_process_smiles():
     """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
     RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
     `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
-    assert _featuriser_digest() == "b370d7adc364", "the featuriser changed: check record_from_graph still matches"
+    assert _featuriser_digest() == "901c868be249", "the featuriser changed: check record_from_graph still matches"
+    assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
     for smiles in GRAPH_SMILES:
         mol = Chem.MolFromSmiles(smiles)
