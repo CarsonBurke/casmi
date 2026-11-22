@@ -645,7 +645,9 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
 
     for ladder, ref in (("control-mle", "mle"), ("control", "full")):
         run = f"omni_{ref}"
-        otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run)} | base))
+        # fp32 reads on, as the e2s reference's are by default: its reads are matched key for key.
+        otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run),
+                                                        "fp32_reads": True} | base))
         assert json.loads((root / run / "result.json").read_text())["status"] == "done"
         assert json.loads((root / run / "plan.json").read_text())["nll"] == json.loads(
             (root / ref / "plan.json").read_text())["nll"]
