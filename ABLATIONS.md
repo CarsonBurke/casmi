@@ -31543,7 +31543,7 @@ Code: inverse-s2 at f683e106; scripts `scripts/inverse2/s2ft/` on inverse2.
   - If r8 is null: read per-query RR split by the query structure's Enveda spectrum count, and by the Enveda counts
     of its nearest released structures, before closing (lead).
 - Budget: about 110 GPU-min for the 11 arms (lead, approved), run as one mlq job in sequence (one store load, one
-  compile cache), pri 2, `--memory-max 8G --vram 23 --max-parallel-runs 4`. A3 on the S1/S2 winner is the follow-up,
+  compile cache), pri 2, `--memory-max 8G --vram 23 --max-parallel-runs 8` (lead: gpuscope packs by memory and VRAM). A3 on the S1/S2 winner is the follow-up,
   not part of this budget.
 
 #### S2-full: what changes before it queues (not queued)
