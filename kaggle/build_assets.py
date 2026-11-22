@@ -119,7 +119,7 @@ MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
 RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
-    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
+    "cache.py", "usage.py", "molgraph.py", "graph_records.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "generate/morgan_rows.py", "inverse/catalogue.py",
 )
 # The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook and its analog call, rank.py's omni and
