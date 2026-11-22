@@ -31082,6 +31082,7 @@ in e180_looks). `lab.py curve e-m1` gives the full ladder.
   m1's least stable cell.
 - My board estimate for the stack without mk is .518, about .503–.535. It is a chain: .510's stage 2 to S2o-nbL
   +.008 offline, then e-inc to e-m1@300 +.032 shrunk by a third for the winner's curse, then k .23–.5.
+
 ### 2026-11-22 · kaggle: v5's failure on Kaggle, the restaged bundle, and a pre-flight over each tree's import closure · CPU only; e2e queued, registered before it runs
 
 - **v5 (S2o-nbL bundle) failed on Kaggle**, ERROR at 01:19 UTC, about 10,600 s into the run, with no submission.
