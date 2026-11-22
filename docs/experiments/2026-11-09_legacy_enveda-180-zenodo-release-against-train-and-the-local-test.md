@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: enveda-180-zenodo-release-against-train-and-the-local-test
-status: legacy
-result: unknown
+status: completed
+result: Zenodo e180 release has 3,717 molecules (14,341 spectra) absent from train, .75 without PubChem CID; local test.parquet is a placeholder cut from train (all 400 molecules have a train spectrum at cos>=.95)
+topics: data-sources, eval-protocol, e180
 moved_from: ABLATIONS.md line 9583 at b2b89c7b
 ---
 ## 2026-11-09: Enveda-180 Zenodo release against train and the local test file (completed, CPU only)

@@ -37,7 +37,7 @@ import torch
 from casmi.checkpoint import save_atomic
 from casmi.one.diffusion import Denoiser, levels
 from casmi.one.trunk import EVIDENCE, Condition, Graph, TrunkConfig
-from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 LOSS_SCALE = 100.0  # nats per structure; the loss's scale only
@@ -200,6 +200,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     step, best = 0, float("inf")
     if saved:
         model.load_state_dict(saved["model"])
+        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs

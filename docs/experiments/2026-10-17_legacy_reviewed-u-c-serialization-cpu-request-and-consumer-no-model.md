@@ -3,7 +3,8 @@ date: 2026-10-17
 line: legacy
 arm: reviewed-u-c-serialization-cpu-request-and-consumer-no-model
 status: legacy
-result: unknown
+result: no finding recorded: CPU-only request and consumer for balanced K4 U/C serialization contrast (24 queries, 1,888 scores); read in 2026-10-19_legacy_full-u-c-serialization-panel-completed-specificity-control
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5660 at b2b89c7b
 ---
 ## 2026-10-17: reviewed U/C serialization CPU request and consumer, no model run

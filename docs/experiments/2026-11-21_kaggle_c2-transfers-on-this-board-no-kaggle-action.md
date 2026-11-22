@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: c2-transfers-on-this-board-no-kaggle-action
-status: legacy
-result: unknown
+status: completed
+result: c2 transfers on the board: W1 .484 -> +c2 fusion .498 -> +inserts .510 (+.026), offline pub +.053; transfer factor k ~.3-.5 (.49 at pub), board SD .009-.023 per step; no_lit and no_ana probes declined
+topics: kaggle-serving, prior-shift, eval-protocol
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24742 at b2b89c7b
 ---

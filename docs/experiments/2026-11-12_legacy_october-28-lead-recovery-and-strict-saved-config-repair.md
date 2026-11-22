@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: october-28-lead-recovery-and-strict-saved-config-repair
 status: legacy
-result: unknown
+result: infrastructure: strict saved-config loader rejected derived shape metadata (no scientific result); packet repaired and next v2/v3 paired job 15327 queued (read in 2026-11-12_legacy_october-28-paired-forward-v3-improves-selected-far-rivals.md)
+topics: forward-model, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6633 at b2b89c7b
 ---

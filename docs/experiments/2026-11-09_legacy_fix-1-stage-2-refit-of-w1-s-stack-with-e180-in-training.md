@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: fix-1-stage-2-refit-of-w1-s-stack-with-e180-in-training
-status: legacy
-result: unknown
+status: completed
+result: fix 1 stage-2 refit with e180 in training, no arm passes the gate: e180xC2 +.029..+.039 vs W1; dropping clearing without e180 costs -.144; unconstrained e180 costs C3 .035-.095; e180n_fac np C2 -.027 [-.061,+.005]; recall (76% of e180 C3 absent) binds
+topics: training-recipe, e180, shortlist
 moved_from: ABLATIONS.md line 9436 at b2b89c7b
 ---
 ## 2026-11-09: fix 1, Stage 2 refit of W1's stack with e180 in training (completed, no arm passes the pre-registered gate)

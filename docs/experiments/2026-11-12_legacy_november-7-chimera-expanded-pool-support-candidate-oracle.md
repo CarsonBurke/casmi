@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-chimera-expanded-pool-support-candidate-oracle
 status: legacy
-result: unknown
+result: chimera expanded pool raises all-C3 metric-key recall .554 -> .784 (e180/C3 111 -> 311 of 464, pub/C3 429 -> 491); candidate-oracle ceiling +.0391 headline [.0288,.0505], +.0190 LB; support ceiling, not achieved MRR
+topics: generation, c3-absent-truth
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7660 at b2b89c7b
 ---

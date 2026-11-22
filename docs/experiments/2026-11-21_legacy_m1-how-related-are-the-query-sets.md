@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: m1-how-related-are-the-query-sets
-status: legacy
-result: unknown
+status: completed
+result: linked (>=.6) query share: np-ex .600, pub .172, e180 .431, visible test .453; np-ex has 69 one-edit truth pairs (oracle .316); delta-share of links is a label-free relatedness detector (np-ex .186, e180/test .03-.045)
+topics: dev-panels, prior-shift, analogs
 parent: Joint line (2026-11-21): rank the hidden queries jointly
 moved_from: ABLATIONS.md line 29405 at b2b89c7b
 ---

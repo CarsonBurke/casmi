@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: dreams-embeddings-as-poe-evidence
-status: legacy
-result: unknown
+status: completed
+result: DreaMS embedding PoE columns do not transfer (negative): all four LB-mix -0.0034 [-0.0107,+0.0031], e180/C2 +0.0032 [-0.0016,+0.0079]; dre_ana duplicates ana_max (Spearman .79)
+topics: library-matching, analogs, neural-ranker
 moved_from: ABLATIONS.md line 8915 at b2b89c7b
 ---
 ## 2026-11-08: DreaMS embeddings as PoE evidence (completed, negative)

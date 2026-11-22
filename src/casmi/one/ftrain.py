@@ -61,7 +61,7 @@ from casmi.checkpoint import save_atomic
 from casmi.one import fdata
 from casmi.one.forward import Forward, ForwardConfig
 from casmi.one.trunk import Graph, Trunk, TrunkConfig
-from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 GROUPS = ROOT / "data/e2s/kgroups"
@@ -624,6 +624,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     step, best, last_full = 0, -float("inf"), 0
     if saved:
         model.load_state_dict(saved["model"])
+        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs

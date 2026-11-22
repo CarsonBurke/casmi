@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-writing-which-temporal-structures-do-two
 status: legacy
-result: unknown
+result: 2017 one-exchange rule plus dated analogues rank 42/185 post-2017 NP truths in top 25 (MRR .136); one-connection assembly MRR .0173 on 1,372 residual; two true held pairs MRR .984 on 107 eligible
+topics: generation, np-chemistry
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11912 at b2b89c7b
 ---

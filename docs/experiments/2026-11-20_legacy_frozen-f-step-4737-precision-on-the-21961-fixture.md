@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-f-step-4737-precision-on-the-21961-fixture
 status: legacy
-result: unknown
+result: BF16 production reader vs highest-precision FP32 on 43,076 views: p99 .012926, max .052411 nats; no sign change on 740 truth/rival pairs, 7 sampled top-candidate changes; reduction fixes did not recover FP32; keep packed BF16 reader
+topics: forward-model, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19412 at b2b89c7b
 ---

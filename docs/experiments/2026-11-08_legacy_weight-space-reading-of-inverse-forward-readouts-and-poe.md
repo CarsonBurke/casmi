@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: weight-space-reading-of-inverse-forward-readouts-and-poe
-status: legacy
-result: unknown
+status: completed
+result: weight-space probes: inverse timstof row is an e180 identity (qtof swap on npx W1 +.077 [.046,.107], A3 +.069 [.035,.103] within-formula MRR); forward domain swap -.027 [-.052,-.006]; PoE wh buys DB intercept; LB-mix refit OOF +.013 [+.003,+.024]
+topics: domain-token, instrument-shift, shortcut-leakage
 moved_from: ABLATIONS.md line 8995 at b2b89c7b
 ---
 ## 2026-11-08: weight-space reading of inverse, forward, readouts and PoE (completed analysis; one check pending)

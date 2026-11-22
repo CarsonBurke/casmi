@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: judge-analog-channel
 status: legacy
-result: unknown
+result: infrastructure, no ranking read here: eval analog donor bank supports 2,743 of 2,750 queries (21,931 donors, 58.2% nonzero shift match); host collation .422 -> .192 s per pass
+topics: library-matching, analogs, speed
 moved_from: ABLATIONS.md line 14623 at b2b89c7b
 ---
 ## 2026-11-19 · Judge analog channel

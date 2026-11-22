@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: second-lead-takeover-orphaned-results-recorded-two-pre
 status: legacy
-result: unknown
+result: inverse domain remap Stage 2 LightGBM: np +.0195 [+.005,+.033], pub +.003, e180 +.002, but weighted headline -.003 and LB mix -.011; sf_lists_a npx same-formula MRR .364 -> .424 (unknown domain); fgate fg_ll .415 vs fwd_ll .398, gf_ll_80 .432
+topics: domain-token, inverse, forward-model
 moved_from: ABLATIONS.md line 9694 at b2b89c7b
 ---
 ## 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)

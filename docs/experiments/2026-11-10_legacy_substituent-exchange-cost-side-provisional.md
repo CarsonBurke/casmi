@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: substituent-exchange-cost-side-provisional
 status: legacy
-result: unknown
+result: one-exchange reach .451 string/.464 key; with oracle 20 nearest NP seeds median 1,328 distinct products, truth among them .955; both pre-reg bars pass, build (retrieved seeds unmeasured)
+topics: analogs, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10020 at b2b89c7b
 ---

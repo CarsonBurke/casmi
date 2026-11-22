@@ -3,7 +3,8 @@ date: 2026-11-08
 line: legacy
 arm: massbank-reference-spectra-reach-not-mrr
 status: legacy
-result: unknown
+result: MassBank reference spectra add 3,082 spectra (146 new structures) but offline eval barely sees them: no C1 query gains, 0 of 2,574 C2/C3 truths get a closer neighbour; test proxy 127 of 440,744 COCONUT/LOTUS gain spectra; reach only, not MRR
+topics: data-sources, library-matching
 moved_from: ABLATIONS.md line 313 at b2b89c7b
 ---
 ### MassBank reference spectra: reach, not MRR (2026-11-08)

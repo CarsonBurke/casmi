@@ -3,7 +3,8 @@ date: 2026-10-25
 line: legacy
 arm: october25-stage-2-failures-follow-truth-novelty-through-the
 status: legacy
-result: unknown
+result: Stage-2 failures follow truth novelty through the inverse: dropping novelty costs AUC -.098 (all features .820); novel C2/C3 hold .466 weight, 46% of loss; fragment alternatives readout killed (-.0062 [-.0217,+.0080]); absent shortlist mass .1065
+topics: domain-token, shortlist, inverse
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6266 at b2b89c7b
 ---

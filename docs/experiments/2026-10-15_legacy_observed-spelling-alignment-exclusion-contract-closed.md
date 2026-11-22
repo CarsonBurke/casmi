@@ -3,7 +3,8 @@ date: 2026-10-15
 line: legacy
 arm: observed-spelling-alignment-exclusion-contract-closed
 status: legacy
-result: unknown
+result: no finding recorded: observed-spelling exclusion contract closed (267,645 spellings; union cap 7970 -> 8167, 197 more identities excluded; 251,978 identities retained); no model or ranking result
+topics: eval-protocol, data-sources
 moved_from: ABLATIONS.md line 4837 at b2b89c7b
 ---
 ### 2026-10-15 — observed-spelling alignment exclusion contract closed (CPU only)

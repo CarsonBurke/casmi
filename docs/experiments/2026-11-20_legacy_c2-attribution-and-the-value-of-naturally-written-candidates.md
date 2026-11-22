@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: c2-attribution-and-the-value-of-naturally-written-candidates
-status: legacy
-result: unknown
+status: completed
+result: W1 plus twice c2 raised issued C2 RR@25 +.0247 (1,428 q) but only .0003 [-.0204,+.0214] under judge weights; release insertion +1 bias recovered 15/43 misses yet offline judge -.02246 [-.0396,-.0080]
+topics: shortcut-leakage, eval-protocol, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11880 at b2b89c7b
 ---

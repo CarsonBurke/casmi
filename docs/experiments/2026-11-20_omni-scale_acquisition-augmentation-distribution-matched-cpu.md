@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-scale
 arm: acquisition-augmentation-distribution-matched-cpu
 status: legacy
-result: unknown
+result: pre-registration only: distribution-matched acquisition augmentation for m1 (broad .25) predicts -.002 unfloored and +.008 at 1% floor on W1 RR@25; CPU: matching to visible sets changes almost nothing (keep-peak-set .967-1.000)
+topics: omni, spectrum-density, instrument-shift
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22676 at b2b89c7b
 ---

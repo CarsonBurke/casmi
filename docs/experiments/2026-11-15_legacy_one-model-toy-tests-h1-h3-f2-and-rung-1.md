@@ -3,7 +3,8 @@ date: 2026-11-15
 line: legacy
 arm: one-model-toy-tests-h1-h3-f2-and-rung-1
 status: legacy
-result: unknown
+result: one-model toy ladder: no variant moves sel off .70 (mle .698, d512 .699, kinetics .699, full .701 vs fwd-v2 .701); H1 seed score +.017 +- .008 reach@300, killed; H3 killed; no fixed memory term
+topics: toy, omni, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11031 at b2b89c7b
 ---

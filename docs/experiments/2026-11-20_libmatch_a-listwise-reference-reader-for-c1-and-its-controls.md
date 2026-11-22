@@ -3,7 +3,8 @@ date: 2026-11-20
 line: libmatch
 arm: a-listwise-reference-reader-for-c1-and-its-controls
 status: legacy
-result: unknown
+result: listwise reference reader on bench dev: reader_ref pub C1 .696, np C1 .863 (predicted .76/.95); minus GBM +.012 [-.017,+.044] (not established); fused with stage 2 class-mix +.0044 rivals, nil drop; calibrated stacked +.006 [+.002,+.010]
+topics: library-matching
 moved_from: ABLATIONS.md line 24940 at b2b89c7b
 ---
 ## 2026-11-20: libmatch, a listwise reference reader for C1 and its controls (agent libmatch; branch `libmatch`; code `src/casmi/libmatch/`; design `data/tmp/libmatch_20261120/DESIGN.md`; scratch `data/tmp/libmatch_20261120/`)

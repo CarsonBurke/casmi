@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: ideation-probe-peak-removal-on-w1-blocker-pairs
 status: legacy
-result: unknown
+result: 10,749 W1 blocker pairs: an exclusive peak falls outside writer top 64 in 36.2% (all exclusive peaks 6.34%), outside physics top 128 24.6%; controlled c2 64-128 comparison warranted, little case for cap above 128; sign of gain open
+topics: spectrum-density, forward-model
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16166 at b2b89c7b
 ---

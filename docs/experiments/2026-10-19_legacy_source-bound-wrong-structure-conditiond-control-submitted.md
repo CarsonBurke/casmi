@@ -3,7 +3,8 @@ date: 2026-10-19
 line: legacy
 arm: source-bound-wrong-structure-conditiond-control-submitted
 status: legacy
-result: unknown
+result: pre-registration only: wrong-structure condition-D control (944 scores, forecast >=4 misses with C-D >=2 nats and reciprocal support); read in 2026-10-19_legacy_d-control-completed-selected-pair-structure-specificity
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5713 at b2b89c7b
 ---
 ## 2026-10-19: source-bound wrong-structure conditionD control submitted

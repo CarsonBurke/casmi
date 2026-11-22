@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d24-two-wave-edit-reach-on-exact-c3-510-misses
 status: legacy
-result: unknown
+result: edits reach 22 of 96 far C3 truths (union with c2 29, c2 alone 12; 17 edit-only) at 512 keys; first 16 keys capture .011440 of .013595 native weight; no .510 issuance result, +.005 gate unresolved
+topics: editsearch-guided, c3-absent-truth, generation
 parent: Frozen-f0 checkout-only merge
 moved_from: ABLATIONS.md line 17938 at b2b89c7b
 ---

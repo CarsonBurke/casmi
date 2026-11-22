@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: fit-fwd-v2-s-untrained-enveda-np-examples-library-row
-status: legacy
-result: unknown
+status: completed
+result: fitting fwd-v2's untrained library row (negative): np (248) fwd_ll RR -.044 [-.084,-.007] (a) / -.045 [-.087,-.011] (b), readout RR -.009 / -.003, truth LL +.171 / +.124 nats; shared isomer gain hurts ranking; not adopted
+topics: forward-model, instrument-shift
 moved_from: ABLATIONS.md line 9162 at b2b89c7b
 ---
 ## 2026-11-09: fit fwd-v2's untrained enveda-np-examples library row (completed, negative)

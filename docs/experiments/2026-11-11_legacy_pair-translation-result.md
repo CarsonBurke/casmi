@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: pair-translation-result
 status: legacy
-result: unknown
+result: pair-translation site heuristic on 1-3 atom edits: .532 vs generator order .383 (known site .737), lift +.033+-.012 overall, +.106 where 11+ sites; no gain for 4+ atom edits; reference intensities add only +.06
+topics: analogs, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10422 at b2b89c7b
 ---

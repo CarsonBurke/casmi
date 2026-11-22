@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: p6-lb-regression-diagnosed-stage-2-repairs-served-row-panel
-status: legacy
-result: unknown
+status: completed
+result: P6 LB .408 vs W1 .484 diagnosed as learned simulation regeneration density (route/DB-membership intercept); repairs LB-mix full_lme_dppm +.018 [-.009,+.046] still lose C3; served-row visible MRR A3 LightGBM .980 vs P6 .690
+topics: shortcut-leakage, decision-layer-2q, dev-panels
 moved_from: ABLATIONS.md line 8882 at b2b89c7b
 ---
 ## 2026-11-08: P6 LB regression diagnosed; Stage-2 repairs; served-row panel selects A3 LightGBM (completed, not submitted)

@@ -3,7 +3,8 @@ date: 2026-11-18
 line: legacy
 arm: catalogued-rivals-the-generator-also-made-mechanism-spectral
 status: legacy
-result: unknown
+result: made+db rivals: spectral evidence is tied in .70-.82 of loss, overruled evidence worth <= .004; learned pass +.0086 [+.003, +.015] twin-free, fails unweighted and on non-NP twin; not served
+topics: ranker-gbdt, popularity, shortcut-leakage
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 14073 at b2b89c7b
 ---

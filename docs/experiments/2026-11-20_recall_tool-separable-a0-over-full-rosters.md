@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: recall
 arm: tool-separable-a0-over-full-rosters
-status: legacy
-result: unknown
+status: completed
+result: tool record: separable A0 embed/read over 22.2M representatives; 72 of 2,000 np-series truths are outside their served roster (formula window), capping np served recall at .964; selftests pass
+topics: retrieval-recall, compute-infra, eval-protocol
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27756 at b2b89c7b
 ---

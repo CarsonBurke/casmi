@@ -3,7 +3,8 @@ date: 2026-11-22
 line: kaggle
 arm: v5-s-failure-on-kaggle-the-restaged-bundle-and-a-pre
 status: legacy
-result: unknown
+result: v5 failed on Kaggle (torch 2.10 lacks compile recompile_limit, from casmi.optim) after ~10,600 s; same bug on writer and qualification paths; bundles restaged, import-closure pre-flight added, e2e 22746 registered not read here
+topics: kaggle-serving, release
 moved_from: ABLATIONS.md line 31265 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: v5's failure on Kaggle, the restaged bundle, and a pre-flight over each tree's import closure · CPU only; e2e queued, registered before it runs

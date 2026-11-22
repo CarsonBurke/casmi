@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physical-f0-reference-spectra-on-the-first-64-complete-510
 status: legacy
-result: unknown
+result: standalone physical f0 expected-spectrum cosine on first 64 .510 lists: RR@25 .17692 vs .510 .66288, paired -.48596 [-.60145,-.36690]; wrong candidates with Tanimoto >=.7 removed gives .26993
+topics: forward-model, library-matching
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18342 at b2b89c7b
 ---

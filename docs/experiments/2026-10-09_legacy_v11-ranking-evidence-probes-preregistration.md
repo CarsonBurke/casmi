@@ -2,8 +2,9 @@
 date: 2026-10-09
 line: legacy
 arm: v11-ranking-evidence-probes-preregistration
-status: legacy
-result: unknown
+status: completed
+result: v11 probes all stopped at gates: intensity-shape concordance .459 (gate .60) and CE .336 fail permutation control; chemistry swap-oracle headroom +.0146 < .025; frozen-density attention residual -.0114 vs W1
+topics: board-probes, neural-ranker, c3-absent-truth
 moved_from: ABLATIONS.md line 990 at b2b89c7b
 ---
 ### v11 ranking evidence probes: preregistration (2026-10-09)

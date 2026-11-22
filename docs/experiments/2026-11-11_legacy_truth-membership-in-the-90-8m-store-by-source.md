@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: truth-membership-in-the-90-8m-store-by-source
 status: legacy
-result: unknown
+result: 96% of e180 truths are PubChem-only rows in the 90.8M store (517/536 C2, 444/464 C3), nearly all without literature link; only 7 of 2,750 truths lack a formula group; "non-database share .3" not supported
+topics: c3-absent-truth, data-sources
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10562 at b2b89c7b
 ---

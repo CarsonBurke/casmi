@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: reads-by-stratum-no-mixed-number-amendment
 status: legacy
-result: unknown
+result: amendment: mixed board numbers retired as deciding reads; per-population reads (np/pub member and non, e180 non) with best-of-spellings primary, candidate rule over four np/pub populations, e180 read for candidates only
+topics: eval-protocol, ranker-gbdt, dev-panels
 moved_from: ABLATIONS.md line 28721 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: reads by stratum, no mixed number · amendment (before any tier-2 read)

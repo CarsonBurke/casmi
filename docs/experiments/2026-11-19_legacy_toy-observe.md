@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-observe
-status: legacy
-result: unknown
+status: completed
+result: replicate-noise ceiling: e180 rivals with spectra RR .962; rivals without spectra carry 93% of np-ex confusions; the .61-.79 full-window cap was withdrawn (range .40-.93); corrected c2 .707 vs F .348 on rivals
+topics: toy, eval-protocol, np-chemistry
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11280 at b2b89c7b
 ---

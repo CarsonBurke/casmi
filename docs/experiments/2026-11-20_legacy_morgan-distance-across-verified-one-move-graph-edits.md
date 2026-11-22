@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: morgan-distance-across-verified-one-move-graph-edits
 status: legacy
-result: unknown
+result: 5 of 11 verified one-move edit pairs (2 of 6 database, 3 of 5 writer starts) have Morgan-2/2048 Tanimoto below .7: .7 is not a necessary per-pair condition for editing
+topics: editsearch-guided, analogs
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18390 at b2b89c7b
 ---

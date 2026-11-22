@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-e2s-seed-coupling-how-far-truths-are-from-available
-status: legacy
-result: unknown
+status: completed
+result: seed coupling: top-20 same-formula rows within 6 entries of truth e180 .797, np .968, pub .917; post-2017 NPs best of 20 seeds within 6 .279, within 12 .503; no same-formula seed .056; generator must work at 8-12 entries
+topics: generation, catalogue-prior, shortlist
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9875 at b2b89c7b
 ---

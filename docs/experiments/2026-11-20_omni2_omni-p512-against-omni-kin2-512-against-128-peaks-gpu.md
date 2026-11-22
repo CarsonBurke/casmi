@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: omni-p512-against-omni-kin2-512-against-128-peaks-gpu
 status: legacy
-result: unknown
+result: omni-p512 vs omni-kin2 (128 peaks): W1 +.0002 [-.007,+.007]; Enveda block -.007 [-.026,+.012]; no dose response (Spearman -.050); one warm-started epoch does not refit the detection floor
+topics: omni, spectrum-density, instrument-shift
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21638 at b2b89c7b
 ---

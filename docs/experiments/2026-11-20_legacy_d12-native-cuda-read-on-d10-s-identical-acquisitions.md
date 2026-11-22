@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d12-native-cuda-read-on-d10-s-identical-acquisitions
 status: legacy
-result: unknown
+result: CUDA BF16 repeat of D10 on 132 queries: A own-minus-donor -.0265 (CPU -.0379), F surplus .356 [.258,.455]; CPU-CUDA A path logprob p99 .70-.95 nat
+topics: forward-model, inverse
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16895 at b2b89c7b
 ---

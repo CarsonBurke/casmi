@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: known-or-novel-the-c3-truths-lose-to-database-candidates-not
-status: legacy
-result: unknown
+status: completed
+result: found C3 truths lose to known (database) candidates: np C3 MRR .405 overall vs .719 within source; oracle known-or-novel decision worth +0.071 (0.5205 -> 0.5916); no feature or classifier captures it (OOF AUC .78, bonus +0.003)
+topics: c3-absent-truth, decision-layer-2q, catalogue-prior
 moved_from: ABLATIONS.md line 1829 at b2b89c7b
 ---
 ### Known or novel: the C3 truths lose to database candidates, not to other generated ones (2026-10-05, analysis)

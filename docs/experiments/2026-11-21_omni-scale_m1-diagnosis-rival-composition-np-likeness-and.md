@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-diagnosis-rival-composition-np-likeness-and
 status: legacy
-result: unknown
+result: m1 np/C3 loss not explained by rival composition, NP-likeness, npdb removal or closer analogues (all null; analogue sim .356 vs .361); richer fragment sets get a size penalty not reward; m2 pool measured
+topics: omni, np-chemistry, training-recipe
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 27603 at b2b89c7b
 ---

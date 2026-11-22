@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: route-evidence-without-the-count-read
 status: legacy
-result: unknown
+result: guided route count is the signal: nocount keeps ~15% of pub C3 gain (+.006 of +.042), none on np, 4+ route gain +.014 vs +.181; e180 holds; covnull's truth percentile .720 vs fwd_explained .768, omni_total .918
+topics: ranker-gbdt, generation, shortcut-leakage
 moved_from: ABLATIONS.md line 31169 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: route evidence without the count (nocount) · read

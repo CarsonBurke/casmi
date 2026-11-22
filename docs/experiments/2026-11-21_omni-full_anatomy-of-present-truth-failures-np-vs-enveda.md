@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: anatomy-of-present-truth-failures-np-vs-enveda
 status: legacy
-result: unknown
+result: pre-registration only: why present-truth failures under S2o-lm are harder on NP than Enveda (isomer count, spectra, inseparable rivals); predicts NP failures 15-35, rival Tanimoto .45-.75; read in the results record
+topics: omni, np-chemistry, analogs
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25668 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-serving-path-local-rehearsal-on-the-full-pack
 status: legacy
-result: unknown
+result: E2S serving rehearsal, 400 queries on 90.8M-row pack, RTX 5090: 181 s fp32 uncontended (pred 3-7 min), tower 76.6k structures/s, compiled 1.75x eager fp32; no T4 numbers
+topics: speed, kaggle-serving
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10603 at b2b89c7b
 ---

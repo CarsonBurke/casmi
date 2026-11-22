@@ -2,8 +2,9 @@
 date: 2026-10-04
 line: legacy
 arm: inverse-model-static-batches-packed-spectra-muon
-status: legacy
-result: unknown
+status: completed
+result: inverse engineering: static graphs + packed spectra 35 -> 28.0 ms/step (1.25x), recipe costs 6%; plain Muon without weight decay diverged after ~7 epochs, so decoupled decay (muon_wd .05) added
+topics: inverse, speed, training-recipe
 moved_from: ABLATIONS.md line 2473 at b2b89c7b
 ---
 ### Inverse model: static batches, packed spectra, Muon (engineering + recipe)

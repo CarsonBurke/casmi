@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: omni-scale
 arm: the-kmine-store-coalesced-parallel-gather-cpu
-status: legacy
-result: unknown
+status: completed
+result: coalesced parallel gather built kmine (4,090,180 records) in 15.4 min vs 4-6 predicted (3x miss): gather 10 min at 0.75 GiB/s, fsync 4.5 min; reads 6.5x logical over needed
+topics: speed, compute-infra
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22630 at b2b89c7b
 ---

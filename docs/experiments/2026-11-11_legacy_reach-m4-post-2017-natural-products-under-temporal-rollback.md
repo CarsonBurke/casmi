@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: reach-m4-post-2017-natural-products-under-temporal-rollback
 status: legacy
-result: unknown
+result: M4 temporal rollback, 185 post-2017 NPs: reach@300 none/loose/strict .497/.351/.254 (high-res 157: .586/.414/.299); eval C3 overstates hidden reach by .17-.29; saturates by ~100 products
+topics: generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10582 at b2b89c7b
 ---

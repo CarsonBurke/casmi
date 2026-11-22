@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: candidate-breadth-and-placement-on-the-first-1-024
 status: legacy
-result: unknown
+result: descriptive, 1,024 TRAIN bags with true formula: 512 draws recover 935 truths vs 891 at 128 (wrong keys 42,261 -> 133,008); sum-prob places 569 first, 915 in 25; MRR .66704
+topics: generation, retrieval-recall
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18362 at b2b89c7b
 ---

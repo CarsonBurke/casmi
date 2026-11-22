@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: mirror-audit-acquisition-copies-in-w1-s-training-and
-status: legacy
-result: unknown
+status: completed
+result: library copies do not leak into served W1: offline inflation ~+.001 headline (pub C1 +.011); real defect is the lib_sim >= .93 exclusion, est. LB cost ~.0003; no W1 retrain; 13.1% of library rows have a copy
+topics: shortcut-leakage, library-matching, data-sources
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11974 at b2b89c7b
 ---

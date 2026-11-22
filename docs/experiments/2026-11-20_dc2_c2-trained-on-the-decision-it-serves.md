@@ -3,7 +3,8 @@ date: 2026-11-20
 line: dc2
 arm: c2-trained-on-the-decision-it-serves
 status: legacy
-result: unknown
+result: dc2 same-formula listwise c2 continuation: q +.0093 over MLE but -.0044 vs served, W1+2q -.0023 [-.007, +.002], release -.0019; MLE continuation itself loses q -.0137; not the lever on bench v3; panel read leaked
+topics: writer, training-recipe, decision-layer-2q
 moved_from: ABLATIONS.md line 21921 at b2b89c7b
 ---
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)

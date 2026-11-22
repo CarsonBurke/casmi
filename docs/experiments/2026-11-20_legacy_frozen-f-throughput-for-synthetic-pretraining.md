@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-f-throughput-for-synthetic-pretraining
 status: legacy
-result: unknown
+result: F synthetic-spectra prepared reader: 78,668 conditions in 54.38 s (1,447 spectra/s, 2.29x the 124.81 s A-prime baseline), ion parity within .0000153 Da, log weight .0039; Inductor item trial failed ion parity
+topics: speed, forward-model, training-recipe
 moved_from: ABLATIONS.md line 15050 at b2b89c7b
 ---
 ## Frozen F throughput for synthetic pretraining

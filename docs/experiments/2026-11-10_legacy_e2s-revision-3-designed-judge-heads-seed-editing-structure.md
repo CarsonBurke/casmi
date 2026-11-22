@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-revision-3-designed-judge-heads-seed-editing-structure
 status: legacy
-result: unknown
+result: pre-registration only: E2S revision 3 judge heads (design, no run; t1 half-way rival gain 2.8 nats, pairwise accuracy .73, chain-rule RR among 8 flat .42); read in 2026-11-10_legacy_e2s-judge-arm-j-result.md
+topics: architecture
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10013 at b2b89c7b
 ---

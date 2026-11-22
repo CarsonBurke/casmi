@@ -4,6 +4,7 @@ line: omni-scale
 arm: forced-domain-w1-read-qtof-token-on-np
 status: completed
 result: serving every W1 query as qtof instead of timstof gains +.021 [+.004, +.039] RR@25 on the board mix (np .75 / e180 .14 / pub .11), from np unknowns (+.031 [+.004, +.059]); qtof-specific (orbitrap mixed), e180 flat to −.007; calibration-route; every band held but pub qtof → orbitrap (−.050)
+topics: omni, domain-token, instrument-shift, np-chemistry, e180, kaggle-serving
 parent: 2026-11-22_omni-scale_step-0-which-of-the-domain-token-s-routes-carries.md
 code: src/casmi/omni/evaluate.py (score), src/casmi/spectra.py (instrument_domain → DOMAIN_INDEX)
 runs: m1 (runs/omni/ladder/omni-m1 ema, fp16), mlq 23080

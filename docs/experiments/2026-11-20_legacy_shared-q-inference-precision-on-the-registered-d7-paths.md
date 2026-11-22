@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: shared-q-inference-precision-on-the-registered-d7-paths
 status: legacy
-result: unknown
+result: only all-FP32 passes the .006 nat cross-device gate on D7 paths (BF16 CUDA max .51 nat; each BF16 island fails); FP32 costs 2.39x sampler (.442 -> 1.058 s) and 2.74x teacher; FP32 reread flips 74 of 2,420 F+.1q crossings, native RR +.00001973
+topics: speed, kaggle-serving, writer
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19632 at b2b89c7b
 ---

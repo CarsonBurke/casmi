@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: fwd-v2-physical-cosine-on-the-same-64-issued-510-lists
-status: legacy
-result: unknown
+status: completed
+result: 64 issued .510 lists uniform RR@25: fwd-v2 .22100, f0 .17692, W1 .57441, .510 .66288; fwd-v2 minus release -.44188 [-.55582,-.32865]; missed .45 gate and expansion stopped
+topics: forward-model, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18358 at b2b89c7b
 ---

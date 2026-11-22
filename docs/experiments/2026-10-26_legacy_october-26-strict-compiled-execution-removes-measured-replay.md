@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-26-strict-compiled-execution-removes-measured-replay
 status: legacy
-result: unknown
+result: strict compiled execution removes measured replay variation: all 132 real LLs byte-identical across 14 routes and both shapes (MLQ 15124); no speedup or MRR claim, 15094 stays failed
+topics: forward-model, speed, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6488 at b2b89c7b
 ---

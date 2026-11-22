@@ -2,8 +2,9 @@
 date: 2026-10-08
 line: legacy
 arm: v10-plan-red-team-and-the-first-two-submissions-pre
-status: legacy
-result: unknown
+status: completed
+result: W1 guided generation LB 0.484 (pre-registered 0.467, 5-95% .401-.529); series prior +.0021 tie; env prior +.0065 not adopted; C3 loss is ranking not reach (1-2 edit best case +.012); W0 novel-first pre-registered 0.135
+topics: generation, editsearch-guided, c3-absent-truth, kaggle-serving
 moved_from: ABLATIONS.md line 838 at b2b89c7b
 ---
 ### v10: plan, red team, and the first two submissions pre-registered (2026-10-08)

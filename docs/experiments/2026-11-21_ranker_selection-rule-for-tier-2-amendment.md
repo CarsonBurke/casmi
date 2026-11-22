@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: selection-rule-for-tier-2-amendment
 status: legacy
-result: unknown
+result: amendment: tier-2 arm and rounds chosen on boardw (np/pub family-fold OOF, +2q, obscurity-weighted); e180 only confirms the winner; selection count ~190 cells reported beside interval
+topics: eval-protocol, ranker-gbdt, dev-panels
 moved_from: ABLATIONS.md line 28708 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: selection rule for tier 2 · amendment (committed before any tier-2 read)

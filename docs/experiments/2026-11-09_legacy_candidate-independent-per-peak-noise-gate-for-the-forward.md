@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: candidate-independent-per-peak-noise-gate-for-the-forward
 status: legacy
-result: unknown
+result: pre-registration only: candidate-independent per-peak noise gate (post-hoc gf_ll_80 .4316 vs fwd_ll .3983); read in 2026-11-09_legacy_second-lead-takeover-orphaned-results-recorded-two-pre.md (fg_ll .415)
+topics: forward-model, architecture
 moved_from: ABLATIONS.md line 9183 at b2b89c7b
 ---
 ## 2026-11-09: candidate-independent per-peak noise gate for the forward model (running)

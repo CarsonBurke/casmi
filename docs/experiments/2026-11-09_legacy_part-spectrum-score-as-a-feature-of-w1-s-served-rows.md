@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: part-spectrum-score-as-a-feature-of-w1-s-served-rows
-status: legacy
-result: unknown
+status: completed
+result: part-spectrum score as feature of W1 served rows: no gain anywhere (headline W1 .5430: blend +.0001 [-.0000,+.0002], s3 -.0009, s3_nppub -.0025; e180 C2 blend +.000 [-.007,+.008]); W1 forward and analog features already carry it
+topics: c3-absent-truth, generation, e180
 moved_from: ABLATIONS.md line 9556 at b2b89c7b
 ---
 ## 2026-11-09: part-spectrum score as a feature of W1's served rows (completed, CPU only, no gain)

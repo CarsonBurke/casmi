@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: e180-in-training-amendment
 status: legacy
-result: unknown
+result: amendment: dev fits train on np/pub/e180, guard read vs e-inc; correction: m1-e180 np·non -.015 [-.046,+.019] vs fam-m1 is within seed noise, and +.155 to +.176 vs inc@600
+topics: ranker-gbdt, dev-panels, eval-protocol
 moved_from: ABLATIONS.md line 29074 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: e180 in training · amendment (lead, 2654bacc)

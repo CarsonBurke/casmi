@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: spectrum-quality-is-not-chemistry-neutral-on-m1-s
 status: legacy
-result: unknown
+result: explained_share spectrum quality tracks NP-likeness on m1's training spectra: below .6 share .048 (least NP-like quintile) to .266 (most); Spearman -.12 per structure; a .6 filter would drop ~27% of NP-like
+topics: omni, spectrum-density, np-chemistry
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22981 at b2b89c7b
 ---

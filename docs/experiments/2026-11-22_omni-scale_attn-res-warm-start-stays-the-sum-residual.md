@@ -4,6 +4,7 @@ line: omni-scale
 arm: attn-res-warm-start-stays-the-sum-residual
 status: completed
 result: arm A (full attention residuals in S's molecule encoder, warm from kin2) is null, S1 sel −.007 ± .006 against omni-m1 paired; the depth weights never left uniform (entropy ≥ .998), so the sum residual stayed a stationary point; closed, no from-scratch run
+topics: omni, architecture, training-recipe, checkpoints-ema
 parent: 2026-11-21_omni-scale_trunk-upgrade-and-a-latentmoe-arm-design.md
 code: src/casmi/transformer.py (AttnRes, depth_entropy), src/casmi/omni/train.py (fresh_attn_res, load_kinetics), tests/test_attn_res.py
 runs: runs/omni/ladder/omni-a-attnres (mlq 23052), control runs/omni/ladder/omni-m1
