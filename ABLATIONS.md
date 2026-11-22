@@ -30587,6 +30587,10 @@ weights the two learners tie. `g-m1` against `e-m1` at @800:
 
 - Every cell ties except pub/C1, the cell that is already unstable across m1's own rungs. The CUDA seeds (g-inc-s1..3,
   g-m1-s1..3) give the seed SD that decides whether −.029 is noise.
+  - Later the same day: the seed arms were dropped, and one rerun of g-m1 itself (same binned sets, params and
+    weights) moved pub/C1 by +.011, np/C1 by −.025 and boardw by +.009. Every single-run g-* delta under about .01
+    boardw, or about .03 on a C1 cell, is unreadable (entry "the one-fold-at-a-time CUDA fit, and CUDA's run-to-run
+    noise"). `lab.py read` prints this term beside every delta of a read with a CUDA fit.
 - Under sum-1 weights each leaf's Hessian sum is about 1/1,300 of a mean-1 leaf's, far below lambda_l2 = 1. Leaf values
   then hang on lambda_l2 and min_sum_hessian_in_leaf, and the CUDA learner appears to treat that regime differently.
   This is a hypothesis: the source wasn't diffed this cycle. It doesn't matter for the lab: sum 1 is the incumbent's
