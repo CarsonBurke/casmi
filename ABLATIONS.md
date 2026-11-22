@@ -23298,6 +23298,39 @@ Price:
   finishes and assembles them with a streaming sort, so memory is one query's, a stopped build resumes, and it
   logs progress.
 
+- **P12 result (build done: 25,017 CPU-s, anon peak 2.06 GB; `xover/build.json`, `xover/p12.json`).** On clean z
+  (688):
+  - Reach (truth among draws or products): .279, against .27-.28. Holds: draws .180, products another .103.
+  - Distinct products per query: median 5,191, against 6,000-10,000. Wrong, low. The ceiling script's ~14,000 was
+    joins, not distinct sanitised products; 2.8% of queries hit the 20,000 cap.
+  - Donor-order rank of crossover-only truths (71): median 335, 80% within 2,326, against about 2,000 and 8,000.
+    Wrong, and in the good direction. Joins of the best-ranked draws' pieces make the truth more often than
+    joins of low draws, so donor order is already a ranker. The prediction treated it as arbitrary.
+  - Cells: z_np reach .170 (products .094 of it, more than its draws' .082), z_other .315, z_series .346, z_mate
+    .752 (draws .696, products .068).
+  - N = 2,770 by the fixed rule (90% of clean z's crossover truths), before any scoring. `cap` keeps 2,405,449
+    rows: 182,102 draws and 2,223,347 products; 3,446 were dropped as already in the bucket.
+  - The rows are half the 4.3M priced. GPU: A two passes about 210 GPU-s (221 s per 2.53M rows), F about 5.8M
+    instances at 2.4 spectra a query: about 590 GPU-s at the measured 9.8k/s (minimum about 195 s at 30k/s).
+    Total about 13.3 GPU-min, minimum about 6.7.
+
+- **Spelling cost, measured (2026-11-21; `data/tmp/writer_20261121/spellprof/`).** The price above (1.7 CPU-h per 3M,
+  from `cands_holdout`) assumed about 2 ms a structure. Crossover products cost more because of the tautomer
+  canonicalisation in `canonical_drawing`. Normalising and writing SMILES cost .25 ms; the rest is
+  `TautomerEnumerator.Canonicalize`. On 800 sampled proposals plus 200 truths:
+  - Full enumeration: mean 40.8 ms, median 2.9, p99 527, max 1,129.
+  - Cap 256: mean 15.5 ms, p99 134. Same drawing as full on 997/1000, and 200/200 truths.
+  - Cap 64: mean 6.0 ms. 992/1000, but only 197/200 truths: misses fall on truths at 1.5%, against .6% of the
+    other rows. That is the origin bias the cap must avoid, so the cap stays at 256.
+  - The cost is the heavy-tailed peptide-like joins, those with more than 64 tautomers. A cap cannot be escalated
+    (64, then 256 where truncated) more cheaply: a structure that completes under 64 costs the same under 256.
+  - Price at cap 256: 2.40M distinct structures x 15.5 ms is about 37k CPU-s (10.3 CPU-h), 2.5-3 h wall on 4
+    workers.
+  - The first run at cap 256 (writer-xover-spell2) was stopped by the lead at 36k CPU-s, when the writer session
+    was interrupted and the job had no owner. `write_candidates` wrote nothing until the end, so the work was lost.
+    It now writes its spellings in parts of 50,000 structures to `parts/` as they finish, logs each part with an
+    ETA, and resumes from the parts of the same structures and rules.
+
 **Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
 in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
 on a hold-out structure.
@@ -23344,6 +23377,102 @@ direct .180).**
 
 What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
 against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
+
+**slot_fill on S2o-nbL's ranking (kaggle's question; planned, CPU; `data/tmp/writer_20261121/s2o_slotfill/`).**
+`weights_indep` reads W1 stage 2's fused score (`s_gap`) and the row's place in W1's release (`log_rank_w1`). If
+kaggle ships S2o-nbL as the ranking under the writer stage, the weights either read S2o-nbL's score (substitute),
+carry W1's stage 2 beside it, or are refitted.
+- Base: S2o-nbL's served release rebuilt on dev (`rebuild.py`). Its OOF score (omni-full `parity_nbl_dev`) is fused
+  with 2q within formula. c2's admitted writes are inserted by the INSERT rule against S2o-nbL's own group scores,
+  and the list is deduplicated by metric key. The rebuild run on W1's score gives the bench's release RR on every
+  query: 99.8% of places are identical, and the rest are score ties outside the best 25, broken by ik14 there and
+  by metric key here. The fused score equals omni-full's `score_oof_2q` exactly.
+- The S2o-nbL release reads .6803 against W1's .6636 (seen before the predictions). Writes and A′/prior coverage stay
+  under W1's formula. In 30 queries S2o-nbL's top formula differs, and c2 wrote under W1's formula only. Rebuilding
+  with S2o-nbL's own formula reads .6806.
+- Reads, each slotted into S2o-nbL's hypothesis positions: A substitutes S2o-nbL's score and release rank; B carries
+  W1's; C refits `indep` on S2o-nbL's features. Each is held out by truth-formula folds and by panel. A and B apply
+  W1-fitted folds, C S2o-nbL-fitted ones. The ship reads apply `weights_indep` in sample.
+- Known before predicting: the two fused scores have the same within-query scale (median SD 1.00 vs 0.99, top-25
+  span 4.08 vs 4.24) and a median within-query Spearman of .97.
+- Predictions:
+  - P27: the harness reproduces place_v3's W1 hybrid reads exactly (+.0190 / +.0091, 0 queries differing).
+  - P28: A panel held out − S2o-nbL release is +.004 to +.009. It shrinks from W1's +.0091 only by what
+    S2o-nbL already fixed among hypotheses.
+  - P29: |A − B| ≤ .002 (panel held out). So carrying W1's stage 2 buys nothing.
+  - P30: |C − A| ≤ .003 (panel held out). So no refit is needed.
+- **Result (`result.json`, `per_query.parquet`; 1,589 CPU-s, 4.7 GB peak, 13 min wall on 4 workers).** Δ RR against
+  the S2o-nbL release (.6803), with 95% paired query bootstraps:
+
+  | read | formula folds | panel held out | panel held out: C2 / C3 / e180 C3 |
+  |---|---|---|---|
+  | A substitute | +.0195 | **+.0098 [+.0055, +.0142]** | +.0002 / +.0232 / +.0549 |
+  | B carry W1 | +.0174 | +.0075 [+.0028, +.0122] | +.0002 / +.0177 / +.0526 |
+  | C refit | +.0196 | +.0092 [+.0049, +.0135] | +.0002 / +.0218 / +.0513 |
+  | `weights_indep` in sample, A / B | +.0197 / +.0182 | | |
+
+  - P27 holds: W1's hybrid reads are +.0190 / +.0091, the same as place_v3 on all 2,750 queries.
+  - P28 is just over its band (+.0098 against +.004 to +.009). S2o-nbL fixed nothing among the hypotheses:
+    slot fill adds what it adds on W1 (+.0091).
+  - P29 is wrong in size, in the substitution's favour. A − B is +.0023 [−.0002, +.0048] with the panel held out and
+    +.0022 [+.0004, +.0040] with formula folds. Carrying W1's score puts a second ranking's opinion in the hypothesis
+    order. It loses most on pub and np C3 (B −.005 / −.012 against A +.002 / −.001).
+  - P30 holds: C − A is −.0006 [−.0015, +.0002].
+  - Without the 30 queries whose formula moves: A +.0095, B +.0072, C +.0090.
+  - 1,620 of S2o-nbL's 814,621 hypothesis rows have no W1 features under B: the twins kept differ between the two
+    orders.
+  - Review (subagent; nothing changes the decision):
+    - Those 1,620 rows score −inf under B and drop to the bottom; B should have used their twins' features. In
+      query 631 the truth falls from place 2 to 511. This accounts for +.0002 of A − B, so A − B is about +.0021.
+    - Rebuild ties are broken by metric key, serving's by ik14. S2o-nbL's OOF scores have 34.5k tied rows, but none
+      of the 2,142 top-25 truth rows ties with a row of another key.
+    - C's training features are OOF scores whose boosters saw C's test queries: a second-order leak that could
+      flatter C, not A.
+    - It confirmed that serving computes read A (`slot_fill_rows` takes `s` and the release from the fused S2o-nbL
+      stage).
+- **Decision for kaggle.** Ship `weights_indep.json` unchanged. Give the writer stage S2o-nbL's plain score, with
+  `FLAGS`, as the ranking. The stage fuses 2q itself, so it must get the score before fusion, not `score_oof_2q`.
+  `slot_fill_rows` already takes `s` from the ranking's fused score and the rank from the release, which is read A.
+  So no W1 stage 2 is needed in that notebook and no code changes.
+  - Stacked, held out by panel: S2o-nbL release + slot fill reads .6901, against W1 release + slot fill .6727.
+    That is +.0174, all from S2o-nbL's own ranking (B_lopo − W1 hybrid +.0150 [+.0088, +.0208]).
+
+**omni serve pack (lead: profile `fserve.pack`, 482 of 646 s and 8 GB scratch; branch `pack-gather` 38cc509, from
+omni2; `data/tmp/writer_20261121/packprof/`).**
+- The 482 s was not F0's. Job 22507 ran omni's serve path, and F0 (`fserve`) reads the cache in place with no pack.
+  Featurisation took 1 s: all 197,309 structures were cached. The rest was `kpack.pack_store`, which copied each
+  record out of the 538 GB shared cache (zstd btrfs). It page-faulted single-threaded in chunks of 8,192 and sat in
+  disk wait. The 197k rows are a sparse subset of the cache's 24.9M, so each fault decompressed a 128 KiB extent.
+- Scratch: the pack is a full copy, 8.41 GB, 42.6 KB a structure (`sizes_22507.json`): formulas 2.0 GB, frag_lo and
+  frag_hi 3.3 GB, frag_cut_bonds 1.25 GB, frag_formula 0.84 GB, formula_mass 0.49 GB, pair codes 0.21 GB. omni's
+  reader uses every column.
+- Cold replay of 22507's rows at IOWeight=1, each pack byte-compared with the old path's (all equal):
+
+  | path | wall | CPU | read from disk | read, logical |
+  |---|---|---|---|---|
+  | old (page faults, 1 thread) | 1,168 s | 113 s | 41.4 GB | 5.7 GB |
+  | gather, 16 threads, 1 MiB gaps | 76 s | 123 s | 37.2 GB | 160 GB |
+  | gather, 16 threads, 128 KiB gaps (default) | 102 s | 80 s | 19.8 GB | 22.1 GB |
+  | gather, 16 threads, 32 KiB gaps | 99 s | 78 s | 19.3 GB | 9.2 GB |
+  | gather, 4 threads, 128 KiB gaps | 247 s | 72 s | 21.7 GB | 22.1 GB |
+
+  Each row is one run on a contended host: the old path's chunks ran from 83 s down to 20 s as other load moved. So
+  the 76 s against 102 s does not rank the gaps by time. 128 KiB is the default: it halves the disk read and CPU of
+  1 MiB, and below one compressed extent a gap costs no extra disk.
+- The fix: coalesced concurrent preads per block of records (16 threads), copies and transforms outside the GIL,
+  and pwrites at each column's place. Memory is bounded per request, the columns are fsynced before
+  `packed.json`, and a failing block cancels the rest. Tests: 153 passed, 11 skipped across kpack, omni data,
+  ktrain, kgroups, omni evaluate and omni serve. A reviewer subagent's medium finding (an unbounded per-column
+  buffer) and five low ones were fixed.
+- Kaggle: not measured, and the 11x does not carry over. On the T4 box the cache is written fresh for exactly the
+  served structures, so the pack reads it almost densely, with no compressed extents. The pack's CPU here was
+  0.4 ms a structure. With the box's slower cores that comes to tens of seconds on 4 threads for 200k structures,
+  plus about 5.6 GB read and 8.4 GB written at the box's unmeasured disk rate.
+- What would remove the pack altogether: omni reading the cache in place, as F0 does. The pack's own work is
+  sorting formulas by mass and the pair codes (0.21 GB); the other 5.6 GB is copied verbatim. If featurisation
+  wrote records with mass-sorted formulas and the scorer built pair codes at collate time, the 8.4 GB scratch and
+  the pack's time would go. That needs omni's reader and F0's record reader to agree on the formula order, so it is
+  for omni2 and kaggle to decide. I have not changed it.
 
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
@@ -26419,6 +26548,7 @@ Lead 80b7508d, kaggle 00ac566f.
 - `lab.py variant` at ranker 99cc925 produced `mk` (`--neighbour anb_mk.parquet`), `lrraw` (`components/ref_lr/raw_{score,fit}.parquet`) and `lrnm` (`nm_{score,fit}.parquet`), under `data/tmp/ranker_20261121/variants/`.
 - Host: 127 CPU-s, 2.7 GiB, 7.1 GB disk.
 - LR coverage of truths: np .129 / pub .075 / e180 0 raw; .072 / .022 / 0 gated.
+
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
@@ -29286,3 +29416,4 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 
 Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
+
