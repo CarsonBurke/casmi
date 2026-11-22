@@ -349,7 +349,7 @@ tags below follow its labels.
 5. Inverse candidate origin: corpus vs catalogue AUC .893; e180 vs other .933 [c].
 6. Writer pack: eval truths appended to c2's prior, pack membership AUC .92-.94 on C1/C2 [c]; AUDIT counts 2,453,
    the gen record counts 1,599 (see contradictions). The gen record
-   (`.worktrees/gen/docs/experiments/2026-11-22_gen_c2-dev-truth-exposure-and-the-rc-2q-read.md`, unmerged, M): dev
+   (`docs/experiments/2026-11-22_gen_c2-dev-truth-exposure-and-the-rc-2q-read.md`, M): dev
    truths in c2's training lift the RC+2q dev read by .047 boardw over a clean writer, **but the board-matched gap is
    −.0004** and RC minus e-inc@600 does not move (+.037 served, +.031 [+.001,+.066] masked, R HO/lead-notes). This
    largely defuses item 6 for the release.
