@@ -163,7 +163,7 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.model import fingerprint
+    from casmi.inverse.fingerprint import fingerprint
     from casmi.molgraph import GraphStore, encode
     from casmi.spectra import MAX_CE_VALUES
 
