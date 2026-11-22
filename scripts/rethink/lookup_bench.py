@@ -7,7 +7,7 @@ from pathlib import Path
 import polars as pl
 
 from casmi.cache import _lookup
-from casmi.eval.candidates import KEY_CACHE
+from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
 from casmi.generate.pipeline import IDENTITY_CACHE
 
 C = Path("/home/marvin/Documents/repositories/casmi/data/cache") / KEY_CACHE.parent.name

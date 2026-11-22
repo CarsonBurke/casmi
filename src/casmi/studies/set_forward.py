@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place_expr
 
 ROOT = Path(__file__).resolve().parents[3]
 SHORT = ROOT / "data/tmp/repair_top_20261025/gate/a3_short.parquet"
@@ -100,8 +100,7 @@ def formula_rr(t: pl.DataFrame, score: str, qids: pl.Series) -> pl.DataFrame:
         pl.col("s").filter(pl.col("is_true")).max().over("qid", "formula").alias("best_true"),
         pl.col("s").fill_null(pl.col("s").mean().over("qid")).fill_null(0.0).alias("s"),
     ).filter(pl.col("best_true").is_not_null()).group_by("qid", "formula").agg(
-        ((~pl.col("is_true")) & (pl.col("s") > pl.col("best_true"))).sum().alias("better"),
-        ((~pl.col("is_true")) & (pl.col("s") == pl.col("best_true"))).sum().alias("tied"),
+        *(((~pl.col("is_true")) & m).sum().alias(a) for a, m in zip(("better", "tied"), place_expr(pl.col("s"), pl.col("best_true")))),
     )
     better, tied = ranked["better"].to_numpy(), ranked["tied"].to_numpy()
     ranked = ranked.with_columns(

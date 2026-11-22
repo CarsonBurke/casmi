@@ -17,7 +17,7 @@ import polars as pl
 from casmi import usage
 from casmi.cache import locked, write_part
 from casmi.chem import metric_key
-from casmi.eval.candidates import KEY_CACHE
+from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
 from casmi.structure.digests import DigestStore, skeletons
 from casmi.structure.graph import graph_cache
 from casmi.structure.skeleton import check_skeleton

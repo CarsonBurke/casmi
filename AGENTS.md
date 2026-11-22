@@ -76,6 +76,17 @@ problem, not a style problem.
   slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
+- The user works on this machine, and about 15 lines share it. Judging the load line by line froze the desktop
+  (2026-11-21, memory stalls and swap), so admission is shared. Any CPU job above about 1 GB or 1 CPU-minute runs
+  through `scripts/host/cpujob --mem <peak+margin> --threads <n> --name <line-what> -- cmd`. That includes test runs
+  beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
+  first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
+  peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
+  `mlq-jobs.slice` (18/22 GB). A job that wraps itself in `systemd-run --user --scope` must pass
+  `--slice=mlq-jobs.slice` and a MemoryHigh below its MemoryMax (`scripts/omni/snap_submit.py` does both). Without
+  the slice it escapes to the uncapped app.slice. So a GPU job's host side is held to the same standard: set
+  `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
+  wait. The wait is the host telling you the work is too big or too many; make the job leaner.
 - Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
   bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
   stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being
@@ -96,3 +107,35 @@ problem, not a style problem.
   representative sample.
 - Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's entry is
   written, keeping only what the entry cites.
+
+# Speed is everyone's job
+
+Every agent makes its own paths fast, continuously, as part of the work. Don't wait to be asked or approved, and
+don't treat it as a separate project. Before you run anything expensive, profile it, find the analytic minimum, and
+close the gap. When you touch code that's slow, make it fast. When you notice another line's path is wasteful, tell
+that line. A speedup you've proved goes to main in the same cycle, so every line gets it.
+
+The lead runs `python scripts/host/lead_audit.py` each cycle as a cheap check: CPU by worktree and job, and branch
+work stranded off main. It's a check, not a gate. Merge established speedups, fixes and gains, and delete dead branches.
+
+# Which tree runs, and tests
+
+- Every worktree and snapshot shares the main tree's `.venv`. At interpreter start, the venv's path hook
+  (`scripts/host/casmi_tree.py`) puts the process's own tree's `src` on `sys.path`. The first rule that applies wins:
+  1. `CASMI_SRC`;
+  2. the tree of the script being run (except a script under `data/` or `runs/`);
+  3. the cwd's tree;
+  4. the venv's tree.
+
+  This holds even under `python -I`. An explicit `PYTHONPATH` still wins. To check which tree a process imports,
+  run `python -c 'import casmi, casmi_tree; print(casmi.__file__, casmi_tree.SRC, casmi_tree.WHY)'`. casmi warns at
+  import when it came from another tree.
+- If `uv sync` or a reinstall restores the static editable `.pth`, rerun `scripts/host/install_venv_hooks.sh`. Rerun
+  it after editing the hooks too.
+- `pytest` (`pythonpath = ["src"]`, `tests/conftest.py`) tests the tree it sits in. Each test gets:
+  - one thread per native pool;
+  - a private, empty cache root (`CASMI_CACHE_ROOT`);
+  - its CPU outside imports measured against a 2 s budget.
+
+  Tests over the budget are listed after the run. Make them cheaper, or mark them
+  `@pytest.mark.slow(reason=...)`. Run the files your change touches, not the whole suite.

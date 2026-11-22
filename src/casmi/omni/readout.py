@@ -110,7 +110,8 @@ class Responsibilities(NamedTuple):
 
     real: torch.Tensor  # (E,) bool: a real edge
     peak: torch.Tensor  # (E,) int64 its instance peak (0 on padding)
-    dead: torch.Tensor  # (E,) int64 its peak, the instance peak capacity P on padding (segment ops drop it)
+    dead: torch.Tensor  # (E,) int64 its peak, the instance peak capacity P on padding (segment ops drop it):
+    # nondecreasing (`EdgeTable`'s real edges first, by peak)
     lam: torch.Tensor  # (E,) float32 log share - dmz^2 / 2 (0 on padding)
     pi: torch.Tensor  # (E,) float32 the edge's share of its peak's explanation (0 on padding)
     w: torch.Tensor  # (E,) float32 exp(lambda - the peak's max): pi before its normaliser
@@ -131,7 +132,7 @@ def responsibilities(t: EdgeTable, P: int, T: int) -> Responsibilities:
     lam = torch.where(real, ls - 0.5 * dmz**2, 0.0)
     top = _amax(torch.where(real, lam, -torch.inf), dead, P)
     w = torch.where(real, torch.exp(lam - top[peak]), 0.0)
-    sums = segment_pool(torch.stack([w, real.float()], -1), dead, P)
+    sums = segment_pool(torch.stack([w, real.float()], -1), dead, P, presorted=True)
     den, n_edges = sums[:, 0], sums[:, 1]
     has = n_edges > 0
     pi = w / gather(den.clamp(min=1e-30)[:, None], peak)[:, 0]
@@ -403,7 +404,7 @@ class Readout(nn.Module):
         h = F.gelu(self.edge_mix(F.gelu(pre))).float()
 
         # Instance peaks: the responsibility-weighted message, the peak's scalars, its state.
-        m = segment_pool(rp.pi[:, None] * h, rp.dead, P)
+        m = segment_pool(rp.pi[:, None] * h, rp.dead, P, presorted=True)
         has = rp.n_edges > 0
         gate = gather(q.gate.float()[:, None], pu)[:, 0]
         p_inst = batch["peak_spec"].long()

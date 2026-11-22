@@ -313,7 +313,7 @@ def test_full_phase_chain_scores_only_guided_additions_and_uses_real_rerank(tmp_
         else:
             assert folds.tolist() == [{3: 2, 5: 0}.get(q, -1) for q in qid.to_list()]
 
-    def predict(path, rows, folds):
+    def predict(path, rows, folds, *, num_threads=None):  # `rank.predict`'s signature
         check_folds(rows["qid"], folds)
         return rows["inv_mean"].to_numpy()
     keys = [(q, i) for q in range(400) for i in range(26)]

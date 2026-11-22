@@ -472,13 +472,13 @@ def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     `casmi.aligned.score.slice_ranks` reads S1: a scorer that reads such rows is not handicapped against one that
     cannot. `unscored` counts them, the coverage term every read reports beside the rank. A truth the writer cannot
     spell scores 0 (`truth` null)."""
-    from casmi.metric import expected_rr
+    from casmi.metric import expected_rr, place_expr
 
     t = table.select("qid", "is_true", "member").with_columns(score=scores["score"])
     truth = t.filter("is_true").group_by("qid").agg(truth=pl.col("score").first())
     t = t.join(truth, on="qid").filter(~pl.col("is_true"))
-    above = (pl.col("score") > pl.col("truth")).fill_null(False)
-    level = (pl.col("score") == pl.col("truth")).fill_null(False) | pl.col("score").is_null()
+    above, level = place_expr(pl.col("score"), pl.col("truth"))
+    above, level = above.fill_null(False), level.fill_null(False) | pl.col("score").is_null()
     per = t.group_by("qid").agg(rivals=pl.len(), better=above.sum(), tied=level.sum(), better_np=(above & pl.col("member")).sum(),
                                 tied_np=(level & pl.col("member")).sum(), unscored=pl.col("score").is_null().sum())
     per = truth.join(per, on="qid", how="left").with_columns(pl.col("rivals", "better", "tied", "better_np", "tied_np", "unscored").fill_null(0))

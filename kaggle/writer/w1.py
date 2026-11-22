@@ -17,6 +17,24 @@ and what the writer wrote (`written.parquet`).
 
 A failure of the stage fails the run, and so does a stage that read under `MIN_READ` of the queries: a file of the
 frozen ranking alone would score as that release does and say nothing of the writer.
+
+`--probe NAME` (`PROBES`; the kernel takes it from a probe dataset, `casmi-probe.json`) makes the run a leaderboard
+probe: the answers are the stage's, cut so that the public score reads one property of the hidden set rather than
+the method's merit. Three kinds:
+  - a query mask answers only the queries whose issued head has (or lacks) a catalogue property; the rest get the
+    frozen release's fallback, which scores nothing;
+  - a row mask keeps every list at its positions but replaces each answer lacking (or having) the property with a
+    placeholder that is never a truth (`PLACEHOLDERS`), so a probe and its complement add up to the unprobed score
+    exactly, and the score is the credit carried by truths with the property;
+  - a truncation keeps each list's first answers only;
+  - a spectrum mask answers only the queries whose every scan looks floored, no peak below a fixed share of its base
+    peak (in the converted test's store: the cleaned peaks, strongest 512, which only raises a scan's minimum where
+    it had more peaks than that), the rest the fallback. A detection floor at or above the share passes every query
+    it touched; an unfloored acquisition passes only when it is naturally sparse (eval: 3% of e180 queries, 7% np,
+    44% pub at .5%), so the score reads the board's floored credit.
+An answer's catalogue properties are those of its row in the frozen release's ranking, matched by identity (qid,
+ik14) through the stage's table; an answer that is no ranking row has none. The ranking holds every database and
+library structure in each query's mass window, so that is the same as asking the database.
 """
 
 from __future__ import annotations
@@ -34,8 +52,26 @@ from pathlib import Path
 import polars as pl
 
 KEYS = ["qid", "ik14"]
+FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 KEPT = 500
+NP_MEMBER = pl.col("in_coconut") | pl.col("in_lotus")
+# Probe name -> (kind, ranking rows with the property, whether the probe keeps those lacking it instead) for masks,
+# (kind, answers kept) for truncations.
+PROBES = {
+    "np_head": ("query", NP_MEMBER, False),
+    "not_np_head": ("query", NP_MEMBER, True),
+    "rows_pubchem": ("row", pl.col("in_pubchem"), False),
+    "rows_not_pubchem": ("row", pl.col("in_pubchem"), True),
+    "rows_library": ("row", pl.col("in_library"), False),
+    "rows_not_library": ("row", pl.col("in_library"), True),
+    "top1": ("truncation", 1),
+    "floored": ("spectrum", 0.005),
+}
+# Valid structures with distinct competition keys that no tandem mass spectrum query has as its answer: one per list
+# position, so a scorer that reads each key once still sees every position.
+PLACEHOLDERS = ("[He]", "[Ne]", "[Ar]", "[Kr]", "[Xe]", "[Rn]", "[H][H]", "N#N", "O=O", "O=C=O", "[C-]#[O+]", "[SiH4]",
+                "[Li]", "[Na]", "[K]", "[Rb]", "[Cs]", "[Be]", "[Mg]", "[Ca]", "[Sr]", "[Ba]", "[Al]", "[Zn]", "[Ge]")
 
 
 def stage_arguments(release: Path) -> list[str]:
@@ -55,7 +91,7 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "answers.parquet"
-    cands.select(*KEYS, "smiles", "formula", "score").write_parquet(ranked)
+    cands.select(*KEYS, "smiles", "formula", "score", *(c for c in FLAGS if c in cands.columns)).write_parquet(ranked)
     print(f"writer stage: {cands.height} rows of {cands['qid'].n_unique()} queries", flush=True)
     if torch.cuda.is_initialized():  # the stage's process needs the card this one has finished with
         gc.collect()
@@ -88,6 +124,81 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     return answers
 
 
+def identified(chosen: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
+    """Every issued answer (qid, pos, smiles) with its identity (ik14): its row in the stage's `table`, so a written
+    structure that is a ranking row under the writer's own spelling is that row."""
+    issued = (chosen.select("qid", "smiles", pos=pl.int_ranges(pl.col("smiles").list.len()))
+              .explode("smiles", "pos", empty_as_null=False)
+              .join(table.select("qid", "ik14", "smiles").unique(["qid", "smiles"]), on=["qid", "smiles"], how="left"))
+    if issued["ik14"].null_count():
+        raise ValueError("a probed answer is not a row of the stage's table")
+    return issued
+
+
+def floored(test: Path, floor: float) -> pl.Series:
+    """The qids of the converted test set `test` whose every scan has its weakest peak at `floor` of its base peak or
+    above (`casmi.queries.read_queries`'s qid: the queries table's row index unless it carries its own)."""
+    import numpy as np
+
+    store = test / "spectra_store"
+    off = np.load(store / "peak_off.npy").astype(np.int64)
+    intensity = np.asarray(np.load(store / "intensity.npy", mmap_mode="r"), dtype=np.float64)
+    full = np.flatnonzero(np.diff(off) > 0)
+    weakest = np.zeros(len(off) - 1)
+    weakest[full] = np.minimum.reduceat(intensity, off[full]) / np.maximum.reduceat(intensity, off[full])
+    queries = pl.read_parquet(test / "queries.parquet")
+    if "qid" not in queries.columns:
+        queries = queries.with_row_index("qid")
+    passed = weakest >= floor * (1 - 1e-6)
+    scans = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).drop_nulls()
+    per = (scans.with_columns(ok=pl.Series(passed[scans["spectra"].to_numpy()]))
+           .group_by("qid").agg(pl.col("ok").all()))
+    return per.filter("ok")["qid"]
+
+
+def probed(chosen: pl.DataFrame, table: pl.DataFrame, cands: pl.DataFrame, probe: str,
+           test: Path | None = None) -> pl.DataFrame:
+    """`chosen` (qid, smiles list) cut by `probe` (`PROBES`); `cands` is the frozen release's ranking, with each row's
+    catalogue properties; `test` the converted test set, which a spectrum mask reads."""
+    kind, *spec = PROBES[probe]
+    empty = pl.lit([], dtype=chosen.schema["smiles"])
+    if kind == "spectrum":
+        kept = floored(test, spec[0])
+        out = chosen.with_columns(pl.when(pl.col("qid").is_in(kept.cast(chosen.schema["qid"]).implode()))
+                                  .then(pl.col("smiles")).otherwise(empty))
+        answered = out.filter(pl.col("smiles").list.len() > 0).height
+        print(f"probe {probe}: {answered} of {out.height} queries answered, every scan's weakest peak at "
+              f"{spec[0]:g} of its base or above", flush=True)
+        return out
+    if kind == "truncation":
+        out = chosen.with_columns(pl.col("smiles").list.head(spec[0]))
+        print(f"probe {probe}: the first {spec[0]} answer(s) of {out.height} queries", flush=True)
+        return out
+    having, invert = spec
+    members = cands.filter(having).select(*KEYS).unique().with_columns(has=pl.lit(True))
+    issued = (identified(chosen, table).join(members, on=KEYS, how="left", maintain_order="left")
+              .with_columns(pl.col("has").fill_null(False)))
+    keep = pl.col("has") != invert
+    if kind == "query":
+        heads = issued.filter((pl.col("pos") == 0) & keep)["qid"]
+        out = chosen.with_columns(pl.when(pl.col("qid").is_in(heads.implode())).then(pl.col("smiles")).otherwise(empty))
+        answered = out.filter(pl.col("smiles").list.len() > 0).height
+        print(f"probe {probe}: {answered} of {out.height} queries answered", flush=True)
+        return out
+    if issued.height and len(PLACEHOLDERS) <= issued["pos"].max():
+        raise ValueError("more answers per list than placeholders")
+    masked = (issued.sort("qid", "pos")
+              .with_columns(smiles=pl.when(keep).then("smiles")
+                            .otherwise(pl.col("pos").replace_strict(range(len(PLACEHOLDERS)), PLACEHOLDERS)))
+              .group_by("qid", maintain_order=True).agg("smiles"))
+    out = (chosen.select("qid").join(masked, on="qid", how="left", maintain_order="left")
+           .with_columns(pl.col("smiles").fill_null(empty)))
+    kept = issued.filter(keep)
+    print(f"probe {probe}: {kept.height} of {issued.height} answers kept, in {kept['qid'].n_unique()} of "
+          f"{out.height} queries; the rest are placeholders", flush=True)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--release", type=Path, required=True, help="the writer release: casmi-writer.json, run/best.pt")
@@ -96,6 +207,7 @@ def main() -> None:
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 8))
     ap.add_argument("--keep", type=Path, help="leave the frozen release's own submission and the stage's tables here")
+    ap.add_argument("--probe", choices=sorted(PROBES), help="cut the answers into a leaderboard probe (`PROBES`)")
     ap.add_argument("submit", nargs=argparse.REMAINDER, help="-- and the frozen `casmi.submit`'s arguments")
     args = ap.parse_args()
     if args.submit[:1] != ["--"] or "--test" in args.submit:
@@ -103,13 +215,16 @@ def main() -> None:
 
     from casmi import submit
 
+    probe = args.probe
     answers, write = submit.top_answers, submit.write_submission
     plain: list[pl.DataFrame] = []
 
     def top_answers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
         if args.keep is not None:
             plain.append(answers(cands, score, workers))
-        return answers(staged(cands, args), score, workers)
+        table = staged(cands, args)
+        chosen = answers(table, score, workers)
+        return chosen if probe is None else probed(chosen, table, cands, probe, args.test)
 
     def write_submission(chosen: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
         if args.keep is not None:

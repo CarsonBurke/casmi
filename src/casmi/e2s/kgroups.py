@@ -142,8 +142,13 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     featurising and appending those it lacks (at most 8 processes). Open the cache's `MolStore` after this, so its
     view covers the appended rows."""
     cache, distinct = mol_cache(), smiles.unique()
-    cached = len(cache.found(distinct))
+    found = cache.found(distinct)
+    cached = len(found)
     log(f"{len(distinct)} distinct structures; {cached} in the shared molecule cache, {len(distinct) - cached} to featurise into it")
+    if cached == len(distinct):
+        return (distinct.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")
+                .rename({"row": "idx"}))
+    del found
     idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
     log("featurised")
     return pl.DataFrame({"smiles": distinct, "idx": idx})

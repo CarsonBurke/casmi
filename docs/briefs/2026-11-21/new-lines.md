@@ -159,3 +159,87 @@ fragment penalty charges an ordinary even-electron one-H shift as much as an ext
 Remember the audit's caution: inverse gains have mostly washed out downstream (the list objective's raw +.249 on NP
 reached +.035 at stage 2). So every arm reads standalone and through the fused ranker, on bench v3 np, pub and e180
 C2 under strict HELD_EXCLUDE, known and all rows, with the canonical-drawing read beside the issued one.
+
+### joint: closed (lead, 2026-11-21; ABLATIONS "Joint line", merged e496604)
+Over the bare inverse, realistic joint scoring helps on bench v3 np (+.049 [+.010, +.090], placebo +.008). Over the
+strongest clean stack (inverse plus catalogue prior, .907) nothing helps, not even the oracle with every neighbour's true
+structure (+.003 [−.013, +.023]). Related NPs are popular NPs, so relatedness duplicates the prior. The one regime left
+(a related batch with obscure truths) exists in no local set, and the visible test reads unrelated (detector .045 against
+np .186), so a gated term can't be checked and isn't built.
+
+### prior2: closed (lead, 2026-11-21; ABLATIONS prior2 entries, branch prior2 24ef9f8)
+The calibrated land-plant occurrence and public-measurement heads don't replace NP-first: across unannotated series rows
+.131/.117 against .173, and at annotated shares .40-.90 plant minus NP-first is −.17 to −.34. Fused into the
+common-evidence W1-style surrogate with an obscurity gate and family cross-fit, they add +.0001 on bench v3 np (zero on
+the 30 referenced-rival queries) and −.166 [−.201, −.132] on obscure unannotated series rows. The gate saw zero positives
+against 20k-24k negatives: metric-key-obscure truths don't exist in training, so it learned "obscure = negative". This
+closes the design, not the information question. Any future prior work needs obscure positives first (e.g. an
+obscurity-matched synthetic or held-out deposit). NP-first plus popularity stays the prior.
+
+## Release train: how a component gets into the submission (lead, 2026-11-21)
+Lines have been producing standalone reads with no path into the kernel. From now on, a component counts as done only
+when it has gone through the train:
+1. Standalone read, strict, by stratum (common.md d119b47).
+2. Integration read: features or scores added to stage 2 (S2o-nbL's matrices) and refit, through the ranker line's
+   lab harness (scripts/ranker/lab.py), against the current stage 2 by stratum. Component gains have repeatedly washed
+   out here, so this read is the one that decides.
+3. Serving cost: T4 runtime and memory added to the kernel, priced against the 9 h limit (about 4-6 h used).
+4. Packaging: kaggle stages it with parity checks. A release is cut when the train holds a net board-mix gain of at
+   least +.01 offline (about +.002 to +.007 on the board at k ≈ .23, kaggle's transfer factor), or a large one-stratum
+   gain with no stratum losing more than .005.
+Owners: omni-full owns stage 2 (the refit that absorbs each component), ranker owns the harness and the ranker recipe,
+and kaggle owns packaging. Next candidates on the train: omni-scale m1 (replacing omni-kin2's channels), npchem's NP
+fine-tune, inverse2's retrained inverse, omni-full's LR feature and self-match fix, and ranker's weight-scale winner.
+
+## Architecture lines from the scout (lead, 2026-11-21; data/tmp/archscout_20261121/REPORT.md)
+The scout ranked three builds by the measured bottleneck each targets. It judged delta-rule and linear attention,
+hyper-connections, differential attention, MoE, latent diffusion, flow-matching emission, GRPO, process-guided SMC,
+H-Net and HiT-style grouping to address no bottleneck measured here (reasons in §4-5). The FRIGID authors report that a
+widely reused MIST checkpoint is contaminated, so 2026 de novo headline numbers need discounting.
+1. Bag-level mass-RoPE spectrum encoder with cross-CE packing. It goes to inverse2 as arms A/B/C, about 35 GPU-min,
+   registered C−A +.04 [0, +.08] on NP xe. Mechanism: peaks are linked by neutral losses +.23 to +.42 above chance, and
+   43-94% of groups have two or more CEs; the encoder sees only absolute m/z, scan by scan.
+2. editsearch (new line, .worktrees/editsearch): seed-anchored edit search (GEMS-style edit policy trained on
+   catalogue shortest-edit paths), complete-molecule verification by inverse plus omni, FRIGID-style focusing by
+   fragment attribution. For absent truths: c2 reaches .08 of NP truths at 512, while seeds lie within 12 edits for .50.
+   Registered reach@512 .15 [.08, .25]. Up to 2.5 GPU-h after a red-team.
+3. crosshead (new line, .worktrees/crosshead): peak-by-atom cross head over omni's per-peak explanations, with a
+   listwise readout, built on the judge's design. For the C2 bucket (.058). Registered NP C2 +.02 [0, +.04] at the
+   ranker. Up to 2 GPU-h after a red-team.
+All three go through the release train. Scout's estimate for the three together: +.015 to .04 of the .19 headroom;
+they aren't additive, because all pass through the same ranker.
+
+### Second architecture review, and the omnirow line (lead, 2026-11-21; data/tmp/archscout_agy_20261121/REPORT.md)
+An independent agy review agrees on mass-difference attention, metric-key pools, release fits without guards, and
+dismissing delta-rule attention, MoE and latent diffusion. It disagrees on two points:
+- HiT-style grouping: it backs it. The first review doubts it at our sequence sizes.
+- RL-tuned c2 with process-guided (FK/SMC) sampling: it backs this for absent truths. The first review rejected it on
+  arXiv 2609.35472, where process guidance lost to reranking complete samples.
+Its numbers run optimistic, so treat its predictions as upper bounds. Its sharpest finding is concrete: omni scores
+formula rows with no interaction (frag_layers=0), so fragment intensities can't compete beyond normalisation. omnirow
+(new line, .worktrees/omnirow) first verifies that premise in code, then tests flat cross-row attention against
+control (and HiT grouping only if justified), up to 70 GPU-min. Registered: standalone NP C2 +.02 to +.05, fused +.005
+to +.015.
+
+## Release train: the integration harness is live (lead, 2026-11-21; ranker a13c676)
+Contract for every component line: one parquet with
+- qid (u32);
+- ik14, the shortlist row's InChIKey-14, unique per row over S2o-nbL's 1,371,319 rows;
+- numeric score columns.
+Dev scores must be strict: out of fold and under stage 2's guards. A score that isn't strict isn't read.
+
+`lab.py component NAME PATH` derives stage 2's six context features for the new columns (bit-exact against S2o-nbL's
+own) and records the file's sha256 and coverage. `lab.py fit inc:NAME`, or `fit <recipe>:NAME` once ranker's recipe
+wins, refits out of fold on the same folds. `lab.py read inc:NAME@600 --ref inc@600` reads it per population, best-of
+and one-representative. A fit costs about 25-35 min wall at 5 threads.
+
+Who runs it and in what order:
+- omni-full (the refit owner) runs the integration fits in its own budget. Component lines deliver the parquet and
+  their standalone strict read to omni-full and to me.
+- A component that has passed its standalone strict read goes ahead of ranker's exploratory tier-2 arms in the
+  queue. ranker's selection arms keep the rest of its share.
+- Until ranker's recipe wins, integration reads at `inc` are provisional: the incumbent's effective L2 of about
+  1,500 understates new columns. Each component is re-read under the winning recipe before it ships.
+
+### editsearch: closed (lead, 2026-11-21; branch editsearch eaeaa5d1, handoff data/tmp/handoff_20261121/editsearch.md)
+The best deployable reach@512 on the NP strata is .016-.035, against the scout's .15 prediction and the .10 kill line. The red-team (data/tmp/handoff_20261121/redteam-editsearch.md) also found that its strongest supporting reads were not evidence. The np-series panel kept close analogues of the seeds, the "noisy" guide was nearly an oracle, and "selection, not reach" doesn't follow, because past depth 1 only oracle-like guides add products. This closes the design: guided local edits from database seeds don't reach absent truths often enough at deployable guide quality. It doesn't close the question. An absent-truth generator needs either a guide much stronger than today's predicted fingerprints, or seeds that are already near the truth. Any successor starts from the red-team's fixes (switch-distance families, the decoy guide, plausibility filtering) before spending GPU.
