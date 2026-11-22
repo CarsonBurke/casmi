@@ -318,3 +318,16 @@ The checks instead, with their tolerances fixed now:
 - **Pushed:** casmi-w1-writer v7 on the em1 overlay at 33dffa86.
   - Prediction, registered before: T4 commit 3.9 h [3.4, 4.6]; private ×1.12 = 4.4 h [3.8, 5.2].
   - The submit goes when the run passes: total < 5.6 h, valid outputs.
+
+### 2026-11-22 · tier (b)'s first run, to measure it (registered before the run)
+
+- **What runs:** `tiered_check.sh b` on the em1 bundle v7 shipped, with 40 molecules (the 16 e2e molecules plus 24
+  more, 132 spectra). This first run is cold: no tree cache or compile cache yet. Declared 13G host and 13 GiB VRAM.
+  These come from 22989's 8.4 GiB anon and 12.5 GiB VRAM, with the host raised for 2.5× the molecules.
+- **Predictions:**
+  - it passes, and the stage-2 rank parity is bit-exact;
+  - running time cold 15 min [10, 25];
+  - a warm rerun 9 min [6, 14]. The molecule and inductor caches save stage 1's featurisation and omni's
+    compile, and the writer is about 4 min either way;
+  - anon peak 10 GiB [8.5, 12.5];
+  - VRAM about 12.5 GiB, since the static shapes don't scale with molecules.
