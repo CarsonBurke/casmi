@@ -501,3 +501,22 @@ The checks instead, with their tolerances fixed now:
 - **Declarations set** in tiered_check.sh: tier (b) 10G host (1.25 × 8.0), and 13 GiB VRAM for (b) and (c).
 - **Next:** cap the e2e at the T4's 15 GiB inside the job and record each stage's VRAM peak, so mlq is declared
   real use rather than allocator growth.
+
+### 2026-11-22 · probes B and C: registered before either runs
+
+- **B** = v7's full stack with inverse and omni both served as qtof (`casmi-token-probe.json`
+  `{"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}`; omni reads a relabelled copy of the test
+  store, `submit.omni_store`). A = v7. Nothing else changes.
+  - Lead's prediction: B − A = +.006 [−.004, +.016].
+  - Mine: +.008 [−.008, +.022]. Omni forced to qtof measured +.021 [+.004, +.039] on the board mix (23080), and
+    most of that came from omni's calibration rows. The inverse half is unmeasured inside the full stack: both
+    rankers were trained on native-domain inverse features, so a qtof read shifts their inputs. The inverse-only
+    read (+.10 on the board prediction) doesn't transfer to the stack, where the inverse is one feature group
+    among many. I shrink the omni gain for the eval-to-board step and give the inverse half a mean near zero
+    with a wide spread. That is why my interval is wider than the lead's.
+- **C** = v7 with omni-kin2 (`ema_2822.pt`) replaced by `runs/omni/npft/all-r8/ema_1500.pt`, native domains.
+  - The checkpoint is served by the same loader with no code change. Both checkpoints have the same keys and
+    the same 236 parameters at the same shapes. `model_config`, `omni` and `weights` are equal. The training
+    configs differ in data and schedule only: npft arms, the `boost_r8` weights, cosine, and init from kin2's
+    ema_2822, i.e. a 1,500-step fine-tune of kin2.
+  - Lead's prediction, adopted: C − v7 = +.006 [−.002, +.012].
