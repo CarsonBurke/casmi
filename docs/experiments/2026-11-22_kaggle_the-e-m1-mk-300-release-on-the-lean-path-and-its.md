@@ -126,3 +126,32 @@ submit e-m1:mk@300. The token probe comes next.
   prior-only probe) are registered from this read before either is submitted. Order: the release first, then A and
   B.
 
+
+### 2026-11-22 · feature-level checks the lead asked for (c3eff26c), registered before they run
+
+The rank parity covers the boosters and the scoring given the kernel's rows, not the rows themselves. An exact
+served-vs-dev frame diff isn't possible on this bundle:
+- dev's stage-2 frame exists only for dev queries, built under leave-one-out exclusions;
+- the frozen overlay's submit has no `--exclusions`. Run on dev queries, it would match a query's own spectra and
+  retrieve its absent truth, so its frame differs from dev's by design;
+- no exact served-vs-dev frame receipt exists for W1. The 2026-11-09 held-out rehearsal was A3's, with 86% RR
+  agreement.
+
+The checks instead, with their tolerances fixed now:
+- **(a) The RC's only frame-changing piece, the prebuilt entropy reference.** Against the 2026-11-21 e2e on the same
+  16 molecules (22848: same frozen W1 tree and assets, index built at runtime):
+  - the candidate set (qid, ik14 of W1's pool: `tree/writer/work/ranked.parquet`) must be identical;
+  - every stage-1 analog feature (`tree/data/test/work/analogs.parquet`) must be bit-equal. No GPU feature enters
+    either, so tolerance 0.
+  - Prediction: both identical.
+- **(b) omni channels served against dev** (`omni_hook_parity.py`). Run on the em1 e2e's own tree (omni 94d89b8e,
+  `ema_2822.pt`, fp16) over 120 dev queries' stage-1 top-500 rows, against omni-kin2's archived channels. The
+  unregistered 2c227bf receipt was taken on an older tree, so it isn't cited. Pass:
+  - identical scored-row sets, `spec_n` equal;
+  - per channel Spearman ≥ .9999 and max |Δ| ≤ .5 (fp16 serve against the archive's precision);
+  - omni_total top-1 agreement ≥ .95 of queries.
+  - Prediction: it passes near the 2c227bf numbers (Spearman ≥ .99995, max |Δ| ≈ .33, top-1 .975).
+- **anb_*:** cited. `nbl_parity analogs_mk` showed the overlay's analogs.py, byte-identical in em1, reproducing
+  dev's anb_mk on dev rows.
+- **Not covered:** served stage-1 (W1 retrieval and features) against eval's. That is the .510 release's path,
+  unchanged in this RC.
