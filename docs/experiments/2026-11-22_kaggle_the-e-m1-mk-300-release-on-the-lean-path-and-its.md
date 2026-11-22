@@ -353,3 +353,37 @@ The checks instead, with their tolerances fixed now:
   VRAM, which is the measured peak, so it can't be declared lower.
 - **The amended prediction:** with warm compile caches, the first run is 11 min [7, 18] of running. The warm-rerun
   prediction stands at 9 min.
+
+### 2026-11-22 · the inverse-only token pair's dev read (invonly_read.py on 22944); A/B board predictions
+
+- **Parity** (timstof against the stored stage-1 `inv_mean`, on np and e180, which are under their own token):
+  median |Δ| is .0031 on np and .0024 on e180, both ≤ .005. Pass. pub isn't held to it, since its stored scores are
+  under a different token.
+- **Cost:** 7 s of wall time and a 4.84 GB anon peak, declared 5G. The first attempt, declared 10G, waited more than
+  30 min for cpujob admission and was killed before it started: all wait, no work.
+- **Standalone RR@25 deltas (B qtof − A timstof), with family-bootstrap 90% intervals:**
+
+  | pool | n | A | B | B − A | ci90 | registered |
+  |---|---|---|---|---|---|---|
+  | np | 250 | .109 | .235 | +.127 | [+.096, +.157] | +.08 to +.15: in |
+  | e180 | 1,000 | .354 | .222 | −.132 | [−.147, −.117] | −.07 to −.12: just past it |
+  | pub | 1,499 | .143 | .240 | +.097 | [+.084, +.110] | +.04 to +.09: just past it |
+  | boardw | | .149 | .277 | +.128 | [+.108, +.149] | |
+  | board14w | | .197 | .281 | +.085 | [+.067, +.103] | |
+
+  - The signs and ordering are as predicted. Two of the three magnitudes fall just outside their ranges, both on
+    the larger side.
+- **The level prediction is falsified.** I registered levels below 22716's shortlist levels (np .065, e180 .249,
+  pub-timstof .089). Every level is above them instead, e.g. np A .109 and e180 A .354. A full pool of about 8,000
+  rows a query should not score above its own 500-row shortlist under the same scorer. Either 22716's levels used
+  a different head, cut or truth handling, or this read differs from them.
+  - This is unexplained, and it must be reconciled before A and B are submitted. The paired delta is more robust
+    to it than the levels are.
+- **Board predictions for A and B** (registered before either is submitted; the release goes first):
+  - A (timstof): .17 [.11, .25].
+  - B (qtof): .27 [.19, .34].
+  - B − A: +.10 [+.04, +.15]. This spans boardw and board14w, widened for dev-to-board transfer.
+- **What would decide the question:**
+  - B − A ≥ +.05 reads the hidden set as NP- or pub-like, which favours qtof.
+  - B − A ≤ 0 reads it as e180-like.
+  - Between those, the pair is inconclusive.
