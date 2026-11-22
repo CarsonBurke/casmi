@@ -111,12 +111,15 @@ def _key_chunk(smiles: list[str]) -> list[str | None]:
     return [own_key(s) for s in smiles]
 
 
-def _map(ex: ProcessPoolExecutor, fn, smiles: list[str]) -> list:
-    return [v for part in ex.map(fn, [smiles[i:i + 10_000] for i in range(0, len(smiles), 10_000)]) for v in part]
+def _map(ex: ProcessPoolExecutor, fn, smiles: list[str], workers: int) -> list:
+    """`fn` over `smiles` in order, in chunks of at most 10,000 and at least eight a worker, so a short list of costly
+    items (the keys: about 10k structures at about 25 ms each) still spreads over every worker."""
+    size = max(1, min(10_000, -(-len(smiles) // (8 * workers))))
+    return [v for part in ex.map(fn, [smiles[i:i + size] for i in range(0, len(smiles), size)]) for v in part]
 
 
-def _tag(ex: ProcessPoolExecutor, fn, smiles: list[str], name: str) -> pl.DataFrame:
-    return pl.DataFrame({"smiles": smiles, name: _map(ex, fn, smiles)}, schema={"smiles": pl.String, name: pl.String})
+def _tag(ex: ProcessPoolExecutor, fn, smiles: list[str], name: str, workers: int) -> pl.DataFrame:
+    return pl.DataFrame({"smiles": smiles, name: _map(ex, fn, smiles, workers)}, schema={"smiles": pl.String, name: pl.String})
 
 
 def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
@@ -133,17 +136,17 @@ def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.S
     analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
     with _pool(workers) as ex:
         u = pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list()
-        tag = pl.DataFrame(_map(ex, _composition_chunk, u), schema={"comp": pl.String, "rings": pl.Int32},
+        tag = pl.DataFrame(_map(ex, _composition_chunk, u, workers), schema={"comp": pl.String, "rings": pl.Int32},
                            orient="row").with_columns(smiles=pl.Series(u, dtype=pl.String))
         match = analogs.join(tag, on="smiles").select("qid", "comp", a_rings="rings").drop_nulls("comp").unique()
         rows = (rows.join(tag, on="smiles").join(match, on=["qid", "comp"])
                 .filter(pl.col("rings").is_null() | pl.col("a_rings").is_null() | (pl.col("rings") == pl.col("a_rings")))
                 .select("qid", "smiles").unique())
         skel = _tag(ex, _skeleton_chunk, pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list(),
-                    "skel")
+                    "skel", workers)
         match = analogs.join(skel, on="smiles").select("qid", "skel").drop_nulls().unique()
         rows = rows.join(skel, on="smiles").join(match, on=["qid", "skel"], how="semi").select("qid", "smiles")
-        keyed = _tag(ex, _key_chunk, rows["smiles"].unique().to_list(), "key")
+        keyed = _tag(ex, _key_chunk, rows["smiles"].unique().to_list(), "key", workers)
     return smiles.to_frame("smiles").join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
 
 

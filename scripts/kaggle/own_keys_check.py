@@ -60,11 +60,11 @@ def structure() -> None:
     corpus = pl.read_parquet(D / "corpus/structures.parquet", columns=["smiles"])
     u = pl.concat([rows["smiles"], corpus["smiles"]]).unique().drop_nulls().to_list()
     with an._pool(4) as ex:
-        df = pl.DataFrame(an._map(ex, an._composition_chunk, u), schema={"comp": pl.String, "rings": pl.Int32},
+        df = pl.DataFrame(an._map(ex, an._composition_chunk, u, 4), schema={"comp": pl.String, "rings": pl.Int32},
                           orient="row").with_columns(smiles=pl.Series(u, dtype=pl.String),
-                                                     ref=pl.Series(an._map(ex, _rdkit_composition, u), dtype=pl.String))
+                                                     ref=pl.Series(an._map(ex, _rdkit_composition, u, 4), dtype=pl.String))
         part = df.sample(500_000, seed=3)
-        skel = an._tag(ex, an._skeleton_chunk, part["smiles"].to_list(), "skel")
+        skel = an._tag(ex, an._skeleton_chunk, part["smiles"].to_list(), "skel", 4)
     groups = (part.join(skel, on="smiles").drop_nulls(["skel", "rings"]).group_by("skel")
               .agg(pl.col("rings").n_unique().alias("ring_counts"), pl.len().alias("members")))
     print(json.dumps({
