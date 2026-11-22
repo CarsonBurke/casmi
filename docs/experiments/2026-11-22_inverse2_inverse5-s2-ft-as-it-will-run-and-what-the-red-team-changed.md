@@ -167,3 +167,24 @@ against .7834). One epoch at 4x rates lowered the internal validation, which say
   np-examples spectra (unseen library), so it is not target-like either. For S2-ft, though, the uniform fall says the
   selector is blind to the release, not misled by a pool shift. S2-full and bet 1 select on a target-like val split
   (held np-like families) beside internal val, under the every-epoch rule.
+
+#### 2026-11-22 · recipe fix before the folds (casmi-ce, for the lead), registered before the run
+
+The fold jobs 22994-22998 are cancelled, unrun. Control's -.02 on every library is a defect of the recipe, not a
+baseline to subtract. f844f216 trained 7 epochs at lr 5e-4 / muon 5e-3, cosine to 0.05x (final 2.5e-5 / 2.5e-4),
+ema_epochs 0.5, and its best.pt is the EMA at step 4805. S2-ft started from that EMA at 4x the final rates, without
+EMA, and read raw weights. One job, two controls of 1,000 steps each from f844f216's best.pt, everything else as
+control.json, the EMA and raw weights both evaluated at step 1,000:
+- ctl-ema-x1: ema_epochs 0.5, the final rates (2.5e-5 / 2.5e-4), warmup .03 epoch.
+- ctl-ema-x4: ema_epochs 0.5, the 4x rates (1e-4 / 1e-3).
+Target: control within noise of f844f216 on internal val at step 1,000 (val_mrr .7854; noise taken as +-.003).
+Predicted run time: 11 min (5.5 per arm), limit 25 min.
+
+| read, val_mrr at step 1,000 | prediction |
+|---|---|
+| ctl-ema-x1, EMA / raw | .786 [.782, .790] / .783 [.775, .788] |
+| ctl-ema-x4, EMA / raw | .779 [.770, .786] / .766 [.758, .772] (raw repeats control's .7654) |
+
+Decision: the folds run on the first recipe whose EMA is within .003 of .7854, x4 if both are (more movement per
+step), otherwise x1. If neither is, the damage is in the restart itself (fresh optimiser state), and the next probe is
+a longer warmup. If the release's gain later shows only at 4x without EMA, that is reported as a finding.
