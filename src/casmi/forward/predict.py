@@ -198,24 +198,29 @@ def acquisition_plan(cands, mol_rows, supported, query_spectra, lengths, max_pea
     """Use precisely the current score_items candidate/unit order; offsets never sort the inputs."""
     counts = np.zeros(cands.height, np.int64)
     acquisitions = np.zeros(cands.height, np.int64)
-    for i, (qid, ok) in enumerate(zip(cands["qid"], supported, strict=True)):
-        if ok:
-            specs = query_spectra[qid]
-            counts[i] = np.minimum(lengths[specs], max_peaks).sum()
-            acquisitions[i] = len(specs)
-    offsets, acquisition_offsets = np.r_[0, counts.cumsum()], np.r_[0, acquisitions.cumsum()]
+    templates = {}
     units, bases, positions = [], [], []
+    peak_start = acquisition_start = 0
     for i, (qid, mol, ok) in enumerate(zip(cands["qid"], mol_rows, supported, strict=True)):
         if not ok:
             continue
-        specs = list(query_spectra[qid])
-        kept = np.minimum(lengths[specs], max_peaks)
-        per_spec = offsets[i] + np.r_[0, kept.cumsum()[:-1]]
-        for a in range(0, len(specs), spectra_per_mol):
-            b = min(a + spectra_per_mol, len(specs))
-            units.append((i, int(mol), specs[a:b]))
-            bases.append(per_spec[a:b])
-            positions.append(acquisition_offsets[i] + np.arange(a, b))
+        if qid not in templates:
+            specs = list(query_spectra[qid])
+            kept = np.minimum(lengths[specs], max_peaks)
+            relative = np.r_[0, kept.cumsum()[:-1]]
+            slots = np.arange(len(specs))
+            # Every candidate in this bag uses the same immutable scan chunks.
+            chunks = [slice(a, a + spectra_per_mol) for a in range(0, len(specs), spectra_per_mol)]
+            templates[qid] = (int(kept.sum()), len(specs), [(specs[s], relative[s], slots[s]) for s in chunks])
+        n_peaks, n_scans, chunks = templates[qid]
+        counts[i], acquisitions[i] = n_peaks, n_scans
+        for scans, relative_peaks, relative_scans in chunks:
+            units.append((i, int(mol), scans))
+            bases.append(peak_start + relative_peaks)
+            positions.append(acquisition_start + relative_scans)
+        peak_start += n_peaks
+        acquisition_start += n_scans
+    offsets, acquisition_offsets = np.r_[0, counts.cumsum()], np.r_[0, acquisitions.cumsum()]
     return counts, offsets, acquisitions, acquisition_offsets, units, bases, positions
 
 

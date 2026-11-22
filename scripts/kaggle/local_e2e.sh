@@ -1,0 +1,37 @@
+#!/bin/bash
+# Local end-to-end run of the writer kernel (kaggle/writer/casmi_w1_writer.py) on staged bundles, as Kaggle runs it:
+# - the datasets are mounted under input/ as Kaggle mounts them, and are read-only for the run, as /kaggle/input is;
+# - a fresh tree and output;
+# - the Kaggle image's packages: a venv built from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), into
+#   which the kernel pip-installs the assets' wheels itself. Serving under the project's newer torch and numpy is how
+#   the S2o-nbL bundle's omni import failure (torch 2.10 has no torch.compile(recompile_limit=...)) passed locally;
+# - a 4-CPU quota (cgroup CPUQuota, not taskset: pinned cores starve under host load).
+#
+# Usage: local_e2e.sh SCRATCH TEST_DIR OVERLAY_DIR [DATASET_DIR ...]
+#   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
+#   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
+#   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), CPUQUOTA, MEM, VENV.
+set -euo pipefail
+D=$(realpath -m "$1"); TEST=$(realpath "$2"); OVERLAY=$(realpath "$3"); shift 3
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+R=/home/marvin/Documents/repositories/casmi
+K=$R/data/kaggle
+DATASETS=("$OVERLAY" "${@:-}")
+[ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill" "$K/casmi-t4-qualification")
+KERNEL=${KERNEL:-$HERE/kaggle/writer/casmi_w1_writer.py}
+PY=$("$HERE/scripts/kaggle/kaggle_env.sh" "${VENV:-$R/data/tmp/kaggle_env/venv}")
+
+rm -rf "$D/input" "$D/work" "$D/tree"; mkdir -p "$D/input" "$D/work"
+ln -s "$TEST" "$D/input/competition"
+for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
+# Read-only for the run (a write into a mounted dataset fails on Kaggle and corrupts the staged copy locally).
+restore() { for ds in "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done; }
+trap restore EXIT
+for ds in "${DATASETS[@]}"; do chmod -R a-w "$(realpath "$ds")"; done
+cp "$KERNEL" "$D/kernel.py"
+cd "$D"
+nice -n $(( $(nice) < 0 ? -$(nice) : 0 )) systemd-run --user --scope -q --slice=agents.slice \
+  -p CPUQuota="${CPUQUOTA:-400%}" -p MemoryMax="${MEM:-16G}" -p MemorySwapMax=0 \
+  -E CASMI_INPUT="$D/input" -E CASMI_WORK="$D/work" -E CASMI_TREE="$D/tree" \
+  -E PYTHONDONTWRITEBYTECODE=1 -E TORCHINDUCTOR_CACHE_DIR="$D/inductor" -E PATH="$(dirname "$PY"):/usr/bin:/bin" \
+  -E HOME="$HOME" "$PY" "$D/kernel.py"

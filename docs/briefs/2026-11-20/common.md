@@ -660,3 +660,6 @@ Rules:
   beside any stage-2 delta.
 - Bagging 8 seeds does not move the level: within ±.0035 of the single-seed mean on every population.
 - Turning subsampling off is not a noise fix. It changes the trade: np·non +.021 [+.005, +.040], e180 −.0035.
+
+## Population trade-offs usually point at the objective (lead, 2026-11-21)
+When a change that adds capacity or signal helps one population and hurts another (omni-scale m1: pub/C2 +.031, np/C3 -.063), the likelier story is that the objective or data rewards a shortcut the stronger model exploits better, not that the populations compete for capacity. Three such shortcuts were measured today: catalogue popularity (its gain sits only in popular truths), the inverse model's timstof token (an Enveda-180 chemistry prior, carried also by CE set and peak count), and generator route counts on C3. Each fails exactly where our hard cases live: obscure, absent or non-Enveda truths. So a trade-off is worth reading as information about what the model learned. Look at which rivals overtake the truth and what they have in common, and at whether training ever shows the losing regime without the cue. Aim for a fix that lifts both populations rather than a better compromise. Architectural answers (MoE, routing, separate heads) make more sense once the shortcut explanation has been looked at and doesn't hold.

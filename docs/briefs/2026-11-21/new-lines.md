@@ -240,3 +240,6 @@ Who runs it and in what order:
   queue. ranker's selection arms keep the rest of its share.
 - Until ranker's recipe wins, integration reads at `inc` are provisional: the incumbent's effective L2 of about
   1,500 understates new columns. Each component is re-read under the winning recipe before it ships.
+
+### editsearch: closed (lead, 2026-11-21; branch editsearch eaeaa5d1, handoff data/tmp/handoff_20261121/editsearch.md)
+The best deployable reach@512 on the NP strata is .016-.035, against the scout's .15 prediction and the .10 kill line. The red-team (data/tmp/handoff_20261121/redteam-editsearch.md) also found that its strongest supporting reads were not evidence. The np-series panel kept close analogues of the seeds, the "noisy" guide was nearly an oracle, and "selection, not reach" doesn't follow, because past depth 1 only oracle-like guides add products. This closes the design: guided local edits from database seeds don't reach absent truths often enough at deployable guide quality. It doesn't close the question. An absent-truth generator needs either a guide much stronger than today's predicted fingerprints, or seeds that are already near the truth. Any successor starts from the red-team's fixes (switch-distance families, the decoy guide, plausibility filtering) before spending GPU.

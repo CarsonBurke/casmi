@@ -3,6 +3,8 @@
 import hashlib
 import importlib.util
 import json
+import time
+import os
 import subprocess
 import sys
 import textwrap
@@ -50,7 +52,7 @@ ap.add_argument("--workers", type=int)
 args = ap.parse_args()
 assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
-assert t.columns == ["qid", "ik14", "smiles", "formula", "score"]
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
 pl.concat([out, new]).head(ROWS(out.height + 2)).write_parquet(args.out)
@@ -73,7 +75,10 @@ def trees(tmp_path):
     test = tmp_path / "test"
     test.mkdir()
     pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": list("ABCEF"), "smiles": list("abcef"), "formula": ["X"] * 5,
-                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5)}).write_parquet(test / "cands.parquet")
+                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5),
+                  "in_coconut": [True, False, False, False, True], "in_lotus": [False, True, False, False, False],
+                  "in_pubchem": [True, False, True, True, False], "in_library": [False, False, True, False, True],
+                  }).write_parquet(test / "cands.parquet")
     release = tmp_path / "release"
     release.mkdir()
     (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
@@ -117,6 +122,76 @@ def test_compiler_launcher_without_cache_runs_a_frozen_source_without_the_served
     done = run("lambda n: n", compiler=True)
     assert done.returncode == 0, done.stderr
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+
+
+# The unprobed answers are query 0: "w" (the stage's written structure W0, no ranking row), "c" (C: PubChem, library);
+# query 1: "f" (F: COCONUT, library, not PubChem), "e" (E: PubChem). A row mask puts the placeholder for its list
+# position in place of each answer it drops; an emptied list is what the real `write_submission` turns into its
+# fallback answer.
+@pytest.mark.parametrize(("probe", "rows"), [
+    ("np_head", [(0, ""), (1, "f;e")]),
+    ("not_np_head", [(0, "w;c"), (1, "")]),
+    ("rows_not_pubchem", [(0, "w;[Ne]"), (1, "f;[Ne]")]),
+    ("rows_pubchem", [(0, "[He];c"), (1, "[He];e")]),
+    ("rows_library", [(0, "[He];c"), (1, "f;[Ne]")]),
+    ("rows_not_library", [(0, "w;[Ne]"), (1, "[He];e")]),
+    ("top1", [(0, "w"), (1, "f")]),
+])
+def test_a_probe_cuts_the_stages_answers_and_keeps_the_frozen_releases_own(trees, probe, rows):
+    root, run = trees
+    done = run("lambda n: n", "--keep", str(root / "keep"), "--probe", probe)
+    assert done.returncode == 0, done.stderr
+    assert f"probe {probe}:" in done.stdout
+    assert pl.read_csv(root / "submission.csv").rows() == rows
+    assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
+
+
+def test_a_row_mask_and_its_complement_partition_every_list_position():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    chosen = pl.DataFrame({"qid": [0, 1, 2], "smiles": [["w", "b"], ["x", "e"], []]}, schema_overrides={"smiles": pl.List(pl.String)})
+    table = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["A", "B", "X", "E"], "smiles": ["w", "b", "x", "e"]})
+    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["A", "B", "E"], "in_pubchem": [True, False, True]})
+    having = w1.probed(chosen, table, cands, "rows_pubchem")["smiles"].to_list()
+    lacking = w1.probed(chosen, table, cands, "rows_not_pubchem")["smiles"].to_list()
+    assert having == [["w", "[Ne]"], ["[He]", "e"], []] and lacking == [["[He]", "b"], ["x", "[Ne]"], []]
+    for a, b, full in zip(having, lacking, chosen["smiles"].to_list()):
+        assert [x if x not in w1.PLACEHOLDERS else y for x, y in zip(a, b)] == full
+
+
+def test_placeholders_are_valid_structures_with_distinct_competition_keys():
+    from casmi.chem import metric_key, scorer_key
+
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    assert len(w1.PLACEHOLDERS) >= 25
+    for key in (metric_key, scorer_key):
+        keys = [key(s) for s in w1.PLACEHOLDERS]
+        assert None not in keys and len(set(keys)) == len(keys)
+
+
+def test_a_probe_reads_a_written_head_that_is_a_ranking_row_as_that_row():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Query 0's head is a written spelling "w" of ranking row A, a COCONUT member beyond the shortlist; query 1's head
+    # "x" is a written structure that is no ranking row.
+    chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["w", "b"], ["x", "e"]]})
+    table = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["A", "B", "X", "E"], "smiles": ["w", "b", "x", "e"],
+                          "score": [3.0, 2.0, 3.0, 2.0]})
+    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["A", "B", "E"], "smiles": ["a", "b", "e"],
+                          "in_coconut": [True, False, True], "in_lotus": [False, False, False]})
+    assert w1.probed(chosen, table, cands, "np_head").rows() == [(0, ["w", "b"]), (1, [])]
+    assert w1.probed(chosen, table, cands, "not_np_head").rows() == [(0, []), (1, ["x", "e"])]
+
+
+def test_an_unknown_probe_fails_the_run(trees):
+    root, run = trees
+    done = run("lambda n: n", "--probe", "np_tail")
+    assert done.returncode != 0 and "invalid choice: 'np_tail'" in done.stderr
+    assert not (root / "submission.csv").exists()
 
 
 def test_a_stage_without_a_table_fails_the_run(trees):
@@ -213,8 +288,117 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.INPUT / "archive")
     seam = run.index("--")
     assert run[run.index("--workers") + 1] == "3"
+    # The writer's tree sits beside W1's, so its file-relative data root (casmi.cache.ROOT) is W1's tree too.
+    source = Path(run[run.index("--source") + 1])
+    assert source == bootstrap.TREE / "src-writer" and source.parents[0] == bootstrap.TREE
     submit = run[seam + 1:]
     assert submit[submit.index("--workers") + 1] == "3"
+
+
+@pytest.mark.parametrize("case", ["commit", "rerun", "other_test_set"])
+def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first_molecules(bootstrap, monkeypatch, case):
+    test = bootstrap.INPUT / "competition/test.parquet"
+    test.parent.mkdir(parents=True)
+    pl.DataFrame({"molecule_id": ["m3", "m1", "m2", "m1"], "peak": [3, 1, 2, 4]}).write_parquet(test)
+    (test.parent / "sample_submission.csv").write_text("molecule_id,smiles\nm1,C\nm2,C\nm3,C\n")
+    pin = hashlib.sha256(test.read_bytes()).hexdigest() if case != "other_test_set" else "0" * 64
+    header = {"arguments": {}, "commit_queries": {"molecules": 2, "test_sha256": pin}}
+    for bundle, marker, content in (("assets", "casmi-assets.json", {}), ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
+                                    ("writer", "casmi-writer.json", header)):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    if case == "rerun":
+        monkeypatch.setenv(bootstrap.RERUN, "Batch")
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    bootstrap.main()
+    convert = next(args for args in calls if "casmi.data.test_set" in args)
+    answered = Path(convert[convert.index("--src") + 1])
+    submit = calls[-1][calls[-1].index("--") + 1:]
+    assert Path(submit[submit.index("--sample") + 1]) == test.parent / "sample_submission.csv"
+    if case != "commit":
+        assert answered == test
+        return
+    assert answered == bootstrap.TREE / "commit/test.parquet"
+    assert pl.read_parquet(answered).sort("peak").rows() == [("m1", 1), ("m2", 2), ("m1", 4)]
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
+    for bundle, marker, content in (("competition", "test.parquet", {}), ("assets", "casmi-assets.json", {}),
+                                    ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
+                                    ("writer", "casmi-writer.json", {"arguments": {}}),
+                                    ("probe", "casmi-probe.json", {"probe": "top1"}),
+                                    *((("check", "casmi-ranked.json", {}),) if check else ())):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    if check:
+        with pytest.raises(ValueError, match="writes none"):
+            bootstrap.main()
+        return
+    bootstrap.main()
+    entry = calls[-1][:calls[-1].index("--")]
+    assert entry[entry.index("--probe") + 1] == "top1"
+
+
+@pytest.mark.parametrize("case", ["passes", "fails", "overruns", "rerun", "late", "unverified"])
+def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_never_fails_it(bootstrap, monkeypatch, case):
+    bundle = bootstrap.INPUT / "qualification"
+    bundle.mkdir(parents=True)
+    (bundle / bootstrap.QUALIFICATION).write_text("{}")
+    marker = bootstrap.TREE / "children"
+    # A runner that starts a reader process of its own, as the real one starts one per arm.
+    body = {"passes": "pass", "fails": "sys.exit(3)", "overruns": "time.sleep(60)"}.get(case, "pass")
+    (bundle / "t4_qualification.py").write_text(textwrap.dedent(f"""
+        import json, os, subprocess, sys, time
+        from pathlib import Path
+        assert "PYTHONPATH" not in os.environ and Path.cwd() == Path({str(bootstrap.TREE)!r})
+        assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "2"
+        a = sys.argv[1:]
+        assert a[a.index("--bench-src") + 1].endswith("bench") and "--enforce" in a
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        Path({str(marker)!r}).write_text(str(child.pid))
+        out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True); (out / "status.json").write_text("{{}}")
+        {body}
+        child.kill()
+    """))
+    bootstrap.TREE.mkdir(parents=True)
+    def verify(root, what):
+        if case == "unverified":
+            raise ValueError(f"{what}: SHA256 mismatch for t4_qualification.py")
+
+    monkeypatch.setattr(bootstrap, "verify", verify)
+    if case == "late":
+        monkeypatch.setattr(bootstrap, "START", time.monotonic() - bootstrap.LIMIT_S)
+    if case == "overruns":  # a deadline just over the 600 s floor, which a wait capped at 5 s reaches at once
+        monkeypatch.setattr(bootstrap, "LIMIT_S", bootstrap.QUALIFICATION_MARGIN_S + 605)
+        real = bootstrap.subprocess.Popen
+
+        class Quick(real):
+            def wait(self, timeout=None):
+                return super().wait(timeout=None if timeout is None else min(timeout, 5))
+
+        monkeypatch.setattr(bootstrap.subprocess, "Popen", Quick)
+    bootstrap.qualify(case == "rerun")  # never raises
+    if case in ("rerun", "late", "unverified"):
+        assert not marker.exists() and not (bootstrap.WORK / "t4-qualification").exists()
+        return
+    assert (bootstrap.WORK / "t4-qualification/status.json").exists()
+    if case == "overruns":  # the runner's own reader died with it
+        pid = int(marker.read_text())
+        time.sleep(0.2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path, monkeypatch):
@@ -275,3 +459,29 @@ def test_entropy_reference_mount_checks_receipts_before_linking(tmp_path):
     (reference / "usable.sha256").write_bytes(b"bad!")
     with pytest.raises(ValueError, match="payload mismatch"):
         bootstrap.mount_entropy_reference(header, overlay, assets, tmp_path / "bad")
+
+
+def test_the_floored_probe_answers_only_queries_whose_every_scan_is_floored(tmp_path):
+    import numpy as np
+
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Scans: 0 floored at 1%; 1 with a .1% peak; 2 floored at exactly .5%; 3 empty (unreadable, in no query).
+    store = tmp_path / "spectra_store"
+    store.mkdir()
+    np.save(store / "intensity.npy", np.array([100.0, 1.0, 50.0, 100.0, 0.1, 200.0, 1.0], np.float32))
+    np.save(store / "peak_off.npy", np.array([0, 3, 5, 7, 7]))
+    # Query 0: scans 0 and 2 (both floored); query 1: scans 0 and 1 (one unfloored); query 2: no readable scan.
+    pl.DataFrame({"mol_id": [0, 1, 2], "spectra": [[0, 2], [0, 1], []]},
+                 schema_overrides={"spectra": pl.List(pl.UInt32)}).write_parquet(tmp_path / "queries.parquet")
+    assert sorted(w1.floored(tmp_path, 0.005).to_list()) == [0]
+    chosen = pl.DataFrame({"qid": [0, 1, 2], "smiles": [["a", "b"], ["c"], ["d"]]}).with_columns(pl.col("qid").cast(pl.UInt32))
+    out = w1.probed(chosen, pl.DataFrame(), pl.DataFrame(), "floored", tmp_path)
+    assert out.rows() == [(0, ["a", "b"]), (1, []), (2, [])]
+
+
+def test_the_writer_reports_values_are_found_at_any_depth(bootstrap):
+    report = {"rows": 3, "slot_fill": {"f0": {"spectra_unknown_adduct": 2}, "variants": [{"spectra_unknown_adduct": 0}]}}
+    assert list(bootstrap.reported(report, "spectra_unknown_adduct")) == [2, 0]
+    assert list(bootstrap.reported({"rows": 3}, "spectra_unknown_adduct")) == []
