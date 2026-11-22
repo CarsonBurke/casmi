@@ -54,7 +54,7 @@ from rdkit import Chem, RDLogger
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.structure import certify, inchi
 from casmi.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
-from casmi.structure.skeleton import SKELETON, check_skeleton, elementgraph_hash, skeleton_digest, skeleton_of
+from casmi.structure.skeleton import SKELETON, elementgraph_hash, skeleton_digest, skeleton_of
 
 ATOMIC_NUMBER = np.array([Chem.GetPeriodicTable().GetAtomicNumber(e) for e in ELEMENTS], np.int64)
 H = ELEMENT_INDEX["H"]
@@ -272,6 +272,15 @@ class DigestStore:
     def route(self) -> np.ndarray:
         return self._array("route")
 
+    def check(self) -> None:
+        """Raises unless every row's skeleton is of `SKELETON`. Stricter than `check_skeleton`'s `SAME_AS`: a
+        certificate-v1 digest store differs from v2 at the rows with a bond to a metal (1 of the 102.4M rows of
+        `digests_910c9be1810a`, an undrawn organotin), which `scripts/cpufast/skeleton_v2.py` re-digests into the
+        v2 store."""
+        if self.meta.get("skeleton") != SKELETON:
+            raise ValueError(f"{self.root} holds skeletons of definition {self.meta.get('skeleton')!r}, not "
+                             f"{SKELETON!r}: carry it over with scripts/cpufast/skeleton_v2.py or rebuild it")
+
     def _append(self, arrays: dict[str, np.ndarray], report: dict, **meta) -> None:
         """Commit `arrays` as the next ids (the caller holds the lock): bytes past the committed rows (an append
         that died before its commit) are cut first."""
@@ -306,7 +315,7 @@ class DigestStore:
             lo, total = len(self), len(graphs)
             hi = total if upto is None else min(int(upto), total)
             if lo:  # the meta's tag is every row's: rows of another definition are not extended under this one
-                check_skeleton(self.meta.get("skeleton"), self.root)
+                self.check()
             database = graphs.root / "database.json"
             if database.exists():
                 assert lo >= json.loads(database.read_text())["rows"], "the database rows go first (`build`)"
@@ -463,14 +472,14 @@ def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np
     if extend:
         rows = sids(smiles, workers)
         store = DigestStore()
-        check_skeleton(store.meta.get("skeleton"), store.root)
+        store.check()
         return np.asarray(store.skeleton[rows], np.uint64)
     from casmi.structure.graph import graph_cache
 
     store = DigestStore()
     out, have = np.zeros(len(smiles), np.uint64), np.zeros(len(smiles), bool)
     if len(store):  # an empty store (none built here) holds nothing to read
-        check_skeleton(store.meta.get("skeleton"), store.root)
+        store.check()
         series = pl.Series(smiles, dtype=pl.String)
         found = graph_cache().found(series).filter(pl.col("row") < len(store))  # rows past the store: not digested
         rows = series.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]

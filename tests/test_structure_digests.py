@@ -96,6 +96,23 @@ def test_skeleton_of_metal_free_graph_is_certificate_v1():
             assert int(digest(v1)) == skeleton_digest(smiles), smiles
 
 
+def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
+    """The digest store holds a row with a bond to a metal (an undrawn organotin), so its v1 copy is not v2's."""
+    from casmi.structure.digests import DigestStore
+    from casmi.structure.skeleton import SAME_AS
+
+    assert "certificate-v1" in SAME_AS
+    for tag, ok in (("certificate-v1", False), (SKELETON, True)):
+        (tmp_path / "meta.json").write_text(json.dumps({"rows": 0, "appends": [], "skeleton": tag}))
+        if ok:
+            DigestStore(tmp_path).check()
+        else:
+            with pytest.raises(ValueError, match="skeleton_v2"):
+                DigestStore(tmp_path).check()
+    rdkit_v2 = rdkit_digests("CCCC[Sn](CCCC)(CCCC)c1ccccc1")[0]
+    assert rdkit_v2 == rdkit_digests("CCCC.CCCC.CCCC.c1ccccc1[Sn]")[0]  # the Sn-C bonds are cut
+
+
 def test_kept_hydrogen_is_flagged():
     for smiles in ("[H][H]", "[H+].[Cl-]", "[H-].[Na+]"):
         assert _kernel(*_pack_form(smiles))[2] & UNFOLDABLE, smiles

@@ -17,7 +17,9 @@ skeletons refuses a store of another (`check_skeleton`): digests of two definiti
 general, so a mix would silently match nothing. `certificate-v1` did not cut metal bonds; its digest is the same as
 this one's for every graph without a bond to a metal, and no store built from the database, corpus or library holds
 one (2026-11-21: 0 of the isomer store's 90.8M rows, the corpus's 274k and the library's 274k have a metal atom), so
-`check_skeleton` reads its stores as this definition's.
+`check_skeleton` reads its stores as this definition's. The digest store is the exception, and checks its own tag
+exactly (`casmi.structure.digests.DigestStore.check`): its rows past the isomer store's include one with a bond to a
+metal.
 """
 
 from __future__ import annotations

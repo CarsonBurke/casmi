@@ -218,7 +218,7 @@ def place_identity(store: IsomerStore, out: Path) -> dict:
     """Writes `out`/identity.npy, the store rows' identity digests (`DigestStore`: of this store build, of the
     skeleton definition `store` has), and returns what `meta.json` records of them."""
     digests = DigestStore()
-    check_skeleton(digests.meta.get("skeleton"), digests.root)
+    digests.check()
     if digests.meta.get("store_build") != store.meta["build"] or digests.meta.get("database_rows") != len(store):
         raise ValueError(f"{digests.root}: digests of another store build than {store.path}'s")
     identity = np.asarray(digests.identity[:len(store)])
