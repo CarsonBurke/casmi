@@ -865,6 +865,32 @@ def guard(res: dict) -> dict:
     return out
 
 
+NP_PUB = ("np·member", "np·non", "pub·member", "pub·non")
+
+
+def order(res: dict, sd: dict[str, float]) -> list[dict]:
+    """The lead's ordering rule for a shortlist (97482475; an ordering device, never a board estimate), over the arms
+    of a gate read (`read` against GUARD_REF with e180):
+    1. only arms that pass every per-population guard qualify;
+    2. an arm at least as good as another on every np/pub population (within one seed SD, `sd` per population, of the
+       mean RR, + 2q best-of) and better on at least one (by more than one SD) dominates it;
+    3. only among arms that no qualifying arm dominates does boardw break the tie.
+    Returns the qualifying arms in order, each with what dominates it and its boardw tie-break value."""
+    ref = res["ref"] + "+2q"
+    rr = {u: res["units"][u]["rr"] for u in NP_PUB}
+    passing = [a for a, g in res["guard"].items() if g["kind"] == "gate" and g["pass"]]
+    bw = res["mixes"]["boardw"]
+
+    def dominates(a: str, b: str) -> bool:
+        ge = all(rr[u][a] >= rr[u][b] - sd[u] for u in NP_PUB)
+        gt = any(rr[u][a] > rr[u][b] + sd[u] for u in NP_PUB)
+        return ge and gt
+
+    field = passing + [ref]  # the reference qualifies by definition: an arm must beat it to ship
+    out = [{"arm": a, "dominated_by": [b for b in field if b != a and dominates(b, a)], "boardw": bw[a]} for a in field]
+    return sorted(out, key=lambda r: (len(r["dominated_by"]) > 0, -r["boardw"]))
+
+
 def show(res: dict) -> None:
     for u, row in res["units"].items():
         print(f"== {u} (n={row['n']})")

@@ -1,5 +1,5 @@
-"""lab.py's family folds: one stratum is the plain assignment; strata spread each stratum's trained queries evenly
-without splitting a family.
+"""lab.py: family folds (one stratum is the plain assignment; strata spread each stratum's trained queries evenly
+without splitting a family) and the shortlist ordering rule (`order`).
 
 lab.py imports omni-full's casmi, which no longer has the metric-key cache the shared conftest patches; these tests touch
 no cache, so run them without it:
@@ -45,3 +45,20 @@ def test_strata_balance_without_splitting_families():
     minority = np.bincount(plain[trained & (strata == 2)], minlength=lab.FOLDS)
     stratified = np.bincount(folds[trained & (strata == 2)], minlength=lab.FOLDS)
     assert np.ptp(stratified) <= np.ptp(minority)
+
+
+def test_order_rule():
+    """Guard first, then dominance within one seed SD on np/pub, boardw only among the undominated."""
+    ref, a, b, c = "e-inc@600+2q", "A+2q", "B+2q", "C+2q"
+    base = {ref: .50, a: .53, b: .52, c: .60}
+    units = {u: {"rr": dict(base)} for u in lab.NP_PUB}
+    units["np·non"]["rr"][b] = .495  # B: better elsewhere, within one SD worse here: still not dominated by ref
+    units["pub·non"]["rr"][a] = .48  # A: worse than ref by more than one SD on pub·non: nobody dominates it here
+    res = {"ref": "e-inc@600", "units": units,
+           "guard": {a: {"kind": "gate", "pass": True}, b: {"kind": "gate", "pass": True},
+                     c: {"kind": "gate", "pass": False}},
+           "mixes": {"boardw": {ref: .5, a: .7, b: .6, c: .9}}}
+    sd = {u: .01 for u in lab.NP_PUB}
+    got = lab.order(res, sd)
+    assert [r["arm"] for r in got if not r["dominated_by"]] == [a, b]  # C fails the guard; A and B undominated
+    assert {r["arm"]: r["dominated_by"] for r in got}[ref] == [b]  # B beats ref everywhere within SD and clearly
