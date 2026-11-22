@@ -1,55 +1,49 @@
 #!/usr/bin/env -S python3 -I
-"""Run one CPU job of any casmi line under the project's shared admission: the CPU counterpart of mlq.
+"""Run one CPU job of any casmi line as an mlq job, in the foreground: the host's one admission, for CPU work too.
 
-    scripts/host/cpujob --mem 6G [--threads 4] [--name ranker-fit] -- python scripts/x.py ...
+    scripts/host/cpujob --mem 6G [--threads 4] [--name ranker-fit] [--time-limit 2h] -- python scripts/x.py ...
+    scripts/host/cpujob --mem 6G ranker-fit -- python scripts/x.py ...   # the name may also come before `--`
 
-Why: about fifteen lines share this host, and each judging the load for itself oversubscribed its memory until the
-desktop froze (2026-11-21: agents.slice fully stalled on memory for 60% of five minutes, with swap in use). So a job
-declares its memory and threads, and waits until the casmi budget has room. The job runs in `agents-casmi.slice`
-(`~/.config/systemd/user/agents-casmi.slice`, a kernel cap on the project as a whole: 20G high, 24G max) as its own
-scope, capped at its declared memory with no swap, at nice 19 and idle IO.
+Why: about fifteen lines share this host, and each judging the load for itself froze the desktop (2026-11-21). cpujob
+used to admit CPU jobs through a ledger of its own, beside mlq's. On 2026-11-22 that ledger held a 13 GB head job and
+four small ones behind it for 44 minutes while the host had 26 GB free. mlqd, in controlled admission, admits every
+job on the host (GPU and CPU) on its measured memory, CPU and VRAM, so cpujob now hands the job to it:
 
---mem is a cap: declare one the job will not hit, because at the cap it is killed. Admission does not charge it in
-full for long. A running job counts against the budget at its measured use: the larger of 1.25 x its peak so far
-(anon, shmem and kernel memory; page cache is reclaimed first) and 0.4 x its declaration, a floor that covers a
-peak that comes late. For its first 2 minutes, before it has loaded much, it counts in full. A job whose scope
-can't be read, or one an older cpujob admitted, also counts in full. A generous cap therefore costs other jobs
-only the floor. Two hard limits do not depend on the forecast. The declarations of all running jobs together stay
-under 1.5 x the slice's MemoryMax (a job bigger than that runs alone), so even if every job reached its cap at once,
-the slice would OOM-kill a few casmi jobs and the desktop would not notice. And a job waits while MemAvailable,
-less what admitted jobs are still forecast to grow by, would drop below the desktop reserve.
+    mlq submit --name cpujob-NAME --cwd $PWD --memory MEM --cpus THREADS --vram 0 --priority 2 [--time-limit T]
+               --env ... -- cpujob ... -- CMD
 
-Order: the oldest waiter starts first; a younger one that fits starts beside it (backfill) while the oldest doesn't
-fit, until the oldest has waited 20 minutes (`casmi_admission.STARVE_S`), after which nothing overtakes it. The
-oldest fits only when its whole declaration does, since that is what it counts while it warms up. A waiter too big
-for the host even once every casmi job has ended (MemAvailable plus their use, less the reserve) holds back no one
-while that lasts, and a `--mem` or `--threads` above the main pool (the budget less the lane, 14 GB and 22 threads
-by default) is refused at submit: either would otherwise hold the whole queue for hours, waiting for room that
-comes late (once every other job has ended) or not while the host's other memory stays where it is. A job declaring
-at most 2 threads, 4 GB and `--minutes 5` may start at once in the small-job lane, 2 threads and 4 GB held for
-tests and short builds that unblock other work. The lane counts declarations, and an overrun of the minutes is
-reported, not killed. At exit the job prints its peak anon memory (the job's own) and its peak with page cache
-(what the cap counts) beside the declaration, and names an OOM kill as one. A peak at the cap is a kill. Processes
-the job leaves in its scope (a forkserver, a daemonised child) are stopped before its share is released, and a
-failed scope is reset, so neither outlives the job.
+and then acts as the command would in the foreground. The job's stdout and stderr stream to cpujob's (`mlq logs
+--follow`, once it has started). cpujob exits with the job's exit code (128+n for a signal n). SIGINT (Ctrl-C),
+SIGTERM and SIGHUP cancel the job (`mlq cancel`: SIGTERM to the job), and a second one escalates (`--force`). A
+cpujob whose output pipe closes cancels its job, as a job would die writing to it. The job has no stdin (mlq jobs
+read none), and its stdout and stderr reach cpujob's as two streams, so their interleaving is not kept. At exit it prints the job's
+measured peaks against the cap. `mlq show ID` and `mlq status` show a queued job's reason.
 
-A cpujob says once that it waits and then nothing until its job starts, and nothing at all through a pipe into
-`tail`, so a quiet one is usually queued: `python3 scripts/host/lead_audit.py admission` lists the queue.
+--mem is mlq's --memory: a hard cap, the job is killed above it. Admission charges the job its measured peak once mlq
+has one for the command, and the cap until then. mlq cannot start a scope under 256M, so a smaller cap is raised to
+that. --threads is mlq's --cpus: the job sees that many CPUs and its native pools are sized to them. --priority
+defaults to 2, the casmi norm: mlq starts no job while a higher-priority one waits, so a CPU job at mlq's default of
+0 would wait behind every queued casmi GPU job. --minutes is accepted for old callers and ignored: mlq has no
+small-job lane, and none is needed when admission is by measured use.
 
-Budget: CASMI_CPU_MEM_BUDGET (forecast GB, default 18, below the slice's 20G MemoryHigh), CASMI_CPU_THREAD_BUDGET
-(default 24; the slice's 16-core quota is what bounds CPU, so threads only guard against oversubscribing it
-badly), CASMI_CPU_DECLARED_CEILING (GB, default 1.5 x the slice's MemoryMax) and CASMI_DESKTOP_RESERVE (GB,
-default 10). They are shared through a ledger in $XDG_RUNTIME_DIR/casmi-cpujob (CASMI_CPU_LEDGER; `casmi_admission`,
-the one gpuscope uses for GPU jobs). GPU work goes through mlq, not this. Stdlib only, so it starts in
-milliseconds.
+The job runs in the caller's environment: everything but MLQ_* and cpujob's own marks, per-process systemd and shell
+variables, and names that look like credentials (TOKEN, SECRET, PASSWORD, CREDENTIAL, API_KEY, PRIVATE_KEY). mlq
+stores a job's environment, so a job that needs a credential reads it from a file. mlq sizes the native thread pools
+(OMP_NUM_THREADS and the like) to the grant, but a caller's smaller value, such as 1 per worker process, is kept. mlq
+starts jobs at nice 0, so the job is reniced to the caller's niceness when that is higher.
 
-One copy runs host-wide: a cpujob in a worktree re-execs the main checkout's (`git --git-common-dir`), so every job
-on the host is admitted by the same rule however stale its worktree. CASMI_CPUJOB_LOCAL=1 runs this copy instead
-(the re-exec sets it, so it can't loop; set it to try a worktree's edits to cpujob). A main copy that is missing,
-has uncommitted edits (it or its casmi_admission.py) or fails to import is skipped, with a note: this one runs.
+No fallback: when mlqd is unreachable, cpujob says so and exits 200 without running the job, as `mlq follow` exits
+200 when mlqd stays unreachable while it follows a job (which then may still be running; `mlq show ID`). It also
+refuses while mlqd admits by count, because a job without --max-parallel-runs would run alone there and hold the
+whole queue.
+
+Inside an mlq job (MLQ_JOB_ID set, which includes the job cpujob submitted) cpujob execs the command at once. mlq has
+already admitted the job, and a nested submit would wait on a lease the caller holds. CASMI_THREADS is set to the
+smaller of --threads and the grant (MLQ_CPUS). Stdlib only, so it starts in milliseconds.
 """
 import argparse
 import contextlib
+import json
 import math
 import os
 import re
@@ -61,430 +55,306 @@ import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
-import casmi_admission as admission  # noqa: E402
-
-SLICE = "agents-casmi.slice"
-SLICE_DIR = admission.USER_CGROUP / "agents.slice" / SLICE
-LANE_THREADS, LANE_MEM, LANE_MINUTES = 2, 4.0, 5.0  # the small-job lane: a reserve of the budget, and who may use it
-POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
-             "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
-# The forecast a running job is charged (`forecast`). RULE marks a ledger entry whose own process admits by it; an
-# entry without it is an older cpujob's, which charges every job its declaration.
-RULE = "forecast"
-WARMUP_S = 120  # charged in full this long after it starts, before its use says much
-MARGIN = 1.25  # over the measured peak: room for the growth between samples and the noise of one run
-# The floor, a fraction of the declaration, is what covers a peak that comes late (a join or a sort at the end):
-# one 10 GB job charged its floor can grow 6 GB unforecast, the room between the 18 GB budget and the slice's 24G
-# MemoryMax. Several late peaks at once are not covered by it: the slice's MemoryHigh throttles them, and at its
-# MemoryMax it OOM-kills one casmi job, which the ceiling keeps to a few. At this floor the main pool's 14 GB holds
-# 35 GB of declarations, about the ceiling's 32.
-FLOOR = 0.4
-CEILING_OF_SLICE_MAX = 1.5  # declarations of all running jobs, against the slice's MemoryMax
-RECORD_GIB = 1 / 16  # the owner rewrites its entry's "peak" when its peak has grown this much
+PRIORITY = 2  # casmi's priority for queued work (AGENTS.md); mlq's own default 0 waits behind all of it
+MIN_MIB = 256  # mlq's scope refuses a smaller MemoryHigh ("Value specified in MemoryHigh is out of range" at 128M)
+DAEMON_GONE = 200  # `mlq follow`'s exit when mlqd stays unreachable; cpujob's too, for one it cannot reach at all
+NICE, LOCAL = "CASMI_CPUJOB_NICE", "CASMI_CPUJOB_LOCAL"  # LOCAL: an older cpujob's mark, dropped
+CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY", re.IGNORECASE)
+PER_PROCESS = {"PWD", "OLDPWD", "SHLVL", "_", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID",
+               "NOTIFY_SOCKET", "LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES", "MEMORY_PRESSURE_WATCH",
+               "MEMORY_PRESSURE_WRITE", LOCAL}
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+POLL_S = 5.0  # how often a queued job's state is read, for its start (and the logs) and its reason
+NOTICE = "[mlq] attempt"  # mlq logs' own line at an attempt's end, which the exit line replaces
 
 
-def gib(text: str) -> float:
+def mib(text: str) -> int:
     m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm]?)", text)
     if not m:
         raise argparse.ArgumentTypeError(f"memory as 6G or 1500M, not {text!r}")
-    return float(m[1]) / (1024 if m[2] in "Mm" and m[2] else 1)
+    return math.ceil(float(m[1]) * (1 if m[2] in ("M", "m") else 1024))
 
 
-def available_gib() -> float:
-    with open("/proc/meminfo") as f:
-        for line in f:
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) / 2**20
-    return 0.0
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--mem", type=mib, required=True,
+                   help="a memory cap the job will not hit, e.g. 6G: mlq kills it above the cap (mlq's --memory)")
+    p.add_argument("--threads", type=int, default=4,
+                   help="CPUs to grant (mlq's --cpus): worker processes x threads each; sets CASMI_THREADS")
+    p.add_argument("--name", default=None, help="label: the mlq job is cpujob-NAME")
+    p.add_argument("--time-limit", default=None, help="stop the job after this much run time, e.g. 30m (mlq's)")
+    p.add_argument("--priority", type=int, default=PRIORITY, help=f"mlq scheduling priority (default {PRIORITY})")
+    p.add_argument("--minutes", type=float, default=None, help="ignored; kept for callers of the old small-job lane")
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
+    return p
 
 
-def declared_ceiling() -> float:
-    """CASMI_CPU_DECLARED_CEILING, else CEILING_OF_SLICE_MAX x the slice's MemoryMax (24G if unreadable or unset)."""
-    if given := os.environ.get("CASMI_CPU_DECLARED_CEILING"):
-        return float(given)
+def grant(cpus: str | None, threads: int) -> int:
+    """The threads a job granted `cpus` (MLQ_CPUS, which may be fractional) may use: at most `threads`, at least 1."""
     try:
-        cap = int((SLICE_DIR / "memory.max").read_text()) / 2**30
-    except (OSError, ValueError):  # "max", or no slice
-        cap = 24.0
-    return CEILING_OF_SLICE_MAX * cap
+        return max(1, min(threads, math.floor(float(cpus))))
+    except (TypeError, ValueError):
+        return threads
 
 
-def lane_eligible(job: dict) -> bool:
-    return (job.get("minutes") is not None and job["minutes"] <= LANE_MINUTES and job["threads"] <= LANE_THREADS
-            and job["mem"] <= LANE_MEM)
+def inside(threads: int, cmd: list[str], environ: dict[str, str], execvpe=os.execvpe) -> None:
+    """Exec `cmd` in this mlq job, sized to its grant, at the niceness the submitting cpujob passed on
+    (`forwarded`)."""
+    env = dict(environ)
+    env["CASMI_THREADS"] = str(grant(env.get("MLQ_CPUS"), threads))
+    if (nice := env.pop(NICE, "")).lstrip("-").isdigit() and (up := int(nice) - os.nice(0)) > 0:
+        os.nice(up)
+    env.pop(LOCAL, None)
+    try:
+        execvpe(cmd[0], cmd, env)
+    except OSError as e:
+        say(f"cannot run {cmd[0]!r}: {e.strerror}")
+        sys.exit(127 if isinstance(e, FileNotFoundError) else 126)
 
 
-def forecast(job: dict, resident: float | None, now: float) -> float:
-    """The GB a running `job` is charged: min(declaration, max(MARGIN x its peak, FLOOR x declaration)), where the
-    peak is the larger of the one recorded in its entry and `resident` (its scope's use now, None if unreadable).
-    The declaration in full for an older cpujob's entry (no unit to read), an unreadable scope, and the first
-    WARMUP_S after it started."""
-    if job.get("rule") != RULE or resident is None or now - job.get("started", now) < WARMUP_S:
-        return job["mem"]
-    return min(job["mem"], max(MARGIN * max(job.get("peak", 0.0), resident), FLOOR * job["mem"]))
+def forwarded(environ: dict[str, str]) -> list[str]:
+    """The `--env` entries that carry the caller's environment into the job (see the module doc). Pool sizes
+    (OMP_NUM_THREADS and the like) go as they are: mlq keeps one at or below the grant and lowers a larger one."""
+    env = {k: v for k, v in environ.items()
+           if NAME.fullmatch(k) and not k.startswith("MLQ_") and k not in PER_PROCESS and not CREDENTIAL.search(k)
+           and k != NICE}
+    if (nice := os.nice(0)) > 0:
+        env[NICE] = str(nice)
+    return [f"--env={k}={v}" for k, v in sorted(env.items())]
 
 
-def place(job: dict, running: list[dict], mem_budget: float, thread_budget: int, headroom: float,
-          ceiling: float = math.inf) -> str | None:
-    """The pool `job` fits in now beside `running`, or None. A running job counts its "charge" (its forecast) where
-    it has one, else its declaration; `job` itself counts its declaration, which is what it is charged while it
-    warms up. `headroom` is MemAvailable less the desktop reserve (and less the growth still forecast for running
-    jobs). The lane holds LANE_THREADS and LANE_MEM of the budget for small short jobs, by declaration; the main pool
-    has the rest of the budget and of the `ceiling` on declarations, and a job bigger than it (an older cpujob's: `main`
-    refuses a bigger declaration) still runs, alone."""
-    if job["mem"] > headroom:
-        return None
-    lane = [j for j in running if j.get("pool") == admission.LANE]
-    if (lane_eligible(job) and sum(j["mem"] for j in lane) + job["mem"] <= LANE_MEM
-            and sum(j["threads"] for j in lane) + job["threads"] <= LANE_THREADS):
-        return admission.LANE
-    main = [j for j in running if j.get("pool") != admission.LANE]
-    if not main or (sum(j.get("charge", j["mem"]) for j in main) + job["mem"] <= mem_budget - LANE_MEM
-                    and sum(j["mem"] for j in main) + job["mem"] <= ceiling - LANE_MEM
-                    and sum(j["threads"] for j in main) + job["threads"] <= thread_budget - LANE_THREADS):
-        return "main"
+def say(text: str) -> None:
+    """A line on stderr, which may be gone (a closed terminal, a closed pipe): nothing that follows depends on it."""
+    with contextlib.suppress(OSError, ValueError):
+        print(f"cpujob: {text}", file=sys.stderr, flush=True)
+
+
+def mlq(*args: str, timeout: float = 60.0) -> subprocess.CompletedProcess:
+    """One mlq client call, in a process group of its own so a Ctrl-C at the terminal reaches only cpujob."""
+    try:
+        return subprocess.run(["mlq", *args], capture_output=True, text=True, timeout=timeout, process_group=0)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(["mlq", *args], 127, "", "no `mlq` on PATH")
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["mlq", *args], 124, "", f"`mlq {args[0]}` timed out after {timeout:g} s")
+
+
+def controlled() -> int | None:
+    """None if mlqd is reachable and admits by measured use (its status has a controller); else cpujob's exit."""
+    status = mlq("status", "--json")
+    if status.returncode != 0:
+        say(f"mlqd is unreachable, so the job is not run (there is no fallback): {status.stderr.strip()}")
+        return DAEMON_GONE
+    try:
+        state = json.loads(status.stdout)
+        on = state.get("controlled", state.get("controller") is not None)
+    except (ValueError, AttributeError):
+        on = False
+    if not on:
+        say("mlqd is not in controlled admission (`mlq status --json`), where a job without "
+            "--max-parallel-runs runs alone and holds the queue; not queued")
+        return 1
     return None
 
 
-def resident(job: dict) -> float | None:
-    return admission.resident_gib(scope_dir(job["unit"])) if "unit" in job else None
+class Front:
+    """A submitted job followed in the foreground: its outcome (`mlq follow`), its output once it has started (`mlq
+    logs --follow`, stdout and stderr), and the signals that cancel it. The work runs in threads; `run` waits for the
+    outcome in the main thread, where Python delivers signals, and sends the cancels from there."""
 
+    def __init__(self, job: int, name: str) -> None:
+        self.job, self.name = str(job), name
+        self.outcome: dict | None = None  # the finished event
+        self.follow_rc: int | None = None
+        self.done, self.wake = threading.Event(), threading.Event()
+        self.lock = threading.Lock()
+        self.logs: list[subprocess.Popen] = []
+        self.signals: list[int] = []
+        self.cancels, self.cancelled_by, self.piped = 0, 0, False
+        self.said_waiting = False
 
-def charged(state: dict, now: float, read=resident) -> tuple[list[dict], float]:
-    """The running jobs, each a copy with its forecast under "charge", and the GB they are still forecast to grow
-    by (charge less use, for the jobs this rule can read). Records each readable scope's use in its entry's
-    "peak", so a peak the owner has not yet written still counts."""
-    running, growth = [], 0.0
-    for j in state["running"].values():
-        use = read(j)
-        if use is not None:
-            j["peak"] = max(j.get("peak", 0.0), use)
-        charge = forecast(j, use, now)
-        if j.get("rule") == RULE:
-            growth += max(0.0, charge - (use or 0.0))
-        running.append({**j, "charge": charge})
-    return running, growth
+    def follow(self) -> None:
+        """`mlq follow` until the job is terminal. Its own --timeout is set past any job; should it still expire
+        (124) it is restarted, as is one that fails otherwise, up to 3 times. 200 (mlqd gone: follow has already
+        reconnected for 5 minutes) ends the follow."""
+        failures = 0
+        while self.outcome is None:
+            p = subprocess.Popen(["mlq", "follow", "--json", "--events", "started", "--no-hooks", "--no-checks",
+                                  "--timeout", "100000h", self.job], stdout=subprocess.PIPE, text=True,
+                                 process_group=0)
+            for line in p.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("event") == "started":
+                    self.wake.set()
+                elif event.get("event") == "finished":
+                    self.outcome = event
+            self.follow_rc = p.wait()
+            if self.outcome is None and self.follow_rc != 124:
+                failures += 1
+                if self.follow_rc == DAEMON_GONE or failures > 3:
+                    break
+                time.sleep(2)
+        self.done.set()
+        self.wake.set()
 
+    def watch(self) -> None:
+        """Start the logs once the job has an attempt (`mlq logs` refuses a job that has none yet), checking at once,
+        on `follow`'s started event, and every POLL_S; and say once why a queued job waits."""
+        t0 = time.monotonic()
+        while not self.logs:
+            ended = self.done.is_set()  # read before `show`: a job that ends after it still gets its logs
+            shown = mlq("show", "--json", self.job)
+            try:
+                job = json.loads(shown.stdout) if shown.returncode == 0 else {}
+            except ValueError:
+                job = {}
+            if job.get("attempts"):
+                self.start_logs()
+                return
+            if ended:
+                return
+            if job.get("state") == "queued" and not self.said_waiting and time.monotonic() - t0 >= POLL_S:
+                say(f"{self.name} (mlq job {self.job}) waits: {job.get('eligibility') or 'queued'}")
+                self.said_waiting = True
+            self.wake.wait(POLL_S)
+            self.wake.clear()
 
-def judge(mem_budget: float, thread_budget: int, reserve: float, ceiling: float, read=resident,
-          available=available_gib, clock=time.time):
-    """The `assess` `casmi_admission.admit` takes: under the lock, the pool each waiter would start in now, and the
-    line to print while waiting. `read`, `available` and `clock` are the scope, MemAvailable and wall-clock readings
-    (fakes in tests)."""
-    def assess(s: dict, ticket: str):
-        running, growth = charged(s, clock(), read)
-        declared = list(s["running"].values())
-        free = available()
+    def start_logs(self) -> None:
+        with self.lock:
+            for stream, out in (((), sys.stdout), (("--stderr",), sys.stderr)):
+                out.flush()
+                p = subprocess.Popen(["mlq", "logs", "--follow", *stream, self.job], stdout=out.fileno(),
+                                     stderr=subprocess.PIPE, text=True, process_group=0)
+                self.logs.append(p)
+                threading.Thread(target=self.relay, args=(p,), daemon=True).start()
 
-        # What an empty host would have: what casmi's jobs use comes back when they end (a declaration where a
-        # scope can't be read, as `place` judges such a job's waiters).
-        empty = free + sum(u if (u := read(j)) is not None else j["mem"] for j in declared) - reserve
+    def relay(self, p: subprocess.Popen) -> None:
+        """A logs process's own messages, less its end-of-attempt notice; a pipe it found closed cancels the job."""
+        for line in p.stderr:
+            if not line.startswith(NOTICE):
+                say(f"mlq logs: {line.rstrip()}")
+        if p.wait() == -signal.SIGPIPE and not self.done.is_set() and not self.piped:  # both streams may close
+            self.piped = True
+            self.signals.append(signal.SIGPIPE)
 
-        def where(j: dict) -> str | None:
-            if j["mem"] > empty:
-                return admission.NEVER
-            if j.get("rule") != RULE:  # an older cpujob waiter decides by declarations; judge it as it will
-                return place(j, declared, mem_budget, thread_budget, free - reserve)
-            return place(j, running, mem_budget, thread_budget, free - reserve - growth, ceiling)
+    def cancel(self, signum: int) -> None:
+        """Cancel the job; a second signal from someone (not a closed pipe) forces it."""
+        self.cancelled_by = self.cancelled_by or signum
+        if signum != signal.SIGPIPE:
+            self.cancels += 1
+        force = self.cancels > 1
+        out = mlq("cancel", *(["--force"] if force else []), self.job)  # before saying so: stderr may be gone
+        why = "its output pipe closed" if signum == signal.SIGPIPE else signal.Signals(signum).name
+        say(f"{why}: {'force-' if force else ''}cancelled mlq job {self.job} ({self.name})")
+        if out.returncode != 0:
+            say(f"mlq cancel {self.job} failed: {out.stderr.strip()}")
 
-        main = [j for j in running if j.get("pool") != admission.LANE]
-        return where, (
-            f"cpujob: {s['waiting'][ticket]['name']} waits (casmi running {sum(j['charge'] for j in main):.1f}/"
-            f"{mem_budget - LANE_MEM:g} GB forecast, {sum(j['mem'] for j in main):.1f}/{ceiling - LANE_MEM:g} GB "
-            f"declared, {sum(j['threads'] for j in main)}/{thread_budget - LANE_THREADS} threads outside the "
-            f"small-job lane, {len(s['waiting']) - 1} ahead or beside, MemAvailable {free:.1f} GB, "
-            f"{growth:.1f} GB of it forecast for admitted jobs)")
-    return assess
+    def run(self) -> int:
+        threads = [threading.Thread(target=self.follow, daemon=True), threading.Thread(target=self.watch, daemon=True)]
+        for t in threads:
+            t.start()
+        t0 = time.monotonic()
+        while not self.done.wait(0.2):
+            while self.signals:
+                self.cancel(self.signals.pop(0))
+        threads[1].join(60)  # a job that ended before its logs were started still gets them, from its last check
+        for p in self.logs:  # they end with the attempt; the grace covers the last of its output
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+        sys.stdout.flush()
+        if self.outcome is None:
+            if self.follow_rc == DAEMON_GONE:
+                say(f"mlqd stayed unreachable while following mlq job {self.job} ({self.name}); it may still be "
+                    f"running, unfollowed: `mlq show {self.job}` once mlqd is back")
+                return DAEMON_GONE
+            say(f"`mlq follow {self.job}` kept exiting {self.follow_rc} without the job's outcome; it may still be "
+                f"running, unfollowed: `mlq show {self.job}`")
+            return self.follow_rc or 1
+        rc = self.outcome.get("exitCode")
+        rc = 1 if rc is None else int(rc)
+        self.report(time.monotonic() - t0, rc)
+        return rc
 
-
-def admit(book: admission.Ledger, job: dict, assess) -> str:
-    said = []
-
-    def waiting(message: str, _waited: float) -> None:
-        if not said:
-            print(message, file=sys.stderr, flush=True)
-            said.append(True)
-
-    return admission.admit(book, job, assess, waiting)
-
-
-def scope_dir(unit: str) -> Path:
-    return SLICE_DIR / f"{unit}.scope"
-
-
-def watch_peak(unit: str, ticket: str, run: Path, stop: threading.Event, peak: dict, every: float = 0.25) -> None:
-    """Sample the scope every `every` s until it exits (its cgroup goes with it), a quarter second so a job of a few
-    seconds still reports a peak: memory.peak (anon plus page cache, what the cap counts), anon (the job's own
-    memory) and resident (anon, shmem and kernel memory, what the forecast charges), keeping each one's peak in
-    `peak`. The resident peak goes into the job's ledger entry whenever it has grown RECORD_GIB, through a Ledger of
-    its own: flock is per open file, so two threads sharing one would not exclude each other."""
-    scope, book, written = scope_dir(unit), admission.Ledger(run), 0.0
-    while not stop.wait(every):
+    def report(self, wall: float, rc: int) -> None:
+        """The exit line: the job's outcome and its measured peaks (mlq's sampling) against the cap."""
+        line = f"{self.name} (mlq job {self.job}) {self.outcome.get('state', '?')}, exit {rc}"
+        if message := self.outcome.get("message"):
+            line += f" ({message})"
+        shown = mlq("show", "--json", self.job)
         try:
-            peak["cache"] = max(peak["cache"], int((scope / "memory.peak").read_text()) / 2**30)
-            stat = dict(line.split() for line in (scope / "memory.stat").read_text().splitlines())
-            peak["anon"] = max(peak["anon"], int(stat["anon"]) / 2**30)
-        except (ValueError, KeyError, OSError):
-            continue
-        if (use := admission.resident_gib(scope)) is not None:
-            peak["resident"] = max(peak["resident"], use)
-        if peak["resident"] >= written + RECORD_GIB:
-            with book as s:
-                if entry := s["running"].get(ticket):
-                    entry["peak"] = max(entry.get("peak", 0.0), peak["resident"])
-            written = peak["resident"]
+            job = json.loads(shown.stdout)
+            attempt, cap = job["attempts"][-1], job["resources"]["declared"]["memoryBytes"]  # the cap, not the forecast
+            ran = (attempt.get("finishedAt", 0) - attempt.get("createdAt", 0)) / 1000
+            usage = attempt["resources"].get("usage", {})
+            line += (f"; ran {max(ran, 0):.0f} s of {wall:.0f} s followed, peak anon "
+                     f"{usage.get('anonPeak', 0) / 2**30:.2f} GB, resident {usage.get('residentPeak', 0) / 2**30:.2f}"
+                     f", with page cache {usage.get('memoryPeak', 0) / 2**30:.2f}, of {cap / 2**30:g} declared")
+            if usage.get("oomKills"):
+                line += f"; OOM-killed {usage['oomKills']}x"
+        except (ValueError, KeyError, IndexError, TypeError):
+            pass
+        say(line)
 
 
-def systemctl(*args: str, timeout: float = 15.0) -> str | None:
-    """systemctl --user's output, or None when it fails or times out (a manager stalled on memory, say)."""
-    try:
-        out = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.stdout if out.returncode == 0 else None
-
-
-def show(unit: str, run=systemctl) -> dict[str, str]:
-    """The scope's load and active state, result and memory peak ({} if systemd can't be asked)."""
-    out = run("show", f"{unit}.scope", "-p", "LoadState,ActiveState,Result,MemoryPeak") or ""
-    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-
-
-def free_unit(name: str, run=systemctl) -> str:
-    """A scope name no unit holds: cpujob's pid (unique among live cpujobs) and 32 random bits. systemd-run refuses a
-    name already loaded, and the scope that holds it is someone else's, which `settle` would then stop."""
-    for _ in range(100):  # a random name is free at once but where systemd answers "loaded" to every name
-        unit = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(4)}"
-        if not scope_dir(unit).exists() and show(unit, run).get("LoadState") in ("not-found", None):
-            return unit
-    raise SystemExit(f"cpujob: no free scope name for {name}: systemd reports every one loaded")
-
-
-def foreground() -> bool:
-    """Whether cpujob runs in its terminal's foreground process group, where the terminal's SIGINT reaches the job
-    too."""
-    try:  # the controlling terminal itself: stdin may be redirected while Ctrl-C still reaches the group
-        fd = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
-    except OSError:  # no terminal
-        return False
-    try:
-        return os.tcgetpgrp(fd) == os.getpgrp()
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
-
-
-def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, scope: Path | None = None
-           ) -> tuple[dict[str, str], int, bool]:
-    """Once the job's own process has exited: the scope's final state, how many processes it left behind, and
-    whether it is empty now. The kernel's word decides (the scope's cgroup gone, or `populated 0`), not systemd's,
-    which a manager stalled on memory may not give.
-
-    A scope holds out while any process in it lives, so a job's leftovers (a forkserver, a daemonised child) would
-    hold memory and CPU after the ledger released the job's share. They get `grace` seconds, then the scope is
-    stopped (SIGTERM, then SIGKILL after the scope's 10 s TimeoutStopSec), and should systemd fail to, killed
-    through the cgroup (`cgroup.kill`). systemd unloads a scope that ends cleanly at once;
-    one the kernel OOM-killed is left failed (Result=oom-kill, with its true MemoryPeak) and would stay listed
-    until reset, so its state is read and then reset."""
-    scope = scope or scope_dir(unit)
-    end, left = time.monotonic() + grace, 0
-    while admission.populated(str(scope)) and time.monotonic() < end:
-        time.sleep(poll)
-    if admission.populated(str(scope)):
-        try:
-            left = len((scope / "cgroup.procs").read_text().split())
-        except OSError:  # emptied just now
-            left = 0
-        run("stop", f"{unit}.scope", timeout=30)  # SIGTERM, SIGKILL after the scope's TimeoutStopSec; waits for it
-        if admission.populated(str(scope)):  # systemd failed or timed out: the kernel kills them itself
-            with contextlib.suppress(OSError):
-                (scope / "cgroup.kill").write_text("1")
-            end = time.monotonic() + grace
-            while admission.populated(str(scope)) and time.monotonic() < end:
-                time.sleep(poll)
-    state = show(unit, run)
-    if state.get("LoadState") == "loaded" and state.get("ActiveState") == "failed":
-        run("reset-failed", f"{unit}.scope")
-    return state, left, not admission.populated(str(scope))
-
-
-def outcome(rc: int, state: dict[str, str], mem: float) -> str:
-    """How the job ended, for the exit line: an OOM kill by name (OOMPolicy=stop then SIGTERMs the rest of the
-    scope, so the job's own exit may read -15, not -9)."""
-    result = state.get("Result", "success")
-    if result == "oom-kill":
-        return f"exit {rc}: OOM-killed at its {mem:g} GB cap"
-    return f"exit {rc}" + ("" if result == "success" else f" (scope result: {result})")
-
-
-def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--mem", type=gib, required=True,
-                   help="a memory cap the job will not hit, e.g. 6G: it is killed at the cap, while admission charges "
-                        "it its measured use")
-    p.add_argument("--threads", type=int, default=4, help="worker processes x threads each; sets CASMI_THREADS")
-    p.add_argument("--name", default=None, help="label for the ledger and the scope unit")
-    p.add_argument("--minutes", type=float, default=None,
-                   help=f"predicted wall minutes; at most {LANE_MINUTES:g}, with --threads {LANE_THREADS} or fewer and "
-                        f"--mem {LANE_MEM:g}G or less, the job may start in the small-job lane ahead of the queue")
-    p.add_argument("cmd", nargs=argparse.REMAINDER)
-    a = p.parse_args()
-    mem_budget, ceiling = float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)), declared_ceiling()
-    thread_budget = int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24))
-    # A job bigger than the main pool starts only once every other one has ended, and holds the queue until then.
-    if a.mem > (pool := min(mem_budget, ceiling) - LANE_MEM):
-        p.error(f"--mem {a.mem:g}G is above the main pool's {pool:g} GB (the budget {mem_budget:g} or the ceiling "
-                f"{ceiling:g}, less the {LANE_MEM:g} GB small-job lane), so it would hold the queue until every other "
-                f"job had ended. Declare what it uses, or queue it in mlq")
-    if a.threads > (width := thread_budget - LANE_THREADS):
-        p.error(f"--threads {a.threads} is above the main pool's {width} (the budget {thread_budget} less the "
-                f"{LANE_THREADS} of the small-job lane), so it would hold the queue until every other job had ended")
-    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+def main(argv: list[str] | None = None) -> int:
+    p = parser()
+    a = p.parse_args(argv)
+    cmd, name = a.cmd, a.name
+    if cmd[:1] == ["--"]:
+        cmd = cmd[1:]
+    elif len(cmd) > 2 and cmd[1] == "--" and name is None:  # `cpujob --mem 1G NAME -- CMD`: a positional name
+        name, cmd = cmd[0], cmd[2:]
     if not cmd:
         p.error("no command after --")
-    name = re.sub(r"[^A-Za-z0-9_.-]", "-", a.name or Path(cmd[0]).name)[:40]
-    unit = free_unit(name)
-    job = {"pid": os.getpid(), "mem": a.mem, "threads": a.threads, "name": name, "cwd": os.getcwd(),
-           "since": time.time(), "minutes": a.minutes, "unit": unit, "cgroup": str(scope_dir(unit)), "rule": RULE}
-    run = Path(os.environ.get("CASMI_CPU_LEDGER", admission.runtime_dir() / "casmi-cpujob"))
-    book = admission.Ledger(run)
-    ticket = admit(book, job, judge(mem_budget, thread_budget, float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)),
-                                    ceiling))
-    peak, stop = {"cache": 0.0, "anon": 0.0, "resident": 0.0}, threading.Event()
-    watcher = threading.Thread(target=watch_peak, args=(unit, ticket, run, stop, peak), daemon=True)
-    env = {**os.environ, "CASMI_THREADS": str(a.threads)}
-    env.pop(LOCAL, None)  # a cpujob the job starts picks its copy afresh
-    # The venv's casmi_threads.pth sizes native pools from CASMI_THREADS, but other interpreters (`uv run --with`
-    # overlays, system python) skip it and start one thread per core. So set the pools here, keeping a caller's
-    # smaller value (e.g. 1 per worker) and capping a larger one at the declaration.
-    for var in POOL_VARS:
-        given = env.get(var, "")
-        env[var] = given if given.isdigit() and 0 < int(given) <= a.threads else str(a.threads)
-    with book as s:
-        pool = s["running"].get(ticket, {}).get("pool")
-    overrun = threading.Timer((a.minutes or 0) * 60, lambda: print(
-        f"cpujob: WARNING: {name} started in the small-job lane on a {a.minutes:g}-minute declaration and is still "
-        f"running; declare its real time (the lane is for jobs that finish in {LANE_MINUTES:g})",
-        file=sys.stderr, flush=True))
-    overrun.daemon = True
-    t0 = time.monotonic()
-    child, empty, pending = None, False, []  # if settling fails, the share stays held while the cgroup is
-
-    def forward(signum, _frame):
-        # SIGTERM or SIGHUP to cpujob goes to the job, which then exits and is settled as any other; one that comes
-        # before the job has started is passed on once it has. SIGINT from the terminal reaches the job (in
-        # cpujob's foreground process group) by itself, so only one sent to cpujob alone is passed on.
-        if signum == signal.SIGINT and foreground():
-            return
-        if child is None:
-            pending.append(signum)
-            return
-        with contextlib.suppress(ProcessLookupError):
-            child.send_signal(signum)
-
-    # Handlers, which exec resets, so the job sees the signals' defaults; but one ignored (nohup's SIGHUP, SIGINT
-    # in a background job) is left ignored, so the job inherits that.
+    if a.threads < 1:
+        p.error("--threads must be at least 1")
+    if "MLQ_JOB_ID" in os.environ:
+        inside(a.threads, cmd, dict(os.environ))
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", name or Path(cmd[0]).name)[:40]
+    if (refused := controlled()) is not None:
+        return refused
+    if a.mem < MIN_MIB:
+        say(f"--mem {a.mem}M raised to {MIN_MIB}M, the smallest cap mlq can start a scope with")
+    mem = max(a.mem, MIN_MIB)
+    me = [sys.executable, "-I", str(Path(__file__).resolve()), "--mem", f"{mem}M", "--threads", str(a.threads),
+          "--name", name, "--"]
+    front = None
+    pending: list[int] = []
     handled = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-               if signal.getsignal(s) is not signal.SIG_IGN}
-    for signum in handled:
-        signal.signal(signum, forward)
+               if signal.getsignal(s) is not signal.SIG_IGN}  # one ignored (nohup's SIGHUP) stays ignored
+    for s in handled:
+        signal.signal(s, lambda signum, _f: (front.signals if front else pending).append(signum))
+    key = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(8)}"
     try:
-        watcher.start()
-        if pool == admission.LANE:
-            overrun.start()
-        child = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
-                                  "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
-                                  "-p", "TimeoutStopSec=10s", "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
-        with contextlib.suppress(OSError), book as s:  # systemd-run execs the job: its pid holds it until it is in
-            if ticket in s["running"]:                     # its scope (a failed write mustn't stop the job)
-                s["running"][ticket]["child"] = child.pid
-        for signum in pending:
-            with contextlib.suppress(ProcessLookupError):
-                child.send_signal(signum)
-        rc = child.wait()
+        submit = ["submit", "--json", "--idempotency-key", key, "--name", f"cpujob-{name}", "--cwd", os.getcwd(),
+                  "--memory", f"{mem}M", "--cpus", str(a.threads), "--vram", "0", "--priority", str(a.priority),
+                  *(["--time-limit", a.time_limit] if a.time_limit else []), *forwarded(os.environ), "--", *me, *cmd]
+        for _ in range(3):  # a timed-out submit may have reached mlqd: the key makes the retry the same job
+            if (out := mlq(*submit)).returncode != 124:
+                break
+        if out.returncode != 0:
+            unreachable = "cannot reach mlqd" in out.stderr
+            say(f"mlq submit failed{', mlqd is unreachable' if unreachable else ''}, so the job is not run (there "
+                f"is no fallback): {out.stderr.strip()}")
+            return DAEMON_GONE if unreachable else out.returncode
+        job = json.loads(out.stdout)["id"]
+        say(f"{name} is mlq job {job} ({mem / 1024:g} GB cap, {a.threads} CPUs, priority {a.priority}); "
+            f"`mlq show {job}`")
+        front = Front(job, name)
+        front.signals.extend(pending)
+        rc = front.run()
     finally:
-        overrun.cancel()
-        with contextlib.suppress(OSError, ValueError):  # the cgroup lasts a moment past its last process
-            peak["cache"] = max(peak["cache"], int((scope_dir(unit) / "memory.peak").read_text()) / 2**30)
-        try:
-            state, left, empty = settle(unit)  # before release: a leftover process still holds the job's share
-        finally:
-            stop.set()
-            watcher.join(10)
-            try:
-                if empty:  # else the share stays, held by the scope's cgroup (`casmi_admission.held`) until it empties
-                    admission.release(book, ticket)
-            finally:
-                for signum, before in handled.items():  # settled: a caller in process (the tests) gets its own back
-                    if before is not None:
-                        signal.signal(signum, before)
-    if left:
-        print(f"cpujob: WARNING: {name} left {left} process(es) running in its scope after it exited: "
-              + ("they were stopped" if empty else "stopping them failed, so its share stays held while they run"),
-              file=sys.stderr, flush=True)
-    if state.get("MemoryPeak", "").isdigit():
-        peak["cache"] = max(peak["cache"], int(state["MemoryPeak"]) / 2**30)
-    if pool == admission.LANE and time.monotonic() - t0 > a.minutes * 60:
-        print(f"cpujob: WARNING: {name} ran {(time.monotonic() - t0) / 60:.1f} min in the small-job lane, over its "
-              f"{a.minutes:g}-minute declaration", file=sys.stderr, flush=True)
-    settled = forecast({**job, "started": 0.0, "peak": peak["resident"]}, peak["resident"] or None, WARMUP_S)
-    print(f"cpujob: {name} {outcome(rc, state, a.mem)}, {time.monotonic() - t0:.0f} s wall, "
-          f"peak anon {peak['anon']:.2f} GB, with page cache {peak['cache']:.2f} GB, of {a.mem:g} declared "
-          f"(anon sampled each 0.25 s); at its peak admission charged {settled:.2f} GB once past its warm-up",
-          file=sys.stderr, flush=True)
-    return 128 - rc if rc < 0 else rc  # a job killed by signal n exits 128 + n, as from a shell
-
-
-LOCAL = "CASMI_CPUJOB_LOCAL"
-PROBE = """import importlib.machinery, importlib.util, sys
-loader = importlib.machinery.SourceFileLoader("cpujob_probe", sys.argv[1])
-loader.exec_module(importlib.util.module_from_spec(importlib.util.spec_from_loader("cpujob_probe", loader)))"""
-
-
-def main_copy(script: Path) -> Path | None:
-    """The main checkout's cpujob, if it is another file than `script` (None where there is none: no git, or
-    `script` is that copy)."""
-    try:
-        common = subprocess.run(["git", "-C", str(script.parent), "rev-parse", "--path-format=absolute",
-                                 "--git-common-dir"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if common.returncode != 0:
-        return None
-    main = Path(common.stdout.strip()).parent / "scripts/host/cpujob"
-    try:
-        return None if main.samefile(script) else main
-    except FileNotFoundError:  # `reexec` says so
-        return main
-    except OSError:
-        return None
-
-
-def reexec(script: Path, argv: list[str], execv=os.execve) -> None:
-    """Hand over to the main checkout's cpujob (`main_copy`) unless this run is asked to be local; returns only if
-    this copy is to run."""
-    if os.environ.get(LOCAL) or (main := main_copy(script)) is None:
-        return
-    if not main.exists():
-        print(f"cpujob: note: no {main}; running {script}", file=sys.stderr, flush=True)
-        return
-    # Only what main has committed goes host-wide: an edit in progress there (staged or not) runs nowhere but there.
-    edited = subprocess.run(["git", "-C", str(main.parents[2]), "diff", "--quiet", "HEAD", "--", "scripts/host/cpujob",
-                             "scripts/host/casmi_admission.py"], capture_output=True, timeout=30).returncode
-    if edited != 0:
-        print(f"cpujob: note: {main} or its casmi_admission.py has uncommitted edits"
-              f"{'' if edited == 1 else ' (or git cannot say)'}, so running {script}", file=sys.stderr, flush=True)
-        return
-    probe = subprocess.run([sys.executable, "-I", "-c", PROBE, str(main)], capture_output=True, text=True, timeout=60)
-    if probe.returncode != 0:
-        print(f"cpujob: note: {main} fails to import, so running {script}: {probe.stderr.strip()[-300:]}",
-              file=sys.stderr, flush=True)
-        return
-    execv(sys.executable, [sys.executable, "-I", str(main), *argv], {**os.environ, LOCAL: "1"})
+        for s, before in handled.items():  # a caller in process (the tests) gets its own back
+            signal.signal(s, before)
+    if front.cancelled_by and "before start" in (front.outcome or {}).get("message", ""):
+        return 128 + front.cancelled_by  # cancelled before it started, which mlq reports as exit 1
+    return rc
 
 
 if __name__ == "__main__":
-    reexec(Path(__file__).resolve(), sys.argv[1:])
     sys.exit(main())

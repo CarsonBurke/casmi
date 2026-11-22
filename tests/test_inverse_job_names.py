@@ -99,7 +99,7 @@ def test_training_submission_identifies_experiment_arm_and_next_session(
     assert command[command.index("--idempotency-key") + 1] == f"{value['id']}:{arm['name']}:{session}"
     assert command[command.index("--cwd") + 1] == value["snapshot_root"]
     assert command[command.index("--time-limit") + 1] == "29m"
-    assert command[command.index("--max-parallel-runs") + 1] == "1"
+    assert "--max-parallel-runs" not in command
     assert "--priority" not in command
     assert command[command.index("--") + 1:] == [
         value["python"], str(Path(value["snapshot_root"]) / "scripts/inverse_architecture/execute.py"),

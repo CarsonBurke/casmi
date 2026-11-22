@@ -353,9 +353,9 @@ def main() -> None:
             subprocess.run(['mlq', 'follow', str(job), '--timeout', '45s', '--no-hooks', '--no-checks'], check=False)
 
     def queued(name, command, snapshot):
-        if name not in state['jobs']:
+        if name not in state['jobs']:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
             submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-{args.experiment_name}-{name}',
-                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--max-parallel-runs', '1',
+                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '8',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',
                 '--env', 'POLARS_MAX_THREADS=8', '--env', 'OMP_NUM_THREADS=4', '--env', 'PYTHONDONTWRITEBYTECODE=1',

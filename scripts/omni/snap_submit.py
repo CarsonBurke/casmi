@@ -14,7 +14,7 @@ runs/ paths resolve, and outputs land where the live tree's would. The snapshots
 make no cycle for anything that walks data/. The job runs with --cwd the snapshot and PYTHONPATH=<snapshot>/src
 (ahead of the venv's editable install), so relative paths in COMMAND (tests/..., scripts/...) are the snapshot's.
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
-it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
+it. As `scripts/e2s/submit.sh`: priority 2 unless given; no --max-parallel-runs (mlq's controlled admission sizes concurrency), output teed to .snap/logs/NAME.log, wall time and peak
 RSS to .snap/rss.jsonl. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
@@ -204,7 +204,7 @@ def prune() -> list[str]:
     return gone
 
 
-CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more than cpujob's pool
+CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more
 
 
 def is_score(cmd: list[str]) -> bool | None:
@@ -220,14 +220,14 @@ def is_score(cmd: list[str]) -> bool | None:
 def precheck(name: str, cmd: list[str], snap: Path, memory_max: str, mib: float, env: dict[str, str]) -> None:
     """A score's `--check` run as the job runs it (the snapshot's code and cwd, the job's environment), with no GPU
     visible, under the project's CPU admission at the job's memory declaration (`mib` of it), capped at
-    `CHECK_MEM_CAP` (within the small-job lane's 4G it may start ahead of the queue). A failure refuses the submit
+    `CHECK_MEM_CAP` (an mlq job, through cpujob, so it waits for room as any job does). A failure refuses the submit
     with the check's output's tail; a pass prints its plan. A snapshot from before `--check` is not checked."""
     if '"--check"' not in (snap / "src/casmi/omni/evaluate.py").read_text() or not (snap / "scripts/host/cpujob").exists():
         print(f"snap_submit: snapshot {snap.name} predates `score --check`; {name} is queued unchecked", file=sys.stderr)
         return
     mem = memory_max if mib <= CHECK_MEM_CAP else f"{CHECK_MEM_CAP}M"
-    job = [str(snap / "scripts/host/cpujob"), "--mem", mem, "--threads", "2", "--name", f"check-{name}",
-           *(["--minutes", "5"] if mib <= 4096 else []), "--", *cmd, "--check"]
+    job = [str(snap / "scripts/host/cpujob"), "--mem", mem, "--threads", "2", "--name", f"check-{name}", "--", *cmd,
+           "--check"]
     out = subprocess.run(job, cwd=snap, env=os.environ | env | {"CUDA_VISIBLE_DEVICES": ""}, capture_output=True, text=True)
     lines = (out.stdout + out.stderr).splitlines()
     if out.returncode:
@@ -287,6 +287,14 @@ def submit(argv: list[str]) -> None:
         precheck(name, cmd, snap, memory_max, check.mib(memory_max), env)
     if "--priority" not in opts:
         opts += ["--priority", "2"]
+    # No --max-parallel-runs unless the caller gives one: under controlled admission mlq sizes concurrency from measured
+    # headroom, and a fixed N would hold the job until the queue shrinks to N - 1.
+    # mlq charges a command never measured its declarations, then its measured peaks; under controlled admission
+    # gpuscope steps aside (MLQ_ADMISSION) and these are the job's only admission. --memory is also its cap.
+    if (snap / "scripts/host/casmi_admission.py").exists() and "--vram" not in opts:
+        opts += ["--vram", f"{vram}G"]
+    if "--memory" not in opts:
+        opts += ["--memory", memory_max]
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
