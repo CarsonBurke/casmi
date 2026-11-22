@@ -19,11 +19,14 @@ from casmi.omni.mine import (
     GEN_SHARE,
     allocate,
     append,
+    draw_regime,
     lists,
     margins,
     round_lists,
+    same_regime,
     table,
     tanimoto_max,
+    unbanned,
     universe_table,
 )
 
@@ -34,7 +37,7 @@ POOL = pl.DataFrame({
     "src": ["list"] * 3 + ["near"] * 2 + ["uniform"] * 5 + ["reach"] * 3,
     "kind": [NEAREST, NEAREST, REACH_GEN] + [MINED] * 7 + [REACH_GEN] * 3, "owner": [7, 7, 7] + [-1] * 7 + [8] * 3,
     "row": [100, 101, 102, 200, 201, 300, 301, 302, 303, 304, 400, 401, 402], "key": list("ABCDEFGHIJKLM"),
-    "prow": [-1, -1, -1, 50, 51, 60, 61, 62, 63, 64, -1, -1, -1],
+    "prow": [-1, -1, -1, 50, 51, 60, 61, 62, 63, 64, -1, -1, -1], "krow": [10, 11, 12] + [-1] * 10,
     "featurised": [True] * 9 + [False] + [True] * 3,
     "drawn": [False, False, True] + [False] * 7 + [True] * 3})
 GROUPS_T = pl.DataFrame({"group": [3], "formula": ["C6H6O"], "pool": [1000], "gen_pool": [500]})
@@ -133,7 +136,7 @@ def test_slice_rows_are_catalogue_rows_of_the_uniform_stratum_and_hard_rows_by_m
     """`widen`'s rows (src "slice") are uniform draws over the same catalogue: hard by margin like any row, and
     otherwise in the catalogue stratum beside the draw's uniform rows."""
     extra = pl.DataFrame({"cand": [13, 14, 15], "group": [3] * 3, "src": ["slice"] * 3, "kind": [MINED] * 3,
-                          "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72],
+                          "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72], "krow": [-1] * 3,
                           "featurised": [True] * 3, "drawn": [False] * 3})
     pool = pl.concat([POOL, extra])
     budget = np.array([0, 0, 0, 12])
@@ -164,7 +167,7 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     dest, out = tmp_path / "store", tmp_path / "work"
     dest.mkdir()
     extra = pl.DataFrame({"cand": [13], "group": [3], "src": ["slice"], "kind": [MINED], "owner": [-1], "row": [500],
-                          "key": ["N"], "prow": [70], "featurised": [True], "drawn": [False]})
+                          "key": ["N"], "prow": [70], "krow": [-1], "featurised": [True], "drawn": [False]})
     pl.concat([POOL, extra]).write_parquet(dest / "pool.parquet")
     GROUPS_T.write_parquet(dest / "groups.parquet")
 
@@ -174,6 +177,9 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
         l_drawn = np.array([True, False, False, False, False, False])
 
     monkeypatch.setattr(mine, "load_groups", lambda groups: (G, None, None))
+    # Banned since the store was drawn: list row 1 by its structure's key (its stored key B is not), uniform row 5 by key.
+    monkeypatch.setattr(mine, "banned_keys", lambda groups, held, exclude: (np.array(["F", "Z"]), set()))
+    monkeypatch.setattr(mine, "structure_keys", lambda groups: pl.DataFrame({"row": [10, 11], "key": ["A", "Z"]}))
 
     def scored(name, cands, scores):
         d = out / name
@@ -188,6 +194,8 @@ def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored
     lists(out, dest, "base", "r", also=[("wide", "r")], out_name="r1")
     t = pl.read_parquet(dest / "lists_r1.parquet")
     assert t["row"].head(2).to_list() == [500, 100]  # the slice row's margin (4) above the list row's (1)
+    assert not set(t["row"]) & {101, 300}
+    assert json.loads((dest / "lists_r1.json").read_text())["banned_candidates"] == 2
     scored("again", [13], [1.0])
     with pytest.raises(AssertionError, match="two tables"):
         lists(out, dest, "wide", "r", also=[("again", "r")], out_name="r2")
@@ -460,3 +468,36 @@ def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_stor
         mine.reorder(dest, [], log=lambda m: None)
     assert rows_id(dest / "packed") is None and pl.read_parquet(dest / "pool.parquet")["row"].to_list() == [1, 3, 2, 4, 3]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
+
+
+def test_unbanned_drops_a_row_banned_by_its_stored_key_or_its_list_rows_structure_key():
+    c = pl.DataFrame({"key": ["A", "B", "", "C", "D"], "krow": [10, 11, 12, -1, 13]})
+    structure = pl.DataFrame({"row": [10, 11, 12, 13], "key": ["A", "S", "S", "D"]})
+    # B's row is an S2 truth's structure under another stored key; the empty stored key (a drawn row) too.
+    assert unbanned(c, np.array(["S", "C"]), structure)["key"].to_list() == ["A", "D"]
+    assert unbanned(c, np.array([], str), structure).equals(c)
+    # An empty ban key bans no row off the lists, and a null key is kept, not silently dropped.
+    assert unbanned(c, np.array(["", "C"]), structure)["key"].to_list() == ["A", "B", "", "D"]
+    nulls = pl.DataFrame({"key": [None, "A"], "krow": [-1, -1]}, schema={"key": pl.String, "krow": pl.Int64})
+    assert unbanned(nulls, np.array(["A"]), structure)["key"].to_list() == [None]
+
+
+def test_a_widen_takes_its_draws_regime_and_refuses_a_pool_under_another(tmp_path):
+    from types import SimpleNamespace
+
+    dest, d = tmp_path / "store", tmp_path / "draw"
+    dest.mkdir()
+    d.mkdir()
+    (tmp_path / "roster").mkdir()
+    (dest / "store.json").write_text(json.dumps({"draw": str(d)}))
+    (d / "draw.json").write_text(json.dumps({"config": {"roster": str(tmp_path / "roster"), "exclude": 51}}))
+    regime = draw_regime(dest)
+    assert regime == {"roster": str(tmp_path / "roster"), "exclude": 51, "draw": str(d)}
+    same_regime(SimpleNamespace(exclude=51, roster=SimpleNamespace(path=tmp_path / "x/../roster")), regime)
+    with pytest.raises(ValueError, match="not its draw's"):
+        same_regime(SimpleNamespace(exclude=34, roster=SimpleNamespace(path=tmp_path / "roster")), regime)
+    with pytest.raises(ValueError, match="not its draw's"):
+        same_regime(SimpleNamespace(exclude=51, roster=SimpleNamespace(path=tmp_path / "v2")), regime)
+    (d / "draw.json").write_text(json.dumps({"config": {"near": 32}}))
+    with pytest.raises(ValueError, match="records no regime"):
+        draw_regime(dest)
