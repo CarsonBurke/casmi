@@ -53,7 +53,8 @@ account.
    `checks.py`, `blind/probe.py np-panel np-panel-blind`, and `curve_panel.py`.
 3. Report coverage, list count and the probe to the lead. Then the remaining 11 shards, blind.
 4. Read the grid and C1 against their predictions and report them.
-5. Then the registry partition and seals (supply/NOTES.md: decisions A and B taken).
+5. Queued (casmi-ce): which 2q term absorbs the raw +.015 of L4/L31 (capacity record's follow-up). It is a read over stored grid scores.
+6. Then the registry partition and seals (supply/NOTES.md: decisions A and B taken).
 
 Bench-worktree edits (uncommitted, in bench's tree):
 - the gpuscope/mlq parallelism for refit GPU reads;

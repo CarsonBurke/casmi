@@ -52,3 +52,8 @@ MRR +2q at 100%:
 - a subset fit at 1.5x the speed of a rebuilt set;
 - 4 concurrent fits at 1.25x the time of one.
 At those speeds L31-1 is a few minutes of work, so the wall came from host starvation, not the code.
+
+### 2026-11-22 · follow-up queued (casmi-ce): where 2q absorbs the raw gain
+L4 and tuned L31 lead the reference by about +.015 on raw scores (np, board mix), and the 2q decision layer erases all of it. So the ceiling sits in 2q, not in capacity. Queued behind the np-panel build, with nothing run yet:
+- Read each 2q term's contribution per arm at 100%, from the stored `<spec>.npy` scores through 2q's decomposition.
+- If the raw gain is real and 2q re-ranks it away, the next lever is 2q's own fit, not the combiner's capacity.
