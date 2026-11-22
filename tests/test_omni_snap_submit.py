@@ -120,7 +120,7 @@ def test_jobs_record_carries_the_stamp(snap, monkeypatch, capsys):
 
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
-    snap.submit(["n", "1m", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
     row = json.loads((snap.TREE / ".snap/jobs.jsonl").read_text().splitlines()[-1])
     out = snap.SNAP / row["hash"]
     assert row["job"] == 7 and {k: row[k] for k in snap.stamp(out)} == snap.stamp(out)
@@ -139,7 +139,7 @@ def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    snap.submit(["n", "1m", "--", "python", "-c", "pass"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "python", "-c", "pass"])
     env = dict(a.split("=", 1) for a, flag in zip(seen["args"][1:], seen["args"]) if flag == "--env")
     path = env["PATH"].split(":")
     assert path[0] == str(Path(snap.PYTHON).parent) and path[1:] == ["/usr/bin", "/bin"]
