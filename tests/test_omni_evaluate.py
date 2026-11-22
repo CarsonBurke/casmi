@@ -597,3 +597,95 @@ def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
     assert ev.count_basis(tmp_path, ("[M+Na]+",)) != a
     (tmp_path / "build.json").write_text('{"inputs": {"table": "b"}}')
     assert ev.count_basis(tmp_path, ("[M+H]+",)) != a
+
+
+def test_a_count_plan_makes_counts_host_checks(tmp_path):
+    """`count_plan` (`count`'s every step before the GPU, `score --check`'s): a count its count.json records under
+    this basis is reused only if it holds exactly the read set's instances (22957 failed on that after 9.7 h
+    queued); one it does not record is counted, less what an edge base holds; a non-kinetics network has no count.
+    `count` follows the plan: with every instance in the base it counts none, and its count is then reused."""
+    kin, other = dataclasses.replace(OConfig(), emission="kinetics"), dataclasses.replace(OConfig(), emission="pair")
+    adducts, corpus = ("[M+H]+",), tuple(ev.otrain.corpus_adducts())
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
+    keys = np.array([3, 5, 9], np.int64)
+    np.savez(tmp_path / "edges.npz", keys=keys, edges=np.ones(3, np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS))
+    assert ev.count_plan(tmp_path, kin, adducts, keys).summary() == {"instances": 3, "reuse": False, "from_base": 0, "to_count": 3}
+    (tmp_path / "count.json").write_text(json.dumps({"basis": ev.count_basis(tmp_path, adducts)}))
+    assert ev.count_plan(tmp_path, kin, adducts, keys).summary() == {"instances": 3, "reuse": True}
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.count_plan(tmp_path, kin, adducts, keys[:2])
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.count(tmp_path, kin, adducts, keys[:2], print)
+    assert not ev.count_plan(tmp_path, kin, ("[M+Na]+",), keys[:2]).reuse  # another vocabulary recounts
+    with pytest.raises(ValueError, match="kinetics"):
+        ev.count_plan(tmp_path, other, adducts, keys)
+    base = tmp_path / "base.npz"
+    np.savez(base, keys=np.array([3, 9], np.int64), edges=np.array([7, 8], np.int32), widest=np.int64(6),
+             hits=np.int64(ev.COUNT_HITS))
+    plan = ev.count_plan(tmp_path, kin, corpus, keys, base)
+    assert plan.summary() == {"instances": 3, "reuse": False, "from_base": 2, "to_count": 1}
+    assert plan.edges.tolist() == [7, 0, 8] and plan.widest == 6 and plan.missing.tolist() == [False, True, False]
+    np.savez(base, keys=keys, edges=np.array([7, 1, 8], np.int32), widest=np.int64(6), hits=np.int64(ev.COUNT_HITS))
+    got = ev.count(tmp_path, kin, corpus, keys, print, base)  # the whole count from the base: no GPU
+    assert got["from_base"] == 3 and got["widest"] == 6 and "count" not in got
+    assert np.load(tmp_path / "edges.npz")["edges"].tolist() == [7, 1, 8]
+    assert ev.count_plan(tmp_path, kin, corpus, keys, base).reuse
+    np.savez(base, keys=keys, edges=np.ones(3, np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS + 1))
+    (tmp_path / "count.json").unlink()
+    with pytest.raises(AssertionError, match="window cap"):
+        ev.count_plan(tmp_path, kin, corpus, keys[:1], base)
+
+
+def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  # noqa: F811
+    """`score --check` keys each table once for all its networks: a read set's instances are every cell against its
+    query's spectra, whatever `cands` units it is cut into (one query here is longer than any width's unit)."""
+    store, ps, _, _ = toy
+    _, tables = toy_tables(toy, tmp_path)
+    for cells, _ in tables.values():
+        keys = [np.unique(keys_of(rs.i_mol, rs.i_spec)) for rs in
+                (odata.QueryReadSet("w", store, ps, cells, c) for c in (1, 3, 4, 16))]
+        assert all(np.array_equal(keys[0], k) for k in keys[1:]) and len(keys[0])
+
+
+def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch):  # noqa: F811
+    """`score(check=True)` builds the networks and each table's read set and plans its count, touching no GPU and
+    writing nothing: it passes on a count of the read set's instances and refuses one of other instances, as the
+    read itself would only after its queue wait."""
+    store, ps, _, _ = toy
+
+    def gpu(*a, **k):
+        raise AssertionError("the check reached the GPU")
+
+    for name in ("TableReader", "count", "write_unscored"):
+        monkeypatch.setattr(ev, name, gpu)
+    monkeypatch.setattr(ev.torch.cuda, "graph_pool_handle", gpu)
+    monkeypatch.setattr(ev.otrain._Bypasses, "installed", gpu)
+    monkeypatch.setattr(ev, "rows_id", lambda p: "r1")
+    monkeypatch.setattr(ev, "PackedStore", lambda p: store)
+    monkeypatch.setattr(ev.PackedSpectra, "load", lambda p: ps)
+    monkeypatch.setattr(ev.odata, "store_peak_counts", lambda s, src=None: np.ones(4, np.int64))
+    ckpt = omni_checkpoint(tmp_path / "ema_7.pt")
+    out = tmp_path / "table"
+    out.mkdir()
+    (out / "build.json").write_text(json.dumps({"rows_id": "r1", "inputs": {"table": "t"}}))
+    t = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"], "row": [0, 1, 2], "ok": [True, True, True]},
+                     schema_overrides={"qid": pl.UInt32})
+    t.write_parquet(out / "table.parquet")
+    q = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 2], [1]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    q.write_parquet(out / "queries.parquet")
+    cfg, net, _ = ev.network(ckpt, None)
+    rs = odata.QueryReadSet("t", store, ps, ev.read_cells(t, q), cfg.cands)
+    keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
+    (out / "count.json").write_text(json.dumps({"basis": ev.count_basis(out, net.cfg.adducts)}))
+    np.savez(out / "edges.npz", keys=keys, edges=np.ones(len(keys), np.int32), widest=np.int64(4), hits=np.int64(ev.COUNT_HITS))
+    before = {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+    plan = ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt)], check=True)
+    assert plan == {f"{ckpt} | {out}": {"instances": len(keys), "reuse": True}}
+    assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before  # nothing written
+    assert not torch.cuda.is_initialized()
+    np.savez(out / "edges.npz", keys=keys[:-1], edges=np.ones(len(keys) - 1, np.int32), widest=np.int64(4),
+             hits=np.int64(ev.COUNT_HITS))
+    with pytest.raises(AssertionError, match="counts other instances"):
+        ev.score([out], [ev.Read("a", ckpt)], check=True)
+    with pytest.raises(ValueError, match="share a name"):
+        ev.score([out], [ev.Read("a", ckpt), ev.Read("a", ckpt)], check=True)
