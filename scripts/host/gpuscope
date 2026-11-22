@@ -231,6 +231,10 @@ def main() -> None:
     cmd = sys.argv[split + 1:]
     if not cmd:
         raise SystemExit("gpuscope: no command after --")
+    if os.environ.get("MLQ_ADMISSION") == "controlled":
+        # mlq admitted this job on its measured (or declared) VRAM and memory, in a capped scope of its own: a
+        # second ledger would only hold the lease while it waits. Run the command as it is.
+        os.execvp(cmd[0], cmd)
     uid = os.getuid()
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")

@@ -291,6 +291,12 @@ def submit(argv: list[str]) -> None:
     # declarations, so a casmi job shares the machine unless it asks otherwise.
     if "--max-parallel-runs" not in opts:
         opts += ["--max-parallel-runs", "8"]
+    # mlq charges a command never measured its declarations, then its measured peaks; under controlled admission
+    # gpuscope steps aside (MLQ_ADMISSION) and these are the job's only admission. --memory is also its cap.
+    if (snap / "scripts/host/casmi_admission.py").exists() and "--vram" not in opts:
+        opts += ["--vram", f"{vram}G"]
+    if "--memory" not in opts:
+        opts += ["--memory", memory_max]
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
