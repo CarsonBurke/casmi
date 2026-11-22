@@ -116,21 +116,36 @@ def _forkserver() -> int | None:
     return getattr(server, "_forkserver_pid", None)
 
 
+# The hooks below read /proc with os-level calls, not pathlib: a test may patch Path's methods (`Path.open`) for the
+# duration of its call, which these run within.
+
+
+def _read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
 def _children(pid: int | str = "self") -> set[int]:
     """The live (not zombie) child processes of `pid`."""
     pids = set()
     with contextlib.suppress(OSError):  # gone
-        for task in Path(f"/proc/{pid}/task").iterdir():
+        for task in os.listdir(f"/proc/{pid}/task"):
             with contextlib.suppress(OSError):  # a thread that ended
-                pids.update(int(p) for p in (task / "children").read_text().split())
+                pids.update(int(p) for p in _read(f"/proc/{pid}/task/{task}/children").split())
     return {p for p in pids if _state(p) not in ("Z", None)}
 
 
-def _state(pid: int) -> str | None:
+def _stat(pid: int) -> list[str] | None:
+    """/proc/`pid`/stat's fields after the command name (field 3 on), or None if it is gone."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        return _read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return None
+
+
+def _state(pid: int) -> str | None:
+    fields = _stat(pid)
+    return fields[0] if fields else None
 
 
 def _strays() -> set[int]:
@@ -269,11 +284,8 @@ _TICK = os.sysconf("SC_CLK_TCK")
 
 def _waited_cpu(pid: int) -> float:
     """CPU of the children `pid` has waited for (/proc stat cutime + cstime)."""
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except OSError:
-        return 0.0
-    return (int(fields[13]) + int(fields[14])) / _TICK
+    fields = _stat(pid)
+    return (int(fields[13]) + int(fields[14])) / _TICK if fields else 0.0
 
 
 def _cpu() -> float:
