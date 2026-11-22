@@ -293,7 +293,7 @@ def pytest_runtest_call(item):
     torch = sys.modules.get("torch")
     was = torch is not None and torch.cuda.is_initialized()
     if torch is not None:
-        lazy_init = torch.cuda._lazy_init
+        lazy_init, initialized = torch.cuda._lazy_init, torch.cuda.is_initialized  # the real ones: a test may patch
 
         def refuse():
             raise AssertionError(f"{item.nodeid} initialises CUDA without the gpu mark: mark it @pytest.mark.gpu")
@@ -304,8 +304,9 @@ def pytest_runtest_call(item):
     finally:
         if torch is not None:
             torch.cuda._lazy_init = lazy_init
-    torch = sys.modules.get("torch")
-    if not was and torch is not None and torch.cuda.is_initialized():
+    if torch is None and (torch := sys.modules.get("torch")) is not None:
+        initialized = torch.cuda.is_initialized  # torch imported in the test body: read as the test left it
+    if not was and torch is not None and initialized():
         raise AssertionError(f"{item.nodeid} initialised CUDA without the gpu mark: mark it @pytest.mark.gpu")
     return result
 
