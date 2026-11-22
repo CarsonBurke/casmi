@@ -22642,3 +22642,30 @@ uses a scale-free criterion all the same:
 - Diagnostic read, beside S1: last.pt's EMA against best.pt through the shortlist read and lab.read. No prediction
   on sign, since the ranker refits channel weights and the sum, the selection metric, favours best.pt by
   .005-.009 while bi favours last by .012.
+
+#### Optimiser arms from the modded-nanogpt comparison (lead inbox items 2-5), pre-registration
+All on S1-A's recipe and novel-z splits, with S1-A as the shared control, selected and read as S1 (val_mix_mrr and
+final EMA). Grad clip stays at 1.0 in every S1 and optimiser arm: changing it would confound them against S1-A. The
+outlier-level clip (about 5x the median pre-clip norm) goes to the next new-recipe arm after S1.
+- W2, W8: muon_wd .2 and .8. muon_wd was never retuned after muon_lr fell 4x, so .05 now decays 2.5e-4 per step.
+  Cost about 2 x 12-14 GPU-min on invfast's path.
+  - Read: the per-epoch validation curve (needs the per-epoch EMA evaluations, not just epochs 5/7/final; about
+    +1 GPU-min each), the peak epoch, the peak val_mix_mrr, and whether bi/cross CE still rise after the peak.
+  - Predictions (val_mix_mrr at the peak, against S1-A):
+    - W2: +.005 [-.005, +.012], with the peak one epoch later.
+    - W8: +.003 [-.015, +.015]. Its CE rise is halved or gone, at some risk of underfitting.
+  - Stage-2 np/e180 reads only for an arm at +.005 or more on validation.
+- MP: Muon parity, one bundled arm. Q, K and V are orthogonalised separately (no fused sqrt(3) scale), and the
+  c_proj:c_fc learning-rate ratio goes from .5 to 2. The change goes behind a flag in src/casmi/optim.py,
+  coordinated with maint, default off until the arm reads.
+  - Prediction: +.003 [-.003, +.008] at the peak, reached about an epoch earlier.
+  - Cost about 13 GPU-min.
+- Per-head learnable attention scale: not its own arm. It enters S1-RoPE as a separate factor (applied to the QK
+  logits after QK-norm, initialised at 1), not folded into the mass bias B. The registered mass-RoPE read then
+  compares RoPE+scale against S1-A, and the scale alone is attributed only if RoPE wins.
+  - Prediction for the scale's share: +0 to +.005.
+- Scale grid (item 3): no arm. The bi CE over scale x {.5 .. 2} comes free in every S1 evaluation. Fund an
+  own-group log_scale arm only if CE at the fitted scale beats the learned scale by .02 or more at the epoch-1 or
+  epoch-2 evaluations.
+Order: S1-A, then S1-P and S1-PF (the domain set first, as approved), then W2 and W8, MP, and then the architecture
+pair. If invfast's per-arm cost lets two run per window, W2 and W8 can pair with S1-P/PF.
