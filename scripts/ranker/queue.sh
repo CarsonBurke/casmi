@@ -4,7 +4,7 @@
 # bit for bit).
 # - CPU work (a variant's prep, a CPU arm) goes through the project's admission, scripts/host/cpujob (AGENTS.md):
 #   declared peak and threads, capped with no swap, queued FIFO against the casmi budget. The declarations are the
-#   measured peaks (systemd's memory peak of every earlier run: variant prep 2.9-4.6 GB, CPU arm 2.4-4.4 GB) plus
+#   measured anon peaks (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus
 #   margin; cpujob prints the measured peak beside them.
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard); mlq admits it to the GPU beside up
@@ -39,12 +39,18 @@ run() {
     read -r device wall < <(lab plan "$1" 2>/dev/null | tail -n1)
     [ -n "$wall" ] || { echo "$1: lab.py plan failed (no such arm, or its variant is not prepared)"; return; }
     if [ "$device" != cuda ]; then
-      cpu "fit-$1" 6G 8 fit "$1" > "$LOGS/$1.log" 2>&1
+      cpu "fit-$1" 4G 8 fit "$1" > "$LOGS/$1.log" 2>&1
       echo "$name exit $? $(date +%H:%M)"
       return
     fi
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 3 --time-limit "$((4 * wall))s" -- \
-      bash -c "$(declare -f lab); WHEEL=$WHEEL; cd $PWD; nice -n 19 lab fit $1 > $LOGS/$1.log 2>&1" |
+    # The fit gets a scope of its own, so its casmi.usage record is its alone, in mlq-jobs.slice, which caps every GPU
+    # job's host side together (a scope naming no slice leaves mlqd.service for the uncapped app.slice). MemoryHigh at
+    # 80% of the cap reclaims the matrices' page cache first. The cap: the set ranker's 3.5 GB anon plus margin.
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 3 --time-limit "$((4 * wall))s" \
+      --env "XDG_RUNTIME_DIR=/run/user/$(id -u)" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" -- \
+      systemd-run --user --scope --quiet --slice=mlq-jobs.slice -p MemoryMax=5G -p MemoryHigh=4096M \
+      -p MemorySwapMax=0 -- \
+      bash -c "nice -n 19 uv run --with $WHEEL python scripts/ranker/lab.py fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
     mlq follow "$job" > /dev/null 2>&1
   fi
