@@ -131,4 +131,39 @@ def test_training_learns_a_planted_signal():
     assert s.shape == (2, 16, setrank.LIST) and np.isnan(s[:, :, 40:]).all()
     truth = held.pos.numpy()
     top = np.nanargmax(s[-1], axis=1)
-    assert truth[np.arange(16), top].mean() >= 0.9
+    # chance is 1/40; the planted truths sit in the top 2.5% of feature 0's CDF, inside its top PLE bin with the
+    # highest rivals, so a held list or two goes to a rival (14-16 of 16 over seeds and thread counts)
+    assert truth[np.arange(16), top].mean() >= 0.8
+
+
+def test_weight_decay_is_on_the_linear_weights_only():
+    model = setrank.SetRanker(5, replace(setrank.Net(), layers=2, d=32))
+    decay, rest = setrank.decay_groups(model, 0.05)
+    names = {id(p): n for n, p in model.named_parameters()}
+    got = sorted(names[id(p)] for p in decay["params"])
+    assert got == sorted(n for n, m in model.named_modules() for n in [f"{n}.weight"] if isinstance(m, torch.nn.Linear))
+    assert any(n.startswith("blocks.1.ff") for n in got)  # the transformer's weights decay too
+    assert {"w", "b", "missing", "blocks.0.pair"} <= {names[id(p)] for p in rest["params"]}
+    assert len(decay["params"]) + len(rest["params"]) == len(names)
+
+
+def test_scores_leave_the_model_in_fp32_under_autocast():
+    list_id, formula, key, label, x = fixture(lists=2, size=30)
+    enc = setrank.Encoder(torch.from_numpy(x), 64)
+    u = setrank.encode_rows(enc, x, CPU)
+    li = setrank.build_lists(list_id, formula, key, label, np.ones(len(x)), CPU)
+    model = setrank.SetRanker(x.shape[1], replace(setrank.Net(), d=32)).eval()
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        s = model(setrank.gather(u, li), li.formula, li.key)
+    assert s.dtype == torch.float32
+    finite = s[torch.isfinite(s)]
+    assert len(finite.unique()) == len(finite)  # no bf16 rounding ties
+
+
+def test_key_rr_counts_rival_keys_at_their_best_drawing():
+    s = torch.tensor([[2.0, 0.5, 1.0, 1.0, -1.0, float("-inf")]])
+    key = torch.tensor([[0, 0, 1, 2, 3, -1]])
+    pos = torch.tensor([[False, False, True, False, False, False]])
+    assert torch.allclose(setrank.key_rr(s, key, pos), torch.tensor([1 / 3]))  # key 0 ahead, key 2 tied
+    pos2 = torch.tensor([[True, False, False, False, False, False]])
+    assert torch.allclose(setrank.key_rr(s, key, pos2), torch.tensor([1.0]))

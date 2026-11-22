@@ -29614,3 +29614,90 @@ Registered predictions (+ 2q best-of, before any set-ranker read):
 If n-m1 loses by more than these bands, check before believing it: whether the encoder or attention trains at all
 (n-row against e-m1), the loss scale, and whether the model fits training lists. Underfitting and overfitting have
 different fixes.
+
+### 2026-11-21 · ranker: the set ranker, red-team fixes before its first fit · revision, pre-registration
+
+A red-team read of `setrank.py` and `lab.fit_set` before any fit found one bug that confounds the registered control,
+and design risks. The first n-m1 fit was cancelled at its start, and both arms run on the fixed code.
+- **Weight decay missed the transformer (bug).** `decay_groups` exempted names starting with "b", which caught every
+  `blocks.*` weight. So n-m1's ~393k attention and FFN weights were undecayed, while n-row's whole trunk was decayed.
+  n-m1 minus n-row (prediction 2) would then mix list context with regularisation. Decay is now by module type, on
+  every linear layer's weight and nothing else, with a test listing the names.
+- **Scores in bf16.** The head ran under autocast, so scores were rounded to bf16 and close rivals tied. Measured on
+  e-m1's OOF, that is about 5% of queries with a tie at the truth and +.0002 RR, so negligible. The head now runs in
+  fp32.
+- **Weight tail against 16-list steps.** Fold 0 has 2,235 lists but a Kish ESS of 326 at mean-1 weights. The largest
+  weight is 25.8× the mean, and 1% of the lists carry 19% of the weight, so a handful of lists dominated each step's
+  gradient (LightGBM's gradient is full-batch). Lists are now drawn in proportion to their weight, with replacement,
+  and the loss is unweighted. That is the same objective in expectation at far lower gradient variance.
+- **Guided-trace leak.** Attention could pool the guided-route traces across a formula group (the leak test showed
+  that half the m1 C3 gain is those features). The lead then made e-m1 with the guided features the default and
+  noguide its control (the singleton-family test removed the reason to prefer noguide). So n-m1 and n-row keep the
+  guided features and are read against e-m1, and **n-m1-noguide** against e-m1-noguide checks whether attention
+  draws more from the traces than the GBDT does.
+- **Fit diagnostic.** At each ladder epoch the log carries the training lists' weighted RR. It is a diagnostic only,
+  never a read or a rung selection.
+
+The registered predictions 1–4 stand. Added: n-m1 minus n-m1-noguide on C3 within ±.03 of e-m1 minus e-m1-noguide
+(+.088 np/C3, +.037 pub/C3 at +2q). A larger gap means attention amplifies the trace.
+
+Limits of the read, stated before it:
+- One seed per arm. At n=97, np·non's 95% CI between two GBDT arms is about ±.06, so prediction 2's +.01 cannot be
+  resolved at one seed. n-m1 and n-row share the encoder sample and seed, so their difference is paired. A result
+  inside the CI is reported as unresolved, not as a loss or a win.
+- The GBDT's 800-round rung was chosen on dev, while the set ranker is read at its fixed last epoch. That favours the
+  GBDT slightly.
+- The `+2q~1` (one-drawing) read is biased against a loss that trains each key's best drawing only (117 of 248 np
+  queries have truths with several drawings). Only the best-of read, and the raw score beside it, count.
+- CUDA runs are not bit-reproducible (attention backward, atomic scatters).
+
+### 2026-11-21 · ranker: the guided gain under the lead's three checks; RDKit NP-likeness; a C1 query-level feature · pre-registration and reads
+
+**The guided gain (e-m1@800 minus e-m1-noguide@800), against the lead's three leak paths.** Script:
+`data/tmp/ranker_20261121/diag/guide_routes.py`; read `read_guided_vs_noguide.json`.
+
+(3) **With 2q off**, the gain is larger, not smaller:
+
+| | raw | +2q |
+|---|---|---|
+| np/C3 | +.127 [+.074, +.182] | +.088 [+.047, +.131] |
+| pub/C3 | +.059 [+.037, +.081] | +.037 [+.017, +.057] |
+
+The exposed c2 2q compresses the gain; it does not make it.
+
+(2) **By the truth's generation provenance** (eval_v2g/guided.parquet at the truth's rows). Raw guided gain on C3:
+
+| truth's routes | np/C3 | pub/C3 |
+|---|---|---|
+| not reached | −.014 (n=10) | +.002 (n=195) |
+| 1 | n=5 | −.042 [−.081, −.005] (n=88) |
+| 2–3 | +.122 (n=15) | +.051 [+.015, +.084] (n=113) |
+| 4+ | +.163 [+.094, +.231] (n=67) | +.168 [+.129, +.208] (n=189) |
+
+- The gain also sits where the truth's seed shares its Murcko scaffold (pub +.093, np +.172 raw), and where seed similarity is ≥ .5. The few truths with a seed below .5 lose.
+- So the guided features carry one signal: generation reached the truth by many routes from seeds of its own scaffold.
+- That is the generator-route shortcut by another name. It holds wherever test-time generation is seeded the way dev's was. The cost is truths reached once: pub/C3 at 1 route loses −.042. pub/C1's librival losers (generated, guided rivals over library truths) look like the same mechanism from the other side.
+- Whether it is a leak depends on why the seeds sit next to the truth, which check (1) answers.
+
+(1) **Stage-1 training structures against the C3 truths' metric keys.** Running (a delegated check).
+
+**RDKit NP-likeness in place of COCONUT's (`variant npl --replace`; arms g-m1:npl and g-m1-noguide:npl, against g-m1 and g-m1-noguide).**
+- The store's np_likeness is COCONUT's annotation: NaN on 88% of rows, and cleared on the member copies, where it acts as a second in_coconut flag.
+- RDKit's Ertl score (casmi.studies.prior.np_scores, the np_score_rdkit cache) is defined on 99.97% of rows. It is the same on a member and its cleared copy: the variant leaves it uncleared, checked on X_aug, while in_coconut is still cleared.
+- Prediction:
+  - np·non (np/C3) +.00 to +.02 (a structure score where COCONUT's is absent).
+  - Members within ±.01 (in_coconut still carries the flag).
+  - pub within ±.01.
+  - P(any population beyond ±.02) ≈ .25.
+- Cost: two GPU arms of about 10 min each.
+
+**A C1 query-level feature (lead: a per-query interaction for pub/C1; `variant qlib`; arm g-m1:qlib against g-m1).**
+- The pub/C1 losers are library-member truths beaten by generated, analogue-similar rivals.
+- lib_sim_max and lib_frag_max are set on library members only (2% of rows), so a generated rival's row cannot read how strong the query's library evidence is.
+- q_lib_sim and q_lib_frag are the query's best library spectral match, on every row: over the full list for scoring, and over the held-filtered list for training (83,819 rows differ).
+- They are read raw, as query-level columns. The relativisations of a per-query constant are constant, so `lab.context` drops them.
+- They separate the classes: the query mean is .69 on pub/C1 and .78 on np/C1, against .44–.53 on C2 and C3.
+- Prediction:
+  - pub/C1 +.01 to +.03. P(≥ +.015) ≈ .4.
+  - C2 and C3 within ±.01.
+  - e180 within ±.005.

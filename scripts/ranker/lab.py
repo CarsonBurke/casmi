@@ -139,16 +139,19 @@ VARIANTS = LAB / "variants"
 CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
 
 
-def context(block: pl.DataFrame, cols: list[str]) -> np.ndarray:
+def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = frozenset()) -> np.ndarray:
     """The six features stage 2 derives for each of its model scores (`casmi.rank.feature_exprs`: raw, gap to the
     query's best, within-query percentile, gap to the formula's best, the formula's best against the query's, the
-    formula's mean), for score columns `cols` of `block` (whole queries); missing stays missing."""
+    formula's mean), for score columns `cols` of `block` (whole queries); missing stays missing. A `query_level`
+    column (one value per query) is read raw alone, as stage 2 reads its query scores: its relativisations are
+    constant."""
     exprs = []
     for c in cols:
         x = pl.col(c).cast(pl.Float64).fill_nan(None)
-        exprs += [x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
-                  x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
-                  x.mean().over("qid", "formula")]
+        exprs += [x] if c in query_level else [
+            x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
+            x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
+            x.mean().over("qid", "formula")]
     return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
 
 
@@ -189,6 +192,11 @@ def replaced(cands: pl.DataFrame, path: Path, columns: list[str] | None, feature
     return joined.with_columns(pl.col(c).cast(cands.schema[n]).alias(n) for c, n in zip(cols, names, strict=True)).drop(cols)
 
 
+def per_query_constant(table: pl.DataFrame, column: str) -> bool:
+    """Whether `column` holds one value (missing included) per query of `table`."""
+    return table.group_by("qid").agg(pl.col(column).n_unique()).get_column(column).max() == 1
+
+
 def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path | None = None,
          extra_train: Path | None = None, columns: list[str] | None = None, replace_native: bool = False) -> None:
     """Feature matrices (scoring rows: every shortlist row; training rows: the held-row-filtered list, whose
@@ -198,8 +206,9 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     A variant (the release train's integration read, new-lines.md "Release train") is the same over other inputs,
     written to VARIANTS/<variant>: `neighbour` a replacement neighbour-analog table (`readout.candidates`); `extra` a
     component's per-candidate scores (`with_extra`; strict on bench v3 dev: out of fold for the query, under stage 2's
-    guards), each column adding the six `context` features, computed per table exactly as stage 2's own scores are
-    (over the full list for scoring rows, the held-filtered list for training rows); `extra_train` the component's
+    guards), each column adding the six `context` features (a query-level column: its raw value alone), computed per
+    table exactly as stage 2's own scores are (over the full list for scoring rows, the held-filtered list for
+    training rows); `extra_train` the component's
     training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`); `columns`
     the subset of the component's score columns to add (all by default). With `replace_native` the component's columns
     instead overwrite the native scores of the same names (`replaced`: a retrained or re-conditioned model in place of
@@ -229,11 +238,15 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         cands, extra_cols = with_extra(cands, extra, variant, columns)
         train_cands = (cands if extra_train is None
                        else with_extra(cands.drop(extra_cols), extra_train, variant, columns)[0])
-    all_names = names + [f"{c}{s}" for c in extra_cols for s in CONTEXT]
+    # (constant in each table it is read from: the full lists, and the held-filtered lists of the training rows)
+    trained = train_cands.filter(~pl.Series(held))
+    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(trained, c))
+    del trained
+    all_names = names + [f"{c}{s}" for c in extra_cols for s in ([""] if c in query_level else CONTEXT)]
 
     def blocks(table: pl.DataFrame, select: np.ndarray | None = None):
         for rows, block, m in rank.feature_blocks(table, names, select):
-            yield rows, block, m, (context(block, extra_cols) if extra_cols else None)
+            yield rows, block, m, (context(block, extra_cols, query_level) if extra_cols else None)
 
     def write(path: Path, table: pl.DataFrame) -> int:
         x = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=(table.height, len(all_names)))
@@ -285,7 +298,8 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
                  .agg(rows=pl.col(replaced_cols[0]).is_not_null().mean(),
                       truths=pl.col(replaced_cols[0]).filter("is_true").is_not_null().mean()))
             cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
-        rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols, "coverage": cov,
+        rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols,
+               "query_level_columns": sorted(query_level), "coverage": cov,
                "replaced_columns": replaced_cols,
                "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
                           for k, v in spec.items() if v is not None},
@@ -513,11 +527,12 @@ ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
 # The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
 # against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
 # (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
-# Both without the guided-trace features (lead: noguide ships until they are leak-free; attention could pool a trace
-# across a formula group), so the GBDT reference is e-m1-noguide.
-ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide"),
-         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide",
-                      net={"layers": 0})}
+# With the guided-trace features (lead: e-m1 with them is the default, noguide its control), read against e-m1;
+# n-m1-noguide against e-m1-noguide checks that attention does not pool a guided trace across a formula group into
+# more than the GBDT draws from it.
+ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
+         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0}),
+         "n-m1-noguide": Arm(folds="family", pools=E180, wscale="mean1", learner="set", features="noguide")}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:

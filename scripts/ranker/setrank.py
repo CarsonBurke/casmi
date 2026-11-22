@@ -52,8 +52,8 @@ class Net:
     ffn: int = 4  # FFN width multiple
     dropout: float = 0.1
     lr: float = 1e-3
-    wd: float = 0.05  # AdamW's decoupled weight decay (not on embeddings, norms, biases)
-    batch: int = 16  # lists per step
+    wd: float = 0.05  # AdamW's decoupled weight decay, on the linear layers' weights (`decay_groups`)
+    batch: int = 16  # lists per step, drawn in proportion to their weight
     warmup: float = 0.05  # share of steps with a linear warmup; cosine to zero after
     seed: int = 0
 
@@ -191,27 +191,43 @@ class SetRanker(nn.Module):
             same_k = (key[:, :, None] == key[:, None, :]).to(h.dtype)
             for blk in self.blocks:
                 h = blk(h, same_f, same_k, pad)
-        return self.head(h).squeeze(-1).float().masked_fill(pad, float("-inf"))
+        with torch.autocast(u.device.type, enabled=False):  # scores in fp32: bf16 would tie close rivals
+            return self.head(h.float()).squeeze(-1).masked_fill(pad, float("-inf"))
 
 
-def key_softmax_loss(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """The mean over lists of weight x -log P(a true key), P the softmax over the list's keys of each key's best drawing's
-    score (`s` (lists, LIST), padding -inf; `key` dense per list, padding -1; `pos` per slot, the key's truth)."""
+def key_scores(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per list and key code, the key's best drawing's score (absent codes -inf) and whether the key is true (`s`
+    (lists, LIST), padding -inf; `key` dense per list, padding -1; `pos` per slot, the key's truth)."""
     k = key.long().clamp(min=0)
     ks = torch.full_like(s, float("-inf")).scatter_reduce(1, k, s, "amax", include_self=True)
     kp = torch.zeros_like(s).scatter_reduce(1, k, (pos & (key >= 0)).float(), "amax", include_self=True) > 0
+    return ks, kp
+
+
+def key_softmax_loss(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """The mean over lists of weight x -log P(a true key), P the softmax over the list's keys of their `key_scores`."""
+    ks, kp = key_scores(s, key, pos)
     loss = torch.logsumexp(ks, 1) - torch.logsumexp(ks.masked_fill(~kp, float("-inf")), 1)
     return (weight * loss).mean()
+
+
+def key_rr(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
+    """Per list, the reciprocal rank of its best true key among its keys (ties against it count as ahead)."""
+    ks, kp = key_scores(s, key, pos)
+    best = ks.masked_fill(~kp, float("-inf")).amax(1, keepdim=True)
+    return 1.0 / ((ks >= best) & ~kp).sum(1).add(1).float()
 
 
 # ---------------------------------------------------------------------------------------------------- training
 
 
 def decay_groups(model: nn.Module, wd: float) -> list[dict]:
-    decay, rest = [], []
-    for name, p in model.named_parameters():
-        (decay if p.ndim == 2 and "pair" not in name and not name.startswith(("missing", "b")) else rest).append(p)
-    return [{"params": decay, "weight_decay": wd}, {"params": rest, "weight_decay": 0.0}]
+    """AdamW groups: decay on the linear layers' weights; none on the feature embeddings, missing vectors, pair
+    biases, norms and biases."""
+    decay = {id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)}
+    params = list(model.parameters())
+    return [{"params": [p for p in params if id(p) in decay], "weight_decay": wd},
+            {"params": [p for p in params if id(p) not in decay], "weight_decay": 0.0}]
 
 
 def gather(u: torch.Tensor, lists: Lists) -> torch.Tensor:
@@ -230,7 +246,10 @@ def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Ten
     opt = torch.optim.AdamW(decay_groups(model, net.wd), lr=net.lr, betas=(0.9, 0.98), fused=cuda)
     keep = torch.nonzero(train.pos.any(1) & (train.weight > 0)).squeeze(1)  # a list without a true key: no signal
     train = train.take(keep)
-    train.weight = train.weight / train.weight.mean()  # mean 1: the step size does not depend on the weights' scale
+    # lists are drawn in proportion to their weight (with replacement) and the loss is unweighted: the weighted
+    # objective's expectation at a fraction of its gradient variance (a few lists hold much of the weight)
+    draw = train.weight / train.weight.sum()
+    ones = torch.ones(net.batch, device=dev)
     per_epoch = len(train) // net.batch
     total = per_epoch * net.epochs
     warm = max(1, int(net.warmup * total))
@@ -245,32 +264,36 @@ def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Ten
     if compile:
         objective = torch.compile(objective, dynamic=False)
 
-    def scores() -> np.ndarray:
+    def scores(u: torch.Tensor, lists: Lists) -> torch.Tensor:
         model.eval()
-        out = torch.empty((len(score), LIST), device=dev)
+        out = torch.empty((len(lists), LIST), device=dev)
         with torch.no_grad(), torch.autocast(dev.type, dtype=torch.bfloat16, enabled=cuda):
-            for s in range(0, len(score), 64):
-                part = score.take(torch.arange(s, min(s + 64, len(score)), device=dev))
-                out[s:s + len(part)] = model(gather(u_score, part), part.formula, part.key)
+            for s in range(0, len(lists), 64):
+                part = lists.take(torch.arange(s, min(s + 64, len(lists)), device=dev))
+                out[s:s + len(part)] = model(gather(u, part), part.formula, part.key)
         model.train()
-        return torch.where(score.index >= 0, out, torch.nan).cpu().numpy()
+        return out
 
     gen = torch.Generator(device=dev).manual_seed(net.seed)
     kept, t0, losses = [], time.time(), torch.zeros((), device=dev)
     for epoch in range(1, net.epochs + 1):
-        order = torch.randperm(len(train), device=dev, generator=gen)[:per_epoch * net.batch].view(per_epoch, net.batch)
+        order = torch.multinomial(draw, per_epoch * net.batch, replacement=True, generator=gen).view(per_epoch, net.batch)
         losses.zero_()
         for i in range(per_epoch):
             b = train.take(order[i])
-            loss = objective(gather(u_train, b), b.formula, b.key, b.pos, b.weight)
+            loss = objective(gather(u_train, b), b.formula, b.key, b.pos, ones)
             loss.backward()
             losses += loss.detach()
             opt.step()
             opt.zero_grad(set_to_none=True)
             sched.step()
         if epoch in ladder:
-            kept.append(scores())
-            progress(f"epoch {epoch}: train loss {losses.item() / per_epoch:.4f} ({time.time() - t0:.0f}s)")
+            held = scores(u_score, score)
+            kept.append(torch.where(score.index >= 0, held, torch.nan).cpu().numpy())
+            # the fit to the training lists (weighted mean RR over keys): a diagnostic, never a read or a selection
+            fit = (key_rr(scores(u_train, train), train.key, train.pos) * draw).sum().item()
+            progress(f"epoch {epoch}: train loss {losses.item() / per_epoch:.4f}, train RR {fit:.3f} "
+                     f"({time.time() - t0:.0f}s)")
     return np.stack(kept), model
 
 
