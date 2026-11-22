@@ -205,7 +205,7 @@ def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 25
     out.mkdir(parents=True, exist_ok=True)
     lengths = {g: [] for g in GROUPS if g is not None}
     chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
-    with contextlib.ExitStack() as stack, mp.Pool(workers) as pool:
+    with contextlib.ExitStack() as stack, mp.get_context("forkserver").Pool(workers) as pool:
         tmp = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name in COLUMNS}
         for values, lens in tqdm(pool.imap(_record_columns, chunks), total=len(chunks), desc=f"molstore {out.name}"):
             for name, f in tmp.items():

@@ -425,11 +425,12 @@ def _keys(smiles: list[str]) -> list[str | None]:
 def own_structures(queries: pl.DataFrame, structures: pl.DataFrame, workers: int) -> pl.DataFrame:
     """(qid, mol_id): the library structures that are a query's own, by its `key` or, among the structures of
     its formula, by the tautomer-canonical `metric_key` (the guard of `casmi.studies.mmp_reach`)."""
+    import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     by_key = queries.select("qid", "key").join(structures.select("mol_id", "key"), on="key").select("qid", "mol_id")
     same = structures.join(queries.select("formula").unique(), on="formula", how="semi").select("mol_id", "formula", "smiles")
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         chunks = [same["smiles"].to_list()[i:i + 512] for i in range(0, same.height, 512)]
         lib_keys = [k for part in pool.map(_keys, chunks) for k in part]
         chunks = [queries["smiles"].to_list()[i:i + 512] for i in range(0, queries.height, 512)]

@@ -850,11 +850,14 @@ def count_lattice(store_dir: Path, spectra_dir: Path, keys: np.ndarray, sample: 
     """Every (row, spectrum) of `keys` (sorted: a molecule's spectra, and a formula's molecules, adjacent): its
     lattice rows, selected plus at most `sample` sampled (the shapes' `lattice_sample`), over `workers` processes
     (int32, key order)."""
+    import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     parts = [keys[a : a + chunk] for a in range(0, len(keys), chunk)]
     out = []
-    with ProcessPoolExecutor(workers, initializer=_lattice_init, initargs=(str(store_dir), str(spectra_dir), sample)) as ex:
+    # forkserver, not fork: the caller holds polars' and torch's thread pools, and a fork beside a thread holding a
+    # lock deadlocks the child.
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver"), initializer=_lattice_init, initargs=(str(store_dir), str(spectra_dir), sample)) as ex:
         for i, n in enumerate(ex.map(_lattice_chunk, parts)):
             out.append(n)
             if i % 50 == 0:

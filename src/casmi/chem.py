@@ -731,7 +731,7 @@ def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) 
     if workers <= 1 or len(smiles) <= chunk:
         return _morgan_chunk(smiles)
     parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]
-    with ProcessPoolExecutor(workers) as ex:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as ex:
         return np.concatenate(list(ex.map(_morgan_chunk, parts)))
 
 
