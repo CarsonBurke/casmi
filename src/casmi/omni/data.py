@@ -940,138 +940,15 @@ def fresh(nbytes: int) -> np.ndarray:
     return np.zeros(nbytes, np.uint8)
 
 
-PACK_THREADS = 8  # the build's concurrent reads: the host rule's worker cap (common.md a694b98), not kpack's 16
-
-
-class StepPack:
-    """A run's records in the order its steps read them (`train.pack`): step s's distinct store rows, ascending, are
-    the pack's rows off[s]:off[s + 1], each byte for byte the store's record (rows a later step reads again are
-    packed again). A step then reads one range a column, where the store's own order costs it one a record: m1's
-    steps read 483 records over ~5,400 scattered ranges, each a cold 128 KiB zstd extent, and six loader workers
-    left the GPU idle (job 22567, ABLATIONS 2026-11-21). pack.json records the plan digests and the store rows id it
-    was built for, and the run checks both (`check`)."""
-
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.store = PackedStore(self.path / "packed")
-        self.off, self.rows = np.load(self.path / "off.npy"), np.load(self.path / "rows.npy")
-        self.info = json.loads((self.path / "pack.json").read_text())
-
-    @classmethod
-    def build(cls, out: Path, store: PackedStore, rows: list[np.ndarray], info: dict, log=None) -> StepPack:
-        """The pack at `out` (which must not exist) of `rows` (step s's distinct rows of `store`, ascending), with
-        `info` (what `check` compares; the build's tallies are added). Gathered as the store reads fastest: every
-        record once a copy, in ascending row order (`kpack.append_store`: one sweep of each column file; the
-        store's formulas are already in mass order and its pair codes come out the same, so each is byte for byte
-        the store's), then put in step order (`kpack.permute_store`: an external sort, sequential reads and writes).
-        Gathered in step order directly, each block of the gather is a step's scattered rows, the reads the pack
-        exists to avoid: m1's first pack read 149 GB from disk for its 36 GB. Built beside (`.partial`), synced,
-        renamed."""
-        import os
-        import shutil
-
-        from casmi.e2s.kpack import append_store, pack_store, permute_store
-
-        t0 = time.monotonic()
-        out = Path(out)
-        if out.exists():
-            raise ValueError(f"{out} exists: a step pack is built once per plan")
-        part = out.with_name(out.name + ".partial")
-        shutil.rmtree(part, ignore_errors=True)
-        part.mkdir(parents=True)
-        flat = (np.concatenate(rows) if rows else np.zeros(0, np.int64)).astype(np.int64)
-        by_row = np.argsort(flat, kind="stable")
-        pack_store([], part / "sorted")
-        tally = {"gather": {}, "permute": {}}
-        append_store(part / "sorted", store, flat[by_row], threads=PACK_THREADS, log=tally["gather"].update)
-        to_step = np.empty(len(flat), np.int64)
-        to_step[by_row] = np.arange(len(flat))  # step order's record j is the sorted store's record to_step[j]
-        permute_store(part / "sorted", part / "packed", to_step, threads=PACK_THREADS, log=tally["permute"].update)
-        shutil.rmtree(part / "sorted")
-        np.save(part / "off.npy", np.r_[0, np.cumsum([len(r) for r in rows])].astype(np.int64))
-        np.save(part / "rows.npy", flat)
-        info = info | {"records": len(flat), "build": tally | {"seconds": time.monotonic() - t0}}
-        (part / "pack.json").write_text(json.dumps(info, indent=1, default=float) + "\n")
-        for f in ("off.npy", "rows.npy", "pack.json"):
-            with open(part / f, "rb") as h:
-                os.fsync(h.fileno())
-        part.rename(out)
-        fd = os.open(out.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if log is not None:
-            log(info)
-        return cls(out)
-
-    def check(self, digests: list, rows_id: str | None, store: Path, steps: int) -> None:
-        """Refuses the pack unless it was built for these plan digests, of the store at `store` with this rows id,
-        over `steps` steps at least."""
-        want = {"digests": list(digests), "rows_id": rows_id, "store": str(Path(store).resolve())}
-        have = {k: self.info.get(k) for k in want}
-        if have != want:
-            raise ValueError(f"{self.path} was packed for {have}, not this run's {want}: rebuild it (`train pack`)")
-        if len(self.off) - 1 < steps:
-            raise ValueError(f"{self.path} packs {len(self.off) - 1} steps, the run takes {steps}")
-
-    def of(self, step: int, rows: np.ndarray) -> np.ndarray:
-        """Step `step`'s store rows `rows` as the pack's rows."""
-        a, b = int(self.off[step]), int(self.off[step + 1])
-        held = self.rows[a:b]
-        at = np.searchsorted(held, rows)
-        if len(rows) and ((at >= len(held)).any() or (held[np.minimum(at, len(held) - 1)] != rows).any()):
-            raise ValueError(f"step {step} reads a row its pack ({self.path}) does not hold")
-        return a + at
-
-
-def step_rows(plan, collates: list[OmniCollator], start: int, stop: int, with_rank: bool) -> list[np.ndarray]:
-    """Steps [start, stop)'s distinct store rows each, ascending: what `StepPack` packs (`collates`: the phase's
-    collators, its shapes')."""
-    batches = OmniStepBatches(plan, collates, start, stop, with_rank)
-    out = []
-    for s in range(start, stop):
-        b, step = batches.step(s)
-        out.append(np.unique(collates[b].instances(*step)[0]))
-    return out
-
-
-class PackRows:
-    """A `RaggedCollator` over a `StepPack`'s store, called with the training store's rows: each call's molecules
-    read as the pack's rows of the step last set (`step`). The batch it writes is the store's, byte for byte: the
-    records are, and the buffer holds batch positions, never rows."""
-
-    def __init__(self, base: RaggedCollator, pack: StepPack):
-        self.base, self.pack, self.step = base, pack, -1
-
-    def __getattr__(self, name):  # the base's layout, views and sizes (never `base` itself: unpickling asks first)
-        if name in ("base", "pack", "step"):
-            raise AttributeError(name)
-        return getattr(self.base, name)
-
-    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
-        return self.base(self.pack.of(self.step, np.asarray(i_mol, np.int64)), i_spec, out)
-
-    def read_ahead(self, i_mol: np.ndarray, i_spec: np.ndarray) -> None:
-        self.base.read_ahead(self.pack.of(self.step, np.asarray(i_mol, np.int64)), i_spec)
-
-
 class OmniCollator:
     """A step's NLL batch and stream-B batch -> one `OmniShape` buffer (module docstring). Stream B is rung 1's rank
     batch (a tuple, `KCollator`'s) or a `UnitStream` batch. `prior`: per store row (class, literature count), for
-    shapes with prior inputs. `pack`: the run's `StepPack`, which records are read from (rows stay the store's
-    everywhere else); each step is set before it is read (`at`: `OmniStepBatches.step`, and a call with its step)."""
+    shapes with prior inputs."""
 
     def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: OmniShape, g: Groups,
                  lists: Lists | None = None, prior: tuple[np.ndarray, np.ndarray] | None = None,
-                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, acquire=None,
-                 pack: StepPack | None = None):
-        if pack is not None and shape.lattice:
-            raise ValueError("lattice rows read the store's records by row: a step pack does not serve them")
-        self.k = KCollator(store if pack is None else pack.store, spectra, shape, g)
-        if pack is not None:
-            self.k.base = PackRows(self.k.base, pack)
-        self.pack = pack
+                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, acquire=None):
+        self.k = KCollator(store, spectra, shape, g)
         self.acquire = acquire  # `casmi.omni.acquire.Acquire`: each step's spectra read as another acquisition
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
         self.nbytes = self.base.nbytes
@@ -1085,11 +962,6 @@ class OmniCollator:
         # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer (an augmented one rewrites its peaks).
         self.extras = acquire is not None or bool(set(self.base.layout) - set(ktrain.KShape(**{
             f: getattr(shape, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]))
-
-    def at(self, step: int) -> None:
-        """The step the next reads are of (the pack's rows are per step); nothing without a pack."""
-        if self.pack is not None:
-            self.base.step = step
 
     def instances(self, nll: tuple, units=None) -> tuple[np.ndarray, np.ndarray]:
         """The step's instances (store rows, spectra), as collating it reads them (`KCollator.instances`; a
@@ -1110,8 +982,6 @@ class OmniCollator:
         lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`), but for rung 1's
         own batches (`KCollator`'s, byte for byte)."""
         sh = self.shape
-        if step >= 0:
-            self.at(step)
         if self.acquire is not None and sh.lattice:
             raise ValueError("lattice rows read the pack's peaks: an acquisition variant would contradict them")
         if out is None and (self.extras or isinstance(units, UnitStream)):
@@ -1492,15 +1362,10 @@ class OmniStepBatches(StepBatches):
     """`ktrain.StepBatches` (its order and read-ahead) with each step's index handed to its collation (the dropout
     bits' and the acquisition variants' generator)."""
 
-    def step(self, s: int) -> tuple[int, tuple]:
-        b, batches = super().step(s)
-        self.collates[b].at(s)  # before its read-ahead: a step pack's rows are the step's
-        return b, batches
-
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches, step=s)
 
 
-__all__ = ["Lists", "OmniCollator", "OmniPlan", "OmniStepBatches", "PackRows", "StepPack", "step_rows", "Stream", "UnitConfig", "UnitStream", "build_plan",
+__all__ = ["Lists", "OmniCollator", "OmniPlan", "OmniStepBatches", "Stream", "UnitConfig", "UnitStream", "build_plan",
            "store_peak_counts", "eligible", "list_keys", "omni_universe", "pack_units", "unit_epoch", "unit_instances",
            "write_slots"]

@@ -271,9 +271,6 @@ class OConfig(KConfig):
     # (`edges_dir`) for the kinetics emission, kgroups' own (`groups`/edges.npz) for the pair one. A previous
     # prepare's output is a valid base for a store that keeps its rows (kgroups `--all-eligible` appends its lists).
     edges_base: str = ""
-    # The run's step pack (`odata.StepPack`, the `pack` stage builds it): its records in the order its steps read
-    # them, which training then reads in place of the store's. Empty: the store, record by record.
-    step_pack: str = ""
     # What `prepare` counts of the group units: "universe", every list row against every spectrum of each eligible
     # member (any run on these lists); "plan", only the instances of the units this run's unit epochs draw (a run
     # given `unit_epochs`, whose units do not depend on the counted edges). A run reading an instance the count lacks
@@ -1386,7 +1383,6 @@ class Inputs:
     s1_held: np.ndarray | None = None
     # The acquisition augmentation (`OConfig.acquire`): training collates apply it; the reads read as recorded.
     acquire: Acquire | None = None
-    pack: odata.StepPack | None = None  # `OConfig.step_pack`, checked against this plan and store
 
     @property
     def reads(self) -> Groups:
@@ -1394,7 +1390,7 @@ class Inputs:
 
 
 def plan_digests(info: dict) -> tuple:
-    """What identifies a plan's streams (its info's digests): a resumed run, or a step pack, must see the same."""
+    """What identifies a plan's streams (its info's digests): a resumed run must see the same."""
     return info["nll"]["digest"], info.get("rank", {}).get("digest"), info.get("units", {}).get("digest")
 
 
@@ -1437,11 +1433,6 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
         plan = cache.load_plan()
         log(f"startup plan cache: {cache.path.name}, load {time.perf_counter() - start:.3f}s")
     cfg = cfg.sized(plan)
-    pack = None
-    if cfg.step_pack:
-        pack = odata.StepPack(Path(cfg.step_pack))
-        pack.check(plan_digests(plan.info), rows_id(groups / "packed"), groups / "packed", cfg.steps)
-        log(f"step pack: {cfg.step_pack}, {len(pack.rows)} records over {len(pack.off) - 1} steps")
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
@@ -1451,13 +1442,12 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
         acquire = Acquire.load(Path(cfg.acquire), groups / "spectra", cfg.acquire_target or None,
                                broad=cfg.acquire_broad, seed=cfg.seed)
         log(f"acquire: {cfg.acquire}, target {cfg.acquire_target or 'training'}, prior {json.dumps(acquire.prior.summary())}")
-    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire,
-                  pack)
+    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire)
 
 
 def training_collates(inp: Inputs, shapes) -> list[odata.OmniCollator]:
     return [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists, raw_peaks=inp.raw_peaks,
-                               dropout=inp.cfg.cond_dropout, seed=inp.cfg.seed, acquire=inp.acquire, pack=inp.pack)
+                               dropout=inp.cfg.cond_dropout, seed=inp.cfg.seed, acquire=inp.acquire)
             for sh in shapes]
 
 
@@ -2884,34 +2874,6 @@ def prepare_read_edges(cfg: OConfig, log=print) -> None:
            sel / "packed", log)
 
 
-def pack(cfg: OConfig, log=print) -> None:
-    """The run's step pack (`odata.StepPack`) at `step_pack`: every phase's steps' distinct store rows
-    (`odata.step_rows`), gathered in step order, recorded with the plan digests and store rows id `inputs` checks."""
-    t0 = time.monotonic()
-    if not cfg.step_pack:
-        raise ValueError("the pack stage writes --step-pack: give its directory")
-    if cfg.lattice:
-        raise ValueError("lattice rows read the store's records by row: a step pack does not serve them")
-    groups = Path(cfg.groups)
-    inp = inputs(replace(cfg, step_pack=""), log)
-    plan, run = inp.plan, inp.cfg
-    rows = []
-    for _, start, stop, with_rank in startup.phases(run):
-        if stop > start:
-            shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
-            rows += odata.step_rows(plan, [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists,
-                                                              raw_peaks=inp.raw_peaks) for sh in shapes],
-                                    start, stop, with_rank)
-    n = sum(len(r) for r in rows)
-    log(f"step pack: {n} records over {len(rows)} steps ({len(np.unique(np.concatenate(rows)))} distinct), listed "
-        f"in {time.monotonic() - t0:.0f} s")
-    odata.StepPack.build(Path(cfg.step_pack), inp.store, rows,
-                         {"digests": list(plan_digests(plan.info)), "rows_id": rows_id(groups / "packed"),
-                          "store": str((groups / "packed").resolve()), "steps": run.steps,
-                          "seconds_listing": time.monotonic() - t0},
-                         log=lambda info: log(json.dumps(info | {"seconds": time.monotonic() - t0}, default=float)))
-
-
 def stale_rows(edges: Path, packed: Path) -> str | None:
     """The rows id of the store at `packed` (`kpack.rows_id`), refusing the edge count `edges` if its .json record
     (`top_up`'s) was counted over this same store under another rows id: keyed by row ids the store has since
@@ -3048,7 +3010,7 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
 def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespace]:
     """The stage and the run's configuration: a ladder preset (`--ladder`), then every flag given explicitly."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "pack", "plan",
+    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan",
                                       "bench", "prime-read-cache", "prepare-startup", "tb"))
     ap.add_argument("--bench-start", type=int, default=0)
     ap.add_argument("--bench-steps", type=int, default=300)
@@ -3111,8 +3073,6 @@ def main() -> None:
                        startup_cache=args.startup_cache)
         if result["status"] == "killed":
             sys.exit(EXIT_KILLED)
-    elif stage == "pack":
-        pack(cfg)
     elif stage == "bench":
         bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
               args.bench_graph_replays)
@@ -3137,7 +3097,7 @@ def main() -> None:
 
 
 __all__ = ["LADDER", "GradCosine", "OConfig", "OmniBoard", "OmniReader", "OmniStep", "Run", "bench", "numeric_leaves",
-           "count_rung", "pack", "parse", "plan_digests", "prepare", "prepare_read_edges", "step_losses", "step_sets",
+           "count_rung", "parse", "plan_digests", "prepare", "prepare_read_edges", "step_losses", "step_sets",
            "train"]
 
 if __name__ == "__main__":
