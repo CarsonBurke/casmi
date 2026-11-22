@@ -351,7 +351,7 @@ def mixture_scores(qid: np.ndarray, score: np.ndarray, novel: np.ndarray, logit_
     finite_s = s[np.isfinite(s)]
     span = float(np.abs(mixed[head]).max(initial=0.0)) + (float(np.abs(finite_s).max(initial=0.0)) if len(finite_s) else 0.0)
     lift = 2 * span + 1
-    return np.where(head, mixed + lift, s - lift)
+    return np.where(head, mixed, s - lift)  # the head's own values: their tie tolerance is theirs (`casmi.metric.place`)
 
 
 def main() -> None:

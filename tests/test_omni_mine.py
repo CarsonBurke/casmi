@@ -304,8 +304,8 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
 def _old_store(store, tmp_path):
     """A store `store` built before group order (rows 0, 1 kgroups'; 2-4 sampled, in the cache's order), with its
     pool, universe, a list, an edge count, a link to kgroups' file, and a table built over it."""
-    from casmi.e2s.ktrain import keys_of
     from casmi.e2s.kpack import pack_store
+    from casmi.e2s.ktrain import keys_of
 
     dest = tmp_path / "kmine"
     pack_store([(store, i) for i in (0, 1, 2, 1, 0)], dest / "packed")
@@ -337,8 +337,8 @@ def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tabl
     its row; each row-keyed file the store holds (pool, universe, list, edge count: keys re-sorted, record naming
     the new rows id) and a table built over it name the same records as before; a link to kgroups' file is not
     written through; store.json records both rows ids. A second reorder changes nothing."""
-    from casmi.e2s.ktrain import keys_of
     from casmi.e2s.kpack import PackedStore, rows_id
+    from casmi.e2s.ktrain import keys_of
     from casmi.omni.mine import reorder
     from casmi.omni.train import stale_rows
 
@@ -369,7 +369,8 @@ def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tabl
     assert tt["row"].to_list() == [0, 4, 2] and atoms(after, tt["row"]) == rec_table
     e = np.load(t / "edges.npz")
     assert e["keys"].tolist() == sorted(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist())
-    assert dict(zip(e["keys"].tolist(), e["edges"].tolist())) == dict(zip(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist(), [10, 12, 14, 15]))
+    assert dict(zip(e["keys"].tolist(), e["edges"].tolist(), strict=True)) == dict(
+        zip(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist(), [10, 12, 14, 15], strict=True))
     assert json.loads((t / "build.json").read_text()) == {"rows": 3, "rows_id": rid}
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
     assert sorted(p.name for p in t.iterdir()) == ["build.json", "edges.npz", "packed", "table.parquet"]

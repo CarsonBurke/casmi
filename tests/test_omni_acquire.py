@@ -42,7 +42,10 @@ def pack(spectra):
 
 def run(v, curve, t, width=0.0, k=10**6, scatter=0.0, key=None, raw=True):
     ns = len(v["s_peaks"])
-    full = lambda x, dt: np.broadcast_to(np.asarray(x, dt), (ns,)).copy()
+
+    def full(x, dt):
+        return np.broadcast_to(np.asarray(x, dt), (ns,)).copy()
+
     key = np.arange(ns, dtype=np.uint64) * np.uint64(7919) if key is None else key
     _apply(v["p_mz"], v["p_w"], v["s_peaks"], v["s_raw_peaks"] if raw else None, ns, curve, GRID, full(t, np.float64),
            full(width, np.float64), full(k, np.int64), full(scatter, np.float64), key, PEAK_POWER, MAX_PEAKS)
@@ -50,7 +53,7 @@ def run(v, curve, t, width=0.0, k=10**6, scatter=0.0, key=None, raw=True):
 
 def slots(v):
     off = np.r_[0, np.cumsum(v["s_peaks"])]
-    return [(v["p_mz"][a:b], v["p_w"][a:b]) for a, b in zip(off[:-1], off[1:])], off[-1]
+    return [(v["p_mz"][a:b], v["p_w"][a:b]) for a, b in zip(off[:-1], off[1:], strict=True)], off[-1]
 
 
 def degraded(m, it, floor=None, cap=None):
@@ -73,12 +76,12 @@ def test_a_hard_floor_or_a_cap_is_degraded_spectra_on_the_packs_peaks_with_its_r
         v, curve = pack(spectra)
         run(v, curve, t=floor or 1e-300, k=cap or 10**6)
         got, total = slots(v)
-        for (m, it), (gm, gw) in zip(spectra, got):
+        for (m, it), (gm, gw) in zip(spectra, got, strict=True):
             wm, ww = degraded(m, it, floor, cap)
             np.testing.assert_array_equal(gm, wm)
             np.testing.assert_allclose(gw, ww, rtol=1e-5)
         assert not v["p_mz"][total:].any() and not v["p_w"][total:].any()
-        for (m, it), r, n in zip(spectra, v["s_raw_peaks"], v["s_peaks"]):
+        for (_, it), r, n in zip(spectra, v["s_raw_peaks"], v["s_peaks"], strict=True):
             # The whole recording's count: the cap's when it bites, else the floor's on the source (the floor is no
             # grid point here, so a tail bin across it counts at its centre: within that bin's peaks).
             whole = (it >= floor).sum() if floor else len(it)
@@ -98,7 +101,7 @@ def test_a_floor_on_the_grid_counts_the_tail_exactly_and_a_store_limit_survives_
     for g in (8, 12, 16):
         v, curve = pack(spectra)
         run(v, curve, t=GRID[g])
-        for (m, it), r in zip(spectra, v["s_raw_peaks"]):
+        for (_, it), r in zip(spectra, v["s_raw_peaks"], strict=True):
             assert r == (it.astype(np.float32) >= np.float32(GRID[g])).sum()
     v, curve = pack(spectra)
     run(v, curve, t=1e-300)  # nothing lost

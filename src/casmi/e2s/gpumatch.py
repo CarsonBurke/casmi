@@ -27,6 +27,7 @@ import torch
 from casmi.batchbuf import TORCH_DTYPES
 from casmi.chem import ELECTRON
 from casmi.cuda_graph import GraphedStep, StaticBatch
+from casmi.e2s.kpack import SIZE_BITS, size_class
 from casmi.forward.data import (
     I_H,
     I_O,
@@ -455,7 +456,10 @@ class RaggedModel(torch.nn.Module):
         super().__init__()
         if getattr(model, "pair_lse_backend", "scatter") != "scatter":
             raise ValueError("ragged batches carry no segment metadata: the model must reduce pairs by scatter")
-        self.model, self.shape, self.hits = model, shape, hits
+        # The window rows enter the compiled graph as a constant: a size class (`kpack.size_class`), so datasets whose
+        # widest windows differ by a little share it. Rows past a window's end match nothing (inert, and `match`'s
+        # edges keep their order); fewer than a window holds would overflow (`hit_overflow`), so never round down.
+        self.model, self.shape, self.hits = model, shape, size_class(hits, SIZE_BITS["hits"])
         self.dtypes = {k: TORCH_DTYPES[np.dtype(d)] for k, (d, _) in shape.batch_shape().fields().items()}
 
     def expanded(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:

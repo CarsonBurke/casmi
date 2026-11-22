@@ -1,0 +1,145 @@
+"""The persistent compile cache's use stamps and LRU prune (`casmi.compile_cache`), on a fake cache directory."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from casmi import compile_cache as cc
+
+
+def put(base: Path, rel: str, size: int, age_h: float) -> Path:
+    """A file of `size` bytes at `base/rel`, and its entry (`cc.entry`) last used `age_h` hours ago."""
+    p = base / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(os.urandom(size))
+    parts = Path(rel).parts
+    top = base.joinpath(*parts[: cc.entry(parts)])
+    t = time.time() - age_h * 3600
+    for q in (p, top):
+        os.utime(q, (t, t))
+    return top
+
+
+@pytest.mark.parametrize(("rel", "want"), [
+    ("fxgraph/ab/fabkey/entry0", "fxgraph/ab/fabkey"),
+    ("triton/0/HASH/kernel.cubin", "triton/0/HASH"),
+    ("aotautograd/akey/entry", "aotautograd/akey"),
+    ("b3/cb3kernel.py", "b3/cb3kernel.py"),
+    ("b3/297b.best_config", "b3/297b.best_config"),
+    ("precompiled_headers/c56.h.gch", "precompiled_headers/c56.h.gch"),
+    ("tmpabc123/x.py", "tmpabc123"),
+    ("locks/c2.lock", None),
+    ("cache/3e47", None),
+    (".pruned", None),
+])
+def test_each_cache_file_belongs_to_the_entry_a_hit_reads(rel, want):
+    parts = Path(rel).parts
+    n = cc.entry(parts)
+    assert (str(Path(*parts[:n])) if n and len(parts) >= n else None) == want
+
+
+def test_prune_deletes_the_least_recently_used_down_to_the_budget_and_spares_recent_use(tmp_path):
+    old = put(tmp_path, "fxgraph/ab/fold/e", 40_000, 100)
+    mid = put(tmp_path, "triton/0/MID/k.cubin", 40_000, 50)
+    new = put(tmp_path, "aotautograd/anew/e", 40_000, 30)
+    recent = put(tmp_path, "b3/crecent.py", 400_000, 2)  # over the budget alone, but used within `keep`
+    lock = tmp_path / "locks" / "x.lock"
+    lock.parent.mkdir()
+    lock.write_text("")
+    os.utime(lock, (0, 0))
+    found = {p for _, _, p in cc.entries(tmp_path)}
+    assert found == {str(p) for p in (old, mid, new, recent)}
+    sizes = {p: b for _, b, p in cc.entries(tmp_path)}
+    budget = sum(sizes.values()) - sizes[str(old)] - 1  # one entry too many: the oldest goes, then the next
+    dry = cc.prune(tmp_path, budget, keep=24 * 3600, dry_run=True)
+    assert dry["deleted"] == 2 and old.exists() and mid.exists()
+    report = cc.prune(tmp_path, budget, keep=24 * 3600)
+    assert report["deleted"] == 2 and not old.exists() and not mid.exists() and new.exists()
+    report = cc.prune(tmp_path, 0, keep=24 * 3600)  # nothing left but recent use stays
+    assert report["deleted"] == 1 and not new.exists() and recent.exists() and lock.exists()
+    assert report["after_gib"] == report["recent_gib"]
+
+
+@pytest.fixture
+def tracked(tmp_path, monkeypatch):
+    """The process's hook (`casmi` installs it on import) pointed at a fake cache under `tmp_path`, its stamps and
+    prune offers fresh."""
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cc, "_stamped", set())
+    monkeypatch.setattr(cc, "_checked", set())
+    offers = []
+    monkeypatch.setattr(cc, "maybe_prune", lambda base=None, every=cc.EVERY: offers.append(base) or False)
+    cc.track()  # idempotent: one hook a process
+    return offers
+
+
+def test_the_root_is_inductors(tmp_path, monkeypatch):
+    from torch._inductor.runtime.cache_dir_utils import cache_dir
+
+    monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
+    monkeypatch.setattr(cc.tempfile, "tempdir", str(tmp_path))
+    cc._default_root.cache_clear()
+    try:
+        want = cc.root()
+        assert str(want) == cache_dir()  # sets the variable, as Inductor does on its first compile
+        assert cc.root() == want
+    finally:
+        cc._default_root.cache_clear()
+
+
+def test_a_use_stamps_its_entry(tmp_path, tracked):
+    """Reading any file of an entry, or listing an entry (a Triton bundle hit, before native code loads its
+    kernels), renews the entry's mtime once a process, so `prune` orders by use; files outside every entry, and
+    outside the cache, are left alone; the first use offers a prune."""
+    entry = put(tmp_path, "fxgraph/ab/fkey/e", 10, 72)
+    kernel = put(tmp_path, "triton/0/HASH/k.cubin", 10, 72)
+    stale = put(tmp_path, "triton/0/OTHER/k", 10, 72)
+    cc._stamped.clear()  # `put`'s own writes were uses
+    before = entry.stat().st_mtime
+    (entry / "e").read_bytes()
+    os.listdir(kernel)
+    assert entry.stat().st_mtime > before + 70 * 3600 and time.time() - kernel.stat().st_mtime < 3600
+    assert time.time() - stale.stat().st_mtime > 70 * 3600
+    assert cc._stamped == {str(entry), str(kernel)} and tracked == [tmp_path]
+
+
+def test_a_housekeeping_failure_never_fails_the_open(tmp_path, monkeypatch, tracked):
+    def broken(*a, **k):
+        raise PermissionError("read-only cache")
+
+    monkeypatch.setattr(cc, "maybe_prune", broken)
+    entry = put(tmp_path, "aotautograd/akey/e", 10, 72)
+    cc._stamped.clear()
+    assert (entry / "e").read_bytes()
+    assert cc._stamped == {str(entry)}
+
+
+def test_prune_spares_an_entry_used_since_its_scan(tmp_path, monkeypatch):
+    old = put(tmp_path, "fxgraph/ab/fold/e", 40_000, 100)
+    used = put(tmp_path, "fxgraph/cd/fused/e", 40_000, 90)
+    scan = cc.entries
+
+    def scan_then_use(base):
+        found = scan(base)
+        os.utime(used)  # a job's hit between the scan and the delete
+        return found
+
+    monkeypatch.setattr(cc, "entries", scan_then_use)
+    report = cc.prune(tmp_path, 0, keep=24 * 3600)
+    assert report["deleted"] == 1 and not old.exists() and used.exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".trash-")]
+
+
+def test_a_prune_starts_once_a_period(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(cc.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    assert cc.maybe_prune(tmp_path, every=3600)
+    assert not cc.maybe_prune(tmp_path, every=3600)
+    t = time.time() - 7200
+    os.utime(tmp_path / cc.STAMP, (t, t))
+    assert cc.maybe_prune(tmp_path, every=3600)
+    assert len(started) == 2 and started[0][-3:] == [cc.__file__, "--root", str(tmp_path)]

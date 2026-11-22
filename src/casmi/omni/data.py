@@ -76,10 +76,12 @@ import polars as pl
 
 from casmi.e2s import ktrain
 from casmi.e2s.kpack import (
+    SIZE_BITS,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
     _copy_rows,
+    canonical,
     first_fit,
     first_unique,
     ranges,
@@ -108,13 +110,6 @@ TRUTH, NEAREST = 0, 1  # `casmi.e2s.kgroups.KINDS`' "truth" and "nearest" (pinne
 MINED = 255  # a mined row's kind where the table gives none
 UNIT_MEMBERS = ("all", "r")
 UNITS = ("rank", "group")
-# Significant binary digits each capacity of a group-unit plan's shapes keeps (`kpack.size_class`, `canonical`):
-# finer where padding costs a step, coarser where it is free or the fitted values scatter across plans. Measured
-# (job 20920, the omni plan's first bucket, each group grown 20%): the instance side (spectra, item rows, peaks,
-# edges) .45 ms a step per 1%, token rows ~.12, chunks ~.1, the rest (molecules, bonds, formulas, the query slots
-# and their peaks) within the noise (+-.1). Fragments and pair codes are no fitted capacity at all (`build_plan`).
-SIZE_BITS = {"mols": 3, "bonds": 3, "formulas": 3, "uspectra": 2, "upeaks": 2, "queries": 2, "units": 3, "spectra": 4,
-             "item_rows": 4, "peaks": 4, "edges": 4, "rows": 3, "chunks": 4}
 
 
 # ------------------------------------------------------------------------------------------------------- lists
@@ -729,19 +724,6 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     q_comb = size_class(int((np.diff(np.r_[0, nll.ends]) + terms).max()), SIZE_BITS["queries"])
     plan = _omni_shapes(plan, query, prior_inputs, drop, 0, q_comb, weighted=lists.weighted)
     return _with_negatives(plan, g, lists)
-
-
-def canonical(sh: OmniShape) -> OmniShape:
-    """`sh` with each capacity a group-unit plan fits rounded up to its size class (`SIZE_BITS`; counts kept the
-    multiples of 64 `from_caps` makes them), so plans whose fits differ by a little lay their steps out in one shape
-    and share its compiled graphs. Not the pair budget (a run's own), nor the token rows and fragment chunks (and the
-    atoms, fragments and pair codes they hold) and queries, which `build_plan` sets per bucket. The steps are packed under the fitted shape and laid out in this one: the
-    batches are the fitted plan's, only their padding grows."""
-    snap = lambda d: size_class(getattr(sh, d), SIZE_BITS[d])  # noqa: E731
-    return replace(sh, units=snap("units"), **{d: -(-snap(d) // 64) * 64 for d in _COUNTS})
-
-
-_COUNTS = ("mols", "bonds", "formulas", "uspectra", "upeaks", "spectra", "item_rows", "peaks", "edges")
 
 
 def _with_negatives(plan: OmniPlan, g: Groups, lists: Lists | None) -> OmniPlan:

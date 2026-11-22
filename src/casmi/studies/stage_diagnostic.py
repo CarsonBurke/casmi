@@ -25,7 +25,7 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.metric import MAX_RANK, expected_rr
+from casmi.metric import MAX_RANK, expected_rr, place_expr
 from casmi.studies.fgate_standalone import CELLS, PROFILE
 from casmi.studies.mmp_reach import _markdown
 from casmi.studies.poe import QUERIES, ROOT
@@ -65,9 +65,10 @@ def positions(rows: pl.DataFrame, scores: list[str]) -> pl.DataFrame:
     for c in scores:
         x = pl.col(c).cast(pl.Float64).fill_nan(None)
         best = x.filter(pl.col("is_true")).max()
+        above, level = place_expr(x, best)
         r = rows.group_by("qid").agg(truths=pl.col("is_true").sum(), best=best,
-                                     better=((x > best) & ~pl.col("is_true")).sum(),
-                                     tied=((x == best) & ~pl.col("is_true")).sum()).filter(pl.col("truths") > 0)
+                                     better=(above & ~pl.col("is_true")).sum(),
+                                     tied=(level & ~pl.col("is_true")).sum()).filter(pl.col("truths") > 0)
         rr = expected_rr(r["better"].to_numpy(), r["tied"].to_numpy())
         scored = pl.col("best").is_not_null()
         out.append(r.select("qid", score=pl.lit(c), rr=pl.when(scored).then(pl.Series(rr)),

@@ -657,7 +657,7 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
     otrain.train(cut)
     killed = json.loads((root / "omni_match_r/result.json").read_text())
     assert killed["status"] == "killed" and killed["step"] == 20
-    otrain.train(dataclasses.replace(cut, kill_nll=1e9, resume=True))
+    otrain.train(dataclasses.replace(cut, kill_nll=1e9, resume=True), defer_read_warmup=True)
     resumed = json.loads((root / "omni_match_r/result.json").read_text())
     assert resumed["status"] == "done" and resumed["matching_weight"] == res["matching_weight"]
     for s in match_reads:

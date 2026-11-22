@@ -428,6 +428,7 @@ def test_omni_loss_is_the_same_in_a_padded_shape(kg):
     """A group-unit plan lays its steps out in size-class shapes (`canonical`), larger than the fitted ones: padding
     is inert, so the loss and its gradient on a batch are the same in a shape with every capacity grown (token rows,
     chunks, units and queries included), to summation order."""
+    from casmi.e2s.kpack import SNAPPED
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
 
@@ -435,7 +436,7 @@ def test_omni_loss_is_the_same_in_a_padded_shape(kg):
     # Q's slots: a spectrum once per query that holds it, so room for every instance's own.
     sh = dataclasses.replace(sh, queries=8, raw_peaks=True, uspectra=sh.spectra,
                              upeaks=sh.spectra * int(np.diff(ps.off).max()))
-    grow = {d: getattr(sh, d) * 3 // 2 + 64 for d in odata._COUNTS}
+    grow = {d: getattr(sh, d) * 3 // 2 + 64 for d in SNAPPED}
     rows, chunks = sh.rows + 3, sh.chunks + 5  # fragments and pair codes as `build_plan` sizes them from these
     big = dataclasses.replace(sh, **grow, rows=rows, atoms=rows * sh.row_len, codes=rows * sh.row_len**2,
                               chunks=chunks, frags=chunks * sh.chunk_len, units=sh.units + 2, queries=sh.queries + 64)
@@ -464,14 +465,15 @@ def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch
     below the fitted plan's (bits past any count: each value its own class); atoms, fragments and pair codes what
     the rows and chunks hold; the pair budget the run's. The steps are the fitted plan's, each collated in its
     shape."""
-    from casmi.e2s.kpack import size_class
+    from casmi.e2s.kpack import SIZE_BITS, SNAPPED, size_class
 
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     cfg = group_cfg(rank_pairs=15_000, unit_epochs=2.0, query=True, read_layout="query", members=3)
-    bits = dict(odata.SIZE_BITS)
+    bits = {d: SIZE_BITS[d] for d in (*SNAPPED, "units", "queries", "rows", "chunks")}  # a plan's (no read's alone)
     plan = odata.build_plan(cfg, g, ct, lists)
-    monkeypatch.setattr(odata, "SIZE_BITS", dict.fromkeys(bits, 63))
+    for d in SIZE_BITS:  # in place: `kpack.canonical` and `build_plan` read the one table
+        monkeypatch.setitem(SIZE_BITS, d, 63)
     fitted = odata.build_plan(cfg, g, ct, lists)
     assert plan.rank.digest() == fitted.rank.digest() and plan.nll.digest() == fitted.nll.digest()
     assert fitted.comb_shapes != plan.comb_shapes
@@ -920,7 +922,8 @@ def test_a_step_pack_collates_every_step_byte_for_byte_as_the_store(kg, units, t
     """A run's step pack (`StepPack`: each step's distinct rows in step order, rows a later step reads packed
     again) collates every step of both phases into the store's buffer, byte for byte, read-ahead included; it is
     refused for another plan or store, and for a step it does not cover, and a row a step does not read is refused."""
-    from casmi.omni.train import phases, plan_digests
+    from casmi.omni.startup import phases
+    from casmi.omni.train import plan_digests
 
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)

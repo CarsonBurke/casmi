@@ -6,6 +6,8 @@ the GPU the table reader against the training reads' own per-query read."""
 from __future__ import annotations
 
 import dataclasses
+import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -78,9 +80,9 @@ def test_read_cells_are_rows_against_their_querys_spectra():
     assert [spectra[int(qq)] for qq in c.query] == [[1, 2], [1, 2], [5]]
 
 
-def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
-    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
-    the layout fitted without a GPU."""
+def toy_tables(toy, tmp_path):  # noqa: F811
+    """Two toy tables (`toy` store): three queries (one longer than a unit's columns), and the later two alone; per
+    table its cells and its (read set, edges, raw peaks), and the config."""
     store, ps, _, _ = toy
     spec = {0: [0, 2], 1: [1], 2: [2, 3]}
     rows = {0: [0, 1], 1: [2, 3, 4, 0, 5, 1, 3, 2, 4, 5], 2: [1]}
@@ -90,14 +92,74 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
     rs = odata.QueryReadSet("table", store, ps, cells, cfg.cands)
     keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
     np.savez(tmp_path / "edges.npz", keys=keys, edges=np.full(len(keys), 3, np.int32))
-    reader = ev.TableReader(cfg, 4, torch.device("cpu"), rs, tmp_path / "edges.npz", None)
-    seen = np.concatenate([rs.cells_of(b)[0] for b in range(len(rs.ends))])
-    assert np.sort(seen).tolist() == list(range(len(cells.cell)))
-    assert len(rs.ends) >= 1 and set(rs.buckets.tolist()) <= set(range(len(reader.shapes)))
-    for b in range(len(rs.ends)):
-        _, pos = rs.cells_of(b)
-        a, e = rs.batch(b)
-        assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * cfg.cands
+    part = odata.QueryCells.of_terms(*(np.array(x, np.int64) for x in zip(*(x for x in terms if x[1] > 0), strict=True)))
+    other = odata.QueryReadSet("part", store, ps, part, cfg.cands)
+    edges = tmp_path / "edges.npz"
+    return cfg, {"table": (cells, (rs, edges, None)), "part": (part, (other, edges, None))}
+
+
+def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
+    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
+    a second table, the first's later queries alone, read beside it under the one shape family; the layout fitted
+    without a GPU."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    assert reader.raw_peaks_of("part") is None
+    (cells, (rs, _, _)), (part, (other, _, _)) = tables["table"], tables["part"]
+    for rs_, ids in ((rs, cells.cell), (other, part.cell)):
+        seen = np.concatenate([rs_.cells_of(b)[0] for b in range(len(rs_.ends))])
+        assert np.sort(seen).tolist() == np.sort(ids).tolist()
+        assert len(rs_.ends) >= 1 and set(rs_.buckets.tolist()) <= set(range(len(reader.shapes)))
+        for b in range(len(rs_.ends)):
+            _, pos = rs_.cells_of(b)
+            a, e = rs_.batch(b)
+            assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * rs_.cands
+
+
+def test_table_reader_lays_the_fitted_batches_out_in_size_classes(toy, tmp_path, monkeypatch):  # noqa: F811
+    """`QueryLayout._fit` packs under the fitted shape and lays the batches out in its size classes
+    (`kpack.canonical`): the batches and their cells are the fitted layout's (bits past any count: each value its
+    own class), each shape's snapped capacities, token rows and chunks a size class at or above the fitted, and
+    each batch in a shape that holds it."""
+    from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, size_class
+
+    cfg, tables = toy_tables(toy, tmp_path)
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    snapped = {n: (rs.ends.copy(), rs.buckets.copy()) for n, (_, (rs, _, _)) in tables.items()}
+    for d in SIZE_BITS:
+        monkeypatch.setitem(SIZE_BITS, d, 63)
+    cfg, tables = toy_tables(toy, tmp_path)
+    fitted = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    monkeypatch.undo()
+    for n, (_, (rs, _, _)) in tables.items():
+        assert snapped[n][0].tolist() == rs.ends.tolist()
+        for b, k in enumerate(snapped[n][1].tolist()):  # raises past any capacity
+            odata.QueryReadCollator(rs.store, rs.spectra, reader.shapes[k], None)(rs, b)
+    top = fitted.shapes[-1]
+    for sh in reader.shapes:
+        for d in (*READ_SNAPPED, "units"):
+            x = getattr(sh, d)
+            assert x >= getattr(top, d) and size_class(x, SIZE_BITS[d]) <= x + 63, (d, x)
+        assert size_class(sh.rows, SIZE_BITS["rows"]) == sh.rows and size_class(sh.chunks, SIZE_BITS["chunks"]) == sh.chunks
+        assert sh.atoms == sh.rows * sh.row_len and sh.queries == fitted.shapes[0].queries
+    assert max(sh.rows for sh in reader.shapes) >= top.rows and max(sh.chunks for sh in reader.shapes) >= top.chunks
+
+
+@pytest.mark.parametrize(("spec", "want"), [
+    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"), False, torch.float16)),  # fp16 by default
+    ("tr=runs/a/ema_1.pt@bf16", ev.Read("tr", Path("runs/a/ema_1.pt"), False, torch.bfloat16)),
+    ("k=kin:runs/k/ema_2.pt@fp16", ev.Read("k", Path("runs/k/ema_2.pt"), True, torch.float16)),
+    ("ref=runs/a/ema_1.pt@fp32", ev.Read("ref", Path("runs/a/ema_1.pt"), False, torch.float32)),
+    ("at=runs/x@2026/ema.pt", ev.Read("at", Path("runs/x@2026/ema.pt"))),
+])
+def test_a_read_spec_names_its_network_kind_and_precision(spec, want):
+    assert ev.Read.parse(spec) == want
+
+
+@pytest.mark.parametrize("spec", ["runs/a/ema_1.pt", "=runs/a.pt", "a=", "a=@fp16"])
+def test_a_malformed_read_spec_is_refused(spec):
+    with pytest.raises(ValueError):
+        ev.Read.parse(spec)
 
 
 def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa: F811
@@ -174,6 +236,26 @@ def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):
         ev.network(tmp_path / "ktrain.pt", None)
 
 
+def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
+    """The network is rebuilt from the configs the checkpoint recorded, no fwd-v2 checkpoint or corpus needed (its
+    run's paths name files that do not exist here), its weights and adduct vocabulary as trained."""
+    from test_omni import KIN
+
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import _omni_record
+
+    names = ("[M+H]+", "[M-H]-")
+    net = OmniModel(OmniConfig(KIN, emission="kinetics", adducts=names, query=True, readout=True))
+    cfg = dataclasses.replace(OConfig(**LADDER["omni"]), ladder="omni", fwd=str(tmp_path / "gone/best.pt"))
+    torch.save({"model": net.state_dict(), "weights": "ema", "step": 7, "config": dataclasses.asdict(cfg),
+                "model_config": dataclasses.asdict(KIN), "omni": _omni_record(net.cfg)}, tmp_path / "ema_7.pt")
+    got_cfg, got, record = ev.network(tmp_path / "ema_7.pt", None)
+    assert got.cfg == net.cfg and got.cfg.adducts == names
+    assert record == {"ckpt": str(tmp_path / "ema_7.pt"), "step": 7, "ladder": "omni"}
+    for (k, a), (k2, b) in zip(net.state_dict().items(), got.state_dict().items(), strict=True):
+        assert k == k2 and torch.equal(a, b)
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
@@ -193,15 +275,15 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     run = otrain.Run(cfg, inp, torch.device("cuda"))
     q = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
     q.graphs(run.net, run.pool)
-    want = q._run_q("s1", q.bf16)["score"]
+    want = q._run_q("s1", q.amp)["score"]
     R, terms = q.n_reads, q.terms.filter(pl.col("read") == 0)  # S1's own read: cell ids cell * R, as the reader's
     cell = terms["cell"].to_numpy()
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
     sel = kdirs[2]
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
-    t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
-    t.graphs(run.net, run.pool)
-    r = t()
+    t = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    t.graphs(run.net, run.pool, q.amp_dtype)
+    r = t("table")
     got = r["score"]
     assert r["over"] == 0 and r["lists"] is None  # no list term in this arm
     ids = np.unique(own.cell)
@@ -246,20 +328,62 @@ def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monke
     assert ev.w1_view(cache)[0]["qid"].to_list() == [2]
 
 
-def test_count_takes_every_instance_its_base_holds(tmp_path):
-    """A table whose instances a base count holds (build.json's edges_base) counts none again: its edges are the
-    base's, aligned to its own keys, at the base's widest window."""
-    from types import SimpleNamespace
+class _Store:
+    """An isomer store's per-row ik14, metric key and SMILES, row r's all `K<r>`."""
 
-    from casmi.omni.evaluate import COUNT_HITS, count
+    def __init__(self, n: int):
+        self.ik14 = np.array([f"K{r:013d}" for r in range(n)], "S14")
 
-    base = tmp_path / "base.npz"
-    np.savez(base, keys=np.array([1, 3, 5, 7, 9]), edges=np.array([10, 30, 50, 70, 90]), widest=np.int64(4),
-             hits=np.int64(COUNT_HITS))
-    res = count(tmp_path, SimpleNamespace(emission="kinetics"), np.array([3, 7, 9]), print, base)
-    z = np.load(tmp_path / "edges.npz")
-    assert z["keys"].tolist() == [3, 7, 9] and z["edges"].tolist() == [30, 70, 90] and int(z["widest"]) == 4
-    assert res["from_base"] == 3 and res["widest"] == 4 and "count" not in res
+    def metric_keys(self, rows):
+        return self.ik14[rows]
+
+    def smiles(self, rows):
+        return [f"C{r}" for r in np.asarray(rows).tolist()]
+
+
+class _Roster:
+    """Two panel queries: one formula of 4 identities (truth row 2), one of 300 (truth row 150)."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self.store = _Store(1000)
+        self.table = pl.DataFrame({"qid": [7, 8], "local": ["0", "1"], "formula": ["C4", "C9"], "pop": ["np", "np"]})
+        self._cat = {7: (np.arange(10, 14), 12), 8: (np.arange(500, 800), 650)}
+        self._ns = SimpleNamespace
+
+    def queries(self, pop):
+        return self.table.filter(pl.col("pop") == pop)
+
+    def catalogue(self, qid, scope):
+        rows, truth = self._cat[qid]
+        return self._ns(rows=rows, is_truth=rows == truth)
+
+
+def _answers(keys):
+    """A panel's input queries 5 and 3: their numbering is neither the roster's qid nor its `local`."""
+    return pl.DataFrame({"qid": pl.Series([5, 3], dtype=pl.UInt32), "key": keys})
+
+
+def test_roster_rows_hold_the_truth_and_a_seeded_sample_of_its_formula():
+    r = _Roster()
+    # Answers list the 300-identity query's truth first: a roster query is its input by its truth's key.
+    t = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
+    a, b = t.filter(pl.col("qid") == 3), t.filter(pl.col("qid") == 5)
+    assert a["roster_qid"].unique().to_list() == [7] and b["roster_qid"].unique().to_list() == [8]
+    assert a["isomer_row"].sort().to_list() == [10, 11, 12, 13]  # fewer than the sample: every identity
+    assert b.height == 128 and b["is_true"].sum() == 1 and b.filter("is_true")["isomer_row"].item() == 650
+    assert b["isomer_row"].is_unique().all() and b["isomer_row"].is_between(500, 799).all()
+    assert b["n_formula"].unique().to_list() == [300] and a["n_formula"].unique().to_list() == [4]
+    again = ev.roster_rows(r, "np", _answers(["K0000000000650", "K0000000000012"]), sample=127)
+    assert again.equals(t)  # the same rows for every scorer
+
+
+@pytest.mark.parametrize("keys", [["K0000000000012", "K0000000000651"],  # a truth that is no answer
+                                  ["K0000000000012", "K0000000000012"]])  # a key two answers share
+def test_roster_rows_refuse_truths_that_do_not_pair_with_the_answers(keys):
+    with pytest.raises(ValueError, match="pair by key|repeat a key"):
+        ev.roster_rows(_Roster(), "np", _answers(keys), sample=127)
 
 
 class _Spectra:
@@ -297,3 +421,13 @@ def test_degraded_raw_counts_are_what_the_acquisition_recorded():
     # A cap is the whole recording: exact. A floor that thins the clipped spectrum makes its count known.
     assert ev.DegradedSpectra(store, cap=64).raw_peaks(ids).tolist() == [4, 0, 64]
     assert ev.DegradedSpectra(store, floor=0.5).raw_peaks(ids)[2] < 512
+
+
+
+def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
+    a = ev.count_basis(tmp_path, ("[M+H]+",))
+    assert ev.count_basis(tmp_path, ("[M+H]+",)) == a and json.loads(json.dumps(a)) == a  # as count.json holds it
+    assert ev.count_basis(tmp_path, ("[M+Na]+",)) != a
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "b"}}')
+    assert ev.count_basis(tmp_path, ("[M+H]+",)) != a

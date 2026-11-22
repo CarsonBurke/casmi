@@ -70,6 +70,8 @@ from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
+    READ_SNAPPED,
+    SIZE_BITS,
     Costs,
     CountCollator,
     CountShape,
@@ -78,10 +80,12 @@ from casmi.e2s.kpack import (
     RaggedCollator,
     RaggedShape,
     _first_fit,
+    canonical,
     first_unique,
     fit_caps,
     pack_instances,
     ranges,
+    size_class,
     within,
 )
 from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
@@ -1213,7 +1217,8 @@ class Reader:
     def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True,
                  edges: tuple[Path, Path] | None = None):
         """`edges`: kgroups' and ksel's counted edges (default prepare's, in their data directories)."""
-        self.cfg, self.g, self.hits, self.device = cfg, g, hits, device
+        # The graphs' match window (`gpumatch.RaggedModel` snaps it to a size class): recorded as the graphs use it.
+        self.cfg, self.g, self.hits, self.device = cfg, g, size_class(hits, SIZE_BITS["hits"]), device
         groups, sel = Path(cfg.groups), Path(cfg.sel)
         kg_edges, s1_edges = edges or (groups / "edges.npz", sel / "edges.npz")
         kg_store, kg_spec = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
@@ -1244,21 +1249,25 @@ class Reader:
                                            np.r_[rs.costs.mol.max(0), rs.costs.spec.max(0), rs.costs.inst.max(0)],
                                            COSTS.index("pairs"), cfg.eval_pairs, cfg.shape_quantile)
                                   for rs in self.sets.values()])
-        self.shape = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
+        # Packed under the fitted shape, laid out in its size classes (`kpack.canonical`), as the per-query reads.
+        fitted = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
         z = np.zeros(0, np.int64)
         need = {}
         for (name, rs), ct in zip(self.sets.items(), (ct_s1, ct_s1, ct_kg), strict=True):
-            rs.ends = pack_instances(rs.costs, self.shape)
+            rs.ends = pack_instances(rs.costs, fitted)
             need[name] = _combined_layout(rs.ends, rs.i_mol, z, z, z, z, z, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
-                                          self.shape.rows)
+                                          fitted.rows)
             assert (need[name][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
-        every = np.concatenate(list(need.values()))
-        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every[:, 1])
+        self.shape = canonical(fitted, READ_SNAPPED)
+        classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
+        every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
+        chunks = bucket_caps(every_class, cfg.read_shapes)
+        bucket = np.searchsorted(chunks, every_class)
         self.shapes = tuple(replace(self.shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+            chunks, (size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"]) for b in range(len(chunks))),
+            strict=True))
         for name, rs in self.sets.items():
-            rs.buckets = np.searchsorted(chunks, need[name][:, 1])
+            rs.buckets = np.searchsorted(chunks, classed[name])
         self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "batches": np.bincount(bucket).tolist(),
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean()),
                        "chunks_one_shape": self.shape.chunks}

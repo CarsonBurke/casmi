@@ -9,10 +9,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import numpy as np
+import polars as pl
 
 from casmi.chem import metric_key
 
 MAX_RANK = 25
+TIE_RTOL = 1e-5  # scores this close, relative to max(1, |truth's score|), are a tie (`place`)
 
 
 def reciprocal_rank(guesses: Sequence[str], answer_key: str, keys: Mapping[str, str | None] | None = None) -> float:
@@ -36,12 +38,36 @@ _H = np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, MAX_RANK + 1))])  # _H[
 
 def expected_rr(better: np.ndarray, tied: np.ndarray) -> np.ndarray:
     """The canonical reciprocal rank of a scored candidate list: E[1/rank, 0 beyond MAX_RANK] when the truth is
-    uniformly placed among `tied` equal negatives after `better` strictly better ones. A submission breaks ties
+    uniformly placed among `tied` negatives level with it (`place`) after `better` ones above it. A submission breaks ties
     by an order unrelated to the truth, so this is what it scores in expectation; 1 / the midrank
     (`casmi.eval.report.true_ranks`), the historical offline definition, understates it when the truth is tied."""
     lo = np.minimum(better, MAX_RANK)
     hi = np.minimum(better + tied + 1, MAX_RANK)
     return (_H[hi] - _H[lo]) / (tied + 1)
+
+
+def place(s: np.ndarray, st: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Masks of the scores `s` that rank above the truth's score `st` (broadcast against `s`) and of those tied
+    with it. A tie is a difference within `TIE_RTOL` x max(1, |st|): a score's last digits come from its reduction
+    order (batch layout, kernel, precision), so a candidate the evidence cannot separate from the truth (no peak
+    tells them apart, only an identical prior) must not be ordered by that noise; expected RR then scores it as
+    the tie it is. An infinite `st` (no scored truth) has no tolerance: only an equal score ties it."""
+    s, st = np.asarray(s, np.float64), np.asarray(st, np.float64)
+    finite = np.isfinite(st)
+    tol = np.where(finite, TIE_RTOL * np.maximum(1.0, np.abs(np.where(finite, st, 0.0))), 0.0)
+    with np.errstate(invalid="ignore"):  # inf - inf: an unscored row level with an unscored truth, caught by ==
+        tied = (s == st) | (np.abs(s - st) <= tol)
+        return (s > st) & ~tied, tied
+
+
+def place_expr(x: pl.Expr, best: pl.Expr, scale: pl.Expr | None = None) -> tuple[pl.Expr, pl.Expr]:
+    """`place` as polars expressions: `x` above `best` and `x` tied with it, the tolerance relative to `scale`
+    (default `best`). A caller that ranks shifted scores (query-centred) passes the truth's raw score as `scale`,
+    so the tolerance is the one its unshifted scores would get. A null on either side is neither."""
+    scale = best if scale is None else scale
+    tol = pl.when(scale.is_finite()).then(TIE_RTOL * pl.max_horizontal(pl.lit(1.0), scale.abs())).otherwise(0.0)
+    tied = (x == best) | ((x - best).abs() <= tol)
+    return (x > best) & ~tied, tied
 
 
 def key_representatives(starts: np.ndarray, keys: Sequence[str | None], scores: np.ndarray) -> np.ndarray:
@@ -70,7 +96,7 @@ def key_counts(starts: np.ndarray, is_true: np.ndarray, scores: np.ndarray,
                keys_of: Callable[[np.ndarray], Sequence[str | None]] | None = None,
                counted: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Per query (rows grouped contiguously, `starts` the first row of each): the truth's score (the best true row's;
-    -inf for none), the negatives scored above it and equal to it, and whether a true row exists.
+    -inf for none), the negatives scored above it and tied with it (`place`), and whether a true row exists.
 
     `scores` hold no NaN (the caller's unscored policy maps them first); `counted` (default all) marks the negatives
     that may count at all. With `keys_of` the list is read as issued, one row per metric key (`casmi.chem.metric_key`):
@@ -87,7 +113,7 @@ def key_counts(starts: np.ndarray, is_true: np.ndarray, scores: np.ndarray,
     has = np.logical_or.reduceat(is_true, starts) if len(s) else np.zeros(len(starts), dtype=bool)
     st = np.maximum.reduceat(np.where(is_true, s, -np.inf), starts) if len(s) else np.zeros(len(starts))
     if keys_of is not None:
-        rows = np.flatnonzero(has[group] & (is_true | (counted & (s >= st[group]))))
+        rows = np.flatnonzero(has[group] & (is_true | (counted & np.logical_or(*place(s, st[group])))))
         k = np.asarray(keys_of(rows), dtype=object)
         g = group[rows]
         truth_keys = {(int(a), x) for a, x, t in zip(g, k, is_true[rows], strict=True) if t and x is not None}
@@ -102,9 +128,9 @@ def key_counts(starts: np.ndarray, is_true: np.ndarray, scores: np.ndarray,
         drop[rows[~keep]] = True
         counted = counted & ~drop
     neg = ~is_true & counted
-    st_row = st[group]
-    better = np.bincount(group, neg & (s > st_row), minlength=len(starts)).astype(np.int64)
-    tied = np.bincount(group, neg & (s == st_row), minlength=len(starts)).astype(np.int64)
+    above, level = place(s, st[group])
+    better = np.bincount(group, neg & above, minlength=len(starts)).astype(np.int64)
+    tied = np.bincount(group, neg & level, minlength=len(starts)).astype(np.int64)
     return st, better, tied, has
 
 

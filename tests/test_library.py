@@ -8,10 +8,10 @@ from test_enveda180 import release, row
 from test_hmdb import mona, sdf, write_zip, xml
 from test_massbank import OPEN, catalog, msp
 
+from casmi import chem
 from casmi.analogs import build_index, search_analogs
 from casmi.data import corpus, enveda180, hmdb, library, library_build
 from casmi.data.massbank import read_release
-from casmi.eval import candidates
 from casmi.eval.library import c1_mirrors, eval_library, library_features
 from casmi.exclusions import SCHEMA, Exclusions
 from casmi.spectra import LIB_ALIASES, LIB_INDEX, LIBS, SpectrumStore, build_spectrum_store
@@ -25,7 +25,7 @@ def built(tmp_path_factory):
     """A two-structure corpus and a release whose records exercise every filter; the library built from them."""
     root = tmp_path_factory.mktemp("library")
     with pytest.MonkeyPatch.context() as patch:  # module scope: the autouse private caches are not yet in place
-        patch.setattr(candidates, "KEY_CACHE", root / "cache/metric_keys")
+        patch.setattr(chem, "CACHE", root / "cache")
         patch.setattr(corpus, "INFO_CACHE", root / "cache/structure_info")
         return _build(root)
 

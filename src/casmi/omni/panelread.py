@@ -38,7 +38,7 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.metric import grouped_rr
+from casmi.metric import MAX_RANK, grouped_rr, place
 from casmi.omni.evaluate import panel_answers
 
 KEYS = ["qid", "ik14"]
@@ -58,11 +58,13 @@ def leaky(name: str) -> bool:
     return a in LEAKY or b in LEAKY
 
 
-def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataFrame, list[str]]:
+def rows(out: Path, panel: Path, work: Path | None, names: list[str]) -> tuple[pl.DataFrame, list[str]]:
     """The shortlist's rows with a metric key (qid, ik14, key, formula, is_true, in_formula: the truth's formula), sorted by query, with a
-    column per score: each of `names` (`out`/scores/<name>.parquet) and each incumbent bench's work directory holds.
+    column per score: each of `names` (`out`/scores/<name>.parquet) and each incumbent bench's work directory holds
+    (none without one). A served-roster build keeps its sample's weights (`n_formula`, `hard`: `roster_weights`).
     Returns the frame and the incumbents found."""
-    t = pl.read_parquet(out / "table.parquet", columns=[*KEYS, "key", "formula", "is_true"])
+    roster = [c for c in ("n_formula", "hard") if c in pl.read_parquet_schema(out / "table.parquet")]
+    t = pl.read_parquet(out / "table.parquet", columns=[*KEYS, "key", "formula", "is_true", *roster])
     truth = panel_answers(panel).select("qid", truth_formula="formula")
     t = t.join(truth, on="qid", how="left", validate="m:1", maintain_order="left")
     t = t.with_columns(in_formula=pl.col("formula") == pl.col("truth_formula"))
@@ -71,7 +73,7 @@ def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataF
         t = t.join(s, on=KEYS, how="left", validate="1:1", maintain_order="left")
     found = []
     for name, (file, column) in INCUMBENTS.items():
-        if (work / file).exists():
+        if work is not None and (work / file).exists():
             s = pl.read_parquet(work / file, columns=[*KEYS, column]).rename({column: name})
             t = t.join(s, on=KEYS, how="left", validate="1:1", maintain_order="left")
             found.append(name)
@@ -82,10 +84,52 @@ def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataF
 
 def per_query(t: pl.DataFrame, score: np.ndarray) -> np.ndarray:
     """RR per query of `t` (contiguous by qid) under `score` (NaN: unscored), the list as issued (one slot per key);
-    NaN for a query without a true row."""
+    NaN for a query without a true row. A served-roster build's sample (`n_formula`) is read as the formula's
+    whole roster (`roster_rr`)."""
+    if "n_formula" in t.columns:
+        return roster_rr(t, score)
     q = t["qid"].to_numpy()
     starts = np.r_[0, np.flatnonzero(q[1:] != q[:-1]) + 1]
     return grouped_rr(starts, t["is_true"].to_numpy(), score, keys=t["key"].to_list())
+
+
+def roster_weights(t: pl.DataFrame) -> np.ndarray:
+    """Per row of a served-roster build (`casmi.omni.evaluate.roster_rows`: per query its truth, a uniform sample
+    of its formula's other identities, and optionally `hard` rows, the top of a clean scorer), how many of the
+    formula's identities it stands for: a hard row 1; a uniform row outside the hard set N_rest / m', N_rest the
+    identities neither truth nor hard (n_formula - 1 - K) and m' the uniform draws outside the hard set (a simple
+    random sample of those N_rest, given m'); the truth 0."""
+    hard = t["hard"] if "hard" in t.columns else pl.Series([False] * t.height)
+    d = t.select("qid", "is_true", "n_formula").with_columns(hard=hard, uni=~pl.col("is_true") & ~hard)
+    d = d.with_columns(k=pl.col("hard").sum().over("qid"), m=pl.col("uni").sum().over("qid"))
+    return d.select(pl.when("hard").then(1.0)
+                    .when("uni").then((pl.col("n_formula") - 1 - pl.col("k")) / pl.col("m"))
+                    .otherwise(0.0).alias("w"))["w"].to_numpy()
+
+
+def roster_rr(t: pl.DataFrame, score: np.ndarray) -> np.ndarray:
+    """Per query the expected RR@25 of its truth in its formula's whole served roster, estimated from the build's
+    rows (`roster_weights`): the identities better and tied are the weighted counts of rows scored above and tied with
+    the truth (`casmi.metric.place`; an unscored row ranks below; an unscored truth is a miss), and `expected_rr` reads real-valued counts
+    through the harmonic number's continuation (digamma)."""
+    from scipy.special import digamma
+
+    q = t["qid"].to_numpy()
+    _, g = np.unique(q, return_inverse=True)
+    n = g.max() + 1
+    y = t["is_true"].to_numpy()
+    s = np.where(np.isnan(score), -np.inf, score)
+    st = np.full(n, np.nan)
+    np.fmax.at(st, g[y], np.where(np.isnan(score[y]), np.nan, s[y]))
+    w = roster_weights(t)
+    over, level = place(s, st[g])
+    above = np.bincount(g, weights=w * over, minlength=n)
+    tied = np.bincount(g, weights=w * level, minlength=n)
+    h = lambda x: digamma(np.asarray(x, np.float64) + 1) + np.euler_gamma  # noqa: E731  (H(x), H(0) = 0)
+    lo, hi = np.minimum(above, MAX_RANK), np.minimum(above + tied + 1, MAX_RANK)
+    rr = np.where(np.isfinite(st), (h(hi) - h(lo)) / (tied + 1), 0.0)
+    has = np.bincount(g, weights=y.astype(np.float64), minlength=n) > 0
+    return np.where(has, rr, np.nan)
 
 
 def zscore(t: pl.DataFrame, x: np.ndarray) -> np.ndarray:
@@ -192,7 +236,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, required=True, help="the panel build (`casmi.omni.evaluate build --panel`)")
     ap.add_argument("--panel", type=Path, required=True, help="the panel's input directory (its answers)")
-    ap.add_argument("--work", type=Path, required=True, help="bench's work directory for the shortlist's queries")
+    ap.add_argument("--work", type=Path, help="bench's work directory for the shortlist's queries (its incumbents; "
+                    "none for a served-roster build)")
     ap.add_argument("--name", action="append", default=[], help="an omni score (`evaluate score --out`)")
     ap.add_argument("--reference", help="the guard-clean score every other is paired against (default: the first "
                     "--name; an incumbent only with no --name, and then as a leaky reference)")

@@ -112,7 +112,7 @@ def _cdf(q: dict, x: np.ndarray, lo: float, hi: float) -> np.ndarray:
 
 
 def _quantiles(x: np.ndarray, q: dict) -> dict:
-    return {float(k): float(v) for k, v in zip(q, np.quantile(x, [float(k) for k in q]))}
+    return {float(k): float(v) for k, v in zip(q, np.quantile(x, [float(k) for k in q]), strict=True)}
 
 
 @dataclass(frozen=True, eq=False)
