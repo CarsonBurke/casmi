@@ -18,7 +18,8 @@ Layout (a directory; N store rows, the store's row order):
                        is that identity, as `casmi.generate.reach.ServedRows` matches it)
   identity (N,) uint64 each row's identity digest as drawn (`casmi.structure.digests.DigestStore.identity`, the
                        certificate's; a tautomeric duplicate's is its own drawing's), the digest products carry, so
-                       serving reads it with no RDKit. `meta.json` records the digests' code (`identity`); `Pack`
+                       serving reads it with no RDKit. `meta.json` records the digests' code (`identity.code`, and
+                       in `identity.equal_under` later code shown to give these rows the same digests); `Pack`
                        refuses digests of other code
   g_status (N,) uint8  `casmi.e2s.graphs.STATUS` index; `DUPLICATE`: a tautomeric duplicate (never scored: its
                        identity's representative is); `ABSENT`: its chunk was not built
@@ -76,8 +77,9 @@ class Pack:
         self.meta = json.loads((self.path / "meta.json").read_text())
         check_reading(self.meta.get("graph"), f"the pack at {self.path}")
         check_skeleton(self.meta.get("skeleton"), f"the pack at {self.path}")
-        if (self.meta.get("identity") or {}).get("code") != _code_digest():
-            raise ValueError(f"the pack at {self.path}: identity digests of other code ({self.meta.get('identity')}, "
+        identity = self.meta.get("identity") or {}
+        if _code_digest() not in {identity.get("code"), *identity.get("equal_under", ())}:
+            raise ValueError(f"the pack at {self.path}: identity digests of other code ({identity}, "
                              f"now {_code_digest()}); run `place_identity`")
         for name in (*IN_MEMORY, *PER_ROW, *GRAPH, "identity"):
             setattr(self, name, np.asarray(np.load(self.path / f"{name}.npy", mmap_mode="r")))

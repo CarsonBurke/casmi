@@ -4,7 +4,8 @@ store by structure id.
 Input is a drawn graph as arrays: per atom its element index, total hydrogens and formal charge, per bond its two
 atoms and type 1-4 (`casmi.structure.graph`'s records and the pack's both hold these). For a graph,
 `batch_digests` gives what `casmi.generate.products` derives through RDKit:
-  skeleton  `skeleton_of`: the certificate digest of the heavy atoms (by atomic number) and their bonds
+  skeleton  `skeleton_of`: the certificate digest of the heavy atoms (by atomic number) and their bonds, bonds to
+            a metal cut
   identity  `digests(...)[0]` of the drawing with stereo and hydrogen atoms of its own removed (as
             `database_identities` reads it): the certificate digest of atoms labelled by `atom_label` and bonds
             by type, each hydrogen atom folded into its heavy neighbour's count
@@ -52,7 +53,7 @@ from rdkit import Chem, RDLogger
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.structure import certify
-from casmi.structure.certify import BOND_LABELS, SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
+from casmi.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
 from casmi.structure.skeleton import SKELETON, check_skeleton, elementgraph_hash, skeleton_digest, skeleton_of
 
 ATOMIC_NUMBER = np.array([Chem.GetPeriodicTable().GetAtomicNumber(e) for e in ELEMENTS], np.int64)
@@ -110,8 +111,7 @@ def row_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, 
         if i >= 0 and j >= 0:
             pair[e, 0], pair[e, 1], order[e] = i, j, kind[b]
             e += 1
-    off, nbr, lab = csr_of(k, pair, np.full(heavy, SKELETON_BOND, np.int64))
-    cert = certificate(z, off, nbr, lab, SKELETON_RADIX)
+    cert = skeleton_certificate(z, pair)
     skeleton = digest(cert) if len(cert) else np.uint64(0)
     if len(cert) == 0 and k > 0:
         flags |= SKELETON_REFUSED

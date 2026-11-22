@@ -65,6 +65,37 @@ def test_digests_match_products(smiles):
     assert (int(skeleton), int(ident)) == _rdkit(smiles)
 
 
+# One metric key, drawn with the metal bonded and as a salt: the InChI main layer disconnects metal bonds.
+METAL_DRAWINGS = [("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"), ("CC(=O)O[K]", "CC(=O)[O-].[K+]")]
+
+
+@pytest.mark.parametrize("bonded,salt", METAL_DRAWINGS)
+def test_skeleton_cuts_metal_bonds(bonded, salt):
+    from casmi.chem import metric_key
+    from casmi.structure.skeleton import skeleton_digest
+
+    assert metric_key(bonded) == metric_key(salt) is not None
+    kernel = [int(_kernel(*_pack_form(s))[0]) for s in (bonded, salt)]
+    assert kernel[0] == kernel[1] == _rdkit(bonded)[0] == _rdkit(salt)[0] == skeleton_digest(bonded) == skeleton_digest(salt)
+    assert skeleton_digest(bonded) != skeleton_digest("CC(=O)O[Na].C")  # the cut keeps the metal atom
+
+
+def test_skeleton_of_metal_free_graph_is_certificate_v1():
+    """certificate-v2 differs from v1 only by cutting metal bonds: on a graph without one it is v1's digest, which is
+    why stores of v1 read as v2's (`casmi.structure.skeleton.SAME_AS`)."""
+    from casmi.structure.certify import SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
+    from casmi.structure.skeleton import skeleton_digest
+
+    for smiles in SMILES[:20]:
+        mol = Chem.RemoveHs(Chem.MolFromSmiles(smiles))
+        element = np.array([a.GetAtomicNum() for a in mol.GetAtoms()], np.int64)
+        ends = np.array([(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()], np.int64).reshape(-1, 2)
+        off, nbr, lab = csr_of(len(element), ends, np.full(len(ends), SKELETON_BOND, np.int64))
+        v1 = certificate(element, off, nbr, lab, SKELETON_RADIX)
+        if len(v1):
+            assert int(digest(v1)) == skeleton_digest(smiles), smiles
+
+
 def test_kept_hydrogen_is_flagged():
     for smiles in ("[H][H]", "[H+].[Cl-]", "[H-].[Na+]"):
         assert _kernel(*_pack_form(smiles))[2] & UNFOLDABLE, smiles
