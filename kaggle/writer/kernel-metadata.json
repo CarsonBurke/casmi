@@ -12,7 +12,8 @@
     "marvintmb/casmi-assets",
     "marvintmb/casmi-overlay-s2o-nbl",
     "marvintmb/casmi-writer-c2-slotfill",
-    "marvintmb/casmi-t4-qualification"
+    "marvintmb/casmi-t4-qualification",
+    "marvintmb/casmi-torch"
   ],
   "competition_sources": [
     "enveda-CASMI26-molecule-id-mass-spectra"

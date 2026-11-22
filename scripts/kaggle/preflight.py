@@ -1,14 +1,15 @@
 """The CPU pre-flight a staged bundle passes before any upload or local end-to-end run. It runs under the Kaggle image's
 packages: a venv from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), with the assets' wheels on the
-path, unpacked --no-deps as the kernel installs them. It checks four things:
+path, unpacked --no-deps as the kernel installs them. It checks five things:
 
 - every staged dataset's receipts verify, by the kernel's own `verify`;
 - every module the kernel can reach in each source tree imports. A tree's reach is the import closure of what the
   kernel launches from it: function-level imports count, since the serving code defers most of them. `fserve.load`'s
   `from casmi.one.ftrain import ...` reaches `casmi.optim` only from inside a function, so entry modules alone pass;
 - the qualification's own `--preflight` resolves its manifest.
-- the bundle serves the torch dev measured: an attached runtime dataset (`casmi-torch.json`, `kaggle/build_assets.py
-  --runtime`) pins uv.lock's torch closure, or the image's own torch is uv.lock's. Its wheels are unpacked beside the
+- the bundle is what the kernel's push attaches (kernel-metadata.json's `dataset_sources`), and serves the torch dev
+  measured: its runtime dataset (`casmi-torch.json`, `kaggle/build_assets.py --runtime`, required) pins uv.lock's torch
+  closure. Its wheels are unpacked beside the
   assets', so the imports above run under the torch the kernel serves. The image's torch 2.10 against dev's 2.14
   passed every import and failed omni's compiled edge count in Inductor, on the GPU only (e2e 22746, 2026-11-22).
 
@@ -19,7 +20,7 @@ The closure over-approximates: it includes imports in functions the run may neve
 deciding it can't fire. Each tree's count of failing modules over all its casmi modules (`import_sweep.py`) is
 printed too, as latent breakage off the reachable set.
 
-usage: scripts/host/cpujob --mem 6G --threads 4 --name kaggle-preflight -- uv run python scripts/kaggle/preflight.py \
+usage: /home/marvin/Documents/repositories/casmi/scripts/host/cpujob --mem 6G --threads 4 --name kaggle-preflight -- uv run python scripts/kaggle/preflight.py \
            DATASET_DIR [DATASET_DIR ...]
     The staged directories the kernel mounts (assets, overlay, writer release, qualification). Exits non-zero on any
     failure.
@@ -29,14 +30,18 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from packaging.utils import canonicalize_name
 
 HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
@@ -217,19 +222,37 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
     return skew
 
 
-def unpacked(python: str, runtime: Path) -> Path:
+def unpacked(python: str, runtime: Path, verify) -> Path:
     """`runtime`'s wheels unpacked --no-deps, once per release: 2.9 GB of wheels take minutes to unpack, and every
-    preflight of a bundle reads the same ones. Keyed by the digest of its receipts, so a restaged runtime unpacks anew."""
+    preflight of a bundle reads the same ones. Keyed by the digest of its receipts, which are checked first, so a
+    restaged runtime unpacks anew and a damaged one is never cached. One unpack at a time across worktrees."""
     key = hashlib.sha256((runtime / "casmi-release.json").read_bytes()).hexdigest()[:16]
     target = RUNTIMES / key
-    if not target.is_dir():
-        RUNTIMES.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=RUNTIMES) as scratch:
-            wheels = [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
-            subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target",
-                            Path(scratch) / "site", *wheels], check=True)
-            (Path(scratch) / "site").rename(target)
+    RUNTIMES.mkdir(parents=True, exist_ok=True)
+    with (RUNTIMES / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not target.is_dir():
+            verify(runtime, runtime.name)
+            for stale in RUNTIMES.glob(".*-*"):  # an unpack killed midway
+                shutil.rmtree(stale)
+            with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=RUNTIMES) as scratch:
+                wheels = [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
+                subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target",
+                                Path(scratch) / "site", *wheels], check=True)
+                (Path(scratch) / "site").rename(target)
     return target
+
+
+def attached(datasets: list[Path]) -> list[str]:
+    """How the staged datasets differ from what the writer kernel's push attaches (kernel-metadata.json's
+    `dataset_sources`): the preflight checks the bundle the kernel will mount, or it checks nothing."""
+    sources = set(json.loads((HERE / "kaggle/writer/kernel-metadata.json").read_text())["dataset_sources"])
+    staged = {json.loads((d / "dataset-metadata.json").read_text())["id"]: d for d in datasets
+              if (d / "dataset-metadata.json").is_file()}
+    out = [f"{d.name} has no dataset-metadata.json" for d in datasets if not (d / "dataset-metadata.json").is_file()]
+    out += [f"{staged[i].name} ({i}) is not in the kernel's dataset_sources" for i in sorted(set(staged) - sources)]
+    out += [f"the kernel attaches {i}, which was not staged here" for i in sorted(sources - set(staged))]
+    return out
 
 
 def caches(datasets: list[Path]) -> set[Path]:
@@ -244,29 +267,39 @@ def main() -> None:
     if assets is None:
         sys.exit("pass the staged assets too: their wheels are what the kernel installs")
     runtime = next((d for d in datasets if (d / RUNTIME).is_file()), None)
-    python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
-                            text=True).stdout.strip().splitlines()[-1]
-    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
-    # runtime's after the assets' (the two share no package), ahead of the venv's own on the path, as over the image.
-    subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
-                    *sorted((assets / "wheels").glob("*.whl"))], check=True)
-    SITE[:] = [SCRATCH / "wheels", *([] if runtime is None else [unpacked(python, runtime)])]
-    before = caches(datasets)
+    spec = importlib.util.spec_from_file_location("kernel", HERE / "kaggle/writer/casmi_w1_writer.py")
+    kernel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernel)
     failed: list[str] = []
 
     def fail(what: str) -> None:
         failed.append(what)
         print(f"FAIL {what}", flush=True)
 
+    for what in attached(datasets):
+        fail(f"kernel-metadata.json: {what}")
+    python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
+                            text=True).stdout.strip().splitlines()[-1]
+    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
+    # runtime's after the assets', ahead of the venv's own on the path, as over the image. The kernel installs the
+    # runtime second, so it would win a package both ship; here the assets' would, so none may be shared.
+    wheels = sorted((assets / "wheels").glob("*.whl"))
+    subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
+                    *wheels], check=True)
+    SITE[:] = [SCRATCH / "wheels"]
+    if runtime is None:
+        fail("no torch runtime staged: the kernel requires casmi-torch (kaggle/build_assets.py --runtime)")
+    else:
+        pinned = json.loads((runtime / RUNTIME).read_text())["packages"]
+        if shared := {canonicalize_name(w.name.split("-")[0]) for w in wheels} & set(pinned):
+            fail(f"the assets' wheels and {runtime.name} both ship {sorted(shared)}")
+        SITE.append(unpacked(python, runtime, kernel.verify))
+    before = caches(datasets)
     for skew in (skews := runtime_skew(python, runtime)):
         fail(f"torch runtime: {skew}")
     if not skews:
         print(f"ok   torch runtime: serves uv.lock's torch ({'from ' + runtime.name if runtime else 'the image'})",
               flush=True)
-
-    spec = importlib.util.spec_from_file_location("kernel", HERE / "kaggle/writer/casmi_w1_writer.py")
-    kernel = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(kernel)
     for d in datasets:
         try:
             kernel.verify(d, d.name)

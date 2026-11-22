@@ -25,4 +25,18 @@ if [ ! -x "$V/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$want" ] || [
   echo "$want" > "$STAMP"
 fi
 uv pip sync -q --python "$V/bin/python" "${INDEX[@]}" "$FROZEN" >&2
+# A package the kernel installed can share files with an image package it replaced (the runtime's cu13 cudnn, nccl,
+# cusparselt and nvshmem write the cu12 ones' paths): the sync's uninstall deletes them while the cu12 record stays, so
+# the sync sees nothing to do. Reinstall every package whose recorded files are missing.
+broken=$("$V/bin/python" -I - <<'PY'
+import importlib.metadata as m, pathlib
+for d in m.distributions():
+    if any(not pathlib.Path(d.locate_file(f)).exists() for f in d.files or () if f.suffix != ".pyc"):
+        print(f"{d.metadata['Name']}=={d.version}")
+PY
+)
+if [ -n "$broken" ]; then
+  echo "kaggle_env: reinstalling packages with missing files: $(echo $broken)" >&2
+  uv pip install -q --python "$V/bin/python" "${INDEX[@]}" --reinstall --no-deps $broken >&2
+fi
 echo "$V/bin/python"

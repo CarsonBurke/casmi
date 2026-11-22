@@ -490,8 +490,9 @@ def test_the_writer_reports_values_are_found_at_any_depth(bootstrap):
     assert list(bootstrap.reported({"rows": 3}, "spectra_unknown_adduct")) == []
 
 
-def runtime_report(torch="2.14.1+cu130", arch=("sm_75", "sm_120"), capability=(7, 5), **packages):
-    return json.dumps({"packages": {"torch": torch, "triton": "3.8.0", **packages}, "import_s": 7.0, "cuda": "13.0",
+def runtime_report(torch="2.14.1+cu130", arch=("sm_75", "sm_120"), capability=(7, 5), imported=None, **packages):
+    return json.dumps({"packages": {"torch": torch, "triton": "3.8.0", **packages}, "torch": imported or torch,
+                       "torch_file": "/site/torch/__init__.py", "import_s": 7.0, "cuda": "13.0",
                        "arch": list(arch), "driver": 13000,
                        "devices": [{"name": "Tesla T4", "capability": list(capability)}]})
 
@@ -547,17 +548,24 @@ def test_a_torch_without_kernels_for_the_device_fails_the_run(bootstrap, runtime
         bootstrap.install_runtime()
 
 
-def test_without_a_runtime_the_images_torch_is_reported_and_nothing_installed(bootstrap, monkeypatch):
+def test_a_torch_imported_from_elsewhere_than_the_runtimes_install_fails_the_run(bootstrap, runtime):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(imported="2.10.0+cu128", sympy="1.14.0")
+    with pytest.raises(ValueError, match=r"torch \(imported\)"):
+        bootstrap.install_runtime()
+
+
+def test_without_the_runtime_the_run_fails_before_installing_anything(bootstrap, monkeypatch):
     calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    with pytest.raises(FileNotFoundError, match="casmi-torch.json"):
+        bootstrap.install_runtime()
+    assert calls == []
 
-    def run(args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, stdout=runtime_report(torch="2.10.0+cu128"))
 
-    monkeypatch.setattr(bootstrap.subprocess, "run", run)
-    bootstrap.install_runtime()
-    (check,) = calls
-    assert set(json.loads(check[-1])) == {"torch", "triton"}
+def test_the_writer_kernel_attaches_the_runtime_dataset():
+    metadata = json.loads((BOOTSTRAP.parent / "kernel-metadata.json").read_text())
+    assert "marvintmb/casmi-torch" in metadata["dataset_sources"]
 
 
 def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
@@ -567,4 +575,15 @@ def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
     assert run.returncode == 0, run.stderr
     report = json.loads(run.stdout.strip().splitlines()[-1])
     assert set(report["packages"]) == set(names) and report["devices"] == [] and report["driver"] is None
-    assert report["arch"] and report["cuda"]
+    assert report["arch"] and report["cuda"] and report["torch"] == report["packages"]["torch"]
+
+
+@pytest.mark.gpu
+def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
+    """The report's GPU-only paths (device properties, the driver API's version), which a CPU run never reaches."""
+    run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(["torch"])], capture_output=True,
+                         text=True)
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout.strip().splitlines()[-1])
+    assert report["devices"] and all(len(d["capability"]) == 2 for d in report["devices"])
+    assert report["driver"] >= 12000

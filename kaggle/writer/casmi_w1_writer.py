@@ -25,8 +25,8 @@ check of the writer stage alone: the stage's output and report are left in `writ
 so such a version cannot be submitted.
 
 A runtime dataset (`casmi-torch.json`; `kaggle/build_assets.py --runtime`) holds the torch the project locks and its
-CUDA libraries as wheels; attached, they are installed over the image's torch (2.10, whose Inductor fails omni's
-compiled edge count), so the release serves under the torch dev measured. What it serves under is logged either way.
+CUDA libraries as wheels, and is required: they are installed over the image's torch (2.10, whose Inductor fails
+omni's compiled edge count), so the release serves under the torch dev measured, which is logged.
 
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
@@ -56,7 +56,7 @@ QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualificat
 LIMIT_S = 9 * 3600  # Kaggle's run limit
 QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
-RUNTIME = "casmi-torch.json"  # an optional torch runtime dataset (kaggle/build_assets.py --runtime)
+RUNTIME = "casmi-torch.json"  # the torch runtime dataset (kaggle/build_assets.py --runtime)
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
 import ctypes, importlib.metadata, json, sys, time
@@ -73,6 +73,7 @@ seconds = time.monotonic() - start
 devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
 print(json.dumps({
     "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
+    "torch": torch.__version__, "torch_file": torch.__file__,
     "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
     "driver": driver_version() if devices else None,
     "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
@@ -152,30 +153,33 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
 
 
 def install_runtime() -> None:
-    """The torch the release serves under: an attached runtime dataset's (`RUNTIME`), installed over the image's, or
-    else the image's own. Either way the version, its CUDA, kernels and the devices are logged; the run fails if an
-    installed package is not the runtime's pin or no device has kernels in this torch."""
-    if (manifest := find(RUNTIME, required=False)) is not None:
-        verify(manifest.parent, "torch runtime")
-        runtime = json.loads(manifest.read_text())
-        wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
-        subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
-        stamp(f"torch runtime installed: {len(wheels)} wheels")
-    pinned = {} if manifest is None else runtime["packages"]
+    """The torch the release serves under: the runtime dataset's (`RUNTIME`), installed over the image's. Its version,
+    CUDA, kernels and the devices are logged; the run fails if the runtime is not attached, if an installed package or
+    the torch a fresh interpreter imports is not the runtime's pin, or if no device has kernels in this torch."""
+    manifest = find(RUNTIME)
+    verify(manifest.parent, "torch runtime")
+    runtime = json.loads(manifest.read_text())
+    pinned = runtime["packages"]
+    wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+    stamp(f"torch runtime installed: {len(wheels)} wheels")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    check = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted({"torch", "triton", *pinned}))],
-                           env=env, capture_output=True, text=True)
+    check = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted(pinned))], env=env,
+                           capture_output=True, text=True)
     if check.returncode:
         raise RuntimeError(f"torch does not import as served:\n{check.stderr[-4000:]}")
     report = json.loads(check.stdout.strip().splitlines()[-1])
-    print("torch runtime:", "image" if manifest is None else manifest.parent, json.dumps(report), flush=True)
-    if wrong := {n: (v, report["packages"][n]) for n, v in pinned.items() if report["packages"][n] != v}:
+    print("torch runtime:", manifest.parent, json.dumps(report), flush=True)
+    wrong = {n: (v, report["packages"][n]) for n, v in pinned.items() if report["packages"][n] != v}
+    if report["torch"] != pinned["torch"]:
+        wrong["torch (imported)"] = (pinned["torch"], f"{report['torch']} from {report['torch_file']}")
+    if wrong:
         raise ValueError(f"the torch runtime's install did not take: {wrong} (pinned, installed)")
     for device in report["devices"]:
         major, minor = device["capability"]
         ptx = [int(a.removeprefix("compute_")) for a in report["arch"] if a.startswith("compute_")]
         if f"sm_{major}{minor}" not in report["arch"] and not any(p <= 10 * major + minor for p in ptx):
-            raise ValueError(f"torch {report['packages']['torch']} has no kernels for {device['name']} "
+            raise ValueError(f"torch {report['torch']} has no kernels for {device['name']} "
                              f"(sm_{major}{minor}; built for {report['arch']})")
 
 
