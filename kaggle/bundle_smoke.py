@@ -54,6 +54,14 @@ from casmi.spectra import SpectrumStore
 
 tree, per_query = Path(sys.argv[1]), int(sys.argv[2])
 t0 = time.time()
+
+
+def step(what):  # each step's wall and the peak resident memory so far, on stderr
+    import resource
+    print(f"smoke: {time.time() - t0:6.1f} s, peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.2f} GB:"
+          f" {what}", file=sys.stderr, flush=True)
+
+
 report = {"submit": submit.__file__}
 assert Path(submit.__file__).resolve().is_relative_to(tree.resolve()), submit.__file__
 queries = read_queries(tree / "data/test/queries.parquet")
@@ -62,24 +70,29 @@ masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
 cands = build_candidates(masses, library_structures(), 10.0, threads=2)
 cands = cands.sort("qid", "ik14").group_by("qid", maintain_order=True).head(per_query)
 report |= {"queries": queries.height, "candidates": cands.height}
+step(f"{cands.height} candidates")
 assert cands.height, "no candidates"
-# The tower batch's static shape is the T4's (1,024 graph rows of 136 tokens, 4,096 molecule slots), padded whatever
-# the candidates; its CPU forward would take ~8 GB. The same code at a small shape: these are read at call time.
+# The scorer's static shapes are the T4's (1,024 graph rows of 136 tokens, 4,096 molecule slots, 4,096-pair cross
+# chunks), padded whatever the candidates: on CPU they took 10.5 GB. The same code at small shapes, read at call time.
 import casmi.inverse.score as served_score
 served_score.MOL_CHUNK, served_score.GRAPH_ROWS = 64, 16
 served_score.MOL_ENTRIES = served_score.MOL_CHUNK * 320
 served_score.MOL_CACHE_BYTES = 1 << 26
+served_score.PAIR_CHUNK = 64  # the cross head's pair chunks are padded to it
 device = torch.device("cpu")
+store = submit.inverse_store(qstore) if hasattr(submit, "inverse_store") else qstore  # older trees: the store itself
 evidence = cands.select("qid", "ik14")
 for name, ckpt in submit.inverse_models(None).items():
     model, cfg = load_inverse(ckpt, device, submit.unseen_lib_default())
+    step(f"loaded {ckpt.name}")
     scores = score_candidates(model, cfg, cands.select("qid", "ik14", "smiles", "formula"), queries,
-                              submit.inverse_store(qstore), device, workers=2, compiled=False)
+                              store, device, workers=2, compiled=False)
     numeric = [c for c, t in scores.schema.items() if t.is_numeric() and c != "qid"]
     values = scores.select(numeric).to_numpy()
     assert scores.height == cands.height and numeric and np.isfinite(values).all(), \
         f"{ckpt.name}: {scores.height} rows of {cands.height}, non-finite: {int((~np.isfinite(values)).sum())}"
     report[f"inverse {name or 'primary'}"] = {"columns": numeric, "rows": scores.height}
+    step(f"scored {ckpt.name}")
     evidence = evidence.join(submit.named_scores(scores, name), on=["qid", "ik14"], how="left", maintain_order="left")
     del model
 table = cands.join(evidence, on=["qid", "ik14"], how="left", maintain_order="left").join(masses, on="qid", how="left")
@@ -96,6 +109,7 @@ for stage in ("ranker", "ranker_s2"):
     pred = np.mean([b.predict(m, num_threads=2) for b in boosters], 0)
     assert pred.shape == (table.height,) and np.isfinite(pred).all(), f"{stage}: non-finite predictions"
     report[stage] = {"folds": len(folds), "features": len(expected), "built": len(built)}
+    step(stage)
 report["seconds"] = round(time.time() - t0, 1)
 print(json.dumps(report))
 """
@@ -131,11 +145,14 @@ def smoke(overlay: Path, assets: Path, test: Path = TEST, molecules: int = 2, pe
         env = {"PYTHONPATH": str(tree / "src"), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                "CUDA_VISIBLE_DEVICES": "", "PYTHONDONTWRITEBYTECODE": "1", "HOME": os.environ.get("HOME", scratch),
                "NUMBA_CACHE_DIR": str(Path(scratch) / "numba"), "OMP_NUM_THREADS": "2"}
-        for args in ([sys.executable, "-m", "casmi.data.test_set", "--src", str(cut)],
-                     [sys.executable, "-c", CHILD, str(tree), str(per_query)]):
+        for what, args in (("test set", [sys.executable, "-m", "casmi.data.test_set", "--src", str(cut)]),
+                           ("served scoring", [sys.executable, "-c", CHILD, str(tree), str(per_query)])):
             run = subprocess.run(args, cwd=tree, env=env, capture_output=True, text=True, timeout=timeout)
+            for line in run.stderr.splitlines():
+                if line.startswith("smoke: "):
+                    print(line, file=sys.stderr, flush=True)
             if run.returncode:
-                raise RuntimeError(f"bundle smoke failed ({args[1:3]}):\n{(run.stdout + run.stderr)[-3000:]}")
+                raise RuntimeError(f"bundle smoke failed ({what}):\n{(run.stdout + run.stderr)[-3000:]}")
         return json.loads(run.stdout.strip().splitlines()[-1])
 
 
