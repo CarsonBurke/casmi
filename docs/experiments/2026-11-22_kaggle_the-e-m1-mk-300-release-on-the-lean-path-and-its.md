@@ -155,3 +155,10 @@ The checks instead, with their tolerances fixed now:
   dev's anb_mk on dev rows.
 - **Not covered:** served stage-1 (W1 retrieval and features) against eval's. That is the .510 release's path,
   unchanged in this RC.
+
+### 2026-11-22 · lead (5aa980ca): (a) and (b) after the e2e; (c) skipped for this RC, with a caveat
+
+- (c) is skipped: the .510 board read is the end-to-end test of the unchanged served stage-1 path.
+- **The caveat, which goes in the submission description:** the +.037 was measured on eval stage-1 frames. A public
+  score below the forecast band (.503) would point first at served-vs-eval stage-1 divergence. Then (c), run with
+  `--exclusions` in a rehearsal copy and never in the shipped tree, is the first diagnostic.
