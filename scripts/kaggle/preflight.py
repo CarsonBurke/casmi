@@ -48,6 +48,7 @@ from packaging.utils import canonicalize_name
 HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
 VENV = REPO / "data/kaggle_env/venv"
+LOCK_FD = 9  # the venv lock's descriptor, as kaggle_env.sh expects it from a caller that holds the venv
 RUNTIMES = REPO / "data/kaggle_env/runtime"  # each runtime dataset's wheels unpacked once, by its receipts' digest
 PACKAGES = ("casmi", "scripts")  # the trees' own top-level packages; everything else is the image's or a wheel's
 # What the kernel launches from each tree (kaggle/writer/casmi_w1_writer.py `main`, the writer's w1.py, the overlay's
@@ -228,7 +229,8 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
 def hold_venv() -> Iterator[None]:
     """Hold the mirror venv for the whole check, as `local_e2e.sh` holds it for a run (the same `VENV.lock`): its
     `kaggle_env.sh` sync would otherwise undo, mid-run, the wheels and runtime a running e2e kernel installed into
-    it, and a run's install would change the interpreter this checks under."""
+    it, and a run's install would change the interpreter this checks under. The lock is on `LOCK_FD`, which
+    `kaggle_env.sh` inherits (`pass_fds`) and so is granted at once, as under `local_e2e.sh`."""
     VENV.parent.mkdir(parents=True, exist_ok=True)
     with Path(f"{VENV}.lock").open("w") as lock:
         try:
@@ -236,7 +238,11 @@ def hold_venv() -> Iterator[None]:
         except BlockingIOError:
             print(f"preflight: waiting for {VENV} (in use by another run)", file=sys.stderr, flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        os.dup2(lock.fileno(), LOCK_FD)
+        try:
+            yield
+        finally:
+            os.close(LOCK_FD)
 
 
 def unpacked(python: str, runtime: Path, verify) -> Path:
@@ -301,7 +307,7 @@ def check(datasets: list[Path]) -> None:
     for what in attached(datasets):
         fail(f"kernel-metadata.json: {what}")
     python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
-                            text=True).stdout.strip().splitlines()[-1]
+                            text=True, pass_fds=(LOCK_FD,)).stdout.strip().splitlines()[-1]
     # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
     # runtime's after the assets', ahead of the venv's own on the path, as over the image. The kernel installs the
     # runtime second, so it would win a package both ship; here the assets' would, so none may be shared.
