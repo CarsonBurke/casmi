@@ -34,7 +34,8 @@ def _batch(rng: np.random.Generator, S: int, C: int) -> dict[str, torch.Tensor]:
             "domain_id": torch.from_numpy(rng.integers(0, len(DOMAINS), S).astype(np.int32)),
             "fp_idx": torch.from_numpy(idx.astype(np.int16)), "fp_val": torch.from_numpy(rng.integers(1, 9, len(idx)).astype(np.uint8)),
             "fp_row": torch.from_numpy(rows.astype(np.int32)), "mol_valid": torch.ones(M, dtype=torch.bool),
-            "target_hash": torch.from_numpy(np.array([key_hash(f"key{i}") for i in range(S)], np.int64))}
+            "target_hash": torch.from_numpy(np.array([key_hash(f"key{i}") for i in range(S)], np.int64)),
+            "mol_hash": torch.from_numpy(np.array([key_hash(f"mol{j}") for j in range(M)], np.int64))}
 
 
 def test_source_prior_reads_the_source_and_fingerprint_alone():
@@ -70,20 +71,27 @@ def test_source_prior_takes_the_inverse_optimizers_and_fingerprint_recipe():
     assert all(id(p) in trained for p in model.parameters() if p.requires_grad)
 
 
-def test_folded_prior_offsets_each_spectrum_by_the_prior_of_its_structures_fold():
+def test_folded_prior_offsets_each_logit_by_the_prior_of_its_molecules_fold():
+    """The logit of spectrum i and molecule j by the prior that never trained on j; at i's own structure's slot (its
+    hash is the target's) that is the prior of i's fold."""
     torch.manual_seed(0)
     priors = [InverseModel(InverseConfig(**PRIOR)) for _ in range(2)]
     folded = FoldedPrior(priors)
     folded.train()
     assert not folded.training and not any(p.requires_grad for p in folded.parameters())
-    batch = _batch(np.random.default_rng(2), 6, 2)
-    fold = structure_fold(batch["target_hash"].numpy(), 2)
-    assert set(fold.tolist()) == {0, 1}, "the test needs spectra of both folds"
+    S, C = 6, 2
+    batch = _batch(np.random.default_rng(2), S, C)
+    batch["mol_hash"][torch.arange(S) * C] = batch["target_hash"]  # each spectrum's positive in its first slot
+    fold = structure_fold(batch["mol_hash"].numpy(), 2)
+    assert set(fold.tolist()) == {0, 1}, "the test needs molecules of both folds"
     with torch.no_grad():
         got = folded(batch)
         each = [p.spec(batch) @ p.molecules(batch)[0].T for p in priors]
-    for i, k in enumerate(fold.tolist()):
-        torch.testing.assert_close(got[i], each[k][i])
+    for j, k in enumerate(fold.tolist()):
+        torch.testing.assert_close(got[:, j], each[k][:, j])
+    own = structure_fold(batch["target_hash"].numpy(), 2)
+    for i, k in enumerate(own.tolist()):
+        torch.testing.assert_close(got[i, i * C], each[k][i, i * C])
 
 
 def test_structure_folds_are_the_same_on_the_host_and_the_device_and_balanced():
@@ -137,7 +145,27 @@ def test_priors_are_checked_against_their_fold_and_the_runs_data(tmp_path):
     (dict(priors=["a", "b"], structure_fold=0), "one per structure fold"),
     (dict(priors=["a", "b"], iso_infonce_weight=1.0), "contrastive"),
     (dict(select="fit_mrr"), "training structures"),
+    (dict(select="oof_mix_mrr", fit_structures=100), "held-out structure fold"),
+    (dict(select="oof_mix_mrr", structure_fold=0), "held-out structure fold"),
+    (dict(fit_structures=-1), "fit_structures"),
 ])
 def test_fold_and_prior_options_are_validated(change, message):
     with pytest.raises(ValueError, match=message):
         validate_objective_config(InverseTrainConfig(**change))
+
+
+@pytest.mark.parametrize("init", ["init_model", "init_common", "init_tower"])
+def test_a_source_prior_starts_fresh(init):
+    cfg = InverseTrainConfig(structure_fold=0, **{init: "runs/inverse/other/best.pt"})
+    cfg.model = InverseConfig(**PRIOR)
+    with pytest.raises(ValueError, match="starts fresh"):
+        validate_objective_config(cfg)
+    validate_objective_config(InverseTrainConfig(structure_fold=0, fit_structures=100, select="oof_mix_mrr"))
+
+
+def test_no_spectra_group_into_no_structures():
+    """A run without a held-out fold has no held-fold spectra: populations groups them into nothing."""
+    from casmi.training import group_by_mol
+
+    assert group_by_mol(np.zeros(0, np.int64), np.array([3, 1, 3])) == {}
+    assert {k: v.tolist() for k, v in group_by_mol(np.array([0, 1, 2]), np.array([3, 1, 3])).items()} == {1: [1], 3: [0, 2]}

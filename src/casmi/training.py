@@ -36,6 +36,8 @@ def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.
 
 
 def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarray]:
+    if not len(spec_ids):
+        return {}
     order = np.argsort(mol_id[spec_ids], kind="stable")
     s = spec_ids[order]
     mols, starts = np.unique(mol_id[s], return_index=True)

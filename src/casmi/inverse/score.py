@@ -62,6 +62,8 @@ def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: b
     spectra of training libraries keep their library's conditioning instead. Test spectra are conditioned as
     `domain` too (None: the model's `serve_domain`; "": their own domain)."""
     state = torch.load(ckpt, map_location=device, weights_only=False)
+    if state["config"]["model"].get("source_prior"):  # it never sees a spectrum, and test libraries are untrained rows
+        raise ValueError(f"{ckpt} is a source prior: a training-time offset (`priors`), not a scorer")
     model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
     model.load_state_dict(state["model"])
     if not model.spec.redirectable:  # no library or domain conditioning to redirect: every spectrum as itself

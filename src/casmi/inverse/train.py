@@ -140,16 +140,19 @@ class InverseTrainConfig:
     # separate them from the positive), the rest random decoys, as are any the domain's pool cannot fill.
     matched_negatives: int = 0
     # Structure folds (`structure_fold`: of each structure's metric-key hash) for cross-fitting: with
-    # `structure_fold` = k >= 0 the run trains on spectra whose structure is outside fold k and validates on those
-    # inside it (a source prior's fit, `InverseConfig.source_prior`).
+    # `structure_fold` = k >= 0 the run trains on spectra whose structure is outside fold k (a source prior's fit,
+    # `InverseConfig.source_prior`); its validation is the usual one, which no run trains on, and with
+    # `fit_structures` the held-out fold's training structures are also ranked (`oof_*`).
     structure_folds: int = 2
     structure_fold: int = -1
     # Source priors, one per structure fold (priors[k] trained with structure_fold = k), frozen and added to every
-    # training logit of both heads (logit adjustment): spectrum i's is the prior of its structure's fold, which never
-    # trained on it. Evaluation, selection and serving read the model alone.
+    # training logit of both heads (logit adjustment): the logit of spectrum i and molecule j is offset by the prior
+    # of j's structure fold, which never trained on j (for i's own structure, the prior of i's fold, which never
+    # trained on i). Evaluation, selection and serving read the model alone.
     priors: list[str] = field(default_factory=list)
     # Training structures (a fixed random subset, a spectrum each) also ranked at every evaluation among their
-    # same-formula decoys (`fit_*` metrics: the in-sample side of the train/validation gap); 0: none.
+    # same-formula decoys (`fit_*` metrics: the in-sample side of the train/validation gap); with `structure_fold`,
+    # as many of the held-out fold's training structures too (`oof_*`: the same population out of sample). 0: none.
     fit_structures: int = 0
     # "contrastive" (the batch layout above) or "lists": each spectrum ranks its structure among a list of
     # `list_size` same-formula rivals of the kind a test query's shortlist holds (`casmi.inverse.lists`).
@@ -303,6 +306,12 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         raise ValueError("source priors are fit and applied on the contrastive objective's logits")
     if cfg.priors and cfg.model.source_prior:
         raise ValueError("a source prior is fit on the data alone, not offset by others")
+    if cfg.model.source_prior and (cfg.init_model or cfg.init_common or cfg.init_tower):
+        raise ValueError("a source prior starts fresh: initial weights could have trained on its held-out fold")
+    if not isinstance(cfg.fit_structures, int) or isinstance(cfg.fit_structures, bool) or cfg.fit_structures < 0:
+        raise ValueError("fit_structures is a nonnegative count")
+    if cfg.select.startswith("oof") and not (cfg.structure_fold >= 0 and cfg.fit_structures):
+        raise ValueError(f"select {cfg.select} needs a held-out structure fold and fit_structures")
 
 
 # Molecule sources: corpus structures, same-formula decoys, near-mass decoys, hard same-formula decoys, mined decoys
@@ -754,8 +763,9 @@ def stats_names(cross: bool, *, supervised: bool = False) -> list[str]:
 
 class FoldedPrior(nn.Module):
     """Frozen source priors (`InverseConfig.source_prior`), one per structure fold, the k-th fit without fold k's
-    structures: the offset (spectra, molecule slots) of a batch's training logits, each spectrum's row from the
-    prior of its structure's fold (by its `target_hash`), so no spectrum is offset by a prior fit on its structure."""
+    structures: the offset (spectra, molecule slots) of a batch's training logits, each slot's column from the prior
+    of its molecule's structure fold (by its `mol_hash`), so no logit is offset by a prior fit on that molecule as a
+    positive, and a spectrum's own structure's by the prior of its fold, never fit on the spectrum."""
 
     def __init__(self, priors: list[InverseModel]):
         super().__init__()
@@ -772,8 +782,10 @@ class FoldedPrior(nn.Module):
             with torch.autocast(e.device.type, enabled=False):
                 b.append(p.scale() * e.float() @ h.float().T)
         b = torch.stack(b)  # (folds, spectra, slots)
-        fold = structure_fold(batch["target_hash"], len(self.priors))
-        return b.gather(0, fold[None, :, None].expand(1, *b.shape[1:]))[0]
+        # Each slot's molecule by the prior of its structure's fold; a spectrum's own structure's slot then by the
+        # prior of the spectrum's fold (`mol_hash` there is `target_hash`).
+        fold = structure_fold(batch["mol_hash"], len(self.priors))
+        return b.gather(0, fold[None, None, :].expand(1, *b.shape[1:]))[0]
 
 
 def load_priors(cfg: InverseTrainConfig, binding: dict, device: torch.device) -> FoldedPrior | None:
@@ -855,8 +867,9 @@ def validation_spectra(spectra: SpectrumStore, mols: MoleculeData, cfg: InverseT
 @dataclass
 class Populations:
     """A run's spectra: `held_out` structures (mol ids), `train` (a mask over the spectra) and its `groups` by
-    structure, the `val` spectra and the npx slice's (`npx`, empty without it), and the structures whose only
-    spectra are enveda-180's (`e180_only`, sampled at `e180_share`)."""
+    structure, the `val` spectra and the npx slice's (`npx`, empty without it), the structures whose only
+    spectra are enveda-180's (`e180_only`, sampled at `e180_share`), and with `structure_fold` the training spectra
+    of the held-out fold by structure (`held_fold`, empty without it)."""
 
     held_out: np.ndarray
     train: np.ndarray
@@ -864,6 +877,7 @@ class Populations:
     val: np.ndarray
     npx: np.ndarray
     e180_only: np.ndarray
+    held_fold: dict[int, np.ndarray]
 
 
 def structure_fold(hashes, folds: int):
@@ -886,16 +900,18 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[Molecu
     train[np.isin(spectra.mol_id, held_out)] = False
     train[np.load(splits / "train_excluded_spectra.npy")] = False
     val = validation_spectra(spectra, mols, cfg)
-    if cfg.structure_fold >= 0:  # cross-fit: train outside fold k, validate inside it
+    held_fold = np.zeros(0, np.int64)
+    if cfg.structure_fold >= 0:  # cross-fit: train outside fold k
         fold = structure_fold(mols.hashes[OWNER], cfg.structure_folds)[spectra.mol_id]
+        held_fold = np.flatnonzero(train & (fold == cfg.structure_fold))
         train &= fold != cfg.structure_fold
-        val = val[fold[val] == cfg.structure_fold]
     npx = np.zeros(0, np.int64)
     if cfg.npx_spectra_per_mol:
         npx = np.flatnonzero(ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out))
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
-    return mols, Populations(held_out, train, group_by_mol(np.nonzero(train)[0], spectra.mol_id), val, npx, e180_only)
+    return mols, Populations(held_out, train, group_by_mol(np.nonzero(train)[0], spectra.mol_id), val, npx, e180_only,
+                             group_by_mol(held_fold, spectra.mol_id))
 
 
 def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
@@ -1413,19 +1429,25 @@ def main(argv: list[str] | None = None) -> None:
     npx_eval = None
     if cfg.npx_spectra_per_mol:
         npx_eval = IsomerEval(npx, spectra.mol_id, mols, collator, cfg.npx_spectra_per_mol, prefix="npx")
-    fit_eval = None
-    if cfg.fit_structures:  # a fixed random subset of the training structures, a spectrum each
-        fit = np.random.default_rng(0).choice(np.array(sorted(groups)), min(cfg.fit_structures, len(groups)),
-                                              replace=False)
-        fit_eval = IsomerEval(np.concatenate([groups[m] for m in fit.tolist()]), spectra.mol_id, mols, collator, 1,
-                              prefix="fit", lib_id=spectra.lib_id, same_formula_only=True)
+    def structure_eval(by_structure: dict[int, np.ndarray], prefix: str) -> IsomerEval | None:
+        """A fixed random subset of these structures (`fit_structures` of them), a spectrum each, ranked among their
+        same-formula decoys."""
+        if not cfg.fit_structures or not by_structure:
+            return None
+        picked = np.random.default_rng(0).choice(np.array(sorted(by_structure)),
+                                                 min(cfg.fit_structures, len(by_structure)), replace=False)
+        return IsomerEval(np.concatenate([by_structure[m] for m in picked.tolist()]), spectra.mol_id, mols, collator,
+                          1, prefix=prefix, lib_id=spectra.lib_id, same_formula_only=True)
+
+    # The training structures (in sample) and, of a fold's fit, the held-out fold's (the same population, out of it).
+    structure_evals = [e for e in (structure_eval(groups, "fit"), structure_eval(pop.held_fold, "oof")) if e]
 
     def validate(forward: GraphedForward, scale: float) -> dict[str, float]:
         """The validation metrics (as test spectra are conditioned, with `serving_condition`) and the npx slice's."""
         with conditioned(model, cfg.serving_condition, cfg.model.serve_domain):
             metrics = isomer_eval(forward, scale, device)
-            if fit_eval is not None:
-                metrics |= {k: v for k, v in fit_eval(forward, scale, device).items() if not k.endswith("_decoys")}
+            for structures in structure_evals:
+                metrics |= {k: v for k, v in structures(forward, scale, device).items() if not k.endswith("_decoys")}
         if npx_eval is not None:
             for label, domain in (NPX_DOMAINS if model.spec.redirectable else {"native": ""}).items():
                 with conditioned(model, True, domain):
@@ -1491,10 +1513,13 @@ def main(argv: list[str] | None = None) -> None:
     step, best, in_epoch = 0, -math.inf, 0
     attempt = uuid.uuid4().hex  # a fresh start's; a resumed run continues its checkpoint's
     ckpt = run / "last.pt"
+    prior_digests = [file_digest(ROOT / path) for path in cfg.priors]  # the priors' bytes, not just their paths
     if ckpt.exists():
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
         if canonical_objective_config(state.get("config")) != canonical_objective_config(asdict(cfg)):
             raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
+        if state.get("prior_digests", []) != prior_digests:
+            raise SystemExit(f"{ckpt} was trained against other priors than the files now at {cfg.priors}")
         if state.get("shape") != shape.record():
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
         if changed := binding_changes(state, binding):
@@ -1513,17 +1538,19 @@ def main(argv: list[str] | None = None) -> None:
         if ema_only and math.isfinite(best):
             saved = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
             if saved["weights"] != "ema" or not 0 < saved["step"] <= step or saved["selection_value"] != best \
-                    or binding_changes(saved, binding):
+                    or binding_changes(saved, binding) or saved.get("prior_digests", []) != prior_digests:
                 raise SystemExit("EMA-only selection resumed without its matching best EMA checkpoint")
             del saved
-    if ema_only and hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step) >= \
+    selections = sorted(selecting_at)  # the evaluations a cull would be decided at (not the log-only ones)
+    if ema_only and hook.state_dict()["evaluations"] + len(selections) - bisect_right(selections, step) >= \
             cfg.cull_warmup + cfg.cull_patience:
         raise ValueError("EMA-only selection would skip a cull decision the schedule could reach")
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
         "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, "attempt": attempt},
+        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, "attempt": attempt,
+        "prior_digests": prior_digests},
         cfg.checkpoint_minutes)
 
     forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
@@ -1569,11 +1596,12 @@ def main(argv: list[str] | None = None) -> None:
 
     def candidate(kind: str, value: float, weights: dict, metrics: dict) -> dict:
         return {"model": weights, "config": asdict(cfg), "step": step, "weights": kind, "selection": cfg.select,
-                "selection_value": value, "metrics": metrics, "split_binding": binding}
+                "selection_value": value, "metrics": metrics, "split_binding": binding,
+                "prior_digests": prior_digests}
 
     def keep_candidates(candidates: list[tuple]) -> None:
-        """With EMA-only selection, each evaluated EMA as its own checkpoint (`ema-step{step}.pt`): a later read can
-        take one the selection passed over without retraining."""
+        """With EMA-only selection, each EMA evaluated for selection (not the log-only `ema_eval_epochs`) as its own
+        checkpoint (`ema-step{step}.pt`): a later read can take one the selection passed over without retraining."""
         for kind, value, weights, _, metrics in candidates:
             if kind == "ema":
                 save_atomic(candidate(kind, value, weights, metrics), run / f"ema-step{step}.pt")
