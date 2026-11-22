@@ -2,8 +2,9 @@
 date: 2026-10-15
 line: legacy
 arm: holistic-evidence-recovery-and-executable-alignment-numerics
-status: legacy
-result: unknown
+status: completed
+result: CPU recovery: peak weighting I^.65 or top32 gives np236 same-formula RR25 .245 -> .281/.283 (+.036/+.038) but pub -.008/-.005 and 533179/1371319 W1 rows lack density (not applied); alignment-selection operators implemented, no model result
+topics: spectrum-density, np-chemistry, eval-protocol
 moved_from: ABLATIONS.md line 4792 at b2b89c7b
 ---
 ### 2026-10-15 — holistic evidence recovery and executable alignment numerics (CPU only)

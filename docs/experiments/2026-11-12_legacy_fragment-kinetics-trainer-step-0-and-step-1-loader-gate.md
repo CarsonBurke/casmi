@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: fragment-kinetics-trainer-step-0-and-step-1-loader-gate
 status: legacy
-result: unknown
+result: zero-training step 0 RR@25 raw .663 vs centred .430 vs pmi .387, so rank on raw u; step-1 loader gate FAILS (12,455 us/row vs target 10,000, only ~1.2x better); source parity chosen to remove the structure cue
+topics: forward-model, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10904 at b2b89c7b
 ---

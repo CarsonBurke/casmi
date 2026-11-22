@@ -3,7 +3,8 @@ date: 2026-11-22
 line: kaggle
 arm: which-domain-token-the-served-inverse-should-read
 status: legacy
-result: unknown
+result: pre-registration only: rescore v3_frag shortlist under own/qtof/orbitrap/timstof/unknown tokens (np qtof-own predicted +.06, e180 qtof-own -.08); no read found in docs/experiments
+topics: domain-token, inverse, instrument-shift
 moved_from: ABLATIONS.md line 30588 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: which domain token the served inverse should read hidden spectra under · registered before the read

@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: c2-s-q-and-familiarity-on-base-failed-queries
-status: legacy
-result: unknown
+status: completed
+result: c2_q prefers library rivals, not training-exposed ones: pub C2 offset +.73 SD, library_unexposed +.86 vs exposed +.85; gap concentrated at rival Tanimoto >= .6 (+.35); +2q helps least vs library rivals (+.05)
+topics: decision-layer-2q, library-matching, shortcut-leakage
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26326 at b2b89c7b
 ---

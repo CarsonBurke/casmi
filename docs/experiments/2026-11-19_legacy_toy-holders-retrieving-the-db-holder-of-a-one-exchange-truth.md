@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-holders-retrieving-the-db-holder-of-a-one-exchange-truth
-status: legacy
-result: unknown
+status: completed
+result: holder retrieval from the spectrum is weak: best route (R1 inverse, neighbour subset) hit@1/10/25 .12/.34/.42 headline; fragment match near random; implied holder-anchored writing ~.005-.02 MRR
+topics: toy, editsearch-guided, retrieval-recall
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11625 at b2b89c7b
 ---

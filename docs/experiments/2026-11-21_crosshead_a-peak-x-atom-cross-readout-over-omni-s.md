@@ -3,7 +3,8 @@ date: 2026-11-21
 line: crosshead
 arm: a-peak-x-atom-cross-readout-over-omni-s
 status: legacy
-result: unknown
+result: pre-registration only: peak x atom cross readout X on frozen omni-kin2 core; predicts ranker +x_total np C2 +.008 [-.010,+.030], board mix +.005; context: omni-kin2 intensities carry no np ordering (AUC .511); P(kill) ~.5
+topics: omni, neural-ranker, np-chemistry
 moved_from: ABLATIONS.md line 30543 at b2b89c7b
 ---
 ## 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)

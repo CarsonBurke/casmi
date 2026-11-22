@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-cuda-learner-at-mean-1-the-m1-gain-without-guided
 status: legacy
-result: unknown
+result: CUDA lambdarank ignored weights (patched); g-m1 ties e-m1 except pub/C1 -.029; guided routes carry half of m1's C3 gain (np C3 +.179 vs +.067 noguide); gain not in sibling rows; pub/C1 losers lose to analogue-similar generated rivals
+topics: ranker-gbdt, shortcut-leakage, generation, speed
 moved_from: ABLATIONS.md line 30737 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the CUDA learner at mean 1, the m1 gain without guided features, popularity bins, pub/C1 losers · reads

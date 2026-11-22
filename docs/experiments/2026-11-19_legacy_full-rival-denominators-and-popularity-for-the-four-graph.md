@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: full-rival-denominators-and-popularity-for-the-four-graph
 status: legacy
-result: unknown
+result: 99.30% of 1,838,470 same-formula rival occurrences on 685 clean z queries have no library spectrum; poststratified np-like full-bucket MRR@25 tree .113, joint .170, PMI .585; one-bit routing rejected
+topics: toy, popularity, library-matching
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11274 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: full-peaks-omni-at-the-store-s-512-planned
 status: legacy
-result: unknown
+result: pre-registration only: omni at the store's 512 peaks (31% of spectra exceed 128; timsTOF 66%, 2.35x peaks); read in omni2_omni-p512-against-omni-kin2-512-against-128-peaks-gpu.md (W1 +.0002 [-.007,+.007], null)
+topics: spectrum-density, omni, instrument-shift
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21459 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-10-24
 line: legacy
 arm: october24-what-the-judge-s-bars-mean-fcp-architecture-and-c3
 status: legacy
-result: unknown
+result: Judge bars: A3 .472 [.408,.535], paired A3-C +.0134 [.0031,.0273] P .991 (P .80-.68 with per-system error); FCP control-v2 +.0098 [-.033,+.052]; learned C3 generator merge ceiling +.003-.004 judge; plan recorded
+topics: eval-protocol, architecture, generation
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6121 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: toy-c2rank-cached-listwise-judge-and-fixed-slot-residual
 status: legacy
-result: unknown
+result: every residual judge fails to beat .510 on fixed slots: native C2 delta -.36 for judge arms, -.0009 to -.0013 anchored, threshold F0 -.0015 to +.0003 (CIs span 0), coverage +.001114 [+.000083,+.002457] C2 rank-1-held; keep .510
+topics: neural-ranker, decision-layer-2q, toy
 parent: c2 token-table reader latency
 moved_from: ABLATIONS.md line 17415 at b2b89c7b
 ---

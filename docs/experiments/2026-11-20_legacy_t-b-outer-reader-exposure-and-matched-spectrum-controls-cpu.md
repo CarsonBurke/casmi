@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: t-b-outer-reader-exposure-and-matched-spectrum-controls-cpu
 status: legacy
-result: unknown
+result: T-B outer: swapping in a measured isomer's spectrum drops frag RR@25 .346 -> .118 on 620 targets; direct credit vs isomer .791 [.762,.815], .671 [.608,.738] at Tanimoto >=.7; fitted rival beats unseen +4.44 pp [1.84,7.02]; promotion rule -.00280 RR
+topics: library-matching, shortcut-leakage, eval-protocol
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20832 at b2b89c7b
 ---

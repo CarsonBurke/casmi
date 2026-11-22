@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: reach-m1-and-m2
 status: legacy
-result: unknown
+result: M1 oracle-seed one-exchange reach served .335 @25, .425 @300, ceiling .459 on 3,000 post-2017 NPs; M2 partial (765 of 1,146 C3 queries) reach@300 pub absent .46, np .71, e180 absent .43
+topics: generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10489 at b2b89c7b
 ---

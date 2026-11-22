@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-26-fixed-buffer-forward-replay-is-nondeterministic
 status: legacy
-result: unknown
+result: fixed-buffer forward replay is nondeterministic: 14 routes max .007802 nats, pair 77994 flips winner on identical-buffer replay; 15094 stays failed at 23/2130 >1%; 135 cached rivals all strict wins; no architecture result
+topics: forward-model, speed, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6458 at b2b89c7b
 ---

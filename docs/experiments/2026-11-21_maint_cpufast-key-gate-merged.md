@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: maint
 arm: cpufast-key-gate-merged
-status: legacy
-result: unknown
+status: completed
+result: exact 3-stage metric-key gate (text composition and rings, skeleton v2, key) merged: 0 mismatches over 3,726,917 rows and 588,852 end-to-end rows (183 keys computed, 4.7 CPU-s); skeleton 72 s vs 89 s
+topics: speed, metric-key
 moved_from: ABLATIONS.md line 31305 at b2b89c7b
 ---
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)

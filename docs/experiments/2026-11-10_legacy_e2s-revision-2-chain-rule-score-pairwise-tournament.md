@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-revision-2-chain-rule-score-pairwise-tournament
 status: legacy
-result: unknown
+result: pre-registration only: E2S revision 2 chain-rule score and pairwise tournament (predicted .25, tournament >= gf_ll_80 .279 with P .5); frozen-trunk J withdrawn; read in 2026-11-10_legacy_e2s-t1-scored-result.md (e2s_lr .021)
+topics: architecture, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9994 at b2b89c7b
 ---

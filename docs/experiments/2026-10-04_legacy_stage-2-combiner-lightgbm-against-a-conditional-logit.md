@@ -2,8 +2,9 @@
 date: 2026-10-04
 line: legacy
 arm: stage-2-combiner-lightgbm-against-a-conditional-logit
-status: legacy
-result: unknown
+status: completed
+result: stage-2 combiner: LightGBM all 0.5164; conditional logit on 25 raw features 0.5017 (-0.015, p .04); LightGBM on raw features only 0.4352 (-0.081); fwd_ll carries largest logit weight (11.5 per SD)
+topics: ranker-gbdt, decision-layer-2q
 moved_from: ABLATIONS.md line 2145 at b2b89c7b
 ---
 ### Stage-2 combiner: LightGBM against a conditional logit (2026-10-04, analysis)

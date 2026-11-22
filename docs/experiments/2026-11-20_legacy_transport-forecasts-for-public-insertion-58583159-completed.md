@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: transport-forecasts-for-public-insertion-58583159-completed
 status: legacy
-result: unknown
+result: public insertion scored .510 vs central forecast .515 [.501,.548]; below the Enveda-like (.591-.692) and public-like (.516-.577) intervals, inside NP-like and series-absent; all 51 earlier weights overpredicted
+topics: prior-shift, eval-protocol, board-probes
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19248 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: confidence-gated-insertion-against-actual-510
-status: legacy
-result: unknown
+status: completed
+result: conditional gate net -.000213 [-.003246,+.003173] weighted RR vs .510 on 2,750 bags (NP 0 gains, 11 harms); uniform +.003308; keep .510, fresh-decode test unopened
+topics: decision-layer-2q, shortlist
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12756 at b2b89c7b
 ---

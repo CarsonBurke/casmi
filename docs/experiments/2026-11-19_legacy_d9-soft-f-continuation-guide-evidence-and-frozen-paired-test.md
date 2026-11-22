@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: d9-soft-f-continuation-guide-evidence-and-frozen-paired-test
 status: legacy
-result: unknown
+result: soft-F guide preflight passes its gate: held-out concordance .6124 overall, .6222 F-readable, .6182 NP-like (.5843 first all-pairs); paired GPU test priced, unsubmitted here
+topics: generation, forward-model
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16783 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: set-ranker-attention-against-its-row-control-the
 status: legacy
-result: unknown
+result: set-ranker attention n-m1 minus n-row boardw -.024 [-.042,-.009] (C3 prediction fails, both memorise lists); guided gain on series-absent pub C3 +.025 [-.008,+.057], 4+ routes +.241, 1 route -.007
+topics: neural-ranker, generation, ranker-gbdt
 moved_from: ABLATIONS.md line 31011 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: set ranker attention against its row control; the guided gain on novel truths; route evidence without the count · reads, pre-registration

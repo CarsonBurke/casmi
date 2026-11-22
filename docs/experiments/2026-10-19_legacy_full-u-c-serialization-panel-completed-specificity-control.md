@@ -2,8 +2,9 @@
 date: 2026-10-19
 line: legacy
 arm: full-u-c-serialization-panel-completed-specificity-control
-status: legacy
-result: unknown
+status: completed
+result: U/C serialization panel: seven misses mean C-U +13.46 nats, sensitivity >=2 on 6/7 (forecast >=4) but C-only robust rescue gate failed 3/7 (needed >=4); no both-arm rescue; no MRR or population inference
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5697 at b2b89c7b
 ---
 ## 2026-10-19: full U/C serialization panel completed; specificity control next

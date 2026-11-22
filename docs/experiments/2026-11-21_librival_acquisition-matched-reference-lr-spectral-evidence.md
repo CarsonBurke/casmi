@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: librival
 arm: acquisition-matched-reference-lr-spectral-evidence
-status: legacy
-result: unknown
+status: completed
+result: reference LR pair error .0965 vs fragment entropy .0994 on locked formulas (planned -.02 missed); xpanel .2253 vs .2330 (-.0077 [-.0264,+.0099]); 2.26% of weighted isomers exceed 10:1; calibrated, little added discrimination
+topics: library-matching, likelihood-q
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28245 at b2b89c7b
 ---

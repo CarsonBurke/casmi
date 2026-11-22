@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: what-a-spectrum-determines-rival-similarity-replicate-oracle
 status: legacy
-result: unknown
+result: fwd_readout far rivals: removing rivals under .5 Tanimoto lifts np/pub RR only to .47-.53 (59% of np above-truth rivals are under .5); no RR rise with maxsim_train; replicate-oracle confusion .001-.002 under .3, .16-.625 above .85
+topics: shortlist, popularity
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10230 at b2b89c7b
 ---

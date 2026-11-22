@@ -3,7 +3,8 @@ date: 2026-11-21
 line: recall
 arm: amendment-b0-run-on-the-lead-s-approval-a0-over-full-rosters
 status: legacy
-result: unknown
+result: A0 over full rosters: served @1k enveda .9965, np .951 (@3k .961, roster cap .964); trails joint scorer by .003-.006; np familiarity<.4 @1k .910 [.882,.935]; catalogue ranking stays cost-only
+topics: retrieval-recall, formula-adduct
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27817 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-architectural-program-protocol-frozen-before-new
 status: legacy
-result: unknown
+result: frozen protocol with interim reads: gate_add_route_free +.0048 [.0006,.0090] headline, gate_add_full +.0026 [-.0014,.0067]; chimera same-anchor K20 reach 55/137 (.4015) at <=299; best standalone gf_ll_80 .4316
+topics: decision-layer-2q, generation, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7020 at b2b89c7b
 ---

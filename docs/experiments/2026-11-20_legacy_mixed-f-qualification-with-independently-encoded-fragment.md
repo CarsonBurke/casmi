@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: mixed-f-qualification-with-independently-encoded-fragment
 status: legacy
-result: unknown
+result: mixed F split (BF16 encoders, FP32 head) misses the .006 nat accuracy gate (p99 .007044, max .021153 on 43,076 views); cost 8.73 s vs BF16 8.81 s; q split fails at 2.387x vs 1.5x guard
+topics: speed, forward-model, kaggle-serving
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19969 at b2b89c7b
 ---

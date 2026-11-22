@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: decode-reach-of-2-3-site-edits-from-core-holders-m4
 status: legacy
-result: unknown
+result: 2-3-site edits from core holders add only .022-.076 of M4 reach@3000 (loose .335 / strict .238); no k-site generator extension; v6 build on certificate-v1 made truth .850 in 1,003 s at 8 workers; serving 0.008-0.012 CPU-s/query
+topics: generation, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10959 at b2b89c7b
 ---

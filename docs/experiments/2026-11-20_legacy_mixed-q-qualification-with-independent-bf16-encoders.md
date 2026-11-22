@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: mixed-q-qualification-with-independent-bf16-encoders
 status: legacy
-result: unknown
+result: pre-registration only: mixed q (independent BF16 encoders, FP32 decoder) on 18 D7 paths at .006 nat and 1.5x service gate; read in 2026-11-20_legacy_mixed-f-qualification-with-independently-encoded-fragment.md (22204: fails both, 2.387x)
+topics: speed, kaggle-serving
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19950 at b2b89c7b
 ---

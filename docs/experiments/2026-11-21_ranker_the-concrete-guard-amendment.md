@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-concrete-guard-amendment
 status: legacy
-result: unknown
+result: amendment: guard fails a candidate if e180 C2 < -.010 or any population < -.015 vs inc@600 (+2q best-of); fam-m1@200 FAIL -.014, fam-m1@1000 FAIL -.030, m1-e180 passes (+.006 to +.011)
+topics: eval-protocol, ranker-gbdt, dev-panels
 moved_from: ABLATIONS.md line 28865 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the concrete guard · amendment

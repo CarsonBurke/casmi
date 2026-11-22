@@ -3,7 +3,8 @@ date: 2026-11-08
 line: legacy
 arm: same-formula-list-objective-for-the-inverse-model
 status: legacy
-result: unknown
+result: pre-registration only: same-formula list objective fine-tune of v3_mined8x (~75 GPU-min est); read in 2026-11-10_legacy_result-sf-lists-a-inverse-through-w1-s-chain.md (np Stage 2 +.0351)
+topics: inverse, domain-token, training-recipe
 moved_from: ABLATIONS.md line 8963 at b2b89c7b
 ---
 ## 2026-11-08: same-formula list objective for the inverse model (planned; GPU estimate before training)

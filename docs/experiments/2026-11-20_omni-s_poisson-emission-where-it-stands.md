@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: omni-s
 arm: poisson-emission-where-it-stands
-status: legacy
-result: unknown
+status: completed
+result: Poisson emission after three builds ranks .036 below kinetics at equal steps and wall; step 1.27x slower (38.8 vs 30.6 ms); not default, code kept at build 2
+topics: omni, forward-model
 parent: 2026-11-15: omni emission as a marked Poisson process, build 1 (agent omni-s; jobs 20789, 20791, 20792; `runs/omni/ladder/emission-{poisson,kinetics}-9k/`; predictions `runs/omni/ladder/emission-poisson.bench.predictions.json`, `emission-9k.predictions.json`; scratch `data/tmp/poisson_20261115/`)
 moved_from: ABLATIONS.md line 13340 at b2b89c7b
 ---

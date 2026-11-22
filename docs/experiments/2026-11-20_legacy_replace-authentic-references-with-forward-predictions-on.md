@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: replace-authentic-references-with-forward-predictions-on
 status: legacy
-result: unknown
+result: f0-simulated vs measured references on 160 panels, RR@25 measured vs simulated: E180 .9017 vs .8735, public-within .9980 vs .9904, cross .9693 vs .8731; fwd-v2 .9619/.9971/.9260; little dual-unseen coverage
+topics: forward-model, library-matching, formula-adduct
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15553 at b2b89c7b
 ---

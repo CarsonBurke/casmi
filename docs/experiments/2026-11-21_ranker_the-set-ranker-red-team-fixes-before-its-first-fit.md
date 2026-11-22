@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-set-ranker-red-team-fixes-before-its-first-fit
 status: legacy
-result: unknown
+result: red team of set ranker before first fit: weight decay missed transformer blocks (bug, fixed), fp32 head, weight-proportional list sampling (ESS 326 of 2,235), n-m1-noguide added; bf16 ties cost only +.0002 RR
+topics: neural-ranker, architecture, eval-protocol
 moved_from: ABLATIONS.md line 30871 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the set ranker, red-team fixes before its first fit · revision, pre-registration

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: kaggle
 arm: the-floor-probe-registered-before-submission-one
 status: legacy
-result: unknown
+result: pre-registration only: floor probe (.5% min-intensity mask) on the board; predicts .097 [.028,.189] at phi_floor 0, .197 at .25, .494 at 1; point .10 means no added floor
+topics: kaggle-serving, board-probes, prior-shift
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24603 at b2b89c7b
 ---

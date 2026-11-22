@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-scale
 arm: phase-2-revised-lists-from-the-cascade-s-top-k
 status: legacy
-result: unknown
+result: design change, CPU: K2 top 1k/2k/3k truth-formula share .81/.75/.72, generated share of negatives .41-.45 vs .35 kgroups vs .13 v2 whole-pool; 56% of in-pool truths have a generated copy; no negatives from c2 writes (in-sample)
+topics: omni, training-recipe, shortlist
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22445 at b2b89c7b
 ---

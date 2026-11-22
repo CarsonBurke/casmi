@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-19-46-utc-feature-program-complete-synthesis-and
 status: legacy
-result: unknown
+result: 22-arm feature program complete: v3_gate full -.0007 [-.0080,+.0062] headline (route-free +.0123 [+.0041,+.0202]) fails full-protocol rule; scaled CSLS +.0010, all_features -.0022; chimera LL compatibility failed; keep original PoE baseline
+topics: decision-layer-2q, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7854 at b2b89c7b
 ---

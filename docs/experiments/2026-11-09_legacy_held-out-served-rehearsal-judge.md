@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: held-out-served-rehearsal-judge
-status: legacy
-result: unknown
+status: completed
+result: held-out served rehearsal (207 queries) does not reproduce LB order W1 .484 > A3 .455 > P6 .408: P6 - A3 +.006 [-.024,+.036], W1 - A3 -.027 [-.044,-.010]; served ~ offline (RR equal on 86%); LB gap is not a serving artefact
+topics: eval-protocol, dev-panels, kaggle-serving
 moved_from: ABLATIONS.md line 9103 at b2b89c7b
 ---
 ## 2026-11-09: held-out served rehearsal judge (completed, does not anchor)

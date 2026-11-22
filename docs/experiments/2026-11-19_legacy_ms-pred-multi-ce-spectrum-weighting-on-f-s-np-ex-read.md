@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: ms-pred-multi-ce-spectrum-weighting-on-f-s-np-ex-read
 status: legacy
-result: unknown
+result: null: reweighting F's per-spectrum likelihoods by peak count on np-ex (250 queries) leaves RR@25 at .1737 (ms-pred 4/1/0 identical; best n peaks .1779, +.004)
+topics: forward-model, np-chemistry
 moved_from: ABLATIONS.md line 12227 at b2b89c7b
 ---
 ## 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)

@@ -2,8 +2,9 @@
 date: 2026-10-01
 line: legacy
 arm: forward-model-noise-gate-as-a-proper-mixture
-status: legacy
-result: unknown
+status: completed
+result: first forward run (10911) collapsed (all-noise, val_ll stuck -5.98); bounded noise-mixture weight + LayerNorm + zero-init FiLM fix trains smoothly (val_ll -2.57/-2.32/-2.18 at 1k/2k/3k)
+topics: forward-model, architecture
 moved_from: ABLATIONS.md line 2338 at b2b89c7b
 ---
 ### Forward model: noise gate as a proper mixture (a fix, not a choice)

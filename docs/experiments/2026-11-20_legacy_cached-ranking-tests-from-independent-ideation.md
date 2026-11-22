@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: cached-ranking-tests-from-independent-ideation
 status: legacy
-result: unknown
+result: cluster-hedge rerank null (.510 judge MRR -.00038 [-.00124,+.00023]); LSE vs arithmetic f0 +.00070 judge [-.0127,+.0122], both lose to raw f0 on weighted headline; standalone substitutions closed
+topics: ranker-gbdt, popularity
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15280 at b2b89c7b
 ---

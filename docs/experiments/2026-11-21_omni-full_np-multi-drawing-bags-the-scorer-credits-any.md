@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: np-multi-drawing-bags-the-scorer-credits-any
-status: legacy
-result: unknown
+status: completed
+result: in every multi-drawing bag (np C2 60/60, pub C2 110/110) truth spellings canonicalise to one key under metric_key and the official scorer: best-of-drawings is correct; canonical-drawing read (omni .231, ranker .871) is pessimistic
+topics: metric-key, eval-protocol
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26971 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-build-started
 status: legacy
-result: unknown
+result: pre-registration only: E2S build streams (scorer, isomer store, seed coupling, membership) with lead predictions; read in the 2026-11-10_legacy_result-e2s-* records
+topics: architecture, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9820 at b2b89c7b
 ---

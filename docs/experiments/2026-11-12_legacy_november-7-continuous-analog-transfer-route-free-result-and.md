@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-continuous-analog-transfer-route-free-result-and
 status: legacy
-result: unknown
+result: analog_add route-free: headline -.0034 [-.0117,+.0030], LB -.0057 [-.0165,+.0024]; analog recipe unpromoted under both protocols; chimera inverse producer ran 139,089 rows in 62 s
+topics: analogs, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7522 at b2b89c7b
 ---

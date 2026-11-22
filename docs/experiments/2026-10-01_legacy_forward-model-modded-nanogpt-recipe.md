@@ -2,8 +2,9 @@
 date: 2026-10-01
 line: legacy
 arm: forward-model-modded-nanogpt-recipe
-status: legacy
-result: unknown
+status: completed
+result: modded-nanogpt recipe (Muon, EMA, QK-norm, ReLU2) beats base by ~0.1 nats val ll/peak at 5k (-2.06 -> -1.96; EMA -2.09 -> -1.93); adopted as default
+topics: forward-model, training-recipe
 moved_from: ABLATIONS.md line 2356 at b2b89c7b
 ---
 ### Forward model: modded-nanogpt recipe (adopted)

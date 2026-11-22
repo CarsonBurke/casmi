@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: writer
 arm: absent-truth-system-reach-ceiling-independent
-status: legacy
-result: unknown
+status: completed
+result: v3 dev C3 proposal ceiling small (union reach e180 .912, pub .862, np .979); independent placement +.043 (folds), +.006 (panel held out); slot_fill on S2o-nbL +.0098 [+.0055,+.0142]; crossover reach .279 vs direct .180
+topics: writer, generation, c3-absent-truth
 moved_from: ABLATIONS.md line 23768 at b2b89c7b
 ---
 ## 2026-11-20: writer, absent-truth system: reach ceiling, independent verification, placement (agent writer; brief in the lead's message; code `src/casmi/absent/`; scratch `data/tmp/writer_20261120/`)

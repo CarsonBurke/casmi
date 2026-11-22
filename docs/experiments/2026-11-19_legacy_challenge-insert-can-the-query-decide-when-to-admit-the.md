@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-insert-can-the-query-decide-when-to-admit-the
 status: legacy
-result: unknown
+result: release insert policy .6627 vs c2 fusion .6070 MRR@25 (2,750 queries); truth-informed gate .6669, shallow regressor .6624: no binary gate; e180 C3 .1801 -> .4737
+topics: decision-layer-2q, generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11902 at b2b89c7b
 ---

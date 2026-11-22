@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-s-loader-starved-on-kmine-step-packs-diagnosis
 status: legacy
-result: unknown
+result: m1 loader starved on scattered kmine reads (684 ms cold step, 42 MiB); step pack cuts it to 123 ms mean, 4.5 MiB; warm steps 83-86 ms, loader wait .006, GPU idle 0 (was .73-.96 wait)
+topics: compute-infra, speed, omni
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22912 at b2b89c7b
 ---

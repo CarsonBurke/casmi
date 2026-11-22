@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: actual-production-c2-train-proposals-and-guards
 status: legacy
-result: unknown
+result: infrastructure: production c2 emitted 65,536 trajectories on 128 TRAIN bags in 23.74 s; 122/128 bags have >= 4 wrong same-formula keys with complete acquisitions; extending the six others rescued none
+topics: writer, data-sources
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18346 at b2b89c7b
 ---

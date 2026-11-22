@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: fixed-background-for-centred-f0
 status: legacy
-result: unknown
+result: pre-registration only: centred f0 over a fixed same-formula background bank, predicts +.005 to +.020 judge MRR over raw f0; planning measured: 123,690 frontier pairs, 395,889 fresh views, ~15 GPU-s; no centred read here
+topics: forward-model, speed
 parent: 2026-11-19 · Judge analog channel
 moved_from: ABLATIONS.md line 14644 at b2b89c7b
 ---

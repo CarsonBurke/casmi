@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: crosshead
 arm: reuse-forward-acquisition-templates-within-a-query
-status: legacy
-result: unknown
+status: completed
+result: caching forward acquisition templates per query cuts host planner CPU time 0.786 to 0.115 s (median of 3, 128-bag NP shortlist); unit order, offsets and positions match exactly
+topics: speed, forward-model
 parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 30670 at b2b89c7b
 ---

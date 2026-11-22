@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: librival
 arm: frozen-gbm-reference-evidence-on-the-stage-2-2
-status: legacy
-result: unknown
+status: completed
+result: frozen GBM veto on S2o-nbL stage 2 (+2q): C2 gains np +.0178 [+.0046,+.0328], pub +.0290 [+.0218,+.0373], e180 +.0062, but C1 collapses (np -.5042, pub -.2710); hard rejection fails C1 preservation
+topics: library-matching, neural-ranker
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28100 at b2b89c7b
 ---

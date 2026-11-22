@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: omni-over-kin2-j-s-read-and-the-enveda-block-under-the
 status: legacy
-result: unknown
+result: W1 same-formula RR@25 omni-kin2 .428 vs kin2 .386 (+.042 [+.031,+.053], 2,215 q); J inverse channel -.0005 [-.007,+.006] vs predicted +.015; Enveda block omni-inv +.020 [+.003,+.038] with J tied (inconclusive)
+topics: omni, inverse, dev-panels
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21685 at b2b89c7b
 ---

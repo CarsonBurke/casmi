@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-s-negatives-by-instrument-the-structure-only
 status: legacy
-result: unknown
+result: m1 negatives' generated mass flat across instruments (.43-.50), truths differ (.368 timsTOF vs .296 none); omni training does not grow structure-only f(c) (truth AUC e180 .490 -> .442); m2 design: origin as training-only offset
+topics: omni, domain-token, training-recipe
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 27667 at b2b89c7b
 ---

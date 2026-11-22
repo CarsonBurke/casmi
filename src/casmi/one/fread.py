@@ -414,16 +414,12 @@ def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
     from casmi.one.forward import ForwardConfig
     from casmi.one.ftrain import FModel, restore
     from casmi.one.trunk import TrunkConfig
-    from casmi.training import EMA
+    from casmi.training import ema_weights
 
     saved = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
     recipe = restore(saved)
     model = FModel(TrunkConfig(**recipe.model), ForwardConfig(**recipe.forward)).to(device)
-    model.load_state_dict(saved["model"])
-    ema = EMA(model.trained(), 1 - 1 / recipe.ema_steps)
-    ema.load_state_dict(saved["ema"])
-    with torch.no_grad():
-        torch._foreach_copy_(ema.params, ema.avg)
+    model.load_state_dict(ema_weights(model, saved))
     return model.eval(), saved
 
 

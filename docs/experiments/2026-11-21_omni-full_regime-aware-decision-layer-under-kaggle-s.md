@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: regime-aware-decision-layer-under-kaggle-s
-status: legacy
-result: unknown
+status: completed
+result: regime-aware decision layer under kaggle's absent-share posterior (mean .281): S2o-lm Ge +.001 [-.004,+.006] (C1 -.040, C3 +.019); stage2_q Ge +.006 [+.001,+.011]; at board weights +.003-.004, CIs include 0; not ship-worthy
+topics: decision-layer-2q, prior-shift, board-probes
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26124 at b2b89c7b
 ---

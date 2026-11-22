@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: prior2-guarded-np-fusion
-status: legacy
-result: unknown
+status: completed
+result: guarded plant/measurement prior fusion fails: v3 NP C2 plant minus E+old +.00013 [.000,.00038] (known), NP-series dev -.04988 [-.0618,-.0380], obscure unannotated -.166; zero gated positives; keep both heads out of serving, E+old retained
+topics: catalogue-prior, np-chemistry, ranker-gbdt
 parent: 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
 moved_from: ABLATIONS.md line 30341 at b2b89c7b
 ---

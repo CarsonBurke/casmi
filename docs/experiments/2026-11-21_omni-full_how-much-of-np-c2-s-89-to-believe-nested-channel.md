@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: how-much-of-np-c2-s-89-to-believe-nested-channel
 status: legacy
-result: unknown
+result: pre-registration only: nested channel arms N1-N4 (INV+FORM to S2o-lm) on bench v3 dev to discount NP C2 .891 for prior and c2; predicts discounted share .05-.18; results in nested-channel-2 record
+topics: omni, np-chemistry, decision-layer-2q
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25761 at b2b89c7b
 ---

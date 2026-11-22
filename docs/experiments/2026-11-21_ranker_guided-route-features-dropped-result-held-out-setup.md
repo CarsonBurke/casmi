@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: guided-route-features-dropped-result-held-out-setup
 status: legacy
-result: unknown
+result: dropping guided routes at 600 rounds: np·non -.032 (inc) / -.074 [-.115,-.039] (family folds), pub·non -.029, members and e180 within noise; routes work only on C3 (generated truths)
+topics: ranker-gbdt, shortcut-leakage, generation
 moved_from: ABLATIONS.md line 29117 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided route features dropped · result, held-out setup (`inc-noguide`, `fam-noguide`)

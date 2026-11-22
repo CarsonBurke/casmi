@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: omni-scale
 arm: the-kmine-store-build-oom-and-redesign-cpu
-status: legacy
-result: unknown
+status: completed
+result: kmine store build OOM (past 20 GB, a PackedStore per ref) fixed by append_store: packing anon 1.6-2.3 GB, steps peak 3.5 GB; sweep reads about 5.6x the 75.5 GB needed
+topics: compute-infra, speed
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22542 at b2b89c7b
 ---

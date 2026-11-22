@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: decision-layer-the-redundancy-probe-pre
 status: legacy
-result: unknown
+result: pre-registration only: redundancy probe (nz gate, w failure-weighted) predicting Ge -.002 to +.005 on S2o-lm; records shuffle control +.029 vs real gate +.001 at C3 .198; closure in omni-full_regime-aware-decision-layer-closed
+topics: decision-layer-2q, omni
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25470 at b2b89c7b
 ---

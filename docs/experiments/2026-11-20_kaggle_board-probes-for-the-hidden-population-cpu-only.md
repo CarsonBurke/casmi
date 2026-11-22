@@ -3,7 +3,8 @@ date: 2026-11-20
 line: kaggle
 arm: board-probes-for-the-hidden-population-cpu-only
 status: legacy
-result: unknown
+result: rows_not_pubchem probe on .510 read .063 (board SD ~.03; eval-like .12-.17): absent credit about half eval's; top1 probe dropped (reads a+z, not a); rows_library and novelty probes designed, not submitted
+topics: board-probes, c3-absent-truth, kaggle-serving
 moved_from: ABLATIONS.md line 23438 at b2b89c7b
 ---
 ### 2026-11-20 · kaggle: board probes for the hidden population (design, no submission) · CPU only

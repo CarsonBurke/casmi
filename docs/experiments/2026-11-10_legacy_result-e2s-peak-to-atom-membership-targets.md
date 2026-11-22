@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-e2s-peak-to-atom-membership-targets
-status: legacy
-result: unknown
+status: completed
+result: E2S membership targets: explain .464 of peaks and .819 of intensity but ranking signal at chance: np/pub C2/C3 macro .0115 (predicted .17), e180 .038; cross-fit with fwd_ll .2646/.7110 vs .2504/.6884; head demoted
+topics: forward-model, architecture
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9979 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: hmdb-experimental-ms-ms-as-a-library-extension-redundant
 status: legacy
-result: unknown
+result: HMDB MS/MS is redundant: 65,030 records -> 243 admissible new spectra on 113 structures (112 already referenced), one new first reference; generation deleted, not adopted
+topics: data-sources, library-matching
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11176 at b2b89c7b
 ---
