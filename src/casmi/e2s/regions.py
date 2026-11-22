@@ -12,7 +12,7 @@ Two sets, by who owns the region (red-team change F):
 
   training    (the directory itself) owners no training role is denied (`casmi.e2s.data.held_out_keys`), with
               rivals that are neither a held-out structure nor a held-out structure's competitor
-              (`forbidden_keys`: the rule of `casmi.forward.v4_data`, extended to every query's key). A region
+              (`forbidden_keys`: the retired forward v4 data's rule, extended to every query's key). A region
               would otherwise mark, on a training molecule, where a held-out structure differs from it.
   validation  (`val/`) the held-out structures that are no evaluation query's, with any rival that is no
               evaluation query's structure either: a validation molecule's own competitors are exactly what
@@ -20,7 +20,7 @@ Two sets, by who owns the region (red-team change F):
               rivals (the ones the coupling tells from their owner): the validation ranking of
               `casmi.e2s.train`.
 
-A rival's identity is its metric key recomputed from its SMILES, as `casmi.forward.v4_data` does, besides the
+A rival's identity is its metric key recomputed from its SMILES, as the retired forward v4 data did, besides the
 key the decoy table stores: `stats.json` has how often the two disagree and how many rivals only the recomputed
 key refused.
 
