@@ -22477,3 +22477,26 @@ prior-factoring idea; first check whether b underfits (its own validation MRR) a
 through cues that b lacks.
 Cost: about 25 GPU-min per arm on invfast's measured path (184 ms replay x 7,182 steps, plus eval), plus about 10
 GPU-min of matched reads (np 4, e180 6) per arm and served variant, so about 105 GPU-min for the three.
+
+#### S1 amendment (lead, same day): S0 dropped, a prior-matched-negatives arm S1-PM, budget +90 GPU-min approved
+
+- S0 is not run separately. S1-A answers recipe reproduction, and the release fit trains on all data anyway.
+  Order: S1 domain set, then item 2, then the architecture pair (mass-RoPE and an attention-residuals or
+  hyper-connections trunk arm as S1 arms on the winning recipe, at matched compute).
+- S1-PM = S1-P plus prior-matched negatives. The prior term pays only because rivals are random isomers. Draw 7 of
+  each spectrum's 15 same-formula decoys from training molecules of the same formula and the same acquisition
+  population (the positive's domain class), falling back to random isomers where too few exist. With q(m) close to
+  p(m | a), log p(m | a) earns nothing in the contrastive objective, so the shortcut's gradient is removed, not
+  factored out. PF and PM attack the same term from two sides; the red-team decides whether PM can replace PF or the
+  two combine.
+- Pool sizes (`s1design/pm_pool.py`, guarded training molecules, same-formula same-domain others): timstof median 28
+  (q25 8, q90 144; >= 15 for 64%, none for 4.9%); orbitrap median 2 (none 28%); qtof median 1 (none 39%). Among
+  NP-database members: same-domain NP others median 1 (qtof none 43%). So PM matches Enveda-180's prior well (that
+  prior is the one that hurts the np test spectra) and the NP-rich qtof/orbitrap priors only partly.
+- Predictions, S1-PM vs S1-A (same reads as above): np113 +.08 [+.02, +.14]; e180 -.05 [-.09, -.01]. In the
+  shuffle and rival-membership checks, e180-train rival |shift| < .15, but the NP-member rival shift stays at
+  about half of S1-A's, because the qtof/orbitrap pools are thin.
+- Cost about 25 GPU-min plus 10 of reads. The domain set is now about 140 GPU-min; the approved total with item 2 and
+  the architecture pair is about 265.
+- Stage-2 use of b_null / b_own: diagnostics only, unless they pass the ranker's popularity rule (no pub gain bought
+  at bin-0 or obscure-NP cost).
