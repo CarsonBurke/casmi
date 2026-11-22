@@ -46,7 +46,9 @@ class Source:
     (with-f: forward and readout scored) under it; `omni`: per shard, the omni build whose scores/<net>_channels
     hold the shard's rows; `hits`: the analog search the anb_* read (qid in the panel input's numbering, mol_id
     in the library's); `panel`: the bench panel input (answers, input/queries); `arm`: its name in the
-    confirmation roles; `role`: the role whose queries train; `pool`: the lists' pool label in the lab."""
+    confirmation roles; `role`: the role whose queries train; `pool`: the lists' pool label in the lab;
+    `released`: the guard keys the source's reference mask released (a table with `key` and `attribution`, the
+    rows marked "release"), None when it was scored under the full guard."""
     name: str
     arm: str
     panel: Path
@@ -57,6 +59,7 @@ class Source:
     role: str = "dev"
     pool: str = "np-panel"
     net: str = lab.NET
+    released: Path | None = None
 
     @property
     def out(self) -> Path:
@@ -75,7 +78,24 @@ def np_panel(starts: tuple[int, ...] = (0,)) -> Source:
         hits=W / "np-series/analog-hits-dev/analogs.parquet")
 
 
-SOURCES = {"np-panel": np_panel}
+BLIND = lab.LAB / "panel_lists/blind"
+
+
+def np_panel_blind(starts: tuple[int, ...] = (0,)) -> Source:
+    """`np_panel` replayed label-blind (lead beb0a6b6): the serving reference releases the guard keys held only on
+    account of np-series dev truths (their neighbours and scaffold members; the truths stay withheld, the C2
+    condition), so every candidate's library, reference and analogue evidence is computed against one mask that
+    does not depend on which candidate is true (`panel_lists/blind/reference.py`)."""
+    span = [(s, min(s + 128, 2000)) for s in starts]
+    return Source(
+        name="np-panel-blind" if starts == (0,) else f"np-panel-blind-{len(starts)}",
+        arm="np-series", panel=lab.DATA / "bench/np-series/input-v1",
+        shards=tuple(BLIND / f"dev-{a:05d}-{b:05d}" for a, b in span),
+        omni=tuple(lab.DATA / f"e2s/omni/np-blind-{a:05d}" for a, _ in span),
+        hits=BLIND / "analog-hits-dev/analogs.parquet", released=BLIND / "released-keys.parquet")
+
+
+SOURCES = {"np-panel": np_panel, "np-panel-blind": np_panel_blind}
 
 
 def digest(path: Path) -> dict:
@@ -213,14 +233,19 @@ def held(src: Source, t: pl.DataFrame) -> np.ndarray:
     member of one of them stays held, as on dev's lists. A released truth is held for nothing else, because the
     confirmation roles were cut by cluster, so no dev-role truth shares a cluster, key or formula with a
     confirmation-role member (checked 2026-11-22 for np-series dev against both series' confirmation roles and the
-    Enveda confirmation panel)."""
+    Enveda confirmation panel). A source scored under a released mask also releases those keys here: a rival the
+    reference did not withhold is not withheld from training either."""
     from casmi.data.held_panels import exclusion
 
     keys = pl.concat([exclusion(corpus=lab.DATA / "corpus").keys,
                       pl.read_parquet(R.CONFIRMATION, columns=["key"])["key"]]).unique()
     own = roles(src).filter(pl.col("role") == src.role)["key"]
     conf = pl.read_parquet(R.CONFIRMATION, columns=["key"])["key"]
-    release = np.asarray(own.filter(~own.is_in(conf.implode())).to_numpy(), "S14")
+    release = own.filter(~own.is_in(conf.implode()))
+    if src.released is not None:
+        freed = pl.read_parquet(src.released).filter(pl.col("attribution") == "release")["key"]
+        release = pl.concat([release, freed.filter(~freed.is_in(conf.implode()))]).unique()
+    release = np.asarray(release.to_numpy(), "S14")
     keys = np.setdiff1d(np.asarray(keys.to_numpy(), "S14"), release)
     by_key = np.isin(np.asarray(t["key"].fill_null("").to_numpy(), "S14"), keys)
     return by_key | np.isin(t["ik14"].to_numpy().astype("S14"), keys)
