@@ -2,8 +2,9 @@
 date: 2026-10-09
 line: legacy
 arm: v10-candidate-edit-site-database-frequency-prior-four-pair
-status: legacy
-result: unknown
+status: completed
+result: edit/site database-frequency prior rejected: mean paired gain +0.00297 (screen needed +0.008; fit SD .0012); np C3 +.056, pub C3 +.024 but C1/C2 down; in-pool C3 RR .367 -> .415; novel-slot-only control +0.0027
+topics: catalogue-prior, c3-absent-truth, ranker-gbdt
 moved_from: ABLATIONS.md line 1161 at b2b89c7b
 ---
 ### v10 candidate edit/site database-frequency prior: four-pair screen rejected (2026-10-09)

@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: frigid-audit-frigid-mist-code-audit-and-cpu-reads-on-writer
-status: legacy
-result: unknown
+status: completed
+result: MIST fingerprint on our spectra Tanimoto .264 (.431 on MSG), ranking A's writes RR@25 .0093 vs F .0796; F's preference for missed truths is spectral (percentile own .84 vs donor .47 z_other)
+topics: generation, forward-model, inverse
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12549 at b2b89c7b
 ---

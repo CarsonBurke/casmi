@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: a-f-resynthesised-catalogue-neighbours-restored-to-the
 status: legacy
-result: unknown
+result: killed: restoring 39,334 F-resynthesised catalogue neighbours gives clean z reach@25 .122 vs A .111, paired +.012 +- .009 (pass .20, kill .14); S1 sel .721 vs .727
+topics: generation, catalogue-prior, training-recipe
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11147 at b2b89c7b
 ---

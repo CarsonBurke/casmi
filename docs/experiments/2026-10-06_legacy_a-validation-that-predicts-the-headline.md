@@ -2,8 +2,9 @@
 date: 2026-10-06
 line: legacy
 arm: a-validation-that-predicts-the-headline
-status: legacy
-result: unknown
+status: completed
+result: trainer validation did not predict stage 2; score-alone MRR@25 in real shortlists tracks headline (fwd_ll .240 -> .5089, readout .271 -> .5205, omni v2 .279 -> .5250; four points); v3_frag np_mrr .087
+topics: dev-panels, eval-protocol
 moved_from: ABLATIONS.md line 1713 at b2b89c7b
 ---
 ### A validation that predicts the headline (2026-10-06)

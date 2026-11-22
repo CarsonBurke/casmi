@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: folds-rounds-and-the-weights-scale-results-and
 status: legacy
-result: unknown
+result: family folds read +.003 vs formula folds (no effect); mean-1 weights (lambda 1 vs ~1500) lift board +.051 [+.037,+.066] over fam@600 but obscurity-weighted +.019, e180 C2 -.037; tier 2 runs at mean 1
+topics: ranker-gbdt, training-recipe, popularity
 moved_from: ABLATIONS.md line 28590 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: folds, rounds and the weights' scale · results (phase A) and amendment

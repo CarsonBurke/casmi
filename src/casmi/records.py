@@ -14,7 +14,8 @@ A record is `docs/experiments/<date>_<line>_<arm>.md`, written by its line, and 
 
 `status` and `result` are the only fields rewritten in place, and only by the record's owner; everything below the
 header is appended to, never edited (a correction is a new dated section citing its evidence). Optional fields:
-brief, code, runs, scratch, receipts. The index (docs/experiments/README.md) is generated from the headers; a merge
+topics (comma-separated tags from `TOPICS`), brief, code, runs, scratch, receipts. `find TERM...` searches the records
+and the lead's notes. The index (docs/experiments/README.md) is generated from the headers; a merge
 conflict in it is resolved by regenerating it.
 
     python -m casmi.records new maint cpufast-key-gate   # a record's skeleton, today's date
@@ -53,7 +54,16 @@ MOVED = f"{DIR}/MOVED.md"
 LOG = "ABLATIONS.md"
 VALIDATION = "docs/validation.md"
 FIELDS = ("date", "line", "arm", "status", "result")  # required, in this order
-OPTIONAL = ("brief", "code", "runs", "scratch", "receipts", "parent", "moved_from")
+OPTIONAL = ("topics", "brief", "code", "runs", "scratch", "receipts", "parent", "moved_from")
+TOPICS = ("domain-token", "instrument-shift", "spectrum-density", "catalogue-prior", "popularity", "shortcut-leakage",
+          "dev-panels", "eval-protocol", "metric-key", "board-probes", "retrieval-recall", "shortlist", "formula-adduct",
+          "library-matching", "analogs", "c3-absent-truth", "generation", "editsearch-guided", "forward-model", "omni",
+          "inverse", "writer", "ranker-gbdt", "neural-ranker", "decision-layer-2q", "likelihood-q", "prior-shift",
+          "np-chemistry", "e180", "data-sources", "training-recipe", "architecture", "checkpoints-ema",
+          "kaggle-serving", "release", "compute-infra", "speed", "toy")  # `topics:` tags; `check` rejects others
+# what `find` searches besides the records: the lead's notes, the project docs and the advisors' reports
+NOTES = ("data/tmp/handoff_20261121/*.md", "data/tmp/handoff_20261121/inbox/*.md", "docs/*.md", "data/tmp/astra2/*.md",
+         "data/tmp/neon/*.md")
 STATUSES = ("planned", "running", "completed", "stopped", "invalidated", "legacy", "unknown")
 CONTAINERS = ("Completed ablations", "Planned, in order")  # "##" sections whose "###" entries are records
 STAY = ("Current state", "Queued", "Planned, in order")  # "##" sections ABLATIONS.md keeps
@@ -424,7 +434,7 @@ def render_index(recs: dict[str, tuple[dict[str, str], str]]) -> str:
     order = sorted(recs, key=lambda n: (recs[n][0].get("date", ""), n), reverse=True)
     rows = "".join(
         f"| {f.get('date', '')} | {cell(f.get('line', ''))} | {cell(f.get('status', ''))} | "
-        f"[{cell(title_of(body))}]({n}) | {cell(f.get('result', ''))} |\n"
+        f"[{cell(title_of(body))}]({n}) | {cell(f.get('result', ''))} | {cell(f.get('topics', ''))} |\n"
         for n in order for f, body in [recs[n]])
     return ("# Experiments\n\n"
             "One record per experiment, written and appended to by its line (`python -m casmi.records new <line> "
@@ -436,7 +446,9 @@ def render_index(recs: dict[str, tuple[dict[str, str], str]]) -> str:
             "headings.\n\n"
             "This index is generated from the headers by `python -m casmi.records index`; don't edit it. Git merges "
             "it as a union of both sides' rows (.gitattributes), so after a merge regenerate it.\n\n"
-            "| date | line | status | experiment | result |\n|---|---|---|---|---|\n" + rows)
+            "`python -m casmi.records find TERM...` searches these records and the lead's notes; `--topic TAG` lists a "
+            "topic's records.\n\n"
+            "| date | line | status | experiment | result | topics |\n|---|---|---|---|---|---|\n" + rows)
 
 
 def index() -> None:
@@ -461,6 +473,8 @@ def problems(root: Path | None = None) -> list[str]:
             out.append(f"{n}: header date/line/arm differ from the file name")
         elif f["status"] not in STATUSES:
             out.append(f"{n}: status {f['status']!r} is none of {', '.join(STATUSES)}")
+        elif bad := [t for t in topics_of(f) if t not in TOPICS]:
+            out.append(f"{n}: topics {', '.join(bad)} are not in records.TOPICS (add a new tag there)")
     strays = [p.name for p in d.glob("*.md") if p.name not in ("README.md", "MOVED.md") and not NAME.match(p.name)]
     out += [f"docs/experiments/{s}: not named <date>_<line>_<arm>.md" for s in strays]
     out += [f"docs/experiments/{n}: an unresolved merge conflict" for n in recs if CONFLICT.search((d / n).read_text())]
@@ -481,6 +495,59 @@ def problems(root: Path | None = None) -> list[str]:
                 out += [f"{p.relative_to(root)} links ABLATIONS.md#{a}, which is no heading there: link the record"
                         for a in sorted(set(LINK.findall(text))) if a not in kept]
     return out
+
+
+def topics_of(fields: dict[str, str]) -> list[str]:
+    return [t.strip() for t in fields.get("topics", "").split(",") if t.strip()]
+
+
+@dataclass
+class Hit:
+    path: str
+    date: str
+    score: float
+    head: str  # a record's result line, or a note's nearest heading
+    lines: list[str] = field(default_factory=list)
+
+
+def find(terms: list[str], topic: str | None = None, limit: int = 15, context: int = 3,
+         root: Path | None = None) -> list[Hit]:
+    """Records and notes holding every term (case-insensitive; a term may be a regex), best first: a match in a
+    record's header (result, topics, title) counts most, then the number of matching lines, then recency. With
+    `topic`, only records tagged with it, and no terms are needed."""
+    root = root or ROOT
+    pats = [re.compile(t, re.I) for t in terms]
+    hits = []
+    for n, (f, body) in records(root).items():
+        if topic and topic not in topics_of(f):
+            continue
+        head = " ".join((f.get("result", ""), f.get("topics", ""), title_of(body), n))
+        text = head + "\n" + body
+        if not all(p.search(text) for p in pats):
+            continue
+        matched = [ln.strip() for ln in body.splitlines() if pats and any(p.search(ln) for p in pats)]
+        score = 10 * sum(bool(p.search(head)) for p in pats) + min(len(matched), 20)
+        hits.append(Hit(f"{DIR}/{n}", f.get("date", ""), score, f.get("result", ""), matched[:context]))
+    if not topic:
+        for pattern in NOTES:
+            for p in sorted(root.glob(pattern)):
+                if p.name == "README.md" and p.parent == root / DIR:
+                    continue
+                body = p.read_text(errors="replace")
+                if not all(q.search(body) for q in pats):
+                    continue
+                heading, matched = "", []
+                for ln in body.splitlines():
+                    if m := HEADING.match(ln):
+                        heading = heading if matched else m[2]
+                    elif any(q.search(ln) for q in pats):
+                        matched.append(ln.strip())
+                date = DATE.search(p.name + body[:400])
+                mtime = dt.date.fromtimestamp(p.stat().st_mtime).isoformat()
+                hits.append(Hit(str(p.relative_to(root)), date[1] if date else mtime,
+                                5 * sum(bool(q.search(p.name)) for q in pats) + min(len(matched), 20),
+                                f"(note) {heading}", matched[:context]))
+    return sorted(hits, key=lambda h: (h.score, h.date), reverse=True)[:limit]
 
 
 def check() -> int:
@@ -1038,6 +1105,11 @@ def main() -> int:
     c = sub.add_parser("convert", help="on a branch: merge main and turn its ABLATIONS.md changes into records")
     c.add_argument("--main", default="main")
     c.add_argument("--line", help="the line's name, where it is not its branch's")
+    q = sub.add_parser("find", help="search the records and the lead's notes for every term, best first")
+    q.add_argument("terms", nargs="*", help="case-insensitive regexes, all of which must match")
+    q.add_argument("--topic", choices=TOPICS, help="only records tagged with this topic")
+    q.add_argument("-n", type=int, default=15, help="how many hits")
+    q.add_argument("-C", type=int, default=3, help="matching lines shown per hit")
     a = ap.parse_args()
     if a.cmd == "index":
         index()
@@ -1047,6 +1119,13 @@ def main() -> int:
         print(new(a.line, a.arm, a.date))
     elif a.cmd == "split":
         split(a.rev)
+    elif a.cmd == "find":
+        if not a.terms and not a.topic:
+            ap.error("find needs a term or --topic")
+        for h in find(a.terms, a.topic, a.n, a.C):
+            print(f"{h.date}  {h.path}\n    {h.head}")
+            for ln in h.lines:
+                print(f"      > {ln[:200]}")
     else:
         return convert(a.main, a.line)
     return 0

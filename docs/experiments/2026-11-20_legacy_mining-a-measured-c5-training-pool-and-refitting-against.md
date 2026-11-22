@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: mining-a-measured-c5-training-pool-and-refitting-against
 status: legacy
-result: unknown
+result: hard-negative mining vs equal-count random on 208 control bags: RR@25 .76766 base, .76255 mined, .76787 random; mined minus random -.00532 [-.01652,+.00594], null
+topics: neural-ranker, training-recipe
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18338 at b2b89c7b
 ---

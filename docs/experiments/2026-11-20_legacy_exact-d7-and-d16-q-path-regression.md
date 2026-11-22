@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: exact-d7-and-d16-q-path-regression
 status: legacy
-result: unknown
+result: FP32 reference regression passes on exact D7 and D16 paths: max path-sum error 2.15e-5 nat CPU, 1.21e-5 CUDA, compiled q172005 replay total 3.81e-6 nat (gate .006); tests added
+topics: inverse, likelihood-q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19916 at b2b89c7b
 ---

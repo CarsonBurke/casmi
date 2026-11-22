@@ -2,8 +2,9 @@
 date: 2026-10-17
 line: legacy
 arm: complete-likelihood-panel-canonical-margin-diagnostic
-status: legacy
-result: unknown
+status: completed
+result: likelihood panel (1,818 scores, 24 queries): all 144 canonical margins negative (A-U -1.56 nats, -2.74 on seven misses); forecast matched, mechanism unidentified; deprioritise unchanged A fitting
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5623 at b2b89c7b
 ---
 ## 2026-10-17: complete likelihood panel, canonical-margin diagnostic limitation

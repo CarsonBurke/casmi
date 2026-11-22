@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: stage-1c-intensity-controls-at-the-reader-s-real-peak-budget
 status: legacy
-result: unknown
+result: real minus shuffled intensity vs higher W1 rivals RR@25 +.035 NP/-.006 public; with lower-ranked controls +.179 [.075,.293]/+.056 [.026,.086]; Enveda real-minus-flat +.147 confounded by changed m/z support (23/31 NP, 78/262 public)
+topics: spectrum-density, shortcut-leakage, eval-protocol
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20818 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: is-the-c3-route-value-leakage-sibling-split-on-c3
 status: legacy
-result: unknown
+result: C3 route value is not sibling leakage: no-sibling np C3 +.04 to +.10, pub +.01 to +.04 (intervals exclude 0); no-sibling rows supply 56% (np) and 60% (pub) of fam-m1's C3 gain; routes kept
+topics: ranker-gbdt, shortcut-leakage, c3-absent-truth, generation
 moved_from: ABLATIONS.md line 29302 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: is the C3 route value leakage? · sibling split on C3 (lead, 2c5822af)

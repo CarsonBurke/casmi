@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: fit-to-fit-noise-of-the-incumbent-result-and-the-fix
 status: legacy
-result: unknown
+result: LightGBM seed SD of incumbent at 600 rounds: np/C2 .0126, np·member .0089, pub/C2 .0021, e180/C2 .0027, clearing the bar; inc-nosub moves np·non +.021 [+.005,+.040] so not adopted (read in where-dev-s-guided-route-gap)
+topics: ranker-gbdt, eval-protocol
 moved_from: ABLATIONS.md line 28928 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: fit-to-fit noise of the incumbent · result, and the fix · pre-registration

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d25-protected-edit-insertion-with-exact-f0
 status: legacy
-result: unknown
+result: exact-F0 protected edit insertion: native net -.001092 [-.003611,+.002018] (uniform -.002769), inserted on 394/2,750, 7 C3 truths into top 25, 0 C2; masked-W1 F0 ordering reaches 17/96 far vs c2 9/96; gate missed
+topics: editsearch-guided, decision-layer-2q, neural-ranker
 parent: Frozen-f0 checkout-only merge
 moved_from: ABLATIONS.md line 18001 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: macro-relatives-measured-spectra-on-the-510-lists
 status: legacy
-result: unknown
+result: nearest measured relatives' spectra do not separate truth from blockers: P(truth>blocker) .50-.56 vs placebo .45-.48; cross-fitted LambdaRank judge .713 incumbent, .696 with relatives, .695 placebo; no gain over placebo when fused
+topics: analogs, library-matching, neural-ranker
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15952 at b2b89c7b
 ---

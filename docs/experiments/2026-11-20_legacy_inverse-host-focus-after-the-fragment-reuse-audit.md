@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: inverse-host-focus-after-the-fragment-reuse-audit
 status: legacy
-result: unknown
+result: lazy fragment projection rejected; prepared spectrum-window matcher is byte-identical on 1,654,893 warm pairs and cut warm matcher CPU 8.42 -> 3.47 s
+topics: speed, inverse
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19582 at b2b89c7b
 ---

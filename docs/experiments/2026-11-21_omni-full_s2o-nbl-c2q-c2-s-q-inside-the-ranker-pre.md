@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: s2o-nbl-c2q-c2-s-q-inside-the-ranker-pre
 status: legacy
-result: unknown
+result: pre-registration only: c2 q as a ranker feature (S2o-nbLq) vs S2o-nbL + 2q; predicts board mix -.010 to +.005 (point -.005), pub C2 +.00 to +.02; ship needs board mix >= +.003; read in the results record
+topics: decision-layer-2q, neural-ranker
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26518 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: decision-layer-confidence-conditioned-coefficient
 status: legacy
-result: unknown
+result: pre-registration only: confidence-conditioned coefficient g by K bins of base margin, predicted +.000 to +.006 on S2o-lm; read in 2026-11-20_omni-full_decision-layer-confidence-conditioned-coefficient-2.md (+.0020 K=2, stopped)
+topics: decision-layer-2q, omni
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25600 at b2b89c7b
 ---

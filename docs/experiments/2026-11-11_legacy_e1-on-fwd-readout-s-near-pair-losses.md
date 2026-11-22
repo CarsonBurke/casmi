@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e1-on-fwd-readout-s-near-pair-losses
 status: legacy
-result: unknown
+result: E1 complementary-pair signal fails on fwd_readout near-pair losses: W/decided .478 vs bar .60 (np .494, pub .471), decided only .098; pair/genealogy channels dropped
+topics: forward-model, neural-ranker
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10819 at b2b89c7b
 ---

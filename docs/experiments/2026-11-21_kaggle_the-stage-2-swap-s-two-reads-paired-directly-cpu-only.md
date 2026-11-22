@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: the-stage-2-swap-s-two-reads-paired-directly-cpu-only
-status: legacy
-result: unknown
+status: completed
+result: stage-2 swap reads paired: omni-full model read +.0080 (class mix) vs kaggle release harness +.0239 (posterior mix) differ by population mix (+.0099) and OOF fit noise (+.0055, np); registered .516 [.49,.55] stands
+topics: kaggle-serving, eval-protocol, neural-ranker
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24810 at b2b89c7b
 ---

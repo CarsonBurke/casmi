@@ -3,7 +3,8 @@ date: 2026-10-19
 line: legacy
 arm: matched-spectral-connector-qualification-completed
 status: legacy
-result: unknown
+result: pre-registration only: direct localized-state vs pooled global-state spectral connector (68,040 frozen scores, 128-identity roles, forecasts frozen); read in 2026-10-22_legacy_october20-within-policy-connector-mlq14220-completed-both
+topics: generation, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5745 at b2b89c7b
 ---

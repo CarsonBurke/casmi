@@ -3,7 +3,8 @@ date: 2026-11-08
 line: legacy
 arm: a3-lightgbm-release-run-and-submission
 status: legacy
-result: unknown
+result: A3 LightGBM release scored LB .455 (visible MRR .9777), below forecast ~.49, below W1 .484, above P6 .408; offline judges ranked A3 over W1 (+.0134) but LB order is W1 > A3 > P6, third consecutive overprediction
+topics: release, kaggle-serving, eval-protocol
 moved_from: ABLATIONS.md line 9014 at b2b89c7b
 ---
 ## 2026-11-08: A3 LightGBM release run and submission

@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: fwd-v2-scorer-step-on-t4
 status: legacy
-result: unknown
+result: fwd-v2 scorer step on T4 fp16 compiled: serving shape 0.74-0.86 ms/row (1.2-1.35k rows/s), K=1024 x 400 queries ~5-6 min per T4; two T4s 2.0x; 5090 ~7.5-10x a T4; fp16 rank-identical to fp32
+topics: kaggle-serving, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10880 at b2b89c7b
 ---

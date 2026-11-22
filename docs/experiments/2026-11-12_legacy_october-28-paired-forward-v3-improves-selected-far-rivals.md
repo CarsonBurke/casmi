@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: october-28-paired-forward-v3-improves-selected-far-rivals
 status: legacy
-result: unknown
+result: v3 vs v2 on 2130 selected A3-lost far pairs: pair-win .370 -> .464 (+.094), equal-query win +.1113 [+.0726,+.1499] but frozen nomination bar .55 FAILS; cached partial-list RR .394 -> .476
+topics: forward-model, neural-ranker
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6691 at b2b89c7b
 ---

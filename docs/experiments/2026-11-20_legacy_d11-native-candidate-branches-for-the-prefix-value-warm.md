@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d11-native-candidate-branches-for-the-prefix-value-warm
 status: legacy
-result: unknown
+result: pre-registration only: prefix-value warm start; preflight binds 125 D10-formula-disjoint FIT bags and 500 truth/rival branches, no fit queued
+topics: inverse, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16870 at b2b89c7b
 ---

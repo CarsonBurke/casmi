@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: kgroups-full-build-on-reach-v6-certificate-v1
 status: legacy
-result: unknown
+result: kgroups trainer data build on reach v6/certificate-v1: 1,322,367 records, 20,000 list groups, all leak checks 0; 1,232 s wall, 0.32 CPU-h, 15.6 GiB peak, packing disk-bound
+topics: data-sources, compute-infra
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10979 at b2b89c7b
 ---

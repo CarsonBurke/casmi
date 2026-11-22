@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: approval-packet-for-the-tiled-kaggle-release
 status: legacy
-result: unknown
+result: pre-registration only: tiled Kaggle release projects 85-121 GB expanded and 36-98 min for 400 queries on T4 (projection, not measured); level-1 DEFLATE compresses the compact FP sample to 48.8%
+topics: kaggle-serving, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19520 at b2b89c7b
 ---

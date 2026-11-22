@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-observe-repeat-scan-dependence-and-measured
 status: legacy
-result: unknown
+result: repeat scans: independent scan per exact rival cost MRR@25 .0100 (e180) and .0155 (Pluskal); same rival wins another scan .42/.43 vs .18/.22; np-ex bags entropy .882, c2 .870, F .853
+topics: toy, likelihood-q
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11908 at b2b89c7b
 ---

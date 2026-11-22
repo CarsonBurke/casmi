@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: scoring-26-previously-unreadable-sulfur-rivals-on-128-issued
 status: legacy
-result: unknown
+result: scoring 26 unreadable [SH] rivals on 128 TRAIN lists: frozen c2 q RR@25 .68635 -> .71022 (+.02387), TokenHead .67120 -> .68966; improves 11 bags, ties 117; oracle-formula cohort
+topics: c3-absent-truth, writer, eval-protocol
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18394 at b2b89c7b
 ---

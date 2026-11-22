@@ -2,8 +2,9 @@
 date: 2026-10-04
 line: legacy
 arm: where-v3frag-s2-loses-the-headline
-status: legacy
-result: unknown
+status: completed
+result: v3frag_s2 headline 0.516 loses: absent .187 (C3 .185), cut .015, ranked 2-5 .103, 6-25 .093, >25 .086; perfect ordering on the shortlist would give 0.798, so ordering not recall is the main headroom; recovering absent C3 worth <=~0.054
+topics: c3-absent-truth, shortlist, eval-protocol
 moved_from: ABLATIONS.md line 2114 at b2b89c7b
 ---
 ### Where v3frag_s2 loses the headline (2026-10-04, analysis)

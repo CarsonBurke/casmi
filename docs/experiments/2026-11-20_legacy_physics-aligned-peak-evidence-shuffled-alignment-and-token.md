@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-aligned-peak-evidence-shuffled-alignment-and-token
 status: legacy
-result: unknown
+result: 61 controls RR@25: aligned .25898, rotated-alignment .25937, token-only .22067; aligned minus rotation -.00040 [-.02240,+.01587], minus token-only +.03830 [+.00233,+.07339]; alignment not attributed
+topics: forward-model, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20179 at b2b89c7b
 ---

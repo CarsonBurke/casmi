@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: s2o-nbl-refit-the-metric-key-self-match-fix-and-2
-status: legacy
-result: unknown
+status: completed
+result: metric-key self-match fix is neutral (every stratum within +-.01, 32 changed C1 truths unchanged); ref_lr beside LIB: pub C3 +.008 [+.002,+.014], pub non-member +.010, but np C2 -.014 [-.029,-.001] so not for release
+topics: metric-key, library-matching, neural-ranker
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27395 at b2b89c7b
 ---

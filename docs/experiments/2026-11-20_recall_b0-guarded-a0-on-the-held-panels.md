@@ -3,7 +3,8 @@ date: 2026-11-20
 line: recall
 arm: b0-guarded-a0-on-the-held-panels
 status: legacy
-result: unknown
+result: pre-registration only: guarded A0 recall on held enveda-series and np-series (2,000 bags each); predicts A0@1k enveda .95-.99, np .85-.93; kill if A0@3k >= .99
+topics: retrieval-recall, dev-panels
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27779 at b2b89c7b
 ---

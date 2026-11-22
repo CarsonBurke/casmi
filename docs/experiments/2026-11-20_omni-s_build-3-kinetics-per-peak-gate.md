@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-s
 arm: build-3-kinetics-per-peak-gate
 status: legacy
-result: unknown
+result: omni-s build 3 (kinetics per-peak gate, job 20810): sel .637 at 6000, -.0211 +-.0078 vs build 2, -.0606 +-.0094 vs kinetics; NLL fell to .62/peak while ranking worsened; reverted
+topics: omni, forward-model
 parent: 2026-11-15: omni emission as a marked Poisson process, build 1 (agent omni-s; jobs 20789, 20791, 20792; `runs/omni/ladder/emission-{poisson,kinetics}-9k/`; predictions `runs/omni/ladder/emission-poisson.bench.predictions.json`, `emission-9k.predictions.json`; scratch `data/tmp/poisson_20261115/`)
 moved_from: ABLATIONS.md line 13322 at b2b89c7b
 ---

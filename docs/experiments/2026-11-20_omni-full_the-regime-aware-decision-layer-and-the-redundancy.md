@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: the-regime-aware-decision-layer-and-the-redundancy
 status: legacy
-result: unknown
+result: regime-aware layer not ship-worthy: Ge mix +.001 [-.005,+.005] on S2o-lm, +.004 [-.001,+.009] on stage2_q (C1 -.028 to -.034); shuffle control +.028/+.032, class +.059/+.063, oracle +.073/+.076; gate confident where readout right, overconfident where wrong
+topics: decision-layer-2q, omni, prior-shift
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25494 at b2b89c7b
 ---

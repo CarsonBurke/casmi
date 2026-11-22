@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: measured-unrelated-bag-controls-and-sparse-served-library
 status: legacy
-result: unknown
+result: F native-minus-donor margin on 3,396 harmful crossings +.400 [-.130,1.057] (weak source-invariant offset); c2 q +9.213 [6.781,11.447]; sparse-copy removal on exposed cohort changes native judge +.000055 (33 of 2,750 queries)
+topics: shortcut-leakage, library-matching, eval-protocol
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 13188 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-10-24
 line: legacy
 arm: october24-saved-artifact-provenance-verified-ranker
 status: legacy
-result: unknown
+result: A3-vs-C artifacts verified (judge rerun A3-C +.013428, P .991); ranker complement gate inconclusive (AUC .657, hard switch -.0181 [-.041,+.006]); DiffMS weights qualified on cost, blocked on fidelity
+topics: eval-protocol, neural-ranker, generation
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6206 at b2b89c7b
 ---

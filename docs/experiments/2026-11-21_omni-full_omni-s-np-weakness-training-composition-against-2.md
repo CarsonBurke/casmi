@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: omni-s-np-weakness-training-composition-against-2
-status: legacy
-result: unknown
+status: completed
+result: omni-kin2 S1 non-e180 synthetic-minus-NP-like RR gap +.293 [+.206,+.379] (.694 vs .402), not removed by information matching; half tracks close-analogue density, rest is losses to unrelated rivals; composition not excluded
+topics: omni, np-chemistry, training-recipe
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26667 at b2b89c7b
 ---

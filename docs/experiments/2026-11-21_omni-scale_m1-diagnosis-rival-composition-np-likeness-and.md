@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-diagnosis-rival-composition-np-likeness-and
 status: legacy
-result: unknown
+result: m1 np/C3 loss not explained by rival composition, NP-likeness, npdb removal or closer analogues (all null; analogue sim .356 vs .361); richer fragment sets get a size penalty not reward; m2 pool measured
+topics: omni, np-chemistry, training-recipe
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27603 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d19-frozen-512-draw-writer-yardstick-with-independent-f0
 status: legacy
-result: unknown
+result: release c2 archive on C3 <.7 (524 q) reaches 383 exact keys, writer-only F0 top 25 331, mixed F0 MRR@25 .28092 uniform / .11770 native; no hidden-mix identification from the probes
+topics: generation, c3-absent-truth, eval-protocol
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17206 at b2b89c7b
 ---

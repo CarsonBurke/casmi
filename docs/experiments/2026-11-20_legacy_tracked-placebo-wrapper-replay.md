@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: tracked-placebo-wrapper-replay
 status: legacy
-result: unknown
+result: wrapper replay reproduces the published scores: listed panel 145,260 keys, 140,062 bit-exact, max error 1.44e-6 nat; sibling max 1.79e-6 (snapshot) and 1.44e-6 (checkout); scorer wall 15.19 s listed, 10.79-12.34 s sibling
+topics: speed, kaggle-serving, forward-model
 parent: Frozen f0 tracked fread integration
 moved_from: ABLATIONS.md line 14981 at b2b89c7b
 ---

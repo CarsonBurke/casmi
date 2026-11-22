@@ -3,7 +3,8 @@ date: 2026-10-19
 line: legacy
 arm: distinct-compiled-zero-offset-numerical-diagnostic-admitted
 status: legacy
-result: unknown
+result: pre-registration only: distinct compiled zero-offset numerical diagnostic (7 compiled entry calls, 300 s budget, no fit); read in 2026-10-19_legacy_zero-offset-numerical-mismatch-reproduced-probes-perturb
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5771 at b2b89c7b
 ---

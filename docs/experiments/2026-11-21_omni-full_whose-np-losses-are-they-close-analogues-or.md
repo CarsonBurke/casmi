@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: whose-np-losses-are-they-close-analogues-or
 status: legacy
-result: unknown
+result: pre-registration only: split each model's NP losses on S1 by rival-to-truth Tanimoto across omni-kin2, kin2, fwd-v2, inv_v3; read in 2026-11-21_omni-full_cross-model-np-losses-the-held-row-guard-and.md
+topics: omni, np-chemistry, inverse
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26791 at b2b89c7b
 ---

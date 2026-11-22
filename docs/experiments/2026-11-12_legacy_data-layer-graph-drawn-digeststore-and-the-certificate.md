@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: data-layer-graph-drawn-digeststore-and-the-certificate
 status: legacy
-result: unknown
+result: data layer: graph_drawn for 90.8M rows in 27 min at 8 workers, DigestStore 8.6 min and 28.8 vs 1,364 CPU-s; certificate skeleton masks gain 3 leak-closing blocked rows, lose 0; certificate-v1 approved
+topics: data-sources, compute-infra
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10945 at b2b89c7b
 ---

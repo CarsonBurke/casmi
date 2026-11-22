@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: masking-auxiliary-taxonomy-in-the-simulated-c3-deletion
 status: legacy
-result: unknown
+result: with taxonomy masked in the simulated C3 deletion the GeMS species swap makes 6 swaps (2 won, 2 lost), uniform dRR 0, native judge +.000011 [-.000881,+.000887]; supersedes unmasked +.002832
+topics: c3-absent-truth, shortcut-leakage, decision-layer-2q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18374 at b2b89c7b
 ---

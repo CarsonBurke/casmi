@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: de-novo-and-spectral-literature-challenges-on-real-proposals
 status: legacy
-result: unknown
+result: 683 catalogue-absent queries: top-10 fused catalogue medoid .214 mean Morgan Tanimoto to truth, first fused .234; spectrum swap costs medoid .0163 (p=.00041); 92.6% of Enveda-180 raw peaks below 1% of base
+topics: generation, c3-absent-truth, spectrum-density
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11958 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: c2-full-peak-input-inventory
 status: legacy
-result: unknown
+result: pre-registration only: released c2 reader loses stored peaks in 1,953/2,750 native bags (219,172 of 1,113,449 peaks used); full-peak latent-attention graft planned, no GPU run
+topics: inverse, architecture
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20585 at b2b89c7b
 ---

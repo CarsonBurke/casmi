@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: the-metric-key-self-match-fix-ported-into-the-s2o-nbl
-status: legacy
-result: unknown
+status: completed
+result: metric-key self-match fix ported to S2o-nbL-mk overlay: analogs bit-exact (0 of 1,371,319 rows differ), ranker bit-exact on 199,903 rows; own_keys serve cost 287 s on 400 queries (6.38M rows), 4 workers
+topics: metric-key, kaggle-serving, speed
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24850 at b2b89c7b
 ---

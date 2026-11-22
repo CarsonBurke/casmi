@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: ref-lr-through-ranker-s-integration-harness-raw
 status: legacy
-result: unknown
+result: pre-registration only: ref_lr and ref_lr_nm through ranker's integration harness (e-m1 recipe, bench v3 dev); predicts pub C3 and pub non-member +.004 to +.012, np C2 loss -.005 to -.020 for ref_lr
+topics: library-matching, neural-ranker, ranker-gbdt
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27484 at b2b89c7b
 ---

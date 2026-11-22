@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: released-catalogue-inverse-cache-export
 status: legacy
-result: unknown
+result: infrastructure: Kaggle catalogue (91,048,415 rows, 92 groups) inverse cache export; shared fingerprint cache covers 23.36% of sampled drawings; shard 0 of 1M rows 350.6 MB in 108.73 CPU-s; full export est. 75-125 GB, continuation queued
+topics: kaggle-serving, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18217 at b2b89c7b
 ---

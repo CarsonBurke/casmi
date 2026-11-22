@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: what-fwd-omni-add-on-np-and-n1-against-the-clean-2
 status: legacy
-result: unknown
+result: fwd/omni add +.192 on np C2 once GUID removed (N2-g vs N1-g), +.001 with GUID; GUID is the prior route; clean inverse reads np C2 .13-.16 not .51; NP gain called spectral needs a -g twin
+topics: omni, shortcut-leakage, catalogue-prior, inverse
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26203 at b2b89c7b
 ---

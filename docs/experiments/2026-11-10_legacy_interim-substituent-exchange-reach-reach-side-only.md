@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: interim-substituent-exchange-reach-reach-side-only
 status: legacy
-result: unknown
+result: interim substituent-exchange reach: one-exchange reach of target NPs .451 (control .742) vs grammar .275, inside predicted .50 (.42-.60); cost side and two exchanges not in, no build decision
+topics: generation, catalogue-prior
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10005 at b2b89c7b
 ---

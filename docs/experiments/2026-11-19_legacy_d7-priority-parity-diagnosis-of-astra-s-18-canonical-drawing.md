@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: d7-priority-parity-diagnosis-of-astra-s-18-canonical-drawing
 status: legacy
-result: unknown
+result: parity on 18 identical token paths: incremental vs D1 teacher max .000029 nat FP32, .49 nat BF16, so gaps fit BF16 attention rounding; historical compiled CUDA sampler numerics unresolved
+topics: generation, eval-protocol
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16724 at b2b89c7b
 ---

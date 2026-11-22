@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: evaluation-rivals-in-training-negatives-found-before-the
 status: legacy
-result: unknown
+result: A3 shortlist rivals leak into store-drawn training negatives (22% of 98,638 in-store A3 keys unmasked; 127,119 generated rows match an eval non-truth key across 2,371 of 2,749 queries); decoy formula beats truth at init for 17.3%
+topics: shortcut-leakage, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10469 at b2b89c7b
 ---

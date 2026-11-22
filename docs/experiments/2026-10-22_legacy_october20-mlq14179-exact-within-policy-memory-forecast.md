@@ -2,8 +2,9 @@
 date: 2026-10-22
 line: legacy
 arm: october20-mlq14179-exact-within-policy-memory-forecast
-status: legacy
-result: unknown
+status: completed
+result: within-policy memory forecast passed: direct/pooled memories byte-identical and finite on 64 conditions; policy U differs from 14112 U in all 163840 values (max abs .085); no decoder, fit or MRR result
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5833 at b2b89c7b
 ---

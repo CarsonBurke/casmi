@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: are-omni-s-calibration-scalars-lr-limited-zero
 status: legacy
-result: unknown
+result: zero-GPU audit: acquisition.log_t_domain is LR-limited (ratio .84-.97), floor/log_detect near full rate late, sigma/kinetics settled; built --fast-params at 10x LR, effect on ranking unknown
+topics: omni, training-recipe, instrument-shift
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 23271 at b2b89c7b
 ---

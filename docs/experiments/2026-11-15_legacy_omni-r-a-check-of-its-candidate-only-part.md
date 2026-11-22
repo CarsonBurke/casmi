@@ -3,7 +3,8 @@ date: 2026-11-15
 line: legacy
 arm: omni-r-a-check-of-its-candidate-only-part
 status: legacy
-result: unknown
+result: pre-registration only: omni R candidate-only term cancels under the donor-centred objective; predicts per-candidate mean under 10% of R variance and rank change under .005 MRR; unrun
+topics: omni, shortcut-leakage
 moved_from: ABLATIONS.md line 13242 at b2b89c7b
 ---
 ## 2026-11-15: omni R, a check of its candidate-only part (proposed; nothing run)

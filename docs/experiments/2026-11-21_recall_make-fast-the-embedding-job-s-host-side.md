@@ -3,7 +3,8 @@ date: 2026-11-21
 line: recall
 arm: make-fast-the-embedding-job-s-host-side
 status: legacy
-result: unknown
+result: embedding job 615 s -> 187 s wall (device pair codes exact, 0 of 530M differ; threaded writes; BatchRing loader wait 158 -> 3.4 s); embeddings shift numerically (95.64% bitwise), <=3 rank places in 83 of 3,999 bags
+topics: speed, compute-infra, retrieval-recall
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27859 at b2b89c7b
 ---

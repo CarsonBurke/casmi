@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-support-and-exact-donor-f-on-both-placebo-ledgers
 status: legacy
-result: unknown
+result: peak support differs on 59.5% of far readable debit (.11102 of .18643); on .510 c2-written far rivals the false write has more net support (45.8%) vs truth 9.3%; exact-donor F keeps positive far margins
+topics: forward-model, decision-layer-2q
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 14498 at b2b89c7b
 ---

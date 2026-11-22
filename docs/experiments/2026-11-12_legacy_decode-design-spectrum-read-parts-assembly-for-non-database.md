@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: decode-design-spectrum-read-parts-assembly-for-non-database
 status: legacy
-result: unknown
+result: killed: de novo core-ion decode from the truth's spectrum reaches .16/.11 loose/strict (kill line .35); works for labile cuts (O-glycoside aglycone .64); no-series hidden weight ~.05-.07 unreachable by any writer
+topics: generation, inverse
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10890 at b2b89c7b
 ---

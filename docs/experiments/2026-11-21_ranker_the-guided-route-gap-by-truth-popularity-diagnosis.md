@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-guided-route-gap-by-truth-popularity-diagnosis
 status: legacy
-result: unknown
+result: routes in C2 act as a popularity feature (gap ×4 least to most popular; ranking value ~0 in pub C2 bin 0); in C3 they are the signal (drop np C3 -.115, pub C3 -.070 at m1 1500); addroutes arm registered
+topics: ranker-gbdt, popularity, generation, shortcut-leakage
 moved_from: ABLATIONS.md line 29342 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the guided-route gap by truth popularity · diagnosis (lead, db919ca2)

@@ -3,7 +3,8 @@ date: 2026-10-23
 line: legacy
 arm: october23-p1-a3-passes-every-gate-against-c-c-and-a2-not
 status: legacy
-result: unknown
+result: A3 (mined8x+env) vs C: headline +.0243 [+.0112,+.0380], judge +.0134 P(>0) .991, e180 +.0002 but a favourable draw (about 50-55% to fail vs C'); exploratory, P1 formally incomplete
+topics: training-recipe, dev-panels, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5915 at b2b89c7b
 ---

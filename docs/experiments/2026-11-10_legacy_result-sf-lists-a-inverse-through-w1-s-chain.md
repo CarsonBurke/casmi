@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-sf-lists-a-inverse-through-w1-s-chain
-status: legacy
-result: unknown
+status: completed
+result: sf_lists_a through W1 chain: Stage 2 np +.0351 [+.0160,+.0548], pub +.0098, e180 -.0014 vs refit-only control; weighted headline +.0051 [-.0085,+.0186], LB-mix +.0009 [-.0152,+.0171]; raw np gain +.249 shrinks to +.035; no release
+topics: inverse, domain-token, decision-layer-2q
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9943 at b2b89c7b
 ---

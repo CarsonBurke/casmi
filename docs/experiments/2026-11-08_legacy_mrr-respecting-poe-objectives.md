@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: mrr-respecting-poe-objectives
-status: legacy
-result: unknown
+status: completed
+result: smooth-rank PoE objectives lose to softmax: LB mix vs A3 log r +.0071 [-.019,+.035], 1-1/r +.0088 [-.020,+.037] vs softmax abs +.0178; C3 -.115/-.135 (bounded surrogate gives up on hard queries); softmax kept
+topics: neural-ranker, decision-layer-2q
 moved_from: ABLATIONS.md line 8949 at b2b89c7b
 ---
 ## 2026-11-08: MRR-respecting PoE objectives (completed, negative vs softmax)

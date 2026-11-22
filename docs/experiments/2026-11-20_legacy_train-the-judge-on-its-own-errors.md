@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: train-the-judge-on-its-own-errors
 status: legacy
-result: unknown
+result: pre-registration only: mine rivals tying or beating truth from c5 own draws (11,904 targets) vs equal random additions; read in legacy_mining-a-measured-c5-training-pool-and-refitting-against (mined minus random -.00532, null)
+topics: neural-ranker, training-recipe
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15549 at b2b89c7b
 ---

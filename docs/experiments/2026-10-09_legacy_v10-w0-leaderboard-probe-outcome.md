@@ -2,8 +2,9 @@
 date: 2026-10-09
 line: legacy
 arm: v10-w0-leaderboard-probe-outcome
-status: legacy
-result: unknown
+status: completed
+result: W0 novel-first probe LB 0.074 (pre-registered 0.135, 5-95% .03-.26): neither trigger fires; W1 guided submission 0.484 vs pre-registered 0.467
+topics: board-probes, c3-absent-truth, kaggle-serving
 moved_from: ABLATIONS.md line 1149 at b2b89c7b
 ---
 ### v10 W0 leaderboard probe outcome (2026-10-09)

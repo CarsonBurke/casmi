@@ -2,8 +2,9 @@
 date: 2026-10-02
 line: legacy
 arm: eval-audit-against-the-lb
-status: legacy
-result: unknown
+status: completed
+result: metric correct, no material leakage; headline composition (2 knobs fit to probes) was the problem; LB-calibrated composition predicted k_np22 0.343 vs LB 0.346 (headline 0.42), NP-last 0.032 vs 0.010; ~0.5 of test is C3/unreachable
+topics: eval-protocol, c3-absent-truth, dev-panels
 moved_from: ABLATIONS.md line 2172 at b2b89c7b
 ---
 ### Eval audit against the LB (2026-10-02)

@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: own-keys-spreads-its-keys-over-every-worker-cpu-only
-status: legacy
-result: unknown
+status: completed
+result: own_keys chunk sizing spreads tautomer-keying over all workers: 220.0 -> 150.0 s at 400 queries (-51% vs first port 304.5 s), gate 240.8 -> 147.0 s, keys byte-identical
+topics: speed, kaggle-serving
 parent: 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
 moved_from: ABLATIONS.md line 30514 at b2b89c7b
 ---

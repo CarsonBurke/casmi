@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: prior2-m1-selection-and-complementarity-on-the-series-panels
-status: legacy
-result: unknown
+status: completed
+result: NP-series dev (1,488): popularity .397, NP-first .455, strict inverse .508; oracle selector gain +.205 [.188,.222]; annotated .592 vs unannotated .173 NP-first; Enveda-series prior .006 vs inverse .838
+topics: popularity, catalogue-prior, dev-panels, np-chemistry
 moved_from: ABLATIONS.md line 29599 at b2b89c7b
 ---
 ## 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
