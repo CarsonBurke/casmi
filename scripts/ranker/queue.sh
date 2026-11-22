@@ -6,7 +6,7 @@
 #   declared peak and threads, capped with no swap, queued FIFO against the casmi budget. The declarations are the
 #   measured peaks (systemd's memory peak of every earlier run: variant prep 2.9-4.6 GB, CPU arm 2.4-4.4 GB) plus
 #   margin; cpujob prints the measured peak beside them.
-# - A GPU arm (g-*: LightGBM's CUDA learner; n-*: the set ranker) is an mlq job (mlqd.service carries the kernel cap):
+# - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard); mlq admits it to the GPU beside up
 #   to two other jobs (--max-parallel-runs 3: a fit takes 2-3 GB of the card), at priority 2 (lead: 3 is for jobs
 #   that gate something).
@@ -34,16 +34,19 @@ run() {
   if [ "$1" = variant ]; then
     name="variant-$2"
     cpu "$name" 6G 6 "$@" > "$LOGS/$name.log" 2>&1
-  elif [[ $1 == g-* || $1 == n-* ]]; then
-    local wall job
-    wall=$(lab plan "$1" 2>/dev/null | awk '$1 == "cuda" {print $2}')
-    [ -n "$wall" ] || { echo "$1: not a GPU arm"; return; }
+  else
+    local device wall job
+    read -r device wall < <(lab plan "$1" 2>/dev/null | tail -n1)
+    [ -n "$wall" ] || { echo "$1: lab.py plan failed (no such arm, or its variant is not prepared)"; return; }
+    if [ "$device" != cuda ]; then
+      cpu "fit-$1" 6G 8 fit "$1" > "$LOGS/$1.log" 2>&1
+      echo "$name exit $? $(date +%H:%M)"
+      return
+    fi
     job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 3 --time-limit "$((4 * wall))s" -- \
       bash -c "$(declare -f lab); WHEEL=$WHEEL; cd $PWD; nice -n 19 lab fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
     mlq follow "$job" > /dev/null 2>&1
-  else
-    cpu "fit-$1" 6G 8 fit "$1" > "$LOGS/$1.log" 2>&1
   fi
   echo "$name exit $? $(date +%H:%M)"
 }

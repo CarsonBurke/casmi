@@ -653,6 +653,9 @@ ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params
 # order, and is not deterministic run to run.
 ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
 ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
+# The one-fold-at-a-time CUDA fit (3512a91a) against g-m1 (fit with all five folds resident): its OOF to 300 rounds
+# must match g-m1's within CUDA's run-to-run noise, at the anon peak the change predicts (~1.2 GB against 2.8).
+ARMS |= {"_g-m1-perfold": replace(ARMS["g-m1"], rounds=300)}
 # Stock 4.7.0's CUDA lambdarank ignored the weights; that fit (diag/cuda_unweighted/g-inc) beat e-inc by +.22 on np·non.
 # g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
 ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
