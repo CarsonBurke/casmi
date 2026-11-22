@@ -43,7 +43,14 @@ from torch import nn
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedForward,
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.forward.likelihood import scatter_lse
 from casmi.holdout import (
     STRUCTURES,
@@ -1426,6 +1433,7 @@ def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg, evaluated = run_config(argv)
     use_expandable_segments()
+    use_blocking_sync()
     torch._functorch.config.activation_memory_budget = cfg.activation_memory_budget
     torch.manual_seed(cfg.seed)
     device = torch.device("cuda")

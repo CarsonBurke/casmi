@@ -35,6 +35,24 @@ def use_expandable_segments() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
+def use_blocking_sync() -> None:
+    """Make the host sleep, not spin, while it waits on the device (cudaDeviceScheduleBlockingSync on the primary
+    context). With the card saturated, the default schedule (auto: spin while there are fewer contexts than cores)
+    spends the wait in the next launch at 100% of a core. On the S1-A pipeline (ABBA, mlq 22966) host CPU fell
+    from 169 to 32 ms/step, and wall time was 2% lower, not higher. Call before CUDA initialises: the flag is the
+    context's. Once the context exists, later calls check that it took the flag."""
+    import ctypes
+
+    cudart = ctypes.CDLL(f"libcudart.so.{torch.version.cuda.split('.')[0]}")  # torch's, already loaded
+    blocking = 0x04  # cudaDeviceScheduleBlockingSync
+    if torch.cuda.is_initialized():
+        flags = ctypes.c_uint()
+        assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0 and flags.value & 0x7 == blocking, \
+            "the device schedule must be set before CUDA initialisation"
+        return
+    assert cudart.cudaSetDeviceFlags(blocking) == 0, "cudaSetDeviceFlags failed"
+
+
 # Inductor modes without its own CUDA graphs, which cannot nest inside the captures here.
 COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
 

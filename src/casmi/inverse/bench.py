@@ -22,7 +22,13 @@ from functools import partial
 
 import torch
 
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedForward,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.inverse.collate import DeviceBatch, DeviceCollator
 from casmi.inverse.model import InverseModel, hidden_matrices
 from casmi.inverse.train import (
@@ -50,6 +56,7 @@ def main() -> None:
     args = ap.parse_args()
     cfg, _ = run_config([*(["--config", args.config] if args.config else []), *(["--set", *args.set] if args.set else [])])
     use_expandable_segments()
+    use_blocking_sync()
     torch._functorch.config.activation_memory_budget = cfg.activation_memory_budget
     spectra = SpectrumStore()
     cfg.model.n_adducts = len(spectra.adducts)

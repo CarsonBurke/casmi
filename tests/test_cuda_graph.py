@@ -193,3 +193,23 @@ def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF")
     with pytest.raises(AssertionError, match="precede"):
         use_expandable_segments()
+
+
+@pytest.mark.gpu
+def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
+    import subprocess
+    import sys
+
+    probe = ("import ctypes, torch\n"
+             "from casmi.cuda_graph import use_blocking_sync\n"
+             "use_blocking_sync()\n"
+             "torch.ones(1, device='cuda')\n"
+             "use_blocking_sync()  # after initialisation: checks the context took the flag\n"
+             "flags = ctypes.c_uint()\n"
+             "cudart = ctypes.CDLL(f\"libcudart.so.{torch.version.cuda.split('.')[0]}\")\n"
+             "assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0\n"
+             "print(flags.value & 7)\n")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert out.stdout.split()[-1] == "4"  # cudaDeviceScheduleBlockingSync
+    late = "import torch\nfrom casmi.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
+    assert subprocess.run([sys.executable, "-c", late], capture_output=True, text=True).returncode != 0
