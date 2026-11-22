@@ -3,7 +3,7 @@ date: 2026-11-22
 line: omni-scale
 arm: physics-keyed-omni-retrain-no-domain-token
 status: planned
-result: pre-registration only: physics-keyed omni retrain from the kin stage (timstof merged into a beam-CID class, r_domain removed, density floor, drop-to-unknown on every table); predicts np/C2+C3 +.04 [+.00, +.09], e180 −.03 [−.07, +.00], board mix +.025 against m2-ctl native; ≈60 GPU-min plus the rung2-kinetics ktrain port
+result: pre-registration only, revised after red team: step 0 measures which channel carries the e180 prior (token slope on m1, CPU; Q-metadata counterfactual slopes on m2-ctl, ~8 GPU-min), then a physics-class + dr-off + density-floor kin retrain (+ training-only source prior if the prior is outside the token) against a same-recipe raw-key control, ≈110 GPU-min; pass = serving slope ≤ 1/3 of control
 topics: omni, domain-token, instrument-shift, shortcut-leakage, spectrum-density, forward-model, training-recipe
 parent: 2026-11-22_omni-scale_forced-domain-w1-read-qtof-token-on-np.md
 code: src/casmi/forward/kinetics.py (Acquisition), src/casmi/omni/{emission,query,data}.py, src/casmi/spectra.py, the kinetics ktrain (branch rung2-kinetics, 08894473, unmerged)
@@ -119,3 +119,63 @@ physics shared by several libraries, does np rise without serving a foreign toke
   - the W1 reads at ~8 min (three tables).
   - Total ≈ 60 GPU-min.
 - CPU: probes (i) and (ii), ~10 min.
+
+### 2026-11-22 · revision after the red team (supersedes the checks, predictions' failure rule and price above)
+The red team's findings, each checked against the code or corpus it cites:
+1. **Removing r_domain doesn't close the r(x) channel.** Q's spec_out writes dr (R_DIM 8), which is added to r(x)
+   (`emission.py:165-166`), and every candidate's fragment rows dot r(x) (`kinetics.py:70`, ROW_TERMS). Q reads
+   peak count, raw count, the cut flag, log_floor, CE, pmz and adduct (`query.py:317-337`). Identity inferred from
+   the input therefore still reaches a candidate-dependent term.
+2. **Identity is decodable from physics alone, so probe (i) can't fail.** Within beam, held-out AUC is .997 from
+   peak count, CE, pmz, adduct and polarity; .9996 with the floor. Single channels: CE .924 (the stepped set
+   20/40/60 covers 213k e180 spectra and no public one), pmz .882, count .879. 68% of np-examples read P(e180) > .5.
+   - So "decodable" isn't the test. "Used to rank candidates" is.
+   - The failure rule "np < +.01 with the probe passing → the token wasn't the cause" would misread a prior that
+     moved into Q.
+3. **Check (ii) pairs different molecules.** e180 and public qtof share 7 molecules, so a within-precursor swap
+   measures how well the peaks fit, not the source.
+4. **The comparison against m2-ctl is confounded.** A fresh kin stage plus six changes. It needs a same-recipe
+   kin retrain with raw domain keys as control.
+5. **The class map is mostly right.** But beam is 69% e180, so its rows fit e180's calibration. qqq (low-res, V or
+   unknown CE units, unit isolation) and Shimadzu IT-TOF (resonant CID, mapped to qtof by `domains.py:16`) don't
+   belong in beam.
+6. **unknown, trained at .2 dropout, fits the ~47% e180 mixture.** It isn't neutral for the 31k real unknowns.
+
+Prior evidence that bears on the fix:
+- inverse's serve-time dense→public render lost everywhere (22829: np render+qtof − qtof −.027 [−.045, −.010],
+  e180 −.066 to −.079; handoff inverse-5.md). Rendering peaks destroys signal, and the lead rejected noise-peak
+  augmentation (inbox/inverse.md:140). Input-side de-identification is out.
+- The inverse line's chosen fix is a training-only cross-fitted source prior (S1-APF): an explicit per-source
+  chemistry term b absorbs the gradient incentive to learn the prior, and is dropped at serving. That works
+  whatever channel carries identity (token, dr, density, CE), which answers findings 1 and 2. omni-scale's own
+  m1-negatives record already proposed "origin as a training-only offset" for m2.
+
+**Revised plan.**
+- **Step 0a (CPU, now).** The token channel's use, on m1, from the forced-domain tables.
+  - Per candidate: z(score | timstof) − z(score | qtof), within query, regressed on candidate features: e180
+    membership of its structure, NP-likeness, mass, amide/aromatic/stereo counts (inverse's f_feat.py axes).
+  - Read by stratum (np, e180). It gives the e180-prior slope omni's token carries, comparable to inverse's
+    +.75 SD.
+- **Step 0b (~8 GPU-min).** Q's metadata channel, on m2-ctl once trained.
+  - Counterfactuals that leave the kept peaks untouched: (α) raw peak count and the cut flag set to public-like
+    values; (β) e180's stepped CE set relabelled as one CE (this moves legitimate energy physics too, so it is
+    read only through the slope, not the score).
+  - The same per-candidate slope regression. A slope near 0 under α and β, with a large slope under the token,
+    means the token is the channel, and step 1's class map plus dr-off suffices. A slope under α or β means the
+    prior also lives in Q, and the source prior below is required.
+- **Step 1 (the retrain, after step 0).**
+  - The class map: beam = timstof + qtof less IT-TOF; qqq its own class with the low-res rows; IT-TOF to trap.
+  - r_domain off.
+  - dr removed from Q's spec_out. du1, du2, the floor shift and rho are per-spectrum calibration scalars and stay.
+  - The density floor.
+  - A training-only cross-fitted source-chemistry offset b(source, candidate), dropped at serving (S1-APF's form,
+    on omni's matching CE), if step 0 shows the prior outside the token.
+  - Control: the same kin-stage recipe with raw domain keys and the same seed.
+- **Pass/fail.**
+  - The slope regression (step 0's) at serving, on np and e180: |slope| ≤ 1/3 of the control's.
+  - The board mix against the control, paired per query.
+  - np/C2+C3 ≥ the control served all → qtof (that is, no foreign token is needed).
+- **Price.**
+  - The rung2-kinetics ktrain port.
+  - Two kin stages (~38 min each) plus two m-stages (~12 min each) plus reads (~8 min): ≈ 110 GPU-min.
+  - Step 0: ≈ 8 GPU-min plus CPU.
