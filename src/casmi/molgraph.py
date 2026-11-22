@@ -74,11 +74,13 @@ class GraphCache(FingerprintCache):
         return _drawn_chunk, tasks
 
 
-def graph_cache() -> GraphCache:
+def graph_cache(cache_root: Path | None = None) -> GraphCache:
     """Graph records cached across runs; the name pins the record layout and the feature definitions."""
     from casmi.structure.graph import graph_cache as drawn_cache
 
-    return GraphCache(CACHE / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", drawn_cache())
+    root = CACHE if cache_root is None else cache_root / CACHE.name
+    drawn = drawn_cache() if cache_root is None else drawn_cache(cache_root)
+    return GraphCache(root / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", drawn)
 
 
 class GraphStore:

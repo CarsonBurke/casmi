@@ -756,6 +756,7 @@ def test_fragment_matches_equal_brute_force():
 
 def test_fragment_atoms_expand_the_masks():
     """Atom a is bit a % 64 of word a // 64, unpacked alike on the CPU (collation) and the GPU (scoring)."""
+    from casmi.inverse.data import _scatter_fragment_atoms
     from casmi.inverse.fragments import unpack_atoms
     from casmi.inverse.model import fragment_atoms
 
@@ -765,6 +766,12 @@ def test_fragment_atoms_expand_the_masks():
     want = ((words[..., atoms // 64] >> (atoms % 64).astype(np.uint64)) & np.uint64(1)).astype(bool)
     assert (unpack_atoms(words) == want).all()
     assert (fragment_atoms(torch.from_numpy(words.view(np.int64))).numpy() == want).all()
+    destinations = np.array([8, 2, 5, 0, 9], np.int64)
+    observed = np.zeros((10, 7, 128), bool)
+    expected = observed.copy()
+    expected[destinations] = want
+    _scatter_fragment_atoms(destinations, words, observed)
+    np.testing.assert_array_equal(observed, expected, strict=True)
 
 
 def plant_fragment_ions(spectra, s: int, smiles: str, k: int, rng) -> None:
