@@ -7,7 +7,9 @@ under an exclusive flock. Tickets are zero-padded counters, so the smallest wait
 Admission is oldest first with bounded backfill and a small-job lane (`may_start`); the caller says what fits.
 Every job carries the pid that holds its place; an entry whose pid is gone is dropped on the next read, so a killed
 job releases its share without cleanup (a job that `exec`s keeps its pid, and so its entry, through the exec). The
-file format is the one cpujob has used since 2026-11-21, so processes running older copies share it safely.
+file format is the one cpujob has used since 2026-11-21, so processes running older copies share it safely: callers
+may add fields to a job (cpujob's forecast adds "unit", "rule" and "peak"; `admit` adds "pool" and "started"), and
+every reader keeps fields it does not know and treats a missing one as its older meaning.
 """
 from __future__ import annotations
 
@@ -90,7 +92,8 @@ def may_start(state: dict, ticket: str, place: Callable[[dict], str | None], now
 def admit(ledger: Ledger, job: dict, assess: Callable[[dict, str], tuple[Callable[[dict], str | None], object]],
           waiting: Callable[[object, float], None], poll: float = 3.0, starve_s: float = STARVE_S) -> str:
     """Queue `job` (which carries "since", its wall-clock enqueue time) and block until `may_start` admits it;
-    returns its ticket, now in `running` with the pool it started in under "pool". `assess(state, ticket)` runs
+    returns its ticket, now in `running` with the pool it started in under "pool" and the wall-clock time it started
+    under "started". `assess(state, ticket)` runs
     under the lock and returns (place, detail): `place` as `may_start` takes it, and detail for `waiting(detail,
     seconds waited)`, which runs outside the lock after each check that does not admit the job."""
     with ledger as s:
@@ -103,7 +106,7 @@ def admit(ledger: Ledger, job: dict, assess: Callable[[dict, str], tuple[Callabl
             s["waiting"].setdefault(ticket, job)
             place, detail = assess(s, ticket)
             if (pool := may_start(s, ticket, place, time.time(), starve_s)) is not None:
-                s["running"][ticket] = {**s["waiting"].pop(ticket), "pool": pool}
+                s["running"][ticket] = {**s["waiting"].pop(ticket), "pool": pool, "started": time.time()}
                 return ticket
         waiting(detail, time.monotonic() - t0)
         time.sleep(poll)

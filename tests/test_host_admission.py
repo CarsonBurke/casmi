@@ -4,6 +4,7 @@ newer job overtake an older one for ever, or idles the card behind a share nobod
 import importlib.machinery
 import importlib.util
 import os
+import random
 import subprocess
 import threading
 import time
@@ -96,6 +97,148 @@ def test_cpujob_main_pool_counts_only_main_jobs_and_runs_a_big_job_alone():
     assert cpujob.place(cpu(14.5, 4), lane, 18, 24, 100) == "main"  # alone in the main pool
     assert cpujob.place(cpu(1, 1), lane + [cpu(14.5, 4)], 18, 24, 100) is None
     assert cpujob.place(cpu(1, 1), [{"mem": 2.0, "threads": 2}], 18, 24, 100) == "main"  # an old entry is main's
+
+
+def started(mem: float, threads: int = 2, age: float = 3600.0, peak: float = 0.0, unit: str | None = None,
+            pool: str = "main") -> dict:
+    """A running entry as this cpujob writes it, `age` seconds after it started."""
+    return {"mem": mem, "threads": threads, "minutes": None, "pool": pool, "rule": cpujob.RULE, "peak": peak,
+            "unit": unit or f"u{mem}-{age}-{threads}", "started": NOW - age, "since": NOW - age, "name": "r"}
+
+
+def ledger(running: list[dict], *waiting: dict) -> dict:
+    return {"running": {f"{i:09d}": j for i, j in enumerate(running)},
+            "waiting": {f"{len(running) + i:09d}": j for i, j in enumerate(waiting)}}
+
+
+def waiter(mem: float, threads: int = 1, waited: float = 0.0, rule: str | None = cpujob.RULE, **kw) -> dict:
+    return {"mem": mem, "threads": threads, "minutes": None, "since": NOW - waited, "name": "w",
+            **({"rule": rule} if rule else {}), **kw}
+
+
+def assess(use: dict[str, float] | float = 0.1, free: float = 100.0, ceiling: float = 36.0):
+    """cpujob's assess on the default budgets, with each scope reading `use` (by unit) and MemAvailable `free`."""
+    read = (lambda j: use.get(j.get("unit"))) if isinstance(use, dict) else (lambda j: use if "unit" in j else None)
+    return cpujob.judge(18.0, 24, 10.0, ceiling, read=read, available=lambda: free, clock=lambda: NOW)
+
+
+def starts(state: dict, ticket: str, **kw) -> str | None:
+    where, _ = assess(**kw)(state, ticket)
+    return admission.may_start(state, ticket, where, NOW)
+
+
+def test_a_warming_up_job_is_charged_its_declaration_and_a_settled_one_its_forecast():
+    assert cpujob.forecast(started(10, age=cpujob.WARMUP_S - 1), 0.2, NOW) == 10
+    assert cpujob.forecast(started(10), 0.2, NOW) == pytest.approx(10 * cpujob.FLOOR)
+    assert cpujob.forecast(started(10), None, NOW) == 10  # a scope it can't read (gone, or never started)
+    entry = started(10)
+    del entry["started"]
+    assert cpujob.forecast(entry, 0.2, NOW) == 10  # admitted but not yet stamped
+    old = {"mem": 10.0, "threads": 2, "pid": 1, "since": NOW - 3600, "pool": "main"}  # an older cpujob's entry
+    assert cpujob.forecast(old, 0.2, NOW) == 10
+    # Just admitted, the job holds its whole declaration: nothing else fits beside it until its warm-up ends.
+    state = ledger([started(14, age=10)], waiter(1))
+    assert starts(state, "000000001") is None
+    state = ledger([started(14, age=cpujob.WARMUP_S)], waiter(8))
+    assert starts(state, "000000001") == "main"  # 0.4 x 14 + 8 <= 14
+
+
+def test_a_late_peak_is_charged_as_it_grows_and_its_peak_is_kept_after_it_falls():
+    entry = started(10, unit="late")
+    state = ledger([entry])
+    charges = []
+    for use in (0.5, 2.0, 3.6, 6.0, 9.0, 1.0):
+        running, _ = cpujob.charged(state, NOW, read=lambda j, u=use: u)
+        charges.append(running[0]["charge"])
+    assert charges == pytest.approx([4.0, 4.0, 4.5, 7.5, 10.0, 10.0])  # floor, then 1.25 x peak, capped at the mem
+    assert entry["peak"] == 9.0  # recorded in the ledger entry, so the next reader keeps it
+
+
+def test_the_declared_ceiling_holds_however_small_the_forecasts():
+    four = [started(4, threads=1, unit=f"t{i}") for i in range(4)]  # 16 GB declared, charged 1.6 GB each
+    assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=36) == "main"
+    assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=20) is None  # 16 + 2 > 20 - 4
+    assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=22) == "main"  # 18, at the line
+    five = [started(6, threads=1, unit=f"s{i}") for i in range(5)]  # 30 declared, 12 forecast: the forecast binds
+    assert starts(ledger(five, waiter(1.5)), "000000005", use=0.01, ceiling=100) == "main"
+    assert starts(ledger(five, waiter(2.5)), "000000005", use=0.01, ceiling=100) is None
+
+
+def test_admissions_never_break_the_ceiling_or_the_budget_at_their_start():
+    """Whatever the jobs use, each admission leaves the main pool's declarations under the ceiling and its forecast
+    (the new job at its declaration) inside the budget, unless the job runs alone."""
+    rng = random.Random(0)
+    for trial in range(300):
+        ceiling = (20, 36)[trial % 2]  # one where the ceiling binds before the forecast, and the default
+        running = []
+        for i in range(40):
+            mem = rng.choice([0.5, 1, 2, 4, 6, 8, 10, 14])
+            state = ledger(running, waiter(mem, threads=rng.choice([0, 1, 2])))
+            use = {j["unit"]: rng.uniform(0, rng.choice([0.1, 1.0])) * j["mem"] for j in running}  # often over-declared
+            ticket = f"{len(running):09d}"
+            if (pool := starts(state, ticket, use=use, ceiling=ceiling)) is None:
+                continue
+            charged_now, _ = cpujob.charged(state, NOW, read=lambda j: use.get(j["unit"]))
+            main = [j for j in charged_now if j["pool"] != admission.LANE]
+            assert not main or (sum(j["mem"] for j in main) + mem <= ceiling - cpujob.LANE_MEM
+                                and sum(j["charge"] for j in main) + mem <= 18 - cpujob.LANE_MEM)
+            running.append(started(mem, threads=state["waiting"][ticket]["threads"], unit=f"j{i}",
+                                   age=rng.choice([0, 60, 600]), pool=pool))
+
+
+def test_the_starvation_bound_holds_under_forecasts():
+    # The head needs its whole declaration, not its floor: 5.2 charged + 10 > 14, though 5.2 + 4 would fit.
+    running = [started(13, unit="big")]
+    fresh = ledger(running, waiter(10, threads=8, waited=60), waiter(1))
+    assert starts(fresh, "000000001") is None
+    assert starts(fresh, "000000002") == "main"  # backfill while the head can't start
+    starved = ledger(running, waiter(10, threads=8, waited=admission.STARVE_S), waiter(1))
+    assert starts(starved, "000000002") is None  # nothing overtakes a starved head, however small
+    assert starts(ledger(running, waiter(8, waited=admission.STARVE_S)), "000000001") == "main"  # 5.2 + 8 fits
+    assert starts(ledger([], waiter(10, waited=admission.STARVE_S), waiter(1)), "000000000") == "main"
+
+
+def test_an_older_cpujobs_head_is_judged_by_declarations_as_it_judges_itself():
+    running = [started(12, unit="a")]  # forecast 4.8, declared 12
+    head = waiter(6, waited=60, rule=None)  # an older process: it waits until 12 + 6 <= 14, so younger jobs backfill
+    assert starts(ledger(running, head, waiter(1)), "000000002") == "main"
+    assert starts(ledger(running, waiter(6, waited=60), waiter(1)), "000000002") is None  # a new head would start
+
+
+def test_the_desktop_reserve_counts_what_admitted_jobs_are_forecast_to_grow_by():
+    warming = [started(8, age=10, unit="w")]  # charged 8, using 1: 7 GB still to come
+    assert starts(ledger(warming, waiter(3)), "000000001", use=1.0, free=19.0) is None  # 19 - 10 - 7 < 3
+    assert starts(ledger(warming, waiter(3)), "000000001", use=1.0, free=20.5) == "main"
+    assert starts(ledger([], waiter(3)), "000000000", use=1.0, free=13.0) == "main"
+
+
+def test_the_owner_records_its_peak_in_its_entry(tmp_path, monkeypatch):
+    scope = tmp_path / "slice" / "cpujob-x-000000.scope"
+    scope.mkdir(parents=True)
+    monkeypatch.setattr(cpujob, "SLICE_DIR", tmp_path / "slice")
+
+    def use(gib: float) -> None:
+        b = int(gib * 2**30)
+        (scope / "memory.current").write_text(f"{b}\n")
+        (scope / "memory.peak").write_text(f"{b}\n")
+        (scope / "memory.stat").write_text(f"anon {b}\nfile 0\nshmem 0\n")
+
+    book = admission.Ledger(tmp_path / "ledger")
+    with book as s:
+        s["running"]["000000000"] = {"pid": os.getpid(), "mem": 4.0, "unit": "cpujob-x-000000"}
+    use(1.5)
+    stop, peak = threading.Event(), {"cache": 0.0, "anon": 0.0, "resident": 0.0}
+    watcher = threading.Thread(target=cpujob.watch_peak,
+                               args=("cpujob-x-000000", "000000000", tmp_path / "ledger", stop, peak, 0.02))
+    watcher.start()
+    time.sleep(0.3)
+    use(0.5)
+    time.sleep(0.3)
+    stop.set()
+    watcher.join(5)
+    with book as s:
+        assert s["running"]["000000000"]["peak"] == pytest.approx(1.5)
+    assert peak == pytest.approx({"cache": 1.5, "anon": 1.5, "resident": 1.5})
 
 
 def test_a_finished_job_releases_its_share_without_cleanup(tmp_path):
