@@ -10,7 +10,8 @@
 # Usage: local_e2e.sh SCRATCH TEST_DIR OVERLAY_DIR [DATASET_DIR ...]
 #   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
 #   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
-#   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV.
+#   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV,
+#   CPUS (the kernel's CPU set for taskset, default the last 4 this shell may use: Kaggle's 4 vCPUs).
 set -euo pipefail
 D=$(realpath -m "$1"); TEST=$(realpath "$2"); OVERLAY=$(realpath "$3"); shift 3
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,8 +50,11 @@ cd "$D"
 # A GPU job's host memory belongs to mlq-jobs.slice: scripts/host/gpuscope admits the run against the GPU jobs' host
 # and VRAM budgets and caps it (MemoryMax=MEM, MemoryHigh 80% of it, no swap); scripts/chain_sf/rss.py prints its peak
 # anon and VRAM against those declarations at exit, and appends them to $D/rss.jsonl.
-# Workers as on Kaggle's 4 CPUs (CASMI_WORKERS; the kernel otherwise takes min(affinity, 8)).
+# Workers as on Kaggle's 4 CPUs (CASMI_WORKERS; the kernel otherwise takes min(affinity, 8)), and the kernel pinned to
+# 4 CPUs as Kaggle's are: every pool that sizes itself from the affinity (polars, BLAS, the featurisers' threads) then
+# sees 4, as there. Unpinned, the 16-molecule e2e ran 8.6 cores' worth of threads and outgrew a 12 GiB cap (22943).
+CPUS=${CPUS:-$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[-4:])))')}
 "$R/.venv/bin/python" "$R/scripts/chain_sf/rss.py" kaggle-e2e "$D/rss.jsonl" -- "$R/scripts/host/gpuscope" --mem "${MEM:-14G}" --vram "${VRAM:-14}" -- \
-  env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
+  taskset -c "$CPUS" env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
   TORCHINDUCTOR_CACHE_DIR="$D/inductor" TRITON_CACHE_DIR="$D/triton" PATH="$(dirname "$PY"):/usr/bin:/bin" \
   HOME="$HOME" "$PY" "$D/kernel.py"
