@@ -642,7 +642,7 @@ class Lattice:
 
     def __init__(self, store, spectra, sample: int, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS):
         self.formula_off = np.asarray(store.formula_off, np.int64)
-        self.formulas = np.asarray(store.formulas)
+        self.formulas = np.asarray(store.formula_counts())  # a compact store's narrower dtype: the kernel widens
         self.sp_off = np.asarray(spectra.off, np.int64)
         self.sp_mz = np.asarray(spectra.mz, np.float64)
         self.charge = np.asarray(spectra.charge, np.int64)

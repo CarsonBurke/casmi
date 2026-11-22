@@ -29,7 +29,8 @@ import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -38,8 +39,9 @@ from numba import njit
 from numba.core import cgutils, types
 from numba.extending import intrinsic
 
+from casmi import fragpart
 from casmi.batchbuf import layout, views
-from casmi.cache import random_access, read_ahead
+from casmi.cache import random_access, read_ahead, release_random
 from casmi.chem import ELEMENTS
 from casmi.forward.data import (
     MATCH_ABS,
@@ -560,10 +562,19 @@ def _write_json(path: Path, obj: dict) -> None:
     tmp.replace(path)
 
 
+def _refuse_compact(path: Path) -> None:
+    """Raises unless the packed store at `path` holds the full columns: the writers in place (`append_store`,
+    `append_records`, `roll_back`) and `permute_store` work on them file by file, and a compact store
+    (`compact_store`) has others."""
+    if json.loads((Path(path) / "packed.json").read_text()).get("compact"):
+        raise ValueError(f"{path} is a compact store: append to, or permute, the full store it was compacted from")
+
+
 def roll_back(out: Path) -> int:
     """Returns the packed store at `out` to the rows its status holds (`append_store` grows status last: the
     commit point), cutting every column and offset array an append that died part way grew past them; returns
     that row count. A consistent store is left as it is."""
+    _refuse_compact(out)
     n = len(np.load(out / "status.npy", mmap_mode="r"))
     _fit_npy(out / "status.npy", n)
     columns = {g: list(cols) for g, cols in GROUPS.items() if g is not None} | {CODE_GROUP: ["code"]}
@@ -629,6 +640,7 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     A sparse gather from a large store is slow: each range decompresses a whole extent of every column file
     (`_Gather`'s note). Records a draw lacks are cheaper made again from their drawn graphs (`append_records`)."""
     t0 = time.monotonic()
+    _refuse_compact(out)
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     srcs = {name: store.column_file(name) for name in GROUP_OF if name != "code"}
@@ -655,6 +667,7 @@ def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict
     that dies keeps the batches committed before it). Packed as `append_store` packs the same records, byte for byte.
     `log`: given the tallies (records, bytes, batches, seconds)."""
     t0 = time.monotonic()
+    _refuse_compact(out)
     first = len(np.load(out / "status.npy", mmap_mode="r"))
     held, size, batches, written = [], 0, 0, 0
 
@@ -750,6 +763,7 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
 
     t0 = time.monotonic()
     src, out = Path(src), Path(out)
+    _refuse_compact(src)
     n = len(np.load(src / "status.npy", mmap_mode="r"))
     order = np.asarray(order, np.int64)
     if len(order) != n or not (np.sort(order) == np.arange(n)).all():
@@ -937,17 +951,186 @@ def source_rows(packed: MolStore, source: MolStore, n_source: int, chunk: int = 
 
 class PackedStore(MolStore):
     """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off` (which
-    `read_ahead` reads too)."""
+    `read_ahead` reads too).
+
+    Compacted (`compact_store`), the directory is also a `casmi.fragpart` part holding the fragments and formulas
+    (`part`; None for a store of the full columns): no `frag_hi` but the wide molecules' high words, no `frag_cuts`
+    (each fragment's cut bonds count them), and formulas, cut bonds and fragment formulas in the narrowest dtypes
+    that hold them. The full columns it no longer holds (`COMPACTED`) are not attributes, so a reader that reads them
+    directly fails on the name rather than reading a narrower dtype; readers go through `column_copies` (the
+    collators), `fragments`, `formula_table` and `formula_counts`, byte for byte (in values) the full store's."""
 
     def __init__(self, path: Path):
-        super().__init__(path)
-        assert json.loads((Path(path) / "packed.json").read_text())["formulas_sorted_by_mass"]
-        self._mapped["code"] = np.load(Path(path) / "code.npy", mmap_mode="r")
+        path = Path(path)
+        meta = json.loads((path / "packed.json").read_text())
+        assert meta["formulas_sorted_by_mass"]
+        self.path = path
+        if not meta.get("compact"):
+            super().__init__(path)
+            self.part = None
+        else:
+            part = fragpart.Part(path)
+            if not part.keeps_cut_bonds or part.layout.formulas is None:
+                raise ValueError(f"{path}: a packed store's fragment part keeps cut bonds and formulas ({part.layout})")
+            if part.producer.max_cuts != MAX_K:
+                raise ValueError(f"{path}: its fragments go to {part.producer.max_cuts} cuts, a packed store's {MAX_K}")
+            self._mapped = {n: np.load(path / f"{n}.npy", mmap_mode="r") for n in COMPACT_KEPT}
+            for name, array in self._mapped.items():
+                setattr(self, name, np.asarray(array))
+            if len(part) != len(self.status):
+                raise ValueError(f"{path}: its fragment part holds {len(part)} molecules, the store {len(self.status)}")
+            self.part, self.frag_off, self.formula_off = part, part.f_off, part.formula_off
+            self.frag_lo, self.formula_mass = part.f_lo, part.formula_mass  # held as the full store holds them
+            self._random = False
+        self._mapped["code"] = np.load(path / "code.npy", mmap_mode="r")
         self.code = np.asarray(self._mapped["code"])
-        self.code_off = np.load(Path(path) / f"{CODE_GROUP}.npy")
+        self.code_off = np.load(path / f"{CODE_GROUP}.npy")
+
+    def __getattr__(self, name):  # only for names not set: a compact store's full columns
+        if name in COMPACTED and self.__dict__.get("part") is not None:  # the columns of other dtypes
+            raise AttributeError(f"{self.__dict__['path']} is a compact store: it holds no {name} column; read it "
+                                 "through column_copies, fragments or formula_table")
+        raise AttributeError(name)
+
+    def column_file(self, name: str) -> tuple[Path, int] | None:
+        if self.part is not None:  # `append_store`'s gather copies the full columns' bytes
+            raise ValueError(f"{self.path} is a compact store: its columns are not the full store's bytes")
+        return super().column_file(name)
 
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
-        return [*super()._record_columns(), (self._mapped["code"], self.code_off)]
+        if self.part is None:
+            columns = super()._record_columns()
+        else:
+            p = self.part
+            columns = [(self._mapped[name], getattr(self, group)) for group, names in KEPT_GROUPS.items() for name in names]
+            columns += [(p.mapped[name], p.f_off) for name in ("f_lo", "f_cut_bonds", "frag_formula")]
+            columns += [(p.mapped[name], p.formula_off) for name in ("formulas", "formula_mass")]
+        return [*columns, (self._mapped["code"], self.code_off)]
+
+    def read_ahead(self, mols: np.ndarray) -> None:
+        super().read_ahead(mols)
+        if self.part is not None:  # the high words: wide molecules' rows of f_hi
+            p, mols = self.part, np.unique(mols)
+            h = p.f_hi_off[mols]
+            wide = h != fragpart.NARROW
+            if wide.any():
+                n = p.f_off[mols[wide] + 1] - p.f_off[mols[wide]]
+                if not self._random_hi:
+                    random_access(p.mapped["f_hi"])
+                    self._random_hi = True
+                read_ahead(p.mapped["f_hi"], h[wide], h[wide] + n)
+
+    _random_hi = False
+
+    def row_bytes(self) -> np.ndarray:
+        """Each molecule's record bytes as the store holds them, every column (the pair codes and status too)."""
+        out = np.full(len(self), np.asarray(self.status).itemsize, np.int64)
+        for column, off in self._record_columns():
+            out += np.diff(np.asarray(off, np.int64)) * (column.itemsize * int(np.prod(column.shape[1:])))
+        if self.part is not None:
+            out += np.where(self.part.f_hi_off != fragpart.NARROW, np.diff(self.frag_off), 0) * 8
+        return out
+
+    def fragments(self, i: int):
+        """Molecule i's fragment columns, as a full store holds them (`MolStore.fragments`)."""
+        if self.part is None:
+            return super().fragments(i)
+        n = int(self.frag_off[i + 1] - self.frag_off[i])
+        d = fragpart.DENSE
+        lo, hi, cuts = np.empty(n, d["lo"]), np.empty(n, d["hi"]), np.empty(n, d["cuts"])
+        bonds, formula = np.empty((n, self.part.producer.max_cuts), d["cut_bonds"]), np.empty(n, d["frag_formula"])
+        self.part.gather(np.array([i], np.int64), lo=lo, hi=hi, cuts=cuts, cut_bonds=bonds, frag_formula=formula)
+        return lo, hi, cuts, bonds, formula
+
+    def formula_table(self, i: int) -> tuple[np.ndarray, np.ndarray]:
+        if self.part is None:
+            return super().formula_table(i)
+        s = slice(self.formula_off[i], self.formula_off[i + 1])
+        return self.part.formulas[s].astype(fragpart.DENSE["formulas"]), self.part.formula_mass[s]
+
+    def formula_counts(self) -> np.ndarray:
+        """The formulas column as the store holds it (U, n_elements): its values are the full store's, its dtype the
+        narrowest that holds them (int16 for a full store). For kernels that index it whole (`omni.lattice`)."""
+        return self.formulas if self.part is None else self.part.formulas
+
+    def column_copies(self, names) -> list:
+        """Per column of `names` (the full store's, `casmi.molstore.GROUPS`), (name, copy): `copy(dst, mols)` writes
+        molecules `mols`' entries in order into flat `dst`, a batch field of any dtype the column's bytes fill (the
+        full column's, or a uint64 view for the masks). Runs of adjacent rows are one contiguous copy where the store
+        holds the column as the batch does; the compact store's other columns are gathered (`casmi.fragpart`)."""
+        copies = []
+        for name in names:
+            group, dtype, width = _FULL[name]
+            if self.part is None or name in _UNCHANGED:
+                src = np.asarray(getattr(self, name))
+                copies.append((name, partial(_copy_same, src.reshape(-1), np.asarray(getattr(self, group)), width)))
+            elif name == "frag_hi":
+                copies.append((name, partial(_gather_hi, self.part.f_hi, self.part.f_hi_off, self.part.f_off)))
+            elif name == "frag_cuts":
+                copies.append((name, partial(_gather_cuts, self.part.f_cut_bonds, self.part.f_off)))
+            else:
+                src = getattr(self.part, _PART_NAMES.get(name, name))
+                copies.append((name, partial(_copy_cast, src.reshape(-1), np.asarray(getattr(self, group)), width,
+                                             np.dtype(dtype))))
+        return copies
+
+
+def _gather_hi(f_hi, hi_off, f_off, dst, mols):
+    fragpart.gather_hi(dst.view(np.uint64), f_hi, hi_off, f_off, mols)
+
+
+def _gather_cuts(cut_bonds, f_off, dst, mols):
+    fragpart.gather_cuts(dst.view(np.int8), cut_bonds, f_off, mols)
+
+
+def _copy_same(src, offsets, width, dst, mols):
+    _copy_rows(dst.view(src.dtype), src, offsets, mols, width)
+
+
+def _copy_cast(src, offsets, width, dtype, dst, mols):
+    fragpart.copy_rows(dst.view(dtype), src, offsets, mols, width)
+
+
+_FULL = {name: (group, dtype, int(np.prod(shape)) if shape else 1)
+         for group, cols in GROUPS.items() if group is not None for name, (dtype, shape) in cols.items()}
+# The full columns a compact store holds as they are (attributes under their own names), the part's names for the
+# others, the columns it keeps outside its part (by their offsets), and the full columns it has not.
+_UNCHANGED = ("atom_feat", "bonds", "bond_feat", "frag_lo", "formula_mass")
+_PART_NAMES = {"frag_cut_bonds": "f_cut_bonds"}
+KEPT_GROUPS = {"atom_off": ("atom_feat",), "bond_off": ("bonds", "bond_feat")}
+COMPACT_KEPT = ("atom_off", "atom_feat", "bond_off", "bonds", "bond_feat", "status")
+COMPACTED = ("frag_hi", "frag_cuts", "frag_cut_bonds", "frag_formula", "formulas")
+
+
+def compact_store(src: Path, out: Path, producer: fragpart.Producer, chunk: int = 16384) -> dict:
+    """The packed store at `src` compacted into `out` (`PackedStore`: its fragments and formulas a `casmi.fragpart`
+    part), losslessly or not at all (`fragpart.write`'s checks). `producer`: what made the fragments (a packed store
+    does not record it: the caller knows, or has checked, e.g. by re-enumerating a sample). The columns the
+    compaction leaves as they are (atoms, bonds, the low words, masses, codes, offsets) are reflinks of `src`'s files
+    where the filesystem has them (no bytes copied), else copies. Returns the sizes before and after."""
+    src, out = Path(src), Path(out)
+    old = PackedStore(src)
+    if old.part is not None:
+        raise ValueError(f"{src} is compacted already")
+    meta = json.loads((src / "packed.json").read_text())
+    names = ("frag_off", "frag_lo", "frag_hi", "frag_cuts", "frag_cut_bonds", "frag_formula", "formula_off",
+             "formulas", "formula_mass")
+    links = {"f_off": src / "frag_off.npy", "f_lo": src / "frag_lo.npy", "formula_off": src / "formula_off.npy",
+             "formula_mass": src / "formula_mass.npy", "code": src / "code.npy", CODE_GROUP: src / f"{CODE_GROUP}.npy"}
+    links |= {name: src / f"{name}.npy" for name in COMPACT_KEPT}
+    files = {"packed.json": json.dumps(meta | {"compact": True}) + "\n"}
+
+    def advise(c0: int, c1: int) -> None:  # the chunk's records, asked for ahead; dropped from the maps after
+        release_random()
+        old.read_ahead(np.arange(c0, c1))
+
+    layout = fragpart.write(out, {n: getattr(old, n) for n in names}, np.diff(old.atom_off), producer, links=links,
+                            files=files, chunk=chunk, before_chunk=advise)
+    release_random()
+    size = lambda d: sum(f.stat().st_size for f in d.iterdir() if f.is_file())  # noqa: E731
+    return {"molecules": len(old), "bytes_before": size(src), "bytes_after": size(out), "layout": asdict(layout),
+            "wide_molecules": int((np.diff(old.atom_off) > fragpart.WIDE_ATOMS).sum()),
+            "high_words": int(fragpart.high_words(np.load(out / "f_hi_off.npy"), old.frag_off))}
 
 
 @dataclass
@@ -1422,16 +1605,10 @@ class RaggedCollator:
         self.store, self.spectra, self.shape = store, spectra, shape
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
-        # Keep ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
+        # Copies over ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
         # Only selected rows are copied; these are views, not a second store or an expanded gather index.
-        self._columns = []
-        for group, names in GROUPS.items():
-            if group is not None:
-                offsets = np.asarray(getattr(store, group))
-                for name in names:
-                    src = np.asarray(getattr(store, name))
-                    self._columns.append((name, src.reshape(-1), offsets, int(np.prod(src.shape[1:]))))
-        self._columns.append(("code", np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
+        self._copies = store.column_copies([name for group, names in GROUPS.items() if group is not None for name in names])
+        self._copies.append(("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1)))
         self._peaks = [("p_mz", np.asarray(spectra.mz), 1), ("p_w", np.asarray(spectra.w), 1)]
         if shape.peak_feats:
             self._peaks.append(("p_feat", np.asarray(spectra.feat).reshape(-1), shape.peak_feats))
@@ -1493,9 +1670,8 @@ class RaggedCollator:
         v["n"][:] = (nm, n_inst)
         for k, x in (("tok0", row * L + off), ("atoms", na), ("bonds", nb), ("formulas", nu), ("frags", nf), ("slot0", slot0)):
             v[f"m_{k}"][:nm] = x
-        for name, src, offsets, width in self._columns:
-            dst = v[name].view(src.dtype).reshape(-1)
-            _copy_rows(dst, src, offsets, mols, width)
+        for name, copy in self._copies:
+            copy(v[name].reshape(-1), mols)
 
         ns = len(specs)
         for k, x in (("adduct", sp.adduct_id), ("lib", sp.lib_id), ("domain", sp.domain_id), ("charge", sp.charge),
@@ -1523,8 +1699,7 @@ class CountCollator:
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         self._formula_off = np.asarray(store.formula_off)
-        self._columns = [(name, np.asarray(getattr(store, name)).reshape(-1), int(np.prod(getattr(store, name).shape[1:])))
-                         for name in ("formulas", "formula_mass")]
+        self._copies = store.column_copies(("formulas", "formula_mass"))
         self._mz = np.asarray(spectra.mz)
 
     def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
@@ -1552,8 +1727,8 @@ class CountCollator:
                 raise BatchOverflow(name)
         v["n"][:] = (nm, n_inst)
         v["m_formulas"][:nm] = nu
-        for name, src, width in self._columns:
-            _copy_rows(v[name].view(src.dtype).reshape(-1), src, self._formula_off, mols, width)
+        for name, copy in self._copies:
+            copy(v[name].reshape(-1), mols)
         ns = len(specs)
         for k, x in (("adduct", sp.adduct_id), ("charge", sp.charge), ("pmz", sp.precursor_mz),
                      ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):
