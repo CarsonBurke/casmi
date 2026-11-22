@@ -20,8 +20,11 @@ importing `casmi` does not import numba, and no environment variable reaches a s
 this module. A file outside src/casmi (a script) falls through to numba's locators.
 
 ROOT is $CASMI_NUMBA_CACHE, else ~/.cache/casmi/numba. Each file's directory holds one entry per state of its import
-closure. An entry is a few hundred KB, and a directory no process has written to can be deleted at any time: the
-cost is one recompile.
+closure, and nothing prunes them: an entry is a few hundred KB, and a directory untouched for a day can be deleted
+(the cost is one recompile; a directory deleted under a process saving into it fails that save).
+
+A test that monkeypatches a global a jitted function reads would compile the patched value into this shared cache
+under the unpatched file's key. No test does today; one that needs to should point $CASMI_NUMBA_CACHE elsewhere.
 """
 
 from __future__ import annotations
@@ -55,7 +58,10 @@ def _module_file(name: str) -> Path | None:
 def _imports(path: Path) -> frozenset[Path]:
     """The casmi modules `path` imports (any `import` or `from` statement, at any depth of the file), as files. A
     `from casmi.x import y` names casmi/x/y.py too when y is a submodule."""
-    tree = ast.parse(path.read_bytes(), str(path))
+    try:
+        tree = ast.parse(path.read_bytes(), str(path))
+    except SyntaxError:  # a module that cannot import: its bytes still key the closure, it reaches nothing
+        return frozenset()
     package = path.relative_to(SRC).parts[:-1]  # the package a relative import starts from
     names = set()
     for node in ast.walk(tree):
@@ -89,8 +95,13 @@ def _closure_digest(path: Path) -> str:
             todo.extend(_imports(p) - seen)
     h = hashlib.sha256()
     for p in sorted(seen):
-        h.update(str(p.relative_to(SRC)).encode() + b"\0" + p.read_bytes() + b"\0")
+        h.update(str(p.relative_to(SRC)).encode() + b"\0" + _file_digest(p) + b"\0")
     return h.hexdigest()[:20]
+
+
+@functools.cache
+def _file_digest(path: Path) -> bytes:
+    return hashlib.sha256(path.read_bytes()).digest()
 
 
 def _locator():

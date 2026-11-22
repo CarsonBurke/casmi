@@ -46,13 +46,16 @@ def test_the_digest_follows_every_module_the_file_reaches(tmp_path, monkeypatch)
     (src / "casmi/sub/fn.py").write_text("from . import helper\nimport numpy\n")
     (src / "casmi/other.py").write_text("X = 1\n")
     monkeypatch.setattr(numba_cache, "SRC", src)
-    digest = lambda: numba_cache._closure_digest.__wrapped__(src / "casmi/sub/fn.py")  # noqa: E731
-    numba_cache._imports.cache_clear()
+
+    def digest():  # as a fresh process computes it
+        numba_cache._imports.cache_clear()
+        numba_cache._file_digest.cache_clear()
+        return numba_cache._closure_digest.__wrapped__(src / "casmi/sub/fn.py")
+
     before = digest()
     (src / "casmi/other.py").write_text("X = 2\n")  # outside the closure
     assert digest() == before
     (src / "casmi/consts.py").write_text("K = 4\n")  # two imports away
-    numba_cache._imports.cache_clear()
     assert digest() != before
     assert numba_cache._imports.__wrapped__(src / "casmi/sub/fn.py") == {
         src / "casmi/sub/__init__.py", src / "casmi/sub/helper.py"}
