@@ -221,10 +221,14 @@ PLACEMENT = ("spectra_on_host",)
 
 
 def canonical_objective_config(config: dict | None):
-    """A recorded configuration with the defaults of fields added since, without the placement fields."""
+    """A recorded configuration with the defaults of fields added since (the model's at `InverseConfig`'s), without
+    the placement fields."""
     if config is None:
         return None
-    return {k: v for k, v in (OBJECTIVE_DEFAULTS | config).items() if k not in PLACEMENT}
+    out = {k: v for k, v in (OBJECTIVE_DEFAULTS | config).items() if k not in PLACEMENT}
+    if "model" in out:
+        out["model"] = asdict(InverseConfig(**out["model"]))
+    return out
 
 
 def supervised_enabled(cfg: InverseTrainConfig) -> bool:

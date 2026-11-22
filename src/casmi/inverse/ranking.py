@@ -89,6 +89,9 @@ class ShortlistEval(IsomerEval):
         # Deployment conditions all acquisitions as the unknown library. Preserve
         # buffer storage for both captured graphs and restore training conditioning.
         encoder = forward.model.spec
+        if encoder.physics:  # no library conditioning: every acquisition is served as it is trained
+            bi, cross = self.scores(forward, scale, device)
+            return self._metrics(bi, cross)
         if encoder.unseen_lib.item() != LIB_INDEX["unknown"]:
             raise ValueError("shortlist selection requires deployed unknown-library conditioning")
         seen = encoder.lib_seen.clone()
@@ -97,6 +100,9 @@ class ShortlistEval(IsomerEval):
             bi, cross = self.scores(forward, scale, device)
         finally:
             encoder.lib_seen.copy_(seen)
+        return self._metrics(bi, cross)
+
+    def _metrics(self, bi: torch.Tensor, cross: torch.Tensor | None) -> dict:
         joint = (bi if cross is None else bi + cross).cpu().numpy()
         sums = np.bincount(self.owner, weights=joint, minlength=len(self.candidates))
         counts = np.bincount(self.owner, minlength=len(self.candidates))

@@ -262,9 +262,11 @@ def test_physics_conditioning_cannot_read_the_library_or_domain():
     spectra.domain_id[:] = (spectra.domain_id + 1) % 3
     assert torch.equal(embed(), base)
     for call in (lambda: model.spec.set_seen_libs(np.array([0])), lambda: model.spec.condition_domain_as("qtof"),
-                 lambda: model.spec.condition_unseen_as("unknown"), model.spec.condition_all_as_unseen):
+                 lambda: model.spec.condition_unseen_as("unknown")):
         with pytest.raises(ValueError, match="physics"):
             call()
+    model.spec.condition_all_as_unseen()  # every spectrum is conditioned so already: a no-op (scoring, e2s trunks)
+    assert torch.equal(embed(), base)
     with pytest.raises(AssertionError, match="physics"):
         InverseConfig(**TOY, condition="physics")  # lib_dropout left on
 

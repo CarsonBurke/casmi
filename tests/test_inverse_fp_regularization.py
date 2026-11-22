@@ -134,6 +134,11 @@ def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
     moved = dict(legacy, spectra_on_host=not cfg["spectra_on_host"])  # placement: a resume may change it
     assert canonical_objective_config(moved) == canonical_objective_config(cfg)
     assert canonical_objective_config(dict(legacy, unknown_legacy_field=9))["unknown_legacy_field"] == 9
+    older_model = dict(legacy, model={k: v for k, v in cfg["model"].items() if k != "condition"})
+    assert canonical_objective_config(older_model) == canonical_objective_config(cfg)  # a model field added since
+    physics = dict(cfg, model=dict(cfg["model"], condition="physics", lib_dropout=0.0, domain_dropout=0.0,
+                                   serve_domain=""))
+    assert canonical_objective_config(physics) != canonical_objective_config(cfg)
 
 
 @pytest.mark.parametrize(

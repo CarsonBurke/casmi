@@ -249,9 +249,10 @@ class SpectrumEncoder(nn.Module):
 
     @torch.no_grad()
     def condition_all_as_unseen(self) -> None:
-        """Condition every spectrum as `unseen_lib`, whatever its library: what a test spectrum gets."""
-        self._sourced("condition_all_as_unseen")
-        self.lib_seen.zero_()
+        """Condition every spectrum as `unseen_lib`, whatever its library: what a test spectrum gets. A physics
+        encoder conditions every spectrum so already (none by its library), so this leaves it as it is."""
+        if not self.physics:
+            self.lib_seen.zero_()
 
 
 def fingerprint_matrix(fp_idx: torch.Tensor, fp_val: torch.Tensor, fp_row: torch.Tensor, n: int,
