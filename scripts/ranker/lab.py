@@ -158,21 +158,27 @@ def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = 
     return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
 
 
+COPY = "@non_np"  # a component column `<c>@non_np`: score c on the cleared copies (`prep`), not a feature of its own
+
+
 def with_extra(cands: pl.DataFrame, path: Path, name: str,
                columns: list[str] | None = None) -> tuple[pl.DataFrame, list[str]]:
     """`cands` with the score columns of parquet `path` (qid, ik14, numeric scores; (qid, ik14) unique; a row it lacks
     is missing) joined in as `<name>.<column>`: all of them, or `columns` (a component's scores read as separate
-    arms)."""
+    arms). A score that reads NP annotations (as stage 1's does) carries its value with the truths' annotations
+    cleared as `<column>@non_np` (`casmi.rank`'s rank_score_non_np); it is joined beside its score, as
+    `<name>.<column>@non_np`, and the cleared copies read it in the score's place."""
     src = pl.read_parquet(path)
-    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
+    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric() and not c.endswith(COPY)]
     if columns is not None:
         if missing := set(columns) - set(cols):
             raise ValueError(f"{path}: no numeric columns {sorted(missing)}")
         cols = [c for c in cols if c in columns]
     if not cols or not {"qid", "ik14"} <= set(src.columns):
         raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
+    copies = [c + COPY for c in cols if c + COPY in src.columns]
     src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String),
-                     *(pl.col(c).alias(f"{name}.{c}") for c in cols))
+                     *(pl.col(c).alias(f"{name}.{c}") for c in cols + copies))
     if src.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError(f"{path}: (qid, ik14) must be unique")
     return cands.join(src, on=["qid", "ik14"], how="left", maintain_order="left"), [f"{name}.{c}" for c in cols]
@@ -240,15 +246,18 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     elif extra is not None:
         cands, extra_cols = with_extra(cands, extra, variant, columns)
         train_cands = (cands if extra_train is None
-                       else with_extra(cands.drop(extra_cols), extra_train, variant, columns)[0])
+                       else with_extra(cands.drop(c for c in cands.columns if c.startswith(f"{variant}.")),
+                                       extra_train, variant, columns)[0])
     # (constant in each table it is read from: the full lists, and the held-filtered lists of the training rows)
     trained = train_cands.filter(~pl.Series(held))
     query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(trained, c))
     del trained
     all_names = names + [f"{c}{s}" for c in extra_cols for s in ([""] if c in query_level else CONTEXT)]
 
-    def blocks(table: pl.DataFrame, select: np.ndarray | None = None):
+    def blocks(table: pl.DataFrame, select: np.ndarray | None = None, copy: bool = False):
         for rows, block, m in rank.feature_blocks(table, names, select):
+            if copy:  # the cleared copies read a score's cleared value where the component gives one
+                block = block.with_columns(pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in block.columns)
             yield rows, block, m, (context(block, extra_cols, query_level) if extra_cols else None)
 
     def write(path: Path, table: pl.DataFrame) -> int:
@@ -275,7 +284,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     xa = np.lib.format.open_memmap(out / "X_aug.npy", mode="w+", dtype=np.float32,
                                    shape=(int(member.sum()), len(all_names)))
     k = 0
-    for rows, block, m, e in blocks(train, member):
+    for rows, block, m, e in blocks(train, member, copy=True):
         rank.clear_np(block, m, np.ones(len(rows), bool), names, cleared)
         xa[k:k + len(m), :len(names)] = m
         if e is not None:
@@ -927,9 +936,16 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
 
 def scores_of(spec: str) -> np.ndarray:
     """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
-    of several arms' scores: a seed bag), or `S2o-nbL` (omni-full's)."""
+    of several arms' scores: a seed bag), `S2o-nbL` (omni-full's), `prior`, or `stage1` (bench's stage-1 rank_score:
+    out of fold on stage 1's own query folds, not the lab's family folds)."""
     if spec == "S2o-nbL":
         return np.load(str(INCUMBENT) + ".npy")
+    if spec == "stage1":
+        b = R.bench()
+        listed, idx = R.shortlist_index(b)
+        out = np.full(pl.read_parquet(LAB / "rows_full.parquet", columns=["qid"]).height, np.nan)
+        out[idx] = np.asarray(b.rows["stage1"], np.float64)[listed]
+        return out
     if spec == "prior":  # the PubChem popularity prior alone (the board's prior-only probe read .119)
         from casmi.eval.report import prior_score
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
