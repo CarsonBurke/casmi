@@ -15,7 +15,7 @@ from pathlib import Path
 from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import COMPILER_ENV, REFIT_PRIORITY, scoped
+from scripts.bench.refit_evidence_run import COMPILER_ENV, REFIT_PRIORITY, follow, scoped
 from scripts.bench.refit_inverse import check_prepared
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -152,7 +152,7 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
             continue
         if lease_receipt(job)["job_state"] == "held":
             raise RuntimeError(f"inverse lease {job} is held by the scheduler")
-        finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+        finished = follow(job)
         measured = lease_receipt(job)
         if measured["job_state"] in {"queued", "held", "running"}:
             raise RuntimeError(f"inverse lease {job} is still {measured['job_state']}")
