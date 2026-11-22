@@ -4,20 +4,23 @@ Set here, before anything imports numpy, torch, polars, numba or casmi, for this
 starts (they inherit the environment):
 - Native thread pools: CASMI_TEST_THREADS each (default 1), set outright. The venv's casmi_threads.pth has already
   set them to its own default at interpreter start, so a default here would never apply.
-- This tree's code: CASMI_SRC and PYTHONPATH name its src (pyproject's `pythonpath = ["src"]` covers this process,
-  however pytest is started), so a subprocess, even one run with `python -I`, imports this tree's casmi and not the
-  venv's (scripts/host/casmi_tree.py). A test that runs another tree's code sets both for its subprocess.
+- This tree's code: pyproject's `pythonpath = ["src"]` puts its src first in this process however pytest is started
+  (and this sets the venv hook's `SRC` to it); PYTHONPATH and CASMI_PARENT_SRC name it for subprocesses, so one run
+  with `python -I` imports this tree's casmi too, not the venv's (scripts/host/casmi_tree.py). A subprocess running
+  another tree's script runs that tree's; one meant to run another tree's code by its cwd alone sets PYTHONPATH.
 - Caches: CASMI_CACHE_ROOT is a private link that each test repoints to an empty directory of its own
   (`_private_caches`), so no test reads or extends the repository's cross-run caches (`casmi.cache`), and no test
   sees another's rows: every cache path any module derives (constants, defaults, subprocesses') goes through it.
-  The path is the same in every test, so after each test the memoised readers keyed by a path (a function under
-  `functools.cache` taking a `Path`) are cleared, and a subprocess still running after its test is reported: it
-  would write into the next test's directory.
+  The path is the same in every test, so after each test the memoised readers keyed by it are dropped (functions
+  under `functools.cache` taking a `Path`; entries of module-level dicts keyed by a path under it), and a subprocess
+  still running after its test is listed: it would write into the next test's directory. Before the first test
+  (module and session fixtures) the link names a session directory; what a module fixture writes there is not seen
+  by its tests, which each get an empty one.
 
-Per test, outside imports, the call phase's CPU time (all threads, plus waited-for subprocesses) is measured against
-CASMI_TEST_CPU_BUDGET seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1
-they fail, unless marked `@pytest.mark.slow(reason=...)`. CPU, not wall time: wall time on a loaded host measures
-the host.
+Per test, the call phase's CPU time (all threads, waited-for subprocesses and forkserver workers) outside imports
+and numba compiles (first-use costs, paid by whichever test runs first) is measured against CASMI_TEST_CPU_BUDGET
+seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1 they fail, unless
+marked `@pytest.mark.slow(reason=...)`. CPU, not wall time: wall time on a loaded host measures the host.
 """
 
 import contextlib
@@ -35,11 +38,31 @@ for _var in ("CASMI_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NU
              "NUMEXPR_MAX_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS",
              "TORCHINDUCTOR_COMPILE_THREADS"):
     os.environ[_var] = THREADS
-os.environ["CASMI_SRC"] = str(TREE / "src")
+os.environ.pop("CASMI_SRC", None)  # it would override the script rule in every subprocess
+os.environ["CASMI_PARENT_SRC"] = str(TREE / "src")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(TREE / "src"), *filter(None, [os.environ.get("PYTHONPATH")])])
+if (_hook := sys.modules.get("casmi_tree")) is not None:
+    _hook.SRC, _hook.WHY = str(TREE / "src"), "tests/conftest.py"
 
-_CACHES = Path(tempfile.mkdtemp(prefix="casmi-test-caches-"))
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+for _old in Path(tempfile.gettempdir()).glob("casmi-test-caches-*-*"):  # left by an interrupted session
+    with contextlib.suppress(ValueError):
+        if not _alive(int(_old.name.split("-")[3])):
+            shutil.rmtree(_old, ignore_errors=True)
+_CACHES = Path(tempfile.mkdtemp(prefix=f"casmi-test-caches-{os.getpid()}-"))
 _CACHE_LINK = _CACHES / "cache"
+(_CACHES / "session").mkdir()
+_CACHE_LINK.symlink_to(_CACHES / "session")
 os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 
 # GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
@@ -88,24 +111,44 @@ def pytest_terminal_summary(terminalreporter) -> None:
             terminalreporter.line(f"{nodeid}: {pids}")
 
 
-def _children() -> set[int]:
-    """This process's live child processes, but multiprocessing's forkserver and resource tracker (they serve every
-    test)."""
+def _forkserver() -> int | None:
+    server = getattr(sys.modules.get("multiprocessing.forkserver"), "_forkserver", None)
+    return getattr(server, "_forkserver_pid", None)
+
+
+def _children(pid: int | str = "self") -> set[int]:
+    """The live (not zombie) child processes of `pid`."""
     pids = set()
-    for task in Path("/proc/self/task").iterdir():
-        with contextlib.suppress(OSError):  # a thread that ended
-            pids.update(int(p) for p in (task / "children").read_text().split())
-    for name, attr in (("multiprocessing.forkserver", "_forkserver"), ("multiprocessing.resource_tracker",
-                                                                         "_resource_tracker")):
-        server = getattr(sys.modules.get(name), attr, None)
-        pids.discard(getattr(server, "_forkserver_pid", None) or getattr(server, "_pid", None))
-    return pids
+    with contextlib.suppress(OSError):  # gone
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            with contextlib.suppress(OSError):  # a thread that ended
+                pids.update(int(p) for p in (task / "children").read_text().split())
+    return {p for p in pids if _state(p) not in ("Z", None)}
+
+
+def _state(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def _strays() -> set[int]:
+    """Processes that may outlive a test: this process's children, but multiprocessing's forkserver and resource
+    tracker (they serve every test), and the forkserver's workers."""
+    server = _forkserver()
+    tracker = getattr(getattr(sys.modules.get("multiprocessing.resource_tracker"), "_resource_tracker", None), "_pid",
+                      None)
+    return (_children() - {server, tracker}) | (_children(server) if server else set())
 
 
 _PATH_MEMOS: dict[str, list] = {}  # module -> its functools-cached functions taking a Path
 
 
 def _clear_path_memos() -> None:
+    """Drop what casmi's modules memoised by a path: functools caches of functions taking a Path (all their
+    entries), and the entries of module-level dicts keyed by a path under the cache link (`molstore._GRAPHS`)."""
+    roots = (str(_CACHE_LINK), str(_CACHES))
     for name, module in list(sys.modules.items()):
         if not name.startswith("casmi") or module is None:
             continue
@@ -114,6 +157,10 @@ def _clear_path_memos() -> None:
                                  and getattr(f, "__module__", None) == name and _takes_path(f)]
         for f in _PATH_MEMOS[name]:
             f.cache_clear()
+        for value in list(vars(module).values()):
+            if type(value) is dict and value:
+                for key in [k for k in value if isinstance(k, (str, Path)) and str(k).startswith(roots)]:
+                    del value[key]
 
 
 def _takes_path(f) -> bool:
@@ -129,11 +176,13 @@ def _private_caches(request):
     target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
     link = _CACHES / f".{target.name}"
     link.symlink_to(target)
+    if _CACHE_LINK.is_dir() and not _CACHE_LINK.is_symlink():  # something replaced the link with a directory
+        shutil.rmtree(_CACHE_LINK)
     os.replace(link, _CACHE_LINK)
-    before = _children()
+    before = _strays()
     yield
     _clear_path_memos()
-    if strays := sorted(_children() - before):
+    if strays := sorted(_strays() - before):
         _STRAYS.append((request.node.nodeid, strays))
     shutil.rmtree(target, ignore_errors=True)
 
@@ -187,35 +236,56 @@ def _fresh_dynamo():
         torch._dynamo.reset()
 
 
-class _Imports:
-    """CPU time spent loading modules (the outermost `import` only): a module's first import is paid by whichever
-    test happens to run first, so the budget leaves it out."""
+class _FirstUse:
+    """CPU time spent loading modules and compiling numba functions (the outermost only): first-use costs, paid by
+    whichever test happens to run first, so the budget leaves them out."""
 
     def __init__(self):
-        self.cpu, self._depth, self._find_and_load = 0.0, 0, _bootstrap._find_and_load
-        _bootstrap._find_and_load = self._timed
+        self.cpu, self._depth, self._numba = 0.0, 0, False
+        _bootstrap._find_and_load = self.timed(_bootstrap._find_and_load)
 
-    def _timed(self, name, import_):
-        if self._depth:
-            return self._find_and_load(name, import_)
-        self._depth, start = 1, time.process_time()
-        try:
-            return self._find_and_load(name, import_)
-        finally:
-            self._depth = 0
-            self.cpu += time.process_time() - start
+    def timed(self, f):
+        def timed(*args, **kwargs):
+            if self._depth:
+                return f(*args, **kwargs)
+            self._depth, start = 1, time.process_time()
+            try:
+                return f(*args, **kwargs)
+            finally:
+                self._depth = 0
+                self.cpu += time.process_time() - start
+        return timed
+
+    def watch_numba(self) -> None:
+        dispatcher = sys.modules.get("numba.core.dispatcher")
+        if dispatcher is not None and not self._numba:
+            self._numba = True
+            dispatcher.Dispatcher.compile = self.timed(dispatcher.Dispatcher.compile)
 
 
-_IMPORTS = _Imports()
+_FIRST_USE = _FirstUse()
+_TICK = os.sysconf("SC_CLK_TCK")
+
+
+def _waited_cpu(pid: int) -> float:
+    """CPU of the children `pid` has waited for (/proc stat cutime + cstime)."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return 0.0
+    return (int(fields[13]) + int(fields[14])) / _TICK
 
 
 def _cpu() -> float:
-    t = os.times()
-    return time.process_time() + t.children_user + t.children_system - _IMPORTS.cpu
+    """This process's CPU, its waited-for children's and the forkserver's reaped workers', less first uses."""
+    t, server = os.times(), _forkserver()
+    workers = _waited_cpu(server) if server else 0.0
+    return time.process_time() + t.children_user + t.children_system + workers - _FIRST_USE.cpu
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):
+    _FIRST_USE.watch_numba()
     start = _cpu()
     try:
         return (yield)
