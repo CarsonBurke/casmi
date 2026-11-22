@@ -25,7 +25,9 @@ on no development queries or on exactly the run's set of them: weights picked on
 choice into every run started from them. Checkpoints written before they carried a binding record only their split
 path (`config["splits"]`) and ranking manifest; one of those passes on the same split directory and compatible
 negatives and selection (its manifest as it is now), and its held-out identity is reported as unverified, so
-historical recipes still run. A resumed checkpoint must carry the resuming run's binding (`binding_changes`).
+historical recipes still run. A run started from a whole model under exclusions that provably contain the
+initialiser's records the initialiser's (`initialised_binding`). A resumed checkpoint must carry the resuming run's
+binding (`binding_changes`).
 
 An evaluation of a checkpoint on a run's held-out data (`casmi.inverse.train` `evaluate`,
 `casmi.studies.fwd_isomer`) checks the same, but not how its weights were picked, which it does not inherit.
@@ -139,21 +141,37 @@ def require_kept_from(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, An
 
 
 def initialised_binding(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, Any], splits: str,
-                        legacy_negatives: str | None) -> dict[str, Any]:
-    """The split binding of a run of binding `run` that starts from the whole model `state` (loaded from `ckpt`),
-    after `require_kept_from`.
+                        legacy_negatives: str | None, exclusions: Path | None = None) -> dict[str, Any]:
+    """The split binding of a run of binding `run`, under the negative-exclusion manifest `exclusions` (None:
+    MoleculeData's held-out-key masks alone), that starts from the whole model `state` (loaded from `ckpt`), after
+    `require_kept_from`.
 
-    A run's own negatives always pass MoleculeData's held-out-key masks, and an audited manifest only narrows
-    them, so a run under a manifest trains a subset of what those masks allow. An initialiser trained under the
-    masks alone ("") is therefore kept from everything such a run's own negatives are, except what the masks
-    missed and the manifest catches, which its weights still carry: the run passes and records the initialiser's
-    "" as its `negatives`, the weaker exclusion its weights were exposed to. Every other difference raises as in
-    `require_kept_from`."""
+    A run whose own negatives are provably a subset of those the initialiser trained on passes, and records the
+    initialiser's `negatives` as its own: the weaker exclusion its weights were exposed to. That holds
+
+    - for an initialiser trained under the held-out-key masks alone (""): a run's negatives always pass those
+      masks, and an audited manifest only narrows them;
+    - for one trained under a manifest that the run's manifest contains (`casmi.inverse.provenance.
+      exclusion_shortfall`), located by the initialiser's config and verified against its recorded digest.
+
+    Every other difference raises as in `require_kept_from`; a manifest that is not a superset raises with where
+    it falls short."""
     bound = state.get("split_binding")
     seen = bound["negatives"] if bound is not None else legacy_negatives
     effective = dict(run)
     if seen == "" and run["negatives"]:
         effective["negatives"] = ""
+    elif seen and run["negatives"] and seen != run["negatives"] and exclusions is not None:
+        from casmi.inverse.provenance import exclusion_shortfall
+
+        located = state["config"].get("negative_exclusions")
+        if not located or not resolve(located).is_file() or file_digest(resolve(located))["sha256"] != seen:
+            raise ValueError(f"{ckpt} trained on negatives under exclusions {seen}, which its config's manifest "
+                             f"({located or 'none'}) no longer is; whether this run's contain them cannot be checked")
+        if shortfall := exclusion_shortfall(ROOT, exclusions, resolve(located)):
+            raise ValueError(f"{ckpt} trained on negatives under exclusions {located}, which this run's {exclusions} "
+                             f"does not contain: {'; '.join(shortfall)}")
+        effective["negatives"] = seen
     require_kept_from(ckpt, state, effective, splits, legacy_negatives)
     return effective
 
