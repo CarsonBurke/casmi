@@ -104,3 +104,10 @@ on C relative to B, because astra's own census locates the shortcut in the posit
   of the 250's families that the new split holds, so A - f844f216 on these queries prices how much of f844f216's
   dev number came from structure-level rather than family-level holdout. That is a property of the old split, kept
   apart from any arm effect.
+
+#### 2026-11-22 · amendment (lead, from the user): no checkpoint-selection windows
+
+Every arm of bet 1 (A, B, C, and both NP fine-tunes) selects its checkpoint over every evaluated epoch, on the
+family-held validation, the same metric across arms: no selection window and no fixed-epoch read. With an EMA, every
+epoch's EMA is a candidate (`ema_selection_epochs` = 1..epochs). A fine-tune's initialiser evaluation is a
+candidate too, as the trainer already does.

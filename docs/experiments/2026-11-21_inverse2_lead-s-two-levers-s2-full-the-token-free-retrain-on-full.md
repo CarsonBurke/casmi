@@ -120,3 +120,9 @@ Facts measured for this design (`s2design/peaks.py` -> `s2design/peaks.parquet`,
   the six arms in sequence (one store load, one compile) would remove. That's the make-fast item before the submit.
 - Masks: about 20 CPU-min through cpujob (the --extend path). The check is another 10.
 
+
+#### 2026-11-22 · amendment (lead, from the user): no checkpoint-selection windows
+
+S2-full takes "the same steps, selection and splits as S1-PF", and invfast is replacing S1's `ema_selection_epochs`
+window with every evaluated epoch. S2-full selects over every evaluated epoch, whatever S1-PF's config then says.
+When it is written, its config carries the every-epoch list explicitly, converted at its pinned steps.

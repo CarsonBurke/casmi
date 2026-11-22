@@ -117,3 +117,12 @@ Code: inverse-s2 at f683e106; scripts `scripts/inverse2/s2ft/` on inverse2.
 - Before arguing the density cue's direction, run the physics-probe AUC at K128 against K512 on CPU: e180 against
   the rest, and np-examples classified as e180.
 
+
+#### 2026-11-22 · amendment (lead, from the user): no checkpoint-selection windows, before any GPU
+
+The best is selected over every evaluated checkpoint. S2-ft already does this: there is no EMA and
+`ema_selection_epochs` is empty, so every evaluation is a candidate. Each arm evaluates f844f216 at step 0 and the
+fine-tune at step 1,000, its one epoch (`eval_every_epochs` = `epochs`). best.pt is the better of the two on val_mrr.
+`arm_check.py` had required best.pt at step 1,000, which would have stopped the job whenever the initialiser won. It
+now accepts best.pt at either evaluation (step 0 with weights "init", or step 1,000) and still requires last.pt at
+exactly 1,000. An arm whose best is "init" reads as f844f216 itself: a null result, reported as such.

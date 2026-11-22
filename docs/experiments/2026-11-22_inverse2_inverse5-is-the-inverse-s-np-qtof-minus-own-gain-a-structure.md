@@ -80,3 +80,72 @@ Decision, replacing the one above: the counterfactual decides. S if u_other reco
 recovers .7 or more with the statistics map adding under .15 over u_other: the token-free retrain (S1) is the fix. C if
 u_np recovers under .3 while the statistics map recovers .5 or more: calibration is the fix. Between: both, in those
 proportions.
+
+#### 2026-11-22 · token_shift.py result (CPU, 346 s, 4.3 GB anon; `data/tmp/inverse2_20261121/token_sides/shift.json`)
+
+6,758 query spectra of 2,749 queries, W1's v3_frag under timstof, qtof, orbitrap and unknown.
+
+| read | prediction | result |
+|---|---|---|
+| cos(u_np, u_e180) / cos(u_np, u_pub) | .60 [.30, .85] / .55 [.25, .85] | .993 / .995 (e180-pub .986): outside, above |
+| share of np's sum \|\|d_q\|\|^2 explained by u_other | .30 [.10, .55] | .861 (.879 along its direction, best scale; mean cos(d_q, u_other) .938): outside, above |
+| statistics map beyond the constant, np spectra | +.05 [.00, .15] | +.050 (.873 against .822 for the constant, per spectrum) |
+| cos(u_np, u_e180 reweighted to np's statistics) | .65 [.35, .90] | .994 (unweighted .993; e180 covers every np cell): outside, above |
+
+Each pool's common vector carries 85-89% of its own per-query shift energy. A domain token moving every spectrum's
+embedding along nearly one direction was the outcome I gave least weight. Read through the score, it adds
+scale * <z_mol(c), u> to candidate c in every query alike. The spectrum statistics explain a third of the shift's
+norm and direction within each pool (R^2 .18-.49), but those parts are small next to the constant. Peak-count
+calibration is not where the shift lives in embedding space. Whether the common part is what moves np's ranks is
+the counterfactual's question, and the registered decision rests on it (GPU job 22968).
+
+#### 2026-11-22 · token_sides.py result (CPU, 703 s, 2.3 GB anon; `data/tmp/inverse2_20261121/token_sides/read.json`)
+
+1,371,319 rows, 2,749 queries. The e180-likeness probe's out-of-fold AUC is .946 (178,458 e180 structures against
+80,000 others).
+
+| read | prediction | result |
+|---|---|---|
+| 1. candidate effect R^2, all shared rows (other families) | .35 [.15, .60] | .41 (corr .71, ICC .72) |
+| 1. same, np rows | .25 [.05, .50] | .16 on np's own (2.5% of its rows); .39 from other pools (16%) |
+| 2. within-query corr(Dt, e180-likeness), np / e180 / pub | -.20 / -.20 / -.15 | -.49 / -.80 / -.48 (CI90 width about .07): outside, stronger |
+| 2. standardised slope net of membership and Tanimoto to truth, np / e180 / pub | -.05 / -.05 / -.03 | -.59 / -.68 / -.57: outside, stronger |
+| 3. Spearman(truth's log-rank change, clipped peaks), pub / np | -.05 / -.05 | -.07 / -.09; np sparse half 1.13 [.95, 1.33] against dense 0.93 [.75, 1.11] |
+| 4. np RR gain by truth e180-likeness, low / mid / high | +.20 / +.14 / +.06 | +.14 / +.08 / +.19; log-rank +.89 / +.92 / +1.29: not falling |
+
+Reading:
+- Under qtof, within every pool, candidates the probe calls e180-like lose ground relative to their query's other
+  candidates. Net of Tanimoto to the truth that is a structure effect, and it is as strong in pub (never timstof) as
+  in np. It matches the embedding read: one common shift, so one structure preference.
+- Read 4 fails the original rule's "terciles falling" clause. np truths that are themselves e180-like gain the most.
+  The preference acts on a candidate relative to its rivals (Dt is demeaned within the query), and a high-e180 truth's
+  shortlist is e180-like too. So the truth's own score does not predict who gains, and the read is no test of S.
+  Not a contradiction, but not support either.
+- Peak calibration shows only at the margin: sparse np queries gain about .2 log-rank more, inside overlapping
+  intervals.
+- In e180 itself, qtof costs .396 -> .213 RR. There Dt runs against Tanimoto to the truth (-.58): the timstof row's
+  e180 preference is right on e180's own queries, which is the shortcut the audit suspected.
+Decision waits on the counterfactual, as registered (job 22968).
+
+#### 2026-11-22 · added (lead): the common shift as a candidate axis, registered before the read
+
+A common shift u reorders candidates by their projection a(c) = scale * <z_mol(c), u>, so u is a candidate-side
+axis. `token_axis.py` (GPU) rescores the whole roster (every pool, 1.37M rows) under timstof with a constant u added
+to every spectrum embedding, minus without it. The score is linear in the embedding, so the difference is a(c),
+asserted the same across queries per structure within the rescore's noise. u is each of u_other, u_np, u_e180 and
+u_pub, from token_shift's embeddings. AUC of a(c), high = lifted by qtof, pooled and mean within query (families
+resampled):
+
+| read (u_other) | prediction |
+|---|---|
+| e180 training structure (exact member) against other candidates | .20 [.10, .35] pooled; .30 [.15, .45] within query |
+| corpus origin (`in_library`) against catalogue (not in library, not generated) | .35 [.20, .50] pooled; .40 [.25, .55] within query |
+| truth against decoys, np | .60 [.50, .70] within query |
+| truth against decoys, pub | .55 [.47, .63] within query |
+| truth against decoys, e180 | .30 [.20, .45] within query |
+| reference: timstof score's own truth AUC, np | .85 [.75, .92] within query |
+| cosine of a(c) across u_other / u_np / u_e180 / u_pub | each above .95 |
+
+Decision (lead): if |AUC - .5| for e180 membership or origin is at least twice that for np's truth against decoys,
+u is the shortcut's axis. The fix to test is then projecting u out of z_mol, or penalising it, before the token-free
+retrain. If truth separates as well as membership or origin, u carries real evidence and projection would cost it.
