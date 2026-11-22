@@ -305,11 +305,8 @@ def _cpu() -> float:
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     _FIRST_USE.watch_numba()
-    start = _cpu()
-    try:
-        return (yield)
-    finally:
-        item.user_properties.append(("cpu_s", round(_cpu() - start, 3)))
+    item.stash[_START] = _cpu()
+    return (yield)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -317,7 +314,9 @@ def pytest_runtest_makereport(item, call):
     """Measure a test's call phase against the CPU budget (outside imports): listed after the run, failed under
     CASMI_TEST_CPU_STRICT=1, unless marked slow."""
     report = yield
-    if call.when == "setup":
+    if call.when == "teardown":  # the whole test, fixtures included; on the report, where the junit xml reads it
+        report.user_properties.append(("cpu_s", round(_cpu() - item.stash[_START], 3)))
+    elif call.when == "setup":
         item.stash[_SETUP] = _cpu()
     elif call.when == "call" and report.passed and CPU_BUDGET > 0:
         spent = _cpu() - item.stash.get(_SETUP, _cpu())
@@ -336,3 +335,4 @@ def pytest_runtest_makereport(item, call):
 
 
 _SETUP = pytest.StashKey[float]()
+_START = pytest.StashKey[float]()
