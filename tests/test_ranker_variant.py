@@ -1,26 +1,35 @@
 """lab.py's release-train variants: an empty spec reproduces the base (`inc`'s) matrices bit for bit.
 
-Needs the lab's base prep (data/tmp/ranker_20261121, `lab.py prep`); about a minute, 3 GB of disk and up to 10 GB of
-memory, so run it under the host's slice:
-    systemd-run --user --scope --slice=agents.slice -p MemoryMax=10G nice -n 10 uv run pytest tests/test_ranker_variant.py
+An integration check of the ranker lab's scratch, not a unit test, so it runs only when asked (CASMI_LAB=1): it needs
+the lab's base prep (data/tmp/ranker_20261121, `lab.py prep`) and takes about a minute, 3 GB of disk and up to 10 GB
+of memory:
+    CASMI_LAB=1 scripts/host/cpujob --mem 10G -- .venv/bin/python -m pytest tests/test_ranker_variant.py
 """
 
 import json
+import os
 import shutil
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/ranker"))
-lab = pytest.importorskip("lab")
-
 NAME = "_test_empty"
+pytestmark = pytest.mark.skipif(os.environ.get("CASMI_LAB") != "1",
+                                reason="reads and writes the ranker lab's scratch: opt in with CASMI_LAB=1")
 
 
-@pytest.mark.skipif(not (lab.LAB / "prep.json").exists(), reason="the lab's base prep is absent")
-def test_empty_variant_reproduces_the_base_matrices():
+@pytest.fixture
+def lab(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/ranker"))
+    lab = pytest.importorskip("lab")
+    if not (lab.LAB / "prep.json").exists():
+        pytest.skip("the lab's base prep is absent")
+    return lab
+
+
+@pytest.mark.slow(reason="builds a variant of the lab's full matrices")
+def test_empty_variant_reproduces_the_base_matrices(lab):
     out = lab.VARIANTS / NAME
     try:
         lab.prep(NAME)
