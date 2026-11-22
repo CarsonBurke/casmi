@@ -8,7 +8,7 @@ for series-held-out chemistry. Improve competition between writes and catalogue 
 the writer already reaches the truth. Public C3 needs both. NP-ex has one W1-pool-absent
 example. Use the NP-like clean-z read and separately report NP-ex deletion controls with
 same-formula rivals left intact. A deletion control cannot estimate real catalogue-absence
-rates or natural NP writer reach. [D0](../../ABLATIONS.md#d0--natural-writer-reach-and-protected-admission-on-510-2026-11-19-completed-cpu)
+rates or natural NP writer reach. [D0](../experiments/2026-11-19_legacy_d0-natural-writer-reach-and-protected-admission-on-510.md)
 
 ## What the spectrum can supervise
 
@@ -406,5 +406,5 @@ with paired 95% interval [−.003611, +.002018]. The rule preserved every
 rank-one truth and evicted two rank-25 truths. This closes the tested
 insertion design. The edit proposal result remains available as
 evidence for candidate generation.
-[D24 and D25 ablations](../../ABLATIONS.md#d24--two-wave-edit-reach-on-exact-c3-510-misses-2026-11-20) ·
+[D24 and D25 ablations](../experiments/2026-11-20_legacy_d24-two-wave-edit-reach-on-exact-c3-510-misses.md) ·
 [Paired replay](../../data/tmp/denovo_edit_net_20261120/issue.json).
