@@ -57,6 +57,12 @@ account.
 | shards 1-11, blind | 20 min each | Independent; run in parallel under pool admission, with `curve_panel.py` read after the first 4. |
 | 2q decomposition | under 5 min | A read over stored scores. |
 
+**State at 2026-11-22 12:50: the floor of np-rank (casmi-ce).**
+- The 12:40 relaunch failed again, at `casmi/molgraph.py:92`, with the same TypeError. The root cause is `shared_guided_paths`' partial over `cache`: every module first imported inside it binds that partial, and callers pass the cache positionally. The fix is in the patch itself, which now supplies the shared cache only as the default. Branch `fix/graph-cache-partial` 050ab106 (off bench 092700a8) carries it, with two tests that fail without it.
+- `rank/phase-walls.json` records per-phase walls. fit-base:fit-samples dominated: 3,208 s wall at 0.82 cores. Its signed params are 1 thread a fold, and the sampled path trained the 5 folds one at a time, so it was CPU-bound and serial. `rank.fit_sampled` now trains them concurrently; a test checks the result is bit-identical to sequential fits. Predicted fit-guided:fit-samples about 12 min (was 53).
+- np-rank relaunched 12:48, predicted 65 min, checked at 130.
+- casmi-ce's correction: no splitting that adds setup or contention. This supersedes the 12:40 table's shard plan. Shard 0 runs blind, then guard, in one job, with the guard reusing blind's inverse scores where the pools overlap (to be measured). Shards 1-11 run in one job, in sequence, with `curve_panel.py` read as they land.
+
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
 2. Build omni for both shard-0 shortlists (`np-clean-00000`, `np-blind-00000`). Then `lists.py assemble/prep`,
