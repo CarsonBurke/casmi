@@ -24,7 +24,6 @@ import numpy as np
 import polars as pl
 
 M = Path("/home/marvin/Documents/repositories/casmi")
-BOOSTERS = M / "data/models/ranker_s2o_nbl_mk_em1_r300"  # the managed release fit (ABLATIONS 601dfc6b)
 DEV = M / "src"  # main's tree: its casmi/rank.py is omni-full's
 CHILD = """
 import sys, numpy as np, polars as pl
@@ -45,12 +44,20 @@ def ranks(qid: pl.Series, ik14: pl.Series, score: np.ndarray) -> np.ndarray:
     return order.sort("i")["r"].to_numpy()
 
 
+def boosters(e2e: Path) -> Path:
+    """The managed fit the mounted overlay's stage 2 was staged from (its header's `stage2_omni.boosters`)."""
+    headers = [json.loads(h.read_text()) for h in (e2e / "input").glob("*/casmi-overlay.json")]
+    assert len(headers) == 1, f"{len(headers)} overlays mounted under {e2e / 'input'}"
+    return Path(headers[0]["stage2_omni"]["boosters"])
+
+
 def main() -> None:
     e2e = Path(sys.argv[1]).resolve()
+    fit = boosters(e2e)
     dumps = sorted((e2e / "stage2").glob("*.parquet"))
     if not dumps:
         raise SystemExit(f"no stage-2 dump under {e2e / 'stage2'}: was casmi_e2e_dump installed for the run?")
-    report: dict = {"e2e": str(e2e), "boosters": str(BOOSTERS), "dev_tree": str(DEV), "dumps": {}}
+    report: dict = {"e2e": str(e2e), "boosters": str(fit), "dev_tree": str(DEV), "dumps": {}}
     ok = True
     for dump in dumps:
         table = pl.read_parquet(dump)
@@ -58,7 +65,7 @@ def main() -> None:
         with tempfile.TemporaryDirectory(dir=e2e) as tmp:
             out = Path(tmp) / "dev.npy"
             child = subprocess.run([str(M / ".venv/bin/python"), "-c", CHILD, str(dump), str(out), str(DEV),
-                                    str(BOOSTERS)], check=True, capture_output=True, text=True,
+                                    str(fit)], check=True, capture_output=True, text=True,
                                    env={"PYTHONPATH": str(DEV), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
                                         "PYTHONDONTWRITEBYTECODE": "1"})
             dev = np.load(out)

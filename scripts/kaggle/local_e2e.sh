@@ -11,7 +11,10 @@
 #   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
 #   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
 #   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV,
-#   CPUS (the kernel's CPU set for taskset, default the last 4 this shell may use: Kaggle's 4 vCPUs).
+#   CPUS (the kernel's CPU set for taskset, default the last 4 this shell may use: Kaggle's 4 vCPUs),
+#   DUMP (1: the stage-2 dump for e2e_rank_parity.py, installed for the run and removed after),
+#   WARM (1: keep the previous run's molecule caches, tree/data/cache, and its inductor and Triton caches. The tiered
+#   check's tier (b) runs warm. Kaggle's run is cold, so its timing and any cold-cache path are tier (c)'s, a cold run).
 set -euo pipefail
 D=$(realpath -m "$1"); TEST=$(realpath "$2"); OVERLAY=$(realpath "$3"); shift 3
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -32,18 +35,34 @@ PY=$("$HERE/scripts/kaggle/kaggle_env.sh" "$VENV")
 # The kernel copies source out of the read-only mounts with their modes, so a previous run's tree is read-only too.
 # chmod -R skips the symlinks it meets on the way, so the mounts they point into stay read-only.
 for d in "$D/tree" "$D/work"; do if [ -d "$d" ]; then chmod -R u+w "$d"; fi; done
-rm -rf "$D/input" "$D/work" "$D/tree" "$D/inductor" "$D/triton"; mkdir -p "$D/input" "$D/work"
+if [ "${WARM:-0}" = 1 ] && [ -d "$D/tree/data/cache" ]; then
+  # Everything but the caches: the kernel copies its source trees afresh and relinks the datasets' files.
+  find "$D/tree" -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
+  find "$D/tree/data" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
+  rm -rf "$D/input" "$D/work"
+else
+  rm -rf "$D/input" "$D/work" "$D/tree" "$D/inductor" "$D/triton"
+fi
+mkdir -p "$D/input" "$D/work"
 ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
 # Every mount, the competition's included, is read-only for the run: a write into one fails on Kaggle, and locally
 # it would corrupt the staged copy.
 # The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch,
 # into it. The next kaggle_env.sh call would sync it back anyway; whoever reads the venv before then should not see them.
+SITE_PACKAGES=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 restore() {
   for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done
+  rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth"
   "$HERE/scripts/kaggle/kaggle_env.sh" "$VENV" >/dev/null
 }
 trap restore EXIT
+# DUMP=1: the stage-2 dump (e2e_dump/casmi_e2e_dump.py) for this run only, which e2e_rank_parity.py rescores.
+rm -rf "$D/stage2"
+if [ "${DUMP:-0}" = 1 ]; then
+  cp "$HERE/scripts/kaggle/e2e_dump/casmi_e2e_dump.py" "$SITE_PACKAGES/"
+  echo "import casmi_e2e_dump" > "$SITE_PACKAGES/zz_casmi_e2e_dump.pth"
+fi
 for ds in "$TEST" "${DATASETS[@]}"; do chmod -R a-w "$(realpath "$ds")"; done
 cp "$KERNEL" "$D/kernel.py"
 cd "$D"
