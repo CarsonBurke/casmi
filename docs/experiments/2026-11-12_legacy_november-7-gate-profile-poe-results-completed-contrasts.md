@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-gate-profile-poe-results-completed-contrasts
 status: legacy
-result: unknown
+result: gate_add: route-free +.0048 [+.0006,+.0090] headline, LB +.0060 [+.0012,+.0112]; full +.0026 [-.0014,+.0067]; gate-free replacement negative in both protocols (full -.0041, route-free -.0040); add family advances
+topics: decision-layer-2q, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7225 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: out-of-sample-omni-c2-fusion-cross-fitted-over-formula
 status: legacy
-result: unknown
+result: bench v3 dev cross-fitted omni + w*q (w 3.23-3.35) RR all .539 (e180/C2 .817) vs omni .347, q .466, stage2 .553; one weight captures the complementarity; beats incumbents on C3 rows, trails on C1/C2
+topics: omni, decision-layer-2q, dev-panels
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21227 at b2b89c7b
 ---

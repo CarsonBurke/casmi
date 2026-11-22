@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-s0-exact-log-z
 status: legacy
-result: unknown
+result: exact log Z adds only +.010 pub all (+-.003), e180 +.034, np -.004; near64 .510 -> .524, no >=.05 jump; ~80% of deficit to fwd_readout already vs fwd_ll, so it lies in the likelihood
+topics: neural-ranker, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10762 at b2b89c7b
 ---

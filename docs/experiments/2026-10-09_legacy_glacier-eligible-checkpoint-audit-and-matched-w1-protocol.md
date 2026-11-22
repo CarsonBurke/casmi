@@ -2,8 +2,9 @@
 date: 2026-10-09
 line: legacy
 arm: glacier-eligible-checkpoint-audit-and-matched-w1-protocol
-status: legacy
-result: unknown
+status: stopped
+result: withdrawn: released GLACIER/MassSpecGym checkpoints cannot be shown free of NIST-derived data (MSG supplement documents NIST20 filtering), so no weights loaded and no compute run
+topics: data-sources, forward-model
 moved_from: ABLATIONS.md line 3933 at b2b89c7b
 ---
 ### GLACIER eligible-checkpoint audit and matched W1 protocol (2026-10-09)

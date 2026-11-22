@@ -2,8 +2,9 @@
 date: 2026-10-14
 line: legacy
 arm: fcp-stage-2-resumption-after-cagents-upgrade
-status: legacy
-result: unknown
+status: completed
+result: acquisition summaries and set readout add nothing beyond W1 (summaries minus known -0.0034 [-.0068,-.0005]); mined8x vs v3_frag stage 2 bagged +0.0112 (90% -.0007..+.0242), C1 worse in 8/8 fits: inconclusive
+topics: neural-ranker, inverse, decision-layer-2q
 moved_from: ABLATIONS.md line 4761 at b2b89c7b
 ---
 ### FCP stage-2 resumption after cagents upgrade — 2026-10-14

@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: v7-review-and-the-v9-changes
-status: legacy
-result: unknown
+status: completed
+result: v7 review: simulated lists easier than real (NP-db share of top 20 0 vs .40-.67; median Tanimoto .23 vs .48); oracle ceilings: same-nest rivals +.153, nest decision +.089; post miscalibrated; v9 changes listed, no run yet
+topics: omni, dev-panels
 moved_from: ABLATIONS.md line 1256 at b2b89c7b
 ---
 ### V7 review and the v9 changes (2026-10-07, analysis and engineering)

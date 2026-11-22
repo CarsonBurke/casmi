@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: reach-training-table-5-000-owner-smoke
 status: legacy
-result: unknown
+result: reach training-table smoke (5,000 owners): 0.67/0.43 worker-s per owner, full build est 5.5-7 h; truth made .54/.62 for training vs .72/.78 held-out owners (population difference); decoy formulas median 8 generated rows
+topics: generation, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10636 at b2b89c7b
 ---

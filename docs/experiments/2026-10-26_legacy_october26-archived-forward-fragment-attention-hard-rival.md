@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october26-archived-forward-fragment-attention-hard-rival
 status: legacy
-result: unknown
+result: pre-registration only: forward-v2 vs v3_set hard-rival assay (continue if query-win delta >=.03, pair win >=.55; predicted +.02, P(qualify) .05-.10); read in 2026-10-26_legacy_october26-forward-fragment-assay-closed-at-cached-control.md
+topics: forward-model, board-probes
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6404 at b2b89c7b
 ---

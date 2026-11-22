@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: cross-model-np-losses-the-held-row-guard-and
-status: legacy
-result: unknown
+status: completed
+result: forward models share the NP gap (omni-kin2 RR synthetic .694 vs NP-like .402; failure Jaccard .62-.71); held-row guard costs board mix -.0047 [-.0093,-.0009]; conditioned c2_q null (served weights 5/5)
+topics: omni, np-chemistry, shortcut-leakage, decision-layer-2q
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26823 at b2b89c7b
 ---

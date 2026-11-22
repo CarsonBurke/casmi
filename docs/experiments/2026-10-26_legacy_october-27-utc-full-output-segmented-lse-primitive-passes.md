@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-27-utc-full-output-segmented-lse-primitive-passes
 status: legacy
-result: unknown
+result: full-output segmented LSE primitive passes: median FP32 replay scatter 1091.650 ms, segments 245.240 ms (4.45x), repeated-dummy collapse 0.261248 ms (4178.6x); all nine outputs byte-identical; no model or quality claim
+topics: speed, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6504 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-08
 line: legacy
 arm: v9-d-realism-v4-through-the-critic
-status: legacy
-result: unknown
+status: completed
+result: v9_d critic (realism v4 lists): standalone +0.045 (SE .022) vs v7, realism v4 alone +0.028 (SE .014); fused pooled gain +0.0067 (SE .0084), no separation from v7; nothing adopted for stage 2
+topics: omni, neural-ranker
 moved_from: ABLATIONS.md line 1424 at b2b89c7b
 ---
 ### v9_d: realism v4 through the critic (2026-10-08)

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-frozen-f-terminal-teacher-for-d11
 status: legacy
-result: unknown
+result: frozen F step-4737 EMA FP32 CPU teacher scored 1,520 graph/scan requests (380 drawings, 76 fit bags), all log likelihoods finite; CUDA parity not tested; GPU job canceled; no ranking result
+topics: forward-model, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16086 at b2b89c7b
 ---

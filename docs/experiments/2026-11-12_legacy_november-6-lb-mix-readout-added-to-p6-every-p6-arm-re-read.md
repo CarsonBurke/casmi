@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-lb-mix-readout-added-to-p6-every-p6-arm-re-read
 status: legacy
-result: unknown
+result: under LB-mix weights (C1 .20/C2 .61/C3 .19) P6 over A3 is only +.010 [-.015,+.036] (headline +.030); no-forward -.067 [-.105,-.029], no-DB-priors -.037 [-.067,-.007]; removing generated-only rows -.022
+topics: decision-layer-2q, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6964 at b2b89c7b
 ---

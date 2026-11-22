@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-prospective-phase-2-3-protocol-gated-and-unrun
 status: legacy
-result: unknown
+result: pre-registration only: Phase 2/3 forward/chimera controls and inverse objectives gated on Phase 1 synthesis, unrun; records queue/lease policy (CASMI max-parallel-runs=1, CleanRL exclusive)
+topics: compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7778 at b2b89c7b
 ---

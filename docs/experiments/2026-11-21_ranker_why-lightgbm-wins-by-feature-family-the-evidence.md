@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: why-lightgbm-wins-by-feature-family-the-evidence
 status: legacy
-result: unknown
+result: e-m1 gain over omni (+.186 boardw) mostly catalogue then forward; catalogue Shapley negative on C3 (np -.082, pub -.080), class oracle +.0125 boardw; evidence out of fold np .742 vs in-sample .982; limit is sample size; neural stage 2 shelved
+topics: ranker-gbdt, catalogue-prior, decision-layer-2q, c3-absent-truth
 moved_from: ABLATIONS.md line 31537 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: why LightGBM wins, by feature family; the evidence bound · read

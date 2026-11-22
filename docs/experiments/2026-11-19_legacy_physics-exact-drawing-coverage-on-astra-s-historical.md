@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-exact-drawing-coverage-on-astra-s-historical
 status: legacy
-result: unknown
+result: coverage: of 3,198 graph-available rows in 128 train bags, 209 complete, 7 capped, 2,982 absent in the molstore (122 of 128 truths complete); also bounded the append queue to fix an unbounded memory defect
+topics: forward-model, compute-infra
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15861 at b2b89c7b
 ---

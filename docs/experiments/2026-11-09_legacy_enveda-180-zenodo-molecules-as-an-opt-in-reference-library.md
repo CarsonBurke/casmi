@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: enveda-180-zenodo-molecules-as-an-opt-in-reference-library
 status: legacy
-result: unknown
+result: Enveda-180 Zenodo ingestion (opt-in, nothing scored): 13,911 spectra of 3,706 new structures kept; 9,082 repeat a corpus spectrum of a different structure (cos>=.9), 13 of 2,750 queries affected; ranking effect not measured
+topics: data-sources, library-matching
 moved_from: ABLATIONS.md line 9610 at b2b89c7b
 ---
 ## 2026-11-09: Enveda-180 Zenodo molecules as an opt-in reference-library source (ingestion only; nothing rebuilt or scored)

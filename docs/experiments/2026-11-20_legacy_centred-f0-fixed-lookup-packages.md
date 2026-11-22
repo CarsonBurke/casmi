@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: centred-f0-fixed-lookup-packages
 status: legacy
-result: unknown
+result: fixed-capacity lookup archives for centred f0: 395,895 frontier reads in 27.35 s scorer wall, max error 1.91e-6 nats vs 21840; raw wire replay failed parity (p99 .0085 nats); full cache priced ~242-264 GPU-s
+topics: speed, compute-infra
 moved_from: ABLATIONS.md line 15172 at b2b89c7b
 ---
 ## Centred-f0 fixed lookup packages

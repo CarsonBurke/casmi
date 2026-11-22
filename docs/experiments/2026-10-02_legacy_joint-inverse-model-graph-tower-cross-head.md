@@ -2,8 +2,9 @@
 date: 2026-10-02
 line: legacy
 arm: joint-inverse-model-graph-tower-cross-head
-status: legacy
-result: unknown
+status: completed
+result: joint inverse graph tower + cross head: isomer MRR +0.010 (.7029 -> .7132, corrected); fragment evidence adopted (v3_frag sum .7605 vs v3_base .7428); foreign decoys rejected (-0.012); joint ranker headline .449, LB 0.380 (pred .368)
+topics: inverse, architecture, ranker-gbdt
 moved_from: ABLATIONS.md line 2217 at b2b89c7b
 ---
 ### Joint inverse model: graph tower + cross head (2026-10-02)

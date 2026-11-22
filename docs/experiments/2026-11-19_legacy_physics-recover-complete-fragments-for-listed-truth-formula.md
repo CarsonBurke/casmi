@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-recover-complete-fragments-for-listed-truth-formula
 status: legacy
-result: unknown
+result: infrastructure: complete depth-three fragments now cover all 931,442 listed truth-formula pairs (14.4 GB added); third-cut formulas explain +6.07 points of peak weight on 96 capped truths (judge effect unmeasured)
+topics: forward-model, compute-infra
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15588 at b2b89c7b
 ---

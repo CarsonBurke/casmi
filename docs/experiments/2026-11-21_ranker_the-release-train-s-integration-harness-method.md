@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-release-train-s-integration-harness-method
 status: legacy
-result: unknown
+result: method: lab.py variant/fit/read refits stage 2 over a component's inputs; parity check reproduces base matrices exactly (184 base columns identical); prep 30-60 s, ~3 GB
+topics: ranker-gbdt, eval-protocol, release
 moved_from: ABLATIONS.md line 28764 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the release train's integration harness · method

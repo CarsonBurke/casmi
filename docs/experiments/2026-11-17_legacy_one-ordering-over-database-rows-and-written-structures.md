@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: one-ordering-over-database-rows-and-written-structures
 status: legacy
-result: unknown
+result: inserting written structures with one bias: e180 C3 +.374, pub C3 +.041 over fused W1+writer, C1/C2 cost under .003 (in-sample bias); headline .5681 -> .5765; row reordering gain is a flag-carried class-prior artefact
+topics: generation, writer, shortcut-leakage
 parent: 2026-11-17: aligned, the board (refuted), W1 fused with the writer, and an evaluation aligned with the competition
 moved_from: ABLATIONS.md line 13623 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d27-original-wave-one-exact-reach-on-the-96-far-c3-dev
 status: legacy
-result: unknown
+result: wave-one edit search on 96 far C3 misses reaches 10 exact truths at 16 novel keys (predicted 3-9), 13 at 32-64, 15 at 128 keys; D24 two-wave reached 21 at the 128 cap
+topics: editsearch-guided, c3-absent-truth
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18456 at b2b89c7b
 ---

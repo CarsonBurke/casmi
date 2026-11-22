@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: fragment-kinetics-falsifiers-e1-and-e2
 status: legacy
-result: unknown
+result: E1 complementary pairs decide s0-lost np/pub pairs W/decided .746 (bar .60) but energy edges carry nothing; E2 scalar energy cosine .839 pooled (kill under .70); energy genealogy dropped
+topics: forward-model, e180
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10779 at b2b89c7b
 ---

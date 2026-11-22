@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-placement-what-can-placement-of-outside-shortlist
 status: legacy
-result: unknown
+result: placement ceiling: for 40 hypothetical missing truths among 400 e180 placeholders gross MRR at most .05625 (.02818 if independent); v4 admitted an outside-shortlist string on 381 queries
+topics: board-probes, kaggle-serving
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11918 at b2b89c7b
 ---

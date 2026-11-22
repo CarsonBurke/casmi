@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: pipefast
 arm: frozen-510-execution-baseline
-status: legacy
-result: unknown
+status: completed
+result: frozen .510 40-query replay baseline: 462 wall-s, 890 CPU-s, 7.2 GiB anon; writer cache restore cuts writer serve 66.5 to 17.7 s with exact parity; threaded inverse loader saves CPU, no clear wall gain
+topics: speed, kaggle-serving
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16258 at b2b89c7b
 ---

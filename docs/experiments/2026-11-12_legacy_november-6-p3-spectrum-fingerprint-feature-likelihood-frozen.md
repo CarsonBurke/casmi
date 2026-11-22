@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p3-spectrum-fingerprint-feature-likelihood-frozen
 status: legacy
-result: unknown
+result: P3 spectrum-to-fingerprint likelihood: fine-tuned same-formula RR .196 (frozen .095) vs inv_mean .244, fwd_ll .398; no increment inside P6 (-.0007 [-.0049,+.0034])
+topics: inverse, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6911 at b2b89c7b
 ---

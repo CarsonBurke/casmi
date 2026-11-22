@@ -2,8 +2,9 @@
 date: 2026-10-08
 line: legacy
 arm: v10-w6-query-novelty-classifier-exploratory-results-and
-status: legacy
-result: unknown
+status: completed
+result: query novelty classifier AUC ~0.815 (weighted .79); fixed nest mixture +0.0078 (SE .0056) vs classifier-free nest mixture, +0.0057 on bag of 8; below +0.013 bar, not adopted
+topics: decision-layer-2q, c3-absent-truth
 moved_from: ABLATIONS.md line 1100 at b2b89c7b
 ---
 ### v10 W6: query novelty classifier, exploratory results and continuation audit (2026-10-08)

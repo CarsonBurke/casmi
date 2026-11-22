@@ -3,7 +3,8 @@ date: 2026-10-22
 line: legacy
 arm: october22-p0-phase-1-w1-s-cpu-source-merged-into-main-with
 status: legacy
-result: unknown
+result: CPU parity of W1's merge into main: rank_score bitwise equal on 1,371,319 shortlist rows, stage-2 refit byte-identical (headline 0.5415), judge log identical; no model run
+topics: compute-infra, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5886 at b2b89c7b
 ---

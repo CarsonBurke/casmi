@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: floor-check-is-there-a-relative-intensity-floor-mismatch
-status: legacy
-result: unknown
+status: completed
+result: no train/serve floor mismatch: corpus enveda-180 has .90 of peaks below 1% of base (placeholder .91), all readers share _clean_peaks and caps; hidden-set floor unknown; no serve-time fix, no retraining
+topics: spectrum-density, instrument-shift, e180
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11930 at b2b89c7b
 ---

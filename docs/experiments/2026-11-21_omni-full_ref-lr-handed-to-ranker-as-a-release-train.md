@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: ref-lr-handed-to-ranker-as-a-release-train
-status: legacy
-result: unknown
+status: completed
+result: hand-off: ref_lr and ref_lr_nm (membership-gated) component tables row-aligned to 1,371,319 rows (ref_lr on 10,596 rows, 203 truths) given to ranker for re-read under the winning recipe; no result in this record
+topics: neural-ranker, library-matching
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27471 at b2b89c7b
 ---

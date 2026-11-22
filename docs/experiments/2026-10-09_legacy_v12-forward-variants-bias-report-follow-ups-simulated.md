@@ -2,8 +2,9 @@
 date: 2026-10-09
 line: legacy
 arm: v12-forward-variants-bias-report-follow-ups-simulated
-status: legacy
-result: unknown
+status: completed
+result: W1 (LB 0.484) stays best: forward variants, simulated np, np-release fwd (judge -.000), mixD (+.002), transductive analogs, E1 entsim all tie or lose; same-formula winners cost .325 of .337; posterior C3 .136, Z .296
+topics: forward-model, np-chemistry, dev-panels, shortcut-leakage
 moved_from: ABLATIONS.md line 326 at b2b89c7b
 ---
 ### v12: forward variants, bias-report follow-ups, simulated natural products (2026-10-09)

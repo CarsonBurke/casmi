@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-64-versus-128-peaks-expanded-adaptive-fit
 status: legacy
-result: unknown
+result: pooled judge, 61 readable control lists: cap64 RR@25 .25946 vs cap128 .25790, 128-64 -.00156 [-.01033,+.00662]; no basis to pay for 128 peaks
+topics: forward-model, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20255 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-slice-scorer-s0-gap-study-scoring-noise-loader
 status: legacy
-result: unknown
+result: s0 gap: train/val rr .529/.249 on pool other (e180 .715/.712); same A3 rows np/pub far below fwd_readout (pub all .131 vs .332); sampled log Z noise median 2.2 nats; underfitting best supported (interpretation)
+topics: neural-ranker, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10719 at b2b89c7b
 ---

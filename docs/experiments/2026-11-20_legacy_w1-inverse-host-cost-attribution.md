@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: w1-inverse-host-cost-attribution
 status: legacy
-result: unknown
+result: W1 inverse host cost: H1 819.8 CPU-s attributed (base mapping 2,084.60, guided 1,921.88); warm host blocks: pair matching 6.93 + fragment prep 4.70 of 15.91 CPU-s (73%); sparse fingerprint saves 12%; cold cache census 1.68M fingerprint misses
+topics: speed, compute-infra, inverse
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18137 at b2b89c7b
 ---

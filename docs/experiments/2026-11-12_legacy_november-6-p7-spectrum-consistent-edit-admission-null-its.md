@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p7-spectrum-consistent-edit-admission-null-its
 status: legacy
-result: unknown
+result: P7 neutral-loss edit admission null: -.00003 [-.0004,+.0004] best rule; oracle bound on the whole target slice only +.0016 [+.0009,+.0025]
+topics: generation, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6937 at b2b89c7b
 ---

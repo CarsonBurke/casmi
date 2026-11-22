@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-s
 arm: build-2-a-formation-probability
 status: legacy
-result: unknown
+result: omni-s build 2 (Poisson formation probability, job 20795): sel 3000/6000/9000 .632/.658/.667; vs build 1 +.0073 +-.0076 (unresolved), vs kinetics -.0362 +-.0090; pi fit .63-.89, count was never miscalibrated
+topics: omni, forward-model
 parent: 2026-11-15: omni emission as a marked Poisson process, build 1 (agent omni-s; jobs 20789, 20791, 20792; `runs/omni/ladder/emission-{poisson,kinetics}-9k/`; predictions `runs/omni/ladder/emission-poisson.bench.predictions.json`, `emission-9k.predictions.json`; scratch `data/tmp/poisson_20261115/`)
 moved_from: ABLATIONS.md line 13301 at b2b89c7b
 ---

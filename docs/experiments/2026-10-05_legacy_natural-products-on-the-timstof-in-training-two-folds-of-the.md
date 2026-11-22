@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: natural-products-on-the-timstof-in-training-two-folds-of-the
-status: legacy
-result: unknown
+status: completed
+result: releasing np structures into training (2 folds, 95 np queries, ~200 structures): joint_mean RR .088 -> .249 (spectra as unknown), .359 own library (+.271, 90% +.210..+.332); largest test-like effect seen, transfer to hidden test unproven
+topics: np-chemistry, instrument-shift, data-sources
 moved_from: ABLATIONS.md line 1739 at b2b89c7b
 ---
 ### Natural products on the timsTOF in training: two folds of the np pool (2026-10-05)

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d20-net-known-first-calibration-and-writer-displacement
 status: legacy
-result: unknown
+result: assumed .33 absence: W1 minus known-first +.010 = gross C3 writer credit .02154 minus displacement .01154; release archive native RR .11770 vs .0684-.0685 present-truth displacement on C3 <.7
+topics: c3-absent-truth, eval-protocol, decision-layer-2q
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17264 at b2b89c7b
 ---

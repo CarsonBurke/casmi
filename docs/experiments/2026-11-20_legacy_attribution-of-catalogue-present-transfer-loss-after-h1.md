@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: attribution-of-catalogue-present-transfer-loss-after-h1
-status: legacy
-result: unknown
+status: completed
+result: CASMI 2022 154 truths: 145 in post-guided top 500, 110 in issued 25, 40 first; post-shortlist terms (outside 25, ranks 2-25) account for .39302 of the .44166 cross-panel RR gap
+topics: eval-protocol, shortlist, dev-panels
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18410 at b2b89c7b
 ---

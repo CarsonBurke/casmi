@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: forward-per-peak-readout-trained-out-of-fold-on-the-stage-2
-status: legacy
-result: unknown
+status: completed
+result: fwd-v2 per-peak readout adopted in stage 2: headline 0.5205 (+0.0115, CI +.0029..+.0207; 8-fit mean +0.011); np within-shortlist MRR +0.067; LB 0.458 vs v3frag_s2 0.466 (tie)
+topics: ranker-gbdt, forward-model, neural-ranker
 moved_from: ABLATIONS.md line 2022 at b2b89c7b
 ---
 ### Forward per-peak readout, trained out of fold on the stage-2 shortlists (2026-10-05, Path B)

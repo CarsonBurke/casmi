@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: how-the-stage-2-ranker-is-trained-and-selected-design
 status: legacy
-result: unknown
+result: design plus pre-registration; finding before any fit: query weights sum to ~1 so leaf values are shrunk (lambda_l2 effectively ~1500) and RR still rises at 600 rounds; mean-1 read in ...folds-rounds-and-the-weights-scale-results-and.md
+topics: ranker-gbdt, training-recipe, eval-protocol
 moved_from: ABLATIONS.md line 28533 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: how the stage-2 ranker is trained and selected · design and pre-registration

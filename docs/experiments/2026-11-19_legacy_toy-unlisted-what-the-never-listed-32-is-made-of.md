@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-unlisted-what-the-never-listed-32-is-made-of
-status: legacy
-result: unknown
+status: completed
+result: never-listed .32 splits: (a) DB-present but cut ~.015 (upper .05-.07); absent and unreached <= .30, of which edit/assembly-reachable (b) ~.13-.21 and novel (c) ~.09-.17; popularity break between ranks 1-5 and 6+
+topics: toy, c3-absent-truth, popularity
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11555 at b2b89c7b
 ---

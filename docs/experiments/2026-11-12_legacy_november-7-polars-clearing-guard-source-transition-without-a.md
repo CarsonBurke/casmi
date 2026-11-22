@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-polars-clearing-guard-source-transition-without-a
 status: legacy
-result: unknown
+result: PoE annotation-clearing guard rewritten columnwise in Polars: same semantics (24 old-vs-new tests pass), scratch drops from N x F Float64 copies to O(N); no speed or RSS benchmark run
+topics: speed, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7758 at b2b89c7b
 ---

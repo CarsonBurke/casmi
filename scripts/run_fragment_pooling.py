@@ -121,10 +121,11 @@ def main() -> None:
         for arm in unfinished:
             verify_snapshot()
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
+            # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
             command = [
                 "mlq", "submit", "--json", "--name", f"{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
-                "--max-parallel-runs", "1", "--time-limit", "29m", "--cwd", str(snapshot),
+                "--cpus", "8", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",
                 "--env", "POLARS_MAX_THREADS=8", "--env", "OMP_NUM_THREADS=4",
                 "--env", "PYTHONDONTWRITEBYTECODE=1",

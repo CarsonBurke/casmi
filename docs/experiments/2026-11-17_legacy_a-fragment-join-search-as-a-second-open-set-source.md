@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: a-fragment-join-search-as-a-second-open-set-source
 status: legacy
-result: unknown
+result: fragment-join source dead as pre-registered: +7.2 pts beyond writer in 10k graphs, np/pub C2+C3 (line +10); post hoc +16.8 but only +1.5 beyond W1 pool; np/pub problem is ranking not reach
+topics: generation, retrieval-recall, np-chemistry
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 13990 at b2b89c7b
 ---

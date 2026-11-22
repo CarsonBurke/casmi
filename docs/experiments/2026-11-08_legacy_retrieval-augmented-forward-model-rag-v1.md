@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: retrieval-augmented-forward-model-rag-v1
-status: legacy
-result: unknown
+status: completed
+result: rag_v1 retrieval-augmented forward ties fwd-v2: np/pub C2/C3 macro +.008 [-.015,+.030] (n 1149), e180 -.004 [-.015,+.006]; no gain over its no-reference arm; similarity prior +.202 np/pub is a library artefact; not adopted
+topics: forward-model, library-matching, analogs
 moved_from: ABLATIONS.md line 9026 at b2b89c7b
 ---
 ## 2026-11-08: retrieval-augmented forward model rag_v1 (completed, negative: ties fwd-v2)

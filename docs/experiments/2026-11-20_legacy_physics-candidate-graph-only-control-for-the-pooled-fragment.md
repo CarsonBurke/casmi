@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-candidate-graph-only-control-for-the-pooled-fragment
 status: legacy
-result: unknown
+result: 61 controls RR@25: graph-only .22557, token-only .22067, aligned .25898, rotated .25937; graph-only minus token +.00489 [-.00012,+.01177], minus aligned -.03341 [-.06874,+.00371]; recovers about 13% of aligned gain
+topics: neural-ranker, forward-model
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20386 at b2b89c7b
 ---

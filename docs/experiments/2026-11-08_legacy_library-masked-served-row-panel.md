@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: library-masked-served-row-panel
-status: legacy
-result: unknown
+status: completed
+result: library-masked served-row panel (n 399): visible MRR A3 LightGBM .931, rf_lme_dppm_ext2 .928, full_lme_dppm .923, P6 .757; paired A3-rf +.0026 +/-.0100, A3-P6 +.174 +/-.015; the unmasked A3 lead (+.14) was the exact-library-match regime
+topics: dev-panels, library-matching, kaggle-serving
 moved_from: ABLATIONS.md line 8927 at b2b89c7b
 ---
 ## 2026-11-08: library-masked served-row panel (completed)

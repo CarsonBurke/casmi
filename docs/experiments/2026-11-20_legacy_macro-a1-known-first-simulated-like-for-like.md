@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: macro-a1-known-first-simulated-like-for-like
 status: legacy
-result: unknown
+result: known-first net -.010 identifies a*RR_a ~ .026 (.002-.05); absent share a = .077 (eval C3) to .097 (C3 <.7), or ~.35 if P eval-like; second equation a*k_a ~ .1-.2; registered simulated change -.035..0 missed (-.113)
+topics: c3-absent-truth, eval-protocol, prior-shift
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16030 at b2b89c7b
 ---

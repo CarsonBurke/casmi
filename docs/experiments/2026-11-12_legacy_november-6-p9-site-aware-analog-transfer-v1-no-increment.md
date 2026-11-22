@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p9-site-aware-analog-transfer-v1-no-increment
 status: legacy
-result: unknown
+result: P9 site-aware analog transfer: same-formula RR .242 vs fwd_ll .446; ties with strongest rival in 76% of groups; in P6 -.0038 [-.0081,+.0001] headline, no increment
+topics: analogs, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6985 at b2b89c7b
 ---

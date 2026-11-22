@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-s1-and-w1-strict-read-by-stratum-gpu-cpu
 status: legacy
-result: unknown
+result: m1 vs omni-kin2 top1: np/C3 -.063 [-.126,-.011], pub/C2 +.031 [+.010,+.053], all +.008 [-.005,+.020]; S1 sel +.0085 unresolved; split decision, not a win
+topics: omni, np-chemistry, eval-protocol
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 23024 at b2b89c7b
 ---

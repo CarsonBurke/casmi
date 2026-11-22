@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: spectrum-guided-c3-generation-through-stage-2
-status: legacy
-result: unknown
+status: completed
+result: spectrum-guided C3 generation (top 20 PubChem seeds/edit): C3 recall np .866 -> .990, pub .624 -> .766; stage 2 0.5225 -> 0.5406 (+0.018, 90% +.000..+.034, p .95), all C3 (np C3 .207 -> .296) at some C2 cost; kernel +~60 min
+topics: generation, editsearch-guided, c3-absent-truth
 moved_from: ABLATIONS.md line 1463 at b2b89c7b
 ---
 ### Spectrum-guided C3 generation through stage 2 (2026-10-07)

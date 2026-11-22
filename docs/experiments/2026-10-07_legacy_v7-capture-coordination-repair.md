@@ -3,7 +3,8 @@ date: 2026-10-07
 line: legacy
 arm: v7-capture-coordination-repair
 status: legacy
-result: unknown
+result: V7 OOM traced to mismatched CUDA-graph warmup between ordinary and statistics variants; repair coordinates both warmups before capture, adds OOM diagnostics; no quality result, jobs 12000/12001 queued
+topics: omni, compute-infra
 moved_from: ABLATIONS.md line 1540 at b2b89c7b
 ---
 ### V7 capture coordination repair (2026-10-07)

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: d6-same-token-replay-of-the-t-d-restart
 status: legacy
-result: unknown
+result: D1 nine-path budgets do not describe complete identities: Astra finds 124 correct keys vs 74.4 expected; sampler puts 1.123 nonmodal-path mass within drawings; GPU teacher read (job 21839) pending here
+topics: generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16681 at b2b89c7b
 ---

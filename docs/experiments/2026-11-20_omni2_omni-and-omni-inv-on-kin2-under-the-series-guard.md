@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: omni-and-omni-inv-on-kin2-under-the-series-guard
 status: legacy
-result: unknown
+result: pre-registration only: omni vs omni-inv (J inverse channel) warm from kin2, predicted J +.015 on W1, bar is late fusion with c2 q; read in omni2_omni-over-kin2-j-s-read-and-the-enveda-block-under-the.md (J -.0005 [-.007,+.006])
+topics: omni, inverse
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21262 at b2b89c7b
 ---

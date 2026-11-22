@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: rank-by-rival-source-under-w1-and-seed-formula-differences
 status: legacy
-result: unknown
+result: under W1 truths lose mostly to database rows, not generated (e.g. pub C3 RR .414 -> .664 counting generated only); real post-2017 NP seeds share the formula only .084; eval C3 overstates hidden reach
+topics: c3-absent-truth, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10381 at b2b89c7b
 ---

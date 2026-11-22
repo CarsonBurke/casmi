@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: librival
 arm: acquisition-matched-reference-lr-matched-ranker
-status: legacy
-result: unknown
+status: completed
+result: continuous reference LR in S2o-nbL (bench v3 dev, 2,750 queries): LR - LIB np C2 -.0121 [-.0370,+.0078], pub C2 -.0043 [-.0100,+.0017], e180 C2 +.0023; C1 gate passes; losses where best rival is a library key; keep matched LIB
+topics: library-matching, ranker-gbdt, neural-ranker
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28304 at b2b89c7b
 ---

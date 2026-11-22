@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-n0-floor-stress-price-and-residual-handoff
 status: legacy
-result: unknown
+result: 1% floor stress would change c2 input on 969/1,000 Enveda-180, 205/250 NP, 911/1,500 public (priced only); coverage-feature residual RR@25 .589993 vs zero arm .590814 vs .510 .590840, paired -.000822 [-.0026,+.0006]: retain .510
+topics: decision-layer-2q, forward-model, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20432 at b2b89c7b
 ---

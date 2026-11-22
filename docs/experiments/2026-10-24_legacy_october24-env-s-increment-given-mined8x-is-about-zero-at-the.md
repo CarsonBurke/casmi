@@ -3,7 +3,8 @@ date: 2026-10-24
 line: legacy
 arm: october24-env-s-increment-given-mined8x-is-about-zero-at-the
 status: legacy
-result: unknown
+result: env's increment given mined8x is about zero at the judge (A2 ~ A3 -.0005 judge; Cenv-C judge +.0005 [-.0063,+.0069]); closed on cached data, A3 carried unchanged
+topics: catalogue-prior, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6079 at b2b89c7b
 ---

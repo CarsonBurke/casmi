@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: s1-on-held-free-queries-kin2-a-s-limit-and-the-enveda
 status: legacy
-result: unknown
+result: S1 sel all 882: omni-e1 .7352 (+.0393 vs kin .6959), held-free 780 .7431; kin2 S1 .6898 (NLL .446 vs .413), W1 kin2-kin -.008 [-.018,+.002]; Enveda block kin2 .782 vs leaky stage2 .967; qid join defect found
+topics: omni, dev-panels, eval-protocol
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21314 at b2b89c7b
 ---

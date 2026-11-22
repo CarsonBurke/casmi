@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: fwd-v2-step-precision-film-condition-encoder-in-fp32
 status: legacy
-result: unknown
+result: bf16 error came from FiLM input rounding; fp32 condition encoder + FiLM costs +0.3% and cuts max abs d spec_ll vs fp32 .46 -> .12 (fp16 .055 -> .010); all-fp32 is +29%
+topics: forward-model, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10924 at b2b89c7b
 ---

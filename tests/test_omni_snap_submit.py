@@ -149,7 +149,7 @@ def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
 def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, capsys):
     """A `casmi.omni.evaluate score` runs with `--check` under cpujob, from the snapshot and in the job's environment
     with no GPU visible, before `mlq submit`; a pass prints its plan, a failure queues nothing, `--no-check` skips
-    it, a declaration past cpujob's pool is capped, other commands are not checked, a score in a form the check
+    it, a declaration past CHECK_MEM_CAP is capped, other commands are not checked, a score in a form the check
     cannot read is refused, and a snapshot from before the check is queued unchecked."""
     (snap.TREE / "src/casmi/omni").mkdir(parents=True)
     (snap.TREE / "src/casmi/omni/evaluate.py").write_text('ARGS = ["--check"]\n')
@@ -175,7 +175,7 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
     (check, kw), (queued, _) = calls
     assert check[0].endswith("scripts/host/cpujob") and check[check.index("--") + 1:] == [*score, "--check"]
-    assert check[check.index("--mem") + 1] == "3G" and "--minutes" in check  # within the small-job lane
+    assert check[check.index("--mem") + 1] == "3G"
     snap_dir = Path(kw["cwd"])
     assert snap_dir.parent == snap.SNAP and kw["env"]["CUDA_VISIBLE_DEVICES"] == ""
     job_env = dict(a.split("=", 1) for a, flag in zip(queued[1:], queued, strict=False) if flag == "--env")
@@ -186,7 +186,7 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     fake.check_exit = 1
     with pytest.raises(SystemExit, match="score check failed.*\n.*counts other"):
         snap.submit(["n", "1m", "--memory-max", "16G", "--vram", "1", "--", *score])
-    assert len(calls) == 1 and "--minutes" not in calls[0][0] and calls[0][0][calls[0][0].index("--mem") + 1] == "8192M"
+    assert len(calls) == 1 and calls[0][0][calls[0][0].index("--mem") + 1] == "8192M"
     calls.clear()
     snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--no-check", "--", *score])
     snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--", "python", "-m", "casmi.omni.train"])

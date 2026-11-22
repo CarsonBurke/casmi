@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: assembly-attachment-test-does-the-spectrum-pick-the-true
-status: legacy
-result: unknown
+status: completed
+result: line closed: given true pieces writer A reads the true join RR .74 clean z but fragment head lift +.042 (line .10); residual hidden ceiling .016 (line .03); piece pairs per formula >= 1e7
+topics: generation, writer
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11426 at b2b89c7b
 ---

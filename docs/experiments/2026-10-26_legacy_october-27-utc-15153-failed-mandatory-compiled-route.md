@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-27-utc-15153-failed-mandatory-compiled-route
 status: legacy
-result: unknown
+result: MLQ 15153 compiled-route admission FAILED: five graph breaks violate zero-break requirement though outputs byte-identical; diagnostic A/C replay speed 3.24725x only
+topics: speed, forward-model, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6540 at b2b89c7b
 ---

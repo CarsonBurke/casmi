@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: red-team-of-the-e180-in-training-harness-findings-and
 status: legacy
-result: unknown
+result: red team of e180-in-training harness: no fold leak; guard mislabelled a read by reference alone (fixed); adding e180 at pool weight 1 halves pub C2 class share (.421 -> .224)
+topics: ranker-gbdt, eval-protocol, dev-panels
 moved_from: ABLATIONS.md line 29190 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: red-team of the e180-in-training harness · findings and fixes

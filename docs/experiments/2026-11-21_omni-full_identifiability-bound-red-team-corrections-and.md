@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: identifiability-bound-red-team-corrections-and
-status: legacy
-result: unknown
+status: completed
+result: corrected oracle bound: oracle NP-synthetic gap .092 [.054,.135] vs omni .097, about half of omni's gap (ratio .48-.59 on informative pairs); unrelated-loss NP excess +.090 [.017,.162], shared by 3 models; lib_lr fusion board -.034
+topics: omni, np-chemistry, library-matching, decision-layer-2q
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26977 at b2b89c7b
 ---

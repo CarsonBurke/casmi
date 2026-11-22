@@ -3,7 +3,8 @@ date: 2026-11-18
 line: legacy
 arm: organism-and-collection-co-occurrence-among-truths-as-a
 status: legacy
-result: unknown
+result: organism co-occurrence tie-break prior refuted: np genus concentration 1.17x (line 3x), cross-fitted mixture gain ~0 (np collections -.0065); demoting annotated rivals perfectly would be +.13 per np query
+topics: popularity, catalogue-prior
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 14180 at b2b89c7b
 ---

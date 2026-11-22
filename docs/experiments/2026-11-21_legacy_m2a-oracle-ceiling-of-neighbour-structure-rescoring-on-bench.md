@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: m2a-oracle-ceiling-of-neighbour-structure-rescoring-on-bench
-status: legacy
-result: unknown
+status: completed
+result: oracle neighbour rescoring on bench v3 np C2 (113 queries): xe_mean .123 -> .241 (+.118 all rows); placebo neighbours stay .127, so gain is relatedness not a population prior; generation-seed variant has no headroom
+topics: analogs, np-chemistry, dev-panels
 parent: Joint line (2026-11-21): rank the hidden queries jointly
 moved_from: ABLATIONS.md line 29443 at b2b89c7b
 ---
