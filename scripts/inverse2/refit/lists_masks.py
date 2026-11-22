@@ -58,6 +58,7 @@ LEGACY = DATA / "tmp/inv_sameformula_20261108/exclusions/negative_identity_audit
 LEGACY_SHA = "bc804c80a610a3c7985f54a2c6e58707c2e8985a5ae09b09c8e8bb350d32195c"
 LISTS = ("mined", "generated")
 TABLES = {"mined": "data/decoys/mined.parquet", "generated": "data/decoys/generated_far.parquet"}
+BASE_SOURCES = base.SOURCES  # bench's sources; negative_masks is pointed at LISTS below
 POPULATIONS = {"bench": prepare_arm.guarded_population, "novel-z": prepare_arm.novel_z_population}
 
 
@@ -116,7 +117,7 @@ def legacy_sources() -> dict:
     if audit["extends"] != {"path": str(baseline_path.relative_to(DATA.parent)), "sha256": base.BASE_SHA}:
         raise ValueError("the mined/generated audit does not extend bench's base audit")
     if audit["corrected_splits"] != baseline["corrected_splits"] or any(
-            audit["sources"][name] != baseline["sources"][name] for name in base.SOURCES):
+            audit["sources"][name] != baseline["sources"][name] for name in BASE_SOURCES):
         raise ValueError("the mined/generated audit's other sources or splits differ from bench's base audit")
     sources = {}
     for name in LISTS:
