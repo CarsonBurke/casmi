@@ -455,3 +455,5 @@ def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
     assert t("C=CCO") == t("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
     assert t("CCOC") != t("CCCO") and t("CCN") != t("CCO")
     assert t("not a smiles") is None
+    # parses unsanitised (a skeleton is drawable) but has no metric key: no skeleton, so distinct_rows drops it
+    assert metric_key("CC(C)Cl=C") is None and t("CC(C)Cl=C") is None

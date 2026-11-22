@@ -420,13 +420,17 @@ def keyed(smiles: list[str], key: Callable[[str], str | None], workers: int, chu
 
 
 def skeleton_text(smiles: str) -> str | None:
-    """`casmi.structure.skeleton.skeleton_digest` as text, None where RDKit cannot read the SMILES: two drawings of
-    one metric key share it (bonds to a metal cut and hydrogens left out, as the key's InChI does), so rows of one
-    query need keying only where they share it."""
-    from casmi.structure.skeleton import skeleton_digest
+    """`casmi.structure.skeleton.skeleton_of` the molecule as text, None where RDKit cannot sanitise the SMILES (it
+    has no metric key, so `distinct_rows` drops it): two drawings of one metric key share it (bonds to a metal cut
+    and hydrogens left out, as the key's InChI does), so rows of one query need keying only where they share it.
+    Sanitised, not `skeleton_digest`'s unsanitised read: written rows such as `C(=O)Cl(C)C` (a hypervalent
+    halogen) draw a skeleton but have no key, 0.03% of eval-list rows."""
+    from rdkit import Chem
 
-    digest = skeleton_digest(smiles)
-    return str(digest) if digest else None
+    from casmi.structure.skeleton import skeleton_of
+
+    mol = Chem.MolFromSmiles(smiles)
+    return None if mol is None else str(skeleton_of(mol))
 
 
 def distinct_rows(raw: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
