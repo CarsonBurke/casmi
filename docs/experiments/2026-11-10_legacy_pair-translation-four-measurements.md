@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: pair-translation-four-measurements
 status: legacy
-result: unknown
+result: pre-registration only: pair-translation four measurements (library one-exchange pairs, localisation, positions, reach; e.g. predicts .55 of molecules with a one-exchange partner); read in 2026-11-11_legacy_pair-translation-result.md
+topics: generation, analogs
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10166 at b2b89c7b
 ---

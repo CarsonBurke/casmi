@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: s2o-nbl-c2q-c2-s-q-inside-the-ranker-results
-status: legacy
-result: unknown
+status: completed
+result: c2_q inside the ranker (S2o-nbLq minus S2o-nbL +2q): C3 gains (np +.066 [+.022,+.111], pub +.036) but C1/C2 lose (pub C1 -.038, np C2 -.029); board mix -.010 [-.021,+.001], bench mix -.011; ship rule fails, c2_q stays in +2q
+topics: decision-layer-2q, neural-ranker, ranker-gbdt
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26552 at b2b89c7b
 ---

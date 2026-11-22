@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: guided-generation-features-pre-registration
 status: legacy
-result: unknown
+result: pre-registration only: drop guided route features (noguide arms) to test dev seeding leakage; truth guided .89 vs rival .62 on np C2; read in ...guided-route-features-dropped-result... and ...-at-strong-fit-result...
+topics: ranker-gbdt, shortcut-leakage, generation
 moved_from: ABLATIONS.md line 28794 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided-generation features (lead's priority arm) · pre-registration

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: c2-full-peak-physical-input-and-embargo
 status: legacy
-result: unknown
+result: full-peak c2 graft vs released-support control, exact .510 placement: judge +.001001 [-.000125,+.003145] matched (one C1 query), no C2 lift from extra peaks; keep .510
+topics: inverse, architecture, spectrum-density
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20612 at b2b89c7b
 ---

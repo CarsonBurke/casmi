@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-set-ranker-with-list-augmentation-pre
 status: legacy
-result: unknown
+result: pre-registration only: n-aug and n-aug-row (feature dropout .15, rival subsample) to stop memorisation, predicting boardw +.02 over n-m1; no read found
+topics: neural-ranker, training-recipe
 moved_from: ABLATIONS.md line 30994 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the set ranker with list augmentation (n-aug, n-aug-row) · pre-registration

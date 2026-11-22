@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: channel-transfer-probes-design-and-power-cpu-only
-status: legacy
-result: unknown
+status: completed
+result: probe design: one-sided MDE80 .03-.05 so only strong disagreement decisive; offline no_lit pub -.013, no_ana pub -.002 (np -.032); analogs help non-member truths (np non-member -.105 if removed), popularity helps members
+topics: eval-protocol, popularity, analogs
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24627 at b2b89c7b
 ---

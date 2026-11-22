@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: fwd-v3-fragment-attention-throughput-and-the-evaluation
-status: legacy
-result: unknown
+status: completed
+result: fwd-v3 fragment attention dropped: val_ll -1.3725 vs fwd-v2 -1.3730 (tie) at 4.7x step cost (430 vs 91 ms); flex-attention eval failure fixed; frag_mlp factoring +3% speed
+topics: forward-model, speed, architecture
 moved_from: ABLATIONS.md line 1303 at b2b89c7b
 ---
 ### fwd-v3 fragment attention: throughput and the evaluation failure (2026-10-07)

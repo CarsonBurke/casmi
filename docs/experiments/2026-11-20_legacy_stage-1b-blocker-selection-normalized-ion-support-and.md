@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: stage-1b-blocker-selection-normalized-ion-support-and
 status: legacy
-result: unknown
+result: above-minus-below annotated sqrt-intensity coverage +.046 [.013,.080] NP, +.037 public, +.096 Enveda-180, vanishing (-.002/+.005/+.008) at one cut exact H; uniform-bin noise model on NP truths +.018 [-.095,+.140] pair credit
+topics: ranker-gbdt, formula-adduct, spectrum-density
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20810 at b2b89c7b
 ---

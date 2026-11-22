@@ -2,8 +2,9 @@
 date: 2026-10-01
 line: legacy
 arm: forward-model-static-batches-one-cuda-graph-per-step
-status: legacy
-result: unknown
+status: completed
+result: forward static batches + one CUDA graph/step: 10.7M -> 22.2M pairs/s (17k -> 36k spectra/s), equivalence 1e-6 ll; quality effect not yet measured
+topics: forward-model, speed
 moved_from: ABLATIONS.md line 2406 at b2b89c7b
 ---
 ### Forward model: static batches, one CUDA graph per step (engineering, changes training dynamics)

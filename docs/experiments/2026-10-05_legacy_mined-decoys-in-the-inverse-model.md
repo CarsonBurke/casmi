@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: mined-decoys-in-the-inverse-model
-status: legacy
-result: unknown
+status: completed
+result: mined decoys (12.76M rows) raise stage 1 +0.011 (.4702 -> .4813, p .82) but not stage 2 (-0.001, CI -.008..+.006); not adopted, miner and table kept
+topics: inverse, retrieval-recall
 moved_from: ABLATIONS.md line 1806 at b2b89c7b
 ---
 ### Mined decoys in the inverse model (2026-10-05)

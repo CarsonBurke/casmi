@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: issued-list-ranking-budget-and-reader
 status: legacy
-result: unknown
+result: no reader beats W1: best formula-fold provenance slopes judge -.0159, source-held-out far worse; truth-provenance oracle +.1441; source-bar needs provenance AUC .85-.90, best measured detector .714
+topics: ranker-gbdt, catalogue-prior
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12336 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d15-where-the-full-510-roster-loses-exact-keys
 status: legacy
-result: unknown
+result: full .510 roster lacks 151 of 2,750 keys (.089127 judge mass): 138 C3 absent by protocol (.084210), 13 C2 (5 cut before roster, 2 mass-window, 6 absent from index); W1 shortlist cut outweighs retrieval
+topics: c3-absent-truth, shortlist, retrieval-recall
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17032 at b2b89c7b
 ---

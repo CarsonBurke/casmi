@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: initial-gradient-of-the-510-anchored-listwise-residual-loss
 status: legacy
-result: unknown
+result: CPU derivative at zero correction: the 24 C2 truths below rank 25 get 81.5% of the listwise gradient but hold 10.6% uniform / 24.9% native-weighted oracle gain; 137 repairable rank-two truths get 1.78%
+topics: training-recipe, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18378 at b2b89c7b
 ---

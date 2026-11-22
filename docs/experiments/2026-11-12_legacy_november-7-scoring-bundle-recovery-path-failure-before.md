@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-scoring-bundle-recovery-path-failure-before
 status: legacy
-result: unknown
+result: infrastructure: chimera CPU scoring failed on a wrong analogs path (no quality result); prep kept 143,394 of 147,486 rows; v3_set shard 2 scored 170,877 rows in 79.8 s; synthesis-choice order v3_add, swap, swap_all fixed
+topics: compute-infra, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7378 at b2b89c7b
 ---

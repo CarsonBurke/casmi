@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-e2s-isomer-store-built
-status: legacy
-result: unknown
+status: completed
+result: E2S isomer store built: 90,821,723 of 91,048,415 DB rows in 2,925,791 formulas; 87.6% of truth-present eval truths have >=64 isomers; stored-kNN hard draws 23.7M/s on one thread; 0 blocked rows in 319,569 draws
+topics: generation, compute-infra
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9963 at b2b89c7b
 ---

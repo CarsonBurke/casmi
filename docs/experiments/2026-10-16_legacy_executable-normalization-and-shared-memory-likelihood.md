@@ -3,7 +3,8 @@ date: 2026-10-16
 line: legacy
 arm: executable-normalization-and-shared-memory-likelihood
 status: legacy
-result: unknown
+result: no finding recorded: CPU preparation of request-driven normalizer, shared-memory likelihood consumer and spelling-control packet (24 queries, 303 strings); no quality result
+topics: generation, compute-infra
 moved_from: ABLATIONS.md line 5490 at b2b89c7b
 ---
 ### 2026-10-16 — Executable normalization and shared-memory likelihood preparation

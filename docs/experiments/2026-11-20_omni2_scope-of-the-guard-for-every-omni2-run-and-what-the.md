@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: scope-of-the-guard-for-every-omni2-run-and-what-the
 status: legacy
-result: unknown
+result: note: omni2 runs train under series-guard-v2 and answer only within that scope; kin2 admits 15,206 same-formula Zenodo scans so they cannot serve WFSR/Zenodo confirmation; omni-kin2 S1 sel +.028 over kin2 (SE .009, n 882)
+topics: omni, eval-protocol, shortcut-leakage
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21614 at b2b89c7b
 ---

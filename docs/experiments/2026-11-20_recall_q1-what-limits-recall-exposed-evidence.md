@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: recall
 arm: q1-what-limits-recall-exposed-evidence
-status: legacy
-result: unknown
+status: completed
+result: exposed pool, 2,236 truths: A0@1k .927, A1@1k .955 (@3k .984); plain-edit truths worst (A0@1k .761); misses are whole-truth failures in few bags (10 bags hold 37% of outrankers); familiarity A1@1k -.087 (CI -.160..-.022, n=62)
+topics: retrieval-recall, catalogue-prior
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27727 at b2b89c7b
 ---

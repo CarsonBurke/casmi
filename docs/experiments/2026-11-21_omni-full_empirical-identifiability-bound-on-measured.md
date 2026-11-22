@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: empirical-identifiability-bound-on-measured
 status: legacy
-result: unknown
+result: pre-registration only: model-free oracle identifiability bound on measured isomers (S2, memo) plus a combinatorial-fragment scorer on S1; predicts oracle gap <= +.10 (A), omni gap >= +.15; results in the red-team corrections record
+topics: omni, np-chemistry, inverse
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26916 at b2b89c7b
 ---

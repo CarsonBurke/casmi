@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-question-tree
-status: legacy
-result: unknown
+status: completed
+result: adaptive question tree fails its gate: distant binary top-1 .623 (forecast .80-.93), full-bucket top-1 .053, MRR@25 .103 at full scale vs writer PMI .656 and f0 .665 on 685 clean K1; not incorporated
+topics: toy, likelihood-q
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11260 at b2b89c7b
 ---

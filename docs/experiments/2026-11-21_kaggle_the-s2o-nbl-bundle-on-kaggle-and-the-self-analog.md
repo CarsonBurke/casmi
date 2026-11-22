@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: the-s2o-nbl-bundle-on-kaggle-and-the-self-analog
-status: legacy
-result: unknown
+status: completed
+result: S2o-nbL bundle uploaded and v5 commit run pushed; self-analog precondition: every visible molecule's own reference is among its analogs at sim 1.0 (strict top for 394 of 400), which S2o-nbL withholds
+topics: kaggle-serving, analogs, shortcut-leakage
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24665 at b2b89c7b
 ---

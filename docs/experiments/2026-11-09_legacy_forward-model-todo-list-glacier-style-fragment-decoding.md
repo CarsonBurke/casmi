@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: forward-model-todo-list-glacier-style-fragment-decoding
 status: legacy
-result: unknown
+result: pre-registration only: forward-model todo T1-T4 (released GLACIER/ICEBERG as stage-2 evidence predicted +.005 to +.012; pooling ablation; GLACIER-style decoder +.005-.015; MARASON neural matching 0 to +.01); nothing run
+topics: forward-model, architecture
 moved_from: ABLATIONS.md line 9622 at b2b89c7b
 ---
 ## 2026-11-09: forward-model todo list: GLACIER-style fragment decoding, MARASON-style neural matching, released checkpoints (proposed; nothing run)

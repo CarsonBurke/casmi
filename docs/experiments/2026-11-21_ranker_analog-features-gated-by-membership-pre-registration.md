@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: analog-features-gated-by-membership-pre-registration
 status: legacy
-result: unknown
+result: pre-registration only: drop (m1-noana) or membership-gate (m1-anagate) the 25 anb_* analog features of S2o-nbL; no read found in docs/experiments
+topics: ranker-gbdt, analogs, np-chemistry
 moved_from: ABLATIONS.md line 28740 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: analog features gated by membership (lead's arm) · pre-registration

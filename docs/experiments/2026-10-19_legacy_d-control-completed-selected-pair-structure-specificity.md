@@ -2,8 +2,9 @@
 date: 2026-10-19
 line: legacy
 arm: d-control-completed-selected-pair-structure-specificity
-status: legacy
-result: unknown
+status: completed
+result: D control: truth C-D +14.81 nats, selected decoy D-C +15.15 on seven misses; joint gate 6/7 (all 24: 21/24); supports selected-pair structure specificity, not spectra sufficiency or MRR; U/C rescue gate stays failed
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5727 at b2b89c7b
 ---
 ## 2026-10-19: D control completed; selected-pair structure specificity

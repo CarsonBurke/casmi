@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-5-6-p6-convex-spline-poe-replaces-a3-s-stage-2-bag
 status: legacy
-result: unknown
+result: P6 convex spline PoE replaces A3 stage-2 bag: headline .5649 -> .5962 (+.0313, 90% CI [+.0079,+.0549]) at smooth .01; np/C3 .354 -> .550 (97 queries); stage-2 replacement only
+topics: decision-layer-2q, ranker-gbdt
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6779 at b2b89c7b
 ---

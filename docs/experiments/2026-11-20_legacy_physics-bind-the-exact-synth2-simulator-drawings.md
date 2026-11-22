@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-bind-the-exact-synth2-simulator-drawings
 status: legacy
-result: unknown
+result: infrastructure: all 1,091 sampled wpack2 prior rows (320 formula groups) bind to exact synth2 drawings; control roster 1,818 pair views on 512 lists readable (1.057M edges); no ranking result
+topics: spectrum-density, data-sources
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15927 at b2b89c7b
 ---

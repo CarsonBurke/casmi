@@ -2,8 +2,9 @@
 date: 2026-10-08
 line: legacy
 arm: the-v6n-submission-failed-on-the-hidden-test
-status: legacy
-result: unknown
+status: completed
+result: v6n submission 56924226 failed (format error, no file on hidden rerun; likely placeholder check on null peak list); fixes incl. atomic write and CCO fallback; resubmission 56964234 LB 0.434 (vs v3frag_s2 .466, npv .442)
+topics: kaggle-serving, omni
 moved_from: ABLATIONS.md line 1570 at b2b89c7b
 ---
 ### The v6n submission failed on the hidden test (2026-10-08)

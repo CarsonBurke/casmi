@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: occam-penalties-on-510-movable-slots
 status: legacy
-result: unknown
+result: Occam prior (.2190 nats/cut, .5028/H shift) fails gates: Stage 2 residual native RR@25 .590840 -> .228532 (-.362 [-.417,-.310]); fixed-slot Stage 2 -.000126 [-.0064,+.0050]
+topics: ranker-gbdt, decision-layer-2q, formula-adduct
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20769 at b2b89c7b
 ---

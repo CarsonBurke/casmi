@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-continuous-analog-transfer-full-protocol-poe
 status: legacy
-result: unknown
+result: analog_add full protocol: headline +.0004 [-.0043,+.0049], LB -.00001 [-.0059,+.0056]; no resolved fused gain from continuous analog transfer
+topics: analogs, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7309 at b2b89c7b
 ---

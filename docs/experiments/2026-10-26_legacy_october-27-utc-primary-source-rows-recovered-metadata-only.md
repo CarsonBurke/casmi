@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-27-utc-primary-source-rows-recovered-metadata-only
 status: legacy
-result: unknown
+result: primary source rows recovered (2130 pairs, 281 queries, 2411 candidate rows, 618 spectra); metadata-only edge bound impractical: 68,354,664 bound vs 23,470 actual edges on own fixture
+topics: forward-model, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6578 at b2b89c7b
 ---

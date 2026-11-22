@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: write-gate-one-distribution-over-catalogue-rows-writes-and
 status: legacy
-result: unknown
+result: catalogue/write/null gate vs .510: full +.0107 [+.0069,+.0145] with formula folds but -.0080 [-.0121,-.0035] with panel held out; nomem +.0016; membership hurts across labs, EM prior fails; not shipped
+topics: decision-layer-2q, prior-shift, popularity
 moved_from: ABLATIONS.md line 24459 at b2b89c7b
 ---
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: ref-lr-the-first-release-train-component-pre
 status: legacy
-result: unknown
+result: pre-registration only: ref_lr variants (mk-lr, mk-lrnm, anagate) on e-m1:mk, predicting pub·non +.004 to +.012 and np·member within +-.008; read in 2026-11-21_omni-full_ref-lr-through-ranker-s-integration-harness-raw.md
+topics: ranker-gbdt, library-matching, release
 moved_from: ABLATIONS.md line 29169 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: ref_lr, the first release-train component · pre-registration (omni-full b616ca30)

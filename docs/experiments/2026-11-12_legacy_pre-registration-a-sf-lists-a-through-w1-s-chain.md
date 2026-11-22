@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: pre-registration-a-sf-lists-a-through-w1-s-chain
 status: legacy
-result: unknown
+result: pre-registration only: sf_lists_a inverse scores through W1's chain; predicts np +.02 to +.05, pub -.005 to +.010, LB .490-.510 vs W1 .484
+topics: inverse, ranker-gbdt
 parent: 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)
 moved_from: ABLATIONS.md line 9732 at b2b89c7b
 ---

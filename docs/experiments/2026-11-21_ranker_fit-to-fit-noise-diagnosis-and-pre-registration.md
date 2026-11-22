@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: fit-to-fit-noise-diagnosis-and-pre-registration
 status: legacy
-result: unknown
+result: diagnosis: the two "same" S2o-nbL fits differ because the guard dropped 2,557 training rows, not noise; fixed-recipe refit exact to 2.4e-7; seed-SD arms pre-registered (read in ...fit-to-fit-noise-of-the-incumbent...)
+topics: ranker-gbdt, eval-protocol, shortcut-leakage
 moved_from: ABLATIONS.md line 28833 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: fit-to-fit noise (lead) · diagnosis and pre-registration

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-matched-assignment-coverage-on-the-frozen-s2-groups
 status: legacy
-result: unknown
+result: matched measured pairs for 4,920 S2 members: Enveda-180 known-CE 6,420 pairs, other libraries 410 known-CE; only 8 formulas support a near-isomer read outside Enveda-180
+topics: forward-model, data-sources
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 13139 at b2b89c7b
 ---

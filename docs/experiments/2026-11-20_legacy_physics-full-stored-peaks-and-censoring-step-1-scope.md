@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-full-stored-peaks-and-censoring-step-1-scope
 status: legacy
-result: unknown
+result: scope only, no ranking result: full-archive frozen F baseline RR@25 .27399 listed (.25238 with c2 writes), cap-only change touches 3,177 blocker pairs on 328 queries (debit .13747); uncapped and censored read stopped by lead
+topics: forward-model, spectrum-density
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20297 at b2b89c7b
 ---

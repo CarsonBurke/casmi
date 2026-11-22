@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-c2-training-arms-for-the-measured-hard-negative
 status: legacy
-result: unknown
+result: pre-registration only: matched C2 hard-negative arms (5,184 base rows each, two augmented arms +602 rivals) built on 576 embargoed bags, 6,372 pairs scored in 11.83 GPU-s; read in c2-rank judge fit
+topics: training-recipe, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18354 at b2b89c7b
 ---

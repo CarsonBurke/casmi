@@ -3,7 +3,8 @@ date: 2026-10-22
 line: legacy
 arm: october20-within-policy-matched-connector-mlq14220
 status: legacy
-result: unknown
+result: pre-registration only: within-policy matched connector contrast (192 updates, both first backwards admitted); read in 2026-10-22_legacy_october20-within-policy-connector-mlq14220-completed-both
+topics: generation, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5846 at b2b89c7b
 ---

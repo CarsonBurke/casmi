@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: guided-route-drop-at-strong-fit-result-held-out-setup
 status: legacy
-result: unknown
+result: dropping guided routes at mean 1 (m1-noguide vs fam-m1): np·non -.113 [-.163,-.063], pub·non -.051, e180 C2 -.013 [-.023,-.003] at 1500 rounds; routes help e180 C2 too, prediction falsified
+topics: ranker-gbdt, shortcut-leakage, generation
 moved_from: ABLATIONS.md line 29220 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided route drop at strong fit (`m1-noguide`) · result, held-out setup

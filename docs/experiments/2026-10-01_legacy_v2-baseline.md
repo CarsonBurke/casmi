@@ -2,8 +2,9 @@
 date: 2026-10-01
 line: legacy
 arm: v2-baseline
-status: legacy
-result: unknown
+status: completed
+result: v2 ranker headline 0.518 (90% 0.496-0.540); np C1/C2/C3 .848/.812/.366, pub .709/.600/.182; expected LB ~0.49 (0.42-0.52) after C3 novelty cap; prior-only 0.124 offline vs 0.119 LB
+topics: dev-panels, eval-protocol
 moved_from: ABLATIONS.md line 2588 at b2b89c7b
 ---
 ### v2 baseline (2026-10-01)

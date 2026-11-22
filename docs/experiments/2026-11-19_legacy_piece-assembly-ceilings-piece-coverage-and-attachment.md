@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: piece-assembly-ceilings-piece-coverage-and-attachment
 status: legacy
-result: unknown
+result: assembly ceiling with true pieces: clean z canonical c .247 [.225, .271] (hidden gross .079), M4 world .085, M4 beyond-exchange .030; fails funding line (.03) on realistic NP class; piece retrieval unmeasured
+topics: generation, np-chemistry
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11336 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: e2s-t1-scored-result
-status: legacy
-result: unknown
+status: completed
+result: E2S t1 prediction falsified: np/pub C2/C3 macro e2s_lr .021, tour .040, pll_cond .043 vs fwd_ll .257, gf_ll_80 .286 (predicted .25); e180 .053/.186; last 99k denoising steps not run (~4.3 GPU-h)
+topics: architecture, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10087 at b2b89c7b
 ---

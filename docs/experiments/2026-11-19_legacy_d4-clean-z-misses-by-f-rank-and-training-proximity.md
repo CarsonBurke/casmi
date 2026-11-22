@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: d4-clean-z-misses-by-f-rank-and-training-proximity
-status: legacy
-result: unknown
+status: completed
+result: of 564 clean-z writer misses F ranks truth first on 172 of 563 F-supported (credited 322); truth beats lower writes .845 on true vs .571 on donor spectra; next: transfer F evidence into proposals
+topics: generation, forward-model
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12689 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-19
 line: legacy
 arm: zero-offset-numerical-mismatch-reproduced-probes-perturb
-status: legacy
-result: unknown
+status: completed
+result: zero-offset numerical mismatch reproduced: head memories differ from U in 163839/163840 values (max abs .031), probes perturb outputs (U max .087), no stage localised; boundary qualification fails
+topics: compute-infra, generation
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5782 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: frozen-510-c2-upper-bound-writing-probability-and
-status: legacy
-result: unknown
+status: completed
+result: oracle reordering of listed keys lifts weighted C2 RR .70899 -> .96555 (.11545 headline, top ten queries 45%), only .03895 if rank one fixed; GNPS direct-Gold file yields zero fresh structures; D1 law would give 74.42 hits vs A 124
+topics: decision-layer-2q, eval-protocol, data-sources
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12681 at b2b89c7b
 ---

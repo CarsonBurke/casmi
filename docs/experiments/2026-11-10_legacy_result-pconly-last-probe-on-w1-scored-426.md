@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-pconly-last-probe-on-w1-scored-426
-status: legacy
-result: unknown
+status: completed
+result: pconly-last probe on W1 scored public LB .426 (predicted .38, range .25-.45); hidden share of PubChem-only truths about (.496-.426)/.75 = .09 (read .05-.14), below the .2 bar for fix 1
+topics: board-probes, popularity, prior-shift
 parent: 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)
 moved_from: ABLATIONS.md line 9786 at b2b89c7b
 ---

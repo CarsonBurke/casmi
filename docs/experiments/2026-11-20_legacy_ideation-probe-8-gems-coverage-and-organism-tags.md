@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: ideation-probe-8-gems-coverage-and-organism-tags
 status: legacy
-result: unknown
+result: GeMS spectral hits at cosine .80 cover 107/250 NP (42.8%) and 234/1,500 pub; species AUC vs same-formula rivals NP .691, pub .555 misses the .80 gate (genus .742); no taxonomy prior built
+topics: data-sources, np-chemistry, catalogue-prior
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16211 at b2b89c7b
 ---

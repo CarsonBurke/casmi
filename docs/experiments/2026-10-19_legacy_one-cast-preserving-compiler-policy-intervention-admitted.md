@@ -3,7 +3,8 @@ date: 2026-10-19
 line: legacy
 arm: one-cast-preserving-compiler-policy-intervention-admitted
 status: legacy
-result: unknown
+result: pre-registration only: one cast-preserving compiler-policy intervention (3 compiled encoder entries, forecast direct/pooled equal new U); failed in 2026-10-19_legacy_policy-diagnostic-failed-api-admission-before-encoder-calls
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5796 at b2b89c7b
 ---

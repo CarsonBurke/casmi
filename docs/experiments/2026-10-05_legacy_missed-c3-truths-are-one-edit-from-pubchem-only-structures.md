@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: missed-c3-truths-are-one-edit-from-pubchem-only-structures
-status: legacy
-result: unknown
+status: completed
+result: missed C3 truths (np 13, pub 220) are mostly one edit from PubChem-only seeds (np 12, pub 103); best true seed in top 20 for 72% of reachable; spectrum-guided PubChem seeding est. ~+0.015 headline (count-based, later bounded)
+topics: generation, c3-absent-truth, catalogue-prior
 moved_from: ABLATIONS.md line 1891 at b2b89c7b
 ---
 ### Missed C3 truths are one edit from PubChem-only structures (2026-10-05, analysis)

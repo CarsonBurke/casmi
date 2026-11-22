@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: full-stored-positive-f-observation-on-the-signed-w1-blockers
 status: legacy
-result: unknown
+result: f0 over all stored positive peaks vs top-128 cap on 24,591 blocker views: on 6,246 long views matched observation delta p01/p50/p99 -2.229/-.579/+.036 nat; direct wide vs native cap p99 .006833; 1,506 views at 512-peak boundary; no RR
+topics: forward-model, spectrum-density
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20035 at b2b89c7b
 ---

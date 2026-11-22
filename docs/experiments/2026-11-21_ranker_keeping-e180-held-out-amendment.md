@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: keeping-e180-held-out-amendment
 status: legacy
-result: unknown
+result: amendment: e180 blind by default (looks logged to e180_looks.jsonl), at most 3 shortlisted candidates read on e180, winner's np/pub deltas quoted from a fresh refit with re-drawn family folds
+topics: ranker-gbdt, eval-protocol, dev-panels
 moved_from: ABLATIONS.md line 28908 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: keeping e180 held out · amendment (lead's e180 budget and winner's curse)

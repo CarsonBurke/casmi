@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-peptide-sequence-writer
-status: legacy
-result: unknown
+status: completed
+result: peptide writer: 29/38 first overall vs 17/38 spectrum-blind prior, all 38 in top 25; longer-peptide transfer top-1 .471 but .95 and .75 gates fail; no verified naturally missing truths
+topics: toy, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11619 at b2b89c7b
 ---

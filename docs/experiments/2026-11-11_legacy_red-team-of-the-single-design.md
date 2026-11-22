@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: red-team-of-the-single-design
 status: legacy
-result: unknown
+result: red-team corrections: np rivals in no database outrank truth .078 vs database .051; oracle floor ~3x not 10-40x; 15% of np queries carry 78% of far-above rows; presence of observed peaks carries most separation, intensities add .04-.05
+topics: shortlist, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10301 at b2b89c7b
 ---

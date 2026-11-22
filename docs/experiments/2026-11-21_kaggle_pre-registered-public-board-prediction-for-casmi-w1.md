@@ -3,7 +3,8 @@ date: 2026-11-21
 line: kaggle
 arm: pre-registered-public-board-prediction-for-casmi-w1
 status: legacy
-result: unknown
+result: pre-registered v5 (S2o-nbL bundle) public board prediction .516, 90% interval .49-.55 (+.006 vs .510); offline posterior-mix +.023 after guard, k .23 to .72; gain on non-member and NP truths, pub members only +.004
+topics: kaggle-serving, eval-protocol
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24680 at b2b89c7b
 ---

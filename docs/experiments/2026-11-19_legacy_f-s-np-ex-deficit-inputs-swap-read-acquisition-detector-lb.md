@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: f-s-np-ex-deficit-inputs-swap-read-acquisition-detector-lb
 status: legacy
-result: unknown
+result: F's np-ex deficit is chemistry not inputs: F .40 np-ex vs .83 e180 on shared support; swap to public spectra lifts at most +.101 (pluskal) of .48 gap; F adds at most +.006 on e180 in W1 lists
+topics: forward-model, instrument-shift, np-chemistry
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11119 at b2b89c7b
 ---

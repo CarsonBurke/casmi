@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-pooled-judge-at-128-versus-all-stored-fragment-peaks
 status: legacy
-result: unknown
+result: pooled judge, all stored peaks (<=512) vs 128: RR@25 .25116 vs .25079 (+.00037 [-.00836,+.00848], 122 lists); 254 lists .25399 vs .25118 (+.00281 [-.00589,+.01220]); little ranking benefit
+topics: forward-model, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20534 at b2b89c7b
 ---

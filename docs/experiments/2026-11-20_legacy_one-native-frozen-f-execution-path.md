@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: one-native-frozen-f-execution-path
 status: legacy
-result: unknown
+result: native frozen F path: 145,260 views scored in 73.72 s cold (63.31 s in first calls), max error 1.31e-6 nat; static lookup archives cut first calls to 1.40 s, 13.07 s scorer wall; public raw reader 9.74 s vs 9.62 s
+topics: speed, kaggle-serving, forward-model
 moved_from: ABLATIONS.md line 18077 at b2b89c7b
 ---
 ## One native frozen F execution path

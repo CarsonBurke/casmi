@@ -2,8 +2,9 @@
 date: 2026-11-07
 line: legacy
 arm: weight-first-checkpoint-reading
-status: legacy
-result: unknown
+status: completed
+result: static weight reading (665 tensors, no model run) motivates candidate-list and calibration tests, establishes no bottleneck or edit; forward v2 train NLL .601670 -> .556529 while EMA val LL -1.373019 -> -1.388463
+topics: checkpoints-ema, architecture
 moved_from: ABLATIONS.md line 8409 at b2b89c7b
 ---
 ## Weight-first checkpoint reading, 2026-11-07

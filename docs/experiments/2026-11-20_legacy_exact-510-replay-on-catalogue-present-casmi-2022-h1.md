@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: exact-510-replay-on-catalogue-present-casmi-2022-h1
-status: legacy
-result: unknown
+status: completed
+result: exact .510 replay on 154 catalogue-present CASMI 2022 standards (H1): uniform grouped RR@25 .370 [.307,.432], wholly below the .60 harder-transfer threshold
+topics: eval-protocol, dev-panels, instrument-shift
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18406 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-18
 line: legacy
 arm: writer-a-bs-by-anneal-ablation-read-noise-a-from-scratch-wsd
 status: legacy
-result: unknown
+result: writer A/B protocol: identical branches differ +-.02 so only paired reads count; deterministic batch stream; WSD 6k decay from trunk 21k S1 sel .770, vs served c2 +.021 (SE .009); np rows trade e180 for other (sel -.017 without, z 1.7)
+topics: training-recipe, writer, eval-protocol
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 14238 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-peak-support-on-510-insertion-failures
 status: legacy
-result: unknown
+result: on .510 insertion crossings (.16269 readable debit) rival wins net peak coverage on 41.0% and truth on 9.1% (native window); no basis for a scalar support bonus
+topics: forward-model, decision-layer-2q
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 13085 at b2b89c7b
 ---
