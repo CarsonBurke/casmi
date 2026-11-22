@@ -21,6 +21,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Experiment lookup and record schema | [history/README.md](history/README.md) |
 | Ideas notepad: ambitious accuracy and speed ideas, before filtering | [ideas.md](ideas.md) |
 | The one model: design, plan to 100%, milestones | [one.md](one.md) |
+| Golden path toward 1.0: the posterior's four parts, what's short, the order that unblocks the ceiling (red-teamed) | [golden-path.md](golden-path.md) |
 | Lead role: current directives, agents, decisions, next steps | [lead.md](lead.md) |
 | Toy models: testing one mechanism to domain-100%, then widening | [toys.md](toys.md) |
 | Macro design: where hidden weight is lost, the absent-share fork, judge targets and writer yardstick | [macro-2026-11-20.md](macro-2026-11-20.md) |

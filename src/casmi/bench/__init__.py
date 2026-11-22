@@ -18,6 +18,15 @@ VERSION = 2
 READ_CACHE = "read_cache_v2"
 RELEASE = Path("tmp/toys_20261119/astra/challenge_f0_placement/policy/release_order.parquet")
 RELEASE_SHA256 = "0414d1ce6eab986844d749c845f46f785d21e596adb9f90254839df5169bcb79"
+# A query whose richest spectrum keeps at most this many peaks after the library search's cleaning carries almost no
+# structure evidence (npchem's replicate read: such records match anything). Reported as its own stratum, never dropped.
+SINGLE_PEAK = 1
+
+
+def peak_strata(cleaned_peaks: np.ndarray) -> np.ndarray:
+    """Per query, "single" when its richest cleaned spectrum (`Bench.cleaned_peaks`) has at most SINGLE_PEAK peaks,
+    else "multi"."""
+    return np.where(np.asarray(cleaned_peaks) <= SINGLE_PEAK, "single", "multi")
 
 
 def require_release(binding: dict) -> None:
@@ -103,6 +112,21 @@ class Bench:
             excluded = self.scan_meta["lib"].is_in(list(excluded_libs)).to_numpy()
             keep &= np.bincount(group[excluded], minlength=len(keep)) == 0
         return keep
+
+    def cleaned_peaks(self) -> np.ndarray:
+        """Per query, the most peaks any of its spectra keeps after the library search's cleaning
+        (`casmi.analogs._clean`: centroided, 1% noise floor, below precursor - 1.6); 0 for a query without spectra."""
+        from casmi.analogs import _clean
+
+        counts = np.array([
+            len(_clean(self.mz[a:b], self.intensity[a:b], precursor))
+            for a, b, precursor in zip(self.peak_off[self.scan_meta["peak_row"].to_numpy()],
+                                       self.peak_off[self.scan_meta["peak_row"].to_numpy() + 1],
+                                       self.scan_meta["precursor_mz"].to_numpy(), strict=True)
+        ], dtype=np.int64)
+        out = np.zeros(len(self.scan_off) - 1, np.int64)
+        np.maximum.at(out, np.repeat(np.arange(len(out)), np.diff(self.scan_off)), counts)
+        return out
 
     def items(self, roster: str = "predicted") -> Iterator[tuple[np.ndarray, Query]]:
         cols = {name: arr for name, arr in self.rows.items() if name not in ("truth_formula", "formula_code")}

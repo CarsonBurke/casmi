@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
-from casmi.bench import INCUMBENTS, Bench, Query
+from casmi.bench import INCUMBENTS, Bench, Query, peak_strata
 from casmi.metric import grouped_rr
 
 Scorer = Callable[[Query], np.ndarray]
@@ -85,9 +85,14 @@ def paired_intervals(delta: np.ndarray, strata: np.ndarray, draws: int) -> np.nd
 
 
 def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> list[dict]:
+    """Per panel: the whole panel, each stratum, and (with a `peaks` column) each peak stratum across the panel's
+    strata, its interval still resampled within them. Peak strata are reported beside the rest, never filtered out."""
     result = []
     for (panel,), rows in per_query.group_by("panel", maintain_order=True):
-        for stratum, block in [(None, rows), *[(k[0], v) for k, v in rows.group_by("stratum")]]:
+        blocks = [({}, rows), *[({"stratum": k[0]}, v) for k, v in rows.group_by("stratum", maintain_order=True)]]
+        if "peaks" in rows.columns:
+            blocks += [({"peaks": k[0]}, v) for k, v in rows.group_by("peaks", maintain_order=True)]
+        for label, block in blocks:
             values = block.select(names).to_numpy()
             delta = values[:, :1] - values[:, 1:]
             pairs = paired_intervals(delta, block["stratum"].to_numpy(), draws)
@@ -105,7 +110,8 @@ def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> li
                     "paired_mde80": float(2.8 * se) if len(block) > 1 else None,
                 })
             result.append({
-                "panel": panel, "stratum": stratum, "queries": len(block),
+                "panel": panel, "stratum": label.get("stratum"), **({"peaks": label["peaks"]} if "peaks" in label else {}),
+                "queries": len(block),
                 "truth_retrieved": int(block["truth_retrieved"].sum()),
                 "rr": float(values[:, 0].mean()), "truth_scored": int(block[f"{names[0]}_truth_scored"].sum()),
                 "comparisons": items,
@@ -130,6 +136,8 @@ def evaluate(bench: Bench, score: np.ndarray, roster: str, draws: int) -> tuple[
         if not baseline["query_id"].equals(bench.queries["query_id"]):
             raise ValueError("incumbent query order differs from the bench")
         per_query = baseline.with_columns(scorer=pl.Series(rrs), scorer_truth_scored=pl.Series(scored))
+    peaks = bench.cleaned_peaks()
+    per_query = per_query.with_columns(cleaned_peaks=pl.Series(peaks), peaks=pl.Series(peak_strata(peaks)))
     return per_query, summarize(per_query, names, draws)
 
 
