@@ -284,3 +284,17 @@ The checks instead, with their tolerances fixed now:
   - The next T4 commit run passes, with a commit wall of 3.9 h [3.4, 4.6]. That is v5's 10,843 s to stage 2's omni
     call, less ~10 min for the mounted analog index, plus omni, stage 2 and the writer (~0.8–1.4 h). The projected
     private run is ×1.12, 4.4 h [3.8, 5.2], under the 5.6 h commit gate.
+
+### 2026-11-22 · the restage: the smoke and preflight pass; e2e 22989 queued; the overlay re-uploading
+
+- **The smoke's memory prediction failed at first.** At the T4's static shapes, the smoke took 10.5 GB (S2o-nbL,
+  80 s), all of it in `score_candidates`: graph rows, molecule slots and the cross head's 4,096-pair chunks, padded
+  whatever the candidates. At small shapes, the same code takes 1.5 GB and 16–28 s (c23ad0e2 and the fix after it).
+  It passes on S2o-nbL and on the restaged e-m1, and it fails on v6's e-m1 with g_bond.
+- **The restaged e-m1** (with `--entropy-reference`; a restage without it dropped the binding and was discarded)
+  differs from v6's bundle in exactly `molgraph.py` (now the frozen 80aef414), `cache.py` (frozen plus the cap) and
+  its release manifest. Its header, including `entropy_reference`, is identical.
+- **Preflight passes.** No failures, including "W1: inverse tower batch collates".
+- **Local e2e 22989** runs the same command as 22956, with a 2 h limit: 22956's 1 h counted 76 min of GPU admission.
+  Predictions as registered for 22956: it passes; anon peak 8–14 GiB; under 25 min of running; VRAM under 10 GiB;
+  the rank parity is bit-exact.
