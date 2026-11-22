@@ -309,20 +309,17 @@ def test_ema_selection_epochs_schedule_and_guards():
     validate_objective_config(staged)
     assert evaluation_steps(staged, 10, 70) == [50, 70]
     assert evaluation_steps(InverseTrainConfig(epochs=7.5, ema_selection_epochs=[5]), 10, 75) == [50, 75]
-    from casmi.inverse.train import selection_steps
-
+    # ema_eval_epochs are more selection epochs: every evaluated epoch is a candidate
     logged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7], ema_eval_epochs=[1, 2, 3, 4, 5, 6, 7])
     validate_objective_config(logged)
     assert evaluation_steps(logged, 10, 70) == [10, 20, 30, 40, 50, 60, 70]
-    assert selection_steps(logged, 10, 70) == [50, 70] == selection_steps(staged, 10, 70)
-    assert selection_steps(InverseTrainConfig(epochs=7.0), 10, 70) == [10, 20, 30, 40, 50, 60, 70]
     for bad in (dict(ema_eval_epochs=[0]), dict(ema_eval_epochs=[3.0]), dict(ema_eval_epochs=[2], ema_selection_epochs=[])):
         with pytest.raises(ValueError, match="ema_eval_epochs"):
             validate_objective_config(InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad)))
     for bad in (dict(ema_epochs=0.0), dict(init_model="runs/x/best.pt"), dict(ema_selection_epochs=[0]),
                 dict(ema_selection_epochs=[8]), dict(ema_selection_epochs=[5.0]), dict(ema_selection_epochs=[True])):
         cfg = InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad))
-        with pytest.raises(ValueError, match="EMA-only"):
+        with pytest.raises(ValueError, match="epoch selection"):
             validate_objective_config(cfg)
 
 

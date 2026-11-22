@@ -113,10 +113,12 @@ class InverseTrainConfig:
     min_lr_frac: float = 0.05
     max_grad_norm: float = 1.0  # the global gradient norm is clipped to this; inf: no clipping
     eval_every_epochs: float = 1.0
-    # EMA-only selection: evaluate the EMA weights alone, at the ends of these whole epochs and at the last step
-    # (instead of every eval_every_epochs), select among them, never cull. Empty: raw and EMA on the eval grid.
+    # Epoch selection: evaluate the raw and the EMA weights at the ends of these whole epochs and at the last step
+    # (instead of every eval_every_epochs), keep each as a checkpoint, select the best of all, never cull. Empty: raw
+    # and EMA on the eval grid, with culling.
     ema_selection_epochs: list[int] = field(default_factory=list)
-    # With EMA-only selection, the EMA also evaluated (and logged, never selected) at the ends of these epochs.
+    # More epochs of epoch selection, evaluated and selected like ema_selection_epochs' (configs that once logged
+    # them apart still list them here).
     ema_eval_epochs: list[int] = field(default_factory=list)
     evaluate: str = ""  # a checkpoint: only validate it (its own model config), into run_dir/eval.json
     # A graph tower to start from (`init_graph_tower`): a casmi.inverse.pretrain checkpoint, or a forward model
@@ -298,11 +300,11 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
             cfg.ema_epochs <= 0 or cfg.init_model
             or any(not isinstance(e, int) or isinstance(e, bool) or not 1 <= e <= cfg.epochs
                    for e in cfg.ema_selection_epochs)):
-        raise ValueError("EMA-only selection needs an EMA (ema_epochs > 0), no init_model, and whole epochs in "
+        raise ValueError("epoch selection needs an EMA (ema_epochs > 0), no init_model, and whole epochs in "
                          "[1, epochs]")
     if cfg.ema_eval_epochs and (not cfg.ema_selection_epochs or any(
             not isinstance(e, int) or isinstance(e, bool) or not 1 <= e <= cfg.epochs for e in cfg.ema_eval_epochs)):
-        raise ValueError("ema_eval_epochs are whole epochs in [1, epochs] of a run with EMA-only selection")
+        raise ValueError("ema_eval_epochs are whole epochs in [1, epochs] of a run with epoch selection")
     if cfg.select.startswith("npx"):  # npx structures are evaluation queries: logged, never selected on
         raise ValueError(f"select {cfg.select} would pick weights on evaluation queries")
     if cfg.select.startswith("fit"):  # training structures: the in-sample side of the gap, never selected on
@@ -1283,17 +1285,9 @@ class IsomerEval:
         return {"mrr": rr.mean().item(), "ce": ce.mean().item()}
 
 
-def selection_steps(cfg: InverseTrainConfig, steps_per_epoch: int, total: int) -> list[int]:
-    """The evaluations a run selects at: every one (`evaluation_steps`), or with EMA-only selection the ends of its
-    selection epochs and the last step."""
-    if cfg.ema_selection_epochs:
-        return sorted({e * steps_per_epoch for e in cfg.ema_selection_epochs} | {total})
-    return evaluation_steps(cfg, steps_per_epoch, total)
-
-
 def evaluation_steps(cfg: InverseTrainConfig, steps_per_epoch: int, total: int) -> list[int]:
-    """The steps after which a run evaluates: every eval_every_epochs and the last, or with EMA-only selection the
-    ends of its selection and evaluation epochs and the last."""
+    """The steps after which a run evaluates, each a selection candidate: every eval_every_epochs and the last, or
+    with epoch selection the ends of its selection epochs (`ema_selection_epochs`, `ema_eval_epochs`) and the last."""
     if cfg.ema_selection_epochs:
         return sorted({e * steps_per_epoch for e in (*cfg.ema_selection_epochs, *cfg.ema_eval_epochs)} | {total})
     every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
@@ -1509,9 +1503,8 @@ def main(argv: list[str] | None = None) -> None:
     opts = make_inverse_optimizers(model, cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
-    ema_only = bool(cfg.ema_selection_epochs)
+    epoch_selection = bool(cfg.ema_selection_epochs)
     eval_steps = evaluation_steps(cfg, steps_per_epoch, total)
-    selecting_at = set(selection_steps(cfg, steps_per_epoch, total))
     cross = cfg.model.cross_layers > 0
     metrics_spec = {cfg.select: MetricSpec("max", 0.003)}
     if not cfg.ranking_manifest:
@@ -1546,16 +1539,15 @@ def main(argv: list[str] | None = None) -> None:
         attempt = state.get("attempt", attempt)
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
-        if ema_only and math.isfinite(best):
+        if epoch_selection and math.isfinite(best):
             saved = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
-            if saved["weights"] != "ema" or not 0 < saved["step"] <= step or saved["selection_value"] != best \
+            if saved["weights"] not in ("raw", "ema") or not 0 < saved["step"] <= step or saved["selection_value"] != best \
                     or binding_changes(saved, binding) or saved.get("prior_digests", []) != prior_digests:
-                raise SystemExit("EMA-only selection resumed without its matching best EMA checkpoint")
+                raise SystemExit("epoch selection resumed without its matching best checkpoint")
             del saved
-    selections = sorted(selecting_at)  # the evaluations a cull would be decided at (not the log-only ones)
-    if ema_only and hook.state_dict()["evaluations"] + len(selections) - bisect_right(selections, step) >= \
+    if epoch_selection and hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step) >= \
             cfg.cull_warmup + cfg.cull_patience:
-        raise ValueError("EMA-only selection would skip a cull decision the schedule could reach")
+        raise ValueError("epoch selection would skip a cull decision the schedule could reach")
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
@@ -1611,11 +1603,10 @@ def main(argv: list[str] | None = None) -> None:
                 "prior_digests": prior_digests}
 
     def keep_candidates(candidates: list[tuple]) -> None:
-        """With EMA-only selection, each EMA evaluated for selection (not the log-only `ema_eval_epochs`) as its own
-        checkpoint (`ema-step{step}.pt`): a later read can take one the selection passed over without retraining."""
+        """With epoch selection, each candidate (raw and EMA) as its own checkpoint (`{kind}-step{step}.pt`): a later
+        read can take one the selection passed over without retraining."""
         for kind, value, weights, _, metrics in candidates:
-            if kind == "ema":
-                save_atomic(candidate(kind, value, weights, metrics), run / f"ema-step{step}.pt")
+            save_atomic(candidate(kind, value, weights, metrics), run / f"{kind}-step{step}.pt")
 
     def keep_best(candidates: list[tuple]) -> None:
         nonlocal best
@@ -1750,22 +1741,20 @@ def main(argv: list[str] | None = None) -> None:
         evaluating = step == next_eval
         decision = None
         if evaluating:
-            metrics, candidates = {}, []
-            if not ema_only:
-                metrics = evaluate()
-                candidates.append(selected(metrics, "raw"))
+            metrics = evaluate()
+            candidates = [selected(metrics, "raw")]
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)
-            if not ema_only:
-                decision = hook(**{k: metrics[k] for k in metrics_spec})
-            elif step in selecting_at:
+            if epoch_selection:
                 keep_candidates(candidates)
-            if step in selecting_at:
-                keep_best(candidates)
+            else:
+                decision = hook(**{k: metrics[k] for k in metrics_spec})
+            keep_best(candidates)
+            del candidates  # their weight copies outside the step's graph pool, until the next evaluation
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
         if decision is not None and decision.should_cull:
