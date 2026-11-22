@@ -256,3 +256,40 @@ timstof token, the board resembles np by class, and board C1 truths are e180-lik
 - Against the inverse as served (already tokened as qtof), this mechanism adds about 0. The retrain's value is
   removing the token's prior from training rather than overriding it at serve time, and whatever it does to the
   scores beyond the token. S1 and S2-full measure that.
+
+#### 2026-11-22 · added (casmi-ce): per-query token routing, priced before the read
+
+Serve native timstof for queries detected as e180-like and qtof for the rest. There is no stored per-query
+spectrum-only detector. `token_route.py` (CPU) builds one from token_shift's embeddings: per query, the mean of its
+spectra's unit timstof embeddings plus clipped peaks, entropy and precursor m/z. A ridge logistic regression labels
+e180 against np, both timsTOF, cross-fitted over family folds. The board is a .14 / .86 mixture of e180 and np
+queries (casmi-ce's .14 [.08, .23]). Routing a query gains its own measured own - qtof RR@25 delta. The threshold
+is chosen on the other folds; the best threshold in hindsight is reported beside it.
+
+| read | prediction |
+|---|---|
+| detector AUC, e180 against np | .90 [.80, .97] |
+| ceiling (perfect detector) at .14 | +.016 |
+| expected board gain at the cross-fitted threshold, .14 | +.008 [+.003, +.014] |
+| same at .08 / .23 | +.003 / +.015 |
+
+Decision (casmi-ce): +.01 or more at .14 goes to kaggle as a next-version serve_domain change; otherwise recorded
+and dropped.
+
+#### 2026-11-22 · token routing result (`scripts/inverse2/token_route.py`, CPU, 5 s; `token_sides/route.json`)
+
+1,000 e180 and 250 np queries. Mean own - qtof RR@25: e180 +.115, np -.137.
+
+| read | prediction | result |
+|---|---|---|
+| detector AUC, e180 against np (cross-fitted, families) | .90 [.80, .97] | .963 |
+| ceiling, perfect detector, at .14 | +.016 | +.016 |
+| board gain at the cross-fitted threshold, .14 | +.008 [+.003, +.014] | **+.003 [-.005, +.010]** (hindsight threshold +.007) |
+| same at .08 / .23 | +.003 / +.015 | -.000 / +.008 [-.002, +.016] |
+
+The cost is asymmetric. An np query routed to timstof loses .137 at weight .86, against .115 gained at weight .14 for
+an e180 query. So the best threshold routes only about 60% of e180 queries, to keep np's misroutes at 2%. The dev
+AUC is also optimistic for the board: it separates a library (e180 standards against np extracts, with their
+acquisition differences), while the board's e180-like queries are np extracts of e180-like chemistry. **Decision:
+under +.01 at .14, so recorded and dropped; not handed to kaggle.** Even at the board share's upper end (.23) it
+stays under +.01.
