@@ -550,3 +550,16 @@ The checks instead, with their tolerances fixed now:
   The control is 23176: v7's own overlay, rerun.
 - **Quota:** v7 3.9 h, then B and C at about 3.9 h each, so about 11.7 T4-h this week. That is over the 8 h asked
   before the fast path lands, though B and C were approved after that limit.
+
+### 2026-11-22 · the T4 qualification's two-GPU failure, fixed for the fast path
+
+- **Cause, inferred:** Kaggle's "T4" session for v7 held two T4s, so `torch.cuda.device_count()` was 2. Each arm's
+  `hardware()` then refused to run ("select exactly one SM75 GPU with CUDA_VISIBLE_DEVICES"). The device count
+  itself wasn't logged; v7's stage logs show one 14.6 GiB card in use.
+- **Fix:** `kaggle-qualfix` 5f5b9d81, in `scripts/serving_parity/t4_qualification.py`. With CUDA_VISIBLE_DEVICES
+  unset, every arm runs on device 0. `hardware()` still checks that the card is an SM75 T4, and the receipt
+  records the selection.
+- **Where it ships:** the fast path's restaged qualification dataset (`build_assets.py --qualification ...
+  --runner 5f5b9d81`). B, C and v7's dataset keep the old runner.
+- **Checks:** the file parses. It was not run on SM75 hardware, since this host has no T4. The next Kaggle run is
+  the first test.
