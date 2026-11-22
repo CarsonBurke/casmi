@@ -2,7 +2,7 @@
 
 ## Retired code, November 21
 
-Code for concluded studies is deleted from main rather than kept passing. Its results stay in ABLATIONS.md, this
+Code for concluded studies is deleted from main rather than kept passing. Its results stay in docs/experiments/, this
 directory and docs/history. Main at the commit named below still has the code; restore any of it with
 `git checkout <commit> -- <path>`.
 
