@@ -144,3 +144,78 @@ def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
     path = env["PATH"].split(":")
     assert path[0] == str(Path(snap.PYTHON).parent) and path[1:] == ["/usr/bin", "/bin"]
     assert Path(shutil.which("python", path=env["PATH"])).parent == Path(snap.PYTHON).parent
+
+
+def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, capsys):
+    """A `casmi.omni.evaluate score` runs with `--check` under cpujob, from the snapshot and in the job's environment
+    with no GPU visible, before `mlq submit`; a pass prints its plan, a failure queues nothing, `--no-check` skips
+    it, a declaration past cpujob's pool is capped, other commands are not checked, a score in a form the check
+    cannot read is refused, and a snapshot from before the check is queued unchecked."""
+    (snap.TREE / "src/casmi/omni").mkdir(parents=True)
+    (snap.TREE / "src/casmi/omni/evaluate.py").write_text('ARGS = ["--check"]\n')
+    (snap.TREE / "scripts/host").mkdir(parents=True)
+    (snap.TREE / "scripts/host/cpujob").write_text("")
+    calls = []
+
+    def fake(args, **kw):
+        if args[0] == "mlq" and args[1] != "submit":  # prune's `mlq show`: no such job
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        calls.append((args, kw))
+        if args[0] == "mlq":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+        said = "[ 3s] check passed: 1 networks\n[ 3s]   a.pt | t: {'reuse': True}" if fake.check_exit == 0 else \
+            "AssertionError: edges.npz counts other"
+        return subprocess.CompletedProcess(args, fake.check_exit, stdout=said, stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run",
+                        lambda args, **kw: fake(args, **kw) if args[0] == "mlq" or args[0].endswith("cpujob") else real(args, **kw))
+    score = ["python", "-m", "casmi.omni.evaluate", "score", "--table", "t", "--read", "a=a.pt"]
+    fake.check_exit = 0
+    snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
+    (check, kw), (queued, _) = calls
+    assert check[0].endswith("scripts/host/cpujob") and check[check.index("--") + 1:] == [*score, "--check"]
+    assert check[check.index("--mem") + 1] == "3G" and "--minutes" in check  # within the small-job lane
+    snap_dir = Path(kw["cwd"])
+    assert snap_dir.parent == snap.SNAP and kw["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    job_env = dict(a.split("=", 1) for a, flag in zip(queued[1:], queued, strict=False) if flag == "--env")
+    assert job_env["PYTHONPATH"] == str(snap_dir / "src") and all(kw["env"][k] == v for k, v in job_env.items())
+    assert queued[:2] == ["mlq", "submit"] and "--no-check" not in queued
+    assert "a.pt | t: {'reuse': True}" in capsys.readouterr().err
+    calls.clear()
+    fake.check_exit = 1
+    with pytest.raises(SystemExit, match="score check failed.*\n.*counts other"):
+        snap.submit(["n", "1m", "--memory-max", "16G", "--vram", "1", "--", *score])
+    assert len(calls) == 1 and "--minutes" not in calls[0][0] and calls[0][0][calls[0][0].index("--mem") + 1] == "8192M"
+    calls.clear()
+    snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--no-check", "--", *score])
+    snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--", "python", "-m", "casmi.omni.train"])
+    assert [c[0][0] for c in calls] == ["mlq", "mlq"] and all("--no-check" not in c[0] for c in calls)
+    with pytest.raises(SystemExit, match="cannot read"):
+        snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--", "bash", "-c", "python -m casmi.omni.evaluate score"])
+    assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "--table", "t", "score"])
+    assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "report"]) is False
+    calls.clear()
+    (snap.TREE / "src/casmi/omni/evaluate.py").write_text("ARGS = []\n")  # a new snapshot, from before the check
+    snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
+    assert [c[0][0] for c in calls] == ["mlq"] and "queued unchecked" in capsys.readouterr().err
+
+
+def test_a_job_shares_the_queue_unless_it_asks_to_run_alone(snap, monkeypatch):
+    """mlq's own --max-parallel-runs default (1) drains the whole queue for a job; snap_submit passes 8 unless the
+    caller names a value, which is passed through unchanged."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--max-parallel-runs", "1", "--", "true"])
+    for args, want in zip(seen, ("8", "1")):
+        head = args[:args.index("--")]
+        assert head.count("--max-parallel-runs") == 1 and head[head.index("--max-parallel-runs") + 1] == want

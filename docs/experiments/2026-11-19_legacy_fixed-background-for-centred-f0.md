@@ -55,3 +55,12 @@ and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
 The compiled path changes only the scoring backend. Frontier and background
 requests are fixed. Require the .001 median and .006 maximum parity gates.
 
+**Frontier admission on verified compile.** The first-bucket Dynamo package
+21838 stopped on a thread-count guard. Proceed with the numerically qualified
+compile backend used by 21834, at the same 15.17 GPU-s lower bound and roughly
+16–22 GPU-s of service. The prepared graph/scan mix and possible cold shape
+lowering support a 120–340 s wall estimate and a 390 s lease for the launched
+scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
+and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
+The compiled path changes only the scoring backend. Frontier and background
+requests are fixed. Require the .001 median and .006 maximum parity gates.
