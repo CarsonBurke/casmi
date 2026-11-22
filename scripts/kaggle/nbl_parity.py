@@ -9,7 +9,8 @@
             reproduce omni-full's served score on whole sampled queries of its dev parity table (omni channels and
             anb_* beside omni-kin2's readout rows). Features are query-relative, so a sample of whole queries reads
             them exactly. `--release` picks the boosters, the parity table and the staged overlay (RELEASES):
-            nbl, S2o-nbL (ik14 withholding); nbl_mk, S2o-nbL-mk (metric-key withholding).
+            nbl, S2o-nbL (ik14 withholding); nbl_mk, S2o-nbL-mk (metric-key withholding); em1_mk, the e-m1:mk
+            release (300-tree boosters on nbl_mk's serve inputs).
 
     python scripts/kaggle/nbl_parity.py analogs   # under PYTHONPATH=src:data/tmp/kaggle_20261121/nbl_parity/mod
     python scripts/kaggle/nbl_parity.py ranker --release nbl_mk   # under PYTHONPATH=<that release's overlay>/src
@@ -49,6 +50,9 @@ RELEASES = {
     "nbl_mk": (M / "data/models/ranker_s2o_nbl_mk_omnikin2",
                M / "data/tmp/omnifull_20261120/ship/parity_nbl_mk_dev.parquet",
                M / "data/kaggle/casmi-overlay-s2o-nbl-mk/src"),
+    "em1_mk": (M / "data/models/ranker_s2o_nbl_mk_em1_r300",
+               M / "data/tmp/omnifull_20261120/ship/parity_nbl_mk_em1_dev.parquet",
+               M / "data/kaggle/casmi-overlay-s2o-nbl-mk-em1/src"),
 }
 SEED = 20261121
 ANB_MK = M / "data/tmp/omnifull_20261120/anb_mk.parquet"
