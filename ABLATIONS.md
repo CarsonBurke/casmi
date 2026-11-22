@@ -22387,3 +22387,93 @@ Predictions, joint_mean, catalogued keys, as issued (best of spellings), paired 
 - Through stage 2 (S2o-nbL refit with the f844f216 columns replaced, against the same refit with f844f216's):
   np C2 +.01 [-.01, +.03], pub C2 +.005, e180 0 +- .01. History: the 11-08 list objective's raw +.249 reached +.035
   at stage 2, so I expect most of the standalone gain to wash out unless it changes which rows survive.
+
+### Item 1, red-team (two independent reviews; data/tmp/inverse2_20261121/redteam/ scripts a-j, redteam1/) and the rival-membership test
+
+No bug. Every figure reproduces: block and output digests match bench's packs, the token reaches every scan and the
+cross head (same encode), all arms share one grouped_rr path, and "own" is timstof for every np and e180 scan. Two
+corrections to the result above:
+- Training timsTOF is 100% Enveda-180: at most 776,699 spectra on 169,799 molecules (not 781,255). No np-examples
+  spectrum reached training (all 103 on non-held molecules are in train_excluded_spectra). No non-Enveda timsTOF
+  spectrum exists in any allowed store (corpus, library, library_gnps: 0), so the instrument and the library cannot
+  be separated by data.
+- "Enveda-180 identity selector" overstates memorisation. Each token encodes its training libraries' chemistry:
+  NP-database share of training molecules timstof .025% (42), orbitrap 17.6%, qtof 38.1% (10,143 of 26,643);
+  <=25 heavy atoms 82% / 65% / 35%. np113 rises in that order (timstof .259 < unknown .359 ~ orbitrap .365 < qtof
+  .420). The token shift per candidate is spectrum-independent (it correlates across the timsTOF and QTOF spectra of
+  the same 76 truths), so it is a prior, not a calibration.
+
+Rival-membership test (`data/tmp/inverse2_20261121/s1design/rival_np.py`, CPU, within-query z-shift
+z(alt token) - z(own), rivals only; NP-database = COCONUT or LOTUS by ik14; e180-train = Enveda-180 training key):
+
+| scope, channel | non-NP, not e180 (bulk) | NP-member rivals | e180-train rivals | corr(shift, np_likeness) |
+|---|---|---|---|---|
+| np113 qtof, joint | -.004 (264,776) | +.206 (6,122) | -.746 (376) | +.27 |
+| np113 qtof, inv / xe | -.004 / -.004 | +.194 / +.219 | -.626 / -.884 | +.30 / +.22 |
+| np113 unknown, joint | -.004 | +.173 | -.516 | +.35 |
+| e180 qtof, joint | +.004 (2.88M) | +.408 (6,922) | -.544 (26,601) | +.51 |
+
+So the token moves rivals by chemistry class in both directions: it promotes NP-like rivals and demotes
+Enveda-180-like ones, on np and e180 alike. On e180 the truths fall by -.146 SD under qtof while NP rivals rise by
++.41: that is the e180 cost. The rest of the candidates barely move. The qtof token's NP gain is an imported NP-rich
+library prior, not instrument physics, and it overlaps stage 2's NP-first prior.
+
+### S1 domain decoupling, pre-registration (design for invfast's path; lead's revised fix plus a prior-factored arm)
+
+Why removing the token is necessary but likely not sufficient. Other conditioning inputs identify Enveda acquisition
+almost as well as the token does, and the np test spectra share that acquisition:
+- CE: Enveda-180 uses 3 CE values {20, 40, 60} at 1.52 CEs per spectrum (every other library 1.0-1.05, 66-225
+  distinct values); np-examples 8 values, 20-60, 1.63 per spectrum.
+- Peak count: median 209 peaks (np-examples 141) against 6-66 elsewhere, so Enveda spectra fill the 128-token cap.
+  Token count is visible to the encoder.
+- The contrastive objective rewards any such cue. With rivals drawn as random same-formula isomers, the
+  optimal logit is log p(m | x, a) / q(m), and that includes the population prior p(m | a) for whatever acquisition
+  description a the model can read. Remove the token and the prior moves to CE and peak count.
+Fix at the objective: factor the prior into a separate head that is trained and then dropped (stop-gradient
+product of experts, the bias-only-model debiasing of NLP; logit adjustment is the fixed-offset special case). The
+head is b(a, m) = <g(a), h(m)>, with h a small fingerprint MLP and g an MLP over every acquisition input the encoder
+can read: precursor m/z, CE features, number of CEs, adduct, log peak count and the lowest relative intensity, with
+condition dropout .2 to a learned null. Training adds stop-gradient b to both heads' logits (retrieval and cross)
+and trains b on the same cross-entropy by itself. Then s converges to log p(m | x, a) - log p(m | a), the spectrum's
+evidence given acquisition, with no population prior. Serve s. Deliver b_null(m) (the population-marginal prior)
+and b_own(a, m) as separate columns for stage 2, which owns priors.
+
+Arms (one run each on invfast's staged trainer, S1 recipe-binding, f844f216's steps, EMA-only selection at [5, 7],
+guarded splits):
+- S1-A, control: f844f216 recipe (domain and lib tokens, domain_dropout 0). Reproduction check: within +-.02 of
+  f844f216 on np113 and e180.
+- S1-P, physics only (lead's revised fix): domain and lib embeddings removed. Condition on precursor m/z, CE, n CE
+  and adduct (adduct carries polarity). Resolution class and ppm are left out: every training spectrum is high-res,
+  and ppm against a candidate isn't a spectrum-level quantity at serving.
+- S1-PF: S1-P plus the prior head (serve s; b columns delivered). Step cost of the head: one 4,097 x 7,168 x 256
+  GEMM forward and backward, under 3% of a 184 ms step (to be profiled on invfast's path before queueing).
+
+Predictions (joint_mean, catalogued keys, as issued; deltas paired against S1-A served own; one-representative
+bound and the NP-member stratum beside each):
+- S1-P: np113 +.06 [+.01, +.11]; e180 -.04 [-.07, -.01]. Smaller than the qtof swap's +.161 because the shortcut
+  partly moves to CE and peak count, and because the swap also imported an NP prior.
+- S1-PF, s: np113 +.10 [+.04, +.16]; e180 -.07 [-.11, -.03] (e180's chemistry prior leaves); pub C2 0 +- .03.
+- S1-PF, s + b_null: np113 +.09; e180 -.04.
+- Through stage 2 (lab.py, inc recipe, f844f216 columns replaced): S1-PF np C2 +.02 [-.01, +.05], e180 C2 -.01
+  [-.02, .00], pub 0 +- .01. Read against S1-A through the same harness, not against shortcut-inflated e180.
+Invariance checks (registered; the score is what must be invariant):
+- Within-precursor shuffle. Score each np113 and e180 query's candidates with a spectrum of another query of the
+  same formula from the other population, then take the within-query z-shift of NP-member and e180-train rivals as
+  in the table above. Predicted |e180-train rival shift|: S1-A about .5, S1-P about .25, S1-PF < .10.
+- 76 same-truth bags, timsTOF spectra against QTOF spectra: the same rival-membership shift. Predicted S1-A -.5
+  (token), S1-P -.2 (CE and peak count), S1-PF |shift| < .1.
+- Source probe (lead). A logistic probe for Enveda-180 against everything else, on validation spectrum embeddings
+  given the true structure's embedding, measured against a probe on the physics inputs alone. A probe on the raw
+  embedding can't pass even for a prior-free score, because Enveda-180 chemistry differs and the embedding has to
+  encode chemistry. Predicted gain over physics: S1-A large, S1-P small, S1-PF small. (PF removes the prior from the
+  score, not information from the embedding.)
+- e180 delta split by the truth's maximum Tanimoto to Enveda-180 training structures (generalisation against
+  series proximity).
+- Impossible as registered earlier: a non-Enveda timsTOF read (no such spectra exist in any allowed store).
+Decision rule: ship the arm whose stage-2 read gains on np without an e180 C2 loss beyond the shortcut's share
+(the S1-A minus S1-PF standalone gap on e180-train-like truths). If S1-P passes the shuffle check (|shift| < .1),
+prefer it as the simpler model. A loss for S1-PF would close this objective implementation, not the
+prior-factoring idea; first check whether b underfits (its own validation MRR) and whether s regains the prior
+through cues that b lacks.
+Cost: about 25 GPU-min per arm on invfast's measured path (184 ms replay x 7,182 steps, plus eval), plus about 10
+GPU-min of matched reads (np 4, e180 6) per arm and served variant, so about 105 GPU-min for the three.
