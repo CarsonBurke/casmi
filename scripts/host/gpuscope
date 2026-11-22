@@ -28,8 +28,9 @@ as unseen, so jobs get about 28. The 1.8 GiB never granted absorbs a job outgrow
 checks, since running past the card's memory fails whichever job allocates next, not the one that overreached).
 
 Declare from measurements: `scripts/chain_sf/rss.py` (which snap_submit wraps around every job) prints the scope's
-peak anon and peak VRAM against the declaration. `--mem` is also the scope's MemoryMax (MemoryHigh is 80% of it, so
-declare anon peak plus at least 25%, or the job is throttled before it is killed). An under-declaration takes room
+peak anon and peak VRAM against the declaration. `--mem` is also the scope's MemoryMax; MemoryHigh sits a slack below it
+(`memory_high`: 5%, at least 128 MiB), so a job declared at about 1.25x its anon peak keeps about 19% of headroom
+before the kernel throttles it. An under-declaration takes room
 other jobs were promised; an over-declaration idles the card.
 
 The wait counts against the mlq attempt's `--time-limit` (measured from spawn). So while it waits, gpuscope keeps
@@ -39,8 +40,8 @@ of slack), and on admission sets it to exactly the job's limit plus the wait. Th
 
 The scope: `~/.config/systemd/user/run-.scope.d/10-agents.conf` sets `Slice=agents.slice` on every transient scope
 named `run-*`, which a bare `systemd-run --scope` creates, and a unit drop-in overrides `--slice`. So this names the
-scope `casmi-gpu-<mlq job>-<attempt>`. It gets MemoryMax=--mem, MemoryHigh at 80% of it (page cache from mmapped
-stores is reclaimed before a kill) and no swap. It needs the user bus, which mlq does not pass by default, so
+scope `casmi-gpu-<mlq job>-<attempt>`. It gets MemoryMax=--mem, MemoryHigh a slack below it (page cache from
+mmapped stores is reclaimed before a kill, without throttling a job running at its measured peak) and no swap. It needs the user bus, which mlq does not pass by default, so
 XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS default to the user's. Stdlib only. It execs systemd-run, which execs
 the command, so the pid that holds the ledger entry is the command's (its exit releases the entry), and signals and
 the exit code are the command's.
@@ -96,8 +97,12 @@ def seconds(limit: str) -> float:
 
 
 def memory_high(memory_max: str) -> str:
-    """80% of `memory_max`, in MiB: where the kernel starts reclaiming the scope's page cache."""
-    return f"{int(mib(memory_max) * 0.8)}M"
+    """Where the kernel starts reclaiming (and, past it, throttling) the scope, in MiB: `memory_max` less 5%, at
+    least 128 MiB. A fraction like 80% throttled a job at its measured anon peak under the 1.25x declaration rule
+    (2026-11-22, 22885: 800k memory.high events, 6 min in D state), since 1.25 x 0.8 = 1.0; the cap's purpose is
+    only to drop page cache before a kill."""
+    total = mib(memory_max)
+    return f"{int(total - max(128, 0.05 * total))}M"
 
 
 def unit() -> str:

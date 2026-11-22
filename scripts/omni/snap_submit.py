@@ -45,7 +45,7 @@ while a writer slice compiled beside a 7 GB CPU build.
     wrong for most jobs: at a trainer's 16G no second job fits in the 18 GB budget, and at the median job's 4G it
     kills every trainer (2026-11-21 audit of 123 scoped runs: anon peak median 3.4 GB, p90 7.0, omni trainers
     10.6-12.6; VRAM median 5.8 GiB, trainers 12-16, crosshead benches 24). Declare the predicted peak plus margin
-    (SIZE at least 1.25x the anon peak: MemoryHigh is 80% of it), then the measured one.
+    (SIZE about 1.25x the anon peak: MemoryHigh sits 5% below it), then the measured one.
   - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
   - The job's PATH starts with the venv's bin (`job_path`), so a bare `python` in COMMAND is the venv's.
     A job that needs more memory or workers says so on its own line."""

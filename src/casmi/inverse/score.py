@@ -61,11 +61,12 @@ def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: b
     training library: as `unseen_lib` (SpectrumEncoder.condition_unseen_as). With `own_library`,
     spectra of training libraries keep their library's conditioning instead. Test spectra are conditioned as
     `domain` too (None: the model's `serve_domain`; "": their own domain)."""
-    state = torch.load(ckpt, map_location=device, weights_only=False)
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
     if state["config"]["model"].get("source_prior"):  # it never sees a spectrum, and test libraries are untrained rows
         raise ValueError(f"{ckpt} is a source prior: a training-time offset (`priors`), not a scorer")
-    model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
+    model = InverseModel(InverseConfig(**state["config"]["model"]))
     model.load_state_dict(state["model"])
+    model.to(device)
     if not model.spec.redirectable:  # no library or domain conditioning to redirect: every spectrum as itself
         if unseen_lib != "unknown" or own_library or domain:
             raise ValueError("a physics-conditioned model takes no library or domain conditioning")

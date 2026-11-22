@@ -298,7 +298,7 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
     return shape, bufs
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 @pytest.mark.parametrize(("optimizer", "joint", "fragment_cuts", "fragment_alternatives"),
                          [("muon", False, 0, 0), ("normuon", False, 0, 0), ("normuon", True, 0, 0),
                           ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
@@ -346,7 +346,7 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
     assert all(0 <= v <= n for name, v in zip(names, totals, strict=True) if name.endswith("acc"))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 def test_dropout_masks_change_between_replays(store, deterministic):
     """Captured dropout (and library dropout) draws fresh masks on every replay: at learning rate 0 the
     same batch gives a new gradient each step with dropout, and the same gradient without."""
@@ -550,7 +550,7 @@ def test_peak_dropout_keeps_the_base_peak_and_matches_capacity_sizes():
     assert (sizes < spectrum_sizes(spectra, ids, 32)).any()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 @pytest.mark.parametrize("fragment_cuts", [0, 2])
 def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragment_cuts):
     """`score_candidates` for the joint model (blocks of distinct molecules, per-pair annotations) gives

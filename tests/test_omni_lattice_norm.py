@@ -40,7 +40,7 @@ from casmi.omni.structure import Structure
 
 E = len(ELEMENTS)
 ALL = 1 << 20  # a sample past every toy instance's unseen lattice: the host draws all of it
-CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="the fused kernel runs on CUDA")
+CUDA = pytest.mark.gpu
 BATCHES = ((np.array([0, 2, 1, 3, 5, 5, 2]), np.array([0, 3, 6, 1, 7, 8, 0])),
            (np.array([5, 3, 1, 0, 2, 2]), np.array([8, 2, 4, 0, 6, 7])))
 

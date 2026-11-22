@@ -599,7 +599,7 @@ def rebuild_likelihood(net, out, q, batch, v):
 
 # ------------------------------------------------------------------------------------------------------- GPU
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+needs_cuda = pytest.mark.gpu
 
 
 def on(c: Case, dev) -> Case:
@@ -716,3 +716,13 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
         q = net.query(v, shape, {k: batch[k] for k in ("u_valid", "up_spec", "up_valid")})
         rebuilt, real_spec = rebuild_likelihood(net, out, q, batch, v)
     torch.testing.assert_close(rebuilt[real_spec], out.e.spec_ll.float()[real_spec], rtol=1e-5, atol=1e-3)
+
+
+def test_r_attention_has_no_bias_and_loads_a_checkpoint_that_had_one():
+    """R's pooling logits carry no bias (a per-head constant cancels in each cell's softmax: its gradient is 0);
+    a checkpoint from before, with that inert bias, still loads strictly."""
+    from casmi.omni.readout import Readout
+
+    r = Readout(16, 16, 16, 4)
+    assert r.attn.bias is None
+    r.load_state_dict(r.state_dict() | {"attn.bias": torch.ones(4)})

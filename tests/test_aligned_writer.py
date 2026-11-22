@@ -506,8 +506,7 @@ def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
         assert not torch.allclose(model(tokens, v["formula"], other)[:bucket.queries], logits[:bucket.queries], atol=1e-4)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="CUDA must run through mlq"))])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_cached_steps_reproduce_the_teacher_forced_paths(pack, device):
     c = small_config()
     model = randomised(Writer(c, VOCAB))

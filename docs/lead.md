@@ -46,12 +46,16 @@ Open lines from before the restart are listed in [briefs/2026-11-20/open-lines.m
 - Write decisions down so work does not regress to small changes in the local basin (this file, one.md).
 
 ## Agents (lead session a82831c6, in-process)
-- graph-writer: `src/casmi/one` (trunk, diffusion, graphs); milestone B (w0).
+- graph-writer: `src/casmi/one` (trunk, diffusion, graphs); milestone B (w0). Closed 2026-11-21: its branches
+  (one, pair-fuse, make-fast-opt, make-fast-w, decide, make-fast) are archived to `refs/archive/<branch>`; gen ports
+  what it needs from `refs/archive/one` (the joint-feasible sampler and scorer, S1's training make-fast).
 - forward-one: F on T(G) (branch `forward`); milestones A, A2 (f0 chain, then f1 pooling, E0 vs writer c).
 - novel-trunk: series-held-out hold-out v3 (`data/aligned/holdouts/novel_z.parquet`, sha256 0dd228c5...) and the
   SMILES-writer baseline (21316-21326).
 - make-fast: casmi.one end to end to near the analytic minimum (packed varlen, optimiser fixed cost, compile, loader).
+  Closed with graph-writer (above).
 - one-eval: decision rule, catalogue pi head and harness on branch `decide` (done to milestone; waits on checkpoints).
+  Closed with graph-writer: `refs/archive/decide`.
 
 ## Kaggle
 | ref | what | public |

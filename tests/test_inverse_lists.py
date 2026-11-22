@@ -352,7 +352,6 @@ def test_rival_rounds_belong_to_their_attempt(tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="mining runs the compiled bf16 model on CUDA")
 def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
     """`mine_rivals` (compiled, bf16, loader workers): each structure's rivals are trainable molecules of its mining
     pool, one per metric key and never its own, at most `refresh_keep`, in decreasing retrieval score."""

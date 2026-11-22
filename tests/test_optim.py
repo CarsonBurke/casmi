@@ -3,7 +3,7 @@ import torch
 
 from casmi.optim import Muon, polar_express
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+cuda = pytest.mark.gpu
 
 
 @cuda

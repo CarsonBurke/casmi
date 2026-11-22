@@ -1,0 +1,99 @@
+---
+date: 2026-11-21
+line: invfast
+arm: the-inverse-retrain-path
+status: unknown
+result: unknown
+---
+## 2026-11-21: invfast, the inverse retrain path (agent invfast; code `src/casmi/inverse/{store,collate}.py`, `src/casmi/kernels/fragment_match.py`; scratch `data/tmp/invfast/`)
+
+Status: phase A (data path) implemented and measured once (mlq 22682); not merged. Baseline (lead, common.md "A price is a performance
+claim"): about 30 GPU-min (2,653 GPU-s) per arm, plus 4k CPU-s and a 37.5 GB spool per arm. Main's trainer had no
+staged path.
+
+Phase A replaces the DataLoader's host collation with content-keyed batch stores, built once on the CPU and shared
+by every arm whose batches have the same contents. The device collator assembles each batch on the GPU, byte for
+byte the batch of `InverseShape.collate` (the CPU parity tests in `tests/test_inverse_collate.py`; the Triton fragment
+matcher is bit-exact against numba, ties included). Phase B (step kernels) is separate.
+
+**Predictions, written before the measurement** (S0 of inverse2: inverse-prepared-v2 config, 1,027 steps/epoch):
+- Store build: one-time, about 25-40 CPU-min at 4 workers for S0. S1 reads the same parts (it differs only in
+  domain dropout and the served domain), as do other arms with the same split and sampled kinds. Size about 13 GB:
+  spectra 4.2 GB, formula decoys 7.5 GB (4.4 GB of it fragment masks), the rest small.
+- Per arm: no spool and no per-arm CPU staging.
+- Pipeline wall per step within 5% of the step on resident batches: collation runs on a side stream, two batches
+  in flight, at about 10-20 ms of GPU work against a step of about 300+ ms.
+- Host CPU per step at most about 20 ms: planning, plus host annotation of slots whose formula is not the spectrum's.
+- GPU-s per 1k steps is therefore set by the step itself, about 330-380. Phase A is not expected to cut an arm's
+  GPU-s much below 2,653 if that figure was mostly step time. Its gain is removing the 4k CPU-s and 37.5 GB per arm,
+  and the GPU stalls when the host is loaded. Cutting GPU-s is phase B.
+- Peak GPU memory: the step's peak plus about 13 GB of resident stores. If that exceeds the card,
+  `spectra_on_host` moves 4.2 GB to pinned host memory, the only switch kept by design.
+
+**Measured** (mlq 22682, `python -m casmi.inverse.bench pipeline --set spectra_on_host=true --batches 200`, S0 config,
+log `data/tmp/invfast/bench-s0-pipeline-hostspec.log`; one run, no repeat):
+- Store build: 898 CPU-s scoped (prediction 25-40 CPU-min: under it), 11.7 min wall at 4 workers, 9.8 GB host peak.
+  Size 13.4 GB (prediction about 13: hit): spectra 4.45 GB, mols1 8.0 GB (f_lo 4.36 GB), the rest under 1 GB.
+- Memory: with spectra on the device the run OOMed at CUDA-graph capture (mlq 22676: 14.18 GiB at rest, a train call
+  peaks at 26.2 GiB allocated, 27.2 reserved on a 31.4 GiB card). With `spectra_on_host=true` it fits: peak 22.33 GiB
+  allocated, 23.80 reserved, evaluation capture included. The prediction (step peak plus about 13 GB) was right in
+  kind; it does not fit with device spectra, so `spectra_on_host` must become the default or fragments must move.
+- Step: 183.7 ms replay alone, 184.5 ms with the batch copy (prediction 300+: the step is faster than assumed).
+- Pipeline: 203.9 ms/step wall, 11% over replay (prediction within 5%: miss). 204 GPU-s per 1k steps (prediction
+  330-380: lower, because the step is). An arm of 7 epochs x 1,026 steps is about 1,470 GPU-s of steps, plus
+  evaluation and 44 s of warm-up and capture, against the 2,653 baseline; the arm total is not measured.
+- Host CPU: 147.7 ms/step summed over all threads (prediction at most about 20: large miss, unexplained). Not yet
+  split between planning, host annotation, and driver/sync threads; it is the likely cause of the 20 ms wall gap.
+
+
+**The host-CPU miss: hypothesis and A/B, predictions written before it ran** (mlq 22718, snapshot b16a96065b6e,
+S1-A config, `data/tmp/invfast/profile_job.sh`; log `.snap/logs/invfast-hostcpu.log`):
+- Hypothesis: the 147.7 ms/step is mostly the main thread spinning in the upload ring's `torch.cuda.Event`
+  synchronize, which defaults to non-blocking (a busy wait). Real planning is about 40-60 ms. The upload event now
+  blocks (`blocking=True`).
+- Arms:
+  - collate mode: device ms/batch of collation, for the 11% wall gap;
+  - pipeline with every Event forced to spin (`data/tmp/invfast/spin_bench.py`), the old behaviour;
+  - pipeline as committed, under py-spy (`--nonblocking --threads --idle`), with page faults per step (spectra
+    are now memory-mapped, `spectra_on_host` the default).
+- Predictions:
+  - spin arm: about 140-150 ms/step host CPU;
+  - blocking arm: about 40-60 ms of main-thread CPU, wall unchanged;
+  - collation: 10-20 ms device per batch;
+  - about 0 major faults and a few hundred minor faults per step.
+  If blocking does not cut the CPU figure, the spin hypothesis is wrong.
+- Store rebuilds since (split- and key-dependent parts only):
+  - novel-z splits: mols2 and mols3, 2.6 GB anon;
+  - the spectrum key now digests the adducts' parsed values (red-team finding): 384 worker CPU-s, 9.2 GB anon at 4
+    workers.
+  - The first full build after streaming peaked at 7.7 GB anon against a predicted 5.5 GB. The miss: I left out the
+    workers' RSS (1.1-2.9 GB each).
+
+**Measured** (mlq 22764, the same A/B rerun on snapshot fe577487373b after 22718 failed at startup on a bare python;
+log `.snap/logs/invfast-hostcpu.log`, py-spy raw `data/tmp/invfast/profile/pipeline-block.raw`; one run per arm):
+- collation: 59.3 ms device per batch on the collation stream (prediction 10-20: miss, 3-6x). It overlaps the step.
+- spin arm: 199.5 ms/step wall, 160.3 ms/step host CPU, 160.0 of it on the main thread (prediction 140-150: close).
+  Main-thread wall per step: plan 25.7 ms, collator.plan 29.5, issue 141.1, step 0.4. Replay alone 194.2 ms.
+- blocking arm, under py-spy at 50 Hz: 198.5 ms/step wall, 171.2 ms/step host CPU, 170.6 on the main thread
+  (prediction 40-60: large miss). Main-thread wall: plan 22.0, collator.plan 23.4, issue 149.8. Replay 191.9 ms.
+- Page faults: 23.2 (spin) and 38.2 (blocking) major per step (prediction about 0: miss, though small next to the
+  311 ms and 1,163 faults per batch of unannounced planning).
+- Verdict: the spin hypothesis is wrong. Blocking the upload event did not cut the CPU figure. The pipeline is 2.7-3.4%
+  over replay, so the GPU is close to saturated. What remains is the main thread's 140-150 ms per step inside issue.
+- Where issue spends it: py-spy puts 1,398 of issue's 1,497 main-thread samples, 93%, on one line, the first
+  statement of `DeviceCollator._graphs` (`v["g_kind"][base] = 1`, collate.py:703). It is the first indexed write
+  after the upload and the spectrum, annotation and fingerprint stages. Python frames only, so the C-level wait is
+  not seen. The wall time it takes, about the step minus the host's own work, says the main thread is waiting for
+  the GPU there while burning CPU, not doing work. The upload event, the obvious wait, sits elsewhere and is now
+  blocking. Candidates: a synchronizing op inside the indexed write, a caching-allocator free (cudaFree syncs the
+  device), or a full launch queue (the driver spins whatever the event flags). Diagnostic queued: mlq 22777
+  (`data/tmp/invfast/sync_job.sh`): issue under `torch.cuda.set_sync_debug_mode("warn")`, the allocator's
+  device-free and retry counts, and py-spy with native frames.
+
+**S1-A, phase A's timed arm and merge gate** (mlq 22728 after 22718, snapshot ecc2a3ea57a9; config
+`data/tmp/invfast/s1-a/config.json`: inverse's novel-z S1-A, `select=val_mix_mrr`, EMA selection at epochs 5 and 7):
+- Prediction: about 7.2k steps at 0.19-0.20 s, so about 24 GPU-min of steps plus two EMA evaluations and about 1 min
+  of warm-up, about 27 GPU-min in total.
+- Parity read by inverse: np113 and e180 joint_mean within ±.02 of f844f216's.
+
+

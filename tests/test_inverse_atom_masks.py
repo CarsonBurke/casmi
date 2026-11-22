@@ -44,7 +44,7 @@ def test_malformed_mask_dtypes_and_word_counts_are_rejected():
         unpack_atom_masks(torch.zeros(16, dtype=torch.int64))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for compiled bit decoding')
+@pytest.mark.gpu
 def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     from casmi.cuda_graph import compile_static
 
@@ -69,7 +69,7 @@ def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     assert torch.equal(captured, expected)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for head parity')
+@pytest.mark.gpu
 def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradients():
     import importlib.util
     import sys
