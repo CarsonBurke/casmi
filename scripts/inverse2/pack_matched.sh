@@ -13,7 +13,7 @@ OUT=$ROOT/data/tmp/inverse2_20261121/packs
 mkdir -p $OUT
 pack() {  # roster donors plan part out [extra]
   systemd-run --user --scope --slice=agents.slice -q -p CPUWeight=idle -p MemoryMax=4G -p MemorySwapMax=0 \
-    nice -n 10 env PYTHONPATH=$PREP/runtime/src:$ROOT/.worktrees/bench POLARS_MAX_THREADS=2 OMP_NUM_THREADS=1 \
+    nice -n 19 env PYTHONPATH=$PREP/runtime/src:$ROOT/.worktrees/bench POLARS_MAX_THREADS=2 OMP_NUM_THREADS=1 \
     NUMBA_NUM_THREADS=2 NUMBA_CACHE_DIR=$ROOT/data/tmp/inverse2_20261121/compiler/numba \
     $ROOT/.venv/bin/python "${tool[@]}" pack --data $ROOT/data --roster "$1" --donors "$2" \
     --plan "$3" --part "$4" --recipe $PREP/config.json --workers 2 --out "$5" --compact-cache-reads "${@:6}"
