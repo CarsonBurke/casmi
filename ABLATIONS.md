@@ -27493,6 +27493,21 @@ Lead 80b7508d, kaggle 00ac566f.
 - Host: 127 CPU-s, 2.7 GiB, 7.1 GB disk.
 - LR coverage of truths: np .129 / pub .075 / e180 0 raw; .072 / .022 / 0 gated.
 
+### 2026-11-21 · omni-scale: m1's strict read at fp16 (job 22706), and what precision alone moves
+- **Read:** omni-m1 re-read at fp16 over w1, w1-rest and w1-fix in one process (setup 11 s, graphs and compile 130 s,
+  read 57 s), against omni-kin2-fp16. Integration parquet: data/e2s/omni/integration/omni-m1-fp16.parquet (1.37M
+  rows, 0.04% unscored; omni-kin2 merged the same way reproduces omni-full's omni_total exactly).
+- **W1 top1, m1 minus omni-kin2, best-of-spellings (canonical bound):**
+  - np/C2 −.027 [−.089, +.035] (.000)
+  - np/C3 **−.095 [−.158, −.032]** (−.074 [−.137, −.011])
+  - pub/C2 **+.029 [+.007, +.051]** (+.025)
+  - pub/C3 +.002; e180/C2 −.014; e180/C3 −.018; all +.005 [−.008, +.018]
+- **RR@25:** np/C3 −.079 [−.126, −.033]; pub/C2 +.017 [+.001, +.033]. NP-db member +.019 [+.006, +.032],
+  non-member −.013 [−.025, −.001].
+- **Precision:** at bf16 np/C3 read −.063. From bf16 to fp16, omni-kin2 gains 2 of the 95 np/C3 queries and m1
+  loses 1: np/C3 sits on near-ties, and precision alone is worth about ±.02 there. The m1 np/C3 loss stands and
+  reads larger at fp16; every other stratum moves by .01 or less.
+
 ### 2026-11-21 · omni-scale: what the grad clip clips · zero-GPU audit, and the no-clip arm planned (lead's "compensating patches")
 
 **How the clip works** (`train.py` `_body`). `clip_grad_norm_(params, 1.0)` runs once per parameter set
@@ -27537,6 +27552,11 @@ existing logs.
      folded as window mean and max;
    - the top-5 step norms per window with their step ids, so a spike can be traced to its batch.
    Same graph, a few foreach norms (cost about 0).
+   **Built** (f6c4b0f3): one row a step in the run's grad_norms.f32 (step; per set the norm the clip reads; per
+   module: each S encoder block and Q block on its own, else its path to depth 2, or 3 in S's encoder). The clip is
+   clip_grad_norm_'s ops unchanged, so the step stays KStep's bit for bit. result.json keeps per set its max, its
+   largest ratio to its window's median and its spikes over 5x; grad_norms_summary.json has every module's and the
+   top-5 steps. The (4,) dead parameter is `readout.attn_w`.
 2. Lead decision (2026-11-21): no separate no-clip arm. If the per-step logging of the retrain's first slice shows
    no spikes (no step above 5x its window median), drop the clip in both arms of the retrain and remove it from the
    code. If it shows spikes, trace them to their batches first.
