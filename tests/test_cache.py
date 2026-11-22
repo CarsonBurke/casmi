@@ -287,3 +287,35 @@ def test_add_appends_only_rows_not_held(tmp_path):
     found = dict(cache.found(pl.Series(WORDS[:7])).rows())
     assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
     assert cache.add(WORDS[:2], {"n": np.array([0, 0])}) == 0 and len(cache) == 6
+
+
+def _resident_kib(path) -> int:
+    """This process's resident pages of `path`'s maps (smaps), KiB."""
+    total, ours = 0, False
+    with open("/proc/self/smaps") as smaps:
+        for line in smaps:
+            head = line.split()
+            if "-" in head[0] and ":" not in head[0]:  # a mapping's header
+                ours = head[-1] == str(path)
+            elif ours and head[0] == "Rss:":
+                total += int(head[1])
+    return total
+
+
+def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_path):
+    """A store read at random (`random_access`) is unmapped by `release_random`: its pages leave the process's
+    resident set, a later read still sees the file. A private map is never released, even through a read-only view (its writes would go)."""
+    src, rw = tmp_path / "store.npy", tmp_path / "rw.npy"
+    want = np.arange(1 << 20, dtype=np.int64)  # 8 MiB
+    np.save(src, want)
+    np.save(rw, want)
+    store, private = np.load(src, mmap_mode="r"), np.load(rw, mmap_mode="c")
+    casmi.cache.random_access(store)
+    private[:] = -1
+    view = private[:]
+    view.flags.writeable = False  # read-only array, private map: still never released
+    casmi.cache.random_access(view)
+    assert int(store.sum()) == int(want.sum()) and _resident_kib(src) >= 8 << 10
+    casmi.cache.release_random()
+    assert _resident_kib(src) < 64 and _resident_kib(rw) >= 8 << 10
+    assert np.array_equal(store, want) and (private == -1).all()
