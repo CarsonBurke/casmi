@@ -9,6 +9,7 @@ directory and docs/history. Main at the commit named below still has the code; r
 | retired | last on main | paths | why |
 |---|---|---|---|
 | action evidence | `ed49f405` | `src/casmi/action_evidence/`, `configs/action_evidence/`, `configs/experiments/intensity_views.json`, eleven `scripts/experiments/` scripts (action, rival normalization, intensity views, residual scores), 20 test files | The October 16-17 residual and mechanism results failed broadly ([research](research.md), priority 2). Nothing live imports it. The lineage test moved to `tests/test_data_lineage.py`. |
+| v13 de novo | `e428be64` | `scripts/v13/`, `configs/denovo/`, 26 `src/casmi/denovo/` modules (the alignment study, training, evaluation, benchmark, condition factorial, likelihood diagnostic, spectral connector, serialization oracle, measured supervision, posterior, DiffMS inputs), the two October 16 generation audits in `scripts/experiments/`, 48 test files | The user stopped the v13 line (ABLATIONS, B1 STOP), and its studies are recorded. Kept, because the writer, hardneg and the `scripts/denovo` studies import them: `tokens`, `model`, `fast_decode`, `sample`, `chemistry`, `corpus`, `prepare_hash`. `scripts/denovo_compare/v13_generate.py` stays; it runs only under the frozen B1 source. The `random_smiles` test moved to `tests/test_denovo_tokens.py`. |
 
 ## Current lead recovery, October 28
 
