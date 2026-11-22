@@ -29,9 +29,11 @@ uv pip sync -q --python "$V/bin/python" "${INDEX[@]}" "$FROZEN" >&2
 # cusparselt and nvshmem write the cu12 ones' paths): the sync's uninstall deletes them while the cu12 record stays, so
 # the sync sees nothing to do. Reinstall every package whose recorded files are missing.
 broken=$("$V/bin/python" -I - <<'PY'
-import importlib.metadata as m, pathlib
+import csv, importlib.metadata as m
+# RECORD itself, not `Distribution.files`, which leaves out recorded files that are missing (Python 3.12).
 for d in m.distributions():
-    if any(not pathlib.Path(d.locate_file(f)).exists() for f in d.files or () if f.suffix != ".pyc"):
+    paths = [row[0] for row in csv.reader((d.read_text("RECORD") or "").splitlines()) if row]
+    if any(not d.locate_file(p).exists() for p in paths if not p.endswith(".pyc")):
         print(f"{d.metadata['Name']}=={d.version}")
 PY
 )
