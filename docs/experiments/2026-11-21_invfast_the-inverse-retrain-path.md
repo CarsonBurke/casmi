@@ -146,3 +146,25 @@ adjacent windows) normalises for the card's other load.
   training stays S1-A's. Jobs: b0 22973, b1 22974, S1-P 22975, S1-APF 22976 (held), W2/W8/NC/MP 22977-22980.
 - Known limits, unchanged: the cull-reach guard refuses 8+ evaluations at cull_warmup + cull_patience = 8. If
   keep_best writes best.pt and the job crashes before last.pt is saved, the resume refuses.
+
+## 2026-11-22: b0/b1 fold gate FAILS; S1-APF (23014) cancelled
+- Selected (oof_mix_mrr, best of raw and EMA at epochs 1-3): b0 raw step 1431 at .1922; b1 raw step 1434 at .1973. Both
+  were still rising at epoch 3. fit / val / oof mix MRR: b0 .273 / .264 / .192, b1 .268 / .269 / .197.
+- oof_lib MRR, b0: msdial .611, massbank .478, gnps .448, spectraverse .342, riken .224, mona .193, pluskal_ms2 .187,
+  **enveda-180 .144**. b1: spectraverse .549, msdial .524, gnps .452, massbank .374, riken .348, mona .261,
+  pluskal_ms2 .222, **enveda-180 .140**. val_lib has enveda-180 lowest as well (.149 / .157).
+- Gate (Enveda-180's oof MRR clearly above the other libraries'): it fails, with Enveda-180 the lowest for both priors.
+  By the registered rule S1-APF doesn't run: 23014 is cancelled. The (library, domain) × fingerprint prior predicts
+  Enveda-180's structures less than any other library's. On this read there's no Enveda-specific prior for PF to remove.
+  One thing that limits the read: per-library MRR also depends on each library's candidate sets and structure
+  overlap, which I haven't controlled for.
+- Sources absent from a prior's fit (the lead's question): b_k's source embedding is nn.Embedding at N(0, 1) with no
+  weight decay. I rebuilt the seeded init and found 76 of b0's 96 (library, domain) rows exactly at init, and 77 of
+  b1's. All "unknown" rows are untouched, as is every Enveda-180 domain except timstof. b1 also lacks gnps/itft,
+  which b0 fitted. Even the fitted rows moved only about 2% from init: the library codes are effectively fixed random
+  64-d vectors, and h(m) does the learning. So for a source b_k never saw, b = <random code of the same norm (8.0
+  against 7.5), h(m)>: a random offset of a fitted source's scale, not zero. In S1-PF that would hit training spectra
+  whose (library, domain) is fitted by only one fold (gnps/itft). Board queries are scored by s alone, so b never
+  reaches them. If PF comes back, the unfitted rows should give zero: zero-init the table, or mask unfitted rows to 0.
+- Probe: data/tmp/invfast/prior_unfitted_rows.py (CPU, from the checkpoints). prior_calibration.py was not run: with
+  S1-APF cancelled, its standardisation question is moot.
