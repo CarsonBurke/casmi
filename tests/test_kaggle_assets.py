@@ -709,7 +709,7 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         for i in range(5):
             (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
     for name in builder.FROZEN_W1_UPDATES:
-        path = tmp_path / "src/casmi" / name
+        path = tmp_path / builder.FROZEN_W1_SOURCE / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
     extra = "data/e2s/isomers/fp.npy"
@@ -782,7 +782,7 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
             (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
     _boosters(models / "ranker_s2", ["a", "b"])
     for name in builder.FROZEN_W1_UPDATES:
-        path = tmp_path / "src/casmi" / name
+        path = tmp_path / builder.FROZEN_W1_SOURCE / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
 
@@ -962,6 +962,14 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     git("commit", "-qm", "a runner that fails")
     with pytest.raises(ValueError, match="fails its preflight"):
         builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")
+
+
+def test_the_frozen_w1_updates_are_checked_in_copies(builder):
+    # the build snapshots these, not the live tree's files: the live molgraph.py moved on (device-built pairs)
+    # while the frozen inverse/data.py did not, and an overlay staged from the live tree failed every inverse batch
+    source = builder.ROOT / builder.FROZEN_W1_SOURCE
+    shipped = {str(f.relative_to(source)) for f in source.rglob("*.py")}
+    assert shipped == set(builder.FROZEN_W1_UPDATES)
 
 
 def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):

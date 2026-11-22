@@ -138,6 +138,12 @@ FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
+# Where the frozen W1 copy's updates come from: checked-in copies, not the live tree. They are a49464dd's, the
+# tree the S2o-nbL overlay staged and its e2e passed, plus servefast's worker cap in cache.py (5e02714d). The live
+# tree's molgraph.py moved to device-built graph pairs (f268987a) while the frozen inverse/data.py still collates
+# the host-built ones, so the S2o-nbL-mk and e-m1 overlays, staged later from the live tree, failed every inverse
+# batch on Kaggle (casmi-w1-writer v6: KeyError 'g_bond'). Update a copy here only together with what it serves.
+FROZEN_W1_SOURCE = Path("kaggle/frozen_w1_updates/src/casmi")
 # The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook and its analog call, rank.py's omni and
 # withheld-analog features, analogs.py's withholding), and the features those add to the frozen stage 2's: omni's
 # seven score channels relativised as `casmi.rank.SCORES` are, and the count of the spectra omni read. S2o-nbL also
@@ -517,8 +523,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             snapshot(frozen_w1 / "src", out / "src", exclude=("__pycache__",))
             snapshot(frozen_w1 / "data", out / "data")
             for name in FROZEN_W1_UPDATES:
-                rel = Path("src/casmi") / name
-                snapshot(ROOT / rel, out / rel)
+                snapshot(ROOT / FROZEN_W1_SOURCE / name, out / "src/casmi" / name)
             for rel in data:
                 snapshot(data_root / Path(rel).relative_to("data"), out / rel)
             if packed:
