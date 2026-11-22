@@ -483,3 +483,21 @@ The checks instead, with their tolerances fixed now:
   - v5's T4 rate on the same featuriser, 3,700 rows/s, is what 4 hyperthreaded Kaggle vCPUs give at about half
     this machine's per-core speed. That per-core ratio is inferred, not measured on Kaggle.
   - So there is no free ~3× here. The saving has to come from precomputing the catalogue side (step 1+4).
+
+### 2026-11-22 · tier (b) 23022: passed in 10.5 min of running
+
+- **Result: passed.** Rank parity passed. The submission was written at 620 s, and 628 s ran in all. The wall was
+  4,531 s, of which 3,903 s was waiting inside the old gpuscope ledger while mlq charged the declaration. That was
+  a switchover anomaly, reported to the lead.
+- **Against the predictions:**
+  - running: 9 min [6, 14] predicted, 10.5 min measured;
+  - anon peak: 10 GiB [8.5, 12.5] predicted, 8.0 GiB measured, below the range;
+  - VRAM: 12.9 GiB, uncapped, so not necessarily need.
+- **Where the time went:**
+  - stage 1 and the guided pass: 303 s, on 40 molecules;
+  - stage 2: 168 s, with omni's graph build at 97 s, the same as at 16 molecules;
+  - the writer stage: 99 s. With the warm compile cache its first batches took 3.7 and 2.5 s, against 38.7 and
+    36.5 s cold, so 196 s became 99 s.
+- **Declarations set** in tiered_check.sh: tier (b) 10G host (1.25 × 8.0), and 13 GiB VRAM for (b) and (c).
+- **Next:** cap the e2e at the T4's 15 GiB inside the job and record each stage's VRAM peak, so mlq is declared
+  real use rather than allocator growth.
