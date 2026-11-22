@@ -16,6 +16,7 @@ VRAM (nvidia-smi's per-process memory, summed over its processes, sampled every 
 as `vram_peak_gib`, and both peaks are printed against gpuscope's `--mem` and `--vram` declarations (`declared`).
 """
 import json
+import math
 import os
 import re
 import resource
@@ -129,6 +130,10 @@ if claim.get("mem_gib") and report is not None:
                 f"of it)")
 if claim.get("vram_gib"):
     summary += f", {claim['vram_gib']:g} GiB VRAM (peak {vram[0] / claim['vram_gib']:.0%} of it)"
+if claim.get("vram_gib") and vram[0] > claim["vram_gib"]:
+    # gpuscope admits other jobs against the declaration, so a peak above it eats their room: their OOM, not ours
+    summary += (f"; WARNING: VRAM peak {vram[0]:.1f} GiB exceeds the {claim['vram_gib']:g} declared, which gpuscope "
+                f"admits others against: declare --vram {math.ceil(1.1 * vram[0])} next time")
 if path is not None and high[0]:
     # memory.events `high` counts every reclaim at MemoryHigh, page cache included: a job reading mmapped stores
     # logs many at no cost. It is a throttle only when the job's own memory (anon) nears MemoryHigh, which gpuscope

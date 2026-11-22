@@ -1,0 +1,33 @@
+---
+date: 2026-11-21
+line: kaggle
+arm: the-floor-probe-registered-before-submission-one
+status: legacy
+result: unknown
+parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
+moved_from: ABLATIONS.md line 24603 at b2b89c7b
+---
+### 2026-11-21 · kaggle: the floor probe, registered before submission · one Kaggle submission (lead-approved)
+
+**Built.** A new version of `casmi-writer-c2-insert-probes`, staged from `.worktrees/kaggle-floor` at 8dae0ac with
+`build_assets --writer ... --frozen-writer data/kaggle/casmi-writer-c2-insert --commit-queries 40`. Only `w1.py`
+(with `floored`) and the receipt differ from the version the earlier probes used. The probe dataset is
+`casmi-probe-floored`. The kernel, `data/tmp/kaggle_20261121/kernel-probe-floored` (marvintmb/casmi-w1-writer-probe-floored),
+has the same code as the rows_not_pubchem probe kernel. Probe tests pass (12).
+- Locally, on the converted visible test, the mask keeps 14 of 400 queries (.1%: 19; 1%: 9) and 1 of the commit run's
+  40 molecules. Expected commit log: "probe floored: 1 of 40 queries answered".
+
+**Registered prediction** (the posterior from the two reads, table above): .097 [.028, .189] at phi_floor 0, .197
+[.124, .282] at .25, .494 at 1. Point prediction .10, i.e. no added floor. Below .12 means phi_floor ≲ .1; above .30
+means phi_floor ≳ .4.
+
+**Map to omni-scale's m1-aug mixture.** Assume a board of W1-pub and W1-np in proportion w : 1−w, with no added
+floor. Then score ≈ d × (.0497 + .2121w), with d ≈ .77 for board difficulty, so w ≈ (score − .038)/.163. omni-scale's
+phi is .417w + .073(1−w). For example, a score of .10 gives w .38 and phi .20; .15 gives .68 and .31; .20 gives 1.0
+and .41. With an e180 share e, scale the score by 1/(1−e) first. A score above about .21 needs a floor beyond W1-pub's.
+- Uploaded 2026-11-21 ~21:10 UTC: a new version of casmi-writer-c2-insert-probes and a new dataset,
+  casmi-probe-floored. The first version also carried a stray `__pycache__/w1.cpython-312.pyc`, written by my local
+  import of the staged `w1.py`, and would have failed the kernel's `verify`. It was replaced at once by a clean version
+  (247 files on Kaggle, equal to the staged set). Kernel marvintmb/casmi-w1-writer-probe-floored v1 pushed; commit run
+  queued.
+
