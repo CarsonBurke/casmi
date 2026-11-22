@@ -42,8 +42,8 @@ account.
 
 | job (cpujob name, pid) | what | decides |
 |---|---|---|
-| ranker-np-stack 4158611 (13G; the 16G waiter could never be admitted to the 14 GB pool and blocked the queue, killed) | `W/resume-stack.sh`: guide (2 workers in 12G after an OOM at 6G with 4; predicted peak 7-9 GB), guided evidence (GPU, mlq), fit-guided, fit-no-f, forward (GPU), then shard 0 guard-masked drive | The rankers every panel shard reads. The guard-masked shard 0 is the probe's control. |
-| ranker-blind-analogs (background b105a6x4f) | the blind reference is built (fixed: 680 scans held as copies, 103,082 freed, 3,431 owners released, all asserts pass); its analogue hits for the np dev queries are running | Inputs to the blind shard 0 drive. |
+| ranker-np-stack 1362619 (13G; the 16G waiter could never be admitted to the 14 GB pool and blocked the queue, killed) | `W/resume-stack.sh`: guide (OOM again at 12G with 2 workers, in guard.assess over every seed at once; now chunked over unique drawings, `refit_rank.assess_chunked`, bench tests pass; predicted peak 4-8 GB), guided evidence (GPU, mlq), fit-guided, fit-no-f, forward (GPU), then shard 0 guard-masked drive | The rankers every panel shard reads. The guard-masked shard 0 is the probe's control. |
+| blind analogue hits | done: 37,175 hits over 1,487 queries, as under the guard mask; mean analogue similarity .670 to .683. The reference is built (680 scans held as copies, 103,082 freed, 3,431 owners released, all asserts pass) | Inputs to the blind shard 0 drive. |
 | capacity grid | done: docs/experiments/2026-11-22_ranker_capacity-list-count-grid.md | |
 | C1 read | done: docs/experiments/2026-11-22_ranker_c1-provenance-masks.md | |
 
