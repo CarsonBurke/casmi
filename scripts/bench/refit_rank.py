@@ -297,6 +297,11 @@ def shared_guided_paths(data: Path):
 
     cache = data / "cache" / CACHE.name
     original_graph = graph.graph_cache
+
+    def shared_graph_cache(cache: Path | None = None):
+        """The shared cache by default. A caller's own cache stands: modules first imported here bind this name, and
+        they pass their cache positionally."""
+        return original_graph(data / "cache" if cache is None else cache)
     metric_keys = partial(candidates.metric_keys, cache=cache / "metric_keys_nostereo")
     settings = (
         (pipeline, "DB", data / "db/structures.parquet"),
@@ -306,7 +311,7 @@ def shared_guided_paths(data: Path):
         (candidates, "metric_keys", metric_keys),
         (guided, "morgan_cache", partial(FingerprintCache, cache / f"morgan{MORGAN_RADIUS}-{MORGAN_BITS}",
                                          _morgan_bits_chunk, val_dtype=None)),
-        (graph, "graph_cache", partial(original_graph, cache=data / "cache")),
+        (graph, "graph_cache", shared_graph_cache),
     )
     originals = [(module, name, getattr(module, name)) for module, name, _ in settings]
     try:

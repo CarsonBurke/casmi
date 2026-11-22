@@ -266,3 +266,44 @@ def test_score_stream_checks_physical_order_and_held_out_heads(tmp_path: Path):
     seal(readout.with_columns(pl.col("smiles").reverse()), inv)
     with pytest.raises(ValueError, match="physical"):
         load_scores(scores, roster, rows, donors, {"readout.parquet": READOUT}, fold_map=folds)
+
+
+def test_graph_filters_reads_its_cache_when_first_imported_under_shared_paths(tmp_path: Path,
+                                                                              monkeypatch: pytest.MonkeyPatch):
+    """`CandidateGuard.prepare` imports `refit_rank_graph` lazily, and the guide's first call runs inside
+    `shared_guided_paths`, which binds `graph_cache` to a partial over `cache`. The module must still read the cache
+    it is given."""
+    import importlib
+    import sys
+
+    import scripts.bench
+    from scripts.bench.refit_rank import shared_guided_paths
+
+    monkeypatch.delitem(sys.modules, "scripts.bench.refit_rank_graph")
+    monkeypatch.delattr(scripts.bench, "refit_rank_graph")
+    with shared_guided_paths(tmp_path / "shared"):
+        refit_rank_graph = importlib.import_module("scripts.bench.refit_rank_graph")  # the first import, as the guard's
+
+    class Found(Exception):
+        pass
+
+    def found(graphs, names):
+        raise Found(graphs.root)
+
+    monkeypatch.setattr(refit_rank_graph, "find_drawings", found)
+    rows = pl.DataFrame(schema={"smiles": pl.String, "heavy": pl.String})
+    with pytest.raises(Found) as read:
+        refit_rank_graph.graph_filters(tmp_path / "given", rows, pl.lit(False), pl.lit(False), pl.Series([], dtype=pl.UInt64),
+                                       pl.DataFrame(schema={"smiles": pl.String}), 1)
+    assert Path(read.value.args[0]).is_relative_to(tmp_path / "given")
+
+
+def test_shared_guided_paths_default_the_graph_cache_and_keep_a_given_one(tmp_path: Path):
+    from casmi import molgraph
+    from casmi.structure import graph
+    from scripts.bench.refit_rank import shared_guided_paths
+
+    with shared_guided_paths(tmp_path / "shared"):
+        assert graph.graph_cache().root.is_relative_to(tmp_path / "shared/cache")
+        assert graph.graph_cache(tmp_path / "given").root.is_relative_to(tmp_path / "given")
+        assert molgraph.graph_cache(tmp_path / "given").drawn.root.is_relative_to(tmp_path / "given")
