@@ -29417,6 +29417,87 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
 
+### 2026-11-22 · kaggle: which domain token the served inverse should read hidden spectra under · registered before the read
+
+**Question** (the lead's inverse/kaggle item, after inverse2 7050ba2c): the kernel conditions every test spectrum as its
+own `instrument_type`'s domain (`casmi.data.test_set` → `instrument_domain`), so Enveda's timsTOF spectra get the
+timstof token. Every timsTOF training spectrum is Enveda-180's. The served inverse is W1's `runs/inverse/v3_frag`
+(sha 844936b4; `domain_dropout` none, `serve_domain` own); forward v2 and omni-kin2's trunk read the same token, and the
+library token is "unknown". inverse2's reads were on bench's guarded model, which is not served. Dev pub queries are
+read under their own qtof/orbitrap tokens, so no dev panel reads pub chemistry the way the board serves it (Enveda
+timsTOF spectra under timstof). Only np (250 queries) reads non-e180 chemistry under timstof.
+
+**Run** (`scripts/kaggle/token_rescore.py`): v3_frag over S2o-nbL's 1,371,319 shortlist rows (inverse2's roster),
+under own, qtof, orbitrap, timstof and unknown in one pass. The new `score_joint(domains=...)` shares collation and the
+molecule tower across domains (CUDA parity test in the same job). The lead added "unknown" (497c29d6): an untrained row
+(inverse2 22270), so it reads what "not timstof" alone is worth. The first submission (mlq 22709, snapshot 4a22f4ae,
+four domains) was cancelled before it started and resubmitted with five.
+- Cost: 3.37M (spectrum, candidate) pairs per domain, 16.9M in all. Scaled from the 41.5M-row pool's ~1,300 s, the
+  estimate is 5–7 GPU-min. The minimum is one molecule-tower pass over the shortlist's structures plus 13.5M cross-head
+  pairs.
+- Peak RSS predicted at 6–10 GB (the roster, the blocks and four domains' reductions); cap 16 GB.
+
+**Predictions**:
+- Parity: "own" reproduces the stored stage-2 `inv_mean`/`inv_max` (from `data/eval_v2g/scores/inv_v3_frag.parquet`)
+  to ≤ .02 absolute in every pool. A larger gap means the stored scores came from another conditioning, and nothing
+  below gets read until that is explained.
+- Standalone: `inv_mean` alone ranking each query's shortlist, best-of-spellings RR@25, paired by pool:
+
+  | arm | prediction |
+  |---|---|
+  | np, qtof − own | +.06 [+.02, +.12] |
+  | np, orbitrap − own | +.05 [+.01, +.10] |
+  | e180, qtof − own | −.08 [−.14, −.03] |
+  | pub, timstof − own (the board's condition for pub-like chemistry) | −.04 [−.09, .00] |
+  | np, unknown − own | +.04 [.00, +.10] (v3_mined8x on npx: .253 → .364, ABLATIONS ~9718; part of qtof's gain is qtof-specific) |
+  | e180, unknown − own | −.06 [−.12, −.02] |
+- Integration (lab.py, only if the lead approves the fits): "replace" (timsTOF queries read under qtof) gives np +.015
+  [−.01, +.04] and e180 −.010 [−.025, +.003]. "both" (own and qtof columns) gives np +.015 with e180 ≥ −.005. pub ±.005
+  in each.
+- Decision arithmetic: on the board's mix (e180-like .14 [.08, .23]) and k ≈ .23, a probe is worth spending only if
+  the predicted board delta is ≥ .025.
+
+### 2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
+
+`metric_key` strips stereo before tautomer canonicalisation; the scorer (`scorer_key`) keeps it. Read on bench v3 dev
+(`scripts/kaggle/scorer_key_audit.py` → `data/tmp/kaggle_20261122/scorer_key/report.json`): each query's top 5 distinct
+metric keys under the lab incumbent `inc`@600 (out of fold), each key issued at its best-scored drawing. 18,056
+structures keyed, 4 workers.
+- Split keys: 8 of 13,745 answer keys have shortlist drawings carrying more than one scorer key.
+- Lost hits: 0 of 1,929 truth hits (e180 603, np 218, pub 1,108) have an issued drawing whose scorer key differs from
+  the truth SMILES's. RR lost: 0 in every pool.
+- Scope: the truth drawing is the corpus's. The hidden set's own drawings are unknown, but the split rate (.06% of
+  answer keys) bounds the exposure.
+- **Not material. No change.**
+
+### 2026-11-22 · kaggle: what the NP-seeded (unguided) move edits add to S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
+
+`scripts/kaggle/move_edit_audit.py` → `data/tmp/kaggle_20261122/move_edit/report.json`. Bench v3 dev, the lab incumbent
+`inc`@600 out of fold, scores held fixed. Each query's answers are its distinct metric keys ordered by their best
+remaining drawing, RR@25 best of spellings, paired, by pool × truth NP-database membership.
+- **Which rows are the edits' own.** All 36,155 database-member unguided move products in the shortlist were also
+  returned by retrieval (`data/eval_v2/candidates.parquet`), so dropping the edits doesn't remove them. A first pass that
+  dropped every unguided move row read −.024 [−.034, −.016] on pub/member. It was removing retrieved candidates, which is
+  not what dropping the edits does, so that read is void. The edits' own rows are the move products retrieval didn't
+  return: 6,986,107 of the pool's 41,518,496 (16.8%), and 28,566 of the shortlist's 1,370,803 (2.1%), carrying 14 truths.
+- **Dropping them** (Δ RR, 90% bootstrap, queries worse/better):
+
+  | stratum | n | Δ | worse/better |
+  |---|---|---|---|
+  | e180 / non-member | 1000 | .0000 | 0/0 |
+  | np / member | 153 | +.0001 [.0000, +.0002] | 0/1 |
+  | np / non-member | 97 | .0000 | 0/0 |
+  | pub / member | 897 | +.0009 [.0000, +.0026] | 0/3 |
+  | pub / non-member | 603 | +.0008 [−.0008, +.0026] | 1/12 |
+- **Reading.** At stage 2 the edits' own products are rivals, not answers: none of their 14 truths reaches a top-25 that
+  dropping them would cost. The serving cost is 16.8% of the pool's rows through stage 1 (inverse, library, analogs,
+  ranker: on Kaggle about 6,800 s for 5.6M rows, so roughly 10–19 min of T4 if the share holds there).
+- **Not read.** Stage 1's top-500 refill when the rows leave, and the context features' shift. Both are second order at
+  2.1% of the shortlist, and both are paid for only by a stage-1 refit. Absent truths: these rows are the only
+  database-free supply from unguided moves, and they place no truth.
+- **Proposal to the lead:** drop the unguided move edits from the served pool at the next release that refits stage 1
+  (keep guided moves). Not as a standalone kernel change: stage 1 was fit with them in its pool.
+
 
 ### 2026-11-21 — Reuse forward acquisition templates within a query
 
