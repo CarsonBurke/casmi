@@ -168,3 +168,21 @@ adjacent windows) normalises for the card's other load.
   reaches them. If PF comes back, the unfitted rows should give zero: zero-init the table, or mask unfitted rows to 0.
 - Probe: data/tmp/invfast/prior_unfitted_rows.py (CPU, from the checkpoints). prior_calibration.py was not run: with
   S1-APF cancelled, its standardisation question is moot.
+
+## 2026-11-22: 22975 (S1-P) stalled under memory.high throttling, not a deadlock; resubmitted on b541074be1f3
+- Cause: I declared 6.5G from S1-A's warm-cache anon (5.1 GiB). The snapshot's gpuscope set MemoryHigh at 80% of
+  that, 5.2 GiB, and it counts page cache. A cold compile (S1-P's physics conditioning means new graphs) needs about
+  6 GiB with hot file pages. 22975's scope peaked at 5.36 GiB (anon 3.81, file 1.40) and stayed pinned there.
+  Reproduced in 22991 arm A (cold private cache, 2 compile workers): memory.current 5.65 GB over high 5.58 GB, 2.16M
+  high events, memory pressure "full" at 14.6%. Raising MemoryHigh at runtime let the stalled train-step compile finish
+  within about a minute, and then steps ran at S1-A's rate (188 ms). Cold-compile anon peak 4.79 GiB, scope peak
+  6.2 GiB with cache. The unthrottled cold-compile time is not separable from this run. Warm-cache warm-up and capture
+  takes 11-17 s (22966).
+- Fixes: main's gpuscope (MemoryHigh 5% below the cap), trainers declared at 7G (MP 7.5G), a stall dump in the trainer
+  (CASMI_STALL_DUMP, 600 s under mlq, re-armed at each step and evaluation), and arm A's cold-compiled graphs merged
+  into the shared inductor cache.
+- Resubmitted on snapshot b541074be1f3 (invfast-sel 69c18ccc = S1-A's code plus selection, stall dump, gpuscope fix,
+  blocking sync, reference cull): GPU tests 23012, S1-P 23013, W2/W8/NC/MP 23015-23018 (cull against inverse2-s1-a at
+  .015 from epoch 2).
+- Prediction (S1-P 23013): warm-up and capture at most 90 s (warm cache); first logged line (eval step 955) within
+  8 min of admission; total run about 30 min. No memory.high events beyond the start.
