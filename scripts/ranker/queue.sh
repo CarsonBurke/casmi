@@ -9,7 +9,8 @@
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard), at priority 2 (lead: 3 is for jobs a
 #   decision waits on). gpuscope admits it by its declared host memory and VRAM against the shared budget (main
-#   4274cf3c); mlq's --max-parallel-runs 4 is only the backstop.
+#   4274cf3c); mlq's --max-parallel-runs 8 is only the backstop while mlq runs in count mode (it starts a job only while
+#   total jobs <= N, so 4 waits for the queue to drain to 3); omit it once mlq admits in controlled mode.
 # - Jobs run one at a time: the driver waits for each to end. One driver at a time.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments.
@@ -52,7 +53,7 @@ run() {
     [[ $1 == n-* ]] || cpu "bin-$1" 4G 4 bin "$1" > "$LOGS/$1.bin.log" 2>&1 || { echo "$1: bin failed"; return; }
     local mem=1536M vram=3 limit=$((4 * wall))s
     [[ $1 == n-* ]] && { mem=4608M; vram=8; }
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 4 --time-limit "$limit" \
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 8 --time-limit "$limit" \
       --memory "$mem" --vram "${vram}G" -- \
       "$PWD/scripts/host/gpuscope" --mem "$mem" --vram "$vram" --time-limit "$limit" -- \
       bash -c "nice -n 19 uv run --with $WHEEL python scripts/ranker/lab.py fit $1 > $LOGS/$1.log 2>&1" |
