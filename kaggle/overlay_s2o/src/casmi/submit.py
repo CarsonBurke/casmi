@@ -44,6 +44,7 @@ without an answer, so the probe's score comes from classes 2 and 3 only.
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 import json
 import os
@@ -82,6 +83,25 @@ from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
 FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
+# A token probe's switch, set by the kernel from the overlay header's `inverse_domain`: the domain every query spectrum
+# is read under by the inverse models (`inverse_store`).
+INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
+
+
+def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
+    """The query store the inverse models read: `qstore`, or under `INVERSE_DOMAIN` a view of it whose every spectrum
+    carries that domain's token. Only the inverse reads the view (its stage-1 scores and the cross head's attributions);
+    omni, library matching and the analog search keep each spectrum's own domain."""
+    if not (domain := os.environ.get(INVERSE_DOMAIN)):
+        return qstore
+    from casmi.data.domains import DOMAIN_INDEX
+
+    if domain not in DOMAIN_INDEX:
+        raise ValueError(f"{INVERSE_DOMAIN}={domain!r} names no domain of {sorted(DOMAIN_INDEX)}")
+    view = copy.copy(qstore)
+    view.domain_id = np.full_like(qstore.domain_id, DOMAIN_INDEX[domain])
+    print(f"inverse: every query spectrum read under the {domain} token ({INVERSE_DOMAIN})", flush=True)
+    return view
 
 
 def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
@@ -137,7 +157,7 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
     for name, ckpt in inverse.items():
         model, cfg = load_inverse(ckpt, device, unseen_lib)
         tables.append(named_scores(score_candidates(model, cfg, pool.select("qid", "ik14", "smiles", "formula"), queries,
-                                                    qstore, device, workers=workers), name))
+                                                    inverse_store(qstore), device, workers=workers), name))
         del model
         torch.cuda.empty_cache()
         done(f"inverse scores ({name or 'primary'}: {ckpt.name}), {pool.height} candidates")
@@ -237,8 +257,8 @@ def peak_evidence(need: set[str], sub: pl.DataFrame, queries: pl.DataFrame, qsto
         sources["cross"] = work / "peaks_cross"
         device = torch.device("cuda")
         model, cfg = load_inverse(inverse, device, unseen_lib)
-        score_candidates(model, cfg, sub.select("qid", "ik14", "smiles", "formula"), queries, qstore, device, workers=workers,
-                         peaks=sources["cross"], layout_peaks=max_peaks)
+        score_candidates(model, cfg, sub.select("qid", "ik14", "smiles", "formula"), queries, inverse_store(qstore), device,
+                         workers=workers, peaks=sources["cross"], layout_peaks=max_peaks)
         del model
         torch.cuda.empty_cache()
     if "analogs" in need:

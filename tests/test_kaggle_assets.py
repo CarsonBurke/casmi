@@ -70,6 +70,77 @@ def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp
         builder.stage_entropy_reference(reference, tmp_path / "bad-payload", base, overlay)
 
 
+NATIVE_ANALOGS = """\"\"\"Analogs.\"\"\"
+import numpy as np
+
+TOL_DA = 0.01
+
+
+def build_index(store):
+    return np.sort(store)
+
+
+def _feature_chunk(x):
+    return x
+
+
+def analog_features(x):
+    return _feature_chunk(x)
+"""
+WITHHOLDING = NATIVE_ANALOGS.replace("import numpy as np", "import numpy as np\nfrom os import fspath").replace(
+    "    return _feature_chunk(x)", "    return _feature_chunk(own_keys(x))") + """
+
+def own_keys(x):
+    return fspath(x)
+"""
+
+
+def test_a_served_analogs_differing_only_on_the_feature_side_is_search_equivalent(builder):
+    assert builder.search_equivalent(NATIVE_ANALOGS, WITHHOLDING) == ["analog_features", "fspath", "own_keys"]
+    for bad in (NATIVE_ANALOGS.replace("np.sort(store)", "store"),  # the index build
+                NATIVE_ANALOGS.replace("TOL_DA = 0.01", "TOL_DA = 0.02"),  # what the search reads
+                NATIVE_ANALOGS + "\nfrom os import path as build_index\n",  # an import rebinding the build
+                NATIVE_ANALOGS + "\nnp = None\n",  # a definition rebinding an import
+                NATIVE_ANALOGS.replace("import numpy as np\n", ""),  # an import the rest reads, gone
+                NATIVE_ANALOGS + "\nprint(TOL_DA)\n"):  # any other top-level statement
+        with pytest.raises(ValueError, match="beyond the feature side"):
+            builder.search_equivalent(NATIVE_ANALOGS, bad)
+
+
+def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_source(builder, tmp_path):
+    base = staged_base(builder, tmp_path / "base", [])
+    frozen, overlay = tmp_path / "frozen", tmp_path / "overlay"
+    for tree, analogs in ((frozen, NATIVE_ANALOGS), (overlay, WITHHOLDING)):
+        (tree / "src/casmi").mkdir(parents=True)
+        (tree / "src/casmi/analogs.py").write_text(analogs)
+        (tree / "src/casmi/spectra.py").write_text("frozen corpus")
+    mount = tmp_path / "h1/runtime/mount.json"
+    mount.parent.mkdir(parents=True)
+    mount.write_text(json.dumps({"assets_manifest": builder.file_digest(base / builder.RELEASE), "native_source": {
+        f"casmi/{n}": builder.file_digest(frozen / "src/casmi" / n) for n in ("analogs.py", "spectra.py")}}))
+    reference = mount.parent.parent / "entropy_reference"
+    reference.mkdir()
+    (reference / "usable.sha256").write_text("mask digest")
+    (reference / "complete.json").write_text(json.dumps({
+        "phase": "entropy_reference", "inputs": {"runtime/mount.json": builder.file_digest(mount)},
+        "outputs": {"usable.sha256": builder.file_digest(reference / "usable.sha256")}}))
+
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "unbound", base, overlay)  # no frozen tree to read
+    binding = builder.stage_entropy_reference(reference, tmp_path / "staged", base, overlay, frozen)
+    assert binding["search_equivalent"]["casmi/analogs.py"] == {
+        "native_sha256": builder.file_digest(frozen / "src/casmi/analogs.py")["sha256"],
+        "served_sha256": builder.file_digest(overlay / "src/casmi/analogs.py")["sha256"],
+        "differs_in": ["analog_features", "fspath", "own_keys"]}
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING.replace("np.sort(store)", "store"))
+    with pytest.raises(ValueError, match="beyond the feature side"):
+        builder.stage_entropy_reference(reference, tmp_path / "search-changed", base, overlay, frozen)
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING)
+    (overlay / "src/casmi/spectra.py").write_text("changed")  # the spectrum reader has no such allowance
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "reader-changed", base, overlay, frozen)
+
+
 def test_failed_stage_preserves_release_and_success_preserves_backup(builder, tmp_path):
     release = tmp_path / "release"
     builder.publish(release, lambda target: (target / "model").write_text("old"))
@@ -541,6 +612,15 @@ def test_a_probe_dataset_names_one_of_the_entry_points_probes(builder, tmp_path)
     assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-probe.json"}
     with pytest.raises(ValueError, match="unknown probe"):
         builder.stage_probe("probe-x", "np_tail", data_root=tmp_path)
+
+
+def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_path):
+    builder.stage_token_probe("token-qtof", "qtof", data_root=tmp_path)
+    release = tmp_path / "kaggle/token-qtof"
+    assert json.loads((release / "casmi-token-probe.json").read_text()) == {"inverse_domain": "qtof"}  # the kernel's name
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-token-probe.json"}
+    with pytest.raises(ValueError, match="unknown domain"):
+        builder.stage_token_probe("token-x", "tof", data_root=tmp_path)
 
 
 def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):

@@ -94,7 +94,7 @@ def tree(tmp_path_factory) -> Path:
 def run(tree: Path, body: str) -> subprocess.CompletedProcess:
     code = textwrap.dedent(body)
     return subprocess.run([PY, "-c", code], cwd=tree, capture_output=True, text=True,
-                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin"})
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2"})
 
 
 def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
@@ -277,3 +277,82 @@ def test_without_an_omni_release_stage_2_is_the_frozen_one(tree):
     assert done.stdout.strip() == "None"
     frozen = (FROZEN / "casmi/submit.py").read_text()
     assert "args.omni if args.omni.exists() else None" not in frozen
+
+
+def test_predict_by_query_chunks_is_the_whole_tables_score_bit_for_bit(tree, tmp_path):
+    done = run(tree, f"""
+        import lightgbm as lgb
+        import numpy as np
+        import polars as pl
+        from casmi import rank
+
+        rng = np.random.default_rng(0)
+        sizes = rng.integers(1, 40, 60)
+        qid = np.repeat(np.arange(60), sizes)
+        n = len(qid)
+        cands = pl.DataFrame({{"qid": qid, "ik14": [f"K{{i}}" for i in range(n)],
+                              "formula": rng.choice(["C2", "C3", "C4"], n), "mono": 30 + rng.random(n),
+                              "query_mass": np.full(n, 30.0), "pc_literature": rng.integers(0, 9, n),
+                              "pc_patents": rng.integers(0, 9, n), "pc_synonyms": rng.integers(0, 9, n),
+                              "in_pubchem": rng.random(n) < .5, "in_coconut": rng.random(n) < .5,
+                              "in_lotus": rng.random(n) < .5, "in_library": rng.random(n) < .1,
+                              "inv_mean": rng.normal(size=n), "omni_total": rng.normal(size=n)}})
+        x, names = rank.features(cands)
+        label = (rng.random(n) < .1).astype(int)
+        booster = lgb.train({{"objective": "lambdarank", "verbose": -1, "min_data_in_leaf": 2}},
+                            lgb.Dataset(x.select(names).to_numpy(), label, group=sizes, feature_name=names), 20)
+        models = __import__("pathlib").Path("{tmp_path}")
+        booster.save_model(models / "fold0.txt")
+        booster.save_model(models / "fold1.txt")
+        whole = rank.predict(models, cands, chunk_rows=n)
+        assert rank.query_chunks(cands["qid"], n) == [(0, n)]
+        assert np.unique(whole).size > 50  # the features (query-relative ones included) move the score
+        for rows in (1, 7, 40, 100, 333):
+            spans = rank.query_chunks(cands["qid"], rows)
+            assert spans[0][0] == 0 and spans[-1][1] == n and all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+            assert all(cands["qid"][e - 1] != cands["qid"][e] for _, e in spans[:-1])  # whole queries only
+            assert all(e - s <= rows or cands["qid"][s] == cands["qid"][e - 1] for s, e in spans)
+            assert np.array_equal(rank.predict(models, cands, chunk_rows=rows), whole), rows
+        # a query whose rows are not contiguous: no chunking keeps it whole, so the table is one span
+        shuffled = pl.concat([cands, cands.head(1)])
+        assert rank.query_chunks(shuffled["qid"], 7) == [(0, shuffled.height)]
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_the_inverse_alone_reads_a_token_probes_domain(tree):
+    done = run(tree, """
+        import ast, os
+        import numpy as np
+        from casmi import submit
+        from casmi.data.domains import DOMAIN_INDEX
+        from casmi.spectra import SpectrumStore
+
+        store = SpectrumStore.__new__(SpectrumStore)
+        store.domain_id = np.array([0, 1, 2, 0], np.int8)
+        store.mol_id = np.arange(4)
+        assert submit.inverse_store(store) is store
+        os.environ[submit.INVERSE_DOMAIN] = "qtof"
+        view = submit.inverse_store(store)
+        assert view is not store and view.mol_id is store.mol_id
+        assert view.domain_id.dtype == np.int8 and (view.domain_id == DOMAIN_INDEX["qtof"]).all()
+        assert store.domain_id.tolist() == [0, 1, 2, 0]
+        os.environ[submit.INVERSE_DOMAIN] = "tof"
+        try:
+            submit.inverse_store(store)
+            raise AssertionError("an unknown domain must fail")
+        except ValueError:
+            pass
+        # Every inverse scoring call reads the view; nothing else calls inverse_store.
+        tree = ast.parse(open(submit.__file__).read())
+        calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
+        scored = [c for c in calls if c.func.id == "score_candidates"]
+        assert len(scored) == 2 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+            [ast.unparse(c) for c in scored]
+        assert sum(c.func.id == "inverse_store" for c in calls) == 2
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")

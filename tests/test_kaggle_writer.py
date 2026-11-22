@@ -254,6 +254,17 @@ def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstra
         bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": pin}, overlay, assets)
 
 
+def test_a_token_probe_sets_the_inverse_domain_on_an_s2o_overlay_only(bootstrap, tmp_path):
+    assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"  # the name build_assets stages
+    s2o = {"mode": "ranker", "stage2_omni": {}}
+    assert bootstrap.inverse_domain_env(None, s2o) == {}
+    marker = tmp_path / bootstrap.TOKEN_PROBE
+    marker.write_text(json.dumps({"inverse_domain": "qtof"}))
+    assert bootstrap.inverse_domain_env(marker, s2o) == {"CASMI_INVERSE_DOMAIN": "qtof"}
+    with pytest.raises(ValueError, match="needs an S2o overlay"):
+        bootstrap.inverse_domain_env(marker, {"mode": "ranker"})
+
+
 @pytest.mark.parametrize("compiler_mode", ["none", "restore", "export"])
 def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, monkeypatch, compiler_mode):
     for bundle, marker in (
@@ -352,6 +363,32 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
     bootstrap.main()
     entry = calls[-1][:calls[-1].index("--")]
     assert entry[entry.index("--probe") + 1] == "top1"
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_a_token_probe_dataset_reaches_the_served_submit_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
+    for bundle, marker, content in (("competition", "test.parquet", {}), ("assets", "casmi-assets.json", {}),
+                                    ("overlay", "casmi-overlay.json", {"mode": "ranker", "stage2_omni": {}}),
+                                    ("writer", "casmi-writer.json", {"arguments": {}}),
+                                    ("token", bootstrap.TOKEN_PROBE, {"inverse_domain": "qtof"}),
+                                    *((("check", "casmi-ranked.json", {}),) if check else ())):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs)))
+    if check:
+        with pytest.raises(ValueError, match="writes none"):
+            bootstrap.main()
+        return
+    bootstrap.main()
+    args, kwargs = calls[-1]
+    assert "--probe" not in args and kwargs["env"]["CASMI_INVERSE_DOMAIN"] == "qtof"
+    assert all("CASMI_INVERSE_DOMAIN" not in kw.get("env", {}) for _, kw in calls[:-1])
 
 
 @pytest.mark.parametrize("case", ["passes", "fails", "overruns", "rerun", "late", "unverified"])

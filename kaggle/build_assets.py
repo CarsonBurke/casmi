@@ -85,6 +85,7 @@ torch when attached, so serving runs the torch dev measured; scripts/kaggle/pref
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import io
 import json
@@ -107,6 +108,7 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from casmi.cache import locked
 from casmi.data import curated as curated_db
+from casmi.data.domains import DOMAINS
 from casmi.data.library import STORE_FILES
 from casmi.inverse.catalogue import FORMAT as INVERSE_CATALOGUE_FORMAT
 from casmi.inverse.catalogue import MANIFEST as INVERSE_CATALOGUE_MANIFEST
@@ -374,8 +376,48 @@ def require_data(roots: list[Path]) -> None:
             raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
 
 
-def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path) -> dict:
-    """Stage the signed native-equivalent index for the released reference corpus."""
+# What of `casmi/analogs.py` the analog index does not depend on: the candidate features computed from the analogs a
+# search returned. A served analogs.py may differ from the one an index was built under only there (and by new
+# definitions and imports none of the rest reads), as S2o-nbL's withholding does (`search_equivalent`).
+ANALOG_FEATURE_SIDE = frozenset({"_feature_chunk", "analog_features"})
+
+
+def _top_level(tree: ast.Module) -> tuple[dict[str, str], set[str], list[str]]:
+    """A module's top-level definitions and assignments by name (as AST dumps), the names its imports bind, and
+    every other top-level statement (a docstring included), in order."""
+    named, imported, rest = {}, set(), []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            named[node.name] = ast.dump(node)
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                named[ast.unparse(t)] = ast.dump(node)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and node is tree.body[0]):
+            rest.append(ast.dump(node))
+    return named, imported, rest
+
+
+def search_equivalent(native: str, served: str) -> list[str]:
+    """The definitions in which `served` (an analogs.py) differs from `native`, the one an index was built under,
+    when it differs only in `ANALOG_FEATURE_SIDE` and in additions: every other definition, assignment and top-level
+    statement of `native` is the same AST in `served`, and nothing `served` adds (a definition, an imported name)
+    rebinds a name `native` had. Raises otherwise."""
+    (n_named, n_imported, n_rest), (s_named, s_imported, s_rest) = (_top_level(ast.parse(t)) for t in (native, served))
+    changed = sorted(k for k in n_named if s_named.get(k) != n_named[k])
+    added = sorted((set(s_named) | s_imported) - set(n_named) - n_imported)
+    rebinds = (s_imported & set(n_named)) | ((set(s_named) - set(n_named)) & n_imported)
+    if set(changed) - ANALOG_FEATURE_SIDE or not n_imported <= s_imported or n_rest != s_rest or rebinds:
+        raise ValueError(f"served analogs.py differs from the index's beyond the feature side: changed {changed}")
+    return [*changed, *added]
+
+
+def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path,
+                            frozen_w1: Path | None = None) -> dict:
+    """Stage the signed native-equivalent index for the released reference corpus. The staged tree's spectrum
+    reader must be the one the index was built under; its analogs.py too, or else the frozen W1 tree's must be and
+    the staged one only differ from it on the feature side (`search_equivalent`, recorded in the binding)."""
     marker = reference / "complete.json"
     recorded_marker = file_digest(marker)
     receipt = json.loads(marker.read_text())
@@ -384,9 +426,17 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
         raise ValueError("entropy projection does not match its native runtime receipt")
     runtime = json.loads(mount.read_text())
     assets = file_digest(base / RELEASE)
-    sources = ("casmi/analogs.py", "casmi/spectra.py")
+    pinned = runtime["native_source"]
+    equivalent = {}
+    analogs = staged_w1 / "src/casmi/analogs.py"
+    if (frozen_w1 is not None and file_digest(analogs) != pinned["casmi/analogs.py"]
+            and file_digest(frozen_w1 / "src/casmi/analogs.py") == pinned["casmi/analogs.py"]):
+        equivalent["casmi/analogs.py"] = {
+            "native_sha256": pinned["casmi/analogs.py"]["sha256"], "served_sha256": file_digest(analogs)["sha256"],
+            "differs_in": search_equivalent((frozen_w1 / "src/casmi/analogs.py").read_text(), analogs.read_text())}
     if (assets != runtime["assets_manifest"]
-            or any(file_digest(staged_w1 / "src" / name) != runtime["native_source"][name] for name in sources)
+            or any(file_digest(staged_w1 / "src" / name) != pinned[name]
+                   for name in ("casmi/analogs.py", "casmi/spectra.py") if name not in equivalent)
             or (staged_w1 / "data/corpus/spectra_store").exists()):
         raise ValueError("entropy projection belongs to another frozen reference corpus or search implementation")
     snapshot(reference, target)
@@ -396,7 +446,8 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
              if p.is_file() and p != target / "complete.json"}
     if files != receipt["outputs"]:
         raise ValueError("entropy projection payload differs from its receipt")
-    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"]}
+    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"],
+            **({"search_equivalent": equivalent} if equivalent else {})}
 
 
 def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Path | None, forward: Path | None,
@@ -477,10 +528,12 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
-            if entropy_reference is not None:
-                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
             if s2o is not None:
                 header["stage2_omni"] = stage_s2o(out, s2o, omni)
+            # After S2o's patch: the index must match the analogs.py the run serves, not the one the patch replaced.
+            if entropy_reference is not None:
+                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base,
+                                                                      out, frozen_w1)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -826,6 +879,21 @@ def stage_probe(slug: str, probe: str, data_root: Path | None = None) -> None:
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
+def stage_token_probe(slug: str, domain: str, data_root: Path | None = None) -> None:
+    """Stage token probe dataset `slug`: `casmi-token-probe.json` naming the domain whose token the kernel has the
+    inverse models read every test spectrum under (`casmi_w1_writer.inverse_domain_env`), beside an unchanged release."""
+    if domain not in DOMAINS:
+        raise ValueError(f"unknown domain {domain!r}")
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("token probe slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / "casmi-token-probe.json", {"inverse_domain": domain})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
 # The Kaggle image a release serves on (kaggle/writer/kernel-metadata.json's): CPython 3.12 on x86_64, glibc 2.35, and
 # a CUDA 13.0 driver (580.178, read by a T4 run on it, 2026-11-22: ABLATIONS "e2e 22746").
 RUNTIME = "casmi-torch.json"
@@ -954,6 +1022,8 @@ def main() -> None:
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
+    ap.add_argument("--token-probe", metavar="SLUG", help="stage a token probe dataset (with --inverse-domain)")
+    ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
@@ -974,6 +1044,8 @@ def main() -> None:
         ap.error("--entropy-reference requires --frozen-w1")
     if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
         ap.error("--s2o and --omni go together and require --frozen-w1")
+    if (args.token_probe is None) != (args.inverse_domain is None):
+        ap.error("--token-probe and --inverse-domain go together")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
     if (args.probe is None) != (args.probe_release is None):
@@ -983,8 +1055,8 @@ def main() -> None:
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
-                                           or args.runtime):
-        ap.error("--data-root requires --overlay, --writer, --probe-release, --qualification or --runtime")
+                                           or args.runtime or args.token_probe):
+        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --qualification or --runtime")
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:
             ap.error("a runtime dataset is staged on its own")
@@ -1000,6 +1072,11 @@ def main() -> None:
         return
     if args.probe_release:
         stage_probe(args.probe_release, args.probe, data_root=args.data_root)
+        return
+    if args.token_probe:
+        if args.writer or args.overlay:
+            ap.error("a token probe dataset is staged on its own")
+        stage_token_probe(args.token_probe, args.inverse_domain, data_root=args.data_root)
         return
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):

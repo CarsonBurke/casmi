@@ -103,6 +103,7 @@ NP_DB = {"in_coconut": False, "in_lotus": False, "np_likeness": None, "coconut_o
          "generated": False, "n_routes": 0, "edit_kind": None, "edit_name": None,
          "seed_np_likeness": None, "seed_organisms": None, "seed_literature": None}
 NON_NP_QID = 1 << 24  # added to a query's qid for its cleared training copy
+PREDICT_CHUNK_ROWS = 1 << 19  # rows `predict` builds features for at once (whole queries)
 
 
 def known() -> pl.Expr:
@@ -475,17 +476,41 @@ def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
         b.save_model(out / f"fold{i}.txt")
 
 
-def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
+def query_chunks(qid: pl.Series, rows: int) -> list[tuple[int, int]]:
+    """[start, end) spans of `qid` (each query's rows contiguous, as a pool's are) of whole queries and at most
+    `rows` rows each, but for a query longer than that, which is a span alone; one span if a query's rows are not
+    contiguous, which no chunking can keep whole."""
+    runs = qid.rle()
+    if len(runs) != qid.n_unique():
+        return [(0, len(qid))]
+    spans, start, end = [], 0, 0
+    for n in runs.struct.field("len").to_list():
+        if end > start and end + n - start > rows:
+            spans.append((start, end))
+            start = end
+        end += n
+    return [*spans, (start, end)] if end > start else spans
+
+
+def predict(model_dir: Path, cands: pl.DataFrame, chunk_rows: int = PREDICT_CHUNK_ROWS) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
-    eval queries; averaging them is a bagged ensemble)."""
+    eval queries; averaging them is a bagged ensemble).
+
+    The features are built and scored `chunk_rows` rows of whole queries at a time (`query_chunks`): every feature
+    is the row's own or relative to its query (or query and formula), and each booster scores a row on its own, so
+    the result is the whole table's, bit for bit, while the feature frame and its float matrix are a chunk's, not
+    the pool's (at Kaggle's 400 queries, 2 x 3.1 GB at stage 1)."""
     boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
     assert boosters, f"no boosters in {model_dir}"
-    x, names = features(cands)
     expected = boosters[0].feature_name()
-    missing = set(expected) - set(names)
-    assert not missing, f"features missing at test time: {sorted(missing)}"
-    m = x.select(expected).to_numpy()
-    return np.mean([b.predict(m) for b in boosters], 0)
+    out = np.empty(cands.height)
+    for start, end in query_chunks(cands["qid"], chunk_rows):
+        x, names = features(cands.slice(start, end - start))
+        missing = set(expected) - set(names)
+        assert not missing, f"features missing at test time: {sorted(missing)}"
+        m = x.select(expected).to_numpy()
+        out[start:end] = np.mean([b.predict(m) for b in boosters], 0)
+    return out
 
 
 def importance(boosters: list[lgb.Booster]) -> pl.DataFrame:

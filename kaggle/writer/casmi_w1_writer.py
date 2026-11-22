@@ -19,6 +19,8 @@ and every scoring rerun, is answered whole.
 
 A probe dataset (`casmi-probe.json`: `{"probe": NAME}`; `kaggle/build_assets.py --probe-release`) makes the run a
 leaderboard probe: its answers are cut as `w1.py --probe NAME` describes, on the commit run and the scoring rerun alike.
+A token probe dataset (`casmi-token-probe.json`: `{"inverse_domain": D}`; `kaggle/build_assets.py --token-probe`)
+beside an unchanged release has its inverse models read every test spectrum under domain D's token instead of its own.
 
 A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
@@ -58,6 +60,7 @@ LIMIT_S = 9 * 3600  # Kaggle's run limit
 QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
 RUNTIME = "casmi-torch.json"  # the torch runtime dataset (kaggle/build_assets.py --runtime)
+TOKEN_PROBE = "casmi-token-probe.json"  # a token probe's switch (kaggle/build_assets.py --token-probe)
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
 import ctypes, importlib.metadata, json, sys, time
@@ -151,6 +154,19 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def inverse_domain_env(marker: Path | None, header: dict) -> dict[str, str]:
+    """A token probe (`TOKEN_PROBE`: `{"inverse_domain": D}`) has the served submit.py read every test spectrum under
+    domain D's token, in the inverse models only (`casmi.submit.INVERSE_DOMAIN`). Only S2o's submit.py reads the switch,
+    so an overlay without S2o (`stage2_omni` in its header) refuses one rather than run the release unprobed."""
+    if marker is None:
+        return {}
+    domain = json.loads(marker.read_text())["inverse_domain"]
+    if "stage2_omni" not in header:
+        raise ValueError("a token probe needs an S2o overlay, whose submit.py reads the inverse domain")
+    print(f"token probe: the inverse reads every test spectrum as {domain}", flush=True)
+    return {"CASMI_INVERSE_DOMAIN": domain}
 
 
 def install_runtime() -> None:
@@ -268,7 +284,8 @@ def main() -> None:
     archive = find("casmi-writer-compiler.json", required=False)
     marker = find("casmi-probe.json", required=False)
     probe = None if marker is None else json.loads(marker.read_text())["probe"]
-    if probe is not None and check is not None:
+    token = find(TOKEN_PROBE, required=False)
+    if (probe is not None or token is not None) and check is not None:
         raise ValueError("a probe cuts a submission; a writer-stage check writes none")
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
@@ -336,7 +353,7 @@ def main() -> None:
         "--workers", workers, *([] if probe is None else ["--probe", probe]),
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
-        extra_env=inverse_catalogue_env(w1_header, overlay, assets))
+        extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **inverse_domain_env(token, w1_header)})
     stamp("submission written")
     if (report := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only; dev had no others
         stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report.read_text()), 'spectra_unknown_adduct'))}")
