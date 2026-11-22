@@ -3,7 +3,7 @@
     rss.py LABEL OUT.jsonl -- CMD...
 
 The totals are the command's cgroup's (`casmi.usage.Scope`), so they count every process it starts, pool workers
-included. A command that begins with `systemd-run --scope` (the memory cap) runs in the transient scope it makes for
+included. A command that begins with `systemd-run --scope` or `scripts/host/gpuscope` (the memory cap) runs in the transient scope it makes for
 itself: that scope is watched from the moment the command moves into it, and its last sample stands once it has
 gone (up to `INTERVAL` seconds stale). Any other command shares this wrapper's cgroup (under mlq without
 `systemd-run`, mlqd's: `dedicated` false, the totals are other jobs' too). `largest_waited_rss_gb` is the largest
@@ -29,12 +29,19 @@ def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
     """The scope `systemd-run --scope` moved the command into, or None if it is not such a command or did not leave
     this cgroup in time (then this cgroup is measured)."""
     mine = cgroup()
-    if os.path.basename(cmd[0]) != "systemd-run" or "--scope" not in cmd or mine is None:
+    scoped = os.path.basename(cmd[0]) == "gpuscope" or (os.path.basename(cmd[0]) == "systemd-run" and "--scope" in cmd)
+    if not scoped or mine is None:
         return None
     deadline = time.monotonic() + MOVE_WAIT_S
     while child.poll() is None and time.monotonic() < deadline:
         path = cgroup(child.pid)
         if path is not None and path != mine:
+            wanted = next((a.split("=", 1)[1] for a in cmd if a.startswith("--slice=")), None)
+            if os.path.basename(cmd[0]) == "gpuscope":
+                wanted = "mlq-jobs.slice"
+            if wanted and wanted not in path.parts:
+                print(f"[rss] WARNING: asked for {wanted} but the scope runs in {path}: its memory cap does not apply",
+                      flush=True)
             return path
         time.sleep(0.01)
     print(f"[rss] the command did not leave this cgroup within {MOVE_WAIT_S:.0f} s: measuring this one", flush=True)

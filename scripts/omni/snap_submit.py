@@ -177,15 +177,6 @@ def prune() -> list[str]:
     return gone
 
 
-def memory_high(memory_max: str) -> str:
-    """80% of a `--memory-max` size (24G, 6000M or bytes), in MiB: where the kernel starts reclaiming the scope's page
-    cache (mmapped stores read through), so cache never pushes the job into its hard cap."""
-    scale = {"K": 2**-10, "M": 1, "G": 2**10, "T": 2**20}
-    unit = memory_max[-1].upper()
-    mib = float(memory_max[:-1]) * scale[unit] if unit in scale else float(memory_max) / 2**20
-    return f"{int(mib * 0.8)}M"
-
-
 def submit(argv: list[str]) -> None:
     name, limit, rest = argv[0], argv[1], argv[2:]
     split = rest.index("--")
@@ -221,10 +212,10 @@ def submit(argv: list[str]) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
     cache = compiler_cache()
-    # mlq-jobs.slice (scripts/host/mlq-jobs.slice) caps all GPU jobs' host memory together; without --slice the scope
-    # would leave mlqd.service for the uncapped app.slice. MemoryHigh below the cap reclaims page cache before a kill.
-    scope = ["systemd-run", "--user", "--scope", "--quiet", "--slice=mlq-jobs.slice", "-p", f"MemoryMax={memory_max}",
-             "-p", f"MemoryHigh={memory_high(memory_max)}", "-p", "MemorySwapMax=0"]
+    # scripts/host/gpuscope puts the command in its own scope in mlq-jobs.slice (which caps all GPU jobs' host memory
+    # together), named so the host's run-*.scope drop-in can't move it to agents.slice; MemoryHigh reclaims page cache
+    # before a kill.
+    scope = [str(snap / "scripts/host/gpuscope"), "--mem", memory_max, "--"]
     run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
