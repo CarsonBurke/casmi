@@ -13,8 +13,8 @@ starts (they inherit the environment):
   sees another's rows: every cache path any module derives (constants, defaults, subprocesses') goes through it.
   The path is the same in every test, so after each test the memoised readers keyed by it are dropped (functions
   under `functools.cache` taking a `Path`; entries of module-level dicts keyed by a path under it), and a subprocess
-  still running after its test is listed: it would write into the next test's directory. Before the first test
-  (module and session fixtures) the link names a session directory; what a module fixture writes there is not seen
+  still running after its test is listed: it would write into the session directory. Outside tests (module and
+  session fixtures) the link names a session directory; what a module fixture writes there through it is not seen
   by its tests, which each get an empty one.
 
 Per test, the call phase's CPU time (all threads, waited-for subprocesses and forkserver workers) outside imports
@@ -185,17 +185,24 @@ def _takes_path(f) -> bool:
         return False
 
 
-@pytest.fixture(autouse=True)
-def _private_caches(request):
-    """Point the cache link at a fresh directory for this test, and remove it after (module docstring)."""
-    target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
-    link = _CACHES / f".{target.name}"
-    link.symlink_to(target)
-    if _CACHE_LINK.is_dir() and not _CACHE_LINK.is_symlink():  # something replaced the link with a directory
+def _point_cache_link(target: Path) -> None:
+    """Repoint the cache link at `target` in one step (a link renamed over it)."""
+    link = _CACHES / f".link-{target.name}"
+    os.symlink(target, link)
+    if os.path.isdir(_CACHE_LINK) and not os.path.islink(_CACHE_LINK):  # something replaced the link with a directory
         shutil.rmtree(_CACHE_LINK)
     os.replace(link, _CACHE_LINK)
+
+
+@pytest.fixture(autouse=True)
+def _private_caches(request):
+    """Point the cache link at a fresh directory for this test, and back at the session directory after it (module
+    and session fixtures set up between tests write there), then remove the test's (module docstring)."""
+    target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
+    _point_cache_link(target)
     before = _strays()
     yield
+    _point_cache_link(_CACHES / "session")
     _clear_path_memos()
     if strays := sorted(_strays() - before):
         _STRAYS.append((request.node.nodeid, strays))
