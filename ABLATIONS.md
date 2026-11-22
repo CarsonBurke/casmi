@@ -22849,3 +22849,13 @@ Decision:
   the rest.
 - Bar 1 fails: the token's e180 content depends on the spectrum, not the marginal b(lib, domain, m), which a logit
   offset cannot remove. The token-keeping route closes, and serving uses S1-P/PF.
+
+### Note for bench (unreachable now): collate molecule rows once, gather per block on the GPU
+
+Bench's read packs store each pre-collated batch's dense pair codes (g_pair, L x L per molecule; layout aa0481bb).
+Rows of a molecule that recurs across batches (a shortlist candidate under many queries) are collated and stored
+again each time. invfast's runtime (67418f6c, layout abd51b23) stores bond lists (g_bond_pos/g_bond) and builds pair
+codes on the device. On the S1 qtof part, that cut the pack from 2.2 GB to 1.4 GB, and collation from 235 to 85 s.
+The next step: collate each distinct molecule's rows once into a flat store, and have the pack hold only per-block
+row indices for the GPU to gather. That pays wherever candidates repeat, as in the shortlist reads, and it makes a
+layout change a store rebuild rather than a repack of every read. Not built; it is offered to bench when it returns.
