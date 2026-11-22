@@ -4,6 +4,7 @@ domain dropout and the serving domain, and the split binding of a run started fr
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 
 import numpy as np
@@ -271,6 +272,43 @@ def test_run_from_a_whole_model_records_its_weaker_exclusions(tmp_path):
         initialised_binding(tmp_path / "x.pt", other, run, "data/splits", "")
     with pytest.raises(ValueError):
         initialised_binding(tmp_path / "x.pt", masks, run | {"held_out": "other"}, "data/splits", "")
+
+
+def test_run_under_a_containing_manifest_records_the_initialisers_exclusions(tmp_path):
+    from casmi.holdout import initialised_binding
+    from casmi.receipt import file_digest
+
+    def record(path, value):
+        np.save(path, value) if isinstance(value, np.ndarray) else path.write_bytes(value)
+        return {"path": str(path), "sha256": file_digest(path)["sha256"]}
+
+    split = record(tmp_path / "queries.parquet", b"q")
+    table = record(tmp_path / "hard.parquet", b"t")
+
+    def manifest(name, train, selection, extra=None):
+        masks = {"corrected_exclusion_mask": record(tmp_path / f"{name}-train.npy", np.array(train)),
+                 "selection_exclusion_mask": record(tmp_path / f"{name}-selection.npy", np.array(selection))}
+        sources = {"hard": {"rows": 4, "table": table} | masks} | (extra or {})
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({"corrected_splits": {"queries.parquet": split}, "sources": sources}))
+        return path, file_digest(path)["sha256"]
+
+    initial, seen = manifest("initial", [True, False, False, False], [True, True, False, False])
+    generated = {"rows": 2, "table": table, "corrected_exclusion_mask": {"path": "unread", "sha256": ""}}
+    wider, wider_digest = manifest("wider", [True, True, False, False], [True, True, True, False], generated)
+    narrower, narrower_digest = manifest("narrower", [False, True, False, False], [True, True, False, False])
+    identity = {"splits": {"a": "1"}, "held_out": "h", "queries": "q", "selected_on": None}
+    state = {"split_binding": identity | {"negatives": seen},
+             "config": {"splits": "data/splits", "negative_exclusions": str(initial)}}
+
+    run = identity | {"negatives": wider_digest}  # a source only the run masks is its own, never the initialiser's
+    assert initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)["negatives"] == seen
+    with pytest.raises(ValueError, match="hard/corrected_exclusion_mask: 1 rows"):
+        initialised_binding(tmp_path / "x.pt", state, identity | {"negatives": narrower_digest}, "data/splits",
+                            None, narrower)
+    initial.write_text(initial.read_text() + " ")  # no longer the manifest the initialiser trained under
+    with pytest.raises(ValueError, match="cannot be checked"):
+        initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)
 
 
 def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
