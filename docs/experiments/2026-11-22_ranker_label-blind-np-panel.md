@@ -45,7 +45,7 @@ account.
 | ranker-np-stack 2684409 | `W/resume-stack.sh`: guide (relaunched at 16G after an OOM at 6G), guided evidence (GPU, mlq), fit-guided, fit-no-f, forward (GPU), then shard 0 guard-masked drive | The rankers every panel shard reads. The guard-masked shard 0 is the probe's control. |
 | ranker-blind-reference 2547334, then ranker-blind-analogs (chain buco8swf5: waits on that pid and the grid's) | the fixed blind reference, then analogue hits for the np dev queries | Inputs to the blind shard 0 drive. |
 | ranker-capacity-grid 2664996 | `diag/grid/grid.py` 100% arms (L31/L8/L4/lin, ref-1 rerun under shared bins); 25 and 50% done | Lead 55897a00: is the combiner over-parameterised? Predictions in `diag/grid/PREDICTIONS.md` (L8 within ±.01 at 100%; P(lower capacity beats ref by >.01) ≈ .25). |
-| ranker-c1-read 672623 | `c1_loco/read.py` after the c1-owndom variant (done) | C1 step 1. Predicted: own-collection pub C1 +.01 to +.04; own-domain pub C1 -.10 to -.20; np C1 about flat. |
+| ranker-c1-read (requeued 01:45, background bqeq4hiaa) | `c1_loco/read.py`; the first run stopped at its control assert: c1-served's re-render flips a `lib_sim_mean_pct` tie on a few rows (2 of 200k sampled; the base matrix reproduces e-m1@300 to 5e-7). The masks are now read against c1-served | C1 step 1. Predicted: own-collection pub C1 +.01 to +.04; own-domain pub C1 -.10 to -.20; np C1 about flat. |
 
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
