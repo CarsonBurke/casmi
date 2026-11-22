@@ -70,6 +70,77 @@ def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp
         builder.stage_entropy_reference(reference, tmp_path / "bad-payload", base, overlay)
 
 
+NATIVE_ANALOGS = """\"\"\"Analogs.\"\"\"
+import numpy as np
+
+TOL_DA = 0.01
+
+
+def build_index(store):
+    return np.sort(store)
+
+
+def _feature_chunk(x):
+    return x
+
+
+def analog_features(x):
+    return _feature_chunk(x)
+"""
+WITHHOLDING = NATIVE_ANALOGS.replace("import numpy as np", "import numpy as np\nfrom os import fspath").replace(
+    "    return _feature_chunk(x)", "    return _feature_chunk(own_keys(x))") + """
+
+def own_keys(x):
+    return fspath(x)
+"""
+
+
+def test_a_served_analogs_differing_only_on_the_feature_side_is_search_equivalent(builder):
+    assert builder.search_equivalent(NATIVE_ANALOGS, WITHHOLDING) == ["analog_features", "fspath", "own_keys"]
+    for bad in (NATIVE_ANALOGS.replace("np.sort(store)", "store"),  # the index build
+                NATIVE_ANALOGS.replace("TOL_DA = 0.01", "TOL_DA = 0.02"),  # what the search reads
+                NATIVE_ANALOGS + "\nfrom os import path as build_index\n",  # an import rebinding the build
+                NATIVE_ANALOGS + "\nnp = None\n",  # a definition rebinding an import
+                NATIVE_ANALOGS.replace("import numpy as np\n", ""),  # an import the rest reads, gone
+                NATIVE_ANALOGS + "\nprint(TOL_DA)\n"):  # any other top-level statement
+        with pytest.raises(ValueError, match="beyond the feature side"):
+            builder.search_equivalent(NATIVE_ANALOGS, bad)
+
+
+def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_source(builder, tmp_path):
+    base = staged_base(builder, tmp_path / "base", [])
+    frozen, overlay = tmp_path / "frozen", tmp_path / "overlay"
+    for tree, analogs in ((frozen, NATIVE_ANALOGS), (overlay, WITHHOLDING)):
+        (tree / "src/casmi").mkdir(parents=True)
+        (tree / "src/casmi/analogs.py").write_text(analogs)
+        (tree / "src/casmi/spectra.py").write_text("frozen corpus")
+    mount = tmp_path / "h1/runtime/mount.json"
+    mount.parent.mkdir(parents=True)
+    mount.write_text(json.dumps({"assets_manifest": builder.file_digest(base / builder.RELEASE), "native_source": {
+        f"casmi/{n}": builder.file_digest(frozen / "src/casmi" / n) for n in ("analogs.py", "spectra.py")}}))
+    reference = mount.parent.parent / "entropy_reference"
+    reference.mkdir()
+    (reference / "usable.sha256").write_text("mask digest")
+    (reference / "complete.json").write_text(json.dumps({
+        "phase": "entropy_reference", "inputs": {"runtime/mount.json": builder.file_digest(mount)},
+        "outputs": {"usable.sha256": builder.file_digest(reference / "usable.sha256")}}))
+
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "unbound", base, overlay)  # no frozen tree to read
+    binding = builder.stage_entropy_reference(reference, tmp_path / "staged", base, overlay, frozen)
+    assert binding["search_equivalent"]["casmi/analogs.py"] == {
+        "native_sha256": builder.file_digest(frozen / "src/casmi/analogs.py")["sha256"],
+        "served_sha256": builder.file_digest(overlay / "src/casmi/analogs.py")["sha256"],
+        "differs_in": ["analog_features", "fspath", "own_keys"]}
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING.replace("np.sort(store)", "store"))
+    with pytest.raises(ValueError, match="beyond the feature side"):
+        builder.stage_entropy_reference(reference, tmp_path / "search-changed", base, overlay, frozen)
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING)
+    (overlay / "src/casmi/spectra.py").write_text("changed")  # the spectrum reader has no such allowance
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "reader-changed", base, overlay, frozen)
+
+
 def test_failed_stage_preserves_release_and_success_preserves_backup(builder, tmp_path):
     release = tmp_path / "release"
     builder.publish(release, lambda target: (target / "model").write_text("old"))
@@ -543,6 +614,20 @@ def test_a_probe_dataset_names_one_of_the_entry_points_probes(builder, tmp_path)
         builder.stage_probe("probe-x", "np_tail", data_root=tmp_path)
 
 
+def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_path):
+    builder.stage_token_probe("token-qtof", "qtof", data_root=tmp_path)
+    release = tmp_path / "kaggle/token-qtof"
+    assert json.loads((release / "casmi-token-probe.json").read_text()) == {"inverse_domain": "qtof"}  # the kernel's name
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-token-probe.json"}
+    with pytest.raises(ValueError, match="unknown domain"):
+        builder.stage_token_probe("token-x", "tof", data_root=tmp_path)
+    builder.stage_token_probe("token-qtof-full", "qtof", data_root=tmp_path, omni_domain="qtof", full=True)
+    marker = json.loads((tmp_path / "kaggle/token-qtof-full/casmi-token-probe.json").read_text())
+    assert marker == {"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}
+    with pytest.raises(ValueError, match="only to the full stack"):
+        builder.stage_token_probe("token-y", "qtof", data_root=tmp_path, omni_domain="qtof")
+
+
 def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
     import torch
 
@@ -629,7 +714,7 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         for i in range(5):
             (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
     for name in builder.FROZEN_W1_UPDATES:
-        path = tmp_path / "src/casmi" / name
+        path = tmp_path / builder.FROZEN_W1_SOURCE / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
     extra = "data/e2s/isomers/fp.npy"
@@ -702,7 +787,7 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
             (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
     _boosters(models / "ranker_s2", ["a", "b"])
     for name in builder.FROZEN_W1_UPDATES:
-        path = tmp_path / "src/casmi" / name
+        path = tmp_path / builder.FROZEN_W1_SOURCE / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
 
@@ -768,6 +853,32 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni
     assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
     assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
+
+    # A checkpoint probe serves another checkpoint of the same network; one of another network is refused.
+    import torch
+
+    torch.save({"model_config": {"d": 8}, "model": {}}, fitted)
+    same, other = tmp_path / "runs/omni/same.pt", tmp_path / "runs/omni/other.pt"
+    torch.save({"model_config": {"d": 8}, "model": {"w": torch.ones(1)}}, same)
+    torch.save({"model_config": {"d": 16}, "model": {}}, other)
+
+    def probe(slug: str, checkpoint: Path) -> Path:
+        builder.stage_overlay(slug, None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=s2o, omni=good, omni_checkpoint=checkpoint)
+        return tmp_path / "shared/kaggle" / slug
+
+    with pytest.raises(ValueError, match="not the network"):
+        probe("other-ckpt", other)
+    out = probe("same-ckpt", same)
+    assert (out / "data/models/omni/same.pt").read_bytes() == same.read_bytes()
+    assert not (out / "data/models/omni/ema.pt").exists()
+    assert json.loads((out / "data/models/omni/omni.json").read_text())["ckpt"] == "same.pt"
+    header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
+    assert header["omni_checkpoint_override"] == str(same)
+    assert header["omni_ckpt_sha256"] == builder.file_digest(same)["sha256"]
+    with pytest.raises(ValueError, match="needs S2o"):
+        builder.stage_overlay("no-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", omni_checkpoint=same)
 
 
 FAKE_RUNNER = '''
@@ -882,3 +993,57 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     git("commit", "-qm", "a runner that fails")
     with pytest.raises(ValueError, match="fails its preflight"):
         builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")
+
+
+def test_the_frozen_w1_updates_are_checked_in_copies(builder):
+    # the build snapshots these, not the live tree's files: the live molgraph.py moved on (device-built pairs)
+    # while the frozen inverse/data.py did not, and an overlay staged from the live tree failed every inverse batch
+    source = builder.ROOT / builder.FROZEN_W1_SOURCE
+    shipped = {str(f.relative_to(source)) for f in source.rglob("*.py")}
+    assert shipped == set(builder.FROZEN_W1_UPDATES)
+
+
+def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):
+    # stage_s2o refuses a patch file the frozen tree already has unless base.json says it was cut from it; a file
+    # both ship (as structure/__init__.py once was) trips that guard on every S2o build
+    patch = {str(f.relative_to(builder.S2O_PATCH / "casmi")) for f in builder.S2O_PATCH.rglob("*.py")}
+    assert patch and not patch & set(builder.FROZEN_W1_UPDATES)
+
+
+def lock_package(name, version, wheels=(), dependencies=(), optional=None):
+    return {"name": name, "version": version, "dependencies": list(dependencies),
+            "optional-dependencies": optional or {},
+            "wheels": [{"url": f"https://example.org/{w}", "hash": "sha256:0"} for w in wheels]}
+
+
+def test_the_runtime_closure_follows_the_images_markers_and_requested_extras(builder):
+    locked = [
+        lock_package("torch", "2.14.1", dependencies=[
+            {"name": "triton", "marker": "sys_platform == 'linux'"},
+            {"name": "windows-only", "marker": "sys_platform == 'win32'"},
+            {"name": "cuda-toolkit", "extra": ["cublas"], "marker": "sys_platform == 'linux'"}]),
+        lock_package("triton", "3.8.0"), lock_package("windows-only", "1"), lock_package("nvidia-cublas", "13"),
+        lock_package("nvidia-cufft", "12"),
+        lock_package("cuda-toolkit", "13.0.3", optional={"cublas": [{"name": "nvidia-cublas"}],
+                                                         "cufft": [{"name": "nvidia-cufft"}]}),
+    ]
+    assert sorted(builder.runtime_closure(locked)) == ["cuda-toolkit", "nvidia-cublas", "torch", "triton"]
+
+
+def test_the_runtime_takes_the_wheel_the_image_installs(builder):
+    package = lock_package("torch", "2.14.1+cu130", wheels=[
+        "torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl",
+        "torch-2.14.1%2Bcu130-cp312-cp312-win_amd64.whl",
+        "torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "torch-2.14.1%2Bcu130-cp313-cp313-manylinux_2_28_x86_64.whl"])
+    assert builder.runtime_wheel(package)["url"].endswith("cp312-cp312-manylinux_2_28_x86_64.whl")
+    too_new = lock_package("x", "1", wheels=["x-1-py3-none-manylinux_2_39_x86_64.whl"])
+    with pytest.raises(ValueError, match="no locked wheel of x 1"):
+        builder.runtime_wheel(too_new)
+
+
+def test_the_locked_torch_has_a_wheel_for_the_image_in_every_package_of_its_closure(builder):
+    closure = builder.runtime_closure()
+    assert {"torch", "triton", "nvidia-cudnn-cu13", "nvidia-cublas"} <= set(closure)
+    for package in closure.values():
+        assert builder.runtime_wheel(package)["hash"].startswith("sha256:")

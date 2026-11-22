@@ -19,14 +19,26 @@ and every scoring rerun, is answered whole.
 
 A probe dataset (`casmi-probe.json`: `{"probe": NAME}`; `kaggle/build_assets.py --probe-release`) makes the run a
 leaderboard probe: its answers are cut as `w1.py --probe NAME` describes, on the commit run and the scoring rerun alike.
+A token probe dataset (`casmi-token-probe.json`: `{"inverse_domain": D}`; `kaggle/build_assets.py --token-probe`)
+beside an unchanged release makes the run rank each query's database candidates by the inverse model alone
+(`casmi.submit --mode inverse`, no ranker or writer stage), reading every test spectrum under domain D's token. Two
+such runs differing only in D are a paired read of the token on the hidden set. With `"stack": "full"` (and
+`"omni_domain"`) the run is the release's whole stack instead, with only the inverse and omni reading every test
+spectrum under their domains (`casmi.submit.INVERSE_DOMAIN`, `OMNI_DOMAIN`): paired with the release itself, a read of
+the domain route on the hidden set.
 
 A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
 so such a version cannot be submitted.
 
+A runtime dataset (`casmi-torch.json`; `kaggle/build_assets.py --runtime`) holds the torch the project locks and its
+CUDA libraries as wheels, and is required: they are installed over the image's torch (2.10, whose Inductor fails
+omni's compiled edge count), so the release serves under the torch dev measured, which is logged.
+
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
-CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
+CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs, and CASMI_WORKERS the worker count (Kaggle's
+4 CPUs give 4).
 An optional casmi-writer-compiler.json dataset restores a matching archive.
 A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
@@ -52,6 +64,29 @@ QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualificat
 LIMIT_S = 9 * 3600  # Kaggle's run limit
 QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
+RUNTIME = "casmi-torch.json"  # the torch runtime dataset (kaggle/build_assets.py --runtime)
+TOKEN_PROBE = "casmi-token-probe.json"  # a token probe's switch (kaggle/build_assets.py --token-probe)
+# Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
+RUNTIME_REPORT = r"""
+import ctypes, importlib.metadata, json, sys, time
+
+
+def driver_version():  # the CUDA version the driver supports, by the driver API's own call (13000 for 13.0)
+    version = ctypes.c_int()
+    return version.value if ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(version)) == 0 else None
+
+
+start = time.monotonic()
+import torch
+seconds = time.monotonic() - start
+devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
+print(json.dumps({
+    "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
+    "torch": torch.__version__, "torch_file": torch.__file__,
+    "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
+    "driver": driver_version() if devices else None,
+    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
+"""
 
 
 def find(name: str, required: bool = True) -> Path | None:
@@ -124,6 +159,56 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def token_env(marker: Path, header: dict) -> tuple[bool, dict[str, str]]:
+    """A token probe (`TOKEN_PROBE`: `{"inverse_domain": D, "omni_domain": D2, "stack": "inverse" | "full"}`, omni's
+    and the stack optional): whether it runs the whole stack (`"full"`) rather than the inverse alone (the default),
+    and the environment under which the served submit.py reads every test spectrum under domain D in the inverse model
+    (`casmi.submit.INVERSE_DOMAIN`) and, in a full stack, under D2 in omni (`OMNI_DOMAIN`). Only S2o's submit.py reads
+    the switches and has the inverse-only mode, so an overlay without S2o (`stage2_omni` in its header) refuses one."""
+    spec = json.loads(marker.read_text())
+    if "stage2_omni" not in header:
+        raise ValueError("a token probe needs an S2o overlay, whose submit.py reads the inverse domain")
+    stack = spec.get("stack", "inverse")
+    if stack not in ("inverse", "full") or ("omni_domain" in spec and stack != "full"):
+        raise ValueError(f"a token probe's stack is 'inverse' or 'full', and only a full one sets omni's: {spec}")
+    env = {"CASMI_INVERSE_DOMAIN": spec["inverse_domain"]}
+    if "omni_domain" in spec:
+        env["CASMI_OMNI_DOMAIN"] = spec["omni_domain"]
+    print(f"token probe ({stack} stack): {json.dumps(env)}", flush=True)
+    return stack == "full", env
+
+
+def install_runtime() -> None:
+    """The torch the release serves under: the runtime dataset's (`RUNTIME`), installed over the image's. Its version,
+    CUDA, kernels and the devices are logged; the run fails if the runtime is not attached, if an installed package or
+    the torch a fresh interpreter imports is not the runtime's pin, or if no device has kernels in this torch."""
+    manifest = find(RUNTIME)
+    verify(manifest.parent, "torch runtime")
+    runtime = json.loads(manifest.read_text())
+    pinned = runtime["packages"]
+    wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+    stamp(f"torch runtime installed: {len(wheels)} wheels")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    check = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted(pinned))], env=env,
+                           capture_output=True, text=True)
+    if check.returncode:
+        raise RuntimeError(f"torch does not import as served:\n{check.stderr[-4000:]}")
+    report = json.loads(check.stdout.strip().splitlines()[-1])
+    print("torch runtime:", manifest.parent, json.dumps(report), flush=True)
+    wrong = {n: (v, report["packages"][n]) for n, v in pinned.items() if report["packages"][n] != v}
+    if report["torch"] != pinned["torch"]:
+        wrong["torch (imported)"] = (pinned["torch"], f"{report['torch']} from {report['torch_file']}")
+    if wrong:
+        raise ValueError(f"the torch runtime's install did not take: {wrong} (pinned, installed)")
+    for device in report["devices"]:
+        major, minor = device["capability"]
+        ptx = [int(a.removeprefix("compute_")) for a in report["arch"] if a.startswith("compute_")]
+        if f"sm_{major}{minor}" not in report["arch"] and not any(p <= 10 * major + minor for p in ptx):
+            raise ValueError(f"torch {report['torch']} has no kernels for {device['name']} "
+                             f"(sm_{major}{minor}; built for {report['arch']})")
 
 
 def reported(value: object, key: str):
@@ -210,12 +295,14 @@ def main() -> None:
     archive = find("casmi-writer-compiler.json", required=False)
     marker = find("casmi-probe.json", required=False)
     probe = None if marker is None else json.loads(marker.read_text())["probe"]
-    if probe is not None and check is not None:
+    token = find(TOKEN_PROBE, required=False)
+    if (probe is not None or token is not None) and check is not None:
         raise ValueError("a probe cuts a submission; a writer-stage check writes none")
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+    install_runtime()
 
     # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
     shutil.copytree(overlay / "src", TREE / "src")
@@ -236,7 +323,7 @@ def main() -> None:
     source = TREE / "src-writer"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
-    workers = min(len(os.sched_getaffinity(0)), 8)
+    workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
     work, keep = TREE / "writer/work", WORK / "writer"
     writer_env = {}
@@ -272,12 +359,21 @@ def main() -> None:
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
+    full, domains = (False, {}) if token is None else token_env(token, w1_header)
+    if token is not None and not full:
+        # The inverse alone over the database candidates (`casmi.submit --mode inverse`): no ranker, no writer stage.
+        run("casmi.submit", "--test", TREE / "data/test", "--mode", "inverse", "--sample", sample, "--workers", workers,
+            "--work", TREE / "data/test/work", "--out", WORK / "submission.csv",
+            extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
+        stamp("submission written (token probe)")
+        qualify(rerun)
+        return
     mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
         "--workers", workers, *([] if probe is None else ["--probe", probe]),
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
-        extra_env=inverse_catalogue_env(w1_header, overlay, assets))
+        extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
     stamp("submission written")
     if (report := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only; dev had no others
         stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report.read_text()), 'spectra_unknown_adduct'))}")
