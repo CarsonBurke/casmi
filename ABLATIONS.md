@@ -31457,3 +31457,114 @@ corpus-like.
   negatives (corpus-structure rivals, or decoys reweighted to the truths' origin mix) as an arm on the S1/S2 line,
   and add an origin-stratified read (truths in and out of PubChem) to every inverse read. Under .6: the lists carry
   no usable origin cue, and the inverse's weak non-PubChem rows have another cause.
+
+### 2026-11-22 · inverse5: S2-ft as it will run, and what the red-team changed in S2-full · amendment, before any GPU
+
+This amends the S2-ft entry above (lead's review of c4fcb57a..f683e106, npchem's points, an independent red-team).
+Code: inverse-s2 at f683e106; scripts `scripts/inverse2/s2ft/` on inverse2.
+
+#### S2-ft as it will run
+
+- Arms: 11. The control (nothing released), f0-f4 (fold k held, the other 200 released, 8 per 256-molecule batch,
+  outside the ordinary order), and r1-f0..r1-f4, the same releases unboosted (`release_per_batch` 0: the released
+  structures join the ordinary order, about one visit each in 1,000 steps). r1-fk differs from fk only in the boost,
+  run directory and step count; the leak check asserts that. r8 minus r1 is the boost's share of the gain.
+- Recipe: f844f216's contrastive config at 4x its final rates (lr 1e-4, muon 1e-3), the rate npchem's npft found
+  works; x1 is withdrawn. Fresh optimiser, warmup .03 epoch, flat after (min_lr_frac 1), no EMA (ema_epochs 0: the read
+  weights are the step-1,000 weights, none of f844f216's EMA carried), one evaluation at the end, no selection.
+  Exactly 1,000 steps: epochs = 1000.5 / steps-per-epoch, with steps-per-epoch from the leak check's count of training
+  structures per arm, and `arm_check.py` fails an arm whose checkpoint is not at step 1,000. Each released structure
+  gets about 40 visits at r8, one spectrum each. The earlier "4 spectra per visit" was wrong.
+- Comparator: f844f216 is primary (lead). The control is attribution: control minus f844f216 is what the 125k-key
+  mask and 1,000 more steps cost.
+- The 28 C1 np-examples: f844f216's split trains their structures (only their query spectra and mirrors are held), so
+  f844f216 has already seen 4,126 of their public spectra. Every arm holds what f844f216 held of them, and fold arms
+  release them like the rest, so no arm is strict on them against f844f216. C1 is reported separately, never pooled
+  into a primary. np113 (C2) is the primary scope.
+- Library conditioning: released spectra train as the unknown library (`trained_libraries`: the np-examples row of
+  the library embedding stays unseen), which is exactly how the read conditions every spectrum. So none of the
+  fine-tune's gain hides in a library row the read never uses (October's split: +.161 read as unknown, +.271 as its
+  own library). `arm_check.py` reads `lib_seen` from each finished checkpoint.
+- "In-regime" overstated it. Releasing a structure releases all of its spectra: 51,376 for the 250, of which 1,184
+  (2.3%) are Enveda timsTOF (per structure: median 141 spectra, 4 of them Enveda's; mean Enveda share .145). So
+  about 15% of released visits are timsTOF, about 1.2 per batch at r8. The fine-tune is in-chemistry, mostly on
+  public instruments. The Enveda-only arm set stays held (lead).
+- What the model can learn from these inputs, other than the spectrum: (i) origin: truths are corpus structures and
+  decoys mostly database rows (the probe entry above, `origin_probe.json`); (ii) NP-likeness: released truths are NP
+  against general in-batch rivals (`provenance.json`). Both are read beside the arms. If released spectra teach "NP
+  wins", that should show as a rival-membership z-shift on held queries (`rival_np.py`), which is the diagnostic for
+  own greatly exceeding qtof, not the own-qtof gap alone. Under the timstof token the fine-tune also never sees NP
+  spectra under qtof, so the qtof column is out of its training distribution.
+- Leak and binding controls, run before GPU (`leak_check.py`, committed with its output):
+  - A-E as listed in its docstring. A covers every held spectrum of the 250, C1 query spectra and mirrors included.
+    C pairs spectra within 10 ppm by buckets 10 ppm of the largest held precursor wide (the 0.01 Da bucket missed
+    pairs above about 1,000 m/z). D recomputes the shortlist keys from the roster rather than re-reading the mask's
+    own list.
+  - F: the trainer's startup binding from f844f216, as `main` computes it, passes for each arm.
+  - Each arm's config is recorded, and ft_configs asserts the submitted configs equal the checked ones.
+  - After each arm trains, `arm_check.py` checks lib_seen, the released keys in the binding, f844f216's negatives
+    (262119f6) recorded from the manifest the checkpoint names, and the step count.
+- Out-of-fold reads bind through `negatives_manifest` (`initialised_binding(selection=False)`), and the read script
+  asserts that no read query's key is among the arm's released keys.
+- Known residual leaks, read as sensitivity checks rather than fixed:
+  - The mask covers the 250's shortlist rows, but np113's primary read ranks the formula catalogue (about 1.17M rows
+    for 113 queries). Three formulas span folds (8 molecules), so a few np113 queries share a formula with a
+    released structure, whose same-formula decoys then train as negatives. np113 is also read with those queries
+    dropped.
+  - Released structures that are a held query's shortlist rival train as boosted positives. The r8 read is reported
+    with those queries split out (lead).
+  - Conservative the other way: the mask strips a median 22% (IQR 11-43%) of the released structures' own
+    same-formula decoys, which an "all" fine-tune without the mask would keep.
+- Reads, added to the entry above:
+  - each np scope against f844f216 and the control, C1 apart, and r8 against r1;
+  - the gain binned by the held query's nearest released Morgan Tanimoto (<.4, .4-.6, >=.6; the cross-fold maximum
+    is .683). October's `v3_frag_npv` release gained mostly by analog transfer (+.013 below .4, +.126 at .8 or more),
+    and the hidden test's analog density is unknown.
+  - Stage 2 (lab.py, inc, np C2) gates beside np113. October's release took held np standalone from .09 to .36 but
+    moved stage 2 by +.017, and its submission scored lower on the board (.442 against .466).
+  - non-np qids for the stitched contract file come from one arm (the control), not arm qid mod 5, so between-arm
+    scale differences do not enter stage 2's raw columns.
+- Predictions added (paired, as above; the earlier table stands for fold arms minus control, now at x4):
+
+  | read | prediction |
+  |---|---|
+  | fold arms (r8) - f844f216, np113 own | +.09 [+.03, +.16] |
+  | r1 arms - f844f216, np113 own | +.02 [-.01, +.05] |
+  | r8 - r1, np113 own | +.07 [+.02, +.13] |
+  | fold arms - control, np113, nearest released Tanimoto >= .6 vs < .4 | +.15 vs +.04 |
+  | C1 (28 + 12), fold arms - f844f216, own | +.03 +- .06 (wide; not a primary) |
+
+- Decision, amended:
+  - A lever: r8 minus f844f216 on np113 own at +.05 or more, with its interval above 0; e180 at -.02 or better; and
+    stage 2 at +.01 or more.
+  - A null on np113 only counts as "in-chemistry data is not the lever" if the in-sample read (each arm on its own
+    200) is at +.10 or more. Below that, the fine-tune was too weak to say anything, and one fold at 2x the steps is
+    the next arm.
+  - If r8 is null: read per-query RR split by the query structure's Enveda spectrum count, and by the Enveda counts
+    of its nearest released structures, before closing (lead).
+- Budget: about 110 GPU-min for the 11 arms (lead, approved), run as one mlq job in sequence (one store load, one
+  compile cache), pri 2, `--memory-max 8G --vram 23 --max-parallel-runs 4`. A3 on the S1/S2 winner is the follow-up,
+  not part of this budget.
+
+#### S2-full: what changes before it queues (not queued)
+
+- The `explained_share` < .6 filter is not chemistry-neutral. On f844f216's training spectra, 51.2% of the 190,739
+  spectra it removes are COCONUT or LOTUS members, against 16.9% of those it keeps. 6,676 training molecules lose
+  every spectrum, and 23.9% of those are NP members, against 6.4% overall: 1,593 of 15,865 NP-member molecules
+  leave the positives. Within a library the removed spectra are more NP too (gnps .735 vs .424, mona .908 vs .775).
+  The score never reads the graph, but it depends on the truth formula and each library's calibration, both of which
+  correlate with NP chemistry. S2-full splits into cap-only (K512) and filter-only arms, and np113 and pub NP members
+  are read separately with this census beside them.
+- The recipe described a superseded S1-PF. The revised S1-PF (the S1 red-team revision, invfast's code) uses a
+  frozen, cross-fitted b(lib, domain, m) with no acquisition inputs and no n CE. Nothing there reads log peak count,
+  so K512's density cue is handled only insofar as density predicts the library. The recipe and the predictions are
+  rewritten against the revised PF (it predicted S1-PF at +.08, not the +.10 the table implied). Either b is refit on
+  the filtered data, or `min_explained` and `max_peaks` join the prior's binding, which today checks only splits,
+  held-out set and negatives.
+- Fixed steps: removing molecules shortens the epoch, so steps are pinned and warmup, EMA and the selection epochs
+  are converted explicitly. Wall time and FLOPs are reported beside the read.
+- K512 needs a respooled spectrum part, since the part manifest must match max_peaks; its CPU and disk cost goes in
+  the budget. Attention is block-diagonal per spectrum but computed densely (an SDPA boolean mask), so the profile
+  also prices varlen attention or length-bucketed rows.
+- Before arguing the density cue's direction, run the physics-probe AUC at K128 against K512 on CPU: e180 against
+  the rest, and np-examples classified as e180.
