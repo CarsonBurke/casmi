@@ -4,7 +4,6 @@ line: ranker
 arm: selection-among-guard-passers-on-boardw-amendment
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 29153 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: selection among guard passers on boardw · amendment (lead, 10abf0c0)
