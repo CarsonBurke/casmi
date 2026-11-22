@@ -79,8 +79,9 @@ def main():
     def submit(name, command, cpu):
         verify_source()
         entries = journal['jobs'].setdefault(name, [])
+        # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
         argv = ['mlq', 'submit', '--json', '--idempotency-key', f'{signature}-{name}-{len(entries)+1}',
-                '--name', f'inverse-fast-v3-{name}', '--cwd', str(snapshot), '--max-parallel-runs', '1',
+                '--name', f'inverse-fast-v3-{name}', '--cwd', str(snapshot), '--cpus', '2',
                 '--priority', '11', '--time-limit', '2m', '--env', f'PYTHONPATH={snapshot}/src',
                 '--env', 'OMP_NUM_THREADS=2', '--env', 'POLARS_MAX_THREADS=2',
                 '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2', '--env', 'PYTHONDONTWRITEBYTECODE=1',

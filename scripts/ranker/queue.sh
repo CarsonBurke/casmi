@@ -2,14 +2,14 @@
 # Run lab jobs one after another. A job is an arm to fit, or `variant NAME [lab.py variant flags]` (a variant's
 # feature prep). Every job runs under the lab's LightGBM build (lab.CUDA_WHEEL; its CPU path equals the PyPI wheel's
 # bit for bit).
-# - CPU work (a variant's prep, a CPU arm) goes through the project's admission, scripts/host/cpujob (AGENTS.md):
-#   declared peak and threads, capped with no swap, queued FIFO against the casmi budget. The declarations are the
-#   measured anon peaks (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus
-#   margin; cpujob prints the measured peak beside them.
+# - CPU work (a variant's prep, a CPU arm) goes through scripts/host/cpujob (AGENTS.md), which runs it as an mlq job
+#   in the foreground: a memory cap and CPUs, admitted on measured use. The declarations are the measured anon peaks
+#   (an additive variant 1.3 GB, a full one 2.9-4.6 GB; a CPU arm 2-3.5 GB) plus margin; cpujob prints the measured
+#   peak beside them.
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard), at priority 2 (lead: 3 is for jobs a
-#   decision waits on). gpuscope admits it by its declared host memory and VRAM against the shared budget (main
-#   4274cf3c); mlq's --max-parallel-runs 4 is only the backstop.
+#   decision waits on). mlq's controlled admission admits it by its declared host memory and VRAM (gpuscope steps
+#   aside there), with no --max-parallel-runs: a cap of N would hold every job on the host to N.
 # - Jobs run one at a time: the driver waits for each to end. One driver at a time.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments.
@@ -52,7 +52,7 @@ run() {
     [[ $1 == n-* ]] || cpu "bin-$1" 4G 4 bin "$1" > "$LOGS/$1.bin.log" 2>&1 || { echo "$1: bin failed"; return; }
     local mem=1536M vram=3 limit=$((4 * wall))s
     [[ $1 == n-* ]] && { mem=4608M; vram=8; }
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 4 --time-limit "$limit" \
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --time-limit "$limit" \
       --memory "$mem" --vram "${vram}G" -- \
       "$PWD/scripts/host/gpuscope" --mem "$mem" --vram "$vram" --time-limit "$limit" -- \
       bash -c "nice -n 19 uv run --with $WHEEL python scripts/ranker/lab.py fit $1 > $LOGS/$1.log 2>&1" |

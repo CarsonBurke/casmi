@@ -190,10 +190,10 @@ def main():
             write_json(args.journal, journal)
         existing = next((e for e in journal['events'] if e['stage'] == name), None)
         if existing is None:
-            key = f"inverse-acquisition-{journal['signature'][:12]}-{name}"
+            key = f"inverse-acquisition-{journal['signature'][:12]}-{name}"  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
             result = command_json(['mlq', 'submit', '--json', '--idempotency-key', key,
                                    '--name', 'acquisition-' + name, '--cwd', str(ROOT),
-                                   '--max-parallel-runs', '1', '--priority', str(journal.get('priority', 0)), '--time-limit', limit,
+                                   '--priority', str(journal.get('priority', 0)), '--time-limit', limit,
                                    '--env', environment, '--', *map(str, command)])
             job = result.get('id', result.get('jobId', result.get('job', {}).get('id')))
             if job is None:
