@@ -12,7 +12,10 @@ the control all 250; r1-fk must differ from fk only in the boost, its run direct
   D. no row of any negative table whose metric key is one of the 250 truths' (both keys of npchem's hold) or one of
      their shortlist rows' (metric key and ik14, recomputed here from the roster) is unmasked, for training or
      selection;
-  E. validation and npx hold no released structure; the release is recorded in the split binding.
+  E. validation and npx hold no released structure; the release is recorded in the split binding;
+  F. the trainer's startup binding from its initialiser (f844f216, `started_binding`) passes: the arm's manifest
+     contains the initialiser's, so the run records the initialiser's negatives under its manifest, and the release
+     is the only other difference.
 Plus: released structures whose key is a held query's shortlist rival (boosted positives; npchem drops the
 like); and, informational, training structures whose metric key is a held-fold shortlist rival (in-batch negatives and
 positives, the same in every arm, f844f216 included).
@@ -23,11 +26,13 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import torch
 
 from casmi import usage
 from casmi.eval.candidates import metric_keys
 from casmi.eval.library import MIRROR_SIM, _pair_sims
-from casmi.inverse.train import LIB_INDEX, ROOT, kept_from, populations, run_config, trained_libraries
+from casmi.inverse.train import (LIB_INDEX, ROOT, kept_from, populations, run_config, started_binding,
+                                 trained_libraries)
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
 
@@ -35,7 +40,6 @@ ARMS = ["control", *(f"f{k}" for k in range(5)), *(f"r1-f{k}" for k in range(5))
 # the fields an r1 arm may differ in from its fold's r8 arm: the boost, its run, and its step count (equal steps)
 R1_FIELDS = {"release_per_batch", "run_dir", "epochs", "eval_every_epochs"}
 STEP_FIELDS = ("epochs", "eval_every_epochs")
-BUCKET = 0.03  # Da: within 10 ppm up to 3,000 m/z, pairs sit in the same or adjacent buckets
 FOLDS = ROOT / "data/e2s/npft/v1/folds.parquet"
 
 
@@ -51,9 +55,10 @@ def held_spectra(splits: Path, spectra: SpectrumStore, mols: np.ndarray) -> np.n
 def copies(spectra: SpectrumStore, held: np.ndarray, train: np.ndarray) -> list[list[int]]:
     """(held, training) spectrum pairs of different structures that are the same measurement."""
     meta = spectra.meta.with_row_index("idx").select("idx", "mol_id", "mode", "precursor_mz")
-    assert float(meta["precursor_mz"].max()) * 1e-5 <= BUCKET
-    q = meta[held].with_columns(bucket=(pl.col("precursor_mz") / BUCKET).floor().cast(pl.Int64))
-    t = meta.filter(pl.Series(train)).with_columns(bucket=(pl.col("precursor_mz") / BUCKET).floor().cast(pl.Int64))
+    # buckets as wide as 10 ppm of the largest held precursor: a pair within 10 ppm sits in the same or adjacent ones
+    bucket = float(meta[held]["precursor_mz"].max()) * 1e-5
+    q = meta[held].with_columns(bucket=(pl.col("precursor_mz") / bucket).floor().cast(pl.Int64))
+    t = meta.filter(pl.Series(train)).with_columns(bucket=(pl.col("precursor_mz") / bucket).floor().cast(pl.Int64))
     q = q.with_columns(bucket=pl.int_ranges(pl.col("bucket") - 1, pl.col("bucket") + 2)).explode("bucket")
     pairs = (q.join(t, on=["bucket", "mode"], suffix="_t")
              .filter((pl.col("mol_id") != pl.col("mol_id_t"))
@@ -103,7 +108,7 @@ if __name__ == "__main__":
     roster250 = roster.filter(pl.col("qid").is_in(qids["qid"].cast(pl.UInt32).implode()))
     assert roster250["qid"].n_unique() == 250
     shortlist_keys = pl.concat([metric_keys(roster250["smiles"].to_list(), 8)["key"].drop_nulls(), roster250["ik14"]])
-    report, failures = {}, []
+    report, failures, initials = {}, [], {}
     configs = {arm: json.loads((config_dir / f"{arm}.json").read_text()) for arm in ARMS}
     for k in range(5):
         r8, r1 = configs[f"f{k}"], configs[f"r1-f{k}"]
@@ -166,6 +171,17 @@ if __name__ == "__main__":
         if bad_val or bad_npx or binding.get("released", []) != released_keys:
             failures.append(f"{arm} E: val {bad_val}, npx {bad_npx}, binding released "
                             f"{len(binding.get('released', []))} of {len(released_keys)} keys")
+        # F: the startup binding, as `main` computes it before any weights load
+        if cfg.init_model not in initials:
+            initials[cfg.init_model] = torch.load(ROOT / cfg.init_model, map_location="cpu", weights_only=False)
+        initial = initials[cfg.init_model]
+        try:
+            started, negatives_from = started_binding(cfg, cfg.init_model, initial, kept_from(cfg))
+            r["F"] = {"negatives": started["negatives"][:8], "negatives_manifest": negatives_from,
+                      "released": len(started.get("released", []))}
+        except ValueError as e:
+            r["F"] = {"refused": str(e)}
+            failures.append(f"{arm} F: startup refuses: {e}")
         # informational: held-fold shortlist rivals that train as structures (every arm alike)
         fold_qids = qids.filter(pl.col("fold").is_in(held_fold["fold"].unique().implode()))["qid"].cast(pl.UInt32)
         rivals = metric_keys(roster.filter(pl.col("qid").is_in(fold_qids.implode()))["smiles"].to_list(), 8)["key"]
@@ -186,3 +202,4 @@ if __name__ == "__main__":
     out_path.write_text(json.dumps(report, indent=1))
     print("FAILURES" if failures else "PASS", *failures, sep="\n", flush=True)
     print(usage.process(), flush=True)
+    sys.exit(1 if failures else 0)
