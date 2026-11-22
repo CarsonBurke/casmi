@@ -204,6 +204,49 @@ def test_an_absent_or_empty_smiles_has_no_spelling(tmp_path):
     assert score.Candidates(tmp_path).canonical.tolist() == [True, False, False]
 
 
+def test_a_stopped_spelling_resumes_from_its_parts_and_writes_the_store_it_would_have(tmp_path, monkeypatch, capsys):
+    from test_aligned_writer import VOCAB
+
+    store = ("sp_tok.npy", "sp_off.npy", "c_sp.npy", "cands.parquet")
+    rows = pl.DataFrame({"ik14": list("ABCDE"), "smiles": ["CCO", "OCC", None, "CCCO", "not a structure"]})
+    score.write_candidates(tmp_path / "whole", rows, VOCAB.tokens, 0, 1)
+    added = []
+
+    def stop(self, reading):  # the parent's tally of a structure: stopped at part 1's first structure
+        if len(added) == 2:
+            raise KeyboardInterrupt
+        added.append(reading)
+
+    monkeypatch.setattr(score.usage.Workers, "add", stop)
+    with pytest.raises(KeyboardInterrupt):
+        score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    monkeypatch.undo()
+    assert sorted(f.name for f in (tmp_path / "parts/parts").glob("?????.npz")) == ["00000.npz"]
+    report = score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    assert (report["parts"], report["parts_resumed"]) == (3, 1) and "spelled part 3/3 (0 to go)" in capsys.readouterr().err
+    assert not (tmp_path / "parts/parts").exists()
+    for name in store:
+        assert (tmp_path / "parts" / name).read_bytes() == (tmp_path / "whole" / name).read_bytes(), name
+    # parts of other structures are not read
+    (tmp_path / "parts/parts").mkdir()
+    np.savez(tmp_path / "parts/parts/00000.npz", tok=np.zeros(0, np.uint8), length=np.zeros(0, np.int64),
+             counts=np.zeros(2, np.int64), canonical=np.zeros(2, bool))
+    (tmp_path / "parts/parts/inputs.json").write_text('{"digest": "another"}')
+    report = score.write_candidates(tmp_path / "parts", rows, VOCAB.tokens, 0, 1, chunk=2)
+    assert report["parts_resumed"] == 0 and score.Candidates(tmp_path / "parts").canonical.tolist() == [True, True, False, True, False]
+
+
+def test_a_drawn_store_counts_its_rows_and_reads_its_drawings_from_the_shared_store(tmp_path):
+    from test_aligned_writer import VOCAB
+
+    from casmi.chem import CanonicalDrawings, drawing_smiles
+
+    rows = pl.DataFrame({"ik14": ["A", "B", "A"], "smiles": ["Oc1ccccn1", "CCO", "Oc1ccccn1"]})
+    report = score.write_candidates(tmp_path / "s", rows, VOCAB.tokens, 0, 1, drawing=True, max_tautomers=256)
+    assert (report["rows"], report["candidates"]) == (3, 2)
+    assert CanonicalDrawings(256).drawings(["n1c(O)cccc1"]) == [drawing_smiles("Oc1ccccn1", 256)]
+
+
 def written_rows() -> pl.DataFrame:
     """Query 0 (written under A): a1, a shortlist row, then three structures and b2, a row beyond the shortlist;
     query 1: one structure."""
@@ -316,3 +359,78 @@ def test_a_structure_given_as_its_spelling_is_stored_without_rdkit(tmp_path):
     store = score.Candidates(tmp_path)
     assert store.canonical.tolist() == [True, False]
     assert store.tok[store.off[0]:store.off[1]].tolist() == VOCAB.encode("OCC").tolist()  # as given, not respelled
+
+
+def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_independent_writer(tmp_path, monkeypatch):
+    from casmi.absent.slotfill import Weights
+
+    member = {"a1": True, "b1": True, "a2": True, "a3": False, "b2": True, "c1": False, "c2": True, "d1": True}
+    # a3 is a2 drawn as its other tautomer (one metric key): the slot fill's lists hold a key once, at its first row.
+    # w1 and w2 share a heavy-atom skeleton, so their metric keys are computed, and differ.
+    smiles = {"a1": "CCO", "b1": "CCN", "a2": "Oc1ccccn1", "a3": "O=c1cccc[nH]1", "b2": "CCCCl", "c1": "c1ccccc1",
+              "c2": "CC(=O)O", "d1": "CCCC", "w1": "C=CCO", "w2": "CCCO", "w3": "OCCO", "w4": "NCCN"}
+    t = ranking().with_columns(smiles=pl.col("ik14").replace_strict(smiles), in_pubchem=pl.col("ik14").replace_strict(member),
+                               in_coconut=pl.lit(None, pl.Boolean), in_lotus=pl.lit(False), generated=pl.col("ik14").is_in(["a3", "c1"]))
+    q = {"a1": -5.0, "a2": -4.0, "a3": -6.0, "c1": -2.0, "c2": -3.0}
+    a = {"a1": -1.0, "a2": -2.0, "a3": -3.0, "c1": -9.0, "c2": -1.0, "w1": -8.0, "w2": -4.0, "b2": -5.0, "w3": -0.5, "w4": -0.1}
+    calls = []
+
+    def likelihoods(served, rows, work, workers, spelled=False, prior=False):
+        calls.append((served.run.name, rows["ik14"].to_list(), spelled, prior))
+        table = a if served.run.name == "aprime" else q
+        read = rows.select("qid", "ik14").with_columns(writer=pl.col("ik14").replace_strict(table, default=None, return_dtype=pl.Float64))
+        if prior:
+            read = read.with_columns(prior=pl.col("writer") - 1.0)
+        return read, {"rows": read.height}
+
+    made = written_rows().drop("row", "listed").with_columns(formula=pl.when(pl.col("qid") == 0).then(pl.lit("A")).otherwise(pl.lit("C")),
+                                                              smiles=pl.col("ik14").replace_strict(smiles))
+    monkeypatch.setattr(serve, "likelihoods", likelihoods)
+    monkeypatch.setattr(serve, "written", lambda served, formulas, draws, work, workers: (made, {"decoded_queries": 2}))
+    monkeypatch.setattr(serve.Served, "load", classmethod(lambda cls, run, *a: SimpleNamespace(step=1, run=run, device=None)))
+    (tmp_path / "run").mkdir()
+    Weights.of("t", ("a_gap",), np.array([1.0]), np.zeros(1), np.ones(1), 0.1, {}).save(tmp_path / "w.json")
+    fill = serve.SlotFill(tmp_path / "aprime", tmp_path / "w.json")
+    common = (t, None, None, tmp_path / "run", "slot_fill", 2.0, 4, 512, 50, 9.0)
+    out, report = serve.served_answers(*common, tmp_path / "work", 1, fill=fill)
+    before, _ = serve.served_answers(*common[:4], "interleave", *common[5:], tmp_path / "work0", 1)
+    assert [c[0] for c in calls if c[3]] == ["run"]  # the writer's own prior, once: on the served formula's rows
+    assert calls[0][1:] == ([], False, False) and calls[1][1:] == (["a1", "a2", "a3", "c1", "c2"], False, True)
+    assert ("aprime", ["a1", "a2", "c1", "c2"], False, False) in calls  # A′: the served formula's distinct shortlist rows
+    assert ("aprime", ["w1", "w2", "b2", "w3", "w4"], True, False) in calls  # and the inserted structures, as spelled
+    assert report["slot_fill"]["distinct"] | {"seconds": 0} == {"rows": 12, "keyed_rows": 4, "keyed_structures": 4, "keyless": 0,
+                                                               "twins": 1, "seconds": 0}
+    assert "a3" in order(before, 0) and "a3" not in out["ik14"]  # the later twin leaves the answers
+    hyp = {"c1", "w1", "w2", "b2", "w3", "w4"}
+    for qid in (0, 1):
+        was, now = [k for k in order(before, qid) if k != "a3"], order(out, qid)
+        assert [k in hyp for k in was] == [k in hyp for k in now]  # each position keeps its kind
+        assert [k for k in now if k not in hyp] == [k for k in was if k not in hyp]  # members keep their order
+        assert [k for k in now if k in hyp] == sorted((k for k in was if k in hyp), key=lambda k: -a[k])
+    assert report["slot_fill"]["hypotheses"] == 6 and report["slot_fill"]["coverage"]["a"] == 1.0
+    raw = pl.read_parquet(tmp_path / "work/slot_fill.parquet")
+    assert raw.filter(ik14="c1")["prior"].item() == -3.0 and raw.filter(ik14="w1")["prior"].item() == -4.0
+    assert raw.filter(ik14="b1")["prior"].item() is None and raw.filter(ik14="w1")["s"].item() is None
+    assert raw.filter(ik14="c1")["generated"].item() and not raw.filter(ik14="w1")["member"].item()
+    assert "a3" not in raw["ik14"]
+    with pytest.raises(ValueError, match="provenance"):
+        serve.served_answers(t.drop("generated"), *common[1:], tmp_path / "work2", 1, fill=fill)
+    with pytest.raises(ValueError, match="F0"):  # weights that read F0 need F0's
+        Weights.of("t", ("f0_gap",), np.array([1.0]), np.zeros(1), np.ones(1), 0.1, {}).save(tmp_path / "wf.json")
+        serve.served_answers(*common, tmp_path / "work3", 1, fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json"))
+    asked = []
+
+    def f0_scores(rows, queries, spectra, model, device, work, workers):
+        asked.append(sorted(rows["ik14"].to_list()))
+        return rows.select("qid", "ik14").with_columns(f0=-pl.col("ik14").replace_strict(a, default=0.0)), {"rows_scored": rows.height}
+
+    import casmi.one.fserve as fserve
+
+    monkeypatch.setattr(fserve, "load", lambda path, device: (None, 4737))
+    monkeypatch.setattr(fserve, "f0_scores", f0_scores)
+    out, report = serve.served_answers(*common, tmp_path / "work4", 1,
+                                       fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json", tmp_path / "f0.pt"))
+    assert asked == [sorted(["a1", "b1", "a2", "c1", "c2", "d1", "w1", "w2", "b2", "w3", "w4"])]  # every kept row
+    assert report["slot_fill"]["f0"]["step"] == 4737 and report["slot_fill"]["coverage"]["f0"] == 1.0
+    for qid in (0, 1):  # F0 here is -A′: the hypotheses now run the other way
+        assert [k for k in order(out, qid) if k in hyp] == sorted((k for k in order(before, qid) if k in hyp), key=lambda k: a[k])

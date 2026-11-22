@@ -49,6 +49,8 @@ def binding(cfg) -> dict:
     paths = [Path(cfg.groups), Path(cfg.sel), cfg.edges_path(), Path(cfg.fwd), *cfg.read_edges()]
     if cfg.mined:
         paths.append(Path(cfg.mined))
+    if cfg.pin_shapes:
+        paths.append(Path(cfg.pin_shapes))
     if names := getattr(cfg, "exclude", ""):
         from casmi.data import held_panels
 

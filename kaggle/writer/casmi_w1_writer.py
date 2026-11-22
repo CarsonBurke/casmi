@@ -12,6 +12,14 @@ Every run is the whole pipeline, on whatever test set is attached: a commit run 
 (400 molecules) and is the release's rehearsal on the competition's hardware; it also leaves W1's own answers and the
 stage's report in the output (`writer/`). The scoring rerun leaves submission.csv alone.
 
+A writer release whose header sets `commit_queries` (`build_assets.py --commit-queries N`) shortens the commit run: when
+the attached test set is the visible placeholder it pins by digest, only its first N molecules (by molecule_id) are
+answered and the rest get the fallback, so a seam variant reaches the scoring rerun hours sooner. Any other test set,
+and every scoring rerun, is answered whole.
+
+A probe dataset (`casmi-probe.json`: `{"probe": NAME}`; `kaggle/build_assets.py --probe-release`) makes the run a
+leaderboard probe: its answers are cut as `w1.py --probe NAME` describes, on the commit run and the scoring rerun alike.
+
 A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
 so such a version cannot be submitted.
@@ -28,6 +36,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -39,6 +48,9 @@ TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
+QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualification manifest, beside its runner
+LIMIT_S = 9 * 3600  # Kaggle's run limit
+QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
@@ -52,20 +64,51 @@ def find(name: str, required: bool = True) -> Path | None:
     return Path(hits[0]) if hits else None
 
 
-def verify(root: Path) -> None:
-    """The writer release's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
+def verify(root: Path, what: str = "writer release") -> None:
+    """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
     expected = json.loads((root / "casmi-release.json").read_text())["files"]
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
     if actual != set(expected):
-        raise ValueError(f"writer release mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
+        raise ValueError(f"{what} mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
     for name, receipt in expected.items():
         with (root / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["sha256"]:
-                raise ValueError(f"writer release: SHA256 mismatch for {name}")
+                raise ValueError(f"{what}: SHA256 mismatch for {name}")
 
 
 def stamp(what: str) -> None:
-    print(f"[{time.monotonic() - START:7.0f}s] {what}", flush=True)
+    """A log line: the run's clock and the free disk under the tree, where the stages' intermediates land."""
+    root = next((p for p in (TREE, *TREE.parents) if p.exists()), TREE.anchor)
+    free = shutil.disk_usage(root).free / 2**30
+    print(f"[{time.monotonic() - START:7.0f}s] [{free:6.1f} GiB free] {what}", flush=True)
+
+
+def commit_subset(header: dict, test: Path, rerun: bool, check: Path | None) -> Path:
+    """The test set this run answers: `test`, or for a reduced commit run (`commit_queries`) the pinned visible
+    placeholder's first molecules, every spectrum of each, written under the tree."""
+    if (spec := header.get("commit_queries")) is None or check is not None:
+        return test
+    if rerun:
+        print("commit_queries: scoring rerun, answering the whole test set", flush=True)
+        return test
+    with test.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != spec["test_sha256"]:
+            print("commit_queries: the test set is not the pinned visible placeholder, answering all of it", flush=True)
+            return test
+    # After the release's wheels are installed, like everything the pipeline imports.
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(test)
+    molecules = sorted(set(table.column("molecule_id").to_pylist()))
+    kept = molecules[:spec["molecules"]]
+    subset = TREE / "commit/test.parquet"
+    subset.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table.filter(pc.is_in(table["molecule_id"], value_set=pa.array(kept))), subset)
+    print(f"commit_queries: commit run answers {len(kept)} of {len(molecules)} visible molecules; "
+          "the rest get the fallback, and the scoring rerun answers the whole test set", flush=True)
+    return subset
 
 
 def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
@@ -81,6 +124,58 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def reported(value: object, key: str):
+    """Every value of `key` anywhere in a nested report."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == key:
+                yield v
+            yield from reported(v, key)
+    elif isinstance(value, list):
+        for v in value:
+            yield from reported(v, key)
+
+
+def qualify(rerun: bool) -> None:
+    """gpufast's T4 serving qualification (`t4_qualification.py` beside its manifest, its readers' trees and inputs in
+    its own dataset), on the commit run only and after the submission is written. It is a diagnostic: its failure or
+    overrun is logged and its receipts kept in the output, never the run's failure, and it stops (with every reader
+    process it started) at a deadline that leaves `QUALIFICATION_MARGIN_S` of the limit."""
+    if rerun:
+        return
+    try:
+        if (spec := find(QUALIFICATION, required=False)) is None:
+            return
+        bundle = spec.parent
+        verify(bundle, "T4 qualification bundle")
+    except (OSError, ValueError) as error:
+        stamp(f"T4 serving qualification skipped: its bundle does not verify ({error}); the submission stands")
+        return
+    budget = LIMIT_S - QUALIFICATION_MARGIN_S - (time.monotonic() - START)
+    if budget < 600:
+        stamp(f"T4 serving qualification skipped: {budget:.0f}s left before its deadline")
+        return
+    command = [sys.executable, str(bundle / "t4_qualification.py"), "--spec", str(spec), "--bench-src",
+               str(bundle / "bench"), "--out", str(WORK / "t4-qualification"), "--trace", "--enforce"]
+    print("+", *command, flush=True)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}  # each arm sets its own reader's tree
+    env["TORCHINDUCTOR_COMPILE_THREADS"] = "2"  # gpufast's: compile workers within the host's memory
+    try:
+        process = subprocess.Popen(command, cwd=TREE, env=env, start_new_session=True)
+    except OSError as error:
+        stamp(f"T4 serving qualification did not start ({error}); the submission stands")
+        return
+    try:
+        code = process.wait(timeout=budget)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        stamp(f"T4 serving qualification stopped at its {budget:.0f}s deadline; the submission stands")
+        return
+    stamp("T4 serving qualification written" if code == 0 else
+          f"T4 serving qualification failed (exit {code}); the submission stands, receipts in t4-qualification")
 
 
 def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Path) -> None:
@@ -113,6 +208,10 @@ def main() -> None:
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
     check = find("casmi-ranked.json", required=False)
     archive = find("casmi-writer-compiler.json", required=False)
+    marker = find("casmi-probe.json", required=False)
+    probe = None if marker is None else json.loads(marker.read_text())["probe"]
+    if probe is not None and check is not None:
+        raise ValueError("a probe cuts a submission; a writer-stage check writes none")
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
@@ -131,8 +230,10 @@ def main() -> None:
             dst.symlink_to(f)
     w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
-    # The writer's source beside it, copied so that its compiled caches have somewhere to go.
-    source = TREE / "writer/src"
+    # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
+    # data from their own location (`casmi.cache.ROOT`, two levels up), so beside W1's `src` that is W1's tree: one
+    # molecule cache and drawn-graph store for W1, omni and the writer, and F0 reads the records omni made in place.
+    source = TREE / "src-writer"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
     workers = min(len(os.sched_getaffinity(0)), 8)
@@ -150,14 +251,15 @@ def main() -> None:
         if not compiler.is_file():
             raise ValueError("compiler archive export requires a writer bundle with compile_cache.py")
         writer_env["CASMI_WRITER_COMPILER_OUT"] = str(keep / "compiler")
-    print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
+    print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "probe:", probe, "rerun:", rerun, flush=True)
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
         print("+", *args, flush=True)
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
                        env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
-    run("casmi.data.test_set", "--src", test)
+    sample = test.parent / "sample_submission.csv"
+    run("casmi.data.test_set", "--src", commit_subset(header, test, rerun, check))
     stamp("test set converted")
     if check is not None:
         keep.mkdir(parents=True)
@@ -172,11 +274,14 @@ def main() -> None:
         return
     mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
-        "--workers", workers,
-        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
+        "--workers", workers, *([] if probe is None else ["--probe", probe]),
+        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
         extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
+    if (report := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only; dev had no others
+        stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report.read_text()), 'spectra_unknown_adduct'))}")
+    qualify(rerun)
 
 
 if __name__ == "__main__":
