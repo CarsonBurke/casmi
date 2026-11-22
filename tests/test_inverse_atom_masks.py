@@ -155,15 +155,17 @@ def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradie
         torch.testing.assert_close(observed, expected, atol=.004, rtol=.004)
 
 
-def test_collated_logical_fields_equal_preserved_boolean_source():
+def test_collated_logical_fields_equal_preserved_boolean_source(monkeypatch):
     import importlib.util
     import sys
     from pathlib import Path
 
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
+    from casmi.inverse import fingerprint as fingerprints
+    from casmi.inverse import model
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.model import fingerprint
+    from casmi.inverse.fingerprint import fingerprint
     from casmi.molgraph import GraphStore, encode
     from casmi.spectra import MAX_CE_VALUES
 
@@ -172,7 +174,10 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
         pytest.skip('local source-bound reference proof requires preserved fast_v3 source')
     spec = importlib.util.spec_from_file_location('inverse_mask_reference_data', frozen)
     reference = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = reference
+    monkeypatch.setitem(sys.modules, spec.name, reference)
+    for name in ("FP_MORGAN", "FP_MORGAN_RADIUS", "FP_PAIR", "FP_TORSION", "fingerprint"):
+        # the snapshot imports these from casmi.inverse.model, where they lived until casmi.inverse.fingerprint
+        monkeypatch.setattr(model, name, getattr(fingerprints, name), raising=False)
     spec.loader.exec_module(reference)
     rng = np.random.default_rng(2)
     spectra = ToySpectra(1, rng)

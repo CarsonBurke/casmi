@@ -28,14 +28,8 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.e2s.kpack import CODE_GROUP, PackedStore, ranges
+from casmi.e2s.kpack import PackedStore, ranges
 from casmi.e2s.ktrain import KCollator, StepBatches, nll_instances, rank_instances
-from casmi.molstore import GROUPS
-
-
-def column_groups() -> dict[str, list[str]]:
-    """Offsets group -> its columns, the pair codes included; the per-row columns under None."""
-    return {g: list(cols) for g, cols in GROUPS.items()} | {CODE_GROUP: ["code"]}
 
 
 def access_order(n: int, *seqs: np.ndarray) -> np.ndarray:
@@ -53,14 +47,8 @@ def inverse(order: np.ndarray) -> np.ndarray:
 
 
 def row_bytes(store: PackedStore) -> np.ndarray:
-    """Bytes of each row's record (by id), all columns."""
-    out = np.zeros(len(store), np.int64)
-    for g, names in column_groups().items():
-        lens = np.ones(len(store), np.int64) if g is None else np.diff(np.asarray(getattr(store, g), np.int64))
-        for name in names:
-            a = getattr(store, name)
-            out += lens * (a.itemsize * int(np.prod(a.shape[1:])))
-    return out
+    """Bytes of each row's record (by id), all columns, as the store holds them (`PackedStore.row_bytes`)."""
+    return store.row_bytes()
 
 
 def run_stats(order: np.ndarray, step: np.ndarray, rows: np.ndarray, nbytes: np.ndarray) -> dict:

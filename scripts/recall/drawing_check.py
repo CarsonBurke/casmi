@@ -13,7 +13,7 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.inverse.data import _fp_chunk
+from casmi.inverse.fingerprint import _fp_chunk
 from casmi.molgraph import encode
 
 ROOT = Path("/home/marvin/Documents/repositories/casmi")

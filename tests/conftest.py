@@ -21,6 +21,14 @@ Per test, the call phase's CPU time (all threads, waited-for subprocesses and fo
 and numba compiles (first-use costs, paid by whichever test runs first) is measured against CASMI_TEST_CPU_BUDGET
 seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1 they fail, unless
 marked `@pytest.mark.slow(reason=...)`. CPU, not wall time: wall time on a loaded host measures the host.
+
+Per test, too, the peak memory over its start, less what module loads add (first uses again), is measured against
+CASMI_TEST_MEM_BUDGET MB (default 300), and the tests over it are listed after the run (report only). The peak is the
+larger of this process's (`VmHWM`, reset per test through `/proc/self/clear_refs`) and, when the run has a cgroup to
+itself (`scripts/host/cpujob`, `systemd-run --scope`), the cgroup's (`memory.peak`, reset per test), which counts its
+subprocesses, pool workers and the tmpfs files it writes. After the run come the files costing the most CPU and memory.
+With CASMI_TEST_USAGE=path, every test's CPU, peak and the resident size after it go to that TSV as each test ends, so
+a run killed for its memory still names the tests before it and shows what they left resident.
 """
 
 import contextlib
@@ -80,17 +88,27 @@ import pytest  # noqa: E402
 
 CPU_BUDGET = float(os.environ.get("CASMI_TEST_CPU_BUDGET", "2"))
 CPU_STRICT = os.environ.get("CASMI_TEST_CPU_STRICT") == "1"
+MEM_BUDGET = float(os.environ.get("CASMI_TEST_MEM_BUDGET", "300"))  # MB
 _OVER: list[tuple[str, float]] = []  # (test, CPU-s) over the budget and not marked slow
+_USAGE: list[tuple[str, float, float, float | None]] = []  # (test, CPU-s, own peak MB, cgroup peak MB) of every test
 _STRAYS: list[tuple[str, list[int]]] = []  # (test, pids of its subprocesses still running after it)
 
 
+_USAGE_TSV = None  # CASMI_TEST_USAGE's file, a row written as each test ends
+
+
 def pytest_configure(config) -> None:
+    global _USAGE_TSV
     config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
+    if out := os.environ.get("CASMI_TEST_USAGE"):
+        _USAGE_TSV = open(out, "w", buffering=1)  # noqa: SIM115 (open for the session, closed at its finish)
+        _USAGE_TSV.write("test\tcpu_s\tmb\tcgroup_mb\trss_mb\n")
 
 
 def pytest_report_header(config) -> list[str]:
     lines = [f"casmi from {TREE / 'src'}; {THREADS} thread(s) per native pool; CPU budget {CPU_BUDGET:g} s a test"
-             f" ({'enforced' if CPU_STRICT else 'reported'})"]
+             f" ({'enforced' if CPU_STRICT else 'reported'}); memory budget {MEM_BUDGET:g} MB a test (reported, "
+             f"{'this process and its cgroup' if _CGROUP.fd is not None else 'this process only: no cgroup of its own'})"]
     if GPU_HIDDEN:
         lines.append("GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip")
     return lines
@@ -98,6 +116,8 @@ def pytest_report_header(config) -> list[str]:
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     shutil.rmtree(_CACHES, ignore_errors=True)
+    if _USAGE_TSV is not None:
+        _USAGE_TSV.close()
 
 
 def pytest_terminal_summary(terminalreporter) -> None:
@@ -105,6 +125,22 @@ def pytest_terminal_summary(terminalreporter) -> None:
         terminalreporter.section(f"over the {CPU_BUDGET:g} CPU-s budget, not marked slow ({len(_OVER)})")
         for nodeid, spent in sorted(_OVER, key=lambda t: -t[1]):
             terminalreporter.line(f"{spent:8.2f}  {nodeid}")
+    heavy = sorted(((max(own, group or 0), nodeid) for nodeid, _, own, group in _USAGE
+                    if max(own, group or 0) > MEM_BUDGET), reverse=True)
+    if heavy:
+        terminalreporter.section(f"over the {MEM_BUDGET:g} MB memory budget ({len(heavy)})")
+        for mb, nodeid in heavy:
+            terminalreporter.line(f"{mb:8.0f}  {nodeid}")
+    files: dict[str, list[float]] = {}
+    for nodeid, cpu, own, group in _USAGE:
+        total = files.setdefault(nodeid.split("::")[0], [0.0, 0.0])
+        total[0], total[1] = total[0] + cpu, max(total[1], own, group or 0)
+    if len(files) > 1:
+        terminalreporter.section("the costliest files: CPU-s (all tests), MB (largest test's peak)")
+        top = sorted(files, key=lambda f: -files[f][0])[:10]
+        top += [f for f in sorted(files, key=lambda f: -files[f][1])[:10] if f not in top]
+        for name in top:
+            terminalreporter.line(f"{files[name][0]:8.2f} {files[name][1]:8.0f}  {name}")
     if _STRAYS:
         terminalreporter.section(f"subprocesses left running after their test ({len(_STRAYS)})")
         for nodeid, pids in _STRAYS:
@@ -263,19 +299,20 @@ class _FirstUse:
     whichever test happens to run first, so the budget leaves them out."""
 
     def __init__(self):
-        self.cpu, self._depth, self._numba = 0.0, 0, False
+        self.cpu, self.rss, self._depth, self._numba = 0.0, 0, 0, False
         _bootstrap._find_and_load = self.timed(_bootstrap._find_and_load)
 
     def timed(self, f):
         def timed(*args, **kwargs):
             if self._depth:
                 return f(*args, **kwargs)
-            self._depth, start = 1, time.process_time()
+            self._depth, start, rss = 1, time.process_time(), _rss()
             try:
                 return f(*args, **kwargs)
             finally:
                 self._depth = 0
                 self.cpu += time.process_time() - start
+                self.rss += max(0, _rss() - rss)
         return timed
 
     def watch_numba(self) -> None:
@@ -285,7 +322,72 @@ class _FirstUse:
             dispatcher.Dispatcher.compile = self.timed(dispatcher.Dispatcher.compile)
 
 
+_PAGE = os.sysconf("SC_PAGE_SIZE")
+_MB = 1e6
+
+
+def _rss() -> int:
+    """This process's resident bytes now."""
+    return int(_read("/proc/self/statm").split()[1]) * _PAGE
+
+
+def _own_peak_reset() -> int:
+    """Reset this process's peak resident size (`VmHWM`) to its current one, and return that."""
+    fd = os.open("/proc/self/clear_refs", os.O_WRONLY)
+    try:
+        os.write(fd, b"5")
+    finally:
+        os.close(fd)
+    return _rss()
+
+
+def _own_peak() -> int:
+    for line in _read("/proc/self/status").splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) * 1024
+    return 0
+
+
+def _descends(pid: int, ancestor: int) -> bool:
+    while pid > 1:
+        if pid == ancestor:
+            return True
+        fields = _stat(pid)
+        if not fields:
+            return False
+        pid = int(fields[1])
+    return False
+
+
+class _CgroupPeak:
+    """The peak memory of this run's cgroup since the last `reset`, when the cgroup holds this process and its
+    descendants only (a `systemd-run --scope` of its own). `memory.peak` resets for reads through the descriptor
+    that wrote to it (Linux 6.12 and later); `fd` is None where the cgroup is shared or the kernel cannot."""
+
+    def __init__(self):
+        self.fd, self.path = None, None
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            path = "/sys/fs/cgroup" + _read("/proc/self/cgroup").split("::", 1)[1].strip()
+            if all(_descends(int(pid), os.getpid()) for pid in _read(path + "/cgroup.procs").split()):
+                fd = os.open(path + "/memory.peak", os.O_RDWR)
+                try:
+                    os.write(fd, b"reset")
+                except OSError:
+                    os.close(fd)
+                    return
+                self.fd, self.path = fd, path
+
+    def reset(self) -> int:
+        """Reset the peak to the cgroup's current memory, and return that."""
+        os.write(self.fd, b"reset")
+        return int(_read(self.path + "/memory.current"))
+
+    def peak(self) -> int:
+        return int(os.pread(self.fd, 64, 0))
+
+
 _FIRST_USE = _FirstUse()
+_CGROUP = _CgroupPeak()
 _TICK = os.sysconf("SC_CLK_TCK")
 
 
@@ -306,6 +408,7 @@ def _cpu() -> float:
 def pytest_runtest_protocol(item, nextitem):
     _FIRST_USE.watch_numba()
     item.stash[_START] = _cpu()
+    item.stash[_MEM] = (_own_peak_reset(), _CGROUP.reset() if _CGROUP.fd is not None else None, _FIRST_USE.rss)
     return (yield)
 
 
@@ -315,7 +418,16 @@ def pytest_runtest_makereport(item, call):
     CASMI_TEST_CPU_STRICT=1, unless marked slow."""
     report = yield
     if call.when == "teardown":  # the whole test, fixtures included; on the report, where the junit xml reads it
-        report.user_properties.append(("cpu_s", round(_cpu() - item.stash[_START], 3)))
+        own, group, loads = item.stash[_MEM]
+        loads = _FIRST_USE.rss - loads
+        cpu, own = _cpu() - item.stash[_START], max(0, _own_peak() - own - loads) / _MB
+        group = None if group is None else max(0, _CGROUP.peak() - group - loads) / _MB
+        _USAGE.append((item.nodeid, cpu, own, group))
+        if _USAGE_TSV is not None:
+            _USAGE_TSV.write(f"{item.nodeid}\t{cpu:.3f}\t{own:.1f}\t{'' if group is None else f'{group:.1f}'}"
+                             f"\t{_rss() / _MB:.0f}\n")
+        report.user_properties += [("cpu_s", round(cpu, 3)), ("mb", round(own, 1))] + (
+            [] if group is None else [("cgroup_mb", round(group, 1))])
     elif call.when == "setup":
         item.stash[_SETUP] = _cpu()
     elif call.when == "call" and report.passed and CPU_BUDGET > 0:
@@ -336,3 +448,4 @@ def pytest_runtest_makereport(item, call):
 
 _SETUP = pytest.StashKey[float]()
 _START = pytest.StashKey[float]()
+_MEM = pytest.StashKey[tuple[int, int | None, int]]()
