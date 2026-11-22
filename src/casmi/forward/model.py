@@ -28,7 +28,7 @@ from casmi.kernels.frag_mlp import fragment_mlp
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.spectra import LIBS, MAX_CE_VALUES
-from casmi.transformer import TransformerBlock
+from casmi.transformer import AttnRes, TransformerBlock
 
 ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
 
@@ -50,6 +50,10 @@ class ForwardConfig:
     qk_norm: bool = True
     zero_init: bool = True
     relu2: bool = True
+    # Full attention residuals over the molecule encoder's blocks (`casmi.transformer.AttnRes`): each sublayer and
+    # the final LayerNorm read a learned softmax mixture over depth in place of the summed stream. Its
+    # pseudo-queries start at zero, the sum residual exactly, so a sum-residual checkpoint loads into it unchanged.
+    attn_res: bool = False
     # Historical checkpoint fields are explicit. Only the source-bound inactive
     # optional recipes below are supported; no config filtering or false feature support.
     film_centre: bool = False
@@ -213,6 +217,7 @@ class MoleculeEncoder(nn.Module):
         self.layers = nn.ModuleList(
             TransformerBlock(d, h, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2)
             for _ in range(cfg.n_layers))
+        self.attn_res = AttnRes(d, cfg.n_layers) if cfg.attn_res else None
         self.ln = nn.LayerNorm(d)
         self.heads = h
 
@@ -251,8 +256,11 @@ class MoleculeEncoder(nn.Module):
         g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
         x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
         bias = self.attention_bias(pair_code, x.dtype)
-        for layer in self.layers:
-            x = layer(x, bias)
+        if self.attn_res is None:
+            for layer in self.layers:
+                x = layer(x, bias)
+        else:
+            x = self.attn_res(self.layers, x, bias)
         x = self.ln(x).view(rows * L, -1)
         return x, x[mol_tok]
 

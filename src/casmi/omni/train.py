@@ -137,6 +137,7 @@ from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniMod
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
 from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
+from casmi.transformer import AttnRes
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -584,16 +585,18 @@ def decay_steps(cfg: OConfig) -> int:
     return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
 
 
-def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None,
-                    fast: dict[str, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None, fast: dict[str, float] | None = None,
+                    fresh: tuple[str, ...] = ()) -> dict[str, list[torch.optim.Optimizer]]:
     """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
     `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
     matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`). `fast`: parameter name -> a factor on
-    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own."""
+    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own. `fresh`: the
+    parameters (by name) of those parts the checkpoint had none of (`load_kinetics`' record): the run's own, not warm."""
     warm, lr_scale = set(), {}
     hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
     if kin is not None:
-        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
+        new = {id(p) for n, p in net.named_parameters() if n in set(fresh)}
+        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()} - new
         lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
     named = dict(net.named_parameters())
     for name, k in (fast or {}).items():
@@ -631,7 +634,11 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     theirs, mine = ck["model_config"], asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
         raise ValueError(f"{path}: not a kinetics network over this run's adducts")
-    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS if theirs.get(k) != mine.get(k)):
+    # A sum-residual trunk loads into an attention-residual one (`ForwardConfig.attn_res`) with the pseudo-queries
+    # left at their zeros, the same function exactly; the reverse would drop learned weights.
+    grown = not theirs.get("attn_res", False) and mine["attn_res"]
+    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS - ({"attn_res"} if grown else set())
+                      if theirs.get(k, False if k == "attn_res" else None) != mine.get(k)):
         raise ValueError(f"{path}: another trunk (fields {diff})")
     if stray := [k for k in ck["model"] if not k.startswith("f.")]:
         raise ValueError(f"{path}: keys outside the forward model: {stray[:5]}")
@@ -644,12 +651,25 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     dropped = sorted(set(state) - set().union(*owned.values()))
     if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate)]:
         raise ValueError(f"{path}: keys of no part: {stray[:5]}")
+    fresh = {pre + n for _, (pre, m) in parts.items() for n in fresh_attn_res(m)} if grown else set()
     for name, (pre, m) in parts.items():
-        if missing := sorted(owned[name] - set(state)):
+        if missing := sorted(owned[name] - set(state) - fresh):
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
-        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name]})
+        if unfilled := sorted(fresh & owned[name] & set(state)):
+            raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
+        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
+        if left := [k for k in m.state_dict() if pre + k not in owned[name] - fresh and pre + k not in fresh]:
+            raise AssertionError(f"{name}: keys neither loaded nor fresh {left[:5]}")
+    names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
-            "loaded": {name: len(ks) for name, ks in owned.items()}, "dropped": dropped}
+            "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
+            "fresh": sorted(names[id(t)] for _, (pre, m) in parts.items() for k, t in m.named_parameters()
+                            if pre + k in fresh)}
+
+
+def fresh_attn_res(m: nn.Module) -> list[str]:
+    """`m`'s `AttnRes` pseudo-queries by state key: what a sum-residual checkpoint has none of (zeros: its function)."""
+    return [f"{n}.query" if n else "query" for n, sub in m.named_modules() if isinstance(sub, AttnRes)]
 
 
 def kinetics_adducts(cfg: OConfig, model_cfg) -> tuple[str, ...]:
@@ -1700,7 +1720,7 @@ class Run:
             self.init["lr"] = kinetics_lr(Path(cfg.init))
         fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
         self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
-                                        fast)
+                                        fast, tuple(self.init["fresh"]) if self.init else ())
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}

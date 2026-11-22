@@ -136,6 +136,9 @@ class KConfig:
     n_heads: int = 0
     d_pair: int = 0
     attn_pool_heads: int = 0
+    # Attention residuals over the molecule encoder (`ForwardConfig.attn_res`); a base without them loads with
+    # their pseudo-queries at zero, its own function exactly. False keeps the base's.
+    attn_res: bool = False
     read_every: int = 1500
     # S2, memorisation, probes and the fp32 agreement (diagnostics: they gate nothing) at the multiples of
     # `full_read_every * read_every`, the boundary and the last step; S1's bf16 read (every gate and kill line) at
@@ -182,10 +185,10 @@ class KConfig:
             raise ValueError("d_pair must be a power of two >= 16")
 
     def model(self, base: ForwardConfig) -> ForwardConfig:
-        """fwd-v2's model config `base` with this run's size overrides."""
+        """fwd-v2's model config `base` with this run's size overrides (and `attn_res`)."""
         sizes = {k: getattr(self, k) for k in ("d_model", "n_layers", "n_heads", "d_pair", "attn_pool_heads")
                  if getattr(self, k)}
-        cfg = replace(base, **sizes)
+        cfg = replace(base, **sizes, **({"attn_res": True} if self.attn_res else {}))
         if cfg.d_model % cfg.n_heads:
             raise ValueError(f"n_heads {cfg.n_heads} must divide d_model {cfg.d_model}")
         if cfg.d_model % cfg.attn_pool_heads or cfg.d_model // cfg.attn_pool_heads > 64:
