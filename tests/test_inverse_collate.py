@@ -35,6 +35,11 @@ def _formula(smiles: str) -> np.ndarray:
     return np.zeros(N_ELEMENTS, np.int16) if mol is None else formula_vector(parse_formula(CalcMolFormula(mol)))
 
 
+# Host tensors reach the Triton kernels only through Triton's interpreter, which the conftest turns on where the GPU is
+# hidden. In a GPU job these tests skip; `test_device_collate_on_cuda_matches_host_collate` covers collation there.
+host_triton = pytest.mark.skipif(not os.environ.get("TRITON_INTERPRET"),
+                                 reason="host tensors in Triton kernels need Triton's interpreter")
+
 FORMULAS = np.stack([_formula(s) for s in SMILES]).astype(np.int16)
 
 
@@ -150,6 +155,7 @@ def _cases(rng, spectra, shape, n_batches: int, decoy_rows):
         yield spec, src, rows, slots, formulas
 
 
+@host_triton
 @pytest.mark.parametrize("dropout", [False, True])
 @pytest.mark.parametrize("on_host", [False, True])
 def test_device_collate_matches_host_collate(graphs, fps, dropout, on_host):
@@ -208,6 +214,31 @@ def test_molecule_part_streamed_to_disk_equals_the_part_in_memory(graphs, fps, t
         assert disk[k].dtype == a.dtype and disk[k].shape == a.shape and np.array_equal(disk[k], a), k
 
 
+def test_spectrum_part_streamed_to_disk_equals_its_chunks_concatenated(graphs, tmp_path):
+    """A spectrum part written chunk by chunk (`_PartWriter`) reads back as its chunks' arrays concatenated, with
+    offsets from their lengths."""
+    from casmi.inverse.store import _load_part, _PartWriter, spectrum_arrays, write_spectrum_part
+
+    shape = _shape()
+    spectra = Spectra(graphs, 9, np.random.default_rng(0), shape.peaks)
+    ids = np.arange(len(spectra.mol_id))
+    formulas = FORMULAS[spectra.mol_id]
+    chunks = [spectrum_arrays(spectra, ids[a : a + 4], formulas[a : a + 4], shape.peaks, shape.cross_peaks)
+              for a in range(0, len(ids), 4)]
+    with _PartWriter(tmp_path / "part") as writer:
+        write_spectrum_part(writer, iter(chunks), ids, formulas)
+        writer.commit({})
+    disk = _load_part(tmp_path / "part")
+    cat = {k: np.concatenate([c[k] for c in chunks]) for k in ("mz", "inten", "base", "q_idx", "ann", "ann_prec")}
+    whole = cat | {"spec": ids, "formula": formulas,
+                   "peak_off": np.r_[0, np.cumsum(np.concatenate([c["n_peaks"] for c in chunks]))],
+                   "q_off": np.r_[0, np.cumsum(np.concatenate([c["q_len"] for c in chunks]))]}
+    assert sorted(disk) == sorted(whole)
+    for k, a in whole.items():
+        assert disk[k].dtype == a.dtype and disk[k].shape == a.shape and np.array_equal(disk[k], a), k
+
+
+@host_triton
 def test_device_collate_without_formulas_or_molecules(graphs, fps):
     """Queries without annotations (formulas None), spectra alone, molecules alone."""
     from casmi.inverse.collate import DeviceCollator, SpectrumSide
@@ -228,6 +259,7 @@ def test_device_collate_without_formulas_or_molecules(graphs, fps):
     _assert_same(shape, ref, dc.collate([], (src, rows, slots), mol_hash=mh)[0].buf)
 
 
+@host_triton
 def test_device_collate_shared_lists(graphs, fps):
     """The evaluation layout with shared lists (`pairs`): spectra of a structure share a unit's molecules, empty
     slots annotate as the zero formula, and the fallback cache serves a repeated batch."""
@@ -260,6 +292,7 @@ def test_device_collate_shared_lists(graphs, fps):
     assert ("eval", 0) in dc.fallback_cache
 
 
+@host_triton
 def test_fragment_kernels_match_numba_with_ties(graphs):
     """Masses recomputed from the stored masks equal the enumeration's; matches at equal masses (symmetric atoms,
     queries exactly on fragment ions) keep the numba matcher's first-smallest-error code and union."""
