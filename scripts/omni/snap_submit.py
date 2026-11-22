@@ -14,7 +14,7 @@ runs/ paths resolve, and outputs land where the live tree's would. The snapshots
 make no cycle for anything that walks data/. The job runs with --cwd the snapshot and PYTHONPATH=<snapshot>/src
 (ahead of the venv's editable install), so relative paths in COMMAND (tests/..., scripts/...) are the snapshot's.
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
-it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
+it. As `scripts/e2s/submit.sh`: priority 2 and max-parallel-runs 8 unless given (mlq's default of 1 would run the job alone), output teed to .snap/logs/NAME.log, wall time and peak
 RSS to .snap/rss.jsonl. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
@@ -287,6 +287,16 @@ def submit(argv: list[str]) -> None:
         precheck(name, cmd, snap, memory_max, check.mib(memory_max), env)
     if "--priority" not in opts:
         opts += ["--priority", "2"]
+    # mlq's own default (1) makes a job run alone and drains the queue for it; resources are admitted by gpuscope's
+    # declarations, so a casmi job shares the machine unless it asks otherwise.
+    if "--max-parallel-runs" not in opts:
+        opts += ["--max-parallel-runs", "8"]
+    # mlq charges a command never measured its declarations, then its measured peaks; under controlled admission
+    # gpuscope steps aside (MLQ_ADMISSION) and these are the job's only admission. --memory is also its cap.
+    if (snap / "scripts/host/casmi_admission.py").exists() and "--vram" not in opts:
+        opts += ["--vram", f"{vram}G"]
+    if "--memory" not in opts:
+        opts += ["--memory", memory_max]
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()

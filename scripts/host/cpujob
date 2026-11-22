@@ -331,6 +331,16 @@ def main() -> int:
                         f"--mem {LANE_MEM:g}G or less, the job may start in the small-job lane ahead of the queue")
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     a = p.parse_args()
+    if os.environ.get("MLQ_ADMISSION") == "controlled":
+        # mlq admitted this job on its measured memory and granted it a cpuset (MLQ_CPUS) and pool sizes: a second
+        # ledger would only hold the lease while it waits. Run the command as it is, sized to the grant.
+        cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+        if not cmd:
+            p.error("no command after --")
+        env = {**os.environ}
+        env["CASMI_THREADS"] = str(min(a.threads, int(env.get("MLQ_CPUS") or a.threads)))
+        env.pop(LOCAL, None)
+        os.execvpe(cmd[0], cmd, env)
     mem_budget, ceiling = float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)), declared_ceiling()
     thread_budget = int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24))
     # A job bigger than the main pool starts only once every other one has ended, and holds the queue until then.
