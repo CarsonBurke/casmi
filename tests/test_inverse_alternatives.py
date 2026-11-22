@@ -105,7 +105,7 @@ def test_collation_packs_each_molecule_slot_and_padding():
 
     from casmi.inverse.atom_masks import unpack_atom_masks
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.model import fingerprint
+    from casmi.inverse.fingerprint import fingerprint
     from casmi.molgraph import GraphStore, encode
     from casmi.spectra import MAX_CE_VALUES
 

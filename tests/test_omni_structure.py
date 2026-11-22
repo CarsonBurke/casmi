@@ -113,6 +113,11 @@ def lattice_fields(k: int, cap: int, fill=0) -> dict[str, np.ndarray]:
             "lattice_mass": np.full(cap, np.nan if fill else 0.0)}
 
 
+def formula_store(formulas: np.ndarray, formula_off: np.ndarray) -> SimpleNamespace:
+    """What `Lattice` reads of a molecule store: its formula offsets and its formulas column as held."""
+    return SimpleNamespace(formulas=formulas, formula_off=formula_off, formula_counts=lambda: formulas)
+
+
 def fill(lat: Lattice, i_mol, i_spec, seeds=None, cap: int | None = None, fill_byte=0):
     """`lat`'s fill of fresh fields (room for every row, or cap): (total, fields)."""
     seeds = pair_seeds(np.asarray(i_mol, np.int64), np.asarray(i_spec, np.int64)) if seeds is None else seeds
@@ -148,7 +153,7 @@ def synthetic(seed: int):
         f = np.r_[f[[i for i in range(len(f)) if tuple(f[i]) != tuple(M)]], M[None]]
         forms.append(f)
         off.append(off[-1] + len(f))
-    store = SimpleNamespace(formulas=np.concatenate(forms), formula_off=np.array(off, np.int64))
+    store = formula_store(np.concatenate(forms), np.array(off, np.int64))
     na = ELEMENT_MASSES[ELEMENT_INDEX["Na"]]
     specs = [(1, np.nan, 0), (-1, np.nan, 0), (1, na, 0), (1, na - 2 * M_H, -2), (-1, 34.968853, 0)]
     mzs, offs, meta = [], [0], []
@@ -235,7 +240,7 @@ def test_lattice_draws_are_uniform_and_seeded():
     sparse = [f for f in lat_all if rng.random() < 0.02 and tuple(f) != tuple(M)]
     dense = [f for f in lat_all if rng.random() < 0.06 and tuple(f) != tuple(M)]
     forms = [np.array(sparse + [M], np.int16), np.array(dense + [M], np.int16)]
-    store = SimpleNamespace(formulas=np.concatenate(forms), formula_off=np.r_[0, np.cumsum([len(f) for f in forms])])
+    store = formula_store(np.concatenate(forms), np.r_[0, np.cumsum([len(f) for f in forms])])
     spectra = SimpleNamespace(mz=np.array([500.0]), off=np.array([0, 1]), charge=np.array([1]),
                               carrier_mass=np.array([np.nan]), carrier_h=np.array([0]),
                               precursor_mz=np.array([ion(M, 1, M_H)]))
@@ -278,6 +283,20 @@ def test_no_lattice_row_is_a_fragment_rows_reach():
         assert len({tuple(r) for r in got}) == len(got), "a subformula twice in one instance"
         assert not {tuple(r) for r in got} & reach_of(frags), t
         assert (np.diff(v["lattice_mass"][pos[t] : pos[t] + n[t]]) >= 0).all()
+
+
+def test_lattice_reads_a_compact_stores_narrow_formulas_as_the_full_ones():
+    """A compact store holds its formulas as uint8 (`casmi.fragpart`): the lattice of the same values is the same,
+    every field byte for byte."""
+    store, spectra, _ = synthetic(2)
+    assert store.formulas.max() <= 255
+    narrow = formula_store(store.formulas.astype(np.uint8), store.formula_off)
+    i_mol, i_spec = np.array([0, 1, 2, 4, 3]), np.array([0, 2, 1, 3, 5])
+    (n_full, full), (n_narrow, compact) = fill(Lattice(store, spectra, SAMPLE), i_mol, i_spec), \
+        fill(Lattice(narrow, spectra, SAMPLE), i_mol, i_spec)
+    assert n_full == n_narrow > 0
+    for k in full:
+        assert np.array_equal(full[k].view(np.uint8), compact[k].view(np.uint8)), k
 
 
 def test_lattice_capacity_overflow_raises():

@@ -17,6 +17,14 @@ from casmi.batchbuf import Fields, Layout, layout, views
 from casmi.cache import CACHE, FingerprintCache
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
+from casmi.inverse.fingerprint import (  # noqa: F401
+    FP_MORGAN,
+    FP_MORGAN_RADIUS,
+    FP_PAIR,
+    FP_TORSION,
+    _fp_chunk,
+    fingerprint,
+)
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
     alternatives,
@@ -24,7 +32,7 @@ from casmi.inverse.fragments import (
     molecule_fragments,
     unpack_atoms,
 )
-from casmi.inverse.model import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, TOWER_TOKENS, fingerprint
+from casmi.inverse.model import TOWER_TOKENS
 from casmi.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
 from casmi.spectra import SpectrumStore
 
@@ -32,12 +40,6 @@ from casmi.spectra import SpectrumStore
 def key_hash(key: str) -> int:
     """Stable signed 63-bit hash of a metric key, for in-batch duplicate masking."""
     return (zlib.crc32(key.encode()) << 31) ^ zlib.adler32(key.encode())
-
-
-def _fp_chunk(smiles: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    parts = [fingerprint(x) for x in smiles]
-    return (np.concatenate([i for i, _ in parts]), np.concatenate([v for _, v in parts]),
-            np.array([len(i) for i, _ in parts], np.int64))
 
 
 def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 4096) -> None:
