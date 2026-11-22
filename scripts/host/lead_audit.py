@@ -3,14 +3,13 @@
     python scripts/host/lead_audit.py            # both sections
     python scripts/host/lead_audit.py cpu        # CPU by worktree and root job, against the host's load
     python scripts/host/lead_audit.py branches   # per branch: commits not in main, commits of main it lacks, dirty files
-    python scripts/host/lead_audit.py admission  # cpujob's jobs: declared, charged, used; the queue
+    python scripts/host/lead_audit.py admission  # cpujob's mlq jobs: declared, measured, why one waits
 
 Run it every lead cycle (AGENTS.md, "Lead"). CPU: every casmi job using more than a core should be one whose price
 (CPU-s against its analytic minimum) the lead has seen; anything else is a question to its owner. Branches: an
 established result or speedup that sits off main is a defect, as is a worktree far behind main's fixes. Admission:
-cpujob charges a running job its forecast (its measured peak x 1.25, at least 0.4 x its declaration; in full while it
-warms up, or if an older cpujob admitted it), so an over-declared job now costs others its floor, not its cap. A job
-charged in full long after its start (an older cpujob's, or a scope cpujob can't read) still idles the pool.
+cpujob's jobs are mlq jobs (cpujob-NAME), admitted by mlqd's controller on their measured use; a cap far above the
+measured peak is room the job may still take, and a queued job's reason says what it waits for.
 """
 
 from __future__ import annotations
@@ -115,54 +114,25 @@ def branches() -> None:
 
 
 def admission() -> None:
-    import importlib.machinery
-    import importlib.util
-
-    loader = importlib.machinery.SourceFileLoader("cpujob", str(REPO / "scripts/host/cpujob"))
-    cpujob = importlib.util.module_from_spec(importlib.util.spec_from_loader("cpujob", loader))
-    loader.exec_module(cpujob)
-    run = Path(os.environ.get("CASMI_CPU_LEDGER", cpujob.admission.runtime_dir() / "casmi-cpujob"))
+    out = subprocess.run(["mlq", "status", "--json"], capture_output=True, text=True)
     try:
-        state = json.loads((run / "ledger.json").read_text())
-    except (OSError, ValueError):
-        print("cpujob ledger unreadable")
+        status = json.loads(out.stdout)
+    except ValueError:
+        print(f"mlq status failed: {out.stderr.strip()}")
         return
-    # As cpujob reads it, without the dead (a cpujob killed while it waited, or a job ended under one killed), but
-    # read-only: an audit doesn't take the ledger's lock or rewrite it.
+    c = status.get("controller") or {}
+    print(f"mlq: {status.get('activeLeases')} running (effective limit {status.get('effectiveLimit')}), "
+          + (f"memory headroom {c.get('memoryHeadroom', 0) / 2**30:.1f} GB, CPUs {c.get('cpuGrantedMillis', 0) / 1000:g}"
+             f"/{c.get('cpuBudgetMillis', 0) / 1000:g} granted" if c else "count admission (no controller)"))
     now = time.time()
-    running, waiting = ({t: j for t, j in state.get(k, {}).items() if cpujob.admission.held(j)}
-                        for k in ("running", "waiting"))
-    rows = []
-    for j in running.values():
-        use = cpujob.resident(j)
-        if use is None and "unit" not in j:  # an older cpujob's entry: find its scope by name
-            # The unit is cpujob-<name>-<6 hex>; a name shared by two running jobs reads the larger.
-            use = max((g for d in cpujob.SLICE_DIR.glob(f"cpujob-{j['name']}-*.scope")
-                       if d.name.rsplit("-", 1)[0] == f"cpujob-{j['name']}"
-                       and (g := cpujob.admission.resident_gib(d)) is not None), default=None)
-        charge = cpujob.forecast({**j, "peak": max(j.get("peak", 0.0), use or 0.0)}, use, now)
-        rows.append((j, use, charge))
-    main = [r for r in rows if r[0].get("pool") != cpujob.admission.LANE]
-    print(f"cpujob: {len(running)} admitted ({sum(j['mem'] for j in running.values()):.1f} GB declared, "
-          f"{sum(c for _, _, c in rows):.1f} charged), {len(waiting)} waiting "
-          f"({sum(j['mem'] for j in waiting.values()):.0f} GB declared); main pool "
-          f"{sum(c for _, _, c in main):.1f} GB forecast, {sum(j['mem'] for j, _, _ in main):.1f} declared")
-    for j, use, charge in sorted(rows, key=lambda r: -r[2]):
-        mins = (now - j.get("started", j["since"])) / 60
-        why = "old cpujob" if j.get("rule") != cpujob.RULE else (
-            "warm-up" if now - j.get("started", now) < cpujob.WARMUP_S else "unreadable" if use is None else "")
-        flag = f"  <- charged in full ({why})" if charge >= j["mem"] and why and mins > 10 else ""
-        peak = f", peak {j['peak']:.2f}" if "peak" in j else ""
-        print(f"  {j['name']:<32} {j.get('pool') or 'main':<5} {j['mem']:5.1f} GB declared, {charge:5.1f} charged, "
-              f"{'?' if use is None else f'{use:.2f}'} GB resident now{peak}, "
-              f"{mins:4.0f} min{' since queued' if 'started' not in j else ''}{flag}")
-    print(f"  resident {sum(u or 0.0 for _, u, _ in rows):.1f} GB of {sum(c for _, _, c in rows):.1f} charged")
-    for _, j in sorted(waiting.items()):  # zero-padded tickets count up: oldest first, the head of the queue
-        # (admitted first unless a younger job backfills room the head can't use)
-        minutes = "" if j.get("minutes") is None else f", --minutes {j['minutes']:g}"
-        old = "" if j.get("rule") == cpujob.RULE else ", old cpujob"
-        print(f"  {j['name']:<32} wait  {j['mem']:5.1f} GB declared, {j['threads']} threads{minutes}, pid {j['pid']}, "
-              f"{(now - j['since']) / 60:4.0f} min since queued{old}")
+    for j in status.get("jobs", []):
+        if not j["name"].startswith("cpujob-"):
+            continue
+        declared = (j.get("resources") or {}).get("declared", {})
+        mem, cpus = declared.get("memoryBytes", 0) / 2**30, declared.get("cpuMillis", 0) / 1000
+        since = (now - j["createdAt"] / 1000) / 60
+        print(f"  {j['id']:>6} {j['name']:<36} {j['state']:<8} {mem:5.1f} GB cap, {cpus:g} CPUs, {since:4.0f} min "
+              f"since queued" + (f": {j['eligibility']}" if j.get("eligibility") else ""))
 
 
 if __name__ == "__main__":
