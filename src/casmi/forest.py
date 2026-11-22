@@ -75,6 +75,8 @@ def load(path: Path | str) -> Forest:
     header = dict(line.split("=", 1) for line in head.splitlines() if "=" in line)
     if header.get("num_class", "1") != "1" or header.get("num_tree_per_iteration", "1") != "1":
         raise ValueError(f"{path}: only single-output models")
+    if "average_output" in head.splitlines():  # boosting=rf: LightGBM divides the sum by the iteration count
+        raise ValueError(f"{path}: an averaged (random forest) model")
     blocks = []
     for chunk in re.split(r"\nTree=", "Tree=" + body.split("\nend of trees")[0]):
         block = dict(line.split("=", 1) for line in chunk.splitlines() if "=" in line)

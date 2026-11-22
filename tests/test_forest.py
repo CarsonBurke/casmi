@@ -57,3 +57,13 @@ def test_gpu_walk_equals_lightgbm(model):
     want = booster.predict(x, raw_score=True)
     np.testing.assert_array_equal(got[0], want)
     np.testing.assert_array_equal(got[1], want)
+
+
+def test_random_forest_is_refused(tmp_path):
+    rng = np.random.default_rng(3)
+    x, y = rng.normal(size=(500, 3)), rng.normal(size=500)
+    booster = lgb.train({"boosting": "rf", "bagging_freq": 1, "bagging_fraction": 0.8, "verbose": -1},
+                        lgb.Dataset(x, y), num_boost_round=3)
+    booster.save_model(str(tmp_path / "rf.txt"))
+    with pytest.raises(ValueError, match="averaged"):
+        forest.load(tmp_path / "rf.txt")
