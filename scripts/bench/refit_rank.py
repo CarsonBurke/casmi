@@ -365,13 +365,15 @@ ASSESS_CHUNK = 200_000
 
 
 def assess_chunked(guard, candidates: pl.DataFrame, workers: int, chunk: int = ASSESS_CHUNK) -> pl.DataFrame:
-    """`guard.assess` over the unique drawings in chunks. The guard decides each drawing alone, so the result is the
-    whole-frame call's. One call over the full donor roster's seeds passed 12G (OOM-killed 2026-11-22 at 2 workers),
-    above the host's 14 GB CPU pool."""
+    """`guard.assess` with one indexed screen (`prepare`) over the whole roster and the cache-filling resolution in
+    chunks. Both decide each drawing alone, so the result is the whole-frame call's. One whole-roster `assess` over
+    the donor roster's seeds passed 12G (OOM-killed 2026-11-22 at 2 workers). Chunking all of `assess` re-read the
+    graph and molgraph indexes (about 10 GB, beyond a 12G scope's page cache) once per chunk."""
     rows = candidates.unique(maintain_order=True)
     if rows.height <= chunk or rows["smiles"].n_unique() != rows.height:  # a conflict is the whole call's to raise
         return guard.assess(rows, workers)
-    return pl.concat([guard.assess(rows.slice(i, chunk), workers) for i in range(0, rows.height, chunk)])
+    prepared = guard.prepare(rows, workers)
+    return pl.concat([guard.resolve(prepared.slice(i, chunk), workers) for i in range(0, prepared.height, chunk)])
 
 
 def guide(data: Path, work: Path, out: Path, workers: int) -> dict:
