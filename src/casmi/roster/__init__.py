@@ -380,24 +380,33 @@ class Roster:
         n = x.seeds.height
         seed_mass = x.seeds["mono"].to_numpy()
         mass = q["mass"].to_numpy()
-        b_parts, e_parts, i_parts = [], [], []
-        for e in range(len(x.edit_mass)):
-            lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
-            start, stop = np.asarray(x.route_off[e * n + lo]), np.asarray(x.route_off[e * n + hi])
-            k = stop - start
-            b_parts.append(np.repeat(np.arange(len(q)), k))
-            e_parts.append(np.full(int(k.sum()), e, np.uint8))
-            i_parts.append(np.repeat(start, k) + (np.arange(k.sum()) - np.repeat(np.cumsum(k) - k, k)))
-        bag, edit, idx = np.concatenate(b_parts), np.concatenate(e_parts), np.concatenate(i_parts).astype(np.int64)
-        order = np.argsort(idx, kind="stable")  # route order: the route arrays read front to back
-        bag, edit, idx = bag[order], edit[order], idx[order]
-        routed = np.asarray(x.route_product[idx]).astype(np.int64)
         if group is not None:
             group = np.asarray(group, np.int64)
             if group.shape != qids.shape:
                 raise ValueError("one group a bag")
-            on = np.asarray(x.product_group[routed]).astype(np.int64) == group[bag]
-            bag, edit, idx, routed = bag[on], edit[on], idx[on], routed[on]
+        # Edit by edit (an edit's routes are one contiguous stretch of the route arrays, after the earlier edits'), so
+        # only one edit's unfiltered routes are ever held: in route order, read front to back, the group filter
+        # applied before the next edit's are built (a chunk of bags reaches hundreds of millions of routes, most of
+        # them of other formulas).
+        b_parts, e_parts, i_parts, r_parts = [], [], [], []
+        for e in range(len(x.edit_mass)):
+            lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
+            start, stop = np.asarray(x.route_off[e * n + lo]), np.asarray(x.route_off[e * n + hi])
+            k = stop - start
+            bag = np.repeat(np.arange(len(q)), k)
+            idx = (np.repeat(start, k) + (np.arange(k.sum()) - np.repeat(np.cumsum(k) - k, k))).astype(np.int64)
+            order = np.argsort(idx, kind="stable")
+            bag, idx = bag[order], idx[order]
+            routed = np.asarray(x.route_product[idx]).astype(np.int64)
+            if group is not None:
+                on = np.asarray(x.product_group[routed]).astype(np.int64) == group[bag]
+                bag, idx, routed = bag[on], idx[on], routed[on]
+            b_parts.append(bag)
+            e_parts.append(np.full(len(bag), e, np.uint8))
+            i_parts.append(idx)
+            r_parts.append(routed)
+        bag, edit, idx, routed = (np.concatenate(p) for p in (b_parts, e_parts, i_parts, r_parts))
+        del b_parts, e_parts, i_parts, r_parts
         seed = np.searchsorted(x.route_off, idx, side="right") - 1 - edit.astype(np.int64) * n
         product, inv = np.unique(routed, return_inverse=True)
         ik14_u = np.asarray(x.product_ik14[product])
