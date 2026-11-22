@@ -513,6 +513,23 @@ for the 96 affected truth rows. `c2_roster.py` writes
 8. **Formula and mass**: `identities`, `part_identities`, molstore per-molecule `formulas`, isomer group formulas, and
    the DB columns.
 
+## Removed 2026-11-21
+
+The lead approved the "ready" set of the 2026-11-21 survey (`data/tmp/handoff_20261121/cleanup.md`), once a check of
+what inside data/tmp still reads it was done. Every directory and its listed size is in
+`data/tmp/archive/deleted_2026-11-21.txt`. data/tmp went from 3,303 to 3,286 GiB used. The listed total is 40.6G, but
+much of it was reflinked extents shared with kept files (`poe_release_20261107` with `data/kaggle/casmi-poe-assets-20261107`).
+- Deleted whole: 71 data/tmp directories, 14.5G, that are cited nowhere. The largest are kin_speed_20261115,
+  omni_fast_20261116, action_evidence_20261016_v1, inverse_architecture_packed_resume_v1 and fast_20261113.
+- Stripped of bulky files: 193 directories, 26.1G. Kept: json, md, txt and code, files under 2 MB, and every path cited
+  in ABLATIONS.md, docs/, predictions files or code on any branch.
+- The check moved 11 of the survey's "cited nowhere" directories from delete to strip. Code on main reads them, for
+  example `tests/test_inverse_atom_masks.py`, which reads `inverse_architecture_fast_v3/profile_snapshot`, and
+  `casmi.data.generated`'s `gen_decoys` work directory.
+- Kept whole: `data_survey_20261108`, whose parquets the toys line reads, and 17 strip candidates read by code in
+  directories touched in the last 3 days. Among the 17 are anatomy_20261120 (omni-full, writer, ranker),
+  insert_20261119 and mirror_20261120 (toys), and kaggle_dry (aligned).
+
 ## Removed 2026-11-18
 
 Disk full (8 GB free). The lead approved the Tier B items; every path, its exclusive size and how to rebuild it is in
