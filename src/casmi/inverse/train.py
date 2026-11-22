@@ -40,7 +40,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.autocull import AutoCullHook, MetricSpec
+from casmi.autocull import AutoCullHook, CullDecision, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import (
@@ -234,6 +234,12 @@ class InverseTrainConfig:
     checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
     cull_warmup: int = 4
     cull_patience: int = 4
+    # Epoch selection's cull: from the end of epoch cull_from_epoch on, a run whose best candidate (raw or EMA) at an
+    # evaluation trails the reference run's (a run dir whose metrics.jsonl logs `select` at the same steps, the
+    # better of raw and EMA) by more than cull_margin stops there. Empty: never culls.
+    cull_reference: str = ""
+    cull_margin: float = 0.01
+    cull_from_epoch: int = 2
     # The validation metric (IsomerEval) that selects the best checkpoint: val_mrr ranks among the
     # random decoys, val_hard_mrr also among the hard ones (closer to a test query's thousands of isomers).
     select: str = "val_mrr"
@@ -251,7 +257,8 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
                       "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "ema_eval_epochs": [], "matched_negatives": 0,
                       "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0,
-                      "max_grad_norm": 1.0, "muon_parity": False}
+                      "max_grad_norm": 1.0, "muon_parity": False, "cull_reference": "", "cull_margin": 0.01,
+                      "cull_from_epoch": 2}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
 PLACEMENT = ("spectra_on_host",)
 
@@ -1294,6 +1301,17 @@ class IsomerEval:
         return {"mrr": rr.mean().item(), "ce": ce.mean().item()}
 
 
+def reference_curve(cfg: InverseTrainConfig) -> dict[int, float]:
+    """The `cull_reference` run's `select` metric by step: the better of its raw and EMA values at each evaluation."""
+    curve = {}
+    for line in (ROOT / cfg.cull_reference / "metrics.jsonl").open():
+        record = json.loads(line)
+        values = [record["metrics"][k] for k in (cfg.select, f"ema_{cfg.select}") if k in record["metrics"]]
+        if values:
+            curve[record["step"]] = max(values)
+    return curve
+
+
 def evaluation_steps(cfg: InverseTrainConfig, steps_per_epoch: int, total: int) -> list[int]:
     """The steps after which a run evaluates, each a selection candidate: every eval_every_epochs and the last, or
     with epoch selection the ends of its selection epochs (`ema_selection_epochs`, `ema_eval_epochs`) and the last."""
@@ -1580,6 +1598,13 @@ def main(argv: list[str] | None = None) -> None:
                     or binding_changes(saved, binding) or saved.get("prior_digests", []) != prior_digests:
                 raise SystemExit("epoch selection resumed without its matching best checkpoint")
             del saved
+    reference, cull_from = {}, cfg.cull_from_epoch * steps_per_epoch
+    if cfg.cull_reference:
+        if not epoch_selection or cfg.cull_margin < 0:
+            raise ValueError("cull_reference culls epoch selection's runs, at a margin of 0 or more")
+        reference = reference_curve(cfg)
+        if missing := [s for s in eval_steps if s >= cull_from and s not in reference]:
+            raise ValueError(f"cull_reference {cfg.cull_reference} logged no {cfg.select} at steps {missing}")
     if epoch_selection and hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step) >= \
             cfg.cull_warmup + cfg.cull_patience:
         raise ValueError("epoch selection would skip a cull decision the schedule could reach")
@@ -1790,6 +1815,11 @@ def main(argv: list[str] | None = None) -> None:
             record(metrics)
             if epoch_selection:
                 keep_candidates(candidates)
+                value = max(c[1] for c in candidates)
+                if reference and step >= cull_from and value < reference[step] - cfg.cull_margin:
+                    decision = CullDecision(True, len(eval_steps), 0, (), (
+                        f"{cfg.select} {value:.4f} trails {cfg.cull_reference}'s {reference[step]:.4f} at step "
+                        f"{step} by more than {cfg.cull_margin}"))
             else:
                 decision = hook(**{k: metrics[k] for k in metrics_spec})
             keep_best(candidates)

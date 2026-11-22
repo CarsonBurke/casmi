@@ -448,3 +448,16 @@ def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monke
     with watching_stalls():  # off outside mlq by default
         time.sleep(0.15)
     assert capfd.readouterr().err == ""
+
+
+def test_the_cull_reference_curve_takes_the_better_of_raw_and_ema_at_each_step(tmp_path):
+    import json
+
+    from casmi.inverse.train import reference_curve
+
+    rows = [{"step": 10, "metrics": {"ema_val_mix_mrr": 0.7}},
+            {"step": 20, "metrics": {"val_mix_mrr": 0.75, "ema_val_mix_mrr": 0.72}},
+            {"step": 30, "metrics": {"val_mrr": 0.5}}]
+    (tmp_path / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    cfg = InverseTrainConfig(select="val_mix_mrr", cull_reference=str(tmp_path))
+    assert reference_curve(cfg) == {10: 0.7, 20: 0.75}
