@@ -22322,6 +22322,950 @@ Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donor
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
 
+## 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
+
+### 2026-11-20 · omni-scale: what is known before any run · CPU, archived logs
+
+- **The "gap still narrowing" is the NLL excess, and the NLL does not
+  predict ranking.** Across the omni ladder, S1 sel and the NLL excess
+  move independently.
+- **omni underfits its own units and does not memorise them.** Train
+  top1 is .87-.90 on the training lists, and the CE barely moves over an
+  epoch. Train and held-out ranking sit at the same level.
+- **The weak cell is S1 "other" (non-e180).** That points at what omni
+  trains on (lists, inputs) more than at how long it trains.
+- So I expect little from steps alone. The ladder below is built to show
+  that cheaply, rather than assume it.
+
+### 2026-11-20 · omni-scale R1: one long WSD run on every eligible group (steps x data) · planned
+
+**Run.** `--ladder omni` (omni-kin2's recipe: E kinetics, donor matching,
+group units, Q, R, scalar prior, warm from kin2's ema_16400) on
+kgroups_all instead of kgroups: all 34,480 eligible groups, 1.7x the list
+groups. The series guard is on. The schedule is WSD (`--schedule wsd
+--decay-share 0.2`, sqrt decay over the last 2,400 steps, both the run's
+and the warm start's). The run is 12,000 steps, 2.48 unit epochs at
+4,845 steps an epoch (plan on CPU, `plan_long.json`). It reads S1 every
+1,500 steps and every set at 3k/6k/9k/12k. There is no autocull.
+
+**Why WSD.** The constant-phase EMA checkpoints read many run lengths
+from one run. One caveat: a constant-phase read is not annealed. So the
+3k/6k/9k reads are lower bounds on what a run decayed at that length
+would give, and only 12k is a decayed read.
+
+**Price.** Steady state is 30.6 ms/step on an idle host (gpufast).
+omni-kin2 ran at 116 ms/step at host load 130. So 12k steps cost 6-23
+min, plus 8 reads at ~20 s, plus compile, in four or five 15-min slices
+with `--resume` (a checkpoint at every read). Peak VRAM for omni-kin2
+was 11.9 GB, so the job runs at `--max-parallel-runs 2`.
+
+**Prediction.**
+- sel(12k) - sel(3k) = +.005, range -.005 to +.015 (held-free S1, 780
+  queries).
+- The NLL excess keeps falling, by more than sel moves.
+
+**Decision rule (with R2).** I call omni under-trained or under-sized
+only on one of these:
+- an S1 held-free gain of at least +.010 at z >= 2;
+- a W1 same-formula CI that excludes 0, with a gain of +.015 or more.
+
+Anything less is "trained enough at this size": the next gain is in the
+data, not the steps.
+
+**Cull (lead).** If sel is flat at 6k and the full-peak arm (omni2's)
+looks better, R1 is stopped there.
+
+**Outcome: cancelled before it ran (lead, 2026-11-20).** Two critiques
+(`docs/briefs/2026-11-20/macro-1.md`, `data/tmp/critic_20261120/critique.md`)
+find the same defect: every scorer trains on lists unlike the lists it
+serves. My own record above already says steps and NLL don't move
+ranking. R2 (width) is cancelled too. Job 22416 never started. The line
+is redirected to phase 2 below.
+
+### 2026-11-20 · omni-scale phase 2: training on the served decision (importance-weighted whole-pool lists, re-mined each round) · planned
+
+**What changes.** kgroups' lists are a group's truths and at most 64
+rows. On them omni's train top1 is .87-.90 and the CE barely moves. The
+served decision ranks the truth against its formula's whole pool, a
+median of thousands of rows. `casmi.omni.mine` builds lists shaped like
+that decision. Each is the group's truths, then H hard rows at weight 1,
+then m uniform pool rows at log-weight log(N_rest / m). The list CE is
+then an importance-sampled estimate of the CE over the whole pool
+(`objective.matching` adds `q_logw` after donor centring). The hard rows
+are the previous round's network's highest-margin rivals over the
+members' own truths, so each round trains on its predecessor's
+mistakes.
+
+**The pool** is the shared served roster (`data/roster/v1`, read, not
+copied).
+- Catalogue rows: under its `TRAIN_EXCLUDE`, plus kgroups' masks and
+  blocked-skeleton rule. The skeleton rule covers every evaluation
+  shortlist structure, including the 12% of W1 rows whose stored ik14
+  differs from their metric key.
+- Writes: c2-served's writes for the members' training bags (8.6k on 295
+  list groups).
+- Excluded keys: held structures, S2 truths, S1's lists, the A3 and W1
+  shortlists, and the external panel's keys. Its formulas are embargoed
+  whole.
+- Per group, the sample is 32 nearest isomers, 64 uniform rows, up to 16
+  writes and kgroups' own rows.
+- The negative budget per group equals kgroups' list (half hard, half
+  uniform), so the step count matches the control's.
+
+**Cost reductions (committed).**
+- `prepare --count-scope plan` counts only the instances the run's unit
+  epochs draw, about a third of the universe.
+- Scoring tables take known edges from a base count, so only sampled
+  rows are counted.
+- The mining table scores 2 queries x 1 spectrum per group.
+
+**Round 1 (A, proposed to the lead).**
+- Round 0 scorer: omni-kin2 (`ema_2822`).
+- Lists r0, then m1 = omni-kin2's recipe and one unit epoch from kin2,
+  with `--mined lists_r0` and `--no-cull`, at 128 peaks.
+- m1 differs from omni-kin2 only in its lists.
+- Price ~23 GPU-min against a floor of ~16, with the count of the 1.6M
+  new records' instances the largest item.
+
+**Prediction (m1 against omni-kin2).**
+- W1 same-formula top1: +.015, range -.005 to +.04. Falsified if below
+  +.005.
+- S1 held-free sel: +.005, range -.010 to +.020 (S1's lists are cut to
+  top-64 retrieval, closer to kgroups' shape, so S1 should gain less than
+  W1).
+- The panels (guard-clean, whole served roster as candidates): same sign
+  as W1.
+- The training CE rises (the whole-pool estimate is harder than
+  kgroups' lists) and train top1 falls from .87-.90.
+
+**Gate.** Round 2 (re-mined from m1) only if m1 gains at least +.010 on
+W1 or the panels. At 512 peaks only after omni-p512 (omni2) has shown its
+own gain.
+
+### 2026-11-20 · omni-scale phase 2, revised: lists from the cascade's top K, origin carrying no label · CPU measurement, design change
+
+**Why it changed.** The lead's architect review made two changes before
+round 1 queued.
+1. No negatives from the served c2's writes. They are in-sample (c2
+   wrote the truth for 376 of 400 visible bags) and would teach "looks
+   generated = wrong".
+2. Lists come from what the serving cascade passes (the inverse's top
+   K2), not the whole pool.
+
+Writes were already out of m1's lists (2c1108e: they were scored only as
+a diagnostic). They will now leave the draw too.
+
+**Measured: K2's formula share and origin mix.** Exposed v3_frag cross
+head (`xe_mean`) on the served eval pool (`data/eval_v2g`). 2,236 queries
+with an in-pool truth; median pool 13,104 rows, 5,709 in the truth's
+formula. Output in `data/tmp/omniscale_20261120/k2share/out.json`.
+
+| top K | truth-formula share | median truth-formula rows | generated share of truth-formula negatives |
+|---|---|---|---|
+| 1k | .81 | 970 | .41 |
+| 2k | .75 | 1,817 | .43 |
+| 3k | .72 | 2,546 | .45 |
+
+- 56% of in-pool truths have a generated copy.
+- Generated rows' share of the negatives:
+  - serving's K2: about .43;
+  - kgroups' lists: about .35 (REACH_GEN quota, plus REACH_DB drawn at
+    .5);
+  - the v2 whole-pool draw: .13 (353k reach rows of 2.69M candidates).
+- Drawn truths stay at .347 of list truths in every case, because
+  training truths always come from kgroups. So the v2 lists would have
+  made generated origin a cue *for* the truth: the mirror of the writes
+  problem.
+- Caveats: the eval pool is selection-biased (guided rows picked by W1),
+  and the inverse is the exposed fit.
+
+**Revised design (pending the lead's approval of the inverse read).**
+- Per query, the universe is the guarded inverse's (bench v3_frag, EMA
+  step 4805) top K2 = 2k across formulas, restricted to the truth
+  formula. Its candidates are the catalogue pool, each member's full
+  reach output within serving's budget, and the truth (forced in).
+- A group's list draws from the union of its members' sets. Hard rows
+  come by omni margin. Uniform rows are sampled per origin stratum, each
+  with log-weight log(N_rest / m).
+- A probe reports the drawn flag's AUC, truths against negatives, in the
+  final lists.
+- The inverse trained on these owners, so its top K on training queries
+  is in-sample: sharper than at serving, so the negatives come out
+  somewhat harder.
+- Price:
+  - 53,690 queries x their truth-formula pools = 262M cells, 39-65
+    GPU-min one-off at bench's archived 67-112k cells/s.
+  - Rounds reuse it. m1 itself stays about 23 GPU-min.
+
+### 2026-11-20 · omni-scale: the count-only collator, parity and A/B (jobs 22448, 22449) · GPU + CPU
+
+**What.** `kpack.CountShape` and `CountCollator` (6a3759d) build the edge
+count's batch from only the columns `gpumatch.count_edges` reads, at
+RaggedShape's capacities and dtypes. Packing uses the same RaggedShape,
+so batch boundaries are identical. `ktrain.count_universe` uses it. The
+lattice path is unchanged. Benchmark: `tests/benchmark_count_collator.py`
+(0a45b40, 0902a0b).
+
+**Setup.**
+- Same boundaries, A B A B, the second turn read.
+- Host turns each run in a fresh fork, as a loader worker does.
+- Pass: `ktrain.count_pass`, 4 workers, kinetics isotope rows, 400k
+  contiguous keys, window cap 32.
+
+**Parity: exact.**
+- 0 mismatches against the reference count on every turn (4 turns per
+  sample): rung 2 kgroups.npz and W1's edges.npz.
+- Total edges equal (W1: 149,666,222).
+- Widest window 9 (kgroups) and 12 (W1), both within the cap of 32.
+
+**Results.**
+
+| | kgroups (few molecules a batch) | W1 (about a molecule an instance) |
+|---|---|---|
+| buffer bytes | 2.43x smaller | 3.02x |
+| payload bytes a batch | 2.43x | 3.23x |
+| host CPU-s (40 batches) | 3.1x less | 29x |
+| host wall | 11.8x | 36x |
+| minor faults | 2.1x | 15x |
+| count_pass, warm | 2.87x faster (61.6k to 176.8k inst/s) | 7.18x (13.7k to 98.0k inst/s) |
+| loader workers' CPU-s | 3.7x less | 8.5x |
+
+Outputs are in `data/tmp/omniscale_20261120/countab/`
+(`host_kgroups.json`, `host_w1.json`, `pass_kgroups.json`,
+`pass_w1.json`). `host.json` is from the benchmark before forked turns
+and is superseded.
+
+**Correction.** An earlier figure of 4.0k inst/CPU-s, sent before forked
+turns, does not reproduce. Ragged is 15.3k inst/CPU-s on W1 measured in a
+fork.
+
+### 2026-11-20 · omni-scale: the kmine store build, OOM and redesign · CPU measurement
+
+**What grew.** Runs 1 to 3 of `mine store` on draw v3 went past the
+20 GB cap. Memory was sampled every 5 s from memory.stat (run 3):
+- Featurising 1,165,798 new structures held 4.9 GB anon.
+- Then anon rose from 4.05 GB to 21.36 GB in 60 s, with file pages at
+  about 0, before any packing reads.
+- Cause: `store()` built a new `PackedStore` and `MolStore` object for
+  each of the 4,090,180 refs, and `pack_store` groups refs by object, so
+  each held its own maps.
+
+**Redesign** (commits 094c9d4 to a1b0ac6; red-teamed, its two findings
+fixed):
+- kgroups' 1,322,367 rows are a reflink copy: no reads, no new extents.
+- `append_store` packs the 2,767,813 sampled rows straight into room
+  grown at the end of each column's file, 2,048 records a chunk. There is
+  no scratch store, no Python list of refs and no concatenation.
+- Status is the commit point, and each grown header is fsynced.
+- The store renames into place last.
+- Appended rows take molecule-cache order, so the cache is read in one
+  forward sweep.
+
+**Measured peak after the fix.**
+- Packing phase (runs 6 to 9): anon 1.6 to 2.3 GB, memory.current at most
+  3.06 GB.
+- Steps after packing, measured alone: 18 CPU-s, scope peak 3.5 GB, set
+  by the records lookup.
+- Proposed cap: 4.2 GB.
+
+**I/O.**
+- About 75.5 GB of record bytes are needed.
+- The sweep reads about 5.6x that: 10.7 MB/s read against 1.9 MB/s
+  written. Our rows are 19% of the 478 GB cache, the cache is
+  zstd-compressed (128 KB encoded extents, read whole), and read-ahead
+  spans merge the gaps.
+- The ordering step raised reads from 3 to 21 MB/s, at IOWeight=1 with
+  about 400 MB/s of other jobs' reads on the disk.
+- The build waits on the lead's go.
+
+### 2026-11-20 · omni-scale: detection-floor augmentation for m1 · pack built, prediction
+
+**Why.** omni2's degraded read: a serve-time floor at 1% of the base peak
+costs omni-kin2 -.023 [-.029, -.016] on W1 (73 to 30 peaks), and kin2
+the same. The hidden set's floor is unknown (lead).
+
+**Design** (`casmi.omni.floors`, commit 89c9067):
+- A floor pack of kgroups' spectra, `data/e2s/floors128`.
+- Block 0 is the pack as recorded. Blocks 1 to 7 apply floors at
+  .25, .35, .5, .71, 1, 1.41 and 2% of the base peak.
+- Each block is derived from the packed peaks (a relative floor commutes
+  with the 128-peak cut). It is tested equal to the floored source
+  spectra packed by `PackedSpectra.build`, raw counts included.
+- Raw counts: the kept count where the floor removed a kept peak (so not
+  cut); else the source store's count over the floor, with the 513 rule.
+- Each step reads each distinct spectrum as recorded with probability
+  .5, else through a uniform floor, from a counter hash of (seed, step,
+  spectrum). Every candidate of a list sees the same variant.
+- A floor only removes peaks, so the base plan, costs and edge counts
+  bound every block, and nothing is recounted.
+- Config: `--floors data/e2s/floors128 --floor-none 0.5`.
+
+**Pack.**
+- Build cost: 124 s, 75 CPU-s, anon peak 1.38 GB, 7.0 GB on disk.
+- 1,895,548 kept spectra, 66.8 mean peaks as recorded.
+
+| floor | mean peaks | share thinned | share still cut |
+|---|---|---|---|
+| none | 66.8 | | .343 |
+| .25% | 37.5 | .513 | .058 |
+| .5% | 30.2 | .624 | .036 |
+| 1% | 23.4 | .737 | .022 |
+| 2% | 17.1 | .839 | .011 |
+
+So training spectra carry many peaks under .25% of the base peak, and
+even the lowest floor halves the mean.
+
+**Prediction.** W1 RR@25 on same-formula rows (2,215 queries), strict
+regime (exclude 51). m1-aug minus an unaugmented m1 twin, same init
+(kin2), lists r0 and steps:
+- Unfloored: -.002, expected within [-.006, +.002].
+- At the 1% floor (omni2's `data/e2s/omni/deg/w1-f01`): +.010, expected
+  within [+.004, +.016]. That is about half the floor's loss; removed
+  peaks did carry signal.
+- Enveda at 1%: +.01 to +.02, with intervals crossing 0 at n=128.
+
+**Cost.** The twin is a second m1, about 23 GPU-min. Floored reads are
+about 1 GPU-min a network.
+
+### 2026-11-20 · omni-scale: the kmine store, coalesced parallel gather (store12) · CPU measurement against prediction
+
+**Change** (commits a7a576d, 1f3d25d). `kpack.append_store` now gathers
+in blocks of about 16 MB of needed source bytes:
+- Per column, it sorts the byte ranges and coalesces gaps under 1 MB into
+  requests of up to 16 MB.
+- It reads them with `os.preadv` on 16 threads and scatters them in a
+  nogil numba kernel.
+- It applies the record transforms nogil, pwrites to the grown tail and
+  fadvises DONTNEED behind both.
+- A build that dies after its packing commit resumes at the pool step
+  instead of the sweep.
+
+Run as a short burst at default CPU and IO weights, with a 4.2G cap.
+
+**Predicted:** 4 to 6 min wall (the lead: under 5 min for the read).
+
+**Measured:** 15.4 min, a miss of about 3x.
+- The gather took about 10 min at 0.75 GiB/s logical (1.0 early, about
+  0.5 late), with reader threads in D state in `btrfs_search_slot`.
+- An fsync of the tails then took about 4.5 min, and the end phase
+  about 20 s.
+- Reads: 448.2 GiB logical and 127 GB physical, for 68.6 GiB needed.
+  Amplification is 6.5x logical over needed and 1.7x physical over
+  needed.
+- 1,457 CPU-s, 15.3 GB written.
+- Anon peak 4.17 GB, at the cap. Block buffers held about 2.2 GB, not
+  the 1 GB predicted.
+
+So the model was wrong in two places. The cost per extent of btrfs
+lookups on the compressed cache grows as the reads spread out. The
+dirty tails were also left to one fsync at the end.
+
+For the next store:
+- Flush the tails incrementally.
+- Size blocks from the memory budget.
+- Log progress per block.
+- Choose sampled refs by cache locality, by whole extents or clusters
+  (the lead's idea; size its design effect when drawn).
+
+**Result.**
+- `data/e2s/kmine`: 4,090,180 records (1,322,367 + 2,767,813), universe
+  3,865,296.
+- Spot check: 2,002 appended rows checked against the cache and 500
+  kgroups rows against kgroups, all equal.
+
+### 2026-11-20 · omni-scale: acquisition augmentation, distribution-matched (supersedes the floor pack) · CPU build and measurement, prediction
+
+**Why redesign.** The lead and the user found the static floor pack
+unconvincing: 50% of spectra clean and a fixed 7-point grid. Its review
+also found defects:
+- Readers crashed on its 8N raw counts.
+- Peaks tied on decimal floors.
+- Old runs could not resume.
+
+eb0d455 fixed those, but the pack is now removed (`casmi.omni.floors`,
+`data/e2s/floors128`).
+
+**Does omni already model detection?** Yes, in its score.
+- The mixture likelihood sums over observed peaks only.
+- Kinetics censors a predicted ion below the floor instead of charging
+  it as absent. The floor is the weakest kept peak's weight plus a
+  learned shift per (domain, cut), at kinetics.py:617-621. The detected
+  share is at kinetics.py:742.
+- Q reads the floor, the kept and raw counts and the cut flag
+  (query.py:333-334).
+
+So a variant moves the model's floor with its peaks, and augmentation
+teaches the rest (the peak gate, Q) how structure looks under other
+detection processes.
+
+**Design** (`casmi.omni.acquire`):
+- **Collation.** In the training collator, after the slots are laid out,
+  each distinct spectrum gets a fresh variant per step from a counter
+  hash of (seed, step, spectrum). A list's candidates and every query
+  slot of a spectrum share it.
+- **Kernel** (numba), in order:
+  - log-normal intensity scatter, s uniform on [0, .3];
+  - detection with a logistic rise of width uniform on [0, .5] decades
+    around threshold t, relative to the scattered base peak, which is
+    always kept;
+  - the export's k strongest;
+  - weights renormalised, and the slot compacted in place.
+- **Raw counts.** A cap that bites gives an exact count. For a spectrum
+  the pack cut, the count is the kept peaks plus the source tail's
+  expected detections, read from per-spectrum count curves
+  (`data/e2s/acq/kgroups`, 25 log-spaced relative intensities). The 513
+  rule holds when nothing is lost.
+- **Plan bounds.** A variant only removes peaks, so the base plan bounds
+  every batch.
+- **Not drawn yet:** noise peaks and m/z jitter. Both add or move peaks,
+  and so add edges the plan never counted.
+- **Prior, matched part** (`Prior.matched`). A variant's floor is
+  max(own, y), so y's CDF is F_target / F_train, made monotone from the
+  right. A variant's count is min(own, k), so k's survival is
+  S_target / S_after-floors, simulated through the curves on all kept
+  spectra and made monotone from the left. Where a removal cannot reach
+  the target (a denser, lower-floor set), the variant stays as
+  recorded.
+- **Prior, broad part.** With probability `broad`, t is log-uniform on
+  [1e-4, 5e-2] and k log-uniform on [16, 256].
+- **Config:** `--acquire data/e2s/acq/kgroups --acquire-target
+  FILE:SET --acquire-broad 0.25`.
+
+**Mistake caught before any run.** The first prior drew t and k straight
+from the target's own distribution, compounding with each spectrum's
+own acquisition. A training-like target then left 27% of spectra their
+peak set and cut mean peaks from 67 to 26.
+
+**Measured on 32,768 kept spectra** (`acq_emergent.log`):
+
+| target | broad | keep peak set | mean peaks | cut share |
+|---|---|---|---|---|
+| training (self-match) | 0 | .998 | 66.9 | .343 |
+| W1 | 0 | .967 | 66.4 | .342 |
+| Enveda-S1 | 0 | 1.000 | 67.0 | .344 |
+| any of the three | .25 | .73-.75 | 54.4-54.7 | .257 |
+| any of the three | .5 | .53-.55 | 44.1-44.3 | .188 |
+
+At broad 0, the 67 peaks in the first row is the recorded mean.
+
+So against the visible sets, matching changes almost nothing: W1 sits
+next to training, and Enveda is denser with lower floors. The broad
+part does nearly all the work. The calibration that matters is the
+hidden set's quantiles, requested from kaggle through the lead.
+
+**Cost.**
+- Kernel: 7 to 10 µs a slot after compiling.
+- Curves: 226 s wall at idle weight, 132 CPU-s, 105 MB.
+
+**Prediction.** W1 RR@25, same-formula rows, strict regime (exclude 51).
+m1-aug at broad .25 minus an unaugmented twin:
+- Unfloored: -.002, expected within [-.006, +.002].
+- At a 1% floor: +.008, expected within [+.003, +.014].
+- Enveda: within ±.002.
+- A hidden set calibrated as floored moves the matched part, and these
+  predictions with it.
+
+**Twin rule (lead).** m1 runs with augmentation, and the twin is held. It
+is released if m1-aug's unfloored W1 read falls below what scale alone
+should give minus .006 (m1-aug - omni-kin2 on unfloored W1 top1 under
++.009), or if kaggle's floor probe lands in between. The m1 receipt
+confounds scale with augmentation.
+
+### 2026-11-21 · omni-scale: the board is NP/pub-like, so the augmentation target moves to W1-pub · CPU measurement, prediction
+
+**Why.** The board's np_head read .390 (lead), which puts the hidden
+board's Enveda-like (e180) share at about .03. Enveda-S1 is no longer
+the acquisition target.
+
+**The floor probe's statistic on the visible sets**
+(`data/tmp/omniscale_20261120/phi_ref.json`). phi is the share of
+queries whose every scan has r_min >= .5%, on store peaks.
+
+| set | queries | phi | scans >= .5% | median r_min | median peaks |
+|---|---|---|---|---|---|
+| W1 pub | 1,291 | .417 | .522 | 10^-2.25 | 30 |
+| W1 np | 248 | .073 | .187 | 10^-3.23 | 137 |
+| W1 e180 | 628 | .024 | .075 | 10^-4.09 | 224 |
+| W1 all | 2,167 | .263 | .331 | 10^-2.89 | 70 |
+| training (scans) | | | .348 | 10^-2.78 | 53 |
+
+So pub's scans are more floored than training's, at about half the
+peaks. For a pub/np board, the probe's phi roughly gives the pub share:
+phi is about .417 times pub's share plus .073 times np's.
+
+**The matched prior against W1-pub** (32,768 training spectra):
+
+| target | broad | no floor drawn | floor quantiles (log10) | keep peak set | mean peaks | median raw |
+|---|---|---|---|---|---|---|
+| W1-pub | 0 | .148 | -3.3 / -2.8 / -1.75 | .404 | 67 to 42 | 26 (pub: 30) |
+| W1-pub | .25 | | | .360 | 67 to 38 | 24 |
+| W1-np | 0 | .668 | | .932 | 67 to 66.6 | 54 |
+
+Matching to a pub-like target is a substantial augmentation, not the
+identity.
+
+**Plan.** m1 runs unaugmented as the scale receipt. m1-aug becomes a
+real arm, with its target the mix of W1-pub and W1-np scans in the
+proportion the probe implies (W1-pub until then) and broad .25.
+
+**Prediction.** m1-aug minus m1, W1 same-formula RR@25, strict regime
+(exclude 51):
+- pub queries: +.004, expected within [-.004, +.012].
+- np queries: -.002, expected within [-.012, +.008].
+- At the 1% floor: +.010, expected within [+.003, +.017].
+
+The gain on pub is expected to be modest because training already
+holds many floored public spectra.
+
+### 2026-11-21 · omni-scale: r0's timeout was kmine's row order · diagnosis, fix, measured (CPU)
+
+**What failed.** r0 (job 22513, omni-kin2 `ema_2822` scoring t128's 7.77M
+cells) hit its 900 s slice 820 s into the read, against a predicted
+6.4 min. The prediction priced the GPU and took the loader from W1, whose
+table pack is in query order.
+
+**Cause (measured on CPU, `data/tmp/omniscale_20261120/loader_prof.py`,
+`perm_sim.py`).** kmine's 2.77M sampled rows were appended in the
+molecule cache's order (`append_store` reads its source in a sweep), so a
+6-query batch's ~1,265 molecules sat in about 401 separate runs of the
+106 GB store (median 145 runs per query). On zstd btrfs every run is a
+cold 128 KiB extent: one batch read 134.6 MiB from disk for about 33 MB
+of records, ~530 GB over the table, and collated in 391 ms serially
+(median, p90 755 ms, with read-ahead). The store itself reads at full
+speed: a sequential scan of all 106 GB took under 2 min.
+
+**Fix (a048850, e88fd46, ea0ee42).**
+- `kpack.permute_store` reorders a store's rows past a fixed prefix as
+  an external sort: a sequential sweep into per-window bucket files, then
+  each window placed whole. It is byte for byte `pack_store` over the
+  permuted records (test). Its output carries a rows id.
+- `mine.group_order` puts the sampled rows in their first appearance by
+  (group, cand). Simulated: 401 → 13 runs per batch.
+- `mine store` now writes that order. `mine reorder` applied it to the
+  existing kmine, re-rowing the pool, the universe and t128 (rows and
+  edge keys).
+- `evaluate score` refuses a table whose recorded rows id differs from
+  its store's.
+
+**Run.** The first reorder failed after 17 min with EIO on a placing
+`pwrite`. Its scope was at its 6 GiB cap (4.3 GiB anonymous at 4/2 GiB
+windows/steps). Afterwards every byte of the source, the partial copy and
+the buckets read back clean, and btrfs's corruption counter stayed at
+5,675. So it was not on-disk damage. Probable cause, not confirmed (the
+kernel log is unreadable here): memory-cgroup pressure in the write path.
+The rerun used 1 GiB steps and windows, synced each placed piece before
+dropping its pages, and wrote buckets uncompressed. It took 840 s (sweep
+289 s), with 70.2 GiB swept and placed, anonymous peak 2.4 GiB, cgroup
+peak 5.0 GiB, CPU 759 s.
+
+**Checks.** 0 of 3,000 sampled records past kgroups' rows differ in heavy atoms
+from their pool SMILES. All 7,730,592 t128 candidate rows agree with the
+re-rowed pool.
+
+**Result.** The same 40 cold batches read 13.8 MiB each (from 134.6),
+and collation fell to 102 ms median, p90 165 ms (from 391 ms and 755 ms):
+about 70 s for the table on 6 ring workers. r0 is repriced from measured
+rates: setup 30 s + prewarm 50 s + read about 390 s (omni2's ~40 s per
+808k cells) ≈ 8 min, 1.9x inside its slice (job 22553). m1's training
+reads the same store, so it gains the same.
+
+**Measured (job 22553).** r0 took 255 s wall: setup 35 s, prewarm 36 s,
+read 157 s, loader wait 25 s. VRAM 7.4 GiB, host anonymous peak
+4.0 GiB, cgroup peak 8.0 GiB (page cache included). The 8 min estimate
+was 2x pessimistic: the read ran at about 50k cells/s, against the
+~20k/s taken from omni2.
+
+### 2026-11-21 · omni-scale: m1's inputs (lists r0, prepare) and its first failure · measured
+
+**lists r0 (CPU, 138 s, anonymous peak 3.8 GiB).** 1.02M rows over
+18,418 groups (`data/e2s/kmine/lists_r0.parquet`). Generated rows carry
+.430 of the weighted negatives (target .43); truths drawn .347. The
+drawn-flag AUC is .458 weighted, so the lists don't sort drawn rows by
+margin. The CPU `plan` stage fits 2,827 steps (omni-kin2: 2,822).
+
+**prepare (job 22560, 181 s, anonymous 4.3 GiB).** It counted 10.86M
+instances in 72 s (about 150k/s) into `edges_m1.npz`.
+
+**m1 failed in 41 s (job 22561)** with "an instance without a counted
+edge total". The cause was prepare's plan scope: it drew the epochs from
+the groups loaded *without* the held-out exclusion, and counted only the
+units' instances, not the solo members'. So the count missed instances
+the run's own epochs read. Fixed in bf5914a: `train.training_lists` is
+the one loader of the run's groups and lists, used by `inputs`, `plan` and
+`prepare`, and `data.epoch_keys` covers units and solos together (test).
+The corrected scope found 4,045,551 of 27.9M instances missing over
+`edges_m1`. A delta prepare (job 22566) counted them in 31 s, 138 s
+wall, into `edges_m1b.npz`. m1 then started from that count (job 22567).
+
+**Hardening that followed (3dcff6f, e4dabf6, 2aecf47).**
+- Edge counts now record their store's rows id, and training refuses a
+  count made over other row ids. Both kmine counts were made after the
+  reorder, and their records were stamped with it (f38457cb).
+- `mine reorder` re-rows every row-keyed file the store owns (lists,
+  edge counts), not just the pool and the universe, and never writes
+  through links into kgroups.
+- It resumes after a crash at any point. A table's re-rowing is
+  journaled, so it is never applied twice.
+- It refuses a table at an unexpected rows id, or a degraded (linked)
+  one, before it touches the store.
+
+### 2026-11-21 · omni-scale: m1's loader starved on kmine; step packs · diagnosis, fix, measured (CPU)
+
+**What failed.** m1 slice a (job 22567, 753 s) stopped itself for GPU
+idle at step 1100. Its checkpoint was at 708. Loader wait was 0.01 at
+step 200 and 0.98 by step 1000, and the GPU-idle share rose past the 0.20
+kill line. Steps ran at 82 ms with a fed GPU.
+
+**Cause (CPU, `data/tmp/omniscale_20261120/`: `train_loader_prof.py`,
+`extent_prof.py`, `col_bench.py`, `row_split.py`, `nc_bench.py`).**
+- **Rows per step.** An m1 step reads 483 distinct store rows: 146 from
+  kgroups' fixed prefix and 336 appended. 64 of the 483 were already read
+  by an earlier step.
+- **Scattered reads.** Those rows sit in about 5,400 ranges over 14
+  column files, plus about 450 spectra ranges. Of 12.6 MiB of records,
+  the ranges touch about 182 MiB of 128 KiB extents (14x). The spectra
+  need 0.23 MiB and touch 22 MiB (95x).
+- **Cold steps.** One worker collates a cold step in 684 ms mean (p90
+  1.12 s) and reads 42 MiB from disk. Six workers can't feed an
+  80–105 ms step.
+- **Why omni-kin2 coped.** Its steps on kgroups have the same structure
+  but read 25 MiB at 243 ms cold. Within a run, a second pass over the
+  same steps read 1 MiB per step at 30 ms, because its 36 GB store's
+  steps reuse rows. kmine's 106 GB store reads each row about once an
+  epoch, so caching can't help it.
+- **Not decompression.** An uncompressed copy of one column read the same
+  bytes and was only slightly faster (24 vs 17 ms a step).
+- **Host contention made it worse.** Load ran at 56–62 on 24 cores, kswapd
+  was busy, and other lines' jobs ran at nice 0. Profiles ran at idle CPU
+  weight, so absolute times are inflated; comparisons are like for like.
+
+**Fix (7bd8ced, 1237da4).**
+- **Step pack.** A run's records are gathered in the order its steps read
+  them: each step's distinct rows, ascending, packed again where a later
+  step rereads them. The `train pack` stage builds it.
+- **Reading.** `--step-pack` makes the collators read records from the
+  pack, mapping a step's store rows to its pack rows. The batch buffer
+  holds batch positions, so a step's batch is the store's byte for byte:
+  tested on every step of both phases for group and rank units, and on 8
+  sampled m1 steps over the real store. A run can resume onto a pack
+  mid-way.
+- **Checks.** pack.json records the plan digests, the store and its rows
+  id, and the run refuses a mismatch.
+
+**Built for m1.** 1,415,602 records over 2,832 steps (1,231,657 distinct),
+37 GB. 791 s wall, CPU 825 s, anonymous peak 3.4 GiB. This first build
+gathered in step order and read 499 GB (149 GB from disk) for 38.6 GB of
+records, the scattered pattern again. Later builds gather once in row
+order (one sweep a column) and permute into step order (1237da4).
+
+**Result (CPU, cold, the same idle-weight host).** A step through the pack
+collates in 123 ms mean (median 75, p90 258), reading 4.5 MiB from disk.
+The store took 684 ms and 42 MiB. Six workers then supply a step about
+every 20 ms against the GPU's 80–105 ms. Prediction for m1 resumed onto
+the pack (job 22608, from step 708): loader wait under 0.05 and GPU idle
+under 0.05 per window, the GPU-bound ~82 ms a step.
+
+**Measured (job 22608, host load 81 to 91).** The prediction holds once
+warm:
+
+| window | ms/step | loader wait | GPU idle |
+|---|---|---|---|
+| store, 600–700 (slice a) | 114–155 | .73–.96 | .27–.46 |
+| pack, 708–800 (first after compile) | 115 | .116 | .181 |
+| pack, 800–1100 | 83–86 | .006–.007 | .000 |
+
+Unrelated, seen while testing: `test_omni_loss_is_the_same_in_a_padded_shape`
+failed 1 run in 5 on CPU (a gradient compared "to summation order"). It
+predates this work.
+
+### 2026-11-21 · omni-scale: spectrum quality is not chemistry-neutral on m1's training spectra · CPU measurement (round-2 input)
+
+**Question (lead).** omni-full's spectrum quality, explained_share
+(`data/corpus/explained_share.parquet`: the share of sqrt intensity below
+the precursor that subformulas of the truth formula explain), predicts
+unrelated losses. It was shown chemistry-neutral on S1 queries only.
+Before any round-2 quality weight: does it track NP-likeness on the
+spectra m1 trains on?
+
+**Scope.** kmine's members' spectra (m1's training groups before the
+series guard): 1,895,548 spectra of 262,318 structures. Every member's
+store row matches its corpus molecule. NP-likeness is RDKit's NP_Score
+of the member's structure. Script `data/tmp/omniscale_20261120/quality_np.py`,
+output `quality_np.json`. 4 workers at nice 19, a few CPU-min.
+
+**Result.** Overall, .113 of training spectra fall below .6. The share
+rises steeply with NP-likeness. Spearman correlation is -.10 per
+spectrum and -.12 per structure.
+
+| NP_Score quintile | median NP_Score | median explained | below .6 |
+|---|---|---|---|
+| q1 (least NP-like) | -2.11 | .910 | .048 |
+| q2 | -1.60 | .898 | .057 |
+| q3 | -1.14 | .883 | .071 |
+| q4 | -0.42 | .875 | .123 |
+| q5 (most NP-like) | 1.77 | .852 | .266 |
+
+The library mix alone does not explain it. The correlation is negative
+within every library with at least 2,000 spectra: from -.05 (pluskal_ms2)
+to -.44 (mona), enveda-180 -.18, riken -.16, gnps -.24. Below .6 by
+library: riken .33, mona .28, msdial .25, gnps .19, enveda-180 .07,
+pluskal_ms2 .04.
+
+**Consequence for round 2.** A plain filter or weight at .6 would drop
+about 27% of the most NP-like fifth of training spectra, against 5% of
+the least. That works against the NP stratum, the hard one on the board.
+Any quality weight has to be judged on the NP-member stratum separately.
+It should also be built so that it does not shift the NP-likeness mix:
+for example, quality ranked within NP-likeness and library bins. The
+remaining open question is whether low quality predicts unrelated losses
+within an NP-likeness bin, or only through it. If only through it, the
+weight would just be removing NP chemistry.
+
+### 2026-11-21 · omni-scale m1: S1 and W1 strict read by stratum · GPU + CPU, against the registered prediction
+
+**Run.** omni-m1, the phase-2 round-1 arm, unaugmented. It trains on
+lists drawn from the cascade's top K with origin carrying no label,
+warm from kin2's ema_16400. The regime is strict HELD_EXCLUDE (exclude
+51). It ran 2,832 steps and read ema_2832.
+- Training was jobs 22567 (slice a, to step 708) and 22608 (708 to 2832,
+  675 s, anonymous peak 10.9 GiB, VRAM 11.4 GiB).
+- W1 scoring was job 22615: 218 s, anonymous peak 3.2 GiB, VRAM about
+  5.7 GiB.
+- The reference is omni-kin2 (ema_2822), the same recipe on kgroups'
+  lists.
+
+**S1** (held-free, 882 queries, paired against omni-kin2's ema_2822 read
+over the same index):
+- sel .7266 against .7181: +.0085 ± .0068 (z 1.24), unresolved.
+  Predicted +.005, range -.010 to +.020.
+- Generated-row gain (dep_generated) +.0145 ± .0066.
+- Swap top1 +.0064 ± .0032.
+- Spectrum NLL is +.055 per spectrum worse than omni-kin2, and +.086
+  over kin2. The run's own guard (tol .03) fails. The prediction
+  expected the training CE to rise; this much rise in NLL was not
+  stated.
+
+**W1, same-formula, known-only against all rows** (2,215 truth-present
+queries). Two spellings:
+- best-of-spellings: as issued, any truth drawing credited;
+- one representative: the canonical drawing, with the other truth
+  drawings removed.
+
+Each difference is m1 minus omni-kin2 with a 90% query bootstrap. Script
+`data/tmp/omniscale_20261120/m1_reads.py` (RR@25) and `m1_top1.py`
+(expected top1). Outputs: `data/e2s/omni/w1/m1_reads_omni-m1_kin2_omni-kin2.json`,
+`m1_top1.json`.
+
+Top1 (the registered metric):
+
+| stratum | n | m1 | omni-kin2 | kin2 | m1 - omni-kin2, best-of-spellings | one representative |
+|---|---|---|---|---|---|---|
+| np/C2 (= bench v3 np, NP-db members) | 113 | .150 | .177 | .115 | -.027 [-.089, +.035] | -.009 [-.062, +.044] |
+| np/C3 (NP series, non-members) | 95 | .095 | .158 | .116 | **-.063 [-.126, -.011]** | -.053 [-.116, .000] |
+| pub/C2 (NP-db members) | 769 | .205 | .174 | .166 | **+.031 [+.010, +.053]** | +.026 [+.005, +.047] |
+| pub/C3 (non-members) | 434 | .212 | .212 | .189 | .000 [-.028, +.028] | .000 [-.025, +.025] |
+| e180/C2 | 517 | .652 | .660 | .590 | -.008 [-.035, +.019] | same |
+| e180/C3 | 111 | .613 | .622 | .568 | -.009 [-.081, +.063] | same |
+| (all, for the registered test only) | 2,215 | .324 | .316 | .285 | +.008 [-.005, +.020] | +.005 [-.007, +.018] |
+
+RR@25 tells the same story:
+- pub/C2 +.018 [+.003, +.034];
+- np/C3 -.063 [-.106, -.022];
+- np/C2 -.014 [-.056, +.029];
+- e180 -.007;
+- all +.004 [-.005, +.012].
+
+In W1, truth NP-database membership is the class split: 881 of 882 C2
+truths are COCONUT or LOTUS members, and no C3 truth is. So the C2 and
+C3 cells are the membership stratum (common.md d119b47).
+
+**Provenance (the drawn-flag cue, AUC .458).** The fair test compares
+the same 1,160 queries (those whose truth has a catalogue copy) with and
+without generated-only rows:
+- with them (truth_cat): m1 - omni-kin2 +.0077 RR@25;
+- without them (catalogue): +.0081.
+
+Removing generated rivals barely changes the difference. On the queries
+whose truth is generated-only (1,055), m1 - omni-kin2 is -.001. So
+there is no sign that m1 down-weights generated rows by provenance. The
+np/C3 loss is the same with catalogue truths (-.068) and generated-only
+truths (-.061).
+
+**Against the prediction** (W1 same-formula top1 +.015, range -.005 to
++.04, falsified below +.005; S1 +.005; panels same sign as W1):
+- top1 +.008 is not falsified, but its interval includes 0.
+- S1 +.0085 is inside its range.
+- Panels: mixed, and not the same sign as W1 overall (below).
+
+**Panels** (RR, m1 minus omni-kin2, 90% query bootstrap; jobs 22618,
+22619, np-roster 262 s / 2.83 GiB anonymous, enveda-roster 316 s /
+2.51 GiB). Split by the series v1 query's truth NP-database membership.
+Script `data/tmp/omniscale_20261120/panel_strata.py`, output
+`panel_strata.json`.
+
+| panel | stratum | n | m1 | omni-kin2 | m1 - omni-kin2 |
+|---|---|---|---|---|---|
+| np-roster (NP-series QTOF) | NP-db members | 1,384 | .6872 | .6910 | -.0038 [-.0127, +.0050] |
+| np-roster | non-members | 616 | .6511 | .6623 | -.0112 [-.0246, +.0023] |
+| enveda-roster | non-members (all) | 2,000 | .9874 | .9844 | **+.0030 [+.0008, +.0053]** |
+
+The NP-series panel leans the same way as W1's np cells, negative and
+largest on non-members, though neither stratum resolves. The enveda
+roster gains a little.
+
+But m1 does not win as a whole. It gains on pub NP-member truths and
+loses on the NP series. The np/C3 loss excludes 0 at 90%, out of seven
+cells read; np/C2 is negative but unresolved. Under the lead's stratum
+rule this is a split decision, not a win. The likely mechanism is
+untested. kmine's lists come from the cascade's top K, whose negatives
+are pub-like catalogue and reach structures. That would sharpen
+pub/C2's rivals and leave NP-series rivals (larger, glycosylated, many
+isomers) underrepresented. The NLL rise is consistent with that too.
+That is a hypothesis for round 2, not a finding.
+
+### 2026-11-21 · omni-scale: trunk upgrade (attention residuals) and a LatentMoE arm · design, registered, priced (no run yet)
+
+The lead asked for these after the user challenged the scout's rejections
+(lead-notes-for-successors.md, "Architecture: revisiting").
+
+**Where it goes.** The trunk is S's atom encoder: fwd-v2's `MoleculeEncoder`, six pre-norm
+`TransformerBlock`s at d 256 over heavy atoms plus a global token. Q's two-layer trunk is too shallow
+to matter. In m1's recipe the trunk is core, so every loss trains it. The chain is fwd-v2 (6,300
+steps, about 22 GPU-min from tb) → kin2 (16,400 steps at 31 ms, about 8.5 min) → m1 (2,832 steps
+at 84 ms; jobs 22567 and 22608, about 11.5 min with in-run reads).
+
+**Arm choice: Full AttnRes, not hyper-connections.**
+- What AttnRes does: each sublayer (12 of them: attention and MLP per block) takes as input a softmax
+  mixture, per token, of the embedding and every earlier sublayer's output. The weights come from a
+  learned pseudo-query w_l against RMSNorm(v_i). The final LayerNorm reads the same kind of mixture.
+- An exact warm start, which neither the scout nor the papers needed:
+  - Every reader of the residual stream here is a LayerNorm (ln1, ln2, the final ln).
+  - So with w_l = 0 and the mixture scaled by its source count, AttnRes computes the sum residual
+    exactly.
+  - That lets it load fwd-v2's and kin2's checkpoints with the same function at step 0. The only new
+    parameters are 13 zero vectors of size d, and they are the arm's only extra keys.
+- Cost: about 13·d multiply-adds per token per sublayer against about 12·d² for the block, so under
+  1%. That is matched compute at matched steps.
+- Why not mHC: its n-stream width is aimed at the stability and representation collapse of deep
+  stacks. This trunk is six layers with healthy gradient norms, so it targets nothing here.
+- Claim tested: the trunk's "failures are shortcuts, not depth" is untested. AttnRes tests whether
+  content-dependent depth selection buys accuracy at this depth.
+
+**Arms and controls.** All reads are fp16, strict HELD_EXCLUDE, by stratum: np/C2, np/C3, pub/C2,
+pub/C3, e180, panels, and NP-database membership. Best-of-spellings is primary, with the one
+representative as the bound.
+
+| arm | trains | control | GPU-min (arm + control) |
+|---|---|---|---|
+| A: m1's recipe + AttnRes, warm from kin2 | m1's 2,832 steps | m1's recipe rerun in the same snapshot | 2 × (11.5 + 8 reads) ≈ 40 |
+| B: AttnRes from scratch through the chain | fwd-v2 → kin2 → m1 | the same chain rerun | 2 × (22 + 8.5 + 11.5 + 8) ≈ 100 |
+
+- A uses m1 itself as the control (about 20 GPU-min) only if a CPU check shows the snapshot builds
+  m1's plan byte for byte.
+- B is where the claim actually lives. In A the blocks were trained without depth selection, so a null
+  in A is about fine-tuning, not about the idea.
+
+**Predictions.**
+- A, against its control:
+  - S1 sel: +.002 [−.006, +.010].
+  - W1 top1 all: +.002 [−.008, +.012].
+  - np/C3: .00 [−.04, +.04].
+  - Spectrum NLL: within ±.01.
+  - The learned depth weights move off uniform (entropy below .9 of its maximum) in at least the last
+    two blocks.
+  - Falsified as a gain if S1 < +.000 and W1 all < +.000.
+- B, against its control:
+  - fwd-v2's validation NLL: −.010 [−.030, +.005] per spectrum.
+  - Downstream S1: +.004 [−.006, +.014].
+  - np/C3: +.01 [−.04, +.06].
+
+**LatentMoE arm (C), designed. Recommended held** (lead-notes UPDATE: "MoE is shelved"; common.md 0c420ab,
+"a population trade-off is a bug report").
+- Design:
+  - The MLPs of S's last three blocks become E = 8 experts in a latent of d/2. They are entered by a
+    shared down-projection and left by a shared up-projection, top-2.
+  - Active FLOPs match the dense MLP.
+  - It starts upcycled: experts copy the dense MLP's weights projected into the latent. This is not
+    exact, so it trains from kin2's stage.
+- Routing: on the token state alone. S sees only the molecular graph, with no spectrum or source input,
+  so library identity can enter only through chemistry.
+- Leak probe:
+  - A logistic probe, from each training molecule's mean routing distribution to its spectra's source
+    library, scored as group-cross-fitted AUC.
+  - Compared against the same probe on chemistry alone: NP-likeness, formula features, and a 64-d PCA
+    of the fingerprint.
+  - Leak = AUC excess over chemistry, with a bound of .02 (to be argued, not a gate).
+- Price: about 20 GPU-min for the arm. It reuses A's control if trained the same way; otherwise B's
+  kin2 stage adds about 8.5 min. The probe is about 2 CPU-min.
+- Why hold: m1's split (pub/C2 +.031, np/C3 −.063) is first to be audited as a shortcut (common.md
+  0c420ab, steps 1-3). Do that on CPU before adding capacity.
+
+### 2026-11-21 · omni-scale m1 audit: is the np loss carried by the instrument label? · domain-swap read, registered
+
+**Why.** In m1's training spectra, timsTOF is 98.7% Enveda-180 and only 1.2% NP-like. The
+NP-like spectra are 58% orbitrap, 35% qtof and 4% timsTOF (`data/tmp/omniscale_20261121/audit/domain.json`).
+So for omni "timstof" means e180 chemistry, which is the shortcut inverse2 found in its token
+(lead notes, 7050ba2c). omni reads the domain only on candidate-free calibration paths:
+- the acquisition's r(x) embedding and per-domain tau, floor and transmission;
+- the (domain, mode) mass offsets;
+- Q's per-domain offsets;
+- the emission gate's ConditionEncoder.
+
+r(x) still shapes per-fragment logits through the kinetics, so a domain can favour some fragmentation
+chemistry. On W1, m1 − omni-kin2 top1 follows the domain:
+- np timsTOF: np/C2 −.027, np/C3 −.063;
+- pub qtof: C2 +.042, C3 +.011;
+- pub orbitrap: C2 +.025, C3 −.009.
+
+**Read.** `data/e2s/omni/w1-domswap` is W1 with only `domain_id` changed (`audit/domswap_build.py`):
+np-pool timsTOF → qtof (619 spectra) and pub qtof → timsTOF (1,047). Rows, peaks and edges are W1's.
+Both networks read it at fp16 in one job:
+- omni-m1, ema_2832;
+- omni-kin2, ema_2822.
+
+The statistic is a difference in differences: (m1 − base) on the swapped table minus (m1 − base) on
+W1. W1's side is the fp16 pair omni-m1-fp16 (job 22706) against omni-kin2-fp16. It is read by
+stratum, top1 and RR@25, with a paired query bootstrap.
+
+**Prediction** (P(H) about .25):
+- H, the token carries the loss. np/C2+C3 top1 diff-in-diff is at least +.03, and pub/qtof's
+  m1 gain shrinks by at least .02 under the timsTOF label.
+- not H. Both are within ±.02.
+
+Either way, each model's own swap effect (swapped minus W1, per model) is reported too. It says how much
+omni's np reading depends on the label at all.
+
+### 2026-11-21 · omni-scale: are omni's calibration scalars LR-limited? · zero-GPU audit (lead's nanogpt-comparison note)
+
+**Method.** `data/tmp/omniscale_20261121/scalars/scalars.py`, output `scalars.json`. For omni-m1 and omni-kin2, both
+warm from kin2 ema_16400, the emission scalars ride the warm schedule (`warm_lr`: 2e-5 up to 8e-5, cosine back,
+integral .144 over the run). For each scalar element, the displacement between consecutive EMA checkpoints (every
+~708 steps) is divided by the integral of warm_lr over that interval. That ratio is the most an Adam update could
+move it there under a gradient of constant sign. A ratio near 1 means it moved at full rate, the same way, every
+step: LR-limited. Two caveats. These are EMA weights, so the ratio understates the raw weights' rate. Only the
+domains in use moved (4 of 8).
+
+| scalar | ratio, whole run, max (m1 / kin2-recipe) | last interval, max | monotone share |
+|---|---|---|---|
+| acquisition.log_t_domain (precursor transmission) | .84 / .86 | .94 / .97 | .75 |
+| acquisition.floor (detection floor shift) | .40 / .62 | .73 / .89 | .62 / .38 |
+| acquisition.log_detect | .26 / .52 | .58 / .83 | .25 / .50 |
+| acquisition.tau, tau_slope | .35-.51 | .57-.62 | about .2 |
+| offset_ppm | .18 / .19 | .25 | .62-.75 |
+| log_sigma_ppm, log_sigma_abs | .05-.13 | .04-.12 | |
+| t0, beta2, gamma, scale, scale2, precursor | at most .12 | at most .13 | |
+
+**Reading.**
+- log_t_domain is LR-limited: it moves at full rate and monotonically to the end.
+- floor and log_detect are still moving at most of the allowed rate in the last interval, at the run's lowest LR.
+  That is the detection model, which decides whether an unseen predicted ion is censored or missing, so it
+  is candidate-dependent.
+- log_sigma_* and the kinetics t0/beta/gamma are not LR-limited. They settled or oscillate.
+
+**Proposal.** This is an arm for the next omni training, not a separate run: an AdamW group for the acquisition
+scalars at about 10x the shared rate, with no weight decay. Its effect on ranking is unknown. Register it with the
+next trunk run (AttnRes control). The grad clip at 1.0 that fires every window (pre-clip 1.8-7.2 on omni-kin2) is a
+separate question: m1 logs grad_norm 3.6-11 pre-clip.
 ### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only
 
 No Kaggle action was taken. Scripts: `scripts/kaggle/lb_power.py` (power, transfer, candidates, probes) and
@@ -26548,6 +27492,55 @@ Lead 80b7508d, kaggle 00ac566f.
 - `lab.py variant` at ranker 99cc925 produced `mk` (`--neighbour anb_mk.parquet`), `lrraw` (`components/ref_lr/raw_{score,fit}.parquet`) and `lrnm` (`nm_{score,fit}.parquet`), under `data/tmp/ranker_20261121/variants/`.
 - Host: 127 CPU-s, 2.7 GiB, 7.1 GB disk.
 - LR coverage of truths: np .129 / pub .075 / e180 0 raw; .072 / .022 / 0 gated.
+
+### 2026-11-21 · omni-scale: what the grad clip clips · zero-GPU audit, and the no-clip arm planned (lead's "compensating patches")
+
+**How the clip works** (`train.py` `_body`). `clip_grad_norm_(params, 1.0)` runs once per parameter set
+(`OmniModel.param_sets`: core, s_state, q_state, readout, inverse, edit, prior), each set clipped to norm 1 on its own.
+The logs keep only window means (100 steps, log.jsonl and tb identical) of three norms: core (`grad_norm`), prior,
+and the root sum of squares of the other sets (`readout_grad_norm`). There is no per-step trace and no
+breakdown below set level. So "which batches spike" and "which module inside core" can't be answered from the
+existing logs.
+
+| run | core pre-clip, window mean: min / median / max | aux sets (readout, s_state, q_state) | ce at the end |
+|---|---|---|---|
+| omni-kin2 (kgroups lists) | 1.78 / 2.29 / 7.17 | 0.02 / 2.59 / 3.11 | .33 |
+| omni-m1 (kmine mined lists) | 3.17 / 4.34 / 12.31 | 0.05 / 5.08 / 6.22 | .61 |
+
+**Reading.**
+- Both sets are above 1 in every window after the first few hundred steps, so the clip fires every step on core and
+  on the aux sets.
+- Core's norm falls about 3x from the warm start to the end of the run, smoothly, without spikes in the windowed
+  record.
+- m1's norms are about 2x omni-kin2's throughout, which tracks its 2x higher list CE (harder, mined negatives). So
+  the size is the loss's, not an outlier batch's.
+- What the clip does:
+  - It turns every step's gradient into a unit-norm direction per set.
+  - Under NorMuon (the hidden matrices) that is nearly a no-op.
+  - Under AdamW it is nearly a no-op too (lead's correction). betas are (.9, .98), so sqrt(v) tracks a 3x fall over
+    the run within about 50 steps and the update divides it out. That fails only where eps (1e-8) is comparable to
+    sqrt(v). Checked in m1's ckpt.pt optimiser state:
+    - every used element of the emission scalars has sqrt(v) of 2e-6 to 1e-2, far above eps (the zeros are the 4
+      unused domains, which get no gradient);
+    - Q's and R's biases have sqrt(v) of 1e-4 to 5e-2;
+    - the one exception is a (4,) readout parameter (group 4, no decay) with sqrt(v) of 7e-9 to 1.3e-8, about eps.
+      It gets essentially no gradient and its updates are halved. That is a dead parameter to look at, not a clip
+      effect.
+
+    So the scalars that stop moving (log_sigma_*, t0, beta) stop for their own reason (LR, init or curvature), and
+    the ones still moving at full rate are LR-limited (audit above).
+- Per-set clipping also equalises sets: the readout gets a unit-norm gradient whatever its loss share.
+
+**Plan for the next omni retrain** (behind the m1 diagnosis, alongside AttnRes; not run):
+1. Logging, needed to answer the lead's question:
+   - per-step pre-clip norms per set, and per module inside core (S encoder, S rows, E's acquisition scalars, Q),
+     folded as window mean and max;
+   - the top-5 step norms per window with their step ids, so a spike can be traced to its batch.
+   Same graph, a few foreach norms (cost about 0).
+2. Lead decision (2026-11-21): no separate no-clip arm. If the per-step logging of the retrain's first slice shows
+   no spikes (no step above 5x its window median), drop the clip in both arms of the retrain and remove it from the
+   code. If it shows spikes, trace them to their batches first.
+3. The scalar-LR group (above) stays worth reading.
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 

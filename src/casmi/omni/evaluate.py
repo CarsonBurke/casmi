@@ -73,7 +73,7 @@ import torch
 
 from casmi.device import require_fp32_matmul
 from casmi.e2s import evaluate as e2s_eval
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables, count_universe, keys_of
 from casmi.eval.report import NON_NP_SHARE, TIES
 from casmi.eval.report import report as cell_report
@@ -530,21 +530,45 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
     return cfg, net, otrain.load_kinetics(net, kin) | {"read_as": KIN_NETWORK}
 
 
-def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray, log) -> dict:
+def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray, log,
+          base: Path | None = None) -> dict:
     """The edges of every (row, spectrum) the table reads (`edges.npz`), under the kinetics emission's isotope rows
     over the network's adduct vocabulary `adducts` (`train.isotope_counter`), counted once for every network that
     reads it. A count is reused only under the basis it records (`count_basis`): the build it counted and the rows
-    it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary)."""
+    it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary). `base`: a
+    kinetics count over the same store rows and spectra pack at the same window cap (build.json's "edges_base"),
+    whose instances are taken from it rather than counted again, when it counted under the same vocabulary (a base
+    counts under the corpus's)."""
     if cfg.emission != "kinetics":
         raise ValueError("the table's edges are counted under the kinetics emission's rows")
     path, done = out / "edges.npz", out / "count.json"
     basis = count_basis(out, adducts)
     # count.json is written last: a count it does not record is redone.
     if not done.exists() or json.loads(done.read_text()).get("basis") != basis:
-        res = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"), keys,
-                             replace(cfg, count_hits=COUNT_HITS), path, log,
-                             otrain.isotope_counter(torch.device("cuda"), adducts))
-        done.write_text(json.dumps(res | {"basis": basis}, indent=1) + "\n")
+        edges, widest, res = np.zeros(len(keys), np.int64), 0, {"instances": len(keys)}
+        missing = np.ones(len(keys), bool)
+        # A base counted under another vocabulary than the network's (bases count under the corpus's) is not used.
+        if base is not None and tuple(adducts) == tuple(otrain.corpus_adducts()):
+            have = np.load(base)
+            assert int(have["hits"]) == COUNT_HITS, f"{base} was counted at another window cap"
+            pos = np.minimum(np.searchsorted(have["keys"], keys), len(have["keys"]) - 1)
+            missing = have["keys"][pos] != keys
+            edges[~missing] = have["edges"][pos[~missing]]
+            widest = int(have["widest"])
+            res |= {"base": str(base), "from_base": int((~missing).sum())}
+            log(f"{int((~missing).sum())} of {len(keys)} instances from {base}")
+        if missing.any():
+            part = out / "edges_new.npz"
+            res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
+                                          keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
+                                          otrain.isotope_counter(torch.device("cuda"), adducts))
+            new = np.load(part)
+            edges[missing] = new["edges"]
+            widest = max(widest, int(new["widest"]))
+        np.savez(path, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(COUNT_HITS))
+        if missing.any():
+            part.unlink()
+        done.write_text(json.dumps(res | {"widest": widest, "basis": basis}, indent=1) + "\n")
     have = np.load(path)
     assert np.array_equal(have["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
     return json.loads(done.read_text())
@@ -608,10 +632,15 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
         store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
         # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
-        source = json.loads((out / "build.json").read_text()).get("store")
+        build = json.loads((out / "build.json").read_text())
+        if build.get("rows_id") != rows_id(out / "packed"):
+            raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine reorder --tables`) "
+                             "or rebuild it")
+        source = build.get("store")
         degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
         raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
-        tables[out] = (t, queries, store, spectra, raw)
+        base = build.get("edges_base")
+        tables[out] = (t, queries, store, spectra, raw, Path(base) if base else None)
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
     # Before any read, so no network's scores are written beside a refusal.
     partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
@@ -624,9 +653,9 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         cfg, net, record = network(None if kin else path, path if kin else None)
         net = net.to(device)
         sets, counted = {}, {}
-        for out, (t, queries, store, spectra, raw) in tables.items():
+        for out, (t, queries, store, spectra, raw, base) in tables.items():
             rs = odata.QueryReadSet(str(out), store, spectra, read_cells(t, queries), cfg.cands)
-            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
+            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
             sets[str(out)] = (rs, out / "edges.npz", raw)
         hits = max(c["widest"] for c in counted.values())
         reader = TableReader(cfg, hits, device, sets)
