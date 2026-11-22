@@ -1,7 +1,7 @@
 ---
 date: 2026-11-21
-line: recall
-arm: librival-acquisition-matched-continuous-reference-lr-pre
+line: librival
+arm: acquisition-matched-continuous-reference-lr-pre
 status: legacy
 result: unknown
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)

@@ -918,7 +918,7 @@ receipt and the system Matplotlib plot (139,725 B together) to `data/tmp/rerank_
 frozen within-origin scores and exact mix24 witnesses. `scripts.rerank.source_probe --calibration-only`
 adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibration_usage.json`
 (766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
-sensitivity. The [calibration ablation](experiments/2026-11-19_legacy_toy-synth-the-f-world-search-and-verification-against-a.md)
+sensitivity. The [calibration ablation](experiments/2026-11-19_toy-synth_the-f-world-search-and-verification-against-a.md)
 consumes both output sets. The original per-query ledgers keep their existing bindings.
 
 `data/tmp/physics_20261119/placebo_support/` joins the rerank listed-blocker and

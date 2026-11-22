@@ -1,7 +1,7 @@
 ---
 date: 2026-11-20
-line: legacy
-arm: c2-rank-discriminative-c2-continuation-on-frozen-510-slots
+line: c2-rank
+arm: discriminative-c2-continuation-on-frozen-510-slots
 status: legacy
 result: unknown
 moved_from: ABLATIONS.md line 17762 at b2b89c7b
