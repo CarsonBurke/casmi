@@ -172,6 +172,12 @@ def with_extra(cands: pl.DataFrame, path: Path, name: str,
     return cands.join(src, on=["qid", "ik14"], how="left", maintain_order="left"), [f"{name}.{c}" for c in cols]
 
 
+def replaced_names(path: Path, columns: list[str] | None) -> list[str]:
+    """The native columns a replacing component's parquet `path` overwrites (`replaced`)."""
+    return [c for c, d in pl.read_parquet_schema(path).items()
+            if c not in ("qid", "ik14") and d.is_numeric() and (columns is None or c in columns)]
+
+
 def replaced(cands: pl.DataFrame, path: Path, columns: list[str] | None, features: list[str]) -> pl.DataFrame:
     """`cands` with its score columns overwritten by parquet `path`'s same-named ones (`with_extra`'s contract; a row
     the component lacks is missing, as a missing native score is): each must be a stage-2 model score, the raw column
@@ -245,9 +251,11 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     train = train_cands.filter(~pl.Series(held))
     write(out / "X_train.npy", train)
     # Cleared copies: the training table's member-truth queries with their truths' NP annotations cleared (a
-    # component's scores are spectral and stay as they are).
+    # component's scores are spectral or structural, the same for a member and its copy, and stay as they are; so
+    # does a native annotation a component replaces, as np_likeness by RDKit's NP-likeness of the structure).
     member = np.isin(train["qid"].to_numpy(), rank.member_truth_queries(train))
-    cleared = [n for n in rank.np_features(train) if n in names]
+    replaced_cols = replaced_names(extra, columns) if replace_native else []
+    cleared = [n for n in rank.np_features(train) if n in names and n not in replaced_cols]
     xa = np.lib.format.open_memmap(out / "X_aug.npy", mode="w+", dtype=np.float32,
                                    shape=(int(member.sum()), len(all_names)))
     k = 0
@@ -272,14 +280,13 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
                       truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
             cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
         if replace_native:
-            cols = [c for c in pl.read_parquet_schema(extra) if c not in ("qid", "ik14") and (columns is None or c in columns)]
             q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
-            c = (cands.select("qid", "is_true", cols[0]).join(q, on="qid").group_by("pool")
-                 .agg(rows=pl.col(cols[0]).is_not_null().mean(),
-                      truths=pl.col(cols[0]).filter("is_true").is_not_null().mean()))
+            c = (cands.select("qid", "is_true", replaced_cols[0]).join(q, on="qid").group_by("pool")
+                 .agg(rows=pl.col(replaced_cols[0]).is_not_null().mean(),
+                      truths=pl.col(replaced_cols[0]).filter("is_true").is_not_null().mean()))
             cov = {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)}
         rec = {"variant": variant, "names": all_names, "extra_columns": extra_cols, "coverage": cov,
-               "replaced_columns": cols if replace_native else [],
+               "replaced_columns": replaced_cols,
                "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
                           for k, v in spec.items() if v is not None},
                "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
