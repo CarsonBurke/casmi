@@ -55,6 +55,15 @@ def key_digest(keys: Iterable[str | None]) -> str:
     return hashlib.sha256("\n".join(sorted({k for k in keys if k is not None})).encode()).hexdigest()
 
 
+def held_out_keys(splits: Path, structures: Path = STRUCTURES) -> np.ndarray:
+    """Keys no training role may hold under the split directory `splits`, sorted and distinct: every query's (C1
+    included: their molecules are not in `train_excluded_mols.npy`) and every excluded molecule's (C2/C3 queries and
+    the validation molecules)."""
+    keys = pl.read_parquet(structures, columns=["key"])["key"]
+    queries = pl.read_parquet(splits / "queries.parquet", columns=["key"])["key"]
+    return np.unique(np.r_[queries.to_numpy(), keys.gather(np.load(splits / "train_excluded_mols.npy")).to_numpy()])
+
+
 def resolve(path: str | Path) -> Path:
     """A recorded path: absolute, or relative to the repository root."""
     path = Path(path)
