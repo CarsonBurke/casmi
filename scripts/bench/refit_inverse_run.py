@@ -15,7 +15,13 @@ from pathlib import Path
 from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import COMPILER_ENV, REFIT_PRIORITY, follow, scoped
+from scripts.bench.refit_evidence_run import (
+    COMPILER_ENV,
+    INVERSE_TRAIN_JOB,
+    follow,
+    scoped,
+    submission,
+)
 from scripts.bench.refit_inverse import check_prepared
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,7 +99,6 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
     recipe = json.loads((prepared / "config.json").read_text())
     stage = Path(recipe["staged_batches"]) / "manifest.json" if recipe.get("staged_batches") else None
     out.mkdir(parents=True, exist_ok=True)
-    uid = os.getuid()
     total = 0.0
     i = 0
     while True:
@@ -134,10 +139,7 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
             launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True,
                             memory_max="4G", vram=28)  # training: unmeasured under gpuscope, so it runs alone
             command_id = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:12]
-            call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}-{command_id}", "submit", "--json",
-                    "--name", name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "1", "--cwd", str(ROOT),
-                    "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-                    "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *launch]
+            call = submission(f"{name}-{signature['sha256'][:20]}-{command_id}", name, limit, launch, **INVERSE_TRAIN_JOB)
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             entry = {"inputs": signature, "job": job, "first_step": previous["step"], "limit_s": limit}
             if staged is not None:

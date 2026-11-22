@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,7 +12,16 @@ from casmi import receipt
 from casmi.cache import locked
 from casmi.forward.refit import lease_command
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import FORWARD_SCORE, GPU_PARALLEL, REFIT_PRIORITY, ROOT, follow, scoped, stage
+from scripts.bench.refit_evidence_run import (
+    FORWARD_JOB,
+    FORWARD_SCORE,
+    REFIT_PRIORITY,
+    ROOT,
+    follow,
+    scoped,
+    stage,
+    submission,
+)
 
 TERMINAL = {"completed", "culled"}
 
@@ -60,7 +68,7 @@ def fit_forward(a, history: Path) -> float:
     return total
 
 
-def donor_phase(a, history: Path, phase: str, output: Path, limit: int, parallel: int, common: list) -> float:
+def donor_phase(a, history: Path, phase: str, output: Path, limit: int, common: list) -> float:
     record = history / f"{phase}.json"
     if output.exists() and record.exists():
         previous = json.loads(record.read_text())
@@ -70,15 +78,11 @@ def donor_phase(a, history: Path, phase: str, output: Path, limit: int, parallel
         raise ValueError("the signed donor forward phase has no lease receipt")
     if limit > 900:
         raise ValueError(f"{phase} needs a bounded forward stage smaller than its current plan")
-    uid = os.getuid()
     name = f"casmi-bench-clean-forward-{phase}"
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
     command = scoped("scripts.bench.refit_forward_scores", phase, *common, gpu=True, **FORWARD_SCORE)
-    args = ["mlq", "--idempotency-key", f"{name}-{shortlist[:16]}-{model[:16]}", "submit", "--json",
-            "--name", name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
-            "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-            "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
+    args = submission(f"{name}-{shortlist[:16]}-{model[:16]}", name, limit, command, **FORWARD_JOB)
     job = booked(record, args)
     if not output.exists():
         result = follow(job)
@@ -107,9 +111,9 @@ def run(a, history: Path) -> None:
     if cap > 900:
         raise ValueError("the forward donor export needs more than a 15-minute lease at current pack rates")
     costs = {"fit": fit_forward(a, history)}
-    costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, GPU_PARALLEL, common)
+    costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, common)
     shutil.rmtree(warm / "native/blocks", ignore_errors=True)
-    costs["readout"] = donor_phase(a, history, "readout", a.work / "forward-scores/manifest.json", 180, GPU_PARALLEL, common)
+    costs["readout"] = donor_phase(a, history, "readout", a.work / "forward-scores/manifest.json", 180, common)
     stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4,
                  memory_max="12G"),
           a.work / "fit-stage2")

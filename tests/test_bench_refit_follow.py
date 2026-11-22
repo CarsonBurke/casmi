@@ -29,3 +29,11 @@ def test_follow_returns_a_terminal_failure(monkeypatch):
 
     monkeypatch.setattr(refit_evidence_run.subprocess, "run", run)
     assert refit_evidence_run.follow(7).returncode == 1
+
+
+def test_a_lease_declares_its_resources_and_no_job_count_cap():
+    argv = refit_evidence_run.submission("key", "name", 205, ["python", 1], **refit_evidence_run.INVERSE_READ_JOB)
+    assert "--max-parallel-runs" not in argv
+    flag = {argv[i]: argv[i + 1] for i in range(len(argv) - 1) if argv[i].startswith("--")}
+    assert (flag["--memory"], flag["--vram"], flag["--cpus"], flag["--time-limit"]) == ("7G", "10G", "2", "205s")
+    assert argv[argv.index("--") + 1:] == ["python", "1"]
