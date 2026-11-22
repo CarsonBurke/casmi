@@ -387,3 +387,23 @@ The checks instead, with their tolerances fixed now:
   - B − A ≥ +.05 reads the hidden set as NP- or pub-like, which favours qtof.
   - B − A ≤ 0 reads it as e180-like.
   - Between those, the pair is inconclusive.
+
+**The level anomaly, explained (same day).** It is not a metric bug. The two frames hold different candidates.
+- **The metric is the same.** The canonical `casmi.metric.grouped_rr`, run on this read's rows, reproduces
+  `invonly_read.rr_at` (e180 timstof .354 both ways). The scores have no NaNs. Only 38 rivals in 37 queries tie the
+  truth within `TIE_RTOL`.
+- **The frames differ.** 54.0% of 22716's (qid, ik14) shortlist rows lie outside this read's known pool, the
+  database and library `build_candidates` lists: 741,028 of 1,371,319 rows, in every query. Those rows are the
+  generated structures.
+  - They are the hardest rivals: the stage-1 ranker kept them in its top 500.
+  - They also carry the truths the known pool lacks. 22716's bench has a truth in 94% of e180 queries and 99.6% of
+    np, against 52% and 61% here.
+- **The decomposition, e180 timstof:**
+  - this read's known pool: .354;
+  - the same scores on the shortlist's known rows only: .371 (fewer rivals, so higher, as the registration reasoned);
+  - the whole shortlist with its generated rows: .249.
+- **The registration's error was its premise.** It assumed the shortlist is a subset of the full pool, which holds
+  for known rows only.
+- **For the token pair this read is the right frame.** Submissions A and B rank exactly the known
+  `build_candidates` lists. So the A/B board predictions above stand. A novel truth scores 0 in both arms, which
+  shrinks the board's B − A by the share of novel truths: already in the mixes' levels, not an extra correction.
