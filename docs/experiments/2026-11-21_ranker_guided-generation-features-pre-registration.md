@@ -4,7 +4,6 @@ line: ranker
 arm: guided-generation-features-pre-registration
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28794 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided-generation features (lead's priority arm) · pre-registration

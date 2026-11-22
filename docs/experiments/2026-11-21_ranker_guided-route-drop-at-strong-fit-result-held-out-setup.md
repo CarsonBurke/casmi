@@ -4,7 +4,6 @@ line: ranker
 arm: guided-route-drop-at-strong-fit-result-held-out-setup
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 29220 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: guided route drop at strong fit (`m1-noguide`) · result, held-out setup

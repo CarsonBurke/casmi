@@ -45,6 +45,7 @@ last bits (prediction differences ~1e-15).
 from __future__ import annotations
 
 import argparse
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -477,15 +478,36 @@ def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
 
 def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
-    eval queries; averaging them is a bagged ensemble)."""
-    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
-    assert boosters, f"no boosters in {model_dir}"
-    x, names = features(cands)
-    expected = boosters[0].feature_name()
-    missing = set(expected) - set(names)
+    eval queries; averaging them is a bagged ensemble). Features are built a block of whole queries at a time
+    (`feature_blocks`; they are query-relative, so blocks are exact), so the full pool's feature matrix is never
+    held. With a GPU, the trees are walked there (`casmi.forest`, bit for bit LightGBM's predictions); without one,
+    by LightGBM on the CPUs this process may use."""
+    import torch
+
+    from casmi import forest
+
+    paths = sorted(model_dir.glob("fold*.txt"))
+    assert paths, f"no boosters in {model_dir}"
+    gpu = torch.cuda.is_available()
+    if gpu:
+        loaded = [forest.load(f) for f in paths]
+        assert all(f.raw_output for f in loaded), f"{model_dir}: an objective with an output transform"
+        expected = loaded[0].names
+        models = [forest.DeviceForest(f, torch.device("cuda")) for f in loaded]  # uploaded once for every block
+    else:
+        models = [lgb.Booster(model_file=str(f)) for f in paths]
+        expected = models[0].feature_name()
+    missing = set(expected) - set(features(cands.head(0))[1])
     assert not missing, f"features missing at test time: {sorted(missing)}"
-    m = x.select(expected).to_numpy()
-    return np.mean([b.predict(m) for b in boosters], 0)
+    # The model files carry their training's num_threads (16), which on Kaggle's 4 CPUs oversubscribes OpenMP.
+    threads = len(os.sched_getaffinity(0))
+    out = np.empty(cands.height)
+    for rows, _, m in feature_blocks(cands, expected):
+        if gpu:
+            out[rows] = np.mean(forest.predict_folds(models, m), 0)
+        else:
+            out[rows] = np.mean([b.predict(m, num_threads=threads) for b in models], 0)
+    return out
 
 
 def importance(boosters: list[lgb.Booster]) -> pl.DataFrame:

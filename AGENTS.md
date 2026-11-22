@@ -103,7 +103,9 @@ problem, not a style problem.
   declaration and its measured use, plus whatever else the slice and the card hold), oldest first with the same
   bounded backfill; a job that can't fit beside the display's VRAM runs alone. The wait does not eat `--time-limit`
   (gpuscope raises the attempt's limit by it). The wait happens inside an mlq lease, so a low `--max-parallel-runs`
-  lets waiting jobs hold every lease while the card idles: declare 8, and 1 only for an exclusive timed window. A job
+  lets waiting jobs hold every lease while the card idles: declare 8. An exclusive window (1) waits for the whole card to drain, which took over an hour on
+  2026-11-22 while the card sat at 10%; a timing comparison that interleaves its variants in one process (A B A B)
+  gives a ratio that survives contention and needs no window. A job
   that is mostly CPU work runs under cpujob, not on a GPU lease. `scripts/chain_sf/rss.py` prints each job's peaks against its declarations; declare from
   them, since an over-declaration idles the card and an under-declaration spends room promised to other jobs. Never
   start work outside these two queues to get round a wait. The wait is the host telling you the work is too big or

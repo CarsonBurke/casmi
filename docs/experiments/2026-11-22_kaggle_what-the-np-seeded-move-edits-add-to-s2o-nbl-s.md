@@ -4,7 +4,6 @@ line: kaggle
 arm: what-the-np-seeded-move-edits-add-to-s2o-nbl-s
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 30641 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: what the NP-seeded (unguided) move edits add to S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
