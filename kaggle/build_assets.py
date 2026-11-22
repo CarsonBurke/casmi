@@ -463,11 +463,12 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
                   entropy_reference: Path | None = None, s2o: Path | None = None,
-                  omni: str | None = None) -> None:
+                  omni: str | None = None, smoke: bool = False) -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
-    S2o: `stage_s2o`."""
+    S2o: `stage_s2o`. `smoke`: a frozen W1 copy is published only if the CPU smoke on its staged tree passes
+    (`kaggle/bundle_smoke.py`: real test queries through the served inverse scoring and both stages' boosters)."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
     data_root = ROOT / "data" if data_root is None else data_root
@@ -542,6 +543,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+            if smoke:
+                print("bundle smoke:", json.dumps(bundle_smoke().smoke(out, base)), flush=True)
             return
         copy_source(out)
         validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
@@ -560,6 +563,14 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish(destination, build)
+
+
+def bundle_smoke():
+    """kaggle/bundle_smoke.py, which is a script beside this one, not a package module."""
+    spec = importlib.util.spec_from_file_location("casmi_bundle_smoke", Path(__file__).with_name("bundle_smoke.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def resolve_commit(name: str) -> str:
@@ -1023,6 +1034,8 @@ def main() -> None:
                     help="the kernel's commit run answers only the first N visible molecules; the scoring rerun all")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
+    ap.add_argument("--no-smoke", action="store_true",
+                    help="publish a frozen W1 copy without its CPU bundle smoke (kaggle/bundle_smoke.py)")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
@@ -1114,7 +1127,8 @@ def main() -> None:
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
-                      args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni)
+                      args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
+                      smoke=args.frozen_w1 is not None and not args.no_smoke)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

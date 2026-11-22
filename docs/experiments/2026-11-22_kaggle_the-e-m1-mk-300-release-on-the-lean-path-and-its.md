@@ -248,3 +248,39 @@ The checks instead, with their tolerances fixed now:
     against a registered tolerance.
 - **Next.** Run `invonly_read.py` under cpujob, then register the A/B token-probe predictions. This was not started
   tonight, given the wrap-up.
+
+### 2026-11-22 · the T4 commit run (v6) failed in stage 1: KeyError 'g_bond'; cause, fix, and the next run's predictions
+
+- **Result: failed.** casmi-w1-writer v6 errored after 4,103 s, at the first inverse batch (`joint scores` 0/694).
+  Nothing was submitted. Up to that point its stages timed as v5's did: pool 971 s, fingerprints 21.5 min, graphs
+  29 min. Local e2e 22956 never ran: the desktop was suspended from 02:14 to 10:45. It was cancelled after that,
+  since it would have run the same bundle.
+- **Cause.** `build_assets.py` copied `FROZEN_W1_UPDATES` from the live tree at staging time.
+  - The live `molgraph.py` had moved to device-built graph pairs (f268987a, 11-21), so `reset_graphs` writes
+    `g_bond`/`g_bond_pos`.
+  - The frozen `inverse/data.py` still lays out the host-built `g_pair`.
+  - The S2o-nbL overlay (staged 11-20, molgraph 80aef414) was consistent and passed its e2e. The mk and e-m1
+    overlays (molgraph 1310043b) were not.
+  - Staging from current main (e22f00a7, which adds b8b86027's patched `inverse/data.py` and `graph_records.py`)
+    fails the same way. I checked this on a staged tree.
+- **Fix (90826586).** The eight updates are checked-in copies under `kaggle/frozen_w1_updates/`: a49464dd's, which
+  is byte-identical to all eight the S2o-nbL overlay shipped, plus 5e02714d's worker cap in `CSRCache.rows`. Main's
+  servefast S2o patch (GPU forest `rank.predict`, block features) stays out of this RC, because it changes the
+  stage 2 the rank parity verified.
+- **Guards:**
+  - Preflight runs per-tree interface smokes (3484a84b). W1's collates an empty inverse tower batch. It fails on the
+    v6 tree in 29 s and passes on S2o-nbL.
+  - `kaggle/bundle_smoke.py` is a step of every frozen-W1 staging, so a failing bundle is never published. It
+    assembles the kernel's tree from the staged overlay and assets, converts 2 test molecules, and builds their
+    candidates (24 a query). It then runs each inverse checkpoint through `score_candidates` on CPU (caches,
+    collate, forward) at a small static batch shape, and both stages' boosters on `rank.features`. Missing
+    evidence is zero, so the boosters step checks loading and scoring, not values.
+  - Its first run, on the v6 bundle, reproduced `KeyError: 'g_bond'` in 26 s, through the same frames as Kaggle
+    (`JointBlocks` → `tower_batches` → `collate` → `reset_graphs`).
+  - At the T4 shape its forward took ~8 GB of CPU memory: the restage OOM'd at its 8 GB cap. Hence the small shape.
+- **Predictions, before the restage:**
+  - The smoke passes on S2o-nbL and on the restaged e-m1 in under 3 min, at an anon peak under 3 GB.
+  - The local e2e (16 molecules, 4 CPUs) passes and the rank parity is bit-exact.
+  - The next T4 commit run passes, with a commit wall of 3.9 h [3.4, 4.6]. That is v5's 10,843 s to stage 2's omni
+    call, less ~10 min for the mounted analog index, plus omni, stage 2 and the writer (~0.8–1.4 h). The projected
+    private run is ×1.12, 4.4 h [3.8, 5.2], under the 5.6 h commit gate.
