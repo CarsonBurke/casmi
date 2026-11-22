@@ -117,3 +117,17 @@ def test_row_blocks_step_as_separate_matrices(normuon):
     assert torch.equal(fused.detach(), torch.cat([p.detach() for p in parts]))
     with pytest.raises(ValueError, match="row blocks"):
         Muon([torch.nn.Parameter(torch.zeros(10, 4, device="cuda"))], blocks=3)
+
+
+def test_import_compiles_nothing(monkeypatch):
+    """Serving imports casmi.optim through shared training code, on an older torch (the Kaggle image's 2.10) whose
+    `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import."""
+    import importlib
+
+    import casmi.optim
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("torch.compile at import")
+
+    monkeypatch.setattr(torch, "compile", refuse)
+    importlib.reload(casmi.optim)

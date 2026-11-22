@@ -393,7 +393,9 @@ define the current next steps and their expected information/cost.
 ### Historical October16 preparation and measurements
 
 The following launch-readiness statements describe the pre-execution state; the October17 result
-and current decisions above supersede their unexecuted/next-test status.
+and current decisions above supersede their unexecuted/next-test status. The `casmi.action_evidence`
+package, `scripts/v13` and the v13 de novo modules were retired on November 21;
+[maintenance](maintenance.md#retired-code-november-21) says how to recover them.
 
 Implemented next steps: `casmi.action_evidence train --training-view` consumes verified score-hard
 training views while leaving evaluation untouched. The current up-to8 view only reorders candidates;
@@ -505,7 +507,7 @@ implementation reviewers check exact candidates. One owner maintains execution a
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
 | 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue (budget 128 draws/beam32/retained128 vs B1's 4096/512/512; 16/24 identities are inside B1's first409, so not independent of it; the one new truth, qid1860, is absent from W1). The seven-miss audit locates failure before retention; length/incompletion, useful relative coverage and valid wrong-structure generation differ by case. Completed teacher forcing: all canonical targets trail fixed rivals, including successful identities; A mean margin worsens. Prioritize equal-serialization U/C oracle diagnostic; generic K1 relative contrast is lower priority. No new compute authority or B1 continuation. |
-| 2 | `residual-full` versus `residual-summary-only` on the exact full-fragment scalar baseline; [fixed1024 recipe](../configs/action_evidence/mechanism_1024_v1.json). | Both fail broadly on both inspected roles. Analyze offset-invariant score changes, true-rival reversals and train/eval rival hardness. Retain relationship modeling as a hypothesis; redesign objective/population before any proposed matched retrain. No24k expansion or fitted temperature sweep. |
+| 2 | `residual-full` versus `residual-summary-only` on the exact full-fragment scalar baseline; fixed1024 recipe `configs/action_evidence/mechanism_1024_v1.json` (code retired, see [maintenance](maintenance.md#retired-code-november-21)). | Both fail broadly on both inspected roles. Analyze offset-invariant score changes, true-rival reversals and train/eval rival hardness. Retain relationship modeling as a hypothesis; redesign objective/population before any proposed matched retrain. No24k expansion or fitted temperature sweep. |
 | 3 | Newly matched W1-style baseline versus `control_added`, two600-round fits, trainfold4/evalfold1, heads exclude1/4. | +.005622 overall with NP/C3 strength and Pub losses misses the prospective distributed-gain criterion. Saved-aggregate mixture audit crosses zero at NPweight.167497 while holding within-pool distributions fixed. Preserve conditional complement; quantify gain concentration and require explicit nested source/weight contracts before future confirmation. No adoption. |
 | 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Exact parity passed, replay ratios showed no useful gain. Keep chunk1 and stop unchanged chunking work. Separate retrieval, preparation, decoding and chemistry costs; do not attribute fixed-arm-order startup to an A speedup. |
 | 5 | Clean allowed-data DiffMS comparison contracts. | No clean DiffMS training or quality comparison has occurred. Decide a matched-budget comparison after measured generation readout; retain independent scoring and novelty/reach/cost, without prohibited-source released weights. |
@@ -580,8 +582,8 @@ main cannot replace a hash-bound historical runtime.
 | Name | Concrete configuration / entry point | Status and next scientific decision |
 |---|---|---|
 | W1 reference | Existing submitted W1 chain and bound ranker/pool artifacts in the evidence register below | Recorded system reference. No speculative recipe is promoted during consolidation. |
-| Alignment U / A / F | `configs/denovo/measured_alignment.json`; packet-bound `train_alignment --arm A/F`, export and production entry points | Complete matched12-epoch fits, held-out latent gate and full-shape correctness succeeded. EMA calibration uses all eligible acquisitions with equal identity weight; the436/428 supported development denominator remains separate. Complete the new fast decoded comparison before any production/outer adoption. |
-| NP weighting alternatives | Historical I^.5 control, I^.65 and top32 recipes; new `configs/experiments/intensity_views.json` | The533179 gap was in DETAIL, not the complete W1 dump. Fresh bound v2 density now supports the new p.5-versus-added-p0 arithmetic summary contrast. Missing original gates and historical PubChem regressions still prevent adopting the old selected NP recipe. |
+| Alignment U / A / F | (retired, see [maintenance](maintenance.md#retired-code-november-21)) `configs/denovo/measured_alignment.json`; packet-bound `train_alignment --arm A/F`, export and production entry points | Complete matched12-epoch fits, held-out latent gate and full-shape correctness succeeded. EMA calibration uses all eligible acquisitions with equal identity weight; the436/428 supported development denominator remains separate. Complete the new fast decoded comparison before any production/outer adoption. |
+| NP weighting alternatives | Historical I^.5 control, I^.65 and top32 recipes; `configs/experiments/intensity_views.json` (retired, see [maintenance](maintenance.md#retired-code-november-21)) | The533179 gap was in DETAIL, not the complete W1 dump. Fresh bound v2 density now supports the new p.5-versus-added-p0 arithmetic summary contrast. Missing original gates and historical PubChem regressions still prevent adopting the old selected NP recipe. |
 | Mined8x / RL lens | Preserved stage2 arm/control arrays and frozen RL-lens protocol | +.0112 bag MRR remains uncertain with C1 regression and failed chain gate. No2b or automatic continuation. Superseded by the P1 A3 judge pass against C (October 23); C' unmeasured. A new mechanism/control must distinguish query uncertainty and C1 cost. |
 | v13 generator / B1 | Main generator implementation, frozen source/checkpoint packets; `run_baseline --stop-after` and hard `stop_requested.json` guard | B1 STOP covers rescoring/full-chain/deployment. Preserve444 shards. Learned-only33 truths are first409 ordered queries, all 33 in the `pub` pool (n350; the pub pool is COCONUT/LOTUS structures, not PubChem) and none of 59 NP. Learned-only is relative to B1's capped edits (`baseline_reach`), not W1's pool: 24/33 are already W1 guided-pool rows (mean RR .545) and 9 are absent from W1 (headline weight .0055); merge ceiling about +.003-.004 judge, below resolution (`../data/tmp/c3_audit_20261024/`, October 24). Not a full benchmark or uplift. Future changed methods require independent scoring and matched recall/cost budgets. |
 | FCP and acquisition alternatives | `scripts/fcp/run_transfer_followup.py`, `quick_rank_increment.py`; preserved inverse acquisition entry points | Engineering/exports and two-ranker contrast completed. Current work is saved-output CPU analysis; no new model/fit jobs authorized. Preserve original failures and held acquisition fit5. |
@@ -596,7 +598,9 @@ Neither test passage nor source closure establishes scientific uplift.
 ## Historical CPU integration readiness, October 15
 
 This section preserves the pre-execution implementation contract. October16 actual fits, exports,
-latent results and CUDA certification above supersede its readiness-only status.
+latent results and CUDA certification above supersede its readiness-only status. The code, configs and tests
+it names were retired on November 21; [maintenance](maintenance.md#retired-code-november-21)
+says how to restore them.
 
 Originally published as [PR #4](https://github.com/CarsonBurke/casmi/pull/4), stacked on PR #3
 `6d610bd`; that historical publication check preceded the October16 consolidation.

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import re
-from collections import Counter
+import sys
+import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache, lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -202,78 +204,6 @@ def metric_key(smiles: str) -> str | None:
         return None
 
 
-def skeleton_key(smiles: str) -> str | None:
-    """The heavy-atom graph as drawn, elements kept and nothing else (bond orders, aromaticity, charges, hydrogens,
-    isotopes, stereo): canonical SMILES of it. Two drawings of one `metric_key` share it, since
-    tautomer canonicalisation and stereo removal move hydrogens and bond orders, never a heavy atom's neighbours
-    (no split among the 3,947 metric-key twin groups of 306 eval-list queries; 0.18 ms a structure against the
-    metric key's ~14 ms). A cheap partition to look for metric-key twins within. None where RDKit cannot read it
-    (as `metric_key`)."""
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        return None
-    mol = Chem.RWMol(mol)
-    for atom in mol.GetAtoms():
-        atom.SetIsAromatic(False)
-        atom.SetFormalCharge(0)
-        atom.SetNoImplicit(True)
-        atom.SetNumExplicitHs(0)
-        atom.SetNumRadicalElectrons(0)
-        atom.SetIsotope(0)
-        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-    for bond in mol.GetBonds():
-        bond.SetBondType(Chem.BondType.SINGLE)
-        bond.SetIsAromatic(False)
-        bond.SetStereo(Chem.BondStereo.STEREONONE)
-    return Chem.MolToSmiles(mol)
-
-
-def heavy_composition(smiles: str) -> str | None:
-    """The element counts of a structure's non-hydrogen atoms ("C10N1O2", elements sorted). Everything `metric_key`
-    ignores (stereo, tautomer, protonation, which the InChI main layer moves out, isotopes) leaves it unchanged, so
-    two structures can share a metric key only if they share this. Parsed without sanitising: no valence check."""
-    mol = Chem.MolFromSmiles(smiles, sanitize=False)
-    if mol is None:
-        return None
-    counts = Counter(a.GetSymbol() for a in mol.GetAtoms() if a.GetAtomicNum() != 1)
-    return "".join(f"{e}{counts[e]}" for e in sorted(counts))
-
-
-# Elements whose bonds the standard InChI may disconnect (everything but the non-metals and the noble gases).
-_NON_METALS = frozenset({1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 33, 34, 35, 36, 52, 53, 54, 85, 86})
-
-
-def heavy_skeleton(smiles: str) -> str | None:
-    """A structure's heavy-atom graph as a canonical SMILES: hydrogens, bond orders, aromaticity, charges, isotopes,
-    radicals and stereo dropped, and every bond to a metal cut. Tautomerism and protonation move hydrogens and bond
-    orders but not the graph, and the standard InChI disconnects only metal bonds, so two structures can share a
-    `metric_key` only if they share this (finer than `heavy_composition`, at about five times its cost and a fortieth
-    of the key's). Parsed without sanitising."""
-    mol = Chem.MolFromSmiles(smiles, sanitize=False)
-    if mol is None:
-        return None
-    rw = Chem.RWMol(mol)
-    for b in list(rw.GetBonds()):
-        if b.GetBeginAtom().GetAtomicNum() not in _NON_METALS or b.GetEndAtom().GetAtomicNum() not in _NON_METALS:
-            rw.RemoveBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
-        else:
-            b.SetBondType(Chem.BondType.SINGLE)
-            b.SetIsAromatic(False)
-    for i in sorted((a.GetIdx() for a in rw.GetAtoms() if a.GetAtomicNum() == 1), reverse=True):
-        rw.RemoveAtom(i)
-    for a in rw.GetAtoms():
-        a.SetFormalCharge(0)
-        a.SetIsAromatic(False)
-        a.SetIsotope(0)
-        a.SetNumExplicitHs(0)
-        a.SetNoImplicit(True)
-        a.SetNumRadicalElectrons(0)
-        a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-    out = rw.GetMol()
-    out.UpdatePropertyCache(strict=False)
-    return Chem.MolToSmiles(out, canonical=True, isomericSmiles=False)
-
-
 KEY = np.dtype("S14")  # a metric key as stored: ASCII, b"" where `metric_key` gives none
 
 
@@ -281,81 +211,252 @@ def _key_column(smiles: list[str]) -> np.ndarray:
     return np.array([metric_key(s) or "" for s in smiles], KEY)
 
 
-def _key_columns(smiles: list[str]) -> tuple[dict, dict]:
-    return {"key": _key_column(smiles)}, {}
+def _value_task(task: tuple[type[StructureValues], int, list[str]]) -> tuple[int, np.ndarray]:
+    cls, start, smiles = task
+    return start, cls.column(smiles)
 
 
-def _key_task(task: tuple[int, list[str]]) -> tuple[int, np.ndarray]:
-    start, smiles = task
-    return start, _key_column(smiles)
+class StructureValues(CSRCache):
+    """One fixed-size value (`DTYPE`) of every SMILES any run has asked for, by the SMILES exactly as given: a
+    function of a structure computed once project-wide (`column` of a chunk of SMILES). Keying by structure (a
+    canonical SMILES) would be exact only if the value were a function of the structure, which RDKit does not promise
+    for the metric key where enumeration stops at its limits: which tautomers it reaches follows the input's atom
+    order (no case was found in 2,089 such molecules respelled once). Lookups binary-search the memory-mapped key
+    index, so a query costs its own size, not the store's. Missing values are computed outside the lock in small
+    tasks and committed every `COMMIT_ROWS`, so a long job keeps its progress and never blocks another run."""
 
-
-class MetricKeys(CSRCache):
-    """`metric_key` of every SMILES any run has keyed, by the SMILES exactly as given. Keying by structure (a
-    canonical SMILES) would be exact only if the key were a function of the structure, which RDKit does not promise
-    where enumeration stops at its limits: which tautomers it reaches follows the input's atom order (no case was
-    found in 2,089 such molecules respelled once). One S14 column; lookups binary-search the memory-mapped key
-    index, so a query costs its own size, not the store's. Missing keys are computed outside the lock in small tasks
-    and committed every `COMMIT_ROWS`, so a long job keeps its progress and never blocks another run.
-
-    A key costs about .6 ms of CPU per tautomer RDKit enumerates (90% of `metric_key`): a few ms for most
-    catalogue structures, tens of ms for edit, draw and crossover products, and up to a second for peptide-like
-    and polycarbonyl ones that reach the enumerator's limits (`scripts/keyfast/profile.py`)."""
-
+    NAME: str  # the store's directory under `CACHE`
+    DTYPE: np.dtype
+    COLUMN = "value"  # the store's one column
     COMMIT_ROWS = 1 << 17
+    CHUNK = 64  # SMILES a task
 
     def __init__(self, root: Path | None = None):
-        super().__init__(root or CACHE / "metric_keys_s14", _key_columns, {None: {"key": (KEY, ())}})
+        super().__init__(root or CACHE / self.NAME, self._columns, {None: {self.COLUMN: (self.DTYPE, ())}})
 
-    def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> np.ndarray:
-        """The metric key of each entry of `smiles` (S14; b"" where RDKit gives none, or for a null), computing the
-        missing ones with `workers` processes, `chunk` SMILES a task, and caching them."""
+    @staticmethod
+    def column(smiles: list[str]) -> np.ndarray:
+        """The values of `smiles` (none null), computed."""
+        raise NotImplementedError
+
+    @classmethod
+    def _columns(cls, smiles: list[str]) -> tuple[dict, dict]:
+        return {cls.COLUMN: cls.column(smiles)}, {}
+
+    def values(self, smiles: Sequence[str | None], workers: int = 1, chunk: int | None = None) -> np.ndarray:
+        """The value of each entry of `smiles` (zero, which is b"" for bytes, for a null), computing the missing
+        ones with `workers` processes, `chunk` SMILES a task, and caching them."""
         given = pl.Series("smiles", smiles, dtype=pl.String)
         want = given.drop_nulls().unique()
         held = self.held(want)
         todo = want.filter(~want.is_in(held["smiles"].implode())).to_list()
-        new = pl.DataFrame({"smiles": todo, "key": self._compute(todo, workers, chunk)}, schema=held.schema)
-        table = pl.concat([held, new])
-        out = given.to_frame().join(table, on="smiles", how="left", maintain_order="left")["key"].fill_null(b"")
-        return out.to_numpy().astype(KEY)
+        table = pl.concat([held, self._frame(todo, self._compute(todo, workers, chunk or self.CHUNK))])
+        out = given.to_frame().join(table.with_row_index("at"), on="smiles", how="left", maintain_order="left")["at"]
+        values = np.zeros(len(given), self.DTYPE)
+        found = out.is_not_null().to_numpy()
+        values[found] = table[self.COLUMN].to_numpy().astype(self.DTYPE)[out.drop_nulls().to_numpy()]
+        return values
 
     def held(self, smiles: pl.Series) -> pl.DataFrame:
-        """(smiles, key) of the distinct `smiles` the store holds, nothing computed."""
+        """(smiles, `COLUMN`) of the distinct `smiles` the store holds, nothing computed."""
         found = self.found(smiles)
         rows = found["row"].to_numpy()
         order = np.argsort(rows)  # read the memory-mapped column in file order
-        keys = np.empty(len(rows), KEY)
-        keys[order] = self.columns()["key"][rows[order]]
-        return pl.DataFrame({"smiles": found["smiles"], "key": keys}, schema={"smiles": pl.String, "key": pl.Binary})
+        values = np.empty(len(rows), self.DTYPE)
+        values[order] = self.columns()[self.COLUMN][rows[order]] if len(rows) else values[:0]
+        return self._frame(found["smiles"], values)
+
+    def _frame(self, smiles, values: np.ndarray) -> pl.DataFrame:
+        kind = pl.Binary if self.DTYPE.kind == "S" else pl.Series(values[:0]).dtype
+        return pl.DataFrame({"smiles": smiles, self.COLUMN: values}, schema={"smiles": pl.String, self.COLUMN: kind})
 
     def _compute(self, smiles: list[str], workers: int, chunk: int) -> np.ndarray:
-        """Keys of `smiles` (none cached), added to the cache every `COMMIT_ROWS`. Tasks are scheduled dynamically
-        and collected in completion order: a key's cost spans three orders of magnitude, and an in-order window
-        would leave workers idle behind a slow task."""
-        out = np.empty(len(smiles), KEY)
+        """Values of `smiles` (none cached), added to the cache every `COMMIT_ROWS`. Tasks are scheduled dynamically
+        and collected in completion order: a value's cost can span orders of magnitude (a metric key's three), and an
+        in-order window would leave workers idle behind a slow task."""
+        out = np.empty(len(smiles), self.DTYPE)
         if not smiles:
             return out
         if workers <= 1 or len(smiles) <= chunk:  # one task: a pool would only add its start-up
-            out[:] = _key_column(smiles)
-            self.add(smiles, {"key": out})
+            out[:] = type(self).column(smiles)
+            self.add(smiles, {self.COLUMN: out})
             return out
-        tasks = [(i, smiles[i:i + chunk]) for i in range(0, len(smiles), chunk)]
+        tasks = [(type(self), i, smiles[i:i + chunk]) for i in range(0, len(smiles), chunk)]
         pending: list[int] = []
         with mp.get_context("forkserver").Pool(min(workers, len(tasks))) as pool:
-            for start, keys in tqdm(pool.imap_unordered(_key_task, tasks), total=len(tasks), desc=self.root.name,
-                                    disable=len(tasks) < 64, mininterval=10):
-                out[start:start + len(keys)] = keys
+            for start, values in tqdm(pool.imap_unordered(_value_task, tasks), total=len(tasks), desc=self.root.name,
+                                      disable=len(tasks) < 64, mininterval=10):
+                out[start:start + len(values)] = values
                 pending.append(start)
                 if len(pending) * chunk >= self.COMMIT_ROWS:
                     self._commit(smiles, out, pending, chunk)
         self._commit(smiles, out, pending, chunk)
         return out
 
-    def _commit(self, smiles: list[str], keys: np.ndarray, starts: list[int], chunk: int) -> None:
+    def _commit(self, smiles: list[str], values: np.ndarray, starts: list[int], chunk: int) -> None:
         if starts:
             done = np.concatenate([np.arange(s, min(s + chunk, len(smiles))) for s in starts])
-            self.add([smiles[i] for i in done.tolist()], {"key": keys[done]})
+            self.add([smiles[i] for i in done.tolist()], {self.COLUMN: values[done]})
             starts.clear()
+
+
+class MetricKeys(StructureValues):
+    """`metric_key` of every SMILES any run has keyed (S14, b"" where it gives none), by the SMILES exactly as given.
+
+    A key costs about .4-.6 ms of CPU per tautomer RDKit enumerates (98% of `metric_key`): 1.5 ms at the median, a
+    mean of 13 ms for mined and 30 ms for generated decoys, up to a second for peptide-like and polycarbonyl ones that
+    reach the enumerator's limits (the 5% that do take over half the CPU; `scripts/keyfast/profile.py`,
+    data/tmp/cpufast_20261121). Where a key only has to be compared with others', key the rows whose skeleton could
+    share one (`keys_sharing`)."""
+
+    NAME = "metric_keys_s14"
+    DTYPE = KEY
+    COLUMN = "key"
+
+    @staticmethod
+    def column(smiles: list[str]) -> np.ndarray:
+        return _key_column(smiles)
+
+    def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> np.ndarray:
+        """The metric key of each entry of `smiles` (S14; b"" where RDKit gives none, or for a null), computing the
+        missing ones with `workers` processes, `chunk` SMILES a task, and caching them."""
+        return self.values(smiles, workers, chunk)
+
+
+def _skeleton_column(smiles: list[str]) -> np.ndarray:
+    from casmi.structure.skeleton import skeleton_digest
+
+    return np.array([skeleton_digest(s) for s in smiles], np.uint64)
+
+
+class Skeletons(StructureValues):
+    """`casmi.structure.skeleton.skeleton_digest` of every SMILES any run has asked for (u64, 0 where RDKit cannot
+    read it), by the SMILES exactly as given: two structures can share a metric key only if they share it, at about
+    .1 ms a structure against the key's 13-30 ms. One store per skeleton definition (`SKELETON` in its name)."""
+
+    DTYPE = np.dtype(np.uint64)
+    COLUMN = "skeleton"
+    CHUNK = 4096
+
+    def __init__(self, root: Path | None = None):
+        from casmi.structure.skeleton import SKELETON
+
+        super().__init__(root or CACHE / f"skeletons_{SKELETON}")
+
+    @staticmethod
+    def column(smiles: list[str]) -> np.ndarray:
+        return _skeleton_column(smiles)
+
+
+def skeletons(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
+    """The skeleton digest of each SMILES (u64; 0 where RDKit cannot read it, or for a null), through the store every
+    run shares (`Skeletons`)."""
+    return Skeletons().values(smiles, workers)
+
+
+def _held_keys(smiles: pl.Series) -> np.ndarray:
+    """The metric key of each of `smiles` the shared store holds (S14), b"" for the others and for nulls; nothing
+    computed."""
+    held = MetricKeys().held(smiles.drop_nulls().unique())
+    return smiles.to_frame().join(held, on="smiles", how="left", maintain_order="left")["key"].fill_null(b"").to_numpy().astype(KEY)
+
+
+def _key_rows(smiles: pl.Series, keys: np.ndarray, rows: np.ndarray, workers: int) -> np.ndarray:
+    """`keys` with `rows` keyed through `metric_keys` (the rows the store already answered are not asked again)."""
+    rows = rows[keys[rows] == b""]
+    keys[rows] = metric_keys(smiles.gather(rows), workers)
+    return keys
+
+
+def _texts(smiles: pl.Series, groups) -> pl.DataFrame:
+    """(i, group, comp, rings) of `smiles`: `casmi.structure.composition` read from the text (comp 0, rings -1:
+    unknown, which matches anything); group 0 for all where `groups` is None."""
+    from casmi.structure.composition import composition_rings
+
+    comp, rings = composition_rings(smiles)
+    group = pl.Series(np.asarray(groups)) if groups is not None else pl.repeat(0, len(smiles), eager=True)
+    return pl.DataFrame({"comp": comp, "rings": rings, "group": group}).with_row_index("i")
+
+
+def _may_match(rows: pl.DataFrame, targets: pl.DataFrame) -> pl.DataFrame:
+    """The `rows` (`_texts`) whose composition and ring count can be a target's of their group: either unknown, or
+    equal."""
+    t = targets.select("group", "comp", "rings").unique()
+    loose = t.filter(pl.col("comp") == 0).select("group").unique()
+    t = t.filter(pl.col("comp") != 0)
+    known = rows.filter(pl.col("comp") != 0)
+    return pl.concat([
+        rows.filter(pl.col("comp") == 0),
+        known.join(loose, on="group", how="semi"),
+        known.filter(pl.col("rings") >= 0).join(t.filter(pl.col("rings") >= 0), on=["group", "comp", "rings"], how="semi"),
+        known.join(t.filter(pl.col("rings") < 0), on=["group", "comp"], how="semi"),
+        known.filter(pl.col("rings") < 0).join(t, on=["group", "comp"], how="semi"),
+    ]).unique("i")
+
+
+def keys_sharing(smiles: Sequence[str | None], targets: Sequence[str | None], workers: int = 1, *,
+                 groups: Sequence | np.ndarray | None = None,
+                 target_groups: Sequence | np.ndarray | None = None) -> np.ndarray:
+    """The metric key (S14, as `metric_keys`) of each of `smiles` that could share one with a target, b"" where none
+    can: a key the shared store holds (`MetricKeys`) is read, whatever the row; of the rest, only a row whose skeleton
+    is a target's (within its group where `groups`, one per row, and `target_groups`, one per target, are given) is
+    keyed. Two structures of one key share a skeleton (`casmi.structure.skeleton`), so a row left b"" has a key equal
+    to no target's, and wherever keys are compared with the targets' (a negative mask, a withheld or held-out
+    structure, a query's truth or analogs) this answers as `metric_keys` does, while computing keys only for the rows
+    that can match: typically a percent or less of a candidate pool (omni-full, d343f66 and c3f132b: 20k of 1.25M
+    structures against an empty store). A target without a key (b"") matches nothing: compare non-empty keys only,
+    as with `metric_keys`.
+
+    Three stages, each a necessary condition of the next: composition and ring count read from the SMILES text
+    (`casmi.structure.composition`, a numba scan, after kaggle fa8e6557), then the skeleton (from its shared store,
+    `skeletons`, drawn only for the rows the text leaves and the targets), then the key (new keys go to
+    `MetricKeys`)."""
+    if (groups is None) != (target_groups is None):
+        raise ValueError("give groups for both the rows and the targets, or for neither")
+    smiles = pl.Series("smiles", smiles, dtype=pl.String)
+    keys = _held_keys(smiles)
+    miss = _texts(smiles, groups).filter(pl.Series(keys == b"") & smiles.is_not_null())
+    if miss.is_empty():
+        return keys
+    targets = pl.Series("smiles", targets, dtype=pl.String)
+    theirs = _texts(targets, target_groups).filter(targets.is_not_null())
+    miss = _may_match(miss, theirs)
+    if miss.is_empty():
+        return keys
+    skel = skeletons(pl.concat([smiles.gather(miss["i"]), targets.gather(theirs["i"])]), workers)
+    mine = miss.select("i", "group", skel=pl.Series(skel[:miss.height]))
+    theirs = theirs.select("group", skel=pl.Series(skel[miss.height:]))
+    need = mine.filter(pl.col("skel") != 0).join(theirs.filter(pl.col("skel") != 0).unique(), on=["group", "skel"],
+                                                 how="semi")
+    return _key_rows(smiles, keys, need["i"].to_numpy().astype(np.int64), workers)
+
+
+def key_duplicates(smiles: Sequence[str | None], groups: Sequence | np.ndarray, workers: int = 1) -> np.ndarray:
+    """Whether each row's metric key is held by an earlier row of its group (`groups`, one per row; rows in the given
+    order): the rows to drop to deduplicate each group by key. A row without a key (b"") duplicates nothing. Keys read
+    from the shared store where it holds them; of the rest, only the rows whose composition, ring count and then
+    skeleton another row of their group shares are keyed (as in `keys_sharing`): a row alone on its skeleton in its
+    group can hold no other row's key."""
+    smiles = pl.Series("smiles", smiles, dtype=pl.String)
+    keys = _held_keys(smiles)
+    frame = _texts(smiles, groups)
+    loose = pl.col("comp") == 0
+    n_loose = loose.sum().over("group")  # rows of unknown composition in the group
+    by_comp = pl.len().over("group", "comp")
+    unknown_rings = (pl.col("rings") < 0).sum().over("group", "comp")
+    partner = pl.when(loose).then(pl.len().over("group") > 1).otherwise(
+        (n_loose > 0)
+        | pl.when(pl.col("rings") < 0).then(by_comp > 1)
+        .otherwise(pl.len().over("group", "comp", "rings") + unknown_rings > 1))
+    near = frame.filter(smiles.is_not_null()).filter(partner)
+    skel = pl.Series(skeletons(smiles.gather(near["i"]), workers))
+    shared = near.with_columns(skel=skel).filter((pl.col("skel") != 0) & (pl.len().over("group", "skel") > 1))
+    keys = _key_rows(smiles, keys, shared["i"].to_numpy().astype(np.int64), workers)
+    keyed = frame.with_columns(key=pl.Series(keys, dtype=pl.Binary)).filter(pl.col("key") != b"")
+    dup = keyed.filter(pl.col("i").rank("ordinal").over("group", "key") > 1)["i"].to_numpy()
+    out = np.zeros(frame.height, bool)
+    out[dup] = True
+    return out
 
 
 def metric_keys(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
@@ -368,17 +469,169 @@ _NORMALIZER = rdMolStandardize.Normalizer()
 _UNCHARGER = rdMolStandardize.Uncharger()
 
 
-def canonical_drawing(mol: Chem.Mol) -> Chem.Mol:
-    """One drawing for every source's structure: RDKit's normalisations (charge-separated groups such as
-    [S+][O-] as S=O, ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
+def tautomer_enumerator(max_tautomers: int | None = None) -> rdMolStandardize.TautomerEnumerator:
+    """The metric key's tautomer enumerator, or one that stops at `max_tautomers` tautomers and transforms (RDKit's
+    default is 1,000 of each). The metric key itself always uses the full one."""
+    if max_tautomers is None:
+        return _TAUTOMER
+    capped = rdMolStandardize.TautomerEnumerator()
+    capped.SetMaxTautomers(max_tautomers)
+    capped.SetMaxTransforms(max_tautomers)
+    return capped
+
+
+def canonical_drawing(mol: Chem.Mol, tautomers: rdMolStandardize.TautomerEnumerator | None = None) -> Chem.Mol:
+    """One drawing for every source's structure: RDKit's normalisations (one form of each charge-separable group:
+    a nitro group as [N+](=O)[O-], a sulfoxide as [S+][O-], ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
     hydroxypyridine). Libraries and databases draw one compound differently (5% of training molecules the isomer
     store holds); a comparison of structures from two sources spells both through this. The molecule as given where
-    either step fails."""
+    either step fails. `tautomers`: the enumerator (`tautomer_enumerator`; the full one by default)."""
     try:
-        return _TAUTOMER.Canonicalize(_NORMALIZER.normalize(mol))
+        return (tautomers or _TAUTOMER).Canonicalize(_NORMALIZER.normalize(mol))
     except (ValueError, RuntimeError):
         return mol
 
+
+
+def structure_smiles(smiles: str | None) -> str | None:
+    """The structure `smiles` spells as RDKit's canonical SMILES (stereo kept): one string for every spelling of it.
+    None where RDKit cannot read it."""
+    mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    return Chem.MolToSmiles(mol) if mol is not None else None
+
+
+@cache
+def _enumerator(max_tautomers: int | None) -> rdMolStandardize.TautomerEnumerator:
+    return tautomer_enumerator(max_tautomers)
+
+
+def drawing_smiles(smiles: str | None, max_tautomers: int | None = None) -> str | None:
+    """`canonical_drawing` of the structure `smiles` spells, under `tautomer_enumerator(max_tautomers)`, as canonical
+    SMILES (stereo kept). Drawn from the structure's canonical SMILES (`structure_smiles`), so the drawing is a
+    function of the structure: where enumeration stops at its limits, which tautomers RDKit reaches follows the
+    input's atom order. None where RDKit cannot read it."""
+    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    if given is None:
+        return None
+    mol = Chem.MolFromSmiles(Chem.MolToSmiles(given)) or given  # RDKit can fail to read back its own SMILES (rare)
+    return Chem.MolToSmiles(canonical_drawing(mol, _enumerator(max_tautomers)))
+
+
+def _drawing_task(task: tuple[int, list[str], int | None]) -> tuple[int, list[str | None]]:
+    start, smiles, max_tautomers = task
+    return start, [drawing_smiles(s, max_tautomers) for s in smiles]
+
+
+def _structure_task(task: tuple[int, list[str | None]]) -> tuple[int, list[str | None]]:
+    start, smiles = task
+    return start, [structure_smiles(s) for s in smiles]
+
+
+def _drawing_columns(max_tautomers: int | None, smiles: list[str]) -> tuple[dict, dict]:
+    drawn = [(drawing_smiles(s, max_tautomers) or "").encode() for s in smiles]
+    return {"drawing": np.frombuffer(b"".join(drawn), np.uint8)}, {"off": np.array([len(d) for d in drawn], np.int64)}
+
+
+class CanonicalDrawings(CSRCache):
+    """`drawing_smiles` (one `max_tautomers`) of every structure any run has drawn, by the structure's canonical
+    SMILES, so no structure is drawn twice by any line however it was spelled. The drawing is made from that
+    canonical SMILES, so it is a function of the key, as `MetricKeys`' keys are of theirs. One store per
+    enumerator cap (`canonical_drawings`, `canonical_drawings_t256`, ...): a capped enumeration can stop at another
+    tautomer than the full one (3 of 1,000 crossover proposals at 256).
+
+    A drawing costs what its tautomer canonicalisation costs: about 3 ms for most structures, 15 ms a crossover
+    proposal on average at a cap of 256 and 40 ms uncapped, up to a second for peptide-like joins (ABLATIONS
+    2026-11-21, spelling cost). Missing drawings are computed outside the lock in small tasks, collected as they
+    finish, and committed every `COMMIT_ROWS` with a progress line on stderr, so a stopped run keeps its progress
+    and never blocks another."""
+
+    COMMIT_ROWS = 1 << 15
+    KEY_CHUNK = 4096  # SMILES canonicalised a task
+
+    def __init__(self, max_tautomers: int | None = None, root: Path | None = None):
+        name = "canonical_drawings" if max_tautomers is None else f"canonical_drawings_t{max_tautomers}"
+        super().__init__(root or CACHE / name, partial(_drawing_columns, max_tautomers),
+                         {"off": {"drawing": (np.dtype(np.uint8), ())}})
+        self.max_tautomers = max_tautomers
+
+    def drawings(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> list[str | None]:
+        """The drawing of each entry of `smiles` (None where RDKit cannot read it, or for a null), computing the
+        missing ones with `workers` processes, `chunk` structures a task, and caching them."""
+        keys = pl.Series("smiles", self._structures(list(smiles), workers), dtype=pl.String)
+        want = keys.drop_nulls().unique()
+        held = self.held(want)
+        todo = want.filter(~want.is_in(held["smiles"].implode())).to_list()
+        new = pl.DataFrame({"smiles": todo, "drawing": self._compute(todo, workers, chunk)}, schema=held.schema)
+        table = pl.concat([held, new])
+        return keys.to_frame().join(table, on="smiles", how="left", maintain_order="left")["drawing"].to_list()
+
+    def held(self, smiles: pl.Series) -> pl.DataFrame:
+        """(smiles, drawing) of the distinct canonical `smiles` the store holds, nothing computed."""
+        found = self.found(smiles)
+        rows = found["row"].to_numpy()
+        cols = self.columns() if len(rows) else {}
+        drawn: list[str | None] = [None] * len(rows)
+        for i in np.argsort(rows).tolist():  # read the memory-mapped column in file order
+            r = rows[i]
+            drawn[i] = bytes(cols["drawing"][cols["off"][r]:cols["off"][r + 1]]).decode() or None
+        return pl.DataFrame({"smiles": found["smiles"], "drawing": drawn}, schema={"smiles": pl.String, "drawing": pl.String})
+
+    def _structures(self, smiles: list[str | None], workers: int) -> list[str | None]:
+        if workers <= 1 or len(smiles) <= self.KEY_CHUNK:
+            return [structure_smiles(s) for s in smiles]
+        tasks = [(i, smiles[i:i + self.KEY_CHUNK]) for i in range(0, len(smiles), self.KEY_CHUNK)]
+        out: list[str | None] = [None] * len(smiles)
+        with mp.get_context("forkserver").Pool(min(workers, len(tasks))) as pool:
+            for start, keys in pool.imap_unordered(_structure_task, tasks):
+                out[start:start + len(keys)] = keys
+        return out
+
+    def _compute(self, smiles: list[str], workers: int, chunk: int) -> list[str | None]:
+        """Drawings of the canonical `smiles` (none cached), added to the store every `COMMIT_ROWS`. Tasks are
+        collected in completion order: a drawing's cost spans three orders of magnitude, and an in-order window would
+        leave workers idle behind a slow task."""
+        out: list[str | None] = [None] * len(smiles)
+        if not smiles:
+            return out
+        tasks = [(i, smiles[i:i + chunk], self.max_tautomers) for i in range(0, len(smiles), chunk)]
+        pending: list[int] = []
+        start, done = time.monotonic(), 0
+
+        def commit() -> None:
+            nonlocal done
+            if not pending:
+                return
+            rows = np.concatenate([np.arange(s, min(s + chunk, len(smiles))) for s in pending]).tolist()
+            drawn = [(out[i] or "").encode() for i in rows]
+            self.add([smiles[i] for i in rows], {"drawing": np.frombuffer(b"".join(drawn), np.uint8)},
+                     {"off": np.array([len(d) for d in drawn], np.int64)})
+            done += len(rows)
+            pending.clear()
+            if len(smiles) > self.COMMIT_ROWS:
+                s = time.monotonic() - start
+                print(f"{self.root.name}: drew {done:,} of {len(smiles):,} in {s:.0f}s, {done / s:.0f}/s, "
+                      f"about {(len(smiles) - done) * s / done:.0f}s left", file=sys.stderr, flush=True)
+
+        if workers <= 1 or len(tasks) == 1:  # one process: a pool would only add its start-up
+            results = map(_drawing_task, tasks)
+            pool = nullcontext()
+        else:
+            pool = mp.get_context("forkserver").Pool(min(workers, len(tasks)))
+            results = pool.imap_unordered(_drawing_task, tasks)
+        with pool:
+            for first, drawn in results:
+                out[first:first + len(drawn)] = drawn
+                pending.append(first)
+                if len(pending) * chunk >= self.COMMIT_ROWS:
+                    commit()
+            commit()
+        return out
+
+
+def canonical_drawings(smiles: Sequence[str | None], max_tautomers: int | None = None, workers: int = 1) -> list[str | None]:
+    """`drawing_smiles` of each SMILES through the store every run shares (`CanonicalDrawings`): a structure is drawn
+    once, project-wide."""
+    return CanonicalDrawings(max_tautomers).drawings(smiles, workers)
 
 def neutral_drawings(mol: Chem.Mol) -> Iterator[Chem.Mol]:
     """Other drawings of a charged `mol` of its metric key, fewest charged atoms first, one at a time: RDKit's

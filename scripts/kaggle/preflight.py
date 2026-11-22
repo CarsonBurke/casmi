@@ -1,0 +1,268 @@
+"""The CPU pre-flight a staged bundle passes before any upload or local end-to-end run. It runs under the Kaggle image's
+packages: a venv from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), with the assets' wheels on the
+path, unpacked --no-deps as the kernel installs them. It checks three things:
+
+- every staged dataset's receipts verify, by the kernel's own `verify`;
+- every module the kernel can reach in each source tree imports. A tree's reach is the import closure of what the
+  kernel launches from it: function-level imports count, since the serving code defers most of them. `fserve.load`'s
+  `from casmi.one.ftrain import ...` reaches `casmi.optim` only from inside a function, so entry modules alone pass;
+- the qualification's own `--preflight` resolves its manifest.
+
+A failure here costs minutes of CPU. The same failure on Kaggle cost a 4 h T4 run: the S2o-nbL bundle's omni import,
+torch 2.10's `torch.compile` has no `recompile_limit`, 2026-11-22. The GPU check after it is scripts/kaggle/local_e2e.sh.
+
+The closure over-approximates: it includes imports in functions the run may never call. Read a failure there before
+deciding it can't fire. Each tree's count of failing modules over all its casmi modules (`import_sweep.py`) is
+printed too, as latent breakage off the reachable set.
+
+usage: preflight.py DATASET_DIR [DATASET_DIR ...]
+    The staged directories the kernel mounts (assets, overlay, writer release, qualification). Exits non-zero on any
+    failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[2]
+REPO = Path("/home/marvin/Documents/repositories/casmi")
+VENV = REPO / "data/kaggle_env/venv"
+PACKAGES = ("casmi", "scripts")  # the trees' own top-level packages; everything else is the image's or a wheel's
+# What the kernel launches from each tree (kaggle/writer/casmi_w1_writer.py `main`, the writer's w1.py, the overlay's
+# submit.py for omni, t4_qualification.py's workers), as modules, plus files run with the tree on PYTHONPATH.
+W1 = ("casmi.data.test_set",)  # plus every attached writer's w1.py, which runs on the W1 tree
+OMNI = ("casmi.omni.serve",)
+WRITER = ("casmi.aligned.serve",)  # plus its compile_cache.py
+ARM = ("casmi.receipt", "casmi.usage", "casmi.cuda_graph", "casmi.device", "casmi.spectra",
+       "casmi.forward.spectrum_subset")
+ARMS = {"inverse": ("casmi.inverse.score", "scripts.bench.refit_inverse_scores"),
+        "omni128": ("casmi.omni.evaluate",), "omni512": ("casmi.omni.evaluate",),
+        "f0": ("casmi.molstore", "casmi.one.fread", "casmi.one.fserve")}
+# Deferred imports read and found off every path the kernel runs, as (importer, enclosing function, imported): the
+# closure doesn't follow them. Each is a function-level import, so the entry stops applying if the import moves; read
+# the function's callers again when they change. A cut that no tree meets is reported, as a stale entry.
+OFF_PATH = {
+    ("casmi.structure.graph", "build", "casmi.e2s.isomers"): "builds the graph store; serving only reads it",
+    ("casmi.aligned.score", "cands", "casmi.omni.evaluate"): "cands() spells the dev lists' tables; serving uses "
+                                                             "Candidates, ListReader, plan and write_candidates",
+    ("casmi.aligned.score", "cands", "casmi.e2s.evaluate"): "cands() spells the dev lists' tables; serving uses "
+                                                            "Candidates, ListReader, plan and write_candidates",
+    ("casmi.aligned.score", "run", "casmi.omni.evaluate"): "the aligned scoring CLI",
+    ("casmi.aligned.score", "run", "casmi.e2s.evaluate"): "the aligned scoring CLI",
+    ("casmi.aligned.reach", "run", "casmi.aligned.reads"): "reach's CLI; serving's _keyed calls reach.structures",
+    ("scripts.bench.refit_inverse_scores", "prepare", "scripts.bench.incumbent_replay"):
+        "the refit CLI's preparation; the qualification's inverse worker reads PackedBlocks only",
+    ("scripts.bench.refit_reference", "features", "scripts.bench.incumbent_replay"):
+        "the refit CLI's features; the inverse worker reads PackedBlocks and checked only",
+    ("scripts.bench.refit_reference", "prepare_serving", "scripts.bench.incumbent_reference"):
+        "the refit CLI's serving preparation; the inverse worker reads PackedBlocks and checked only",
+    ("scripts.bench.incumbent_reference", "cpu_evidence", "casmi.submit"): "called by incumbent_replay's CLI only",
+}
+PROBE = r"""
+import importlib, json, sys, traceback
+failed = {}
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except BaseException as error:
+        failed[name] = traceback.format_exception_only(error)[-1].strip()[:300]
+import casmi
+print(json.dumps({"casmi": casmi.__file__, "failed": failed}))
+"""
+
+
+class Tree:
+    """A source tree the kernel runs: its import roots (the tree, then any others on its PYTHONPATH) and its seeds."""
+
+    def __init__(self, label: str, roots: tuple[Path, ...], modules: tuple[str, ...], files: tuple[Path, ...] = ()):
+        self.label, self.roots, self.modules, self.files = label, roots, modules, files
+
+    def locate(self, name: str) -> Path | None:
+        for root in self.roots:
+            base = root.joinpath(*name.split("."))
+            for path in (base / "__init__.py", base.with_suffix(".py")):
+                if path.is_file():
+                    return path
+        return None
+
+    def closure(self) -> list[str]:
+        """Every module of the tree's own packages that the seeds import, at any depth, transitively, except through
+        an `OFF_PATH` edge. `from casmi.x import y` adds `casmi.x.y` only if that file exists (else y is x's
+        attribute); a module the tree lacks otherwise stays in, so the probe fails on it as the run would."""
+        self.parent: dict[str, str] = {}  # first importer of each module (`module:function` if deferred), for `chain`
+        self.cut: set[tuple[str, str, str]] = set()  # the OFF_PATH edges met
+        seen: set[str] = set()
+        pending = [(name, self.locate(name), "") for name in self.modules]
+        pending += [(None, f, "") for f in self.files]
+        while pending:
+            name, path, parent = pending.pop(0)  # breadth first: each module's chain is a shortest one
+            if name is not None:
+                if name in seen:
+                    continue
+                seen.add(name)
+                self.parent[name] = parent
+            if path is None:
+                continue
+            package = name if path.name == "__init__.py" else (name or "").rpartition(".")[0]
+            here = name or path.name
+            for imported, attribute, scope in imports(ast.parse(path.read_text(), str(path)), package):
+                if imported.split(".")[0] not in PACKAGES or imported in seen:
+                    continue
+                if (edge := (here, scope, imported)) in OFF_PATH:
+                    self.cut.add(edge)
+                    continue
+                located = self.locate(imported)
+                if located is not None or not attribute:
+                    pending.append((imported, located, f"{here}:{scope}" if scope else here))
+        return sorted(seen)
+
+    def chain(self, name: str) -> str:
+        """How the seeds reach `name`: a shortest import chain, seed first."""
+        out = [name]
+        while parent := self.parent.get(out[-1].partition(":")[0]):
+            out.append(parent)
+        return " <- ".join(out)
+
+
+def imports(tree: ast.Module, package: str) -> set[tuple[str, bool, str]]:
+    """(absolute module name, whether it may name an attribute rather than a module, the enclosing function's dotted
+    name or "" at module level) of every import in `tree`: `import a.b` names a.b; `from a import b` names a, and a.b
+    if b is a submodule rather than a's attribute."""
+    out: set[tuple[str, bool, str]] = set()
+
+    def visit(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                visit(child, f"{scope}.{child.name}" if scope else child.name)
+                continue
+            if isinstance(child, ast.Import):
+                out.update((alias.name, False, scope) for alias in child.names)
+            elif isinstance(child, ast.ImportFrom):
+                if child.level:
+                    parts = package.split(".") if package else []
+                    parts = parts[: len(parts) - (child.level - 1)]
+                    base = ".".join([*parts, *([child.module] if child.module else [])])
+                else:
+                    base = child.module or ""
+                out.add((base, False, scope))
+                out.update((f"{base}.{alias.name}", True, scope) for alias in child.names if alias.name != "*")
+            visit(child, scope)
+
+    visit(tree, "")
+    return {entry for entry in out if entry[0]}
+
+
+def trees(datasets: list[Path]) -> list[Tree]:
+    writers = [d for d in datasets if (d / "casmi-writer.json").is_file()]
+    out = []
+    for d in datasets:
+        if (d / "casmi-overlay.json").is_file():
+            out.append(Tree(f"{d.name}: W1", (d / "src",), W1, tuple(w / "w1.py" for w in writers)))
+            if (d / "data/models/omni/src").is_dir():
+                out.append(Tree(f"{d.name}: omni", (d / "data/models/omni/src",), OMNI))
+        elif d in writers:
+            compiler = d / "compile_cache.py"
+            out.append(Tree(f"{d.name}: writer", (d / "src",), WRITER, (compiler,) if compiler.is_file() else ()))
+        elif (manifest := d / "casmi-t4-qualification.json").is_file():
+            for arm, fields in json.loads(manifest.read_text()).items():
+                bench = (d / "bench",) if arm == "inverse" else ()
+                out.append(Tree(f"{d.name}: {arm}", (d / fields["src"], *bench), ARM + ARMS[arm]))
+    return out
+
+
+def env(*paths: Path) -> dict:
+    return {"PYTHONPATH": os.pathsep.join(map(str, (*paths, SCRATCH / "wheels"))), "PATH": "/usr/bin:/bin",
+            "CUDA_VISIBLE_DEVICES": "", "PYTHONDONTWRITEBYTECODE": "1", "NUMBA_CACHE_DIR": str(SCRATCH / "numba"),
+            "HOME": os.environ.get("HOME", "/tmp")}
+
+
+def caches(datasets: list[Path]) -> set[Path]:
+    return {p for d in datasets for p in d.rglob("__pycache__")}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("datasets", nargs="+", type=Path)
+    datasets = [d.resolve() for d in ap.parse_args().datasets]
+    assets = next((d for d in datasets if (d / "casmi-assets.json").is_file()), None)
+    if assets is None:
+        sys.exit("pass the staged assets too: their wheels are what the kernel installs")
+    python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
+                            text=True).stdout.strip().splitlines()[-1]
+    # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects.
+    subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
+                    *sorted((assets / "wheels").glob("*.whl"))], check=True)
+    before = caches(datasets)
+    failed: list[str] = []
+
+    def fail(what: str) -> None:
+        failed.append(what)
+        print(f"FAIL {what}", flush=True)
+
+    spec = importlib.util.spec_from_file_location("kernel", HERE / "kaggle/writer/casmi_w1_writer.py")
+    kernel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernel)
+    for d in datasets:
+        try:
+            kernel.verify(d, d.name)
+            print(f"ok   {d.name}: receipts", flush=True)
+        except (OSError, ValueError) as error:
+            fail(f"{d.name}: receipts: {str(error)[:500]}")
+    swept: set[Path] = set()
+    met: set[tuple[str, str, str]] = set()
+    for tree in trees(datasets):
+        modules = tree.closure()
+        run = subprocess.run([python, "-c", PROBE, *modules], cwd=tree.roots[0], env=env(*tree.roots),
+                             capture_output=True, text=True)
+        if run.returncode:
+            fail(f"{tree.label}: probe did not run: {run.stderr.strip()[-500:]}")
+            continue
+        report = json.loads(run.stdout.strip().splitlines()[-1])
+        for edge in sorted(tree.cut):
+            print(f"     {tree.label}: not followed: {edge[0]}:{edge[1]} -> {edge[2]} ({OFF_PATH[edge]})", flush=True)
+        met.update(tree.cut)
+        if not Path(report["casmi"]).resolve().is_relative_to(tree.roots[0].resolve()):
+            fail(f"{tree.label}: casmi imported from {report['casmi']}, not the tree")
+        for module, error in report["failed"].items():
+            fail(f"{tree.label}: import {module}: {error} (reached: {tree.chain(module)})")
+        print(f"{'ok  ' if not report['failed'] else '    '} {tree.label}: {len(modules) - len(report['failed'])} of "
+              f"{len(modules)} reachable modules import", flush=True)
+        if (src := tree.roots[0]) not in swept:
+            swept.add(src)
+            sweep = subprocess.run([python, HERE / "scripts/kaggle/import_sweep.py", src], capture_output=True,
+                                   text=True, env=env())
+            try:
+                total = json.loads(sweep.stdout)
+                print(f"     {tree.label}: sweep: {len(total['failed'])} of all {total['modules']} modules fail",
+                      flush=True)
+            except (json.JSONDecodeError, KeyError):
+                print(f"     {tree.label}: sweep did not run: {(sweep.stdout + sweep.stderr)[-300:]}", flush=True)
+    for d in datasets:
+        if (manifest := d / "casmi-t4-qualification.json").is_file():
+            run = subprocess.run([python, d / "t4_qualification.py", "--spec", manifest, "--bench-src", d / "bench",
+                                  "--preflight"], cwd=d, env=env(d), capture_output=True, text=True)
+            if run.returncode:
+                fail(f"{d.name}: qualification preflight: {run.stderr.strip()[-500:]}")
+            else:
+                print(f"ok   {d.name}: qualification preflight", flush=True)
+    for edge in sorted(set(OFF_PATH) - met):
+        print(f"     stale OFF_PATH entry, met by no tree: {edge}", flush=True)
+    for cache in sorted(caches(datasets) - before):  # a byte of it fails the kernel's verify
+        fail(f"wrote into a dataset: {cache}")
+    print(json.dumps({"python": python, "failed": failed}, indent=1))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    (REPO / "data/tmp").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="preflight-", dir=REPO / "data/tmp") as scratch:
+        SCRATCH = Path(scratch)
+        main()

@@ -538,9 +538,14 @@ def joint_functions(model: InverseModel, dtype, return_state: bool, capture: boo
 @torch.no_grad()
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
-                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False) -> pl.DataFrame | None:
+                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False,
+                domains: tuple[str, ...] | None = None) -> pl.DataFrame | None:
     """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
     (spectrum, candidate) pair of a block scored by the retrieval score and the cross head.
+
+    With `domains`, every pair is scored once per acquisition domain the spectra are conditioned as ("": each
+    spectrum's own; `SpectrumEncoder.condition_domain_as`), sharing the domain-free work (collation and the molecule
+    tower); the columns are suffixed by the domain ("own" for ""), and the model's conditioning is restored after.
 
     Optional pair_sink receives individual evidence before reductions. Extraction resumes can use
     pair_skip(item, spec_ids) to skip completed blocks; returned reductions then cover only processed
@@ -548,6 +553,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     """
     if pair_skip is not None and pair_sink is None:
         raise ValueError("block skipping is only valid for a resumable evidence sink")
+    if domains is not None and (pair_sink is not None or not reduce or not domains):
+        raise ValueError("domain-conditioned scoring reduces to columns; it has no pair sink")
     cross = model.cross is not None
     molecules, pair_logits, encoder = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
     started = time.perf_counter()
@@ -583,13 +590,27 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     else:
         blocks, spec_ids = prepared.blocks, prepared.spec_ids
     phase_start = begin_phase("spectrum")
-    spec_emb, spec_q, spec_len, _ = encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
-                                                     encoder=encoder if capture else None, context=context)
+    if domains is None:
+        tags = ("",)
+        encoded = [encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                        encoder=encoder if capture else None, context=context)[:3]]
+    else:
+        tags = tuple(f"_{d or 'own'}" for d in domains)
+        assert len(set(tags)) == len(tags), "each domain once"
+        served = model.spec.domain_as.clone()
+        encoded = []
+        try:
+            for d in domains:
+                model.spec.condition_domain_as(d)
+                encoded.append(encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                                    encoder=encoder if capture else None, context=context)[:3])
+        finally:
+            model.spec.domain_as.copy_(served)
     end_phase("spectrum", phase_start)
 
     scale = model.scale().item()
     n = cands.height
-    kinds = ("inv", "xe", "joint") if cross else ("inv",)
+    kinds = tuple(k + t for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",)))
     sums = {k: torch.zeros(n, device=device) for k in kinds} if reduce else {}
     maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds} if reduce else {}
     count = torch.zeros(n, device=device) if reduce else None
@@ -644,15 +665,19 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
             pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
             n_pairs += len(pc)
             mol = cand_mol[pc]
-            scores = {"inv": scale * (emb[mol] * spec_emb[ps]).sum(-1)}
+            scores = {}
             if cross:
                 pa = item["pair_ann"].to(device)
                 frag = fstat = fmask = None
                 if model.cfg.fragment_cuts:
                     frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
+                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
+            for tag, (spec_emb, spec_q, spec_len) in zip(tags, encoded):
+                scores["inv" + tag] = scale * (emb[mol] * spec_emb[ps]).sum(-1)
+                if not cross:
+                    continue
                 xe = torch.empty(len(pc), device=device)
                 final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
-                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
                 for b in range(0, len(pc), PAIR_CHUNK):
                     idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
                     m, s = mol[idx], ps[idx]
@@ -665,8 +690,9 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                         result, state = result
                         final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
                     xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
-                scores["xe"] = xe
-                scores["joint"] = scores["inv"] + xe  # the sum the training validation selects by (val_sum_mrr)
+                scores["xe" + tag] = xe
+                # the sum the training validation selects by (val_sum_mrr)
+                scores["joint" + tag] = scores["inv" + tag] + xe
             dest = item["cand"].to(device)[pc]
             end_phase("pair", phase_start)
             if pair_sink is not None:
@@ -675,7 +701,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                 sink_seconds += time.perf_counter()-sink_start
             if not reduce:
                 continue
-            count.index_add_(0, dest, torch.ones_like(scores["inv"]))
+            count.index_add_(0, dest, torch.ones_like(scores["inv" + tags[0]]))
             for k, v in scores.items():
                 sums[k].index_add_(0, dest, v)
                 maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
@@ -692,7 +718,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                                                          for name, events in gpu_intervals.items()}}
     if not reduce:
         return None
-    out = {f"{k}_{agg}": v for k in kinds for agg, v in (("mean", sums[k] / count), ("max", maxs[k]))}
+    out = {f"{k}_{agg}{t}": v for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",))
+           for agg, v in (("mean", sums[k + t] / count), ("max", maxs[k + t]))}
     return cands.select("qid", "ik14").with_columns(*(pl.Series(k, v.cpu().numpy()) for k, v in out.items()))
 
 

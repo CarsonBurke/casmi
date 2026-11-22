@@ -5,9 +5,11 @@ them), the control's plan and buffers as rung 1's, and the per-query slot layout
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import polars as pl
 import pytest
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
@@ -79,9 +81,32 @@ def test_truth_deletion_removes_exactly_the_deleted_members_near_rows(share, nea
 def test_mined_near_column_is_what_deletion_reads():
     """With a mined table's lists, a deleted member loses every row marked near it, whatever delete_near."""
     g, lists, ct = hand()
-    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), weighted=True)
+    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), marked=True)
     us, counts = one_unit(g, mined, ct, delete_share=1.0, delete_near=1)
     assert us.col.tolist() == [0, 1, 2, 6, 9] and counts["near_rows_deleted"] == 3
+
+
+def test_mined_table_of_zero_weights_reads_as_kgroups_lists(tmp_path):
+    """A table of kgroups' own non-truth rows at log-weight 0, each list's first NEAREST row of an owner marked near
+    it: the same units as kgroups' lists at delete_near 1, unweighted (the shape kgroups' lists have)."""
+    g, lists, ct = hand()
+    vocab = np.array([f"K{i}" for i in range(9)])
+    rest = [(i, e) for i, e in enumerate(HAND) if e[1] != TRUTH]
+    firsts = {}
+    for i, e in rest:
+        if e[1] == NEAREST:
+            firsts.setdefault(e[2], i)
+    pl.DataFrame({"group": [int(np.searchsorted(g.g_off, i, side="right") - 1) for i, _ in rest],
+                  "row": [e[0] for _, e in rest], "logw": 0.0, "kind": [e[1] for _, e in rest],
+                  "key": [vocab[e[3]] if e[3] >= 0 else "" for _, e in rest],
+                  "near": [e[2] if firsts.get(e[2]) == i else -1 for i, e in rest]}).write_parquet(tmp_path / "m.parquet")
+    mined = Lists.mined(g, lists.key, tmp_path / "m.parquet", vocab)
+    assert mined.marked and not mined.weighted
+    assert (mined.row == lists.row).all() and (mined.key == lists.key).all() and (mined.kind == lists.kind).all()
+    for share in (0.0, 1.0):
+        a_, _ = one_unit(g, lists, ct, delete_share=share, delete_near=1)
+        b_, _ = one_unit(g, mined, ct, delete_share=share, delete_near=1)
+        assert a_.col.tolist() == b_.col.tolist()
 
 
 def test_r_only_units_and_budget():
@@ -538,6 +563,32 @@ def test_omni_universe_holds_every_unit_instance(kg):
         ktrain.keys_of(np.repeat(g.row[g.held], 1), g.spec[g.spec_off[np.flatnonzero(g.held)]]), keys).all()
 
 
+def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
+    """A plan-scoped count (`train.OConfig.count_scope`): the epoch's own instances, which the universe holds, and
+    the same whatever edges the cost tables carry (units read fragments, not edges)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    us, _ = unit_epoch(g, lists, CostTables(store, ps, None), ucfg, 0)
+    keys = odata.unit_keys(us, lists)
+    i_mol, i_spec, *_ = unit_instances(us, lists)
+    assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    universe = odata.omni_universe(g, lists, "all")
+    assert np.isin(keys, universe).all() and len(keys) < len(universe)
+
+
+def test_epoch_keys_are_every_instance_the_epochs_steps_read(kg):
+    """A plan-scoped count holds every instance the packer is given for the epoch, its solo members' with its units'
+    (a count of the units alone left the solos' instances out)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    ct = CostTables(store, ps, None)
+    for solos in (False, True):
+        items = odata.epoch_items(g, lists, ct, ucfg, 0, solos)
+        i_mol, i_spec, *_ = odata.epoch_parts(items, lists, False)
+        keys = odata.epoch_keys(items, lists)
+        assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    assert len(items["solo"][0]) and len(keys) > len(odata.unit_keys(items["units"], lists))
+
 def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
     """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
     (102) none; group 2 (105, 106, neither e180) stays whole. Drawn spectrum counts follow the weights, capped by a
@@ -864,3 +915,108 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, units=3), raw)(rs, 0)
     with pytest.raises(ValueError, match="per-query read shape"):
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)
+
+
+def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_path):
+    """With the augmentation on (`casmi.omni.acquire`), a prior that loses nothing leaves a step byte for byte; a
+    floored one thins its spectra (never past the base pack's peaks: the plan's capacities stand), draws a step's
+    variants from the step alone, and reads each spectrum alike in every slot."""
+    from casmi.omni import acquire as aq
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    ps.save(tmp_path / "spectra")
+    src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
+    src.mkdir()
+    np.save(src / "peak_off.npy", np.asarray(ps.off))
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
+    aq.build(tmp_path / "spectra", tmp_path / "acq", src, chunk=5, log=lambda _: None)
+    ps = PackedSpectra.load(tmp_path / "spectra")
+
+    def collate(prior, step=2):
+        acq = None if prior is None else aq.Acquire.load(tmp_path / "acq", tmp_path / "spectra", **prior)
+        return OmniCollator(store, ps, sh, g, lists, acquire=acq)(nll, us, step=step)["buf"].numpy()
+
+    none = {"broad": 1.0, "floor_range": (1e-30, 1e-30), "cap_range": (1e9, 1e9), "width_max": 0.0, "scatter_max": 0.0}
+    base = collate(None)
+    assert collate(none).tobytes() == base.tobytes()
+    hard = {"broad": 1.0, "floor_range": (0.05, 0.05), "scatter_max": 0.0}
+    thin, again, other = collate(hard), collate(hard), collate(hard, step=3)
+    assert thin.tobytes() == again.tobytes() and thin.tobytes() != other.tobytes()
+    b, t = sh.views(base), sh.views(thin)
+    assert (t["s_peaks"] <= b["s_peaks"]).all() and t["s_peaks"].sum() < b["s_peaks"].sum()
+    off = np.r_[0, np.cumsum(t["s_peaks"])]
+    seen = {}
+    for s in range(int((b["s_peaks"] > 0).sum())):
+        key = b["p_mz"][np.r_[0, np.cumsum(b["s_peaks"])][s]:][: b["s_peaks"][s]].tobytes()
+        got = (t["p_mz"][off[s]:off[s + 1]].tobytes(), t["p_w"][off[s]:off[s + 1]].tobytes())
+        assert seen.setdefault(key, got) == got
+    with pytest.raises(ValueError, match="step"):
+        collate(hard, step=-1)
+
+
+@pytest.mark.parametrize("cfg", [
+    toy_cfg(arm="full"),  # rung 1's layout (no omni extras): rank units in phase A, the NLL shape alone in phase B
+    group_cfg(rank_pairs=15_000, unit_epochs=2.0, cond_dropout=0.5),  # group units, each step's own dropout bits
+], ids=["rank", "group"])
+def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monkeypatch):
+    """Every step of a plan stored (`startup.PackedSteps`, through loader workers as `prepare-startup` packs them)
+    and read back (`Steps.batches` through a loader worker as `Run.steps` reads them, and `Steps.load`) is the
+    buffer the live loader yields for it (`OmniStepBatches`, padding included: every buffer starts from zeros), in
+    its phase's shape. A resume's staging reuses the store that covers it, and reads on in it. The store is keyed by
+    the source that makes it alone (`startup.source_closure`, `startup.GLUE`): an edit to the model, the trainer's
+    loop or the evaluation finds the same store; one to a collation module, another."""
+    from torch.utils.data import DataLoader
+
+    from casmi import receipt
+    from casmi.omni import startup
+
+    _, store, ps, g, lists, _ = kg
+    plan = odata.build_plan(cfg, g, CostTables(store, ps, None), lists)
+    sized = cfg.sized(plan)
+    # The real binding's source parts; the toy run's inputs are not files the binding could list.
+    monkeypatch.setattr(startup, "binding", lambda cfg: {"source": startup.source_closure(), "glue": startup.glue_source()})
+    cache = startup.Cache(tmp_path, cfg)
+    cache.path.mkdir()
+    phases = [(b, e, r) for _, b, e, r in startup.phases(sized) if b < e]
+    assert len(phases) == (2 if cfg.units == "rank" else 1)
+    colls = {r: [OmniCollator(store, ps, sh, g, lists, dropout=cfg.cond_dropout, seed=cfg.seed)
+                 for sh in (plan.comb_shapes if r else (plan.nll_shape,))] for _, _, r in phases}
+    assert (cfg.units == "rank") == (not any(c.extras for cs in colls.values() for c in cs))
+
+    def make():
+        for b, e, r in phases:
+            yield from DataLoader(startup.PackedSteps(plan, colls[r], b, e, r), batch_size=None, num_workers=2)
+
+    stored = cache.save_steps(0, make, cfg, plan, sized)
+    resumed = cache.save_steps(3, lambda: pytest.fail("a covered resume is not packed again"), cfg, plan, sized)
+    assert resumed.first == 0 and resumed.stop == sized.steps and not (cache.path / "steps-3").exists()
+    digest = receipt.file_digest
+
+    def edited(*names):
+        return lambda path: "edited" if Path(path).relative_to(startup.PACKAGE).as_posix() in names else digest(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(receipt, "file_digest", edited("omni/model.py", "omni/train.py", "omni/evaluate.py", "omni/query.py"))
+        again = startup.Cache(tmp_path, cfg)
+        assert again.path == cache.path
+        again.save_steps(0, lambda: pytest.fail("an edit off the data path is not packed again"), cfg, plan, sized)
+        m.setattr(receipt, "file_digest", edited("e2s/kpack.py"))
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+        m.setattr(receipt, "file_digest", edited("omni/acquire.py"))  # applied by the collators, never imported
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+    for b, e, r in phases:
+        nbytes = [c.nbytes for c in colls[r]]
+        got = list(DataLoader(stored.batches(b, e, nbytes), batch_size=None, num_workers=1))
+        live = list(odata.OmniStepBatches(plan, colls[r], b, e, r))
+        assert [s for s, _, _ in got] == [s for s, _, _ in live] == list(range(b, e))
+        for (s, k, batch), (_, k_live, want) in zip(got, live, strict=True):
+            assert k == k_live and torch.equal(batch["buf"], want["buf"]), s
+            assert torch.equal(stored.load(s, nbytes[k]), want["buf"])
+    with pytest.raises(ValueError, match="bytes where its shape has"):
+        stored.load(0, int(stored.nbytes[0]) + 1)
+    stored.bucket[-1] += 1
+    with pytest.raises(ValueError, match="does not hold the plan's steps"):
+        stored.check(plan, sized)
+    (stored.path / "steps.bin").write_bytes(b"")
+    with pytest.raises(ValueError, match="changed"):
+        cache.open_steps(0)

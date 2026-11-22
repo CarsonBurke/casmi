@@ -17,6 +17,8 @@ follows the schedule; nothing in a step synchronises with the host.
 
 from __future__ import annotations
 
+import functools
+
 import torch
 
 NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5  # torch.optim.Muon / Keller Jordan's coefficients
@@ -79,8 +81,11 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
 # step on its 38 hidden matrices ran in 6.5 ms against 1.8 ms compiled fresh (jobs 20233, 20234).
 # The float hyperparameters are constants of a graph too: only the lr (a device tensor) may change between steps.
 # Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
-_muon_step = torch.compile(_muon_update, dynamic=False, fullgraph=True, recompile_limit=64)
-_normuon_step = torch.compile(_normuon_update, dynamic=False, fullgraph=True, recompile_limit=64)
+# Compiled on first use, not at import: serving imports this module through the training code it shares, and the
+# Kaggle image's torch (2.10) has no `recompile_limit` argument to `torch.compile`.
+@functools.cache
+def _compiled(update):
+    return torch.compile(update, dynamic=False, fullgraph=True, recompile_limit=64)
 
 
 class Muon(torch.optim.Optimizer):
@@ -139,9 +144,9 @@ class Muon(torch.optim.Optimizer):
                 # (k, out, in) as (k * blocks, rows, in): views, so the steps update the stacks in place.
                 w, buf, g = (t.view(-1, rows, t.shape[-1]) for t in (stacked, state["momentum_buffer"], grads))
                 if group["normuon"]:
-                    _normuon_step(w, buf, state["second"].view(-1, rows, 1), g, group["lr"], group["momentum"],
-                                  group["beta2"], scale, group["weight_decay"])
+                    _compiled(_normuon_update)(w, buf, state["second"].view(-1, rows, 1), g, group["lr"],
+                                               group["momentum"], group["beta2"], scale, group["weight_decay"])
                 else:
-                    _muon_step(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
+                    _compiled(_muon_update)(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
                 torch._foreach_copy_(ps, list(stacked.unbind(0)))
         return loss

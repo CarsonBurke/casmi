@@ -307,7 +307,7 @@ class Arm:
     non_np_share: float = 0.22
     # The weights' overall scale: "sum1" (the incumbent's: they sum to 1, so a leaf's Hessian sum is far below
     # lambda_l2 = 1 and every leaf value is shrunk toward a plain gradient step) or "mean1" (mean 1 per trained query).
-    wscale: str = "sum1"
+    wscale: str = "sum1"  # "sum1" (query_weights as they are), "mean1" (rescaled to mean 1), "ones" (unweighted)
     per_row: bool = False  # custom objectives: every row its own key (key_ndcg is then LightGBM's lambdarank)
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
@@ -315,6 +315,7 @@ class Arm:
     variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
     constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
     fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
+    device: str = "cpu"  # "cuda": LightGBM's CUDA learner (`CUDA_WHEEL`); its arms are named g-* (`ARMS`)
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -348,8 +349,10 @@ def constraints(names: list[str], kind: str | None) -> dict:
     assert kind in ("prior_additive", "routes_additive"), kind
     sets = {"prior": PRIOR} | ({"routes": lambda n: n in ROUTES} if kind == "routes_additive" else {})
     monotone = PRIOR_MONOTONE + (ROUTES if kind == "routes_additive" else ())
-    own = [[n for n in names if f(n)] for f in sets.values()]
-    rest = [n for n in names if not any(f(n) for f in sets.values())]
+    # Indices, not names: LightGBM 4.7 passes interaction sets to C++ as written, and atoi reads every name as feature
+    # 0 (e-m1-addprior's first run split on log_pc_literature alone).
+    own = [[i for i, n in enumerate(names) if f(n)] for f in sets.values()]
+    rest = [i for i, n in enumerate(names) if not any(f(n) for f in sets.values())]
     return {"interaction_constraints": [*own, rest],
             "monotone_constraints": [1 if n in monotone else 0 for n in names],
             "monotone_constraints_method": "advanced"}
@@ -449,6 +452,17 @@ ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in range(1, 8)}  # 3..7: the
 ARMS |= {"inc-nosub": Arm(params={"bagging_fraction": 1.0, "bagging_freq": 0, "feature_fraction": 1.0})}
 ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params={"seed": s}) for s in (1, 2)}
 
+# CUDA twins (lead bda80b92: the speed pass before the e- queue): every e180-setup arm without constraints (both
+# kinds are monotone, which the CUDA learner lacks), named g-* for e-*, plus the e180-setup seeds 1-7 for the CUDA seed
+# SD. Each learner reads against its own incumbent (`GUARD_REFS`): CUDA is the same algorithm in another summation
+# order, and is not deterministic run to run.
+ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
+ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
+# Stock 4.7.0's CUDA lambdarank ignored the weights; that fit (diag/cuda_unweighted/g-inc) beat e-inc by +.22 on np·non.
+# g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
+ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
+         "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
+
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
     """(qid -> training weight) for the arm's training queries with a truth: query_weights with its importance factor
@@ -498,13 +512,27 @@ def arm_folds(q: pl.DataFrame, arm: Arm) -> np.ndarray:
     return folds
 
 
+# LightGBM 4.7.0 built with its CUDA learner (sm_120, shared system NCCL), patched so the CUDA rank objectives apply
+# the dataset's weights (stock 4.7.0 ignores them; ABLATIONS, CUDA learner). Its CPU path is bit-identical to the
+# PyPI wheel's (prof/wheel_parity.py), so every lab job runs under it: `uv run --with CUDA_WHEEL`.
+CUDA_WHEEL = DATA / "wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
+
+
+def lightgbm_build() -> str | None:
+    """The installed LightGBM's source: the wheel's file URI when installed from one (`uv run --with`), else None."""
+    import importlib.metadata
+    d = importlib.metadata.distribution("lightgbm").read_text("direct_url.json")
+    return json.loads(d)["url"] if d else None
+
+
 BINNED = LAB / "binned"  # constructed training Datasets, shared by arms that differ only in training parameters
 # Parameters that act on training only, never on a Dataset's binning (and the constraints, passed per booster); every
 # other parameter (the seed included: it drives the binning's row sample, data_random_seed) keys the binned set.
 TRAIN_ONLY = {"objective", "metric", "eval_at", "lambdarank_truncation_level", "label_gain", "learning_rate",
               "num_leaves", "max_depth", "lambda_l1", "lambda_l2", "min_sum_hessian_in_leaf", "bagging_fraction",
               "bagging_freq", "feature_fraction", "num_threads", "verbosity", "deterministic", "force_col_wise",
-              "num_iterations", "interaction_constraints", "monotone_constraints", "monotone_constraints_method"}
+              "num_iterations", "interaction_constraints", "monotone_constraints", "monotone_constraints_method",
+              "device_type", "force_row_wise"}
 
 
 def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_names: list[str], params: dict) -> Path:
@@ -517,6 +545,18 @@ def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_na
                                                      default=str)):
         h.update(part if isinstance(part, bytes) else part.encode())
     return BINNED / f"{h.hexdigest()[:32]}.bin"
+
+
+# Measured CUDA costs (prof/profile_cuda.json, inc fold 0, 877k rows; ABLATIONS, CUDA learner): p90 seconds per round,
+# booster creation and a fold's binary load; the e180 setup's folds hold up to E180_ROWS times the rows. Prediction and
+# table loading are on the host.
+CUDA_ROUND_S, CUDA_FOLD_S, E180_ROWS, HOST_S = 0.027, 6.0, 1.5, 120.0
+
+
+def predicted_wall(arm: Arm) -> float:
+    """A CUDA fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
+    rows = E180_ROWS if "e180" in arm.pools else 1.0
+    return HOST_S + FOLDS * (CUDA_FOLD_S + arm.rounds * CUDA_ROUND_S * rows)
 
 
 def fit(name: str) -> None:
@@ -545,6 +585,8 @@ def fit(name: str) -> None:
         copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
         weight_copy_q = arm.non_np_share * weight_q
         weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
+        if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
+            weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
 
         full_row = rt["full_row"].to_numpy()
         qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
@@ -558,6 +600,12 @@ def fit(name: str) -> None:
         aug_index = np.flatnonzero(aug_t)  # training-table rows of the copies, in order
 
         params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
+        if arm.device == "cuda":
+            # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
+            # drop them silently). Folds train one after another, each on THREADS host threads.
+            assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
+            assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
+            params |= {"device_type": "cuda", "num_threads": THREADS}
         custom = arm.objective != "lambdarank"
         if custom:
             params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
@@ -579,17 +627,21 @@ def fit(name: str) -> None:
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
             path = binned(prep_sha, tr, ag, arm.features, view_names, params)
-            if path.exists():
-                ds = lgb.Dataset(str(path), params=params).construct()
-                assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
-                ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
-            else:
+            if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
                 x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
-                ds = rank._dataset(x, view_names, label, qids, weight, params | constraints(view_names, arm.constrain))
+                cpu = {k: v for k, v in params.items() if k != "device_type"}
+                ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_suffix(f".{os.getpid()}.tmp")
                 ds.save_binary(str(tmp))
                 tmp.rename(path)
+                del ds, x
+            # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
+            # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
+            # run, prof/profile_cuda.json), so one path for all.
+            ds = lgb.Dataset(str(path), params=params).construct()
+            assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
+            ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -610,8 +662,12 @@ def fit(name: str) -> None:
             boosters[f].save_model(str(out / f"fold{f}.txt"))
             print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
 
-        with ThreadPoolExecutor(FOLDS) as pool:
-            list(pool.map(train, range(FOLDS)))
+        if arm.device == "cuda":
+            for f in range(FOLDS):
+                train(f)
+        else:
+            with ThreadPoolExecutor(FOLDS) as pool:
+                list(pool.map(train, range(FOLDS)))
         built.clear()
 
         # OOF scores at every round of the ladder up to arm.rounds, by increments (one full prediction in total).
@@ -641,6 +697,7 @@ def fit(name: str) -> None:
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
            "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
            "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
+           "lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
            "variant_inputs": json.loads((src / "prep.json").read_text()).get("inputs", {}),
            "folds_sha256": hashlib.sha256(fold_q.astype(np.int8).tobytes()).hexdigest(),
            "trained_per_fold": {p: np.bincount(fold_q[trained_q & (q["pool"] == p).to_numpy()], minlength=FOLDS).tolist()
@@ -842,9 +899,20 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
     return res
 
 
-GUARD_REF = "e-inc@600"  # the incumbent recipe with e180 in training: the guard gates against it (lead, 2654bacc)
+GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600"}  # the incumbent recipe with e180 in training, per learner:
+# the guard gates against it (lead, 2654bacc)
 TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported as a transfer diagnostic, not a gate
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
+
+
+def device_of(spec: str) -> str:
+    """The learner of the arms of `spec`; a bag mixing learners is refused. omni-full's S2o-nbL is a CPU fit."""
+    if spec == "S2o-nbL":
+        return "cpu"
+    found = {arm_of(a).device for a in spec.partition("@")[0].split("&")}
+    if len(found) != 1:
+        raise ValueError(f"{spec}: a bag mixes learners")
+    return found.pop()
 
 
 def trains_e180(spec: str) -> bool:
@@ -859,15 +927,20 @@ def trains_e180(spec: str) -> bool:
 
 def guard(res: dict) -> dict:
     """Per arm, the lead's guard on the + 2q best-of deltas (point estimates): e180 C2 no worse than GUARD_E180_C2,
-    and no population or pool x class worse than GUARD_ANY. Against GUARD_REF it is the gate; against TRANSFER_REF
-    (e180 held out of both fits) the same bars read as the transfer diagnostic; empty against any other ref."""
-    if res["ref"] not in (GUARD_REF, TRANSFER_REF) or "e180·non" not in res["units"]:
+    and no population or pool x class worse than GUARD_ANY. Against a GUARD_REFS incumbent it is the gate, for arms
+    on that incumbent's learner; against TRANSFER_REF (e180 held out of both fits) the same bars read as the transfer
+    diagnostic; empty against any other ref."""
+    gate_refs = set(GUARD_REFS.values())
+    if res["ref"] not in gate_refs | {TRANSFER_REF} or "e180·non" not in res["units"]:
         return {}
-    kind = "gate" if res["ref"] == GUARD_REF else "transfer"
+    kind = "gate" if res["ref"] in gate_refs else "transfer"
     out = {}
     for spec in res["units"]["e180·non"][f"vs {res['ref']}+2q"]:
-        if trains_e180(spec.removesuffix("+2q")) != (kind == "gate"):
+        arm_spec = spec.removesuffix("+2q")
+        if trains_e180(arm_spec) != (kind == "gate"):
             continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
+        if device_of(arm_spec) != device_of(res["ref"]):
+            continue  # each learner against its own incumbent
         d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
@@ -881,7 +954,7 @@ NP_PUB = ("np·member", "np·non", "pub·member", "pub·non")
 
 def order(res: dict, sd: dict[str, float]) -> list[dict]:
     """The lead's ordering rule for a shortlist (97482475; an ordering device, never a board estimate), over the arms
-    of a gate read (`read` against GUARD_REF with e180):
+    of a gate read (`read` against a GUARD_REFS incumbent with e180):
     1. only arms that pass every per-population guard qualify;
     2. an arm at least as good as another on every np/pub population (within one seed SD, `sd` per population, of the
        mean RR, + 2q best-of) and better on at least one (by more than one SD) dominates it;
@@ -946,7 +1019,7 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str |
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "variant", "fit", "read", "curve"))
+    ap.add_argument("stage", choices=("prep", "variant", "fit", "plan", "read", "curve"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
@@ -966,6 +1039,9 @@ def main() -> None:
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
+    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh: mlq --time-limit)
+        for name in args.arms:
+            print(arm_of(name).device, round(predicted_wall(arm_of(name))))
     elif args.stage == "curve":
         c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):

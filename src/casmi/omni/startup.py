@@ -1,16 +1,23 @@
-"""CPU-staged training plans and native Omni warmup batches."""
+"""CPU-staged Omni training: the plan, every training step collated and stored (`Steps`), and the readers' warmup
+batches, under a key binding the recipe, the source that makes them and the input files (`binding`)."""
 from __future__ import annotations
 
+import ast
 import hashlib
+import importlib
+import inspect
 import json
 import os
+import shutil
 from dataclasses import asdict, fields
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import pyarrow as pa
 import torch
+from torch.utils.data import IterableDataset, get_worker_info
 
 from casmi import receipt
 from casmi.cache import locked
@@ -40,10 +47,84 @@ def file_tree(path: Path) -> list[Path]:
     return files
 
 
+PACKAGE = Path(__file__).resolve().parents[1]  # src/casmi
+# What makes a plan and its steps: the plan builder and the collators (`casmi.omni.data`) and this module (the steps'
+# packing and codec), each with every casmi module it imports (`source_closure`); and, of the trainer, only the code
+# between the configuration and those (`GLUE`, by source). Not the model, the trainer's loop, the reads or the
+# evaluation, which lines edit all the time: an edit there no longer re-prepares every arm (8 min each). What a
+# dependency missing here would cost is a stale store, and no test can show none is: the byte-for-byte test of stored
+# steps against live collation (`tests/test_omni_data.py`) runs both from the same code. The closure is read off the
+# imports; the glue is every trainer object between the configuration and the stored bytes (reviewed by hand: the
+# rest of what `GLUE`'s code names only validates or holds configuration).
+# `casmi.omni.acquire`: the collators apply it (`training_collates` hands them an `Acquire`) with no import of it.
+SEEDS = ("casmi.omni.data", "casmi.omni.startup", "casmi.omni.acquire")
+GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train:training_collates",
+        "casmi.omni.train:prepare_startup")
+
+
+def _module_file(name: str) -> Path | None:
+    """The source file of casmi module `name` (its __init__.py for a package), or None if there is none."""
+    path = PACKAGE.parent.joinpath(*name.split("."))
+    for file in (path / "__init__.py", path.with_suffix(".py")):
+        if file.is_file():
+            return file
+    return None
+
+
+def _imports(name: str, file: Path) -> set[str]:
+    """The casmi modules module `name` (at `file`) imports, its statements inside functions too, with the packages
+    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module."""
+    package = name if file.name == "__init__.py" else name.rpartition(".")[0]
+    found = set()
+    for node in ast.walk(ast.parse(file.read_bytes(), str(file))):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                base = ".".join(parts[: len(parts) - node.level + 1] + ([node.module] if node.module else []))
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+    out = set()
+    for module in found:
+        parts = module.split(".")
+        if parts[0] == "casmi" and _module_file(module):
+            out.update(".".join(parts[:k]) for k in range(1, len(parts) + 1) if _module_file(".".join(parts[:k])))
+    return out
+
+
+def source_closure(seeds=SEEDS) -> dict[str, str]:
+    """{source file relative to the package: digest} of the `seeds` modules and every casmi module they import,
+    however deep: a static walk of their import statements, conservative (an import that a branch never takes still
+    counts). What only a dynamic import (`importlib`) reaches is not seen; nothing on this path imports so."""
+    seen, todo = set(), list(seeds)
+    while todo:
+        if (name := todo.pop()) in seen:
+            continue
+        seen.add(name)
+        todo.extend(_imports(name, _module_file(name)))
+    files = sorted({_module_file(name) for name in seen})
+    return {file.relative_to(PACKAGE).as_posix(): receipt.file_digest(file) for file in files}
+
+
+def glue_source(glue=GLUE) -> dict[str, str]:
+    """{"module:name": digest of its source} of the `glue` objects."""
+    out = {}
+    for ref in glue:
+        module, _, name = ref.partition(":")
+        obj = getattr(importlib.import_module(module), name)
+        out[ref] = hashlib.sha256(inspect.getsource(obj).encode()).hexdigest()
+    return out
+
+
+def package_source() -> dict[str, str]:
+    """{source file relative to the package: digest} of every module of the package: what the readers' warmup
+    batches are bound to (the readers' layouts live with the trainer; they restage in seconds)."""
+    return {p.relative_to(PACKAGE).as_posix(): receipt.file_digest(p) for p in sorted(PACKAGE.rglob("*.py"))}
+
+
 def binding(cfg) -> dict:
-    package = Path(__file__).resolve().parents[1]
-    source = {p.relative_to(package).as_posix(): receipt.file_digest(p)
-              for p in sorted(package.rglob("*.py"))}
     # Model and data files are immutable input snapshots. Inode and ctime also detect a replacement
     # or rewrite with matching size and mtime, without scanning multi-GB inputs inside a lease.
     paths = [Path(cfg.groups), Path(cfg.sel), cfg.edges_path(), Path(cfg.fwd), *cfg.read_edges()]
@@ -51,6 +132,10 @@ def binding(cfg) -> dict:
         paths.append(Path(cfg.mined))
     if cfg.pin_shapes:
         paths.append(Path(cfg.pin_shapes))
+    if cfg.acquire:  # stored steps hold its variants: its curves and the target's file, by content
+        paths.append(Path(cfg.acquire))
+        if cfg.acquire_target:
+            paths.append(Path(cfg.acquire_target.partition(":")[0]))
     if names := getattr(cfg, "exclude", ""):
         from casmi.data import held_panels
 
@@ -75,13 +160,23 @@ def binding(cfg) -> dict:
     for path in paths:
         if not path.exists():
             raise FileNotFoundError(f"missing bound Omni startup input: {path}")
-    data = {str(path.resolve()): file_identity(path) for root in paths for path in file_tree(root)}
     config = asdict(cfg)
     for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every"):
         config.pop(key, None)
-    return json.loads(json.dumps({"format": 1, "config": config, "data": data, "source": source,
+    # Any other setting naming a file by a path is an input too (a table of members to hold or boost, say): bound by
+    # its identity, not only its path, so a rewrite in place serves a fresh plan without each such option listed
+    # here. Path-like values alone (a separator in them): a bare word ("default", "mle") is a choice, whatever file
+    # of that name the working directory holds. A setting naming a directory is listed above, or bound by path.
+    paths += [Path(v) for v in config.values() if isinstance(v, str) and os.sep in v and Path(v).is_file()]
+    data = {str(path.resolve()): file_identity(path) for root in paths for path in file_tree(root)}
+    return json.loads(json.dumps({"format": 2, "config": config, "data": data, "source": source_closure(),
+                                  "glue": glue_source(),
                                   "versions": {name: version(name) for name in ("numpy", "polars", "torch", "numba")}},
                                  sort_keys=True))
+
+
+def _digest(source: dict | None) -> str | None:
+    return None if source is None else hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
 
 
 class Cache:
@@ -144,11 +239,18 @@ class Cache:
                 stage.rename(self.path)
             return plan
 
-    def save_batches(self, group: str, make_batches, cfg) -> None:
-        path = self.path / group
+    def _group(self, group: str, source: dict | None) -> Path:
+        """Where group `group` bound to `source` is staged: a directory of its own per source, so a prepare under
+        edited source never touches the group a live trainer reads lazily (`Warmup.load`)."""
+        return self.path / (group if source is None else f"{group}-{_digest(source)[:16]}")
+
+    def save_batches(self, group: str, make_batches, cfg, source: dict | None = None) -> None:
+        """Group `group`'s warmup batches, (name, buffer) from `make_batches()`, staged once, bound to `source` (a
+        digest map, `package_source`'s say; None: the plan's own binding alone): other source stages its own."""
+        path = self._group(group, source)
         with locked(path.with_suffix(".lock")):
             if path.exists():
-                self.open_batches(group)
+                self.open_batches(group, source)
                 return
             with TemporaryDirectory(prefix=".warm-", dir=self.path) as temp:
                 stage = Path(temp)
@@ -159,17 +261,78 @@ class Cache:
                     records[name] = {"digest": receipt.file_digest(file), "identity": file_identity(file)}
                 if binding(cfg) != self.binding:
                     raise ValueError("Omni startup inputs changed while packing warmup batches")
-                receipt.write(stage / "manifest.json", {"plan_key": self.path.name, "group": group, "batches": records})
+                receipt.write(stage / "manifest.json", {"plan_key": self.path.name, "group": group, "batches": records,
+                                                        "source": _digest(source)})
                 stage.rename(path)
 
-    def open_batches(self, group: str) -> Warmup:
-        path = self.path / group
+    def save_steps(self, cursor: int, make_steps, cfg, plan, sized) -> Steps:
+        """Steps [cursor, steps) of `plan` stored once (`Steps`), from `make_steps()`: (step, bucket, nbytes,
+        compressed buffer) in step order. A store that already holds them (one from this cursor, or an earlier one a
+        resume reads on in) is opened, not packed again. `cfg` is the configuration the cache binds, `sized` the run's
+        (`OConfig.sized`, which `Steps.check` reads)."""
+        path = self.path / f"steps-{cursor}"
+        with locked(self.path / "steps.lock"):  # one packer a plan: the staging it finds is a dead one's
+            try:
+                held = self.open_steps(cursor)
+                held.check(plan, sized)
+                return held
+            except FileNotFoundError:
+                pass
+            for stale in self.path.glob(".steps-*"):
+                shutil.rmtree(stale)
+            with TemporaryDirectory(prefix=".steps-", dir=self.path) as temp:
+                stage = Path(temp)
+                steps, buckets, sizes, offsets = [], [], [], [0]
+                with open(stage / "steps.bin", "wb") as f:
+                    for step, bucket, nbytes, blob in make_steps():
+                        if step != cursor + len(steps):
+                            raise ValueError(f"step {step} arrived where {cursor + len(steps)} was due")
+                        f.write(blob)
+                        steps.append(step), buckets.append(bucket), sizes.append(nbytes)
+                        offsets.append(offsets[-1] + len(blob))
+                    f.flush()
+                    os.fsync(f.fileno())
+                np.savez(stage / "index.npz", offsets=np.asarray(offsets, np.int64),
+                         bucket=np.asarray(buckets, np.int64), nbytes=np.asarray(sizes, np.int64))
+                if binding(cfg) != self.binding:
+                    raise ValueError("Omni startup inputs changed while storing the steps")
+                receipt.write(stage / "manifest.json", {
+                    "plan_key": self.path.name, "first": cursor, "stop": cursor + len(steps), "codec": list(STEP_CODEC),
+                    "identity": {name: file_identity(stage / name) for name in ("steps.bin", "index.npz")}})
+                stage.rename(path)
+            stored = self.open_steps(cursor)
+            stored.check(plan, sized)
+            return stored
+
+    def open_steps(self, cursor: int) -> Steps:
+        """The stored steps that start at or before `cursor` (the latest such store): a resume reads on in a store
+        staged for an earlier cursor."""
+        firsts = [int(p.name.removeprefix("steps-")) for p in self.path.glob("steps-*") if p.is_dir()]
+        if not (held := [f for f in firsts if f <= cursor]):
+            raise FileNotFoundError(f"no Omni step store in {self.path} starts at or before step {cursor}; "
+                                    "run prepare-startup for this cursor")
+        path = self.path / f"steps-{max(held)}"
+        meta = json.loads((path / "manifest.json").read_text())
+        if meta["plan_key"] != self.path.name or meta["codec"] != list(STEP_CODEC):
+            raise ValueError(f"Omni step store {path} belongs to a different plan or codec")
+        for name, identity in meta["identity"].items():
+            if file_identity(path / name) != identity:
+                raise ValueError(f"Omni step store changed: {path / name}")
+        with np.load(path / "index.npz", allow_pickle=False) as index:
+            return Steps(path, meta["first"], meta["stop"], index["offsets"], index["bucket"], index["nbytes"])
+
+    def open_batches(self, group: str, source: dict | None = None) -> Warmup:
+        """Group `group`'s staged warmup batches, checked against the plan and against `source` (`save_batches`)."""
+        path = self._group(group, source)
         try:
             meta = json.loads((path / "manifest.json").read_text())
         except FileNotFoundError as exc:
-            raise FileNotFoundError(f"missing Omni startup group {path}; run prepare-startup for this cursor") from exc
+            raise FileNotFoundError(f"missing Omni startup group {path}; run prepare-startup for this cursor and "
+                                    "source") from exc
         if meta["plan_key"] != self.path.name or meta["group"] != group:
             raise ValueError("Omni warmup cache belongs to a different plan, graph group or resume cursor")
+        if meta.get("source") != _digest(source):
+            raise ValueError(f"Omni warmup group {path} was staged by other source")
         warmup = Warmup(path, meta["batches"])
         for name in warmup.records:
             warmup.check_file(name)
@@ -194,6 +357,87 @@ class Warmup:
         return torch.from_numpy(data)
 
 
+# zstd at level 1 over LZ4: on npchem's control steps (24 MB buffers, a host at load ~110, one thread at nice 19),
+# 2.0 MB a step against 3.8 MB and 11 ms (p90 26) decompressed against 5 ms (p90 14), at 85 ms a training step: half
+# the disk and page cache for a cost one loader worker hides (data/tmp/omni2_20261121/loader/codec.json).
+STEP_CODEC = ("zstd", 1)
+
+
+def step_codec() -> pa.Codec:
+    return pa.Codec(*STEP_CODEC)
+
+
+class PackedSteps(odata.OmniStepBatches):
+    """`odata.OmniStepBatches` (its order, workers and read-ahead), each step collated into a zeroed buffer
+    (`odata.fresh`: the padding past each field's count is zeros, not a previous step's bytes, so a step's buffer is
+    one value) and compressed whole, for `Cache.save_steps`."""
+
+    def __iter__(self):
+        codec = step_codec()
+        for s, b, buf in super().__iter__():
+            yield s, b, buf.nbytes, codec.compress(buf, asbytes=True)
+
+    def collate(self, s: int, b: int, batches: tuple) -> np.ndarray:
+        buf = odata.fresh(self.collates[b].nbytes)
+        self.collates[b](*batches, out=buf, step=s)
+        return buf
+
+
+class Steps:
+    """A run's training steps [first, stop), each collated once on CPU (`prepare-startup`, `PackedSteps`) and stored
+    compressed in step order (steps.bin, offsets in index.npz): a step is one sequential read and one decompression
+    (~11 ms a 24 MB buffer on one loaded core) rather than the collation's gathers from a molecule store larger than the page cache
+    (~0.4 s a step under load, most of it blocked on reads). Byte for byte what the collators make (`fresh`)."""
+
+    def __init__(self, path: Path, first: int, stop: int, offsets: np.ndarray, bucket: np.ndarray, nbytes: np.ndarray):
+        self.path, self.first, self.stop = path, first, stop
+        self.offsets, self.bucket, self.nbytes = offsets, bucket, nbytes
+        self._map = None
+
+    def __getstate__(self):  # a loader worker maps the file itself
+        return self.__dict__ | {"_map": None}
+
+    def check(self, plan, cfg) -> None:
+        """Raises unless these are the plan's steps through the end, each stored for its phase's bucket (the cache key
+        binds the plan already: this guards the store's own index)."""
+        want = [plan.comb_bucket[b:e] if with_rank else np.zeros(e - b, np.int64)
+                for _, b, e, with_rank in phases(cfg, self.first) if b < e]
+        if self.stop != cfg.steps or not np.array_equal(self.bucket, np.concatenate(want)):
+            raise ValueError(f"Omni step store {self.path} does not hold the plan's steps [{self.first}, {cfg.steps})")
+
+    def load(self, s: int, nbytes: int) -> torch.Tensor:
+        """Step s's buffer, which must be `nbytes` long (its shape's)."""
+        if not self.first <= s < self.stop:
+            raise IndexError(f"step {s} is outside the stored steps [{self.first}, {self.stop})")
+        i = s - self.first
+        if self.nbytes[i] != nbytes:
+            raise ValueError(f"stored step {s} has {self.nbytes[i]} bytes where its shape has {nbytes}")
+        if self._map is None:
+            self._map = np.memmap(self.path / "steps.bin", np.uint8, "r")
+        blob = self._map[self.offsets[i]:self.offsets[i + 1]]
+        out = step_codec().decompress(blob, int(nbytes), asbytes=False)
+        return torch.from_numpy(np.frombuffer(out, np.uint8))
+
+    def batches(self, start: int, stop: int, nbytes: list[int]) -> StoredSteps:
+        """Steps [start, stop) as `odata.OmniStepBatches` yields them, for shapes of `nbytes` (a bucket's)."""
+        return StoredSteps(self, start, stop, nbytes)
+
+
+class StoredSteps(IterableDataset):
+    """(step, bucket, {"buf"}) for steps [start, stop) of a `Steps`, round-robin over loader workers as
+    `ktrain.StepBatches`."""
+
+    def __init__(self, steps: Steps, start: int, stop: int, nbytes: list[int]):
+        self.steps, self.start, self.stop, self.nbytes = steps, start, stop, nbytes
+
+    def __iter__(self):
+        info = get_worker_info()
+        st = self.steps
+        for s in range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1):
+            b = int(st.bucket[s - st.first])
+            yield s, b, {"buf": st.load(s, self.nbytes[b])}
+
+
 def phases(cfg, cursor: int = 0):
     return [("A", max(0, cursor), cfg.boundary, cfg.arm == "full"),
             ("B", max(cfg.boundary, cursor), cfg.steps, False)]
@@ -208,10 +452,6 @@ def warm_steps(plan, start, stop, with_rank):
     buckets = plan.comb_bucket[start:stop] if with_rank else np.zeros(stop - start, np.int64)
     for bucket in np.unique(buckets).tolist():
         yield bucket, start + int(np.flatnonzero(buckets == bucket)[0])
-
-
-def train_key(with_rank, step):
-    return f"train-{int(with_rank)}-{step}"
 
 
 def read_key(fp32, bucket):

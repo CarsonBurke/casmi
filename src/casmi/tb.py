@@ -128,7 +128,7 @@ def rewrite(src: Path, dst: Path) -> None:
     sources: dict[str, str] = {}
     for path in sorted(src.iterdir()):
         assert path.is_file(), f"{path}: a tb dir holds no subdirectories here"
-        if not is_events(path):  # another tool's state kept beside its events (`scripts/v13/export_metrics.py`)
+        if not is_events(path):  # another tool's state beside its events (retired `scripts/v13/export_metrics.py`)
             shutil.copy2(path, dst / path.name)
             continue
         with open(dst / path.name, "wb") as f:
