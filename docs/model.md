@@ -236,8 +236,7 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
 - kaggle 22716: dev np queries are timsTOF; inv_mean under qtof vs own timstof +.138 [+.107,+.169] (.065 → .203);
   forcing pub to timstof −.082; e180 under qtof −.115 (R, HO/inbox/inverse.md:115; also AUDIT item 3 [cited]). The
   pre-registration is x:2026-11-22_kaggle_which-domain-token-the-served-inverse-should-read; **no read is on main**.
-- **Inverse: the np gain is a structure prior** (M, completed record on the unmerged inverse2 branch:
-  `.worktrees/inverse2/docs/experiments/2026-11-22_inverse2_inverse5-is-the-inverse-s-np-qtof-minus-own-gain-a-structure.md`).
+- **Inverse: the np gain is a structure prior** (M, x:2026-11-22_inverse2_inverse5-is-the-inverse-s-np-qtof-minus-own-gain-a-structure).
   One common shift u_other (no np input) recovers 1.00 [.93,1.08] of np's qtof-minus-timstof RR gain (22968); u is an
   Enveda-180 chemistry-likeness axis (truth AUC np .75, e180 .19); token-free board pricing +.15 RR@25 vs native
   timstof; per-query routing +.003 [−.005,+.010], dropped. This settles AUDIT item 3's "cause unsettled" for the
