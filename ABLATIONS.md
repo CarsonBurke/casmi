@@ -22705,3 +22705,10 @@ the squared total.
     longer warmup for the spectrum-encoder groups or a cap on attention logits. That needs per-submodule spectrum
     norms (embedding, condition, each layer) logged in NC, at no GPU cost. If NC holds within .005, the clip goes,
     or moves to an outlier level of 5x the late median, about 12.
+- NC approved (lead). The eps check, from the reference last.pt Adam state, found no live parameter whose
+  sqrt(v) is comparable to eps (1e-8). The parameters near eps are cross.score.bias (sqrt(v) 7e-9) and
+  cross.ln.bias (5e-10), both shift-invariant under the softmax, so their gradient is structurally null, plus
+  unused embedding rows (adducts, domains, atom types) with v = 0. The prediction stays about 0. A global rescale
+  that changes 25-40% per 100 steps moves Adam (beta2 .98, about a 50-step window) and NorMuon little even during
+  the surge. If NC does cost something, the follow-up is the cause of the spectrum-only surge, located with the
+  per-child norms (input embedding, the scale's rise in that window, or one layer), not another clip in a new form.
