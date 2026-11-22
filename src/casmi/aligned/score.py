@@ -65,6 +65,7 @@ import argparse
 import hashlib
 import json
 import multiprocessing as mp
+import os
 import shutil
 import sys
 import time
@@ -99,6 +100,9 @@ HOLDOUT_READ = ("holdout", "proposals")  # lists read through a hold-out's queri
 # The evaluation queries whose whole buckets are read, per (pool, class): all of them, or a fixed draw of so many.
 BUCKET_DRAW = {("np", "C1"): None, ("np", "C2"): None, ("np", "C3"): None, ("pub", "C2"): 300, ("e180", "C2"): 150}
 BUCKET_SEED = 0
+# what a structure's spellings are a function of besides the arguments: 2, `casmi.chem.drawing_smiles` (the drawing of
+# the canonical SMILES, read back from SMILES; 1 drew the molecule as given)
+SPELLING_RULES = 2
 SPELL_CHUNK = 50_000  # structures a part of `write_candidates`' spellings holds: a stopped spelling resumes from its parts
 SLOTS = 64  # hypotheses (a query's spectra under one formula) a batch can hold
 SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi")
@@ -280,10 +284,21 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _replace(path: Path, data: bytes) -> None:
+    """`path` holds `data`, whole or not at all: written beside it, synced, renamed over it."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.rename(path)
+
+
 def _spelling_inputs(t: pl.DataFrame, tokens: tuple[str, ...], random: int, spelled: bool, drawing: bool,
                      max_tautomers: int | None, chunk: int) -> str:
-    """A digest of what `write_candidates`' parts are spellings of: the distinct structures in order and the rules."""
-    h = hashlib.sha256(json.dumps([list(tokens), random, spelled, drawing, max_tautomers, chunk]).encode())
+    """A digest of what `write_candidates`' parts are spellings of: the distinct structures in order and the rules
+    (`SPELLING_RULES`, the arguments)."""
+    h = hashlib.sha256(json.dumps([SPELLING_RULES, list(tokens), random, spelled, drawing, max_tautomers, chunk]).encode())
     for col in ("ik14", "smiles"):
         h.update("\n".join(t[col].cast(pl.String).fill_null("").to_list()).encode())
         h.update(b"\0")
@@ -315,7 +330,7 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
         print(f"{parts}: parts of other structures or rules; spelling from the start", file=sys.stderr, flush=True)
         shutil.rmtree(parts)
     parts.mkdir(exist_ok=True)
-    meta.write_text(json.dumps({"digest": digest, "structures": len(t), "chunk": chunk}) + "\n")
+    _replace(meta, (json.dumps({"digest": digest, "structures": len(t), "chunk": chunk}) + "\n").encode())
     part = [parts / f"{k:05d}.npz" for k in range(n)]
     todo = [k for k in range(n) if not part[k].exists()]
     pool_usage = usage.Workers()
@@ -325,8 +340,8 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
         if drawing:  # the parts' structures only: those of finished parts are spelled already
             from casmi.chem import CanonicalDrawings
 
-            rows = [i for _, a, b in bounds for i in range(a, b)]
-            drawn = dict(zip(rows, CanonicalDrawings(max_tautomers).drawings([smiles[i] for i in rows], workers), strict=True))
+            ids = [i for _, a, b in bounds for i in range(a, b)]
+            drawn = dict(zip(ids, CanonicalDrawings(max_tautomers).drawings([smiles[i] for i in ids], workers), strict=True))
             tasks = ((i, smiles[i], random, drawn[i]) for _, a, b in bounds for i in range(a, b))
         else:
             tasks = ((i, smiles[i], random) for _, a, b in bounds for i in range(a, b))
@@ -343,6 +358,8 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
                          length=np.array([len(x) for x in flat], np.int64),
                          counts=np.array([len(s) for _, s, _, _ in got], np.int64),
                          canonical=np.array([c for _, _, c, _ in got], bool))
+                with open(tmp, "rb+") as f:  # on disk before it counts as done
+                    os.fsync(f.fileno())
                 tmp.rename(part[k])
                 done += b - a
                 if n > 1:

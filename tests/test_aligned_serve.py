@@ -236,6 +236,17 @@ def test_a_stopped_spelling_resumes_from_its_parts_and_writes_the_store_it_would
     assert report["parts_resumed"] == 0 and score.Candidates(tmp_path / "parts").canonical.tolist() == [True, True, False, True, False]
 
 
+def test_a_drawn_store_counts_its_rows_and_reads_its_drawings_from_the_shared_store(tmp_path):
+    from test_aligned_writer import VOCAB
+
+    from casmi.chem import CanonicalDrawings, drawing_smiles
+
+    rows = pl.DataFrame({"ik14": ["A", "B", "A"], "smiles": ["Oc1ccccn1", "CCO", "Oc1ccccn1"]})
+    report = score.write_candidates(tmp_path / "s", rows, VOCAB.tokens, 0, 1, drawing=True, max_tautomers=256)
+    assert (report["rows"], report["candidates"]) == (3, 2)
+    assert CanonicalDrawings(256).drawings(["n1c(O)cccc1"]) == [drawing_smiles("Oc1ccccn1", 256)]
+
+
 def written_rows() -> pl.DataFrame:
     """Query 0 (written under A): a1, a shortlist row, then three structures and b2, a row beyond the shortlist;
     query 1: one structure."""

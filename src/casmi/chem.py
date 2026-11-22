@@ -364,9 +364,11 @@ def drawing_smiles(smiles: str | None, max_tautomers: int | None = None) -> str 
     SMILES (stereo kept). Drawn from the structure's canonical SMILES (`structure_smiles`), so the drawing is a
     function of the structure: where enumeration stops at its limits, which tautomers RDKit reaches follows the
     input's atom order. None where RDKit cannot read it."""
-    canonical = structure_smiles(smiles)
-    mol = Chem.MolFromSmiles(canonical) if canonical is not None else None
-    return Chem.MolToSmiles(canonical_drawing(mol, _enumerator(max_tautomers))) if mol is not None else None
+    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    if given is None:
+        return None
+    mol = Chem.MolFromSmiles(Chem.MolToSmiles(given)) or given  # RDKit can fail to read back its own SMILES (rare)
+    return Chem.MolToSmiles(canonical_drawing(mol, _enumerator(max_tautomers)))
 
 
 def _drawing_task(task: tuple[int, list[str], int | None]) -> tuple[int, list[str | None]]:
