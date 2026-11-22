@@ -443,3 +443,25 @@ The checks instead, with their tolerances fixed now:
 - **The board predictions stand as registered:** A .17 [.11, .25], B .27 [.19, .34], B − A +.10 [+.04, +.15].
   - inverse2-4a predicts B − A +.04 to +.06. Their outcome map for S1's retrain (≥ +.03, +.01 to +.03, |Δ| < .01,
     ≤ −.01) decides S1's arms.
+
+### 2026-11-22 · the fast path, step 2: GPU forest + thread cap + torch-free fingerprint workers (registered before its e2e)
+
+- **The lead approved the plan.** Order by T4-s saved per hour of work: 2, then 1+4 as one precomputed
+  per-InChIKey feature dataset, then 3, then 5. Stage 2 waits for v7's log. The quota cap is 8 T4-h this week
+  until the fast path lands.
+- **Staged:** `data/kaggle/casmi-overlay-s2o-nbl-mk-em1-fast`, with the same arguments as v7's overlay, from this
+  branch after the main merge. Against v7's overlay it differs in exactly four files:
+  - `rank.py`: main's predict, with blocks, the GPU forest and `num_threads` = the affinity;
+  - `forest.py`: new;
+  - `inverse/data.py` + `inverse/fingerprint.py`: b8b86027's torch-free fingerprint workers.
+  - The header differs only in its patch digests. Smoke passed: 15 s, 1.36 GB. Staging took 42 s.
+- **Parity gate:** a cold 16-molecule local e2e of this bundle on the GPU, against 22989 (v7's bundle, same
+  molecules). Predictions:
+  - `submission.csv` identical (top-25, bit-exact);
+  - stage-1 `ranked.parquet` scores and inverse columns bit-equal on all rows;
+  - the stage-2 dump's rank parity bit-exact.
+  - casmi.forest claims bit-equality with LightGBM. If its float sums differ in the last ulp, ties could reorder.
+    I give that 15%, and would read it on the score diff before calling the gate failed.
+- **Throughput, also checked:** FingerprintCache.rows with workers 1 vs 4, pinned to 4 CPUs locally. v5's T4
+  featurised 4,200 rows/s with 4 workers. One local core does 13,300 fingerprints/s. If the T4's vCPUs are about
+  3× slower, the pool is not scaling there.
