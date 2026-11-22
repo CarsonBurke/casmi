@@ -44,7 +44,7 @@ def test_malformed_mask_dtypes_and_word_counts_are_rejected():
         unpack_atom_masks(torch.zeros(16, dtype=torch.int64))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for compiled bit decoding')
+@pytest.mark.gpu
 def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     from casmi.cuda_graph import compile_static
 
@@ -69,7 +69,7 @@ def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     assert torch.equal(captured, expected)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for head parity')
+@pytest.mark.gpu
 def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradients():
     import importlib.util
     import sys
@@ -155,15 +155,17 @@ def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradie
         torch.testing.assert_close(observed, expected, atol=.004, rtol=.004)
 
 
-def test_collated_logical_fields_equal_preserved_boolean_source():
+def test_collated_logical_fields_equal_preserved_boolean_source(monkeypatch):
     import importlib.util
     import sys
     from pathlib import Path
 
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
+    from casmi.inverse import fingerprint as fingerprints
+    from casmi.inverse import model
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.model import fingerprint
+    from casmi.inverse.fingerprint import fingerprint
     from casmi.molgraph import GraphStore, encode
     from casmi.spectra import MAX_CE_VALUES
 
@@ -172,7 +174,10 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
         pytest.skip('local source-bound reference proof requires preserved fast_v3 source')
     spec = importlib.util.spec_from_file_location('inverse_mask_reference_data', frozen)
     reference = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = reference
+    monkeypatch.setitem(sys.modules, spec.name, reference)
+    for name in ("FP_MORGAN", "FP_MORGAN_RADIUS", "FP_PAIR", "FP_TORSION", "fingerprint"):
+        # the snapshot imports these from casmi.inverse.model, where they lived until casmi.inverse.fingerprint
+        monkeypatch.setattr(model, name, getattr(fingerprints, name), raising=False)
     spec.loader.exec_module(reference)
     rng = np.random.default_rng(2)
     spectra = ToySpectra(1, rng)

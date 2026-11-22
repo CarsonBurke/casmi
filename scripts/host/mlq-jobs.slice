@@ -1,0 +1,12 @@
+[Unit]
+Description=GPU (mlq) jobs' own scopes; capped so GPU-job host memory can't take the desktop
+# Install: cp scripts/host/mlq-jobs.slice ~/.config/systemd/user/ && systemctl --user daemon-reload.
+# Why a slice: a job that wraps itself in `systemd-run --user --scope` leaves mlqd.service's cgroup (and its cap) for
+# app.slice unless it names a slice. Every mlq job's scope names this one (snap_submit does; other launchers must).
+
+[Slice]
+CPUWeight=20
+IOWeight=20
+MemoryHigh=18G
+MemoryMax=22G
+MemorySwapMax=1G

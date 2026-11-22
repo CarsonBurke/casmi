@@ -12,6 +12,7 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
 
 from casmi.cache import CACHE, cached_values
+from casmi.chem import MetricKeys
 from casmi.data.held_panels import (
     BENCH,
     CLEAN_SERIES,
@@ -260,7 +261,7 @@ class CandidateGuard:
         """
         return self.resolve(self.prepare(candidates, workers), workers)
 
-    def resolve(self, rows: pl.DataFrame, workers: int, *, key_lookup=None) -> pl.DataFrame:
+    def resolve(self, rows: pl.DataFrame, workers: int) -> pl.DataFrame:
         """Resolve the drawings that remain possible matches after indexed screening."""
         need_fields = rows.filter(pl.col("need_fields"))
         if need_fields.height:
@@ -271,8 +272,7 @@ class CandidateGuard:
         need_key = rows.filter(pl.col("need_key") & pl.col("key").is_null() &
                                (pl.col("hill").is_null() | heavy_formula().is_in(self.held_formulas.implode())))
         if need_key.height:
-            key_lookup = metric_keys if key_lookup is None else key_lookup
-            keys = key_lookup(need_key["smiles"].to_list(), workers, cache=self.cache / "metric_keys_nostereo")
+            keys = metric_keys(need_key["smiles"].to_list(), workers, store=self.cache / MetricKeys.NAME)
             rows = rows.join(keys.rename({"key": "normalized"}), on="smiles", how="left", validate="1:1").with_columns(
                 key=pl.coalesce("key", "normalized"))
         unresolved_key = (pl.col("need_key") & pl.col("key").is_null() &

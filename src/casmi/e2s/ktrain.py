@@ -63,22 +63,30 @@ from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from casmi.cache import release_random
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
+    READ_SNAPPED,
+    SIZE_BITS,
     Costs,
+    CountCollator,
+    CountShape,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
     RaggedShape,
     _first_fit,
+    canonical,
     first_unique,
     fit_caps,
     pack_instances,
     ranges,
+    size_class,
     within,
 )
 from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
@@ -162,6 +170,8 @@ class KConfig:
     run_dir: str = ""
     mle_dir: str = str(RUNS / "mle")
     resume: bool = False
+    # Held-out panels whose scans no member trains on (`casmi.data.held_panels`; comma-separated names, "" none).
+    exclude: str = SERIES
 
     def __post_init__(self):
         if self.read_every < 1 or self.full_read_every < 1:
@@ -183,6 +193,11 @@ class KConfig:
                              "64 features a head (the fused fragment pooling)")
         return cfg
 
+    def excluded(self) -> Exclusion | None:
+        """What `exclude`'s panels hold out of training (None: no panel)."""
+        names = tuple(n for n in self.exclude.split(",") if n)
+        return exclusion(names) if names else None
+
     @property
     def boundary(self) -> int:
         """The first phase-B step."""
@@ -198,6 +213,21 @@ class KConfig:
 
 
 # ---------------------------------------------------------------------------------------------------------- data
+
+
+def list_keys(groups: Path = GROUPS) -> pl.DataFrame:
+    """(row, key): the metric key (`casmi.chem.metric_key`) of every kgroups list row's structure (smiles.parquet),
+    computed once per version of that file (`casmi.cache.file_arrays`), so a load reads one array instead of
+    looking 1.3M SMILES up in the cross-run key cache."""
+    from casmi.cache import CACHE, file_arrays
+    from casmi.e2s.isomers import metric_keys_of
+
+    def compute() -> dict[str, np.ndarray]:
+        s = pl.read_parquet(groups / "smiles.parquet")
+        return {"row": s["row"].to_numpy(), "key": metric_keys_of(s["smiles"].to_list(), 8)}
+
+    a = file_arrays(CACHE / "kgroups_list_keys", groups / "smiles.parquet", compute)
+    return pl.DataFrame({"row": a["row"], "key": a["key"].astype(str)})
 
 
 @dataclass
@@ -223,12 +253,23 @@ class Groups:
     l_owner: np.ndarray
     l_drawn: np.ndarray
     dropped_s2: int = 0  # training-list rows taken out: S2's structures (by key or store row)
+    excluded: int = 0  # training members' spectra taken out by `exclude` (held-out panels' scans)
+    guarded: int = 0  # training-list rows taken out by `exclude`: held structures (by key, or a held member's row)
+
+    @property
+    def trains(self) -> np.ndarray:
+        """Per member: whether it trains. Not S2 (held out), and with a spectrum left after `load`'s exclusion."""
+        return ~self.held & (np.diff(self.spec_off) > 0)
 
     @classmethod
-    def load(cls, held_groups: np.ndarray, groups: Path = GROUPS) -> Groups:
+    def load(cls, held_groups: np.ndarray, groups: Path = GROUPS, exclude: Exclusion | None = None) -> Groups:
         """kgroups' members and lists, with S2's truths taken out of every training list: S2's structures are seen
         by no arm, not even as rivals. A row is S2's by key, or by store row (a drawn form without a key can be the
-        very record of an S2 member's database form)."""
+        very record of an S2 member's database form). `exclude` (`casmi.data.held_panels`): held-out panels'
+        structures and scans, which nothing trains on, outside S2 (read, never trained on): no training member
+        keeps a held scan, a held member keeps none, and no training list keeps a held structure (by key, or by a
+        held member's store rows, or by its structure re-keyed: a held formula's list rows), as S2's are taken
+        out. A member left without spectra stops training (`trains`) but keeps its place and group."""
         m = pl.read_parquet(groups / "members.parquet").sort("mol_id")
         c = pl.read_parquet(groups / "cands.parquet").with_row_index("i").sort("group", "i")
         held = pl.col("group").is_in(pl.Series(held_groups).implode())
@@ -240,6 +281,20 @@ class Groups:
         assert c.filter(drop & (pl.col("kind") == 0)).height == 0, "an S2 truth is a training list's truth"
         dropped = c.filter(drop).height
         c = c.filter(~drop)
+        guarded, held_m = 0, np.zeros(m.height, bool)
+        if exclude is not None:
+            held_m = (m["mol_id"].is_in(pl.Series(exclude.mols).implode()) & ~m["group"].is_in(
+                pl.Series(held_groups).implode())).to_numpy()
+            gm = m.filter(pl.Series(held_m))
+            # A list row's stored key can miss its identity: a drawn copy is listed without one, and a stored key
+            # can differ from the structure's metric key. So every list row is also matched by its structure's own key.
+            held_rows = list_keys(groups).filter(pl.col("key").is_in(exclude.keys.implode()))["row"]
+            out = ~held & (pl.col("key").is_in(exclude.keys.implode())
+                           | pl.col("row").is_in(pl.concat([gm["row"], gm["list_row"], held_rows]).unique().implode()))
+            assert c.filter(out & (pl.col("kind") == 0) & ~pl.col("owner").is_in(gm["mol_id"].implode())).height == 0, \
+                "a held structure is an unheld member's truth"
+            guarded = c.filter(out).height
+            c = c.filter(~out)
         n_groups = int(m["group"].max()) + 1
         g_off = np.searchsorted(c["group"].to_numpy(), np.arange(n_groups + 1)).astype(np.int64)
         pos = np.arange(c.height) - g_off[c["group"].to_numpy()]
@@ -251,14 +306,19 @@ class Groups:
         assert (m.filter(has)["trow"] == m.filter(has)["list_row"]).all(), "a list's truth row is not its list_row"
         lens = np.diff(g_off)
         assert lens.max() <= 64 and (lens[np.unique(c["group"].to_numpy())] > 0).all()
-        spec = m["spectra"]
         group = m["group"].to_numpy()
+        held = np.isin(group, held_groups)
+        spec = m["spectra"].explode(empty_as_null=False).to_numpy().astype(np.int64)
+        owner = np.repeat(np.arange(m.height), m["spectra"].list.len().to_numpy())
+        gone = np.zeros(len(spec), bool) if exclude is None else (exclude.spectra[spec] | held_m[owner]) & ~held[owner]
+        spec, owner = spec[~gone], owner[~gone]
         return cls(mol_id=m["mol_id"].to_numpy(), row=m["row"].to_numpy(), list_row=m["list_row"].to_numpy(), group=group,
-                   is_r=(m["split"] == "R").to_numpy(), held=np.isin(group, held_groups), e180=m["e180"].to_numpy(),
-                   spec_off=np.r_[0, np.cumsum(spec.list.len().to_numpy())].astype(np.int64),
-                   spec=spec.explode(empty_as_null=False).to_numpy().astype(np.int64), truth_pos=m["pos"].fill_null(-1).to_numpy().astype(np.int64),
+                   is_r=(m["split"] == "R").to_numpy(), held=held, e180=m["e180"].to_numpy(),
+                   spec_off=np.r_[0, np.cumsum(np.bincount(owner, minlength=m.height))].astype(np.int64),
+                   spec=spec, truth_pos=m["pos"].fill_null(-1).to_numpy().astype(np.int64),
                    g_off=g_off, l_row=c["row"].to_numpy(), l_kind=c["kind"].to_numpy().astype(np.int64),
-                   l_owner=c["owner"].to_numpy(), l_drawn=c["drawn"].to_numpy(), dropped_s2=dropped)
+                   l_owner=c["owner"].to_numpy(), l_drawn=c["drawn"].to_numpy(), dropped_s2=dropped,
+                   excluded=int(gone.sum()), guarded=guarded)
 
     def list_len(self, groups: np.ndarray) -> np.ndarray:
         return self.g_off[groups + 1] - self.g_off[groups]
@@ -436,21 +496,30 @@ def _pack_items(item_off, i_mol, i_spec, inst_cost, mol_cost, spec_cost, item_co
     return ends[: k + 1], totals[: k + 1], over[: k + 1]
 
 
-def pack_items(ct: CostTables, i_mol, i_spec, item_off, item_cost, limits, rows=0, row_len=0):
-    return _pack_items(item_off, i_mol, i_spec, ct.inst(i_mol, i_spec), ct.mol, ct.spec, item_cost,
+def pack_items(ct: CostTables, i_mol, i_spec, item_off, item_cost, limits, rows=0, row_len=0, query=None):
+    """`_pack_items` under the cost tables. `query` (per instance, or None): a batch lays its spectra out per
+    (query, spectrum) slot (the omni trainer's Q layout), so the spectrum costs (`SPEC_COSTS`) count once per slot,
+    a spectrum two queries share twice; without it once per spectrum, as `RaggedCollator` lays them out."""
+    key, spec_cost = i_spec, ct.spec
+    if query is not None:
+        slots, key = np.unique((np.asarray(query, np.int64) << 32) | np.asarray(i_spec, np.int64), return_inverse=True)
+        spec_cost = ct.spec[slots & 0xFFFFFFFF]
+    return _pack_items(item_off, i_mol, key, ct.inst(i_mol, i_spec), ct.mol, spec_cost, item_cost,
                        np.asarray(limits, np.int64), COSTS.index("tokens"), rows, row_len)
 
 
 def stream_caps(ct: CostTables, parts: list[tuple], budget: int, quantile: float) -> np.ndarray:
     """Capacities (`COSTS` then item dimensions) for batches of `budget` pairs of these items (parts: (i_mol, i_spec,
-    item_off, item_cost)): `fit_caps` over the pair-budgeted packing, at least the largest single item."""
+    item_off, item_cost) or with `pack_items`' per-instance `query` after them): `fit_caps` over the pair-budgeted
+    packing, at least the largest single item."""
     totals, single = [], []
-    for i_mol, i_spec, item_off, item_cost in parts:
+    for i_mol, i_spec, item_off, item_cost, *query in parts:
+        q = query[0] if query else None
         D = len(COSTS) + item_cost.shape[1]
         lim = np.full(D, np.iinfo(np.int64).max // 4)
         lim[COSTS.index("pairs")] = budget
-        totals.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, lim)[1])
-        single.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, np.zeros(D, np.int64))[1].max(0))
+        totals.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, lim, query=q)[1])
+        single.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, np.zeros(D, np.int64), query=q)[1].max(0))
     return fit_caps(np.concatenate(totals), np.max(single, 0), COSTS.index("pairs"), budget, quantile)
 
 
@@ -576,7 +645,7 @@ class Plan:
 def rank_units(g: Groups, ct: CostTables, cfg: KConfig) -> tuple[np.ndarray, np.ndarray]:
     """R members of training list groups, and how many spectra each unit takes: at most `spectra_per_mol`, fewer
     where its list's fragments times its spectra would exceed `rank_pairs`."""
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     cs = np.r_[0, np.cumsum(ct.frags[g.l_row])]
     lf = (cs[g.g_off[1:]] - cs[g.g_off[:-1]])[g.group[units]]
     k = np.minimum(np.minimum(cfg.spectra_per_mol, np.diff(g.spec_off)[units]), cfg.rank_pairs // np.maximum(lf, 1))
@@ -589,8 +658,8 @@ def build_plan(cfg: KConfig, g: Groups, ct: CostTables) -> Plan:
     sum of the two streams' capacities with token rows and fragment chunks measured on every combined step."""
     t0 = time.monotonic()
     k_nll = lambda pool: np.full(len(pool), cfg.spectra_per_mol)  # noqa: E731
-    pool_a = np.flatnonzero(~g.held & ~g.is_r)
-    pool_b = np.flatnonzero(~g.held)
+    pool_a = np.flatnonzero(g.trains & ~g.is_r)
+    pool_b = np.flatnonzero(g.trains)
     units, k_rank = rank_units(g, ct, cfg)
     k_of = np.zeros(len(g.mol_id), np.int64)
     k_of[units] = k_rank
@@ -700,13 +769,17 @@ class KCollator:
         self.shape, self.g = shape, g
         self.nbytes = self.base.nbytes
 
-    def read_ahead(self, nll: tuple, rank: tuple | None = None) -> None:
-        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`)."""
+    def instances(self, nll: tuple, rank: tuple | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """The step's instances (store rows, spectra), as collating it reads them."""
         n_mol, n_spec, _ = nll_instances(*nll)
         if rank is None:
-            return self.base.read_ahead(n_mol, n_spec)
+            return n_mol, n_spec
         r_mol, r_spec, *_ = rank_instances(self.g, *rank)
-        self.base.read_ahead(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec])
+        return np.r_[n_mol, r_mol], np.r_[n_spec, r_spec]
+
+    def read_ahead(self, nll: tuple, rank: tuple | None = None) -> None:
+        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`)."""
+        self.base.read_ahead(*self.instances(nll, rank))
 
     def __call__(self, nll: tuple, rank: tuple | None = None, out: np.ndarray | None = None) -> dict:
         n_mol, n_spec, _ = nll_instances(*nll)
@@ -749,10 +822,21 @@ class StepBatches(IterableDataset):
     which the DataLoader, reading its workers in turn from worker 0, then yields in order. Each step comes with its
     shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0).
 
-    With `read_ahead` (the default), a worker asks for its next step's records before collating the current one
-    (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random). Without it, a store
-    larger than the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does
-    not use (`casmi.e2s.kio`, which measures both: off is its baseline)."""
+    With `read_ahead` (the default), a worker asks for a step's records when the step is asked of it, then collates
+    it (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random): the reads run in
+    parallel, and collation waits on reads in flight rather than starting each one. Without it, a store larger than
+    the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does not use
+    (`casmi.e2s.kio`, which measures both: off is its baseline). Collated, the step's pages are unmapped from the
+    worker (`casmi.cache.release_random`; they stay cached), so a worker holds one step's records, not every page it
+    has read.
+
+    Not a step earlier: a worker ahead of the trainer then waits on the DataLoader's prefetch limit, for about
+    workers x prefetch_factor of the trainer's steps (~0.5 s at 80 ms a step), while the pages it asked for sit unused
+    in a page cache under pressure. Asked for a step early, on kgroups_all at a trainer's pace (80 ms a step, 6
+    workers, a host at load ~30 with its swap full), 5-7x as many pages were missing at collation (evicted, or never
+    read: read-ahead gives up rather than reclaim), each a blocking fault (on a compressed btrfs extent, a 128 KiB
+    read and decompression); under memory pressure collation's p90 rose to 0.9 s against 31 ms asked for here, the
+    loader stall that killed job 20913 for GPU idle. Unthrottled, the two run alike (~100 steps/s)."""
 
     def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool,
                  read_ahead: bool = True):
@@ -768,23 +852,16 @@ class StepBatches(IterableDataset):
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches)
 
-    def _next(self, s: int) -> tuple[int, tuple]:
-        b, batches = self.step(s)
-        if self.read_ahead:
-            self.collates[b].read_ahead(*batches)
-        return b, batches
-
     def __iter__(self):
         info = get_worker_info()
-        steps = range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1)
-        if not steps:
-            return
-        nxt = self._next(steps[0])
-        for i, s in enumerate(steps):
-            b, batches = nxt
-            if i + 1 < len(steps):
-                nxt = self._next(steps[i + 1])  # read while this step collates
-            yield s, b, self.collate(s, b, batches)
+        for s in range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1):
+            b, batches = self.step(s)
+            if self.read_ahead:
+                self.collates[b].read_ahead(*batches)
+            batch = self.collate(s, b, batches)
+            if self.read_ahead:
+                release_random()
+            yield s, b, batch
 
 
 # --------------------------------------------------------------------------------------------------------- model
@@ -1146,7 +1223,8 @@ class Reader:
     def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True,
                  edges: tuple[Path, Path] | None = None):
         """`edges`: kgroups' and ksel's counted edges (default prepare's, in their data directories)."""
-        self.cfg, self.g, self.hits, self.device = cfg, g, hits, device
+        # The graphs' match window (`gpumatch.RaggedModel` snaps it to a size class): recorded as the graphs use it.
+        self.cfg, self.g, self.hits, self.device = cfg, g, size_class(hits, SIZE_BITS["hits"]), device
         groups, sel = Path(cfg.groups), Path(cfg.sel)
         kg_edges, s1_edges = edges or (groups / "edges.npz", sel / "edges.npz")
         kg_store, kg_spec = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
@@ -1177,21 +1255,25 @@ class Reader:
                                            np.r_[rs.costs.mol.max(0), rs.costs.spec.max(0), rs.costs.inst.max(0)],
                                            COSTS.index("pairs"), cfg.eval_pairs, cfg.shape_quantile)
                                   for rs in self.sets.values()])
-        self.shape = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
+        # Packed under the fitted shape, laid out in its size classes (`kpack.canonical`), as the per-query reads.
+        fitted = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
         z = np.zeros(0, np.int64)
         need = {}
         for (name, rs), ct in zip(self.sets.items(), (ct_s1, ct_s1, ct_kg), strict=True):
-            rs.ends = pack_instances(rs.costs, self.shape)
+            rs.ends = pack_instances(rs.costs, fitted)
             need[name] = _combined_layout(rs.ends, rs.i_mol, z, z, z, z, z, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
-                                          self.shape.rows)
+                                          fitted.rows)
             assert (need[name][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
-        every = np.concatenate(list(need.values()))
-        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every[:, 1])
+        self.shape = canonical(fitted, READ_SNAPPED)
+        classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
+        every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
+        chunks = bucket_caps(every_class, cfg.read_shapes)
+        bucket = np.searchsorted(chunks, every_class)
         self.shapes = tuple(replace(self.shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+            chunks, (size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"]) for b in range(len(chunks))),
+            strict=True))
         for name, rs in self.sets.items():
-            rs.buckets = np.searchsorted(chunks, need[name][:, 1])
+            rs.buckets = np.searchsorted(chunks, classed[name])
         self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "batches": np.bincount(bucket).tolist(),
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean()),
                        "chunks_one_shape": self.shape.chunks}
@@ -1330,18 +1412,28 @@ def _unlimited(budget: int) -> np.ndarray:
 # ------------------------------------------------------------------------------------------------------ prepare
 
 
-class CountBatches(IterableDataset):
-    def __init__(self, i_mol, i_spec, ends, collate):
+class CountBatches:
+    """Keys [a, e) a batch (`ends`), each collated by `collate` (it takes `out=`) in a worker into a slot of a
+    `casmi.batchring.BatchRing` bound for `device`: iterating yields (a, e, host buffer), in order. The buffer is
+    the ring's, valid until the item after next (`BatchRing`)."""
+
+    def __init__(self, i_mol, i_spec, ends, collate, workers: int, device: torch.device):
+        from casmi.batchring import BatchRing
+
         self.i_mol, self.i_spec, self.ends, self.collate = i_mol, i_spec, ends, collate
+        self.starts = np.r_[0, ends[:-1]].astype(np.int64)
+        self.ring = BatchRing(np.full(len(ends), collate.nbytes, np.int64), self._fill, max(workers, 1), device)
+
+    def _fill(self, b: int, buf: np.ndarray) -> None:
+        a, e = int(self.starts[b]), int(self.ends[b])
+        self.collate(self.i_mol[a:e], self.i_spec[a:e], buf)
 
     def __len__(self) -> int:
         return len(self.ends)
 
     def __iter__(self):
-        info = get_worker_info()
-        for b, (a, e) in enumerate(zip(np.r_[0, self.ends[:-1]], self.ends, strict=True)):
-            if info is None or b % info.num_workers == info.id:
-                yield a, e, self.collate(self.i_mol[a:e], self.i_spec[a:e])["buf"]
+        for b, buf in self.ring:
+            yield int(self.starts[b]), int(self.ends[b]), buf
 
 
 def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tuple[np.ndarray, int]:
@@ -1367,12 +1459,11 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     `rows`: `count_edges`' (the kinetics head's isotope sub-rows)."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
-    shape = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
-    ends = pack_instances(costs, shape)
+    ragged = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
+    ends = pack_instances(costs, ragged)
+    shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
-    loader = DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
-                        num_workers=cfg.workers, pin_memory=True,
-                        prefetch_factor=4 if cfg.workers else None)
+    loader = CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape), cfg.workers, torch.device("cuda"))
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
@@ -1386,7 +1477,7 @@ def kgroups_universe(g: Groups, reader: Reader, cfg: KConfig) -> np.ndarray:
     spectra (the likelihood), each rank unit's list against all its spectra (any epoch's choice), and the reads."""
     n = np.diff(g.spec_off)
     keys = [keys_of(np.repeat(g.row, n), g.spec)]
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     i_mol, i_spec, _, _ = rank_instances(g, units, *pick(g.spec_off, g.spec, units, n[units], np.random.default_rng(0)))
     keys.append(keys_of(i_mol, i_spec))
     keys.append(reader.sets["kg"].keys)
@@ -1463,7 +1554,7 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
 
 
 # TensorBoard (<run>/tb, tags flattened by `casmi.tb.flat_tag`). A read is of the averaged weights; its headline
-# numbers go under the val/ names the older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every
+# numbers go under the val/ names the retired flow trainer (`casmi.e2s.train`) used, so runs compare on one chart, and every
 # other numeric field of the read goes under read/ by its path, less what READ_RESTATED names (the gates and
 # pre-registered comparisons `kread.summarise` copies out of s1: each is already there).
 READ_TAGS = {"sel/sel": "val/sel", "s1/all/own/rr/all": "val/rr", "s1/all/own/rr/e180": "val/rr_e180",
@@ -1583,11 +1674,15 @@ def train(cfg: KConfig) -> None:
     hits = int(json.loads((base_dir / "prepare.json").read_text())["hits"])
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
-    g = Groups.load(held_groups(sel, groups), groups)
+    exclude = cfg.excluded()
+    g = Groups.load(held_groups(sel, groups), groups, exclude)
+    # The reads index the groups without the exclusion: a read is no training, and reading the same sets as every
+    # earlier run keeps their reads pairable (`same_index`).
+    g_read = g if exclude is None else Groups.load(held_groups(sel, groups), groups)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     plan = build_plan(cfg, g, CostTables(store, spectra, groups / "edges.npz"))
-    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}")
-    reader = Reader(cfg, g, hits, device)
+    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'})")
+    reader = Reader(cfg, g_read, hits, device)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
@@ -1828,7 +1923,7 @@ def main() -> None:
             board.close()
     else:  # the plan alone (CPU): sizes for the predictions
         groups = Path(cfg.groups)
-        g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
+        g = Groups.load(held_groups(Path(cfg.sel), groups), groups, cfg.excluded())
         store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
         edges = groups / "edges.npz"
         plan = build_plan(cfg, g, CostTables(store, spectra, edges if edges.exists() else None))

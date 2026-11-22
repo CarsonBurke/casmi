@@ -49,7 +49,15 @@ from casmi.forward.model import (
     cap_stats,
 )
 from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, lattice_index
+from casmi.omni.contracts import (
+    EdgeTable,
+    EmissionOut,
+    ItemPrice,
+    OmniShape,
+    QueryOut,
+    StructureOut,
+    lattice_index,
+)
 
 
 class PairHead(FusedPairHead, nn.Module):
@@ -101,10 +109,12 @@ class Emission(nn.Module):
     gate, the emission's own per-peak gate (`gate`: the fwd-v2 config of rung 2's `ConditionEncoder` + `PeakNoise`
     over device peak features, candidate-free). The structure numbers arrive from S. `adducts`: the spectra's adduct
     vocabulary (its classes and carriers); `lattice`: the structure table holds lattice rows (`merge_lattice`);
-    `table`: export the edges (R runs)."""
+    `table`: export the edges (R runs); `price`: priced explanations (`contracts.ItemPrice`), None for none."""
 
-    def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None):
+    def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
+                 price: ItemPrice | None = None):
         super().__init__()
+        self.price = price
         self.adducts, self.with_lattice, self.with_table = tuple(adducts), lattice, table
         self.output_layers: tuple[nn.Linear, ...] = ()  # no learned projection: S's row terms are the numbers
         self.acquisition = Acquisition(self.adducts)
@@ -180,6 +190,8 @@ class Emission(nn.Module):
             b = batch | merge_lattice(batch, v, shape, index, sampled=s.norm is None)
         elif s.norm is not None:
             raise ValueError("an unseen-lattice normaliser (StructureOut.norm) without lattice rows")
+        if self.price is not None:
+            b = b | self.price(s, q, b, v, shape)
         out = self.observe(s.row_terms, self.spectrum_terms(batch, v, q), gate,
                            (self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs), b, edges, hits,
                            table=self.with_table, norm=s.norm)

@@ -60,7 +60,8 @@ def test_full_pool_keeps_empty_queries_and_uses_only_real_stage_one(tmp_path, mo
         np.save(base / "peaks" / f"{name}.npy", np.arange(4))
     np.save(base / "peaks" / "peak_off.npy", np.arange(5))
     queries = build.dev_queries(data, None)
-    scans = pl.DataFrame({"spectrum_row": range(4), "peak_row": range(4)}).cast({"spectrum_row": pl.UInt32})
+    scans = pl.DataFrame({"spectrum_row": range(4), "peak_row": range(4), "precursor_mz": [200.0] * 4}).cast(
+        {"spectrum_row": pl.UInt32})
     rows = pl.DataFrame({"query_id": pl.Series([], dtype=pl.String), "candidate_formula": pl.Series([], dtype=pl.String),
                          **{name: pl.Series([], dtype=pl.String) if dtype == "S14" else np.empty(0, dtype=dtype)
                             for name, dtype in build.CANDIDATE_COLS.items()}})

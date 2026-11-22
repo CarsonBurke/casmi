@@ -13,9 +13,9 @@ import polars as pl
 import pyarrow as pa
 
 from casmi import receipt, usage
-from casmi.cache import _lookup
 from casmi.structure.digests import DigestStore, _code_digest
 from casmi.structure.graph import graph_cache
+from scripts.bench.key_price import legacy_key_lookup
 from scripts.bench.refit_rank import active_freeze, identity_prefilter, previous_base
 from scripts.bench.refit_rank_data import (
     CandidateGuard,
@@ -90,7 +90,7 @@ def probe(data: Path, work: Path, previous: Path, staging: Path) -> dict:
     for p in parts:
         (legacy_cache / p.name).symlink_to(p)
     cache_request = todo.join(sparse.select("smiles"), on="smiles", how="anti")
-    cached = _lookup(legacy_cache, KEY_SCHEMA, "smiles", cache_request["smiles"])
+    cached = legacy_key_lookup(legacy_cache, KEY_SCHEMA, "smiles", cache_request["smiles"])
     for p in parts:
         (legacy_cache / p.name).unlink()
     legacy_cache.rmdir()

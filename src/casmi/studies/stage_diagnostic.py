@@ -8,7 +8,7 @@ a later stage rescues into the top 1 or 5 and those it loses, and the queries wh
 that a single score had first.
 
 Two row sets, the stages re-ranked within each: `shortlist`, all the query's shortlist rows, and `formula`,
-those with the truth's formula (`casmi.e2s.measure`'s population, but on the served shortlist: the E2S and
+those with the truth's formula (the retired E2S measure's population, but on the served shortlist: the E2S and
 profile scores were made on the A3 system's shortlist, and `coverage` says what share of these rows they
 have). A row without a score never outranks the truth; a query whose truth lacks one of the scores is left out
 of every column (`queries` counts the rest), so the columns are read on identical queries. RR is unweighted and
@@ -25,7 +25,7 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.metric import MAX_RANK, expected_rr
+from casmi.metric import MAX_RANK, expected_rr, place_expr
 from casmi.studies.fgate_standalone import CELLS, PROFILE
 from casmi.studies.mmp_reach import _markdown
 from casmi.studies.poe import QUERIES, ROOT
@@ -65,9 +65,10 @@ def positions(rows: pl.DataFrame, scores: list[str]) -> pl.DataFrame:
     for c in scores:
         x = pl.col(c).cast(pl.Float64).fill_nan(None)
         best = x.filter(pl.col("is_true")).max()
+        above, level = place_expr(x, best)
         r = rows.group_by("qid").agg(truths=pl.col("is_true").sum(), best=best,
-                                     better=((x > best) & ~pl.col("is_true")).sum(),
-                                     tied=((x == best) & ~pl.col("is_true")).sum()).filter(pl.col("truths") > 0)
+                                     better=(above & ~pl.col("is_true")).sum(),
+                                     tied=(level & ~pl.col("is_true")).sum()).filter(pl.col("truths") > 0)
         rr = expected_rr(r["better"].to_numpy(), r["tied"].to_numpy())
         scored = pl.col("best").is_not_null()
         out.append(r.select("qid", score=pl.lit(c), rr=pl.when(scored).then(pl.Series(rr)),
@@ -137,7 +138,7 @@ def main() -> None:
     ap.add_argument("--shortlist", type=Path, default=EVAL / "shortlist_v3_frag_nosid_f.parquet")
     ap.add_argument("--stage1", type=Path, default=EVAL / "ranked_v3_frag_hn_nosid.parquet")
     ap.add_argument("--stage2", type=Path, default=EVAL / "ranked_v3frag_g_s2.parquet")
-    ap.add_argument("--e2s", type=Path, help="casmi.e2s.score's scores.parquet")
+    ap.add_argument("--e2s", type=Path, help="an E2S scores.parquet (the retired casmi.e2s.score's)")
     ap.add_argument("--score", default="rank_score", help="the stages' column: rank_score has a database truth with its "
                     "natural-product annotations, rank_score_non_np without them (`casmi.rank.as_non_np`)")
     ap.add_argument("--out", type=Path, required=True)

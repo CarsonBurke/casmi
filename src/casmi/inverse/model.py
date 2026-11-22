@@ -23,8 +23,6 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import torch.nn.functional as F
-from rdkit import Chem
-from rdkit.Chem import rdFingerprintGenerator
 from torch import nn
 
 from casmi.data.domains import DOMAIN_INDEX, DOMAINS
@@ -32,41 +30,11 @@ from casmi.forward.model import ForwardConfig
 from casmi.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
 from casmi.inverse.atom_masks import unpack_atom_masks
+from casmi.inverse.fingerprint import FP_DIM
 from casmi.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.molgraph import MAX_ATOMS
+from casmi.molgraph import MAX_ATOMS, graph_pairs
 from casmi.spectra import LIB_INDEX, LIBS
 from casmi.transformer import TransformerBlock
-
-FP_MORGAN = 4096
-FP_MORGAN_RADIUS = 3
-FP_PAIR = 2048
-FP_TORSION = 1024
-FP_DIM = FP_MORGAN + FP_PAIR + FP_TORSION
-
-_GEN = None
-
-
-def _generators():
-    global _GEN
-    if _GEN is None:
-        _GEN = (
-            rdFingerprintGenerator.GetMorganGenerator(radius=FP_MORGAN_RADIUS, fpSize=FP_MORGAN),
-            rdFingerprintGenerator.GetAtomPairGenerator(fpSize=FP_PAIR),
-            rdFingerprintGenerator.GetTopologicalTorsionGenerator(fpSize=FP_TORSION),
-        )
-    return _GEN
-
-
-def fingerprint(smiles: str) -> tuple[np.ndarray, np.ndarray]:
-    """Sparse concatenated count fingerprint: (feature indices uint16, counts uint8 saturated at 255).
-
-    Unparseable SMILES give an empty fingerprint."""
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        return np.zeros(0, np.uint16), np.zeros(0, np.uint8)
-    dense = np.concatenate([g.GetCountFingerprintAsNumPy(mol) for g in _generators()])
-    idx = np.flatnonzero(dense)
-    return idx.astype(np.uint16), np.minimum(dense[idx], 255).astype(np.uint8)
 
 
 @dataclass
@@ -286,17 +254,20 @@ class GraphTower(nn.Module):
         self.out = nn.Linear(cfg.graph_d, cfg.d_embed)
 
     def tokens(self, batch: dict[str, torch.Tensor], fp_n: int, fingerprint: bool = True,
-               hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+               hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
+               pair: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """States of every packed graph token (flat) and of each molecule's global token. Without
         `fingerprint`, every global token starts from the MLP of an empty fingerprint (the batch needs
-        no fingerprint fields); `hide` and `unknown` hide atom features (`casmi.forward.model.MoleculeEncoder`).
-        Both are for pretraining (`casmi.inverse.pretrain`)."""
+        no fingerprint fields); `hide` and `unknown` hide atom features (`casmi.forward.model.MoleculeEncoder`);
+        `pair` replaces the pair codes built from the batch's bonds (`casmi.molgraph.graph_pairs`). All three
+        are for pretraining (`casmi.inverse.pretrain`)."""
         if fingerprint:
             glob = self.fp.features(batch["fp_idx"], batch["fp_val"], batch["fp_row"], fp_n)
         else:
             glob = self.fp.net(self.fp.bias[None]).expand(fp_n, -1)
-        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), batch["g_pair"].long(),
-                          batch["g_mol_tok"].long(), glob, batch["g_mol"].long(), hide, unknown)
+        pair = graph_pairs(batch) if pair is None else pair
+        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), pair.long(), batch["g_mol_tok"].long(), glob,
+                          batch["g_mol"].long(), hide, unknown)
 
     def forward(self, batch: dict[str, torch.Tensor], fp_n: int, *, return_raw: bool = False):
         x, g = self.tokens(batch, fp_n)

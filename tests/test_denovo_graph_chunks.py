@@ -25,13 +25,14 @@ class FakeRng:
         self.state = state
 
 
-def fake_workspace(monkeypatch, length, chunk):
+def fake_workspace(monkeypatch, length, chunk, dtype=torch.bfloat16):
     """Simulate capture/replay state transitions without CUDA or model computation."""
     state = object.__new__(fast_decode.DecodeWorkspace)
     state.length, state.graph_chunk, state.method = length, chunk, 'sample'
+    state.dtype = dtype  # None is the FP32 reference read; the default reads under bf16 autocast
     state.graph = state.remainder_graph = None
     state.rng = FakeRng(17)
-    state.token = SimpleNamespace(device=SimpleNamespace(index=0))
+    state.token = SimpleNamespace(device=SimpleNamespace(type='cuda', index=0))
     state.ids, state.score = object(), object()
     state.position = 0
     active = []
@@ -122,6 +123,20 @@ def test_manage_rng_false_preserves_caller_and_advances_workspace(monkeypatch):
     assert source.state == 99
     assert state.rng.state == 26
     assert replays == [8, 1]
+
+
+@pytest.mark.parametrize('precision,captured', [('highest', True), ('high', False)])
+def test_fp32_capture_requires_ieee_matmul_before_any_graph(monkeypatch, precision, captured):
+    state, captures, _ = fake_workspace(monkeypatch, 10, 8, dtype=None)
+    monkeypatch.setattr(torch, 'get_float32_matmul_precision', lambda: precision)
+    if captured:
+        state.capture(None)
+    else:
+        with pytest.raises(ValueError, match='highest matmul precision'):
+            state.capture(None)
+    assert bool(captures) is captured
+    assert (state.graph is not None) is captured
+    assert state.rng.state == 17 and state.position == 0
 
 
 def test_failed_capture_restores_rng_and_leaves_no_partial_graph(monkeypatch):

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place
 
 
 def reciprocal_ranks(score: np.ndarray, keys: np.ndarray, truth: int) -> tuple[float, float, float]:
@@ -24,7 +24,7 @@ def reciprocal_ranks(score: np.ndarray, keys: np.ndarray, truth: int) -> tuple[f
     if len(true) != 1:
         return 0.0, 0.0, 0.0
     other = best[unique != truth]
-    above, tied = int((other > true[0]).sum()), int((other == true[0]).sum())
+    above, tied = (int(m.sum()) for m in place(other, true[0]))
     rr25 = float(expected_rr(np.array([above]), np.array([tied]))[0])
     rr = float((1 / np.arange(above + 1, above + tied + 2, dtype=np.float64)).mean())
     return rr25, rr, 1 / (1 + above + 0.5 * tied)

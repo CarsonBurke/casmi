@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
-from casmi.bench import Bench, Query
+from casmi.bench import Bench, Query, peak_strata
 from casmi.metric import grouped_rr
 
 Scorer = Callable[[Query], np.ndarray]
@@ -102,16 +102,22 @@ def paired_intervals(delta: np.ndarray, strata: np.ndarray, draws: int) -> np.nd
 
 
 def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> list[dict]:
+    """Per panel: the whole panel, each stratum, and (with a `peaks` column) each peak stratum across the panel's
+    strata, its interval still resampled within them. Peak strata are reported beside the rest, never filtered out.
+    With an `np_member` column the whole panel is not pooled: each stratum is reported whole and split by membership
+    (cells carry `np_member`, None for the whole stratum)."""
     result = []
     has_membership = "np_member" in per_query.columns
     for (panel,), rows in per_query.group_by("panel", maintain_order=True):
-        cells = [(stratum, None, block) for (stratum,), block in rows.group_by("stratum", maintain_order=True)]
+        blocks = [({"stratum": k[0]}, v) for k, v in rows.group_by("stratum", maintain_order=True)]
         if has_membership:
-            cells.extend((stratum, member, block) for (stratum, member), block in
-                         rows.group_by("stratum", "np_member", maintain_order=True))
+            blocks += [({"stratum": k[0], "np_member": k[1]}, v)
+                       for k, v in rows.group_by("stratum", "np_member", maintain_order=True)]
         else:
-            cells.insert(0, (None, None, rows))
-        for stratum, member, block in cells:
+            blocks.insert(0, ({}, rows))
+        if "peaks" in rows.columns:
+            blocks += [({"peaks": k[0]}, v) for k, v in rows.group_by("peaks", maintain_order=True)]
+        for label, block in blocks:
             values = block.select(names).to_numpy()
             delta = values[:, :1] - values[:, 1:]
             pairs = paired_intervals(delta, block["stratum"].to_numpy(), draws)
@@ -129,13 +135,14 @@ def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> li
                     "paired_mde80": float(2.8 * se) if len(block) > 1 else None,
                 })
             cell = {
-                "panel": panel, "stratum": stratum, "queries": len(block),
+                "panel": panel, "stratum": label.get("stratum"), **({"peaks": label["peaks"]} if "peaks" in label else {}),
+                "queries": len(block),
                 "truth_retrieved": int(block["truth_retrieved"].sum()),
                 "rr": float(values[:, 0].mean()), "truth_scored": int(block[f"{names[0]}_truth_scored"].sum()),
                 "comparisons": items,
             }
             if has_membership:
-                cell["np_member"] = member
+                cell["np_member"] = label.get("np_member")
             result.append(cell)
     return result
 
@@ -159,6 +166,8 @@ def evaluate(bench: Bench, score: np.ndarray, roster: str, draws: int) -> tuple[
         per_query = baseline.with_columns(scorer=pl.Series(rrs), scorer_truth_scored=pl.Series(scored))
     if "np_member" in bench.queries.columns:
         per_query = per_query.with_columns(bench.queries["np_member"])
+    peaks = bench.cleaned_peaks()
+    per_query = per_query.with_columns(cleaned_peaks=pl.Series(peaks), peaks=pl.Series(peak_strata(peaks)))
     return per_query, summarize(per_query, names, draws)
 
 

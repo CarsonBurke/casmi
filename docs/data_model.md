@@ -86,8 +86,9 @@ aromaticity, rings, smallest ring, hybridization, valence), bond type/conjugatio
 Unsupported graphs use fingerprint-initialized global token only. Packing does not connect molecules
 or spectra by attention.
 
-[Formula annotations](../src/casmi/inverse/annotate.py): max(20 ppm, 0.002 Da), same for all formula
-isomers. [Fragment evidence](../src/casmi/inverse/fragments.py): ≤2 cuts in v3_frag, ±2 H, cap 8192 with
+[Formula annotations](../src/casmi/inverse/annotate.py) use max(20 ppm, 0.002 Da) for all isomers of
+one formula. The [aligned writer](../src/casmi/aligned/annotate.py) uses the same window for its top four
+alternatives. [Fragment evidence](../src/casmi/inverse/fragments.py): ≤2 cuts in v3_frag, ±2 H, cap 8192 with
 lower-cut fallback. Prefer minimum cuts/abs shift; union tied atom masks. Feed match codes, ambiguity,
 coverage/error and pooled matched-fragment/complement states. No trajectory or assignment posterior.
 
@@ -144,8 +145,9 @@ fwd_ll = sum_s spec_ll(s)
 fwd_explained = mean_s sum_p w[p] * ion_responsibility(p)
 ```
 
-Item mass probabilities normalize per spectrum; learned gate assigns noise share. Matches use
-max(30 ppm, 0.003 Da); Gaussian error has a domain-specific ppm scale, global absolute scale,
+Item mass probabilities normalize per spectrum; learned gate assigns noise share. The forward
+[item matcher](../src/casmi/forward/data.py) uses its own window, max(30 ppm, 0.003 Da).
+Gaussian error has a domain-specific ppm scale, global absolute scale,
 and domain/polarity offset.
 [Scoring](../src/casmi/forward/score.py) returns null for unusable molecules.
 `spec_ll` is weighted peak density: no peak-count/detection model, explicit missing-ion likelihood,
@@ -158,7 +160,9 @@ It decodes formula-compatible SMILES from inverse embeddings and optional retrie
 relatives, then validates complete formulas and deduplicates metric keys. Its corpus,
 hard-C3/time-split benchmarks, measured-error calibration and resumable training are
 separate content-bound stages. [Protocol](history/v13-generator-plan.md) and
-[coordinator](../scripts/v13/run.py). Frozen numerical training passed CUDA correctness
+coordinator (`scripts/v13/run.py`; it and the v13 training and evaluation code
+were retired on November 21, see [maintenance](maintenance.md#retired-code-november-21)).
+Frozen numerical training passed CUDA correctness
 and reached33,542updates; the selected EMA checkpoint is at12,288updates by development
 teacher loss. Training is held while generation and full-chain usefulness are evaluated.
 Current scalar readouts are in TensorBoard (`runs/denovo/v13`); completed diagnostic
@@ -199,7 +203,7 @@ gate/v3/CSLS feature stack are not implicitly added by selecting PoE.
 [W1 manifest](../data/kaggle/casmi-overlay-v10-guided/casmi-overlay.json): inverse v3_frag, forward v2,
 ordinary/guided stage-1 rankers, ranker_v3frag_g_s2, readout_fwd_v2_g.pt; combined/critic unset.
 Its archived omni source adds guided edits and [per-peak readout](../data/organization/v13-20261011/omni/source/src/casmi/forward/readout.py).
-Recorded public score 0.484; [dated result](../ABLATIONS.md#v10-w0-leaderboard-probe-outcome-2026-10-09).
+Recorded public score 0.484; [dated result](experiments/2026-10-09_legacy_v10-w0-leaderboard-probe-outcome.md).
 Use staged source+manifest for reproduction; live worktree code can differ.
 
 | Experimental implementation | Role |

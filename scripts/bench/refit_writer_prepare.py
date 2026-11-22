@@ -11,7 +11,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import pyarrow as pa
 import pyarrow.parquet as pq
 from numba import njit, prange
 
@@ -38,10 +37,9 @@ from casmi.aligned.wdata import (
     spectra_counts,
 )
 from casmi.aligned.writer import WriterConfig
-from casmi.cache import _lookup, cached_values
+from casmi.cache import cached_values
 from casmi.chem import ELEMENT_MASSES
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.eval.candidates import metric_keys
 from casmi.forward.refit import stamp
 from casmi.spectra import LIB_INDEX, SpectrumStore
 from casmi.structure.graph import MAX_ATOMS, graph_cache
@@ -83,34 +81,14 @@ def candidate_guard(data: Path, held: Protection) -> CandidateGuard:
                    held_formulas=pl.concat([guard.held_formulas, heavy]).unique())
 
 
-def audit_metric_keys(smiles: list[str], workers: int, *, cache: Path) -> pl.DataFrame:
-    """Reuse a complete, consistent committed read without waiting for a cache append."""
-    schema = {"smiles": pl.String, "key": pl.String}
-    want = pl.Series("smiles", smiles, dtype=pl.String).unique()
-
-    def parts() -> tuple:
-        return tuple((p.name, stamp(p)) for p in sorted(cache.glob("*.parquet")))
-
-    try:
-        before = parts()
-        found = _lookup(cache, schema, "smiles", want, deduplicate=False)
-        complete = found.group_by("smiles").agg(pl.col("key").n_unique())
-        if len(complete) == len(want) and (complete["key"] == 1).all() and parts() == before:
-            return found.unique("smiles", keep="first", maintain_order=True)
-    except (OSError, pa.ArrowInvalid):
-        pass  # A concurrently replaced part is read through the original locked implementation.
-    return metric_keys(smiles, workers, cache=cache)
-
-
-def exact_drawing_status(guard: CandidateGuard, smiles: pl.Series, workers: int, *, audit: bool = False) -> pl.DataFrame:
+def exact_drawing_status(guard: CandidateGuard, smiles: pl.Series, workers: int) -> pl.DataFrame:
     schema = {"parsed_scaffold": pl.String, "parsed_hill": pl.String}
     fields = cached_values(guard.cache / "murcko_stereo_free_v1", smiles.unique().to_list(), structure_chunk,
                            schema, workers)
     known = fields.filter(pl.col("parsed_scaffold").is_not_null() & pl.col("parsed_hill").is_not_null())
-    source = replace(guard, held_drawings=None)
-    drawings = known.select("smiles", formula="parsed_hill")
-    status = (source.resolve(source.prepare(drawings, workers), workers, key_lookup=audit_metric_keys)
-              if audit else source.assess(drawings, workers))
+    # Metric keys are read lock-free from the shared key store (`casmi.chem.MetricKeys`), so the drawing audit
+    # never waits on a writer's computation.
+    status = replace(guard, held_drawings=None).assess(known.select("smiles", formula="parsed_hill"), workers)
     return status.join(known.select("smiles", "parsed_scaffold"), on="smiles", validate="1:1").with_columns(
         series_scaffold=pl.col("series_scaffold") | pl.col("parsed_scaffold").is_in(guard.core_held.implode()))
 
@@ -427,7 +405,7 @@ def audit_graph_drawings(data: Path, prepared: Path, workers: int) -> dict:
             return
         needed = pl.DataFrame(literals, schema={"prior_row": pl.UInt32, "native_graph": pl.UInt32, "smiles": pl.String},
                               orient="row")
-        status = exact_drawing_status(guard, needed["smiles"], workers, audit=True)
+        status = exact_drawing_status(guard, needed["smiles"], workers)
         marked = needed.join(status, on="smiles", how="left", validate="m:1")
         failed = marked.with_columns(unresolved=pl.col("unresolved").fill_null(True)).filter(veto())
         if len(failed):
@@ -488,7 +466,7 @@ def use_guarded_prior_drawings(data: Path, prepared: Path, workers: int) -> dict
     pack = WriterPack(prepared / "wpack2")
     literals = pl.Series("smiles", [pack.vocab.decode(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]) for r in ids])
     guard = candidate_guard(data, protection(data))
-    status = exact_drawing_status(guard, literals, workers, audit=True)
+    status = exact_drawing_status(guard, literals, workers)
     if literals.n_unique() != len(status) or status.filter(veto()).height:
         raise ValueError("one original prior spelling is itself unresolved or held and needs replanning")
     graphs = graph_cache(data / "cache")

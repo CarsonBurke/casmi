@@ -10,12 +10,13 @@ from time import process_time_ns
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
 import pyarrow.parquet as pq
 from rdkit import Chem
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from casmi import receipt, usage
-from casmi.cache import CACHE, _lookup
+from casmi.cache import CACHE
 from casmi.structure.graph import graph_cache
 
 QUERIES = Path("eval_lists/v1/queries.parquet")
@@ -23,6 +24,28 @@ POOL = Path("eval_v2g/pool.parquet")
 ISOMERS = Path("e2s/isomers")
 HASH_SAMPLE = 1024
 BASE_COLUMNS = ("parse", "stereo", "tautomer", "inchi")
+
+
+def legacy_key_lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame:
+    """The rows of the legacy parquet key cache at `root` (`casmi.eval.candidates.LEGACY_KEY_CACHE`'s layout, which
+    `casmi.chem.MetricKeys` superseded; the bench's measurements read and recorded it) whose `key` is in `want`, one
+    a key, from the oldest part holding it. Read one record batch at a time, so the peak is one batch plus the found
+    rows; membership is the wanted keys' sorted 64-bit hashes, binary-searched per batch, collisions removed by one
+    exact `is_in` over the found rows."""
+    hashes = np.unique(want.hash().to_numpy())
+    found = []
+    if not len(hashes):
+        return pl.DataFrame(schema=schema)
+    for path in sorted(root.glob("*.parquet")):
+        for batch in pq.ParquetFile(path).iter_batches(columns=list(schema), batch_size=1 << 18):
+            h = pl.from_arrow(batch.column(key)).hash().to_numpy()
+            at = np.minimum(np.searchsorted(hashes, h), len(hashes) - 1)
+            hit = np.flatnonzero(hashes[at] == h)
+            if len(hit):
+                found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
+    if not found:
+        return pl.DataFrame(schema=schema)
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
 
 
 def sample(data: Path) -> tuple[pl.DataFrame, dict]:
@@ -48,7 +71,7 @@ def sample(data: Path) -> tuple[pl.DataFrame, dict]:
         .sort("smiles")
     )
     cache = data / "cache" / CACHE.name / "metric_keys_nostereo"
-    cached = _lookup(cache, {"smiles": pl.String, "key": pl.String}, "smiles", rows["smiles"])
+    cached = legacy_key_lookup(cache, {"smiles": pl.String, "key": pl.String}, "smiles", rows["smiles"])
     missed = rows.join(cached.select("smiles"), on="smiles", how="anti", maintain_order="left")
     graph = graph_cache(data / "cache")
     catalogue = missed.filter("catalogue")

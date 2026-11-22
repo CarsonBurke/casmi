@@ -10,7 +10,7 @@ from test_forward import _collate, setup  # noqa: F401 -- shared molecule/collat
 from casmi.forward.model import INDEX_FIELDS, ForwardConfig, ForwardModel
 from casmi.forward.pooling import fragment_attention
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="pooling requires CUDA")
+pytestmark = pytest.mark.gpu
 
 
 def _reference(q, k, v, base, member):

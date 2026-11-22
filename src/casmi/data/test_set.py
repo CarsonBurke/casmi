@@ -28,8 +28,9 @@ ROOT = Path(__file__).resolve().parents[3]
 PROXY_LIB = "enveda-np-examples"
 
 
-def convert(src: Path, out: Path, corpus: Path = CORPUS) -> None:
-    """Convert a release-format blind input with the designated corpus adduct vocabulary."""
+def convert(src: Path, out: Path, corpus: Path | None = None) -> None:
+    """Convert a release-format blind input with the designated corpus adduct vocabulary (default `CORPUS`)."""
+    corpus = CORPUS if corpus is None else corpus
     out.mkdir(parents=True, exist_ok=True)
     t = pq.read_table(src)
     df = pl.from_arrow(t.drop_columns(["ms2_mzs", "ms2_normalized_intensities"]))

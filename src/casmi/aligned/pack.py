@@ -26,7 +26,7 @@ Rows:
 
 Training spectra: high resolution, at least `MIN_PEAKS` peaks, precursor within `MAX_PPM`, outside
 `train_excluded_mols`, `train_excluded_spectra` and `val_spectra`, of a molecule whose metric key is not held out
-(`casmi.e2s.data.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
+(`casmi.holdout.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
 measured spectrum of a query's structure trains, catalogued or not. A molecule
 is usable (as a training row or a teacher-forced target) with at least one spelling inside the vocabulary and
 `MAX_LEN`.
@@ -58,8 +58,10 @@ import numpy as np
 import polars as pl
 from numba import njit, set_num_threads
 
+import casmi.holdout
 from casmi import usage
 from casmi.aligned.annotate import ALTS, annotate_spectra
+from casmi.chem import KEY, keys_sharing
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
 from casmi.spectra import SpectrumStore
 
@@ -97,22 +99,27 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
             out_w[o + j] = np.sqrt(max(x[keep[j]], 0.0) / top) if top > 0 else 0.0
 
 
-def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
-    """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
-    the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
-    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`,
-    or, where that drawing has no spelling in the vocabulary, the first that has of: the drawing as given (the
-    canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g. [n-], [s+]), then its
-    `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of the same metric key):
-    the same compound, a drawing the writer can spell."""
+def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
+    """A structure's (id, SMILES, random spellings to draw[, its drawing]) distinct spellings as token ids (BOS..EOS),
+    those inside the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones;
+    and whether the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's
+    `casmi.chem.drawing_smiles` (the task's drawing where it carries one, from `casmi.chem.CanonicalDrawings`;
+    drawn here otherwise), or, where that drawing has no spelling in the vocabulary, the first that has of: the
+    drawing as given (the canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g.
+    [n-], [s+]), then its `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of
+    the same metric key): the same compound, a drawing the writer can spell."""
     from rdkit import Chem
 
-    from casmi.chem import canonical_drawing, neutral_drawings
+    from casmi.chem import drawing_smiles, neutral_drawings
     from casmi.denovo.tokens import random_smiles, stereo_free
 
-    mol_id, smiles, draws = task
+    mol_id, smiles, draws, *drawn = task
     given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
-    drawings = itertools.chain([canonical_drawing(given), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
+    if given is not None and _DRAWING:
+        drawing = drawn[0] if drawn else drawing_smiles(smiles, _MAX_TAUTOMERS)
+        drawings = itertools.chain([Chem.MolFromSmiles(drawing) if drawing else None, given], neutral_drawings(given))
+    else:
+        drawings = [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
@@ -139,13 +146,16 @@ def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, di
 
 
 _DRAWING = False
+_MAX_TAUTOMERS = None
 
 
-def _init_spell(tokens: tuple[str, ...], drawing: bool = False) -> None:
-    global _VOCAB, _DRAWING
+def _init_spell(tokens: tuple[str, ...], drawing: bool = False, max_tautomers: int | None = None) -> None:
+    """`_spell`'s vocabulary, whether it spells `casmi.chem.drawing_smiles`, and the tautomer cap of the drawings it
+    makes itself (`casmi.chem.tautomer_enumerator(max_tautomers)`)."""
+    global _VOCAB, _DRAWING, _MAX_TAUTOMERS
     from casmi.denovo.tokens import Vocab
 
-    _VOCAB, _DRAWING = Vocab(tokens), drawing
+    _VOCAB, _DRAWING, _MAX_TAUTOMERS = Vocab(tokens), drawing, max_tautomers
 
 
 def vocab():
@@ -155,9 +165,7 @@ def vocab():
 
 
 def held_out_keys() -> np.ndarray:
-    from casmi.e2s.data import held_out_keys as keys
-
-    return np.asarray(keys(SPLITS))
+    return casmi.holdout.held_out_keys(SPLITS)  # (the module: `holdout` names a pack's held-out set below)
 
 
 def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
@@ -353,39 +361,16 @@ def build(out: Path, workers: int, sample: int) -> None:
     print(json.dumps(report, indent=1))
 
 
-def _skeletons(smiles: list[str]) -> tuple[np.ndarray, dict]:
-    from casmi.structure.skeleton import skeleton_digest
-
-    return np.array([skeleton_digest(x) for x in smiles], np.uint64), usage.process()
-
-
-def _metric_keys(smiles: list[str]) -> tuple[list[str | None], dict]:
-    from casmi.chem import metric_key
-
-    return [metric_key(x) for x in smiles], usage.process()
-
-
-def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int, pool_usage: usage.Workers) -> np.ndarray:
+def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int) -> np.ndarray:
     """Which of `structures` (smiles, formula) have a held-out metric key (`held`: key, smiles, formula of the
-    held-out molecules). Tautomers share formula and skeleton, so only rows sharing both with a held-out molecule
-    get a metric key (3.6 ms each; a skeleton is ~0.3 ms)."""
+    held-out molecules). Tautomers share formula and skeleton, so only rows sharing the formula of a held-out
+    molecule are looked at, and of those only the ones whose skeleton is one's get a key (`casmi.chem.keys_sharing`,
+    through the project's skeleton and key stores)."""
     row_bytes = lambda f: np.ascontiguousarray(formula_counts(f)).view(f"V{2 * N_ELEMENTS}").ravel()  # noqa: E731
     rows = np.flatnonzero(np.isin(row_bytes(structures["formula"].to_list()), row_bytes(held["formula"].to_list())))
-    chunks = lambda xs, n: [xs[i:i + n] for i in range(0, len(xs), n)]  # noqa: E731
-    with mp.get_context("forkserver").Pool(workers) as pool:
-        def run(fn, items: list[str], n: int) -> list:
-            parts = []
-            for part, used in pool.imap(fn, chunks(items, n)):
-                parts.append(part)
-                pool_usage.add(used)
-            return parts
-
-        held_skel = np.concatenate(run(_skeletons, held["smiles"].to_list(), 512))
-        skel = np.concatenate(run(_skeletons, structures["smiles"].gather(rows).to_list(), 4096) or [np.zeros(0, np.uint64)])
-        rows = rows[np.isin(skel, held_skel)]
-        keys = [k for part in run(_metric_keys, structures["smiles"].gather(rows).to_list(), 256) for k in part]
+    keys = keys_sharing(structures["smiles"].gather(rows), held["smiles"], workers)
     out = np.zeros(len(structures), bool)
-    out[rows] = pl.Series(keys, dtype=pl.String).is_in(held["key"].to_list()).fill_null(False).to_numpy()
+    out[rows] = np.isin(keys, held["key"].drop_nulls().cast(pl.Binary).to_numpy().astype(KEY)) & (keys != b"")
     return out
 
 
@@ -414,7 +399,7 @@ def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_u
     if sample:
         lf = lf.head(sample * 4)
     t = lf.collect()
-    leak = held_out_rows(t, held, workers, pool_usage)
+    leak = held_out_rows(t, held, workers)
     t = t.filter(~pl.Series(leak)).drop("smiles")
     assert t["tokens"].list.max().max() < len(v.tokens) <= 255
     lens = t["tokens"].list.len().to_numpy().astype(np.int64) + 2

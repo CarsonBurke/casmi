@@ -61,9 +61,10 @@ def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: b
     training library: as `unseen_lib` (SpectrumEncoder.condition_unseen_as). With `own_library`,
     spectra of training libraries keep their library's conditioning instead. Test spectra are conditioned as
     `domain` too (None: the model's `serve_domain`; "": their own domain)."""
-    state = torch.load(ckpt, map_location=device, weights_only=False)
-    model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    model = InverseModel(InverseConfig(**state["config"]["model"]))
     model.load_state_dict(state["model"])
+    model.to(device)
     model.spec.condition_unseen_as(unseen_lib)
     if own_library and domain is not None:
         raise ValueError("a domain conditions test spectra; own_library keeps every spectrum's own conditioning")
@@ -160,6 +161,42 @@ PAIR_CHUNK = 4096
 BLOCK_CANDS = 16384
 
 
+TOWER_SHAPE = InverseShape(spectra=1, rows=1, row_len=8, peaks=1, mols=MOL_CHUNK + 1, entries=MOL_ENTRIES, ce_values=1,
+                           graph_rows=GRAPH_ROWS, graph_row_len=GRAPH_ROW_LEN)
+
+
+def chunk_plan(shape: InverseShape, tokens: np.ndarray, entries: np.ndarray) -> np.ndarray:
+    """Boundaries (k + 1,) of the tower batches molecules with these graph token and fingerprint entry counts take, in
+    order: greedily as many as fit the shape's molecule slots, fingerprint entries and (first-fit decreasing) token
+    rows."""
+    bounds, a = [0], 0
+    while a < len(tokens):
+        b = min(a + shape.mols - 1, len(tokens))
+        b = a + max(1, min(np.searchsorted(np.cumsum(tokens[a:b]), shape.graph_rows * shape.graph_row_len, side="right"),
+                           np.searchsorted(np.cumsum(entries[a:b]), shape.entries, side="right")))
+        while (pack_first_fit(tokens[a:b], shape.graph_row_len, shape.graph_rows)[0] < 0).any():
+            b = a + max(1, (b - a) * 15 // 16)
+        bounds.append(b)
+        a = b
+    return np.array(bounds, np.int64)
+
+
+def collate_chunk(shape: InverseShape, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray,
+                  graph_rows: np.ndarray, out: np.ndarray | None = None) -> torch.Tensor:
+    """One tower batch of molecules that fit it (one span of `chunk_plan`), collated into `out` if given."""
+    buf, dropped = shape.collate(None, [], MolBatch(fps.gather(fp_rows), np.arange(len(fp_rows)), None, graphs, graph_rows),
+                                 out=out)
+    assert dropped == 0
+    return buf
+
+
+def molecule_chunks(shape: InverseShape, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray,
+                    graph_rows: np.ndarray) -> list[tuple[torch.Tensor, int]]:
+    """Collated tower batches of these molecules (`chunk_plan`), in order, with their molecule counts."""
+    bounds = chunk_plan(shape, graphs.atoms(graph_rows) + 1, fps.lengths(fp_rows))
+    return [(collate_chunk(shape, fps, graphs, fp_rows[a:b], graph_rows[a:b]), b - a) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
+
+
 class JointBlocks(Dataset):
     """Candidates in blocks of BLOCK_CANDS rows, taken in graph-cache order (`order`): the caches are
     tens of GB, and a block of whole queries would read its molecules from all over them (a page
@@ -208,38 +245,18 @@ class JointBlocks(Dataset):
             self.ann = np.zeros((len(self.key_code), 1 + cross_peaks, N_ANN), np.int16)
             annotate_keys(formula_counts(codes.tolist()), self.query_mz[:, 0].copy(), self.query_mz[:, 1:].copy(),
                           self.query_n - 1, spec_deltas, key_spec, key_formula, self.ann)
-        self.shape = InverseShape(spectra=1, rows=1, row_len=8, peaks=1, mols=MOL_CHUNK + 1, entries=MOL_ENTRIES, ce_values=1,
-                                  graph_rows=GRAPH_ROWS, graph_row_len=GRAPH_ROW_LEN)
+        self.shape = TOWER_SHAPE
         self.blocks = [(a, min(a + BLOCK_CANDS, cands.height)) for a in range(0, cands.height, BLOCK_CANDS)]
 
     def __len__(self) -> int:
         return len(self.blocks)
-
-    def _chunks(self, fp_rows: np.ndarray, graph_rows: np.ndarray) -> list[tuple[torch.Tensor, int]]:
-        """Collated tower batches of these molecules, in order: greedily as many as fit MOL_CHUNK slots,
-        the fingerprint entries and (first-fit decreasing) the token rows."""
-        tokens = self.graphs.atoms(graph_rows) + 1
-        entries = self.fps.lengths(fp_rows)
-        out, a = [], 0
-        while a < len(fp_rows):
-            b = min(a + self.shape.mols - 1, len(fp_rows))
-            b = a + max(1, min(np.searchsorted(np.cumsum(tokens[a:b]), self.shape.graph_rows * self.shape.graph_row_len, side="right"),
-                               np.searchsorted(np.cumsum(entries[a:b]), self.shape.entries, side="right")))
-            while (pack_first_fit(tokens[a:b], self.shape.graph_row_len, self.shape.graph_rows)[0] < 0).any():
-                b = a + max(1, (b - a) * 15 // 16)
-            batch = MolBatch(self.fps.gather(fp_rows[a:b]), np.arange(b - a), None, self.graphs, graph_rows[a:b])
-            buf, dropped = self.shape.collate(None, [], batch)
-            assert dropped == 0
-            out.append((buf, b - a))
-            a = b
-        return out
 
     def __getitem__(self, i: int) -> dict:
         lo, hi = self.blocks[i]
         cand = self.order[lo:hi]
         # Distinct molecules in cache order (sequential reads of the memory-mapped caches).
         uniq, first, cand_mol = np.unique(self.graph_row[cand], return_index=True, return_inverse=True)
-        chunks = self._chunks(self.fp_row[cand][first], uniq)
+        chunks = molecule_chunks(self.shape, self.fps, self.graphs, self.fp_row[cand][first], uniq)
         n_spec = self.spec_hi[cand] - self.spec_lo[cand]
         pair_cand = np.repeat(np.arange(len(cand)), n_spec)
         pair_spec = self.spec_lo[cand][pair_cand] + np.arange(len(pair_cand)) - np.repeat(np.cumsum(n_spec) - n_spec, n_spec)
@@ -516,9 +533,14 @@ def joint_functions(model: InverseModel, dtype, return_state: bool, capture: boo
 @torch.no_grad()
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
-                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False) -> pl.DataFrame | None:
+                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False,
+                domains: tuple[str, ...] | None = None) -> pl.DataFrame | None:
     """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
     (spectrum, candidate) pair of a block scored by the retrieval score and the cross head.
+
+    With `domains`, every pair is scored once per acquisition domain the spectra are conditioned as ("": each
+    spectrum's own; `SpectrumEncoder.condition_domain_as`), sharing the domain-free work (collation and the molecule
+    tower); the columns are suffixed by the domain ("own" for ""), and the model's conditioning is restored after.
 
     Optional pair_sink receives individual evidence before reductions. Extraction resumes can use
     pair_skip(item, spec_ids) to skip completed blocks; returned reductions then cover only processed
@@ -526,6 +548,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     """
     if pair_skip is not None and pair_sink is None:
         raise ValueError("block skipping is only valid for a resumable evidence sink")
+    if domains is not None and (pair_sink is not None or not reduce or not domains):
+        raise ValueError("domain-conditioned scoring reduces to columns; it has no pair sink")
     cross = model.cross is not None
     molecules, pair_logits, encoder = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
     started = time.perf_counter()
@@ -561,13 +585,27 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     else:
         blocks, spec_ids = prepared.blocks, prepared.spec_ids
     phase_start = begin_phase("spectrum")
-    spec_emb, spec_q, spec_len, _ = encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
-                                                     encoder=encoder if capture else None, context=context)
+    if domains is None:
+        tags = ("",)
+        encoded = [encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                        encoder=encoder if capture else None, context=context)[:3]]
+    else:
+        tags = tuple(f"_{d or 'own'}" for d in domains)
+        assert len(set(tags)) == len(tags), "each domain once"
+        served = model.spec.domain_as.clone()
+        encoded = []
+        try:
+            for d in domains:
+                model.spec.condition_domain_as(d)
+                encoded.append(encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                                    encoder=encoder if capture else None, context=context)[:3])
+        finally:
+            model.spec.domain_as.copy_(served)
     end_phase("spectrum", phase_start)
 
     scale = model.scale().item()
     n = cands.height
-    kinds = ("inv", "xe", "joint") if cross else ("inv",)
+    kinds = tuple(k + t for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",)))
     sums = {k: torch.zeros(n, device=device) for k in kinds} if reduce else {}
     maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds} if reduce else {}
     count = torch.zeros(n, device=device) if reduce else None
@@ -622,15 +660,19 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
             pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
             n_pairs += len(pc)
             mol = cand_mol[pc]
-            scores = {"inv": scale * (emb[mol] * spec_emb[ps]).sum(-1)}
+            scores = {}
             if cross:
                 pa = item["pair_ann"].to(device)
                 frag = fstat = fmask = None
                 if model.cfg.fragment_cuts:
                     frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
+                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
+            for tag, (spec_emb, spec_q, spec_len) in zip(tags, encoded):
+                scores["inv" + tag] = scale * (emb[mol] * spec_emb[ps]).sum(-1)
+                if not cross:
+                    continue
                 xe = torch.empty(len(pc), device=device)
                 final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
-                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
                 for b in range(0, len(pc), PAIR_CHUNK):
                     idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
                     m, s = mol[idx], ps[idx]
@@ -643,8 +685,9 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                         result, state = result
                         final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
                     xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
-                scores["xe"] = xe
-                scores["joint"] = scores["inv"] + xe  # the sum the training validation selects by (val_sum_mrr)
+                scores["xe" + tag] = xe
+                # the sum the training validation selects by (val_sum_mrr)
+                scores["joint" + tag] = scores["inv" + tag] + xe
             dest = item["cand"].to(device)[pc]
             end_phase("pair", phase_start)
             if pair_sink is not None:
@@ -653,7 +696,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                 sink_seconds += time.perf_counter()-sink_start
             if not reduce:
                 continue
-            count.index_add_(0, dest, torch.ones_like(scores["inv"]))
+            count.index_add_(0, dest, torch.ones_like(scores["inv" + tags[0]]))
             for k, v in scores.items():
                 sums[k].index_add_(0, dest, v)
                 maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
@@ -670,7 +713,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                                                          for name, events in gpu_intervals.items()}}
     if not reduce:
         return None
-    out = {f"{k}_{agg}": v for k in kinds for agg, v in (("mean", sums[k] / count), ("max", maxs[k]))}
+    out = {f"{k}_{agg}{t}": v for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",))
+           for agg, v in (("mean", sums[k + t] / count), ("max", maxs[k + t]))}
     return cands.select("qid", "ik14").with_columns(*(pl.Series(k, v.cpu().numpy()) for k, v in out.items()))
 
 

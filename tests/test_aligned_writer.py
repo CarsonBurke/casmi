@@ -10,7 +10,6 @@ import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from casmi import usage
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
 from casmi.aligned.pack import (
     ROLE_EVAL,
@@ -66,7 +65,17 @@ from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.model import DecodeCache
 from casmi.denovo.tokens import HEAVY, Vocab
 from casmi.device import inference_autocast_dtype
-from casmi.inverse.annotate import M_H, RDBE_WEIGHT, TOL_ABS, TOL_PPM, formula_counts, ion_deltas
+from casmi.inverse.annotate import (
+    A_MATCHED,
+    M_H,
+    N_ANN,
+    RDBE_WEIGHT,
+    TOL_ABS,
+    TOL_PPM,
+    formula_counts,
+    ion_deltas,
+)
+from casmi.inverse.annotate import annotate as annotate_inverse
 
 PROTON = ion_deltas(1, float("nan"))
 
@@ -111,6 +120,19 @@ def test_annotation_is_the_nearest_subformulas_in_order():
     assert n[2] == 0  # no ion of this formula weighs 20
 
 
+def test_inverse_and_writer_share_the_formula_annotation_window():
+    formula = formula_counts(["C10H22"])[0].astype(np.int64)
+    low, high = formula_counts(["C3H6", "C10H20"]) @ ELEMENT_MASSES + PROTON[0]
+    mz = np.array([low + 0.0015, low + 0.0025, high + 0.0025])
+    # The low ion uses the 2 mDa floor. At the higher ion, 20 ppm exceeds 2.5 mDa.
+    matched = [True, False, True]
+    inverse = np.zeros((len(mz), N_ANN), np.int16)
+    annotate_inverse(formula, mz, PROTON, inverse)
+    _, _, _, n = annotate(formula, mz, PROTON)
+    assert inverse[:, A_MATCHED].astype(bool).tolist() == matched
+    assert (n > 0).tolist() == matched
+
+
 def test_annotation_keeps_the_carrier_ion_apart():
     formula = formula_counts(["C6H12O6"])[0]
     sodium = ion_deltas(1, float(ELEMENT_MASSES[ELEMENT_INDEX["Na"]]))
@@ -138,7 +160,7 @@ def test_held_out_rows_finds_tautomers_the_plain_key_misses():
     held = held.with_columns(key=pl.Series([metric_key("Oc1ccccn1")]))
     structures = pl.DataFrame({"smiles": ["O=c1cccc[nH]1", "Oc1cccnc1", "CCO", "Oc1ccccn1"],
                                "formula": ["C5H5NO", "C5H5NO", "C2H6O", "C5H5NO"]})
-    assert held_out_rows(structures, held, 2, usage.Workers()).tolist() == [True, False, False, True]
+    assert held_out_rows(structures, held, 2).tolist() == [True, False, False, True]
 
 
 # A pack on disk: 5 molecules (0-2 train, 3 an S1 query, 4 an evaluation query), spectra with 1-6 peaks.
@@ -484,8 +506,7 @@ def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
         assert not torch.allclose(model(tokens, v["formula"], other)[:bucket.queries], logits[:bucket.queries], atol=1e-4)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="CUDA must run through mlq"))])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_cached_steps_reproduce_the_teacher_forced_paths(pack, device):
     c = small_config()
     model = randomised(Writer(c, VOCAB))

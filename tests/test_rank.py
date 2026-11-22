@@ -144,15 +144,17 @@ def test_stage2_reranks_the_shortlist_above_the_rest():
     short = s1.select(shortlist(3))["rank_score"].to_numpy()
     assert short.tolist() == [True, True, True, False, False]
     out = above_stage1(s1, short, np.array([-9.0, 8, 7]), np.array([0.0, 0.5, 0.2]))
-    # Stage 2 orders the shortlist; the rest follow in stage-1 order.
+    # Stage 2 orders the shortlist, at its own values (`casmi.metric.place` reads their tolerance); the rest follow in
+    # stage-1 order.
     assert np.argsort(-out["rank_score"].to_numpy()).tolist() == [1, 2, 0, 3, 4]
+    assert out["rank_score"].to_numpy()[short].tolist() == [-9.0, 8, 7]
     assert np.argsort(-out["rank_score_non_np"].to_numpy()).tolist() == [1, 2, 0, 4, 3]
 
 
 def test_shortlist_view_scores_as_the_whole_table():
     # 60 queries of 2..60 candidates, a shortlist of MAX_RANK, some truths off it (and several per query); one stage-1
-    # score far off the shortlist sets the lift, and stage 2's scores differ below its rounding, so only the
-    # whole table's bound reproduces the ties.
+    # score far off the shortlist sets the lift, so only the whole table's bound reproduces the values below the
+    # shortlist. Stage 2's scores differ within the tie tolerance: the shortlist keeps them as they are.
     rng = np.random.default_rng(0)
     n = rng.integers(2, 61, 60)
     qid = np.repeat(np.arange(60, dtype=np.uint32), n)
@@ -174,7 +176,8 @@ def test_shortlist_view_scores_as_the_whole_table():
     part = above_stage1(view, view_short, oof, oof_non_np, bounds)
     keep = short | full["is_true"].to_numpy()
     assert part.equals(whole.filter(keep))
-    assert above_stage1(view, view_short, oof, oof_non_np)["rank_score"].n_unique() > part["rank_score"].n_unique()
+    assert (part["rank_score"].filter(pl.Series(view_short)) == pl.Series(oof)).all()
+    assert not above_stage1(view, view_short, oof, oof_non_np).equals(part)  # the view's own lift is smaller
     with pytest.raises(AssertionError, match="finite"):  # a NaN would rank a shortlisted row among the dropped ones
         above_stage1(view, view_short, np.where(np.arange(oof.size) == 0, np.nan, oof), oof_non_np, bounds)
     # Every query's RR exactly, and its rank up to MAX_RANK (beyond, the dropped rows no longer count); the
@@ -248,3 +251,11 @@ def test_ranked_folds_read_the_table_or_its_queries(tmp_path):
     pl.DataFrame({"qid": [0, 0], "fold": np.array([0, 1], dtype=np.int8)}).write_parquet(bad := tmp_path / "bad.parquet")
     with pytest.raises(ValueError, match="more than one fold"):
         ranked_folds(bad, 5)
+
+
+def test_contenders_keep_a_rival_tied_just_below_the_truth():
+    from casmi.rank import contenders
+
+    # Truth 1000: a rival 5e-3 below is within the tolerance (1e-2) and counts as tied; one 1 below does not count.
+    cands = pl.DataFrame({"qid": [0, 0, 0], "is_true": [True, False, False], "s": [1000.0, 999.995, 999.0]})
+    assert contenders(cands, ["s"])["s"].to_list() == [1000.0, 999.995]

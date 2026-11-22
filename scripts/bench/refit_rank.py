@@ -290,7 +290,7 @@ def base(data: Path, work: Path, reference: Path, out: Path, workers: int, previ
 def shared_guided_paths(data: Path):
     """Use the registered caches and catalogue from an isolated worktree."""
     from casmi.cache import CACHE
-    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, _morgan_bits_chunk
+    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, MetricKeys, _morgan_bits_chunk
     from casmi.eval import candidates
     from casmi.generate import guided, pipeline
     from casmi.structure import graph
@@ -302,7 +302,7 @@ def shared_guided_paths(data: Path):
         """The shared cache by default. A caller's own cache stands: modules first imported here bind this name, and
         they pass their cache positionally."""
         return original_graph(data / "cache" if cache is None else cache)
-    metric_keys = partial(candidates.metric_keys, cache=cache / "metric_keys_nostereo")
+    metric_keys = partial(candidates.metric_keys, store=cache / MetricKeys.NAME)
     settings = (
         (pipeline, "DB", data / "db/structures.parquet"),
         (pipeline, "EDIT_CACHE", cache / pipeline.EDIT_CACHE.name),

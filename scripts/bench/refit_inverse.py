@@ -147,8 +147,8 @@ def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
 def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.Series, heavy: set,
                    external_signatures: set, workers: int, *, ordinary_formulas: list[str] | None = None,
                    selection_owners: np.ndarray | None = None, scaffold_guard=None, prior: dict | None = None) -> dict:
-    from casmi.cache import cached_values
-    from casmi.eval.candidates import _keys
+    from casmi.chem import MetricKeys
+    from casmi.eval.candidates import metric_keys
     from casmi.inverse.exclusions import heavy_composition
     from scripts.bench.key_fill import _db, _parts, cache_root
 
@@ -208,7 +208,8 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
                                   " ORDER BY smiles").fetchnumpy()["smiles"].tolist()
             print(f"{len(missing):,} distinct candidate labels absent from the shared metric-key cache", flush=True)
             if missing:
-                fresh = cached_values(cache, missing, _keys, {"key": pl.String}, workers)
+                # The legacy parts are read as registered; keys they lack come from the shared key store beside them.
+                fresh = metric_keys(missing, workers, store=cache.parent / MetricKeys.NAME)
                 if len(fresh) != len(missing):
                     raise RuntimeError("metric key audit did not resolve every requested drawing")
                 con.register("fresh", fresh.to_arrow())

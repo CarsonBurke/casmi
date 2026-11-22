@@ -44,7 +44,7 @@ from casmi.inverse.model import (
     fingerprint_matrix,
     hidden_matrices,
 )
-from casmi.molgraph import GraphStore, encode, pack_graphs, reset_graphs
+from casmi.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_graphs
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
 from casmi.transformer import TransformerBlock
 
@@ -271,7 +271,7 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
     return shape, bufs
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 @pytest.mark.parametrize(("optimizer", "joint", "fragment_cuts", "fragment_alternatives"),
                          [("muon", False, 0, 0), ("normuon", False, 0, 0), ("normuon", True, 0, 0),
                           ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
@@ -319,7 +319,7 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
     assert all(0 <= v <= n for name, v in zip(names, totals, strict=True) if name.endswith("acc"))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 def test_dropout_masks_change_between_replays(store, deterministic):
     """Captured dropout (and library dropout) draws fresh masks on every replay: at learning rate 0 the
     same batch gives a new gradient each step with dropout, and the same gradient without."""
@@ -364,6 +364,7 @@ def test_graphs_pack_as_the_forward_model_lays_them_out(graphs):
     # 10, 4, 8, 5, 7 and 1 tokens, first-fit decreasing into two rows of 16: ethanol fits neither.
     assert fit.tolist() == [True, False, True, True, True, True]
     L = shape.graph_row_len
+    pairs = graph_pairs({k: torch.from_numpy(v[k]) for k in ("g_kind", "g_mol", "g_bond_pos", "g_bond")}).numpy()
     for r, s, ok in zip(rows, slots, fit, strict=True):
         n = int(graphs.atoms(np.array([r]))[0])
         if not ok:
@@ -374,7 +375,7 @@ def test_graphs_pack_as_the_forward_model_lays_them_out(graphs):
         assert v["g_len"][s] == 1 + n and v["g_kind"][t] == 1 and (v["g_kind"][t + 1 : t + 1 + n] == 2).all()
         assert (v["g_mol"][t : t + 1 + n] == s).all() and (v["g_tok"][s, : 1 + n] == t + np.arange(1 + n)).all()
         assert (v["g_tok"][s, 1 + n :] == t).all()
-        code = v["g_pair"][row]
+        code = pairs[row]
         if n:
             mol = Chem.MolFromSmiles(SMILES[r])
             dist = Chem.GetDistanceMatrix(mol).astype(np.int64)
@@ -522,7 +523,7 @@ def test_peak_dropout_keeps_the_base_peak_and_matches_capacity_sizes():
     assert (sizes < spectrum_sizes(spectra, ids, 32)).any()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 @pytest.mark.parametrize("fragment_cuts", [0, 2])
 def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragment_cuts):
     """`score_candidates` for the joint model (blocks of distinct molecules, per-pair annotations) gives

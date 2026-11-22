@@ -365,10 +365,12 @@ def main():
             glob = tower.fp.features(batch["fp_idx"], batch["fp_val"], batch["fp_row"], batch["mol_valid"].shape[0])
             g = tower.graph
             from casmi.forward.model import embed_sum
+            from casmi.molgraph import graph_pairs
             xg = embed_sum(batch["g_feat"].long(), g.atom_emb)
             gt = glob[batch["g_mol"].long()]
-            xg = torch.where((batch["g_kind"].long() == 1)[:, None], gt.to(xg.dtype), xg).view(*batch["g_pair"].shape[:2], -1)
-            bias = g.attention_bias(batch["g_pair"].long(), xg.dtype)
+            pair = graph_pairs(batch).long()
+            xg = torch.where((batch["g_kind"].long() == 1)[:, None], gt.to(xg.dtype), xg).view(*pair.shape[:2], -1)
+            bias = g.attention_bias(pair, xg.dtype)
             mt = batch["g_mol_tok"].long()
             mcomps = {"fp_init": glob.float()}
             atom_norm = xg.float().norm(dim=-1)[(batch["g_kind"].view(xg.shape[:2]) == 0) & (batch["g_mol"].view(xg.shape[:2]) >= 0)]

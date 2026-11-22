@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 import polars as pl
@@ -28,14 +28,15 @@ def graph_cols(smiles) -> dict[str, np.ndarray]:
 class Packed:
     """A `PackedStore`'s reads of `process_smiles` records, formulas in mass order as `pack_store` lays them out."""
 
-    def __init__(self, smiles):
+    def __init__(self, smiles, *, sort_mass=True):
         self.recs = []
         for s in smiles:
             r = process_smiles(s)
-            order = np.argsort(r.formula_mass, kind="mergesort")
-            rank = np.empty(len(order), np.int64)
-            rank[order] = np.arange(len(order))
-            r.formulas, r.formula_mass, r.frag_formula = r.formulas[order], r.formula_mass[order], rank[r.frag_formula]
+            if sort_mass:
+                order = np.argsort(r.formula_mass, kind="mergesort")
+                rank = np.empty(len(order), np.int64)
+                rank[order] = np.arange(len(order))
+                r.formulas, r.formula_mass, r.frag_formula = r.formulas[order], r.formula_mass[order], rank[r.frag_formula]
             self.recs.append(r)
         self.status = np.array([r.status for r in self.recs])
 
@@ -58,14 +59,19 @@ def test_graph_record_is_the_packed_record(max_frags):
     """A record made from the drawn graph is field for field the one a packed store of the same SMILES gives,
     capped or not (so F reads a table's structures as it read its training structures)."""
     recs, packed = fread.GraphRecords(graph_cols(SMILES)), Packed(SMILES)
+    registered = fread.RegisteredRecords(Packed(SMILES[::-1], sort_mass=False),
+                                         {i: len(SMILES) - 1 - i for i in range(len(SMILES))})
     for i in range(len(SMILES)):
         a, b = fdata.record(recs, i, max_frags), fdata.record(packed, i, max_frags)
+        c = fdata.record(registered, i, max_frags)
         assert (a is None) == (b is None)
+        assert (b is None) == (c is None)
         if a is None:
             continue
         for name in a.__dataclass_fields__:
             x, y = getattr(a, name), getattr(b, name)
             assert np.array_equal(np.asarray(x), np.asarray(y)), (SMILES[i], name)
+            assert np.array_equal(np.asarray(y), np.asarray(getattr(c, name))), (SMILES[i], name)
 
 
 def test_graph_support():
@@ -84,6 +90,19 @@ def test_chunks_cover_each_instance_once_in_its_bucket():
     n_atoms = np.diff(cols["atom_off"])
     assert all(k == fdata.bucket_of(int(n_atoms[r])) for k, inst in out for r in rows[inst])
     assert len({k for k, _ in out}) > 1
+
+
+def test_wide_wire_batch_preserves_peak_axis_and_output_slots():
+    native = fdata.SHAPES[0]
+    wide = replace(native, peaks=512, edges=4 * native.edges)
+    batch = fdata.Batch.empty(wide, wire=True)
+
+    output = fread.Stream._out(batch, [8, 3], shapes=(wide,))
+
+    assert int(output["bucket"]) == 0
+    view = fdata.wire_of(wide).views(output["buf"])
+    assert view["peak_w"].shape == (wide.spectra, 512)
+    assert view["slot"][:3].tolist() == [8, 3, -1]
 
 
 def test_row_scores_sum_own_spectra_and_null_the_unread():
@@ -234,6 +253,19 @@ def test_shared_jobs_keep_order_and_slot_dtype():
         actual_bucket, actual_slots = shared[i]
         assert actual_bucket == bucket
         np.testing.assert_array_equal(actual_slots, slots, strict=True)
+
+
+def test_coalesced_jobs_preserve_shapes_slots_and_worker_supply():
+    from casmi.one.fread_runtime import coalesce_jobs
+
+    tiny = [(1, np.array([i], dtype=np.int32)) for i in range(7)]
+    dense = [(0, np.array([i], dtype=np.int32)) for i in range(7, 41)]
+    last = [(1, np.array([41], dtype=np.int32))]
+    result = coalesce_jobs(tiny + dense + last, workers=4)
+    assert [bucket for bucket, _ in result] == [1] * 7 + [0] * 9 + [1]
+    slots = np.concatenate([slot for _, slot in result])
+    np.testing.assert_array_equal(slots, np.arange(42, dtype=np.int32), strict=True)
+    assert max(len(slot) for _, slot in result) == 4
 
 
 def test_fixed_lookup_padding_keeps_active_acquisitions(monkeypatch):

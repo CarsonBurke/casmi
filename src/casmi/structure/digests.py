@@ -4,7 +4,8 @@ store by structure id.
 Input is a drawn graph as arrays: per atom its element index, total hydrogens and formal charge, per bond its two
 atoms and type 1-4 (`casmi.structure.graph`'s records and the pack's both hold these). For a graph,
 `batch_digests` gives what `casmi.generate.products` derives through RDKit:
-  skeleton  `skeleton_of`: the certificate digest of the heavy atoms (by atomic number) and their bonds
+  skeleton  `skeleton_of`: the certificate digest of the heavy atoms (by atomic number) and their bonds, bonds to
+            a metal cut
   identity  `digests(...)[0]` of the drawing with stereo and hydrogen atoms of its own removed (as
             `database_identities` reads it): the certificate digest of atoms labelled by `atom_label` and bonds
             by type, each hydrogen atom folded into its heavy neighbour's count
@@ -51,9 +52,9 @@ from numba import njit, prange
 from rdkit import Chem, RDLogger
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.structure import certify
-from casmi.structure.certify import BOND_LABELS, SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
-from casmi.structure.skeleton import SKELETON, check_skeleton, elementgraph_hash, skeleton_digest, skeleton_of
+from casmi.structure import certify, inchi
+from casmi.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
+from casmi.structure.skeleton import SKELETON, elementgraph_hash, skeleton_digest, skeleton_of
 
 ATOMIC_NUMBER = np.array([Chem.GetPeriodicTable().GetAtomicNumber(e) for e in ELEMENTS], np.int64)
 H = ELEMENT_INDEX["H"]
@@ -110,8 +111,7 @@ def row_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, 
         if i >= 0 and j >= 0:
             pair[e, 0], pair[e, 1], order[e] = i, j, kind[b]
             e += 1
-    off, nbr, lab = csr_of(k, pair, np.full(heavy, SKELETON_BOND, np.int64))
-    cert = certificate(z, off, nbr, lab, SKELETON_RADIX)
+    cert = skeleton_certificate(z, pair)
     skeleton = digest(cert) if len(cert) else np.uint64(0)
     if len(cert) == 0 and k > 0:
         flags |= SKELETON_REFUSED
@@ -208,12 +208,13 @@ TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}  # SMILES text of a graph t
 
 
 def _code_digest() -> str:
-    """Identity of the digests: the kernel's, the fallback's and the certificate's code."""
+    """Identity of the digests: the kernel's, the fallback's and the certificate's code, and which bonds they cut
+    (`casmi.structure.inchi`)."""
     from casmi.generate.products import _smiles_digest, graph_arrays
     from casmi.molstore import _without_docstrings
 
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x))))
-            for x in (certify, row_digests, rdkit_digests, _refused_skeleton, _refused_identity, skeleton_of, skeleton_digest, elementgraph_hash,
+            for x in (certify, inchi, row_digests, rdkit_digests, _refused_skeleton, _refused_identity, skeleton_of, skeleton_digest, elementgraph_hash,
                       graph_arrays, _smiles_digest)]
     return hashlib.sha1("\n".join([*code, repr(ELEMENTS)]).encode()).hexdigest()[:12]
 
@@ -271,6 +272,15 @@ class DigestStore:
     def route(self) -> np.ndarray:
         return self._array("route")
 
+    def check(self) -> None:
+        """Raises unless every row's skeleton is of `SKELETON`. Stricter than `check_skeleton`'s `SAME_AS`: a
+        certificate-v1 digest store differs from v2 at the rows with a bond to a metal (1 of the 102.4M rows of
+        `digests_910c9be1810a`, an undrawn organotin), which `scripts/cpufast/skeleton_v2.py` re-digests into the
+        v2 store."""
+        if self.meta.get("skeleton") != SKELETON:
+            raise ValueError(f"{self.root} holds skeletons of definition {self.meta.get('skeleton')!r}, not "
+                             f"{SKELETON!r}: carry it over with scripts/cpufast/skeleton_v2.py or rebuild it")
+
     def _append(self, arrays: dict[str, np.ndarray], report: dict, **meta) -> None:
         """Commit `arrays` as the next ids (the caller holds the lock): bytes past the committed rows (an append
         that died before its commit) are cut first."""
@@ -305,7 +315,7 @@ class DigestStore:
             lo, total = len(self), len(graphs)
             hi = total if upto is None else min(int(upto), total)
             if lo:  # the meta's tag is every row's: rows of another definition are not extended under this one
-                check_skeleton(self.meta.get("skeleton"), self.root)
+                self.check()
             database = graphs.root / "database.json"
             if database.exists():
                 assert lo >= json.loads(database.read_text())["rows"], "the database rows go first (`build`)"
@@ -462,14 +472,14 @@ def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np
     if extend:
         rows = sids(smiles, workers)
         store = DigestStore()
-        check_skeleton(store.meta.get("skeleton"), store.root)
+        store.check()
         return np.asarray(store.skeleton[rows], np.uint64)
     from casmi.structure.graph import graph_cache
 
     store = DigestStore()
     out, have = np.zeros(len(smiles), np.uint64), np.zeros(len(smiles), bool)
     if len(store):  # an empty store (none built here) holds nothing to read
-        check_skeleton(store.meta.get("skeleton"), store.root)
+        store.check()
         series = pl.Series(smiles, dtype=pl.String)
         found = graph_cache().found(series).filter(pl.col("row") < len(store))  # rows past the store: not digested
         rows = series.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]

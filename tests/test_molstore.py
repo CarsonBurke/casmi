@@ -22,6 +22,7 @@ from casmi.molstore import (
     build_store,
     process_smiles,
     record_from_graph,
+    store_digest,
     unique_formulas,
 )
 
@@ -133,7 +134,8 @@ def test_record_from_graph_is_process_smiles():
     """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
     RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
     `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
-    assert _featuriser_digest() == "b370d7adc364", "the featuriser changed: check record_from_graph still matches"
+    assert _featuriser_digest() == "901c868be249", "the featuriser changed: check record_from_graph still matches"
+    assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
     for smiles in GRAPH_SMILES:
         mol = Chem.MolFromSmiles(smiles)
@@ -168,3 +170,34 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
     store = MolStore(cache)
     for k, smiles in enumerate(GRAPH_SMILES):
         assert _record(store, int(rows[k])) == _record(ref, k), smiles
+
+
+def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path, monkeypatch):
+    """`featurise`'s chunks, appended to a packed store (`kpack.append_records`), give the store packing
+    `process_smiles`' records byte for byte: from the drawn graphs once the graph store has its database rows, by
+    `process_smiles` before. The shared record store is neither read nor grown; the graph store keeps what it parsed."""
+    import casmi.molstore as molstore
+    from casmi.e2s.kpack import append_records, pack_store
+    from casmi.molstore import GraphRecordCache, featurise
+    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
+    from casmi.structure.graph import _graph_chunk
+
+    build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
+    ref = MolStore(tmp_path / "ref")
+    pack_store([(ref, i) for i in range(len(ref))], tmp_path / "want")
+    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    cache = GraphRecordCache(tmp_path / "records", graphs)
+    monkeypatch.setattr(molstore, "mol_cache", lambda: cache)
+    for with_graphs in (False, True):
+        if with_graphs:
+            graphs.root.mkdir(parents=True, exist_ok=True)
+            (graphs.root / "database.json").write_text("{}")
+        got = tmp_path / f"got{with_graphs}"
+        pack_store([], got)
+        rows = append_records(got, featurise(GRAPH_SMILES[:3], workers=0, chunk=2), batch=1)
+        rows = np.r_[rows, append_records(got, featurise(GRAPH_SMILES[3:], workers=2, chunk=3))]
+        assert rows.tolist() == list(range(len(GRAPH_SMILES)))
+        for f in sorted((tmp_path / "want").iterdir()):
+            assert f.read_bytes() == (got / f.name).read_bytes(), (with_graphs, f.name)
+        assert len(cache) == 0
+        assert len(graphs) == (len(GRAPH_SMILES) if with_graphs else 0)

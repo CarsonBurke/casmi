@@ -179,6 +179,39 @@ class _Status:
         return int(self.recs._rec(int(i)).status)
 
 
+class RegisteredRecords:
+    """Committed molstore records addressed by original graph SID, in F's stable mass order."""
+
+    def __init__(self, store, rows):
+        self.store, self.rows = store, rows
+        self.status = {sid: int(store.status[row]) for sid, row in rows.items()}
+        self.cached = None
+
+    def atoms(self, sid):
+        return self.store.atoms(self.rows[sid])
+
+    def bond_arrays(self, sid):
+        return self.store.bond_arrays(self.rows[sid])
+
+    def _ordered(self, sid):
+        if sid != self.cached:
+            formulas, masses = self.store.formula_table(self.rows[sid])
+            order = np.argsort(masses, kind="stable")
+            self.rank = np.empty(len(order), np.int32)
+            self.rank[order] = np.arange(len(order), dtype=np.int32)
+            self.formulas, self.masses = formulas[order], masses[order]
+            self.cached = sid
+
+    def fragments(self, sid):
+        self._ordered(sid)
+        lo, hi, cuts, bonds, formula = self.store.fragments(self.rows[sid])
+        return lo, hi, cuts, bonds, self.rank[formula]
+
+    def formula_table(self, sid):
+        self._ordered(sid)
+        return self.formulas, self.masses
+
+
 # --------------------------------------------------------------------------------------------------- prepare
 
 
@@ -198,7 +231,7 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
         from casmi.one.ftrain import HOLDOUT_V3
 
         build = json.loads((cands / "build.json").read_text())
-        if build["lists"] == "holdout":  # a hold-out read binds the hold-out F's recipe names
+        if build["lists"] in ("holdout", "proposals"):  # a hold-out read (its bucket or its proposals) binds the hold-out F's recipe names
             assert build["lists_sha256"] == HOLDOUT_V3, f"{cands} was built from lists {build['lists_sha256']}, not the bound hold-out"
         table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true", "row"])
         q = pl.read_parquet(queries).select(pl.col("qid").cast(pl.UInt32), "spec_id")
@@ -272,6 +305,8 @@ class Stream(torch.utils.data.IterableDataset):
     view_cache = 4096
     profile_batches = False
     read_ahead_fragments = True
+    # Custom streams pass their shape table to _out when emitting the wire.
+    shapes = fdata.SHAPES
 
     def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
         self.out, self.jobs, self.wire = out, jobs, wire
@@ -296,6 +331,8 @@ class Stream(torch.utils.data.IterableDataset):
         rows, specs = map(np.asarray, instance_arrays(self.out / "instances.npz", "row", "spec"))
         fragment_rows = self.out / "fragment_rows.npz"
         sid = mrow = mols = None
+        with np.load(self.out / "instances.npz") as archive:
+            registered = archive["mol_row"] if "mol_row" in archive.files else None
         if self.molstore_rows or fragment_rows.is_file():
             from casmi.molstore import MolStore, mol_cache
 
@@ -310,6 +347,11 @@ class Stream(torch.utils.data.IterableDataset):
                         raise ValueError("The fragment manifest is missing a requested graph")
         else:
             recs = GraphRecords(graph_cache().columns())
+            if registered is not None:
+                from casmi.molstore import MolStore, mol_cache
+
+                recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(
+                    rows.tolist(), registered.tolist(), strict=True)))
 
         from casmi.e2s.kpack import PackedSpectra
 
@@ -328,7 +370,7 @@ class Stream(torch.utils.data.IterableDataset):
             )
 
         for k, inst in assigned_jobs(self.jobs, self.cursor, w, workers):
-            sh = fdata.SHAPES[k]
+            sh = self.shapes[k]
             urow, first = np.unique(rows[inst], return_index=True)
             last = np.r_[first[1:], len(inst)]
             records = urow if mrow is None else mrow[np.searchsorted(sid, urow)]
@@ -357,8 +399,8 @@ class Stream(torch.utils.data.IterableDataset):
                 yield self._out(b, slots)
 
     @staticmethod
-    def _out(b: fdata.Batch, slots: list[int]) -> dict[str, np.ndarray]:
-        k = np.array(fdata.SHAPES.index(b.shape))
+    def _out(b: fdata.Batch, slots: list[int], shapes=fdata.SHAPES) -> dict[str, np.ndarray]:
+        k = np.array(shapes.index(b.shape))
         if b.wire:
             b.v["slot"][:len(slots)] = slots
             return {"buf": b.buf, "bucket": k}
@@ -515,7 +557,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
         for _, inst in jobs:
             mine[inst] = True
         planned = time.monotonic()
-        loader = iter(batch_loader(Stream(out, jobs, wire=wire), workers, optimized=frozen))
+        loader = iter(batch_loader(Stream(out, jobs, wire=wire), workers, optimized=frozen, coalesce=frozen))
         del jobs
         launched = time.monotonic()
         if frozen:

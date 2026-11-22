@@ -1,0 +1,279 @@
+"""The S2o overlay patch (`kaggle/overlay_s2o`): the frozen W1 tree's submit.py and rank.py with omni's channels
+joined before stage 2. Run in a copy of the frozen tree with the patch laid over it, as the staged overlay is."""
+
+import json
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = sys.executable
+PATCH = ROOT / "kaggle/overlay_s2o/src"
+FROZEN = ROOT / "data/kaggle/casmi-overlay-v10-guided/src"  # a worktree links data/ to the main checkout's
+
+pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overlay is not staged here")
+
+# omni's serve call as the hook runs it (`casmi.omni.serve`'s interface and refusals): spectrum 2 is not one omni
+# reads, a row whose ik14 is UNSCORED has no record.
+FAKES = {
+    "casmi/omni/serve.py": """
+import argparse, json
+from pathlib import Path
+import polars as pl
+import torch
+
+READABLE = [True, True, False]
+
+def main():
+    ap = argparse.ArgumentParser()
+    for a in ("--table", "--queries", "--spectra", "--ckpt", "--work", "--out", "--precision", "--workers"):
+        ap.add_argument(a, required=True)
+    a = ap.parse_args()
+    # Run from the copy beside the W1 tree, as real files: its file-relative data root is the run's tree.
+    here = Path(__file__)
+    assert not here.is_symlink() and here.resolve().parents[3] == Path.cwd().resolve(), here
+    assert a.precision == "fp16" and Path(a.ckpt).name == "ema.pt"
+    vocabulary = torch.load(a.ckpt, weights_only=False)["omni"]["adducts"]
+    if (Path(a.spectra) / "adducts.txt").read_text().split() != vocabulary:
+        raise ValueError(f"{a.spectra}'s adduct vocabulary is not the network's")
+    t = pl.read_parquet(a.table)
+    q = pl.read_parquet(a.queries)
+    assert set(t["qid"]) <= set(q["qid"])
+    q = q.with_columns(pl.col("spectra").list.eval(pl.element().filter(pl.element().map_elements(
+        lambda s: READABLE[s], return_dtype=pl.Boolean))))
+    t = t.join(q, on="qid", how="left", maintain_order="left")
+    ok = (pl.col("ik14") != "UNSCORED") & (pl.col("spectra").list.len() > 0)
+    read = {"score": pl.col("ik14").str.len_chars().cast(pl.Float64), "ll": pl.lit(-1.0), "r_cell": pl.lit(0.5),
+            "r_list": pl.lit(0.25), "prior": pl.lit(0.0), "spec_max": pl.lit(2.0), "spec_mean": pl.lit(1.0),
+            "spec_min": pl.lit(0.0), "n_spec": pl.col("spectra").list.len().cast(pl.UInt32)}
+    Path(a.work).mkdir(parents=True)
+    # every channel null where the row is unscored, in the table's order
+    t.select("qid", "ik14", **{k: pl.when(ok).then(v) for k, v in read.items()}).write_parquet(a.out)
+    print(json.dumps({"rows": t.height}))
+
+if __name__ == "__main__":
+    main()
+""",
+}
+ADDUCTS = "[M+H]+\n[M-H]-\n"  # the network's vocabulary and the test store's
+
+
+@pytest.fixture(scope="module")
+def tree(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("overlay")
+    shutil.copytree(FROZEN, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    for f in PATCH.rglob("*.py"):  # links (casmi/structure: this repository's modules) copied as files
+        (root / "src" / f.relative_to(PATCH)).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, root / "src" / f.relative_to(PATCH))
+    (root / "store").mkdir()
+    (root / "store/adducts.txt").write_text(ADDUCTS)
+    (root / "other_store").mkdir()
+    (root / "other_store/adducts.txt").write_text("[M+Na]+\n")
+    # The release as the kernel lays it out: its files links into a read-only input dataset.
+    dataset = tmp_path_factory.mktemp("input") / "omni"
+    for name, source in FAKES.items():
+        (dataset / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (dataset / "src" / name).write_text(textwrap.dedent(source))
+    for d in ("casmi", "casmi/omni"):
+        (dataset / "src" / d / "__init__.py").write_text("")
+    torch.save({"omni": {"adducts": ADDUCTS.split()}}, dataset / "ema.pt")
+    (dataset / "omni.json").write_text(json.dumps({"src": "src", "ckpt": "ema.pt", "precision": "fp16"}))
+    release = root / "data/models/omni"
+    for f in dataset.rglob("*"):
+        if f.is_file():
+            (release / f.relative_to(dataset)).parent.mkdir(parents=True, exist_ok=True)
+            (release / f.relative_to(dataset)).symlink_to(f)
+    return root
+
+
+def run(tree: Path, body: str) -> subprocess.CompletedProcess:
+    code = textwrap.dedent(body)
+    return subprocess.run([PY, "-c", code], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin"})
+
+
+def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
+    done = run(tree, """
+        import polars as pl
+        from pathlib import Path
+        from casmi import submit
+        from casmi.spectra import SpectrumStore
+
+        class Store:
+            path = Path("store")
+
+        # 1 of 40 rows unscored (.025, under OMNI_MAX_UNSCORED)
+        filler = [f"X{i:02d}" for i in range(37)]
+        table = pl.DataFrame({"qid": [0, 0, 1, *[1] * 37], "ik14": ["AB", "UNSCORED", "ABC", *filler],
+                              "smiles": ["C", "CC", "CCC", *["C"] * 37]}, schema_overrides={"qid": pl.UInt32})
+        # spectrum 2 is not readable: query 1 is read through spectrum 1 alone
+        queries = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 1], [1, 2]]}, schema_overrides={"qid": pl.UInt32})
+        c = submit.omni_channels(Path("data/models/omni"), table, queries, Store(), 1, Path("work/omni"))
+        joined = table.head(3).join(c, on=["qid", "ik14"], how="left").sort("qid", "ik14")
+        print(sorted(c.columns))
+        print(joined.select("ik14", "omni_total", "spec_n").rows())
+        print(c.schema["qid"], c.schema["spec_n"])
+    """)
+    assert done.returncode == 0, done.stderr
+    assert "1 of 40 rows of read queries unscored" in done.stdout
+    assert not (tree / "work/omni").exists()
+    columns, rows, dtypes = done.stdout.strip().split("\n")[-3:]
+    assert columns == str(sorted(["qid", "ik14", "omni_total", "omni_ll", "omni_r_cell", "omni_r_list",
+                                  "omni_spec_max", "omni_spec_mean", "omni_spec_min", "spec_n"]))
+    assert rows == "[('AB', 2.0, 2.0), ('UNSCORED', None, None), ('ABC', 3.0, 1.0)]"
+    assert dtypes == "UInt32 Float64"
+
+
+def test_omni_leaving_much_of_the_shortlist_unscored_fails_the_run(tree):
+    done = run(tree, """
+        import polars as pl
+        from pathlib import Path
+        from casmi import submit
+
+        class Store:
+            path = Path("store")
+
+        table = pl.DataFrame({"qid": [0, 0], "ik14": ["AB", "UNSCORED"], "smiles": ["C", "CC"]})
+        queries = pl.DataFrame({"qid": [0], "spectra": [[0]]})
+        submit.omni_channels(Path("data/models/omni"), table, queries, Store(), 1, Path("work/omni2"))
+    """)
+    assert done.returncode != 0 and "unscored" in done.stderr
+
+
+def test_omni_refusing_the_test_store_fails_the_run(tree):
+    done = run(tree, """
+        import polars as pl
+        from pathlib import Path
+        from casmi import submit
+
+        class Store:
+            path = Path("other_store")
+
+        table = pl.DataFrame({"qid": [0], "ik14": ["AB"], "smiles": ["C"]})
+        submit.omni_channels(Path("data/models/omni"), table, pl.DataFrame({"qid": [0], "spectra": [[0]]}), Store(), 1,
+                             Path("work/omni3"))
+    """)
+    assert done.returncode != 0 and "not the network's" in done.stderr
+
+
+def test_queries_without_a_readable_spectrum_are_null_by_design_but_bounded(tree):
+    body = """
+        import polars as pl
+        from pathlib import Path
+        from casmi import submit
+
+        class Store:
+            path = Path("store")
+
+        n = N  # queries 1..n read only spectrum 2, which omni cannot read
+        table = pl.DataFrame({"qid": list(range(20)), "ik14": [f"K{i}" for i in range(20)], "smiles": ["C"] * 20})
+        queries = pl.DataFrame({"qid": list(range(20)), "spectra": [[0]] + [[2]] * n + [[1]] * (19 - n)})
+        c = submit.omni_channels(Path("data/models/omni"), table, queries, Store(), 1, Path("work/omni4"))
+        print(c.filter(pl.col("omni_total").is_null()).height)
+    """
+    done = run(tree, body.replace("N  #", "1  #"))
+    assert done.returncode == 0, done.stderr
+    assert "0 of 19 rows of read queries unscored" in done.stdout and done.stdout.strip().endswith("1")
+    done = run(tree, body.replace("N  #", "3  #"))
+    assert done.returncode != 0 and "read nothing of" in done.stderr
+
+
+def test_withheld_analog_features_leave_out_only_the_candidates_own_structure(tree):
+    done = run(tree, """
+        import numpy as np
+        from casmi.analogs import FEATURES, _feature_chunk
+        from casmi.chem import pack_morgan
+
+        # Fingerprints as CSR rows of on-bit indices; rows 0-3 are candidates A-D, rows 4-6 the analogs' structures.
+        bits = [[1, 2, 3], [1, 2, 9], [5, 6], [7], [1, 2, 3], [1, 2, 9, 10], [5, 6, 11]]
+        off = np.cumsum([0, *map(len, bits)])
+        idx = np.concatenate(bits).astype(np.uint16)
+
+        class Fps:
+            def arrays(self):
+                return idx, None, off
+
+        # query 0: analogs A (sim .9), B' (.6) and C' (.5): candidate A is the top analog, B and C are not analogs;
+        # query 1: one analog, D itself, so D withheld has none.
+        qid = np.array([0, 0, 0, 1])
+        keys = np.array(["A", "B", "C", "D"])
+        a_qid, a_key, a_sim = np.array([0, 0, 0, 1]), np.array(["A", "Bx", "Cx", "D"]), np.array([.9, .6, .5, .7])
+        a_fp = pack_morgan(idx, off, np.array([4, 5, 6, 3]))
+        rows = np.arange(4)
+        plain = _feature_chunk(qid, Fps(), rows, a_qid, a_fp, a_sim)
+        both = _feature_chunk(qid, Fps(), rows, a_qid, a_fp, a_sim, keys=keys, a_key=a_key)
+        n = len(FEATURES)
+        assert np.array_equal(both[:, :n], plain, equal_nan=True)  # ana_* are the frozen ones
+        assert np.array_equal(both[1:3, n:], plain[1:3], equal_nan=True)  # not an analog: nothing withheld
+        # A against B' and C' alone: Tanimoto .4 (2 bits of 5) and 0, sims .6 and .5
+        w = np.array([.6, .5]) ** 4 / (np.array([.6, .5]) ** 4).sum()
+        np.testing.assert_allclose(both[0, n:], [.4 * .6, .4 * w[0], .4, .4, .9], rtol=1e-6)
+        assert np.isnan(both[3, n:n + 4]).all() and both[3, n + 4] == np.float32(.7)
+        assert plain[0, 0] == np.float32(.9) and plain[3, 0] == np.float32(.7)  # each its own top analog, unwithheld
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_own_keys_key_exactly_the_rows_that_share_a_key_with_an_analog(tree):
+    """The text gate is main's (`casmi.structure.composition`): a ring closure across a dot is a bond (`C1.C1` is
+    ethane, the old tokenizer's miss), an unknown composition or ring count matches any, a salt meets its
+    metal-bonded drawing, and the result is keying every row then keeping those an analog of the query shares."""
+    done = run(tree, """
+        import polars as pl
+        from casmi.analogs import own_keys
+        from casmi.chem import own_key
+
+        rows = pl.DataFrame({"qid": [0, 0, 0, 0, 1, 1, 1], "smiles": [
+            "C1.C1", "CCO", "OC(=O)C", "[Na+].[O-]C(=O)C", "CC(=O)O[Na]", "c1ccccc1", "C[C@H](N)C(=O)O"]})
+        analogs = pl.DataFrame({"qid": [0, 0, 1, 1], "smiles": ["CC", "CC(=O)O", "CC(=O)[O-].[Na+]", "CC(N)C(=O)O"]})
+        got = own_keys(rows["qid"], rows["smiles"], analogs["qid"], analogs["smiles"], 1)
+        theirs = {(q, own_key(s)) for q, s in analogs.iter_rows()}
+        want = [own_key(s) if (q, own_key(s)) in theirs else None for q, s in rows.iter_rows()]
+        assert want[0] == own_key("CC") and want[1] is None and want[5] is None and want[6] is not None, want
+        assert list(got) == want, (list(got), want)
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_rank_features_derive_the_omni_features_s2o_reads(tree):
+    done = run(tree, """
+        import polars as pl
+        from casmi import rank
+
+        cands = pl.DataFrame({"qid": [0, 0, 0], "ik14": ["A", "B", "C"], "formula": ["C2", "C2", "C3"],
+                              "mono": [30.0, 30.0, 42.0], "query_mass": [30.0, 30.0, 30.0],
+                              "pc_literature": [1, 2, 3], "pc_patents": [0] * 3, "pc_synonyms": [1] * 3,
+                              "pc_n_cids": [1] * 3, "coconut_organisms": [0] * 3, "lotus_organisms": [0] * 3,
+                              "in_pubchem": [True] * 3, "in_coconut": [False] * 3, "in_lotus": [False] * 3,
+                              "in_library": [False] * 3, "omni_total": [1.0, 3.0, None], "spec_n": [2.0, 2.0, 2.0]})
+        x, names = rank.features(cands)
+        omni = [n for n in names if n.startswith("omni_total")]
+        print(omni)
+        print(x["omni_total_gap"].to_list(), x["omni_total_fgap"].to_list(), x["spec_n"].to_list())
+    """)
+    assert done.returncode == 0, done.stderr
+    omni, values = done.stdout.strip().split("\n")
+    assert omni == str(["omni_total", "omni_total_gap", "omni_total_pct", "omni_total_fgap", "omni_total_fmax_gap",
+                        "omni_total_fmean"])
+    assert values == "[-2.0, 0.0, None] [-2.0, 0.0, None] [2.0, 2.0, 2.0]"
+
+
+def test_without_an_omni_release_stage_2_is_the_frozen_one(tree):
+    done = run(tree, """
+        import inspect
+        from casmi import submit
+        print(inspect.signature(submit.rerank).parameters["omni"].default)
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "None"
+    frozen = (FROZEN / "casmi/submit.py").read_text()
+    assert "args.omni if args.omni.exists() else None" not in frozen
