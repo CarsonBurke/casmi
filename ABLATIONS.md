@@ -30744,6 +30744,48 @@ If prediction 1 fails, the CUDA learner is a different model, and the lab stays 
     check becomes the diff distribution against the control's, plus per-query rank agreement.
   - Servecut doesn't merge until then.
 
+### 2026-11-22 · kaggle: the e-m1:mk@300 release on the lean path, and its token probe · registered before the e2e runs
+
+The lead's decisions (b7278aa6): rerun the mirror e2e on the lean path. If it passes and the T4 probe kernel is clean,
+submit e-m1:mk@300. The token probe comes next.
+
+**What changed since 22848/22920** (65138892):
+- **Overlay `casmi-overlay-s2o-nbl-mk-em1`.** It holds S2o-nbL-mk's e-m1 boosters at 300 rounds
+  (data/models/ranker_s2o_nbl_mk_em1_r300) on the frozen v10-guided W1 copy, with omni at 94d89b8e. It also carries
+  astra's prebuilt signed entropy reference (2.0 GB), so the kernel mounts the analog index instead of building it.
+  - The reference was pinned to the frozen analogs.py. The served file is S2o's patch, which changes only the
+    feature side (`_feature_chunk`, `analog_features` and new helpers).
+  - The binding now checks the served file: `search_equivalent` holds when no search-side definition, import or
+    other top-level statement changed and nothing was rebound. The header records which definitions differ.
+- **Stage predict.** `rank.predict` scores whole-query chunks of 2^19 rows. A 400-query Kaggle pool's stage-1
+  feature frame and float matrix (about 2 × 3.1 GB) become a chunk's.
+  - It is exact: every feature is row-wise or per query/formula. The test checks chunk sizes 1-333 against the
+    whole table, bit for bit.
+  - The test caught a crash that would have been the first one on Kaggle: `Series.rle()` has no `.height`.
+- **sm_75.** All 406 Inductor kernels and 412 configs that a 2.14 omni serve generated compile for sm_75 (no bf16).
+  That includes the three split-scan, no-x-dim cumsums, the class 2.10 failed on (`scripts/kaggle/sm75_compile.py`,
+  52 s, 0.51 GB). What Inductor writes on a 40-SM T4 is still the T4 probe kernel's to show.
+
+**e2e (registered before it runs).**
+- Setup: the mirror venv, 16 molecules, cold caches, 4 workers, under gpuscope at pri 2.
+- Mounts: em1 overlay, assets, writer c2-slotfill, qualification, casmi-torch.
+- Pass criteria, each required:
+  - the submission is written;
+  - the run mounts the reference: no analog-index build line, and `index_ready` passes on the mounted index;
+  - omni serve compiles and joins its channels under 2.14.1+cu130;
+  - the S2o-nbL-mk rerank, the writer's slot_fill and the qualification all run.
+- Predictions:
+  - it passes;
+  - the total is under 25 minutes;
+  - host anon peak under 10 GB (22848 reached 16 GB at 8 workers while building the index);
+  - VRAM under 10 GiB, mean power under 150 W.
+- It can't fill the card: a 16-molecule gate is short CPU stages with GPU bursts, and the scale run is Kaggle's.
+- What it can't show: full-scale memory and time (400 queries), and the T4's own codegen.
+
+**Release (if the e2e passes and the T4 probe is clean).**
+- Kernel `marvintmb/casmi-w1-writer` with the em1 overlay in place of casmi-overlay-s2o-nbl.
+- Board forecast (lead): **.518 [.503, .535]**, written into the submission description. The score is read against it.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
