@@ -316,6 +316,10 @@ class Arm:
     constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
     fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
     device: str = "cpu"  # "cuda": LightGBM's CUDA learner (`CUDA_WHEEL`); its arms are named g-* (`ARMS`)
+    # "gbdt" (LightGBM, `rounds` boosting rounds) or "set" (`setrank`: the listwise set transformer on the GPU, `net`
+    # overriding `setrank.Net`'s fields; its ladder is in epochs; its arms are named n-*)
+    learner: str = "gbdt"
+    net: dict = field(default_factory=dict)
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -409,6 +413,9 @@ ARMS |= {
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
+# The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
+ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"seed": s})
+         for s in (1, 2, 3)}
 # The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
@@ -419,7 +426,8 @@ ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
          # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
          "e-m1-addroutes": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="routes_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
-ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50)}
+ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}  # c: after the
+# learner split (fit_gbdt), against a
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
@@ -462,6 +470,12 @@ ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, devi
 # g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
 ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
          "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
+
+# The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
+# against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
+# (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
+ARMS |= {"n-m1": Arm(folds="family", pools=E180, wscale="mean1", learner="set"),
+         "n-row": Arm(folds="family", pools=E180, wscale="mean1", learner="set", net={"layers": 0})}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
@@ -553,15 +567,102 @@ def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_na
 CUDA_ROUND_S, CUDA_FOLD_S, E180_ROWS, HOST_S = 0.027, 6.0, 1.5, 120.0
 
 
+# The set learner's costs per fold (`setrank`; ABLATIONS, set ranker): seconds per epoch over the fold's lists, and the
+# fold's fixed cost (encoding, compile, scoring). Predicted before the first fit; replace with the measured ones.
+SET_EPOCH_S, SET_FOLD_S = 1.5, 40.0
+
+
 def predicted_wall(arm: Arm) -> float:
-    """A CUDA fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
+    """A GPU fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
+    if arm.learner == "set":
+        import setrank
+        net = replace(setrank.Net(), **arm.net)
+        return HOST_S + FOLDS * (SET_FOLD_S + net.epochs * SET_EPOCH_S)
     rows = E180_ROWS if "e180" in arm.pools else 1.0
     return HOST_S + FOLDS * (CUDA_FOLD_S + arm.rounds * CUDA_ROUND_S * rows)
 
 
-def fit(name: str) -> None:
-    import lightgbm as lgb
+@dataclass
+class Training:
+    """An arm's training table, shared by both learners: the source matrices, per training-table row its query,
+    label and metric key, which rows train (`keep`) and which copies (`aug_keep`, over the copy rows `aug_index`),
+    per query its fold and its weights (original lists, cleared copies)."""
+    arm: Arm
+    src: Path
+    names: list[str]
+    q: pl.DataFrame
+    rows_full: pl.DataFrame
+    full_row: np.ndarray
+    fold_q: np.ndarray
+    weight_q: np.ndarray
+    weight_orig_q: np.ndarray
+    weight_copy_q: np.ndarray
+    copied_q: np.ndarray
+    qid_t: np.ndarray
+    label_t: np.ndarray
+    key_t: np.ndarray
+    keep_t: np.ndarray
+    aug_keep: np.ndarray
+    aug_index: np.ndarray
 
+    @property
+    def trained_q(self) -> np.ndarray:
+        return self.weight_q > 0
+
+    def fold_rows(self, f: int) -> tuple[np.ndarray, np.ndarray]:
+        """Fold f's training rows (training-table rows) and copies (positions in X_aug)."""
+        tr = np.flatnonzero(self.keep_t & (self.fold_q[self.qid_t] != f))
+        ag = np.flatnonzero(self.aug_keep & (self.fold_q[self.qid_t[self.aug_index]] != f))
+        return tr, ag
+
+    def x_train(self) -> np.ndarray:
+        return np.load(self.src / "X_train.npy", mmap_mode="r")
+
+    def x_aug(self) -> np.ndarray:
+        return np.load(self.src / "X_aug.npy", mmap_mode="r")
+
+    def x_full(self) -> np.ndarray:
+        return np.load(self.src / "X_full.npy", mmap_mode="r")
+
+    def ladder(self) -> list[int]:
+        """The rungs at which out-of-fold scores are kept: boosting rounds, or the set learner's epochs."""
+        if self.arm.learner == "set":
+            import setrank
+            last, grid = replace(setrank.Net(), **self.arm.net).epochs, setrank.LADDER
+        else:
+            last, grid = self.arm.rounds, LADDER
+        return [k for k in grid if k < last] + [last]
+
+
+def training(arm: Arm) -> Training:
+    q = pl.read_parquet(LAB / "queries.parquet")
+    rows_full = pl.read_parquet(LAB / "rows_full.parquet")
+    rt = pl.read_parquet(LAB / "rows_train.parquet")
+    src = LAB if arm.variant is None else VARIANTS / arm.variant
+    names = json.loads((src / "prep.json").read_text())["names"]
+    fold_q = arm_folds(q, arm)
+    w = arm_weights(q, arm)
+    weight_q = np.zeros(q.height)
+    weight_q[list(w)] = list(w.values())
+    trained_q = weight_q > 0
+    if arm.wscale == "mean1":
+        weight_q *= trained_q.sum() / weight_q.sum()
+    copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
+    weight_copy_q = arm.non_np_share * weight_q
+    weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
+    if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
+        weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
+    full_row = rt["full_row"].to_numpy()
+    qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
+    aug_t = rt["aug"].to_numpy()
+    keep_t = trained_q[qid_t]
+    return Training(arm, src, names, q, rows_full, full_row, fold_q, weight_q, weight_orig_q, weight_copy_q,
+                    copied_q, qid_t, rows_full["is_true"].to_numpy()[full_row].astype(np.int32),
+                    rows_full["mkey"].to_numpy()[full_row], keep_t, keep_t[aug_t] & copied_q[qid_t[aug_t]],
+                    np.flatnonzero(aug_t))
+
+
+def fit(name: str) -> None:
     arm = arm_of(name)
     out = LAB / "arms" / name
     if (out / "oof.npy").exists():
@@ -570,141 +671,183 @@ def fit(name: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     with usage.Scope(whole=True) as scope:
-        q = pl.read_parquet(LAB / "queries.parquet")
-        rows_full = pl.read_parquet(LAB / "rows_full.parquet")
-        rt = pl.read_parquet(LAB / "rows_train.parquet")
-        src = LAB if arm.variant is None else VARIANTS / arm.variant
-        names = json.loads((src / "prep.json").read_text())["names"]
-        fold_q = arm_folds(q, arm)
-        w = arm_weights(q, arm)
-        weight_q = np.zeros(q.height)
-        weight_q[list(w)] = list(w.values())
-        trained_q = weight_q > 0
-        if arm.wscale == "mean1":
-            weight_q *= trained_q.sum() / weight_q.sum()
-        copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
-        weight_copy_q = arm.non_np_share * weight_q
-        weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
-        if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
-            weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
-
-        full_row = rt["full_row"].to_numpy()
-        qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)
-        label_t = rows_full["is_true"].to_numpy()[full_row].astype(np.int32)
-        key_t = rows_full["mkey"].to_numpy()[full_row]
-        aug_t = rt["aug"].to_numpy()
-        keep_t = trained_q[qid_t]
-        aug_keep = keep_t[aug_t] & copied_q[qid_t[aug_t]]
-        X_train = np.load(src / "X_train.npy", mmap_mode="r")
-        X_aug = np.load(src / "X_aug.npy", mmap_mode="r")
-        aug_index = np.flatnonzero(aug_t)  # training-table rows of the copies, in order
-
-        params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
-        if arm.device == "cuda":
-            # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
-            # drop them silently). Folds train one after another, each on THREADS host threads.
-            assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
-            assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
-            params |= {"device_type": "cuda", "num_threads": THREADS}
-        custom = arm.objective != "lambdarank"
-        if custom:
-            params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
-            params |= {"objective": "none", "metric": "None"}
-            # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
-            # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
-            import numba
-            numba.set_num_threads(THREADS - FOLDS + 1)
-
-        view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
-        prep_sha = hashlib.sha256((src / "prep.json").read_bytes()).hexdigest()
-
-        def dataset(f: int):
-            tr = np.flatnonzero(keep_t & (fold_q[qid_t] != f))
-            ag = np.flatnonzero(aug_keep & (fold_q[qid_t[aug_index]] != f))
-            qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
-            label = np.concatenate([label_t[tr], label_t[aug_index[ag]]])
-            weight = np.concatenate([weight_orig_q[qid_t[tr]], weight_copy_q[qid_t[aug_index[ag]]]])
-            keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
-            assert (np.diff(qids) >= 0).all()
-            path = binned(prep_sha, tr, ag, arm.features, view_names, params)
-            if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
-                x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
-                cpu = {k: v for k, v in params.items() if k != "device_type"}
-                ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(f".{os.getpid()}.tmp")
-                ds.save_binary(str(tmp))
-                tmp.rename(path)
-                del ds, x
-            # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
-            # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
-            # run, prof/profile_cuda.json), so one path for all.
-            ds = lgb.Dataset(str(path), params=params).construct()
-            assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
-            ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
-            meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
-            return ds, meta
-
-        built = [dataset(f) for f in range(FOLDS)]  # sequential: one fold's raw rows at a time
-        print(f"{name}: datasets built in {time.time() - t0:.0f}s", flush=True)
-
-        # Boosters are created one at a time: concurrent LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in
-        # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
-        # parallel, one thread each; update() is a ctypes call, which releases the GIL.
-        boosters, fobjs = [], []
-        for ds, meta in built:
-            boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
-            fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
-
-        def train(f: int):
-            for _ in range(arm.rounds):
-                boosters[f].update(fobj=fobjs[f])
-            boosters[f].save_model(str(out / f"fold{f}.txt"))
-            print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
-
-        if arm.device == "cuda":
-            for f in range(FOLDS):
-                train(f)
-        else:
-            with ThreadPoolExecutor(FOLDS) as pool:
-                list(pool.map(train, range(FOLDS)))
-        built.clear()
-
-        # OOF scores at every round of the ladder up to arm.rounds, by increments (one full prediction in total).
-        ladder = [k for k in LADDER if k <= arm.rounds]
-        if arm.rounds not in ladder:
-            ladder.append(arm.rounds)
-        X_full = np.load(src / "X_full.npy", mmap_mode="r")
-        qid_f = rows_full["qid"].to_numpy()
-        fold_f = fold_q[qid_f]
-        oof = np.zeros((len(ladder), len(qid_f)), np.float32)
-        acc = np.zeros(len(qid_f))
-        for start in range(0, len(qid_f), 1 << 18):
-            sl = slice(start, min(start + (1 << 18), len(qid_f)))
-            x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
-            for f in range(FOLDS):
-                sel = np.flatnonzero(fold_f[sl] == f)
-                if not len(sel):
-                    continue
-                prev, s = 0, np.zeros(len(sel))
-                for j, k in enumerate(ladder):
-                    s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
-                                             raw_score=True, num_threads=THREADS)
-                    oof[j, start + sel] = s
-                    prev = k
-        del acc
+        t = training(arm)
+        ladder = t.ladder()
+        oof, learner = (fit_set if arm.learner == "set" else fit_gbdt)(name, t, out, ladder, t0)
     np.save(out / "oof.npy", oof)
+    q, fold_q, trained_q, weight_q = t.q, t.fold_q, t.trained_q, t.weight_q
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
-           "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
-           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
-           "lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
-           "variant_inputs": json.loads((src / "prep.json").read_text()).get("inputs", {}),
+           "copies": int(t.copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
+           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0, **learner,
+           "variant_inputs": json.loads((t.src / "prep.json").read_text()).get("inputs", {}),
            "folds_sha256": hashlib.sha256(fold_q.astype(np.int8).tobytes()).hexdigest(),
            "trained_per_fold": {p: np.bincount(fold_q[trained_q & (q["pool"] == p).to_numpy()], minlength=FOLDS).tolist()
                                 for p in arm.pools},
            "usage": scope.report()}
     (out / "fit.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
     print(json.dumps(rec, default=str), flush=True)
+
+
+def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
+    """LightGBM boosters per fold (saved as fold<f>.txt) and their out-of-fold scores at every rung of `ladder`."""
+    import lightgbm as lgb
+
+    arm, names = t.arm, t.names
+    params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
+    if arm.device == "cuda":
+        # The CUDA learner has no monotone constraints (only the CPU serial learner implements them; it would
+        # drop them silently). Folds train one after another, each on THREADS host threads.
+        assert not any(constraints(names, arm.constrain).get("monotone_constraints", [])), f"{name}: monotone on cuda"
+        assert lightgbm_build() == CUDA_WHEEL.as_uri(), f"{name}: needs the CUDA build (`uv run --with {CUDA_WHEEL}`)"
+        params |= {"device_type": "cuda", "num_threads": THREADS}
+    custom = arm.objective != "lambdarank"
+    if custom:
+        params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
+        params |= {"objective": "none", "metric": "None"}
+        # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
+        # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
+        import numba
+        numba.set_num_threads(THREADS - FOLDS + 1)
+
+    view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
+    prep_sha = hashlib.sha256((t.src / "prep.json").read_bytes()).hexdigest()
+    X_train, X_aug = t.x_train(), t.x_aug()
+    qid_t, aug_index = t.qid_t, t.aug_index
+
+    def dataset(f: int):
+        tr, ag = t.fold_rows(f)
+        qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
+        label = np.concatenate([t.label_t[tr], t.label_t[aug_index[ag]]])
+        weight = np.concatenate([t.weight_orig_q[qid_t[tr]], t.weight_copy_q[qid_t[aug_index[ag]]]])
+        keys = np.concatenate([t.key_t[tr], t.key_t[aug_index[ag]]])
+        assert (np.diff(qids) >= 0).all()
+        path = binned(prep_sha, tr, ag, arm.features, view_names, params)
+        if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
+            x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
+            cpu = {k: v for k, v in params.items() if k != "device_type"}
+            ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            ds.save_binary(str(tmp))
+            tmp.rename(path)
+            del ds, x
+        # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
+        # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
+        # run, prof/profile_cuda.json), so one path for all.
+        ds = lgb.Dataset(str(path), params=params).construct()
+        assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
+        ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
+        meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
+        return ds, meta
+
+    built = [dataset(f) for f in range(FOLDS)]  # sequential: one fold's raw rows at a time
+    print(f"{name}: datasets built in {time.time() - t0:.0f}s", flush=True)
+
+    # Boosters are created one at a time: concurrent LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in
+    # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
+    # parallel, one thread each; update() is a ctypes call, which releases the GIL.
+    boosters, fobjs = [], []
+    for ds, meta in built:
+        boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
+        fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
+
+    def train(f: int):
+        for _ in range(arm.rounds):
+            boosters[f].update(fobj=fobjs[f])
+        boosters[f].save_model(str(out / f"fold{f}.txt"))
+        print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
+
+    if arm.device == "cuda":
+        for f in range(FOLDS):
+            train(f)
+    else:
+        with ThreadPoolExecutor(FOLDS) as pool:
+            list(pool.map(train, range(FOLDS)))
+    built.clear()
+
+    # OOF scores at every round of the ladder, by increments (one full prediction in total).
+    X_full = t.x_full()
+    qid_f = t.rows_full["qid"].to_numpy()
+    fold_f = t.fold_q[qid_f]
+    oof = np.zeros((len(ladder), len(qid_f)), np.float32)
+    for start in range(0, len(qid_f), 1 << 18):
+        sl = slice(start, min(start + (1 << 18), len(qid_f)))
+        x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
+        for f in range(FOLDS):
+            sel = np.flatnonzero(fold_f[sl] == f)
+            if not len(sel):
+                continue
+            prev, s = 0, np.zeros(len(sel))
+            for j, k in enumerate(ladder):
+                s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
+                                         raw_score=True, num_threads=THREADS)
+                oof[j, start + sel] = s
+                prev = k
+    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device}}
+
+
+def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
+    """The set ranker (`setrank`) per fold, on the GPU: trained on the fold's training lists and copies (the GBDT
+    arms' rows, labels and weights), scoring the held-out fold's full lists at every epoch of `ladder`; each fold's
+    model saved as fold<f>.pt."""
+    import setrank
+    import torch
+
+    arm = t.arm
+    net = replace(setrank.Net(), **arm.net)
+    dev = torch.device("cuda")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    view = functools.partial(feature_view, names=t.names, view=arm.features)
+    X_train, X_aug, X_full = t.x_train(), t.x_aug(), t.x_full()
+    formula_full = t.rows_full["formula"].to_numpy()
+    formula_t = formula_full[t.full_row]
+    key_full = t.rows_full["mkey"].to_numpy()
+    qid_f = t.rows_full["qid"].to_numpy().astype(np.int64)
+    label_f = t.rows_full["is_true"].to_numpy()
+    fold_f = t.fold_q[qid_f]
+    qid_t, aug_index = t.qid_t, t.aug_index
+    oof = np.full((len(ladder), len(qid_f)), np.nan, np.float32)
+    rng = np.random.default_rng(net.seed)
+    log: dict = {"net": asdict(net), "folds": []}
+
+    def rows_of(x, idx: np.ndarray) -> np.ndarray:  # in chunks, so no fold's rows are ever materialised whole
+        for s in range(0, len(idx), 1 << 17):
+            yield view(np.asarray(x[idx[s:s + (1 << 17)]]))[0]
+
+    for f in range(FOLDS):
+        tf = time.time()
+        tr, ag = t.fold_rows(f)
+        sample = rng.choice(len(tr) + len(ag), size=min(1 << 18, len(tr) + len(ag)), replace=False)
+        sample.sort()
+        xs = np.concatenate([view(np.asarray(X_train[tr[sample[sample < len(tr)]]]))[0],
+                             view(np.asarray(X_aug[ag[sample[sample >= len(tr)] - len(tr)]]))[0]])
+        enc = setrank.Encoder(torch.from_numpy(xs).to(dev), net.quantiles)
+        del xs
+        u_train = torch.cat([setrank.encode_rows(enc, c, dev) for src_x, idx in ((X_train, tr), (X_aug, ag))
+                             for c in rows_of(src_x, idx)])
+        lists = setrank.build_lists(
+            np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID]),
+            np.concatenate([formula_t[tr], formula_t[aug_index[ag]]]),
+            np.concatenate([t.key_t[tr], t.key_t[aug_index[ag]]]),
+            np.concatenate([t.label_t[tr], t.label_t[aug_index[ag]]]),
+            np.concatenate([t.weight_orig_q[qid_t[tr]], t.weight_copy_q[qid_t[aug_index[ag]]]]), dev)
+        held = np.flatnonzero(fold_f == f)
+        u_score = torch.cat([setrank.encode_rows(enc, c, dev) for c in rows_of(X_full, held)])
+        score = setrank.build_lists(qid_f[held], formula_full[held], key_full[held], label_f[held],
+                                    np.ones(len(held)), dev)
+        s, model = setrank.train_fold(net, u_train, lists, u_score, score, ladder,
+                                      progress=lambda m: print(f"{name}: fold {f} {m}", flush=True))
+        torch.save({"state": model.state_dict(), "edges": enc.edges.cpu(), "net": asdict(net)}, out / f"fold{f}.pt")
+        slots = score.index.cpu().numpy()
+        on = slots >= 0
+        oof[:, held[slots[on]]] = s[:, on]
+        log["folds"].append({"lists": len(lists), "score_lists": len(score), "wall_s": time.time() - tf,
+                             "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2 ** 30})
+        del u_train, u_score, lists, score, model
+        torch.cuda.empty_cache()
+    assert not np.isnan(oof).any(), "every shortlist row is scored by its held-out fold"
+    log["torch"] = torch.__version__
+    return oof, {"set": log}
 
 
 # ---------------------------------------------------------------------------------------------------- reads
@@ -905,11 +1048,13 @@ TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
 
 
-def device_of(spec: str) -> str:
-    """The learner of the arms of `spec`; a bag mixing learners is refused. omni-full's S2o-nbL is a CPU fit."""
+def gate_of(spec: str) -> str:
+    """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: LightGBM arms the incumbent on their own
+    learner ("cpu" or "cuda"), set-ranker arms the CPU incumbent (e-inc: the recipe they must beat); a bag mixing them
+    is refused. omni-full's S2o-nbL is a CPU fit."""
     if spec == "S2o-nbL":
         return "cpu"
-    found = {arm_of(a).device for a in spec.partition("@")[0].split("&")}
+    found = {"cpu" if arm_of(a).learner == "set" else arm_of(a).device for a in spec.partition("@")[0].split("&")}
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
     return found.pop()
@@ -939,8 +1084,8 @@ def guard(res: dict) -> dict:
         arm_spec = spec.removesuffix("+2q")
         if trains_e180(arm_spec) != (kind == "gate"):
             continue  # the gate compares e180-trained arms with e-inc, the transfer read held-out arms with inc
-        if device_of(arm_spec) != device_of(res["ref"]):
-            continue  # each learner against its own incumbent
+        if gate_of(arm_spec) != gate_of(res["ref"]):
+            continue  # each LightGBM learner against its own incumbent; the set ranker against e-inc
         d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
@@ -1041,7 +1186,8 @@ def main() -> None:
             fit(a)
     elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh: mlq --time-limit)
         for name in args.arms:
-            print(arm_of(name).device, round(predicted_wall(arm_of(name))))
+            arm = arm_of(name)
+            print("cuda" if arm.learner == "set" else arm.device, round(predicted_wall(arm)))
     elif args.stage == "curve":
         c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):

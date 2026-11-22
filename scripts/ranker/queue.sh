@@ -5,7 +5,7 @@
 # - A CPU arm (5 threads, 7 GB cap) or a variant starts once the host can spare its cap and 6 GB besides (common.md
 #   host rules: MemoryMax <= MemAvailable - 6 GB) and no other CPU lab job runs (one left by a previous driver
 #   included).
-# - A CUDA arm (g-*) is an mlq job: its --time-limit is twice `lab.py plan`'s predicted wall; mlq admits it to the GPU.
+# - A GPU arm (g-*: LightGBM's CUDA learner; n-*: the set ranker) is an mlq job: its --time-limit is twice `lab.py plan`'s predicted wall; mlq admits it to the GPU.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments. A CPU queue and a CUDA queue can run side by side, one driver each.
 #   scripts/ranker/queue.sh ARM...            # these, in order
@@ -32,10 +32,10 @@ run() {
     name="variant-$2"
     wait_for 12 'ranker-[fv]*'
     scope "ranker-${name//:/_}-$$" 12 "$@" > "$LOGS/$name.log" 2>&1
-  elif [[ $1 == g-* ]]; then
+  elif [[ $1 == g-* || $1 == n-* ]]; then
     local wall
     wall=$(uv run --with "$WHEEL" python scripts/ranker/lab.py plan "$1" 2>/dev/null | awk '$1 == "cuda" {print $2}')
-    [ -n "$wall" ] || { echo "$1: not a CUDA arm"; return; }
+    [ -n "$wall" ] || { echo "$1: not a GPU arm"; return; }
     wait_for 7 'ranker-gfit-*'
     unit="ranker-gfit-${1//:/_}-$$"
     local job
