@@ -61,7 +61,7 @@ from casmi.inverse.data import (
     key_hash,
     pack_first_fit,
 )
-from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel
+from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, SpectrumEncoder
 from casmi.inverse.objectives import SUPERVISED_STATS, SIGReg, supervised_contrastive_loss
 from casmi.inverse.regularization import make_inverse_optimizers
 from casmi.molgraph import GraphStore, graph_cache
@@ -74,6 +74,7 @@ from casmi.training import (
     device_lrs,
     eligible_spectra,
     ema_decay,
+    grad_norm,
     group_by_mol,
     lr_at,
     set_lr_scale,
@@ -102,11 +103,15 @@ class InverseTrainConfig:
     optimizer: str = "normuon"  # or "muon" (casmi.training.make_optimizers)
     muon_lr: float = 0.005  # 0.02 was too high: lower validation MRR, raw weights far behind the EMA
     muon_wd: float = 0.05  # decoupled, lr-scaled (cautious for normuon)
+    # modded-nanogpt's Muon treatment of the transformer blocks (`casmi.inverse.regularization.muon_parity`): Q, K and
+    # V orthogonalised separately, and c_proj's rate twice c_fc's.
+    muon_parity: bool = False
     # Durations in epochs. ema_epochs > 0: also evaluate an exponential moving average of the weights
     # over about this many epochs; the better of the two is kept.
     ema_epochs: float = 0.5
     warmup_epochs: float = 2.0
     min_lr_frac: float = 0.05
+    max_grad_norm: float = 1.0  # the global gradient norm is clipped to this; inf: no clipping
     eval_every_epochs: float = 1.0
     # EMA-only selection: evaluate the EMA weights alone, at the ends of these whole epochs and at the last step
     # (instead of every eval_every_epochs), select among them, never cull. Empty: raw and EMA on the eval grid.
@@ -234,7 +239,8 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
                       "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "ema_eval_epochs": [], "matched_negatives": 0,
-                      "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0}
+                      "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0,
+                      "max_grad_norm": 1.0, "muon_parity": False}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
 PLACEMENT = ("spectra_on_host",)
 
@@ -259,6 +265,9 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         value = getattr(cfg, name)
         if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
             raise ValueError(f"{name} must be finite and nonnegative")
+    if not isinstance(cfg.max_grad_norm, int | float) or isinstance(cfg.max_grad_norm, bool) \
+            or not cfg.max_grad_norm > 0:
+        raise ValueError("max_grad_norm must be positive (no clipping: Infinity in a JSON config)")
     if cfg.fp_bit_dropout >= 1:
         raise ValueError("fp_bit_dropout must be less than one")
     if not isinstance(cfg.csls_topk, int) or isinstance(cfg.csls_topk, bool) or cfg.csls_topk < 0:
@@ -811,8 +820,8 @@ def load_priors(cfg: InverseTrainConfig, binding: dict, device: torch.device) ->
 
 class ContrastiveStep(GraphedStep):
     """One optimisation step on a batch buffer; after `warmup` eager steps, one CUDA graph replay.
-    Static results: `grad_norm` (before clipping), `diag` (gradient norm per entry of `diag_names`,
-    before clipping) and `totals` (the loss function's `n_stats` statistics, then steps, summed since
+    Static results: `grad_norm` (before clipping; an infinite `max_grad_norm` clips nothing), `diag` (gradient norm
+    per entry of `diag_names`, before clipping: per submodule, and of a spectrum encoder per child and layer) and `totals` (the loss function's `n_stats` statistics, then steps, summed since
     the last `totals.zero_()`)."""
 
     def __init__(self, model: InverseModel, fwd, loss_fn, opts: list[torch.optim.Optimizer], ema: EMA | None,
@@ -825,7 +834,7 @@ class ContrastiveStep(GraphedStep):
         self.params = list(model.parameters())
         device = self.params[0].device
         self.grad_norm = torch.zeros((), device=device)
-        self.grad_norms = GradNorms(model)
+        self.grad_norms = GradNorms(model, ("spec", "spec.layers") if isinstance(model.spec, SpectrumEncoder) else ())
         self.diag_names = self.grad_norms.names
         self.diag = torch.zeros(len(self.diag_names), device=device)
         self.totals = torch.zeros(n_stats + 1, device=device, dtype=torch.float64)
@@ -844,7 +853,8 @@ class ContrastiveStep(GraphedStep):
         loss.backward()
         with torch.no_grad():
             self.diag.copy_(torch.stack(self.grad_norms()))
-            self.grad_norm.copy_(torch.nn.utils.clip_grad_norm_(self.params, self.max_grad_norm, foreach=True))
+            self.grad_norm.copy_(torch.nn.utils.clip_grad_norm_(self.params, self.max_grad_norm, foreach=True)
+                                 if math.isfinite(self.max_grad_norm) else grad_norm(self.params))
             for opt in self.opts:
                 opt.step()
             if self.ema is not None:
@@ -1567,7 +1577,7 @@ def main(argv: list[str] | None = None) -> None:
             csls_alpha=cfg.csls_alpha, csls_topk=cfg.csls_topk, sigreg_weight=cfg.sigreg_weight,
             sigreg=regularizer), dynamic=False)
         names = stats_names(cross, supervised=supervised_enabled(cfg))
-    train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names),
+    train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names), cfg.max_grad_norm,
                                  prior=load_priors(cfg, binding, device))
     # A resumed session may evaluate before its three train warmups finish.
     # Keep evaluation eager until it can share the training graph's pool.

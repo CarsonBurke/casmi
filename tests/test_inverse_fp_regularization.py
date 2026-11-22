@@ -111,7 +111,8 @@ def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon
     sentinel = [object(), object()]
     seen = []
 
-    def legacy_factory(m, h, c):
+    def legacy_factory(m, h, c, lr_scale=None, blocks=None):
+        assert not lr_scale and not blocks, "without muon_parity every hidden matrix is stepped as one"
         seen.append((m, h, c))
         return sentinel
 
@@ -150,6 +151,9 @@ def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
         ("fp_bit_dropout", -0.1),
         ("fp_bit_dropout", 1.0),
         ("fp_bit_dropout", float("nan")),
+        ("max_grad_norm", 0.0),
+        ("max_grad_norm", float("nan")),
+        ("max_grad_norm", True),
     ],
 )
 def test_invalid_fingerprint_recipe_is_rejected_before_neural_execution(name, value):
@@ -369,3 +373,59 @@ def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(m
     ev.same_formula_only, ev.prefix = True, "fit"
     m = ev(None, 1.0, "cpu")
     assert not any(k.startswith(("fit_mixed", "val")) for k in m) and f"fit_lib/{LIBS[2]}_mrr" in m
+
+
+def test_unclipped_runs_validate_and_older_runs_resume_clipped():
+    from casmi.inverse.train import canonical_objective_config
+
+    validate_objective_config(InverseTrainConfig(max_grad_norm=float("inf")))
+    recorded = asdict(InverseTrainConfig())
+    del recorded["max_grad_norm"]  # a run from before the field: it clipped at 1
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(InverseTrainConfig()))
+    assert canonical_objective_config(recorded) != canonical_objective_config(asdict(InverseTrainConfig(max_grad_norm=float("inf"))))
+
+
+def test_gradient_norms_of_the_spectrum_encoders_children_and_layers_add_up():
+    """grad/spec stays, and its children's and layers' norms (expanded) make it up."""
+    from casmi.inverse.model import InverseModel
+    from casmi.training import GradNorms
+
+    torch.manual_seed(0)
+    model = InverseModel(InverseConfig(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3))
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    norms = GradNorms(model, ("spec", "spec.layers"))
+    got = dict(zip(norms.names, (v.item() for v in norms()), strict=True))
+    assert {"grad/spec", "grad/mol", "grad/spec.layers", "grad/spec.layers.0", "grad/spec.layers.1", "grad/spec.cond",
+            "grad/spec.peak_in", "grad/spec.out"} <= set(got)
+    children = [v for k, v in got.items() if k.startswith("grad/spec.") and k.count(".") == 1]
+    assert np.isclose(np.sqrt(np.sum(np.square(children))), got["grad/spec"], rtol=1e-5)
+    layers = [got["grad/spec.layers.0"], got["grad/spec.layers.1"]]
+    assert np.isclose(np.hypot(*layers), got["grad/spec.layers"], rtol=1e-5)
+    assert GradNorms(model).names == [k for k in norms.names if "." not in k]
+    with pytest.raises(ValueError, match="no submodules"):
+        GradNorms(model, ("spectrum",))
+
+
+def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
+    from casmi.inverse.model import CrossAttention
+    from casmi.optim import Muon
+    from casmi.transformer import TransformerBlock
+
+    model = InverseModel(InverseConfig(d_model=32, n_layers=1, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3,
+                                       mol_tower="graph", cross_layers=1))
+    blocks = [m for m in model.modules() if isinstance(m, TransformerBlock)]
+    cross = [m for m in model.modules() if isinstance(m, CrossAttention)]
+    assert blocks and cross
+    plain = make_inverse_optimizers(model, InverseTrainConfig(model=model.cfg))[0]
+    assert {g["blocks"] for g in plain.param_groups} == {1}
+    muon = make_inverse_optimizers(model, InverseTrainConfig(model=model.cfg, muon_parity=True))[0]
+    assert isinstance(muon, Muon)
+    group = {id(p): g for g in muon.param_groups for p in g["params"]}
+    shape_scale = lambda w: max(1.0, w.shape[0] / w.shape[1]) ** 0.5  # noqa: E731
+    for m in blocks:
+        assert group[id(m.qkv.weight)]["blocks"] == 3 and group[id(m.out.weight)]["blocks"] == 1
+        fc, proj = m.ffn[0].weight, m.ffn[-1].weight
+        # The step's rate: the group's learning rate times Muon's shape scale.
+        assert group[id(proj)]["base_lr"] * shape_scale(proj) == pytest.approx(2 * group[id(fc)]["base_lr"] * shape_scale(fc))
+    assert all(group[id(m.kv.weight)]["blocks"] == 2 and group[id(m.q.weight)]["blocks"] == 1 for m in cross)

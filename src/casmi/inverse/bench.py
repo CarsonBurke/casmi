@@ -98,7 +98,7 @@ def main() -> None:
     loss_fn = torch.compile(partial(contrastive_loss, cross_weight=cfg.cross_weight), dynamic=False)
     fwd = compile_static(model, cfg.compile_mode)
     step = ContrastiveStep(model, fwd, loss_fn, opts, ema, StaticBatch(shape, device),
-                           len(stats_names(cfg.model.cross_layers > 0)))
+                           len(stats_names(cfg.model.cross_layers > 0)), cfg.max_grad_norm)
     # The validation forward, captured into the step's memory pool and warmed up first, as training does.
     forward = GraphedForward(model, fwd, step.batch, torch.bfloat16, pool=step.graph_pool)
     torch.cuda.reset_peak_memory_stats()
