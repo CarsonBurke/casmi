@@ -552,7 +552,7 @@ def run(args: argparse.Namespace) -> None:
         if recipe.keep_every and step % recipe.keep_every == 0:
             checkpoints.save(state(), out / f"step{step}.pt")
         if step % recipe.log_every == 0:
-            sums = totals.cpu().numpy()
+            sums = totals.cpu().numpy().copy()
             totals.zero_()
             if not np.isfinite(sums).all():
                 raise FloatingPointError(f"non-finite training loss by step {step}")
@@ -562,7 +562,7 @@ def run(args: argparse.Namespace) -> None:
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
             if recipe.lists:
-                x = dict(zip(BOARD_TOTALS, list_totals.cpu().numpy(), strict=True))
+                x = dict(zip(BOARD_TOTALS, list_totals.cpu().numpy().copy(), strict=True))
                 list_totals.zero_()
                 if not np.isfinite(x["nll"]):
                     raise FloatingPointError(f"non-finite board loss by step {step}")
