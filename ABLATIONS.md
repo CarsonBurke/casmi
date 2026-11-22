@@ -29326,3 +29326,32 @@ log `data/tmp/invfast/bench-s0-pipeline-hostspec.log`; one run, no repeat):
 - Host CPU: 147.7 ms/step summed over all threads (prediction at most about 20: large miss, unexplained). Not yet
   split between planning, host annotation, and driver/sync threads; it is the likely cause of the 20 ms wall gap.
 
+
+**The host-CPU miss: hypothesis and A/B, predictions written before it ran** (mlq 22718, snapshot b16a96065b6e,
+S1-A config, `data/tmp/invfast/profile_job.sh`; log `.snap/logs/invfast-hostcpu.log`):
+- Hypothesis: the 147.7 ms/step is mostly the main thread spinning in the upload ring's `torch.cuda.Event`
+  synchronize, which defaults to non-blocking (a busy wait). Real planning is about 40-60 ms. The upload event now
+  blocks (`blocking=True`).
+- Arms:
+  - collate mode: device ms/batch of collation, for the 11% wall gap;
+  - pipeline with every Event forced to spin (`data/tmp/invfast/spin_bench.py`), the old behaviour;
+  - pipeline as committed, under py-spy (`--nonblocking --threads --idle`), with page faults per step (spectra
+    are now memory-mapped, `spectra_on_host` the default).
+- Predictions:
+  - spin arm: about 140-150 ms/step host CPU;
+  - blocking arm: about 40-60 ms of main-thread CPU, wall unchanged;
+  - collation: 10-20 ms device per batch;
+  - about 0 major faults and a few hundred minor faults per step.
+  If blocking does not cut the CPU figure, the spin hypothesis is wrong.
+- Store rebuilds since (split- and key-dependent parts only):
+  - novel-z splits: mols2 and mols3, 2.6 GB anon;
+  - the spectrum key now digests the adducts' parsed values (red-team finding): 384 worker CPU-s, 9.2 GB anon at 4
+    workers.
+  - The first full build after streaming peaked at 7.7 GB anon against a predicted 5.5 GB. The miss: I left out the
+    workers' RSS (1.1-2.9 GB each).
+
+**S1-A, phase A's timed arm and merge gate** (mlq 22728 after 22718, snapshot ecc2a3ea57a9; config
+`data/tmp/invfast/s1-a/config.json`: inverse's novel-z S1-A, `select=val_mix_mrr`, EMA selection at epochs 5 and 7):
+- Prediction: about 7.2k steps at 0.19-0.20 s, so about 24 GPU-min of steps plus two EMA evaluations and about 1 min
+  of warm-up, about 27 GPU-min in total.
+- Parity read by inverse: np113 and e180 joint_mean within ±.02 of f844f216's.
