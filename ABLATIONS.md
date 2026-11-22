@@ -29350,6 +29350,27 @@ S1-A config, `data/tmp/invfast/profile_job.sh`; log `.snap/logs/invfast-hostcpu.
   - The first full build after streaming peaked at 7.7 GB anon against a predicted 5.5 GB. The miss: I left out the
     workers' RSS (1.1-2.9 GB each).
 
+**Measured** (mlq 22764, the same A/B rerun on snapshot fe577487373b after 22718 failed at startup on a bare python;
+log `.snap/logs/invfast-hostcpu.log`, py-spy raw `data/tmp/invfast/profile/pipeline-block.raw`; one run per arm):
+- collation: 59.3 ms device per batch on the collation stream (prediction 10-20: miss, 3-6x). It overlaps the step.
+- spin arm: 199.5 ms/step wall, 160.3 ms/step host CPU, 160.0 of it on the main thread (prediction 140-150: close).
+  Main-thread wall per step: plan 25.7 ms, collator.plan 29.5, issue 141.1, step 0.4. Replay alone 194.2 ms.
+- blocking arm, under py-spy at 50 Hz: 198.5 ms/step wall, 171.2 ms/step host CPU, 170.6 on the main thread
+  (prediction 40-60: large miss). Main-thread wall: plan 22.0, collator.plan 23.4, issue 149.8. Replay 191.9 ms.
+- Page faults: 23.2 (spin) and 38.2 (blocking) major per step (prediction about 0: miss, though small next to the
+  311 ms and 1,163 faults per batch of unannounced planning).
+- Verdict: the spin hypothesis is wrong. Blocking the upload event did not cut the CPU figure. The pipeline is 2.7-3.4%
+  over replay, so the GPU is close to saturated. What remains is the main thread's 140-150 ms per step inside issue.
+- Where issue spends it: py-spy puts 1,398 of issue's 1,497 main-thread samples, 93%, on one line, the first
+  statement of `DeviceCollator._graphs` (`v["g_kind"][base] = 1`, collate.py:703). It is the first indexed write
+  after the upload and the spectrum, annotation and fingerprint stages. Python frames only, so the C-level wait is
+  not seen. The wall time it takes, about the step minus the host's own work, says the main thread is waiting for
+  the GPU there while burning CPU, not doing work. The upload event, the obvious wait, sits elsewhere and is now
+  blocking. Candidates: a synchronizing op inside the indexed write, a caching-allocator free (cudaFree syncs the
+  device), or a full launch queue (the driver spins whatever the event flags). Diagnostic queued: mlq 22777
+  (`data/tmp/invfast/sync_job.sh`): issue under `torch.cuda.set_sync_debug_mode("warn")`, the allocator's
+  device-free and retry counts, and py-spy with native frames.
+
 **S1-A, phase A's timed arm and merge gate** (mlq 22728 after 22718, snapshot ecc2a3ea57a9; config
 `data/tmp/invfast/s1-a/config.json`: inverse's novel-z S1-A, `select=val_mix_mrr`, EMA selection at epochs 5 and 7):
 - Prediction: about 7.2k steps at 0.19-0.20 s, so about 24 GPU-min of steps plus two EMA evaluations and about 1 min
