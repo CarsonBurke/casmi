@@ -27777,6 +27777,15 @@ Script: data/tmp/omniscale_20261121/audit/routes.py; output routes.json.
   - Only 4–83 queries per cell have a value, and only 6–19% of decoys. So it is not measured well.
   - Where it is, it does not separate m1 from kin2. The own-query r_cell AUC is .85–.99 everywhere.
   - The gauge's 1.79 nat² spread is not shown to be a candidate-only reordering on W1. Its truth-favouring part in training includes each member's own r(i, c_i).
+- **The R swap (lead), registered before the read.** Swap score = m1's score − m1's r_cell + kin2's r_cell, on W1 by stratum, paired against m1 and kin2.
+  - If it recovers np/C3 without costing e180 or pub, R is separable, and m2 can take kin2's R recipe or regularise R toward it. If not, R's difference is entangled with m1's ll scale.
+  - Predictions (top1):
+    - np/C3 .14 [.10, .18], about +.05 on m1's .084 and short of kin2's .179;
+    - np/C2 about .17;
+    - e180 within ±.01 of m1;
+    - pub/C2 qtof and orbitrap −.01 to −.02 against m1, where m1's R adds more than kin2's;
+    - pub/C3/qtof about +.01.
+  - That is: partly separable, at a small pub cost.
 - **Next.** Does m1's R lose np/C3 through the domain? Step 0's route read gives R's channel under each token route (the route tables' channel scores hold r_cell). Splitting the route effects into ll and r_cell says which term carries the token's np effect.
 
 ### 2026-11-22 · omni-scale step 0: which of the domain token's routes carries m1's np effect · GPU route surgery, read
