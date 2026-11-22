@@ -768,13 +768,17 @@ class KCollator:
         self.shape, self.g = shape, g
         self.nbytes = self.base.nbytes
 
-    def read_ahead(self, nll: tuple, rank: tuple | None = None) -> None:
-        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`)."""
+    def instances(self, nll: tuple, rank: tuple | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """The step's instances (store rows, spectra), as collating it reads them."""
         n_mol, n_spec, _ = nll_instances(*nll)
         if rank is None:
-            return self.base.read_ahead(n_mol, n_spec)
+            return n_mol, n_spec
         r_mol, r_spec, *_ = rank_instances(self.g, *rank)
-        self.base.read_ahead(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec])
+        return np.r_[n_mol, r_mol], np.r_[n_spec, r_spec]
+
+    def read_ahead(self, nll: tuple, rank: tuple | None = None) -> None:
+        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`)."""
+        self.base.read_ahead(*self.instances(nll, rank))
 
     def __call__(self, nll: tuple, rank: tuple | None = None, out: np.ndarray | None = None) -> dict:
         n_mol, n_spec, _ = nll_instances(*nll)

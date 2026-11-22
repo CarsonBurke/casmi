@@ -439,6 +439,7 @@ def test_degraded_raw_counts_are_what_the_acquisition_recorded():
     assert ev.DegradedSpectra(store, floor=0.5).raw_peaks(ids)[2] < 512
 
 
+
 def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
     (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
     a = ev.count_basis(tmp_path, ("[M+H]+",))

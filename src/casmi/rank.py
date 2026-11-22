@@ -264,6 +264,16 @@ def named_scores(scores: pl.DataFrame, name: str | None) -> pl.DataFrame:
     return scores.rename({c: f"{name}.{c}" for c in scores.columns if c not in ("qid", "ik14")})
 
 
+def contiguous(frame: pl.DataFrame) -> pl.DataFrame:
+    """`frame` with every column in one chunk, rechunked a column at a time, emptying `frame` as it goes, so the
+    copy holds one column twice at most (`DataFrame.rechunk` holds the whole frame twice). A table read from
+    parquet comes in a chunk per row group, and once score columns of another layout are stacked beside it every
+    frame-wide operation (`select`, `equals`) rechunks the whole of it: 6 GB at a 37.7M-row stage-1 pool."""
+    if all(c.n_chunks() == 1 for c in frame.iter_columns()):
+        return frame
+    return pl.DataFrame([frame.drop_in_place(name).rechunk() for name in frame.columns])
+
+
 def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarray | None = None,
               span: int = 1 << 20) -> pl.DataFrame:
     """`columns` (None: all) of a parquet table at the positions `rows` (None: all; in file order, each once), read a
@@ -273,7 +283,7 @@ def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarr
     if columns is not None:
         lf = lf.select(columns)
     if rows is None:
-        return lf.collect()
+        return contiguous(lf.collect())
     import pyarrow.parquet as pq
 
     rows = np.unique(np.asarray(rows, np.int64))
@@ -290,7 +300,7 @@ def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarr
         j = int(np.searchsorted(rows, hi, "left"))
         parts.append(lf.slice(lo, hi - lo).collect()[rows[i:j] - lo])
         i = j
-    return pl.concat(parts)
+    return contiguous(pl.concat(parts))
 
 
 def read_pool(path: Path, columns: list[str] | None = None, rows: np.ndarray | None = None) -> pl.DataFrame:
@@ -307,18 +317,85 @@ def load_scores(spec: str, keys: pl.DataFrame | None = None, rows: np.ndarray | 
     """A score table given as `path` or `name=path` (`named_scores`). With `rows`, only those rows when the
     table holds the candidates `keys` (qid, ik14) in their order, as the score tables of a pool do."""
     name, _, path = spec.rpartition("=")
-    if rows is not None and not pl.read_parquet(path, columns=KEYS).equals(keys):
+    if rows is not None and not same_keys(pl.read_parquet(path, columns=KEYS), keys):
         rows = None
     return named_scores(read_rows(path, rows=rows), name or None)
+
+
+def same_keys(a: pl.DataFrame, b: pl.DataFrame, block: int = 1 << 21) -> bool:
+    """Whether `a` and `b` hold the same (qid, ik14) in the same order, as `DataFrame.equals` on the keys says, but
+    compared block by block: `equals` over a 37.7M-row pool's keys holds 5.5 GB of temporaries."""
+    if a.height != b.height:
+        return False
+    ka, kb = a.select(KEYS), b.select(KEYS)
+    return all(ka.slice(i, block).equals(kb.slice(i, block)) for i in range(0, a.height, block))
 
 
 def aligned(cands: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     """`cands` left-joined with `scores` on (qid, ik14), without the join when both hold the same candidates
     in the same order (the score tables of a pool) and share no other column: `scores`' columns are stacked
     alongside."""
-    if not set(cands.columns) & set(scores.columns) - set(KEYS) and cands.select(KEYS).equals(scores.select(KEYS)):
+    if not set(cands.columns) & set(scores.columns) - set(KEYS) and same_keys(cands, scores):
         return cands.hstack(scores.drop(KEYS))
-    return cands.join(scores, on=KEYS, how="left", maintain_order="left")
+    if scores.height * 4 > cands.height or set(cands.columns) & set(scores.columns) - set(KEYS):
+        return cands.join(scores, on=KEYS, how="left", maintain_order="left")
+    # A sparse table (e.g. library scores, a few rows of every query): its keys binary-searched among `cands`' and its
+    # columns scattered into full-length ones. The left join instead gathers every column of `cands` into a new frame:
+    # 9 GB over a 37.7M-row stage-1 pool's 11 GB. Keys with no fixed-width byte form, or repeated, keep the join.
+    rows = _positions(cands, scores)
+    if rows is None:
+        return cands.join(scores, on=KEYS, how="left", maintain_order="left")
+    hit = rows >= 0
+    at, take = rows[hit], pl.Series(hit)
+    cols = []
+    for c in scores.columns:
+        if c not in KEYS:
+            full = pl.Series(c, [None], dtype=scores.schema[c]).extend_constant(None, cands.height - 1)
+            cols.append(full.scatter(at, scores[c].filter(take)) if len(at) else full)
+    return cands.hstack(cols)
+
+
+def _key_bytes(qid: pl.Series, ik: pl.Series, width: int) -> np.ndarray:
+    """Each (qid, ik14) as one byte string that orders as the pair does: the qid as big-endian uint64, then the ik14's
+    `width` bytes. Every qid non-negative and every ik14 `width` bytes long."""
+    out = np.empty((len(qid), 8 + width), np.uint8)
+    out[:, :8] = qid.cast(pl.UInt64).to_numpy().astype(">u8").view(np.uint8).reshape(-1, 8)
+    arr = ik.to_arrow().cast("large_string")
+    start = int(np.frombuffer(arr.buffers()[1], np.int64)[arr.offset]) if len(ik) else 0
+    out[:, 8:] = np.frombuffer(arr.buffers()[2], np.uint8)[start:start + len(ik) * width].reshape(-1, width)
+    return out.view(f"S{8 + width}").ravel()
+
+
+def _positions(cands: pl.DataFrame, scores: pl.DataFrame) -> np.ndarray | None:
+    """Per row of `scores`, the row of `cands` holding its (qid, ik14), -1 where none does. None, for the join to
+    handle, where `cands` has a null, negative or non-integer qid, ik14s not String or of mixed or zero width, either
+    table a repeated key, or `scores` a nested, Null or Object column. `cands` in key order, as pools are, skips the sort."""
+    qid, ik = cands["qid"], cands["ik14"]
+    if (not cands.height or not qid.dtype.is_integer() or not scores["qid"].dtype.is_integer()
+            or ik.dtype != pl.String or scores["ik14"].dtype != pl.String
+            or any(dt.is_nested() or dt in (pl.Null, pl.Object) for c, dt in scores.schema.items() if c not in KEYS)):
+        return None  # (Series.scatter takes no nested, Null or Object column)
+    width = ik.str.len_bytes()
+    if qid.null_count() or qid.min() < 0 or width.null_count() or width.min() != width.max() or not width.min():
+        return None
+    if scores.select(pl.struct(KEYS).is_duplicated().any()).item():
+        return None
+    width = int(width[0])
+    ck = _key_bytes(qid, ik, width)
+    order = None if (ck[1:] > ck[:-1]).all() else np.argsort(ck, kind="stable")
+    ordered = ck if order is None else ck[order]
+    if order is not None and not (ordered[1:] > ordered[:-1]).all():
+        return None
+    # a score key not of that form matches no candidate (as in the join, where null keys match nothing)
+    fits = scores.select((pl.col("qid") >= 0) & (pl.col("ik14").str.len_bytes() == width)).to_series().fill_null(False)
+    sub = scores.filter(fits)
+    sk = _key_bytes(sub["qid"], sub["ik14"], width)
+    at = np.searchsorted(ordered, sk)
+    found = at < len(ordered)
+    found[found] = ordered[at[found]] == sk[found]
+    out = np.full(scores.height, -1, np.int64)
+    out[np.flatnonzero(fits.to_numpy())[found]] = at[found] if order is None else order[at[found]]
+    return out
 
 
 def shortlist(top: int, score: str = "rank_score") -> pl.Expr:

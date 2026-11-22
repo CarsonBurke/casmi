@@ -119,7 +119,8 @@ UNITS = ("rank", "group")
 class Lists:
     """Candidate lists, CSR by group (`g_off`), each entry: its store row, kind (kgroups' KINDS, or MINED), owner
     (the mol_id whose quota drew it; a truth's own mol_id), key id (-1: no key), log-weight, near (the mol_id it is a
-    near neighbour of in a mined table, -1). `weighted`: the log-weights are a mining round's (`OmniShape.weighted`)."""
+    near neighbour of in a mined table, -1). `marked`: a mined table's (its `near` decides what a deletion takes);
+    `weighted`: some log-weight is not 0 (`OmniShape.weighted`: a table of zeros reads as kgroups' lists do)."""
 
     g_off: np.ndarray
     row: np.ndarray
@@ -128,6 +129,7 @@ class Lists:
     key: np.ndarray
     logw: np.ndarray
     near: np.ndarray
+    marked: bool = False
     weighted: bool = False
 
     @classmethod
@@ -173,7 +175,8 @@ class Lists:
         return cls(g_off=g_off, row=parts["row"].to_numpy().astype(np.int64),
                    kind=parts["kind"].to_numpy().astype(np.int64), owner=parts["owner"].to_numpy().astype(np.int64),
                    key=parts["key"].to_numpy().astype(np.int64), logw=parts["logw"].to_numpy().astype(np.float32),
-                   near=parts["near"].to_numpy().astype(np.int64), weighted=True)
+                   near=parts["near"].to_numpy().astype(np.int64), marked=True,
+                   weighted=bool(parts["logw"].ne(0).any()))
 
 
 def list_keys(groups: Path, g: Groups) -> tuple[np.ndarray, np.ndarray]:
@@ -274,6 +277,12 @@ def unit_instances(us: UnitStream, lists: Lists):
     return i_mol, i_spec, np.r_[0, np.cumsum(per_unit)].astype(np.int64), local[mem], c
 
 
+def unit_keys(us: UnitStream, lists: Lists) -> np.ndarray:
+    """The (row, spectrum) keys (unique, sorted) of every instance of `us`."""
+    i_mol, i_spec, *_ = unit_instances(us, lists)
+    return np.unique(ktrain.keys_of(i_mol, i_spec))
+
+
 # The hidden test's spectra per query, 1 to 9 (data/test/spectra.parquet: 400 queries; acquisition counts, no
 # labels): training's are 4 or fewer, 70% exactly 4 (the leakage audit, data/tmp/leakage_audit_20261115).
 TEST_SPECTRA_COUNTS = (55, 97, 99, 106, 24, 14, 2, 2, 1)
@@ -356,7 +365,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
         keep = ~dup
         counts["metric_dups_dropped"] += int(dup.sum())
         for m in g.mol_id[mem[deleted]]:
-            if lists.weighted:
+            if lists.marked:
                 near = (lists.near[a:e] == m) & ~is_truth
             else:
                 near = (kind == NEAREST) & (owner == m) & keep
@@ -481,6 +490,15 @@ def epoch_items(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch
         out["counts"] = counts | {"solos": len(solo[0]), "solo_spectra": int(solo[1][-1])}
     return out
 
+
+def epoch_keys(items: dict, lists: Lists) -> np.ndarray:
+    """The (row, spectrum) keys (unique, sorted) of every instance `epoch_items`' items read: its units' and its solo
+    members'. A plan-scoped count (`train.prepare`) counts these."""
+    keys = [unit_keys(items["units"], lists)]
+    if items["solo"] is not None:
+        mol, spec, _ = nll_instances(*items["solo"])
+        keys.append(ktrain.keys_of(mol, spec))
+    return np.unique(np.concatenate(keys))
 
 def epoch_parts(items: dict, lists: Lists, queries: bool):
     """`epoch_items`' packer input: its units' (`unit_parts`), or units and solos interleaved (`mixed_parts`); with
@@ -695,7 +713,7 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
                      "units_per_batch": float(per_batch.mean()), "terms_per_batch": float(terms.mean()),
                      "spectra_per_member": float(np.diff(units.spec_off).mean()),
                      "truth_spectra_per_batch": float(truths.mean()), "cols_mean": float(units.n.mean()),
-                     "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.weighted,
+                     "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.marked,
                      "digest": units.digest()}
     # The schedule's epoch: rung 1's NLL epoch at `nll_pairs` (one stream has no NLL epoch of its own; at 600k it is
     # the two-stream omni-full2's 694 steps, so the schedule did not move when stream A went).
@@ -929,8 +947,9 @@ class OmniCollator:
 
     def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: OmniShape, g: Groups,
                  lists: Lists | None = None, prior: tuple[np.ndarray, np.ndarray] | None = None,
-                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0):
+                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, acquire=None):
         self.k = KCollator(store, spectra, shape, g)
+        self.acquire = acquire  # `casmi.omni.acquire.Acquire`: each step's spectra read as another acquisition
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
         self.nbytes = self.base.nbytes
         if shape.prior_inputs and prior is None:
@@ -940,27 +959,35 @@ class OmniCollator:
             raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.prior, self.raw, self.dropout, self.seed = prior, raw_peaks, dropout, seed
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
-        # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer.
-        self.extras = bool(set(self.base.layout) - set(ktrain.KShape(**{
+        # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer (an augmented one rewrites its peaks).
+        self.extras = acquire is not None or bool(set(self.base.layout) - set(ktrain.KShape(**{
             f: getattr(shape, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]))
 
-    def read_ahead(self, nll: tuple, units=None) -> None:
-        """Starts reading what collating this step will read into the page cache (`KCollator.read_ahead`; a
-        `UnitStream` batch's instances likewise). The lattice reads the same records (formulas, peaks)."""
+    def instances(self, nll: tuple, units=None) -> tuple[np.ndarray, np.ndarray]:
+        """The step's instances (store rows, spectra), as collating it reads them (`KCollator.instances`; a
+        `UnitStream` batch's likewise)."""
         if not isinstance(units, UnitStream):
-            return self.k.read_ahead(nll, units)
+            return self.k.instances(nll, units)
         n_mol, n_spec, _ = nll_instances(*nll)
         r_mol, r_spec, *_ = unit_instances(units, self.lists)
-        self.base.read_ahead(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec])
+        return np.r_[n_mol, r_mol], np.r_[n_spec, r_spec]
+
+    def read_ahead(self, nll: tuple, units=None) -> None:
+        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`).
+        The lattice reads the same records (formulas, peaks)."""
+        self.base.read_ahead(*self.instances(nll, units))
 
     def __call__(self, nll: tuple, units=None, out: np.ndarray | None = None, step: int = -1) -> dict:
-        """Step `step`'s batch (the step seeds the dropout bits: a shape with `drop` needs it). Without `out`, into a
-        zeroed buffer (`fresh`), but for rung 1's own batches (`KCollator`'s, byte for byte)."""
+        """Step `step`'s batch (the step seeds the dropout bits and the acquisition variants: a shape with `drop`, a
+        lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`), but for rung 1's
+        own batches (`KCollator`'s, byte for byte)."""
         sh = self.shape
+        if self.acquire is not None and sh.lattice:
+            raise ValueError("lattice rows read the pack's peaks: an acquisition variant would contradict them")
         if out is None and (self.extras or isinstance(units, UnitStream)):
             out = fresh(self.nbytes)
-        if (sh.drop or sh.lattice) and step < 0:
-            raise ValueError("a dropout or lattice batch is drawn for its step")
+        if (sh.drop or sh.lattice or self.acquire is not None) and step < 0:
+            raise ValueError("a dropout, lattice or augmented batch is drawn for its step")
         n_items = len(nll[0])
         if units is None or isinstance(units, tuple):
             res = self.k(nll, units, out)
@@ -1060,6 +1087,8 @@ class OmniCollator:
         if self.has_raw:
             v["s_raw_peaks"][:] = 0
             v["s_raw_peaks"][: len(slot_spec)] = self.raw[slot_spec]
+        if self.acquire is not None:
+            self.acquire(v, slot_spec, step, self.has_raw)
         if sh.drop:  # rung 2's draw (`ktrain.KCollator`, rung 2): every slot of the shape, padding too
             bits = np.random.default_rng((self.seed, 2, step)).random((sh.uspectra, len(DROP_BITS))) < self.dropout
             v["s_drop"][:] = bits @ np.array(list(DROP_BITS.values()), np.uint8)
@@ -1331,7 +1360,7 @@ def store_peak_counts(spectra: PackedSpectra, store: Path | None = None) -> np.n
 
 class OmniStepBatches(StepBatches):
     """`ktrain.StepBatches` (its order and read-ahead) with each step's index handed to its collation (the dropout
-    bits' generator)."""
+    bits' and the acquisition variants' generator)."""
 
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches, step=s)

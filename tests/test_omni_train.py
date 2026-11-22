@@ -930,3 +930,82 @@ def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
     assert [(e.step, e.tensor_proto.float_val[0]) for e in ea.Tensors("train/logit_absmax")] == [(10, 40.0)]
     assert {"train/logit_max", "train/logit_min"} <= set(ea.Tags()["scalars"])
     assert [(e.step, e.value) for e in ea.Scalars("train/logit_min")] == [(20, -35.0)]
+
+
+def test_wsd_schedules():
+    """`--schedule wsd`: the run's rate (`run_schedule` through `lr_at`) and the warm start's (`warm_lr_scale`) both
+    hold their peaks after the warm-up until the last `decay_share` of the steps, then fall by 1 - sqrt of the
+    decay's elapsed share to their floors (the run's `min_lr_frac`, the checkpoint's own rate); the cosine is the
+    default and unchanged."""
+    import math
+    from types import SimpleNamespace
+
+    from casmi.omni.train import OConfig, decay_steps, lr_at, run_schedule, warm_lr_scale
+
+    tcfg = SimpleNamespace(lr=4e-4, min_lr_frac=0.05)
+    cfg = OConfig(steps=10_000, schedule="wsd", decay_share=0.2)
+    assert decay_steps(cfg) == 2000 and decay_steps(OConfig(steps=10_000)) == 0
+    sched, warmup = run_schedule(cfg, tcfg), 694
+    for step in (warmup, 5000, 7999):
+        assert lr_at(step, cfg.steps, warmup, sched) == pytest.approx(4e-4)
+        assert warm_lr_scale(step, cfg.steps, 100, 4.0, 2000) == pytest.approx(4.0)
+    t = 1000 / 2000
+    assert lr_at(9000, cfg.steps, warmup, sched) == pytest.approx(4e-4 * (0.05 + 0.95 * (1 - math.sqrt(t))))
+    assert warm_lr_scale(9000, cfg.steps, 100, 4.0, 2000) == pytest.approx(1 + 3 * (1 - math.sqrt(t)))
+    assert lr_at(10_000, cfg.steps, warmup, sched) == pytest.approx(4e-4 * 0.05)
+    assert warm_lr_scale(10_000, cfg.steps, 100, 4.0, 2000) == pytest.approx(1.0)
+    cos = run_schedule(OConfig(steps=10_000), tcfg)
+    assert lr_at(5000, 10_000, warmup, cos) == pytest.approx(lr_at(5000, 10_000, warmup, SimpleNamespace(**vars(tcfg))))
+    with pytest.raises(ValueError):
+        OConfig(schedule="linear")
+    with pytest.raises(ValueError):
+        OConfig(schedule="wsd", decay_share=0.0)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU (the toy's prepare)")
+def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, monkeypatch, tmp_path):  # noqa: F811
+    """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
+    spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""
+    import json
+    from types import SimpleNamespace
+
+    from casmi.omni import acquire as aq
+    from casmi.omni import train as otrain
+
+    # The toy's pack is not the corpus store's rows: its raw counts are its own peaks.
+    monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
+    root, base = _toy_base(kdirs)
+    _, groups, _, _ = kdirs
+    edges = root / "omni_edges.npz"
+    steps = {k: v for k, v in otrain.LADDER["omni"].items() if k not in otrain.EPOCH_TWINS.values()}
+    whole = steps | base | {"init": "", "warm_lr_mult": 0.0, "base_read": "read.npz", "emission": "pair",
+                            "readout": False, "neardup": "", "ladder": "omni", "edges": str(edges), "members": 3,
+                            "cands": 8, "phase_b": 0.0, "steps": 41}
+    if not edges.exists():
+        otrain.prepare(OConfig(**whole))
+    from casmi.e2s.kpack import PackedSpectra
+
+    ps = PackedSpectra.load(groups / "spectra")
+    src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
+    src.mkdir()
+    np.save(src / "peak_off.npy", np.asarray(ps.off))
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
+    aq.build(groups / "spectra", tmp_path / "acq", src, log=lambda _: None)
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps({"log10_rmin": {"0.1": -3.0, "0.9": -1.0}, "peaks": {"0.1": 10, "0.9": 100}}))
+    cfg = OConfig(**whole | {"acquire": str(tmp_path / "acq"), "acquire_target": str(target), "acquire_broad": 0.25})
+    inp = otrain.inputs(cfg, log=lambda _: None)
+    assert inp.acquire.curve.shape == (len(ps.off) - 1, len(aq.GRID))
+    want = aq.Prior.matched(json.loads(target.read_text()), inp.acquire.curve, np.flatnonzero(np.asarray(ps.kept)),
+                            broad=0.25, seed=cfg.seed)
+    assert inp.acquire.prior.broad == 0.25 and inp.acquire.prior.seed == cfg.seed
+    np.testing.assert_array_equal(inp.acquire.prior.floor_cdf, want.floor_cdf)
+    np.testing.assert_array_equal(inp.acquire.prior.cap_sf, want.cap_sf)
+    assert inp.acquire.prior.floor_cdf[0] < 1  # the target is floored: the matched part draws floors
+    shapes = (*([inp.plan.nll_shape] if inp.plan.nll_shape is not None else []), *inp.plan.comb_shapes)
+    for c in otrain.Run.collates(SimpleNamespace(inp=inp, cfg=inp.cfg), shapes):
+        assert c.acquire is inp.acquire and c.spectra is inp.spectra and c.raw is inp.raw_peaks
+    for bad in ({"acquire_target": str(target)}, {"acquire": "x", "acquire_broad": 1.5}, {"acquire": "x", "lattice": True}):
+        with pytest.raises(ValueError):
+            OConfig(**whole | bad)
