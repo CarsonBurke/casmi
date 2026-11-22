@@ -14,9 +14,11 @@ HELD_EXCLUDE). This lab refits it under other training procedures, all else fixe
   folds      the truth formula's crc32 (the incumbent's), or chemical families: connected components of truths joined
              by formula or by Morgan Tanimoto >= .7 (series guard v2's threshold), so congener series stay on one side.
 
-Stages (CPU; agents.slice, at most 8 threads):
+Stages (CPU stages through scripts/host/cpujob, at most 8 threads; GPU fits through mlq: scripts/ranker/queue.sh):
     python scripts/ranker/lab.py prep              # feature matrices, query table, families; once
     python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--replace]]  # a component's matrices
+    python scripts/ranker/lab.py variant NAME --extra P [--parent V]  # additive: its own columns only, on the base or V
+    python scripts/ranker/lab.py restack NAME... [--parent V]  # store an existing additive variant as its own columns
     python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder (ARM:VARIANT)
     python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
     python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
@@ -43,8 +45,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-
-os.environ.setdefault("POLARS_MAX_THREADS", "6")
 
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
@@ -73,7 +73,7 @@ NET = "omni-kin2"
 INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
 FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
-THREADS = 8  # the line's cap; folds train concurrently on a share each
+THREADS = int(os.environ.get("CASMI_THREADS", "8"))  # cpujob's grant (casmi_threads.pth sets the native pools from it)
 # The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
 
 
@@ -140,6 +140,41 @@ def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0, strata: np
 
 VARIANTS = LAB / "variants"
 CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
+MATRICES = ("X_full", "X_train", "X_aug")
+# An additive variant (a component's scores beside an unchanged feature set) stores only its own columns; its layout
+# file names the full-matrix tree ("" for the base, else a variant) whose columns precede them. Storage only: prep.json
+# (the binned sets' cache key) is the same whichever way a variant is stored.
+LAYOUT = "layout.json"
+
+
+class Stacked:
+    """Rows of a parent's feature matrix and a variant's own columns side by side, read as one matrix: only the
+    indexed rows are materialised."""
+
+    def __init__(self, parent: np.ndarray, own: np.ndarray):
+        assert parent.shape[0] == own.shape[0] and parent.dtype == own.dtype
+        self.parent, self.own = parent, own
+        self.shape, self.dtype = (parent.shape[0], parent.shape[1] + own.shape[1]), parent.dtype
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __getitem__(self, rows) -> np.ndarray:
+        return np.hstack([self.parent[rows], self.own[rows]])
+
+
+def tree(name: str) -> Path:
+    """A layout's parent: the base ("") or a variant."""
+    return LAB if not name else VARIANTS / name
+
+
+def matrix(src: Path, m: str):
+    """Feature matrix `m` (MATRICES) of a prepared tree, memory-mapped: whole, or stacked on its layout's parent."""
+    own = np.load(src / f"{m}.npy", mmap_mode="r")
+    if not (src / LAYOUT).exists():
+        return own
+    return Stacked(np.load(tree(json.loads((src / LAYOUT).read_text())["parent"]) / f"{m}.npy", mmap_mode="r"), own)
+
 
 
 def context(block: pl.DataFrame, cols: list[str], query_level: frozenset[str] = frozenset()) -> np.ndarray:
@@ -222,6 +257,11 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     the subset of the component's score columns to add (all by default). With `replace_native` the component's columns
     instead overwrite the native scores of the same names (`replaced`: a retrained or re-conditioned model in place of
     the one stage 2 reads), so the feature set and its names are the base's."""
+    if variant is not None and extra is not None and not replace_native:
+        if neighbour is not None:
+            raise ValueError("an additive variant stacks on a prepared neighbour variant: prep that, then give it as parent")
+        prep_columns(variant, extra, extra_train, columns)
+        return
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -347,6 +387,83 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
            "omni_full_sha": sha(OMNI_FULL), "wall_s": time.time() - t0}
     (LAB / "prep.json").write_text(json.dumps(rec, indent=1) + "\n")
     print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
+
+
+def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, columns: list[str] | None = None,
+                 parent: str = "") -> dict:
+    """An additive variant (`prep`'s `extra` without `replace_native`) stored as its own columns only (LAYOUT): the six
+    `context` features of each of the component's score columns (a query-level column: its raw value alone), over
+    the rows of the base's row tables. These are `prep`'s values bit for bit (a context reads only a query's rows,
+    their formulas and the scores), without rebuilding the parent's native features. The parent is the base or a
+    full-matrix variant (a neighbour variant: the same rows, other native features)."""
+    src = tree(parent)
+    if (src / LAYOUT).exists():
+        raise ValueError(f"parent {parent} is itself stacked; give its own parent")
+    out = VARIANTS / variant
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    rows = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "formula", "is_true", "held"])
+    held = rows["held"].to_numpy()
+    member = pl.read_parquet(LAB / "rows_train.parquet", columns=["aug"])["aug"].to_numpy()
+    cands, extra_cols = with_extra(rows, extra, variant, columns)
+    train = (cands if extra_train is None else with_extra(rows, extra_train, variant, columns)[0]).filter(~pl.Series(held))
+    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
+    copies = train.filter(pl.Series(member)).with_columns(
+        pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
+    for m, table in zip(MATRICES, (cands, train, copies), strict=True):
+        np.save(out / f"{m}.npy", np.ascontiguousarray(context(table, extra_cols, query_level)))  # rows read whole
+    (out / LAYOUT).write_text(json.dumps({"parent": parent}) + "\n")
+    q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+    c = (cands.select("qid", "is_true", extra_cols[0]).join(q, on="qid").group_by("pool")
+         .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
+              truths=pl.col(extra_cols[0]).filter("is_true").is_not_null().mean()))
+    parent_rec = json.loads((src / "prep.json").read_text())
+    spec = {"extra": extra, "extra_train": extra_train}
+    rec = {"variant": variant, "parent": parent,
+           "names": parent_rec["names"] + [f"{c}{x}" for c in extra_cols for x in ([""] if c in query_level else CONTEXT)],
+           "extra_columns": extra_cols, "query_level_columns": sorted(query_level),
+           "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)},
+           "replaced_columns": [],
+           "inputs": {**parent_rec.get("inputs", {}),
+                      **{k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
+                         for k, v in spec.items() if v is not None}},
+           "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
+    (out / "prep.json").write_text(json.dumps(rec, indent=1) + "\n")
+    print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
+    return rec
+
+
+def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
+    """Store a full-matrix variant whose leading columns are `parent`'s as its own columns only (LAYOUT), after
+    checking, bit for bit, that its leading columns are the parent's. prep.json is left as it is, so its binned sets
+    stay valid."""
+    out, src = VARIANTS / variant, tree(parent)
+    if (out / LAYOUT).exists() or (src / LAYOUT).exists():
+        raise ValueError(f"{variant} or its parent {parent} is already stacked")
+    names = json.loads((out / "prep.json").read_text())["names"]
+    k = len(json.loads((src / "prep.json").read_text())["names"])
+    assert names[:k] == json.loads((src / "prep.json").read_text())["names"], f"{variant}: not {parent or 'base'} + columns"
+    try:
+        for m in MATRICES:
+            a, b = np.load(src / f"{m}.npy", mmap_mode="r"), np.load(out / f"{m}.npy", mmap_mode="r")
+            assert a.shape == (b.shape[0], k) and b.shape[1] == len(names), m
+            own = np.lib.format.open_memmap(out / f"{m}.own.npy", mode="w+", dtype=b.dtype,
+                                            shape=(b.shape[0], b.shape[1] - k))
+            for s in range(0, b.shape[0], chunk):
+                x = np.asarray(b[s:s + chunk])
+                if not np.array_equal(x[:, :k].view(np.uint32), np.asarray(a[s:s + chunk]).view(np.uint32)):
+                    raise ValueError(f"{variant}/{m}: rows {s}.. differ from {parent or 'base'}'s columns")
+                own[s:s + chunk] = x[:, k:]
+            own.flush()
+            del own
+    except BaseException:
+        for m in MATRICES:
+            (out / f"{m}.own.npy").unlink(missing_ok=True)
+        raise
+    for m in MATRICES:
+        (out / f"{m}.own.npy").replace(out / f"{m}.npy")
+    (out / LAYOUT).write_text(json.dumps({"parent": parent}) + "\n")
+    print(f"{variant}: stacked on {parent or 'base'}, {len(names) - k} own columns", flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------- arms
@@ -696,14 +813,14 @@ class Training:
         ag = np.flatnonzero(self.aug_keep & (self.fold_q[self.qid_t[self.aug_index]] != f))
         return tr, ag
 
-    def x_train(self) -> np.ndarray:
-        return np.load(self.src / "X_train.npy", mmap_mode="r")
+    def x_train(self):
+        return matrix(self.src, "X_train")
 
-    def x_aug(self) -> np.ndarray:
-        return np.load(self.src / "X_aug.npy", mmap_mode="r")
+    def x_aug(self):
+        return matrix(self.src, "X_aug")
 
-    def x_full(self) -> np.ndarray:
-        return np.load(self.src / "X_full.npy", mmap_mode="r")
+    def x_full(self):
+        return matrix(self.src, "X_full")
 
     def ladder(self) -> list[int]:
         """The rungs at which out-of-fold scores are kept: boosting rounds, or the set learner's epochs."""
@@ -821,30 +938,33 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) ->
         meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
         return ds, meta
 
-    built = [dataset(f) for f in range(FOLDS)]  # sequential: one fold's raw rows at a time
-    print(f"{name}: datasets built in {time.time() - t0:.0f}s", flush=True)
+    def booster(f: int):
+        ds, meta = dataset(f)
+        return (lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds),
+                objectives.OBJECTIVES[arm.objective](meta) if custom else None)
 
-    # Boosters are created one at a time: concurrent LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in
-    # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
-    # parallel, one thread each; update() is a ctypes call, which releases the GIL.
-    boosters, fobjs = [], []
-    for ds, meta in built:
-        boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
-        fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
-
-    def train(f: int):
+    def train(f: int, b, fobj):
+        """Fold f's boosting rounds; returns its saved model, reloaded: the training booster's set and learner state
+        (the CUDA learner's included) go with it, and the OOF scores come from the model as shipped."""
         for _ in range(arm.rounds):
-            boosters[f].update(fobj=fobjs[f])
-        boosters[f].save_model(str(out / f"fold{f}.txt"))
+            b.update(fobj=fobj)
+        b.save_model(str(out / f"fold{f}.txt"))
         print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s)", flush=True)
+        return lgb.Booster(model_file=str(out / f"fold{f}.txt"))
 
     if arm.device == "cuda":
-        for f in range(FOLDS):
-            train(f)
+        # Folds train one after another, so only one fold's set and learner are resident at a time.
+        boosters = [train(f, *booster(f)) for f in range(FOLDS)]
     else:
+        # Folds train concurrently, one thread each; update() is a ctypes call, which releases the GIL. Sets are built
+        # one at a time (one fold's raw rows at a time) and boosters are created one at a time: concurrent
+        # LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in Dataset::GetMultiBinFromSparseFeatures under
+        # SerialTreeLearner::Init).
+        made = [booster(f) for f in range(FOLDS)]
         with ThreadPoolExecutor(FOLDS) as pool:
-            list(pool.map(train, range(FOLDS)))
-    built.clear()
+            boosters = list(pool.map(lambda f: train(f, *made[f]), range(FOLDS)))
+        del made
+    print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
 
     # OOF scores at every round of the ladder, by increments (one full prediction in total).
     X_full = t.x_full()
@@ -1264,7 +1384,7 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str |
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "variant", "fit", "plan", "read", "curve"))
+    ap.add_argument("stage", choices=("prep", "variant", "restack", "fit", "plan", "read", "curve"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
@@ -1274,6 +1394,8 @@ def main() -> None:
     ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
     ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
     ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
+    ap.add_argument("--parent", default="", help="variant, restack: the full-matrix variant an additive one stacks on "
+                    "(default: the base)")
     ap.add_argument("--replace", action="store_true",
                     help="variant: the component's columns overwrite stage 2's same-named native scores")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
@@ -1284,7 +1406,15 @@ def main() -> None:
         (name,) = args.arms
         if args.replace and args.extra is None:
             ap.error("--replace takes the component's --extra")
-        prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
+        if args.parent:
+            if args.extra is None or args.replace or args.neighbour:
+                ap.error("--parent takes an additive --extra (no --replace, no --neighbour)")
+            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent)
+        else:
+            prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
+    elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
+        for name in args.arms:
+            restack(name, args.parent)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)

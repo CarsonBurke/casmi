@@ -73,3 +73,77 @@ def test_a_replace_variant_of_the_native_inverse_reproduces_the_base_matrices(tm
                 assert np.array_equal(x.view(np.uint32), y.view(np.uint32)), m
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+
+def test_stacked_reads_parent_and_own_columns_as_one_matrix(tmp_path, monkeypatch):
+    monkeypatch.setattr(lab, "LAB", tmp_path)
+    monkeypatch.setattr(lab, "VARIANTS", tmp_path / "variants")
+    rng = np.random.default_rng(0)
+    base = {m: rng.standard_normal((7, 3)).astype(np.float32) for m in lab.MATRICES}
+    own = {m: rng.standard_normal((7, 2)).astype(np.float32) for m in lab.MATRICES}
+    v = tmp_path / "variants/v"
+    v.mkdir(parents=True)
+    for m in lab.MATRICES:
+        np.save(tmp_path / f"{m}.npy", base[m])
+        np.save(v / f"{m}.npy", np.hstack([base[m], own[m]]))
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b", "c"]}))
+    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "c", "v.x", "v.x_gap"]}))
+    before = (v / "prep.json").read_bytes()
+    lab.restack("v", chunk=3)  # chunks that do not divide the rows
+    assert (v / "prep.json").read_bytes() == before  # the binned sets' key is unchanged
+    for m in lab.MATRICES:
+        assert np.load(v / f"{m}.npy").shape == (7, 2)
+        x = lab.matrix(v, m)
+        assert x.shape == (7, 5) and len(x) == 7
+        full = np.hstack([base[m], own[m]])
+        idx = np.array([5, 0, 3])
+        assert np.array_equal(x[idx], full[idx]) and np.array_equal(x[2:6], full[2:6])
+    with pytest.raises(ValueError):
+        lab.restack("v")  # already stacked
+
+
+def test_restack_refuses_a_variant_whose_leading_columns_are_not_the_parents(tmp_path, monkeypatch):
+    monkeypatch.setattr(lab, "LAB", tmp_path)
+    monkeypatch.setattr(lab, "VARIANTS", tmp_path / "variants")
+    v = tmp_path / "variants/v"
+    v.mkdir(parents=True)
+    for m in lab.MATRICES:
+        x = np.ones((4, 3), np.float32)
+        np.save(tmp_path / f"{m}.npy", x[:, :2])
+        x[3, 1] = 2.0
+        np.save(v / f"{m}.npy", x)
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"]}))
+    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "v.x"]}))
+    with pytest.raises(ValueError, match="differ"):
+        lab.restack("v")
+    assert np.load(v / "X_full.npy").shape == (4, 3) and not list(v.glob("*.own.npy")) and not (v / lab.LAYOUT).exists()
+
+
+# Existing additive variants written by the full-matrix path (`prep`): the column path must give their trailing columns.
+FULL_ADDITIVE = ["qlib", "covnull", "lrnm"]  # extra and extra_train; extra with an exact null; a member-cleared score
+
+
+@pytest.mark.slow(reason="reads a full variant's 2 GB matrices; run under cpujob")
+@pytest.mark.parametrize("name", FULL_ADDITIVE)
+def test_the_column_path_reproduces_a_full_variants_own_columns(name, tmp_path):
+    src = lab.VARIANTS / name
+    if not (src / "prep.json").exists() or (src / lab.LAYOUT).exists():
+        pytest.skip(f"{name}: absent or already stacked")
+    rec = json.loads((src / "prep.json").read_text())
+    k = len(json.loads((lab.LAB / "prep.json").read_text())["names"])
+    inputs = rec["inputs"]
+    out = f"_test_cols_{name}"
+    try:
+        got = lab.prep_columns(out, Path(inputs["extra"]["path"]),
+                               Path(inputs["extra_train"]["path"]) if "extra_train" in inputs else None,
+                               [c.removeprefix(f"{name}.") for c in rec["extra_columns"]])
+        assert got["names"][k:] == [n.replace(f"{name}.", f"{out}.", 1) for n in rec["names"][k:]]
+        for m in lab.MATRICES:
+            a = np.load(src / f"{m}.npy", mmap_mode="r")
+            b = np.load(lab.VARIANTS / out / f"{m}.npy", mmap_mode="r")
+            assert b.shape == (a.shape[0], a.shape[1] - k), m
+            for s in range(0, a.shape[0], 1 << 18):
+                x, y = np.asarray(a[s:s + (1 << 18), k:]), np.asarray(b[s:s + (1 << 18)])
+                assert np.array_equal(x.view(np.uint32), y.view(np.uint32)), m
+    finally:
+        shutil.rmtree(lab.VARIANTS / out, ignore_errors=True)
