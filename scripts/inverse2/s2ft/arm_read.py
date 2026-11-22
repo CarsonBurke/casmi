@@ -123,10 +123,15 @@ class Scorer:
             if scopes is not None and name[0] not in scopes:
                 frames.append(pl.DataFrame({"joint_mean_own": pl.Series([None] * rows.height, dtype=pl.Float32)}))
                 continue
-            domains = ("", "qtof") if name[0] in NP else ("",)
+            # a model without domain conditioning (condition "physics") reads every spectrum as itself: one
+            # encoding, labelled own, and no qtof column (score_joint's domains path needs a domain to redirect)
+            redirect = self.model.spec.redirectable
+            domains = (("", "qtof") if name[0] in NP else ("",)) if redirect else None
             queries = self.queries.filter(pl.col("qid").is_in(rows["qid"].unique().implode()))
             s = score.score_joint(self.model, self.cfg, rows, queries, self.store, self.device, self.workers,
                                   domains=domains)
+            if not redirect:
+                s = s.rename({c: f"{c}_own" for c in CHANNELS})
             assert s.select("qid", "ik14").equals(rows.select("qid", "ik14"))
             frames.append(s.select(pl.col(f"^({'|'.join(CHANNELS)})_(own|qtof)$")))
         frame = self.rows.select("qid", "ik14").hstack(pl.concat(frames, how="diagonal_relaxed"))

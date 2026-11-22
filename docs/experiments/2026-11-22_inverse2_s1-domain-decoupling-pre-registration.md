@@ -121,3 +121,9 @@ Cost and make-fast:
 - The bottleneck of the scorer itself has not been profiled. The job's first checkpoint will be: GPU utilisation, main-process CPU and worker CPU, against the GPU-bound ceiling.
 - Two jobs. f844f216 and S1-A are scored now (the reproduction check, about 19 GPU-min). S1-P is scored after
   23088 finishes, as the same script with its scorings skipped on provenance, about 9 GPU-min plus the read.
+- Red-team of the read (an independent agent, before any scoring), fixed before 23174 started (cancelled and resubmitted):
+  - (1) S1-P could not be scored. A physics-conditioned encoder has no `domain_as`, and `score_joint`'s domains path redirects it. The scorer now encodes such a model once, as its own, with no qtof column. The qtof contrast is S1-P own against S1-A qtof, so nothing registered is lost.
+  - (2) The two best.pt files are not selected alike: S1-A is EMA-only at epochs 5 and 7, S1-P is raw and EMA at every epoch. (3) The registered final-EMA verdict was missing. Both runs' last-step EMA (`ema-step6685.pt`) is now scored, the same procedure for both. `final_s1p_minus_s1a_own` and `verdicts_agree` are reported, and no arm ships if the two verdicts differ (S1 checkpoint-selection amendment).
+  - (4) An e517 reproduction gate: f844f216's e517 must give bench's .7944 to within .005. The red-team measured .7944 / .2592 by feeding bench's scores through this read's labels.
+  - Checked fine: row alignment, e517 rows equal to item 1's catalogue roster, the bands, the bootstrap clusters, best.pt already holding the EMA weights, invfast checkpoints loading identically under inverse-s2's src, and S2-ft's caller unchanged.
+- Cost now: job 1 scores f844f216, S1-A and S1-A's final EMA, about 28 GPU-min. Job 2 scores S1-P's two checkpoints, about 18.
