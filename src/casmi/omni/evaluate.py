@@ -439,16 +439,16 @@ class TableReader(otrain.QueryLayout):
         return self._run_q(name, self.amp)
 
 
-def channels(t: pl.DataFrame, rs: odata.QueryReadSet, r: dict) -> pl.DataFrame:
+def channels(t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> pl.DataFrame:
     """Per table row (qid, ik14) the score and its parts, for readouts that learn over them: `ll` the rho-weighted
     log-likelihood summed over the query's spectra, `r_cell` and `r_list` R's two terms (score = ll + r_cell +
     r_list), `prior` the network's structure prior of the row's molecule (not in the score: the decision rule adds
     it), and per spectrum the unweighted log-likelihood's max, mean and min over the query's spectra and their count.
-    Null where the row is unscored."""
+    Null where the row is unscored. `i_cell`: the read set's cell per instance (`QueryReadSet.i_cell`)."""
     n = t.height
     pad = lambda x: np.concatenate([x, np.full(n - len(x), np.nan)])  # noqa: E731  (ids past the last read cell)
     score, r_cell, r_list = pad(r["score"]), pad(r["r_cell"]), pad(r["r_list"])
-    per = (pl.DataFrame({"cell": rs.i_cell[: len(r["ll"])], "x": r["ll"].astype(np.float64)})
+    per = (pl.DataFrame({"cell": i_cell[: len(r["ll"])], "x": r["ll"].astype(np.float64)})
            .group_by("cell").agg(spec_max=pl.col("x").max(), spec_mean=pl.col("x").mean(), spec_min=pl.col("x").min(),
                                  n_spec=pl.len()))
     prior = pl.DataFrame({"row": np.fromiter(r["prior"], np.int64, len(r["prior"])),
@@ -617,7 +617,9 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
     (`TableReader`: one shape family) and its graphs compiled and captured once a precision, then every table read
     under them. `without_inverse`: each read again with J's output zeroed (the captured graphs read the weights where
     they lie), as `<name>-noJ`: J's share of the score, the rest of the network as training J left it; the weights
-    are restored after."""
+    are restored after. A table without a cell to read (no `ok` row with a spectrum: a cut whose source scored
+    none of its queries, 2026-11-21's recond w1-fix) is left out of the reader, which has no shape to fit to it,
+    with a warning, and its every read written unscored (`write_unscored`)."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
@@ -627,49 +629,66 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
     if any(r.amp == torch.float32 for r in reads):
         require_fp32_matmul(device)
     otrain._Bypasses.installed()  # before any compile
-    tables = {}
+    tables, unread = {}, {}
     for out in outs:
         t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
-        store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
-        # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
         build = json.loads((out / "build.json").read_text())
         if build.get("rows_id") != rows_id(out / "packed"):
             raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine reorder --tables`) "
                              "or rebuild it")
+        cells = read_cells(t, queries)
+        if not len(cells.cell):
+            print(f"warning: {out} has no cell to read ({int(t['ok'].sum())} of {t.height} rows ok): its reads are "
+                  "written unscored", flush=True)
+            unread[out] = t
+            continue
+        store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
+        # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
         source = build.get("store")
         degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
         raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
         base = build.get("edges_base")
-        tables[out] = (t, queries, store, spectra, raw, Path(base) if base else None)
+        tables[out] = (t, cells, queries, store, spectra, raw, Path(base) if base else None)
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
     # Before any read, so no network's scores are written beside a refusal.
     partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
     listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
     if partial and listed:
         raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
-    handle = torch.cuda.graph_pool_handle()
+    handle = torch.cuda.graph_pool_handle() if tables else None
+    together = [str(o) for o in outs]
     for path, kin in networks:
         n0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
-        net = net.to(device)
-        sets, counted = {}, {}
-        for out, (t, queries, store, spectra, raw, base) in tables.items():
-            rs = odata.QueryReadSet(str(out), store, spectra, read_cells(t, queries), cfg.cands)
-            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
-            sets[str(out)] = (rs, out / "edges.npz", raw)
-        hits = max(c["widest"] for c in counted.values())
-        reader = TableReader(cfg, hits, device, sets)
-        log(f"{path}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; layout {reader.layout}")
+        reader = None
+        if tables:
+            net = net.to(device)
+            sets, counted = {}, {}
+            for out, (_, cells, _, store, spectra, raw, base) in tables.items():
+                rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
+                counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
+                sets[str(out)] = (rs, out / "edges.npz", raw)
+            hits = max(c["widest"] for c in counted.values())
+            reader = TableReader(cfg, hits, device, sets)
+            log(f"{path}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
+                f"layout {reader.layout}")
         setup = time.monotonic() - n0
         for read in (r for r in reads if (r.path, r.kin) == (path, kin)):
+            if without_inverse and net.inverse is None:
+                raise ValueError(f"{path}: its network has no J to drop")
+            for out, t in unread.items():
+                for drop in (False, True) if without_inverse else (False,):
+                    name = f"{read.name}-noJ" if drop else read.name
+                    write_unscored(out, name, t, cfg, record | ({"inverse_dropped": True} if drop else {}), read.amp,
+                                   together, log)
+            if reader is None:
+                continue
             g0, c0 = time.monotonic(), otrain.compile_record()
             torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
             reader.graphs(net, lambda: handle, read.amp)
             otrain.prewarm(reader.warm_inputs())
             graphs, compiled = time.monotonic() - g0, otrain.compile_record(c0)
             log(f"{read.name}: graphs {graphs:.1f} s, compile {json.dumps(compiled)}")
-            if without_inverse and net.inverse is None:
-                raise ValueError(f"{path}: its network has no J to drop")
             for drop in (False, True) if without_inverse else (False,):
                 kept = None
                 if drop:
@@ -677,7 +696,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
                     with torch.no_grad():
                         net.inverse.out.weight.zero_()
                         net.inverse.out.bias.zero_()
-                for out, (t, queries, *_) in tables.items():
+                for out, (t, _, queries, *_) in tables.items():
                     r0 = time.monotonic()
                     r = reader(str(out))
                     seconds = {"setup": setup, "graphs": graphs, "read": time.monotonic() - r0,
@@ -685,7 +704,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
                     name = f"{read.name}-noJ" if drop else read.name
                     write_read(out, name, t, queries, sets[str(out)][0], r, reader, cfg,
                                record | {"compile": compiled} | ({"inverse_dropped": True} if drop else {}),
-                               counted[out], seconds, [str(o) for o in outs], log)
+                               counted[out], seconds, together, log)
                     graphs = setup = 0.0  # paid once, recorded on the first table read
                     compiled = {}
                 if kept is not None:
@@ -702,26 +721,55 @@ def write_read(out: Path, name: str, t: pl.DataFrame, queries: pl.DataFrame, rs:
     """One table's read `r` as `score` records it under `name`."""
     assert r["over"] == 0, "a read batch overflowed"
     lists = r["lists"]
-    (out / "scores").mkdir(exist_ok=True)
-    # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
-    s = np.full(t.height, np.nan)
-    s[: len(r["score"])] = r["score"]
-    t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
-    channels(t, rs, r).write_parquet(out / "scores" / f"{name}_channels.parquet")
-    res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
-                                         "readout_list": cfg.readout_list, "inverse": cfg.inverse,
-                                         "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
-           "precision": str(reader.amp_dtype).removeprefix("torch."),
-           "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
-           "reader_hits": reader.hits, "tables_read_together": together, "layout": reader.layout,
-           "batches": len(rs.ends), "seconds": seconds,
-           "peak_vram_gib": torch.cuda.max_memory_reserved(reader.device) / 2**30}
+    s = _write_scores(out, name, t, rs.i_cell, r)
+    res = _read_record(record, cfg, reader.amp_dtype, together) | {
+        "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
+        "reader_hits": reader.hits, "layout": reader.layout, "batches": len(rs.ends), "seconds": seconds,
+        "peak_vram_gib": torch.cuda.max_memory_reserved(reader.device) / 2**30}
     if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
         res["lists"] = otrain.list_summary(lists)
         pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
                       "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
     (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
     log(f"{out} {name}: {json.dumps(res['seconds'], default=float)}")
+
+
+def write_unscored(out: Path, name: str, t: pl.DataFrame, cfg: otrain.OConfig, record: dict, amp: torch.dtype,
+                   together: list[str], log) -> None:
+    """A table `score` has no cell to read in, recorded as `write_read` records a read: every row's score and
+    channels null (the channels' schema a read's), and `<name>.json` with no cell, no batch and why."""
+    _write_scores(out, name, t, np.zeros(0, np.int64), nothing_read())
+    res = _read_record(record, cfg, amp, together) | {
+        "cells": 0, "scored": 0, "batches": 0, "unread": "no ok row with a spectrum to read",
+        "seconds": {"setup": 0.0, "graphs": 0.0, "read": 0.0, "loader_wait": 0.0}}
+    (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
+    log(f"{out} {name}: unscored, no cell to read")
+
+
+def nothing_read() -> dict:
+    """A read of no cell, as `channels` takes a read (`TableReader`'s): every row of a table past its last cell."""
+    nothing = np.zeros(0)
+    return {"score": nothing, "r_cell": nothing, "r_list": nothing, "ll": nothing, "prior": {}}
+
+
+def _write_scores(out: Path, name: str, t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> np.ndarray:
+    """A read's `<name>.parquet` and `<name>_channels.parquet` in `out`/scores; its score per table row."""
+    (out / "scores").mkdir(exist_ok=True)
+    # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
+    s = np.full(t.height, np.nan)
+    s[: len(r["score"])] = r["score"]
+    t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
+    channels(t, i_cell, r).write_parquet(out / "scores" / f"{name}_channels.parquet")
+    return s
+
+
+def _read_record(record: dict, cfg: otrain.OConfig, amp: torch.dtype, together: list[str]) -> dict:
+    """What every `<name>.json` opens with: the network, its config's read-relevant fields, the precision and the
+    tables read together."""
+    return {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
+                                          "readout_list": cfg.readout_list, "inverse": cfg.inverse,
+                                          "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
+            "precision": str(amp).removeprefix("torch."), "tables_read_together": together}
 
 
 # ----------------------------------------------------------------------------------------------------- report
