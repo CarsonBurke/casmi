@@ -1,16 +1,20 @@
 """Carry the digest store over to skeleton definition certificate-v2 (bonds to a metal cut), without recomputing it.
 
 certificate-v2 differs from certificate-v1 only on a graph with a bond to a metal (`casmi.structure.inchi.METAL`),
-and the digests' code digest (`casmi.structure.digests._code_digest`) names a new store directory. This proves that
-no row of the old store has such a bond, then reflink-copies it to the new directory (old-code readers keep the old
-one), records the new tag and the evidence in its `meta.json`, and records the new code in the e2s pack's
-`identity.equal_under` (its identity digests are unchanged, so `Pack` reads them under either code).
+and the digests' code digest (`casmi.structure.digests._code_digest`) names a new store directory. This finds every
+row of the old store with such a bond, reflink-copies the store to the new directory (old-code readers keep the old
+one), re-digests those rows' skeletons in the copy, records the new tag and the evidence in its `meta.json`, and
+records the new code in the e2s pack's `identity.equal_under` (identity digests do not read the skeleton and are
+checked unchanged, so `Pack` reads them under either code).
 
-Proof, over every committed row of the old store:
+Which rows, over every committed row of the old store:
   drawn graphs  the graph store holds only `casmi.chem.ELEMENTS`, whose metals are Na and K; every row with one of
-                those atoms has its bonds read (no bond may touch it)
+                those atoms has its bonds read (no bond may touch it: the kernel's skeletons are all v2's)
   no graph      rows the graph store could not draw (an element outside `ELEMENTS`, `NO_GRAPH`) are parsed with
-                RDKit (no bond may touch a metal)
+                RDKit; those with a bond to a metal are re-digested (`rdkit_digests`, as `structure_digests` does)
+  duplicates    a tautomeric duplicate copies its representative's skeleton, so every row whose old skeleton is a
+                re-digested row's old skeleton takes its new one (equal v1 certificates are equal graphs, so equal
+                v2 ones); each such row must be re-digested or a duplicate
 And, as a direct check of the new code, `--sample` uniform kernel-route rows are re-digested under it: skeleton and
 identity must equal the stored ones.
 
@@ -32,9 +36,17 @@ from rdkit import Chem, RDLogger
 from casmi import usage
 from casmi.cache import _fsync_dir, locked
 from casmi.e2s.pack import PACK
-from casmi.structure.inchi import METAL
-from casmi.structure.digests import ATOMIC_NUMBER, NO_GRAPH, DigestStore, _code_digest, graph_digests
+from casmi.structure.digests import (
+    ATOMIC_NUMBER,
+    DUPLICATE,
+    NO_GRAPH,
+    DigestStore,
+    _code_digest,
+    graph_digests,
+    rdkit_digests,
+)
 from casmi.structure.graph import graph_cache
+from casmi.structure.inchi import METAL
 from casmi.structure.skeleton import SKELETON
 
 
@@ -70,6 +82,22 @@ def undrawn_metal_bonds(smiles: list[str]) -> dict:
     return {"rows": len(smiles), "unparsed": unparsed, "metal_bonded": rows}
 
 
+def redigest(old: DigestStore, rows: np.ndarray, smiles: list[str]) -> dict:
+    """v2 skeletons of `rows` (undrawn, with a bond to a metal; `smiles` theirs) and of every row sharing one's old
+    skeleton (its tautomeric duplicates). Identities must not change."""
+    route, stored = np.asarray(old.route), np.asarray(old.skeleton)
+    assert ((route[rows] & NO_GRAPH) != 0).all() and not (route[rows] & DUPLICATE).any()
+    to = {}
+    for r, s in zip(rows.tolist(), smiles, strict=True):
+        skeleton, identity = rdkit_digests(s)  # nothing known refused: the kernel did not read an undrawn graph
+        assert identity == int(old.identity[r]), (r, s, identity)
+        assert to.setdefault(int(stored[r]), skeleton) == skeleton, (r, s)
+    olds = np.fromiter(to, np.uint64, len(to))
+    hit = np.flatnonzero(np.isin(stored, olds))
+    assert np.isin(rows, hit).all() and ((route[hit] & DUPLICATE != 0) | np.isin(hit, rows)).all(), hit
+    return {"rows": hit, "old": stored[hit], "skeleton": np.array([to[int(v)] for v in stored[hit]], np.uint64)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", required=True, help="the old store's directory name, under the graph store")
@@ -90,8 +118,10 @@ def main() -> None:
                   .collect()["smiles"].to_list())
         assert len(smiles) == len(undrawn_rows)
         undrawn = undrawn_metal_bonds(smiles)
-        undrawn["metal_bonded"] = undrawn_rows[undrawn["metal_bonded"]].tolist()
-        assert drawn["metal_bonds"] == 0 and not undrawn["metal_bonded"], (drawn, undrawn)
+        bonded = undrawn["metal_bonded"]
+        undrawn["metal_bonded"] = undrawn_rows[bonded].tolist()
+        assert drawn["metal_bonds"] == 0, drawn
+        patch = redigest(old, undrawn_rows[bonded], [smiles[i] for i in bonded])
 
         kernel = np.flatnonzero(route == 0)
         sample = np.sort(np.random.default_rng(20261121).choice(kernel, min(a.sample, len(kernel)), replace=False))
@@ -103,13 +133,22 @@ def main() -> None:
         assert same["skeleton_differ"] == same["identity_differ"] == 0, same
 
         subprocess.run(["cp", "-r", "--reflink=always", str(old.root), str(new.root)], check=True)
+        if patch["rows"]:
+            skeleton = np.memmap(new.root / "skeleton.bin", np.uint64, "r+")
+            skeleton[patch["rows"]] = patch["skeleton"]
+            skeleton.flush()
+            del skeleton
+            assert (np.asarray(DigestStore(new.root).skeleton[patch["rows"]]) == patch["skeleton"]).all()
         meta = new.meta
         meta.update(skeleton=SKELETON, copied={
             "from": old.root.name, "to": new.root.name, "rows": n, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "why": "certificate-v2 cuts bonds to a metal and the code digest changed with it; no committed row has "
-                   "a bond to a metal, so every row's digests are v2's",
+            "why": "certificate-v2 cuts bonds to a metal and the code digest changed with it; the rows with a bond "
+                   "to a metal (and their tautomeric duplicates) have their skeletons re-digested, every other "
+                   "row's digests are v2's already",
+            "redigested_skeleton": {"rows": patch["rows"].tolist(), "old": patch["old"].tolist(),
+                                    "new": patch["skeleton"].tolist()},
             "drawn": {k: v for k, v in drawn.items() if k != "metal_rows"} | {"metal_rows": drawn["metal_rows"][:20]},
-            "undrawn": undrawn, "redigested": same, "wall_s": time.time() - wall})
+            "undrawn": undrawn, "sampled": same, "wall_s": time.time() - wall})
         tmp = new.root / "meta.json.tmp"
         tmp.write_text(json.dumps(meta, indent=1) + "\n")
         tmp.replace(new.root / "meta.json")
