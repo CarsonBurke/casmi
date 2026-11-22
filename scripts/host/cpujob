@@ -74,8 +74,6 @@ import casmi_admission as admission  # noqa: E402
 SLICE = "agents-casmi.slice"
 SLICE_DIR = admission.USER_CGROUP / "agents.slice" / SLICE
 LANE_THREADS, LANE_MEM, LANE_MINUTES = 2, 4.0, 5.0  # the small-job lane: a reserve of the budget, and who may use it
-POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
-             "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
 # The forecast a running job is charged (`forecast`). RULE marks a ledger entry whose own process admits by it; an
 # entry without it is an older cpujob's, which charges every job its declaration.
 RULE = "forecast"
@@ -386,14 +384,8 @@ def main() -> int:
                                     float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)), declared_ceiling()))
     peak, stop = {"cache": 0.0, "anon": 0.0, "resident": 0.0}, threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, ticket, run, stop, peak), daemon=True)
-    env = {**os.environ, "CASMI_THREADS": str(a.threads)}
+    env = admission.thread_env(os.environ, a.threads)
     env.pop(LOCAL, None)  # a cpujob the job starts picks its copy afresh
-    # The venv's casmi_threads.pth sizes native pools from CASMI_THREADS, but other interpreters (`uv run --with`
-    # overlays, system python) skip it and start one thread per core. So set the pools here, keeping a caller's
-    # smaller value (e.g. 1 per worker) and capping a larger one at the declaration.
-    for var in POOL_VARS:
-        given = env.get(var, "")
-        env[var] = given if given.isdigit() and 0 < int(given) <= a.threads else str(a.threads)
     with book as s:
         pool = s["running"].get(ticket, {}).get("pool")
     overrun = threading.Timer((a.minutes or 0) * 60, lambda: print(

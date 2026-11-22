@@ -19,8 +19,8 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Callable
 
 # 20 min: long enough to fill threads and memory a big head leaves idle for most of its wait (a typical gap before
 # room for it opens is one short job's run, a few minutes), short against the hour-long jobs it waits behind. Its
@@ -28,6 +28,20 @@ from typing import Callable
 STARVE_S = 20 * 60
 LANE = "lane"
 USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+# The native thread pools a job's declared threads size. casmi_threads.pth sets the same list from CASMI_THREADS.
+POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
+             "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
+
+
+def thread_env(env: Mapping[str, str], threads: int) -> dict[str, str]:
+    """`env` with CASMI_THREADS and the native pools set to a job's declared `threads`. The venv's casmi_threads.pth
+    sizes the pools from CASMI_THREADS, but other interpreters (`uv run --with` overlays, system python) skip it and
+    start one thread per core. A caller's smaller value (e.g. 1 per worker) is kept; a larger one is capped."""
+    env = {**env, "CASMI_THREADS": str(threads)}
+    for var in POOL_VARS:
+        given = env.get(var, "")
+        env[var] = given if given.isdigit() and 0 < int(given) <= threads else str(threads)
+    return env
 
 
 def runtime_dir() -> Path:

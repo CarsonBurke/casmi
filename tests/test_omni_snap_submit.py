@@ -140,7 +140,57 @@ def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "python", "-c", "pass"])
-    env = dict(a.split("=", 1) for a, flag in zip(seen["args"][1:], seen["args"]) if flag == "--env")
+    env = dict(a.split("=", 1) for a, flag in zip(seen["args"][1:], seen["args"], strict=False) if flag == "--env")
     path = env["PATH"].split(":")
     assert path[0] == str(Path(snap.PYTHON).parent) and path[1:] == ["/usr/bin", "/bin"]
     assert Path(shutil.which("python", path=env["PATH"])).parent == Path(snap.PYTHON).parent
+
+
+def submitted(snap, monkeypatch, *extra: str) -> tuple[list[str], dict[str, str]]:
+    """The gpuscope arguments and the mlq environment a submit with `extra` options queues."""
+    seen = {}
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:  # `mlq show` of an earlier submit's job: gone
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", *extra, "--", "true"])
+    args = seen["args"]
+    env = dict(a.split("=", 1) for a, flag in zip(args[1:], args, strict=False) if flag == "--env")
+    scope = next(i for i, a in enumerate(args) if a.endswith("scripts/host/gpuscope"))
+    return args[scope + 1 : args.index("--", scope)], env
+
+
+def with_gpuscope(snap) -> None:
+    """Give the fixture tree this checkout's gpuscope and admission module, as every real snapshot has."""
+    host = snap.TREE / "scripts/host"
+    host.mkdir(parents=True)
+    for name in ("gpuscope", "casmi_admission.py"):
+        shutil.copy2(Path(snap.GPUSCOPE).parent / name, host / name)
+    run(snap.TREE, "add", "-A")
+    run(snap.TREE, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "host")
+
+
+def test_threads_reach_the_scope_and_the_whole_job(snap, monkeypatch):
+    """--threads is gpuscope's quota and the mlq job's CASMI_THREADS: rss.py's venv python fills unset pools from
+    CASMI_THREADS before gpuscope starts, so without it a 12-thread job ran its pools at the .pth's 8."""
+    with_gpuscope(snap)
+    scope, env = submitted(snap, monkeypatch, "--threads", "12")
+    assert scope[scope.index("--threads") + 1] == "12" and env["CASMI_THREADS"] == "12"
+    scope, env = submitted(snap, monkeypatch)
+    assert scope[scope.index("--threads") + 1] == "4" and env["CASMI_THREADS"] == "4"
+    with pytest.raises(SystemExit, match="compile-threads"):
+        submitted(snap, monkeypatch, "--threads", "2", "--compile-threads", "3")
+    with pytest.raises(SystemExit, match="at least 1"):
+        submitted(snap, monkeypatch, "--threads", "0")
+
+
+def test_a_snapshot_whose_gpuscope_predates_threads_refuses_them(snap, monkeypatch):
+    scope, env = submitted(snap, monkeypatch)  # the fixture tree has no gpuscope of its own
+    assert "--threads" not in scope and env["CASMI_THREADS"] == "4"
+    with pytest.raises(SystemExit, match="predates --threads"):
+        submitted(snap, monkeypatch, "--threads", "8")
