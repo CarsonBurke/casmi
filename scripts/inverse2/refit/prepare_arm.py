@@ -13,6 +13,12 @@ series-guard v2 and whole-source v2 owners and scans that bench's `split_arrays`
 - the recipe is bench's (runs/inverse/v3_frag/config.json, RECIPE_SHA), and the written config.json must differ from
   bench's inverse-prepared/config.json only in splits, negative_exclusions and run_dir.
 
+`novel-z` (S1, for gen's absent-truth reads): bench's guarded splits unchanged, plus the novel_z v3 hold-out
+(data/aligned/holdouts/novel_z.parquet, `structure` and `twin` rows) added to the protected population: their owners
+leave training and selection (bench's `split_arrays` withholds protected owners and their scans) and their keys,
+with the audited corpus aliases, join the protected keys, so fresh masks never use them as negatives. The guarded
+split is the superset check: every guarded exclusion is kept.
+
 Run with PYTHONPATH=<paths.TOOL_SRC>:<this worktree>.
 """
 
@@ -30,7 +36,10 @@ from scripts.inverse2.refit import refit_inverse as base
 from scripts.inverse2.refit.paths import BENCH_COMMIT, BENCH_PREPARED, DATA, RECIPE, TOOL_SRC
 
 ALLOWED_CONFIG_CHANGES = {"splits", "negative_exclusions", "run_dir"}
+NOVEL_Z = DATA / "aligned/holdouts/novel_z.parquet"
+NOVEL_Z_SHA = "0dd228c5a627d31e4a41eba951837e7188504938d6cd03b67b58c9f9d3d1f0c6"
 guarded_split_arrays = base.split_arrays
+guarded_population = base.protected_population
 original_prepare = base.prepare
 facts: dict = {}
 
@@ -66,17 +75,69 @@ def split_only_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: 
             "val_spectra.npy": selection}
 
 
+def novel_z_population(data: Path):
+    """Bench's protected population plus novel_z's held structures and twins (owners, keys, audited aliases)."""
+    import polars as pl
+
+    from casmi.inverse.exclusions import heavy_composition
+
+    keys, heavy, external, owners, scans, spectrum_owner = guarded_population(data)
+    z = (pl.read_parquet(base.bound(NOVEL_Z, NOVEL_Z_SHA), columns=["key", "kind", "mol_id"])
+         .filter(pl.col("kind").is_in(["structure", "twin"])))
+    archived = pl.read_parquet(base.bound(data / base.AUDIT / "corrected_corpus_metric_keys.parquet",
+                                          base.CORPUS_KEYS_SHA))
+    held = archived.filter(pl.col("mol_id").is_in(z["mol_id"].implode()))
+    if held.height != z["mol_id"].n_unique() or not held.join(z, on=["mol_id", "key"]).height == z.height:
+        raise ValueError("novel_z owners do not match the audited corpus keys")
+    added = pl.concat([z["key"], held["metric_key"].drop_nulls()]).unique()
+    new_keys = pl.concat([keys, added]).unique().alias("key")
+    new_owners = np.union1d(owners, z["mol_id"].to_numpy())
+    facts.update(novel_z={"sha256": NOVEL_Z_SHA, "structures": int((z["kind"] == "structure").sum()),
+                          "twins": int((z["kind"] == "twin").sum()),
+                          "new_keys": int(new_keys.len() - keys.len()),
+                          "new_owners": int(new_owners.size - owners.size)})
+    return (new_keys, heavy | {heavy_composition(f) for f in held["formula"]}, external, new_owners, scans,
+            spectrum_owner)
+
+
+def novel_z_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: np.ndarray,
+                   owners: np.ndarray, scans: np.ndarray, owner_at: np.ndarray) -> dict:
+    """Bench's guarded split over the enlarged protected population; a superset of bench's own exclusions."""
+    values = guarded_split_arrays(legacy_owners, legacy_scans, val, owners, scans, owner_at)
+    for name in ("train_excluded_mols.npy", "train_excluded_spectra.npy"):
+        if np.setdiff1d(np.load(BENCH_PREPARED / "splits" / name), values[name]).size:
+            raise ValueError(f"the novel-z {name} drops a guarded exclusion")
+    if np.setdiff1d(values["val_spectra.npy"], np.load(BENCH_PREPARED / "splits/val_spectra.npy")).size:
+        raise ValueError("the novel-z selection scans add a scan bench's guard withheld")
+    trainable = np.ones(len(owner_at), bool)
+    trainable[values["train_excluded_spectra.npy"]] = False
+    trainable &= ~np.isin(owner_at, values["train_excluded_mols.npy"])
+    facts.update(trainable_scans_before_usability=int(trainable.sum()),
+                 selection_scans=len(values["val_spectra.npy"]),
+                 selection_scans_removed=int(len(np.load(BENCH_PREPARED / "splits/val_spectra.npy"))
+                                             - len(values["val_spectra.npy"])))
+    return values
+
+
+ARMS = {
+    "split-only": {"training_exclusions": "standard evaluation split only (data/splits)",
+                   "selection": "bench's guarded val_spectra.npy"},
+    "novel-z": {"training_exclusions": "bench's guarded splits plus novel_z v3 structures and twins",
+                "selection": "bench's guarded val_spectra.npy minus novel_z owners' scans"},
+}
+ARM = ""
+
+
 def prepare_split_only(data: Path, recipe: Path, run: Path, out: Path, published: Path, workers: int,
                        reuse: Path | None = None, loader_workers: int | None = None) -> dict:
     if reuse is not None:
-        raise ValueError("split-only masks are built fresh")
+        raise ValueError(f"{ARM} masks are built fresh")
     report = original_prepare(data, recipe, run, out, published, workers, None, loader_workers)
     ours, theirs = json.loads((out / "config.json").read_text()), json.loads((BENCH_PREPARED / "config.json").read_text())
     if ours.keys() != theirs.keys() or {k for k in ours if ours[k] != theirs[k]} - ALLOWED_CONFIG_CHANGES:
-        raise ValueError("the split-only recipe differs from bench's beyond its inputs and run directory")
+        raise ValueError(f"the {ARM} recipe differs from bench's beyond its inputs and run directory")
     report["arm"] = {
-        "name": "split-only", "training_exclusions": "standard evaluation split only (data/splits)",
-        "selection": "bench's guarded val_spectra.npy", "negatives": "fresh masks from bench's protected keys + scaffold veto",
+        "name": ARM, **ARMS[ARM], "negatives": "fresh masks from the arm's protected keys + scaffold veto",
         "bench_commit": BENCH_COMMIT, "bench_prepared": receipt.file_digest(BENCH_PREPARED / "manifest.json"),
         "runtime_source": str(TOOL_SRC), "driver": receipt.file_digest(Path(__file__)), **facts,
     }
@@ -85,7 +146,7 @@ def prepare_split_only(data: Path, recipe: Path, run: Path, out: Path, published
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("arm", choices=("split-only",))
+    p.add_argument("arm", choices=tuple(ARMS))
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--workers", type=int, default=4, choices=range(1, 9))
@@ -96,7 +157,13 @@ def main() -> None:
     if Path(casmi.__file__).resolve().parents[1] != TOOL_SRC:
         raise ValueError(f"run with PYTHONPATH={TOOL_SRC} first")
     base.WORKTREE = TOOL_SRC.parent  # prepare() copies WORKTREE/src as the runtime: bench's sealed source
-    base.split_arrays = split_only_arrays
+    global ARM
+    ARM = a.arm
+    if a.arm == "split-only":
+        base.split_arrays = split_only_arrays
+    else:
+        base.split_arrays = novel_z_arrays
+        base.protected_population = novel_z_population
     base.prepare = prepare_split_only
     # Bench's base preparation recorded delivery workers=1; the loader-proof variant sets 2 as bench's did.
     sys.argv = [sys.argv[0], "prepare", "--data", str(DATA), "--recipe", str(RECIPE), "--run", str(a.run),
