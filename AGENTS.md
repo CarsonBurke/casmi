@@ -76,6 +76,10 @@ problem, not a style problem.
   slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
+- The user works on this machine. About 15 lines share it, so 8 workers each would swamp it. Run one parallel pool
+  per line at a time, sized to the work (usually 4 or fewer), at nice 19 for anything that isn't feeding a GPU. Before
+  starting a pool, look at `uptime` and `free -g`. If the load is above about 30 or available RAM is under about 15 GB,
+  make your job leaner or wait rather than piling on.
 - Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
   bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
   stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being
