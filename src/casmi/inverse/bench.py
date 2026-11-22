@@ -27,6 +27,7 @@ from casmi.inverse.model import InverseModel, hidden_matrices
 from casmi.inverse.train import (
     ContrastiveStep,
     InverseTrainConfig,
+    acquisition_population,
     batch_stores,
     contrastive_batches,
     contrastive_loss,
@@ -54,7 +55,8 @@ def main() -> None:
     device = torch.device("cuda")
     mols, pop = populations(cfg, spectra)
     side, store = batch_stores(cfg, spectra, mols, pop, device)
-    ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop))
+    ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop),
+                             acquisition_population(spectra))
     shape = ds.shape
     collator = DeviceCollator(shape, spectra, side, store, device)
     print(f"{shape}; {len(ds)} batches/epoch, {shape.layout()[1] / 2**20:.1f} MiB per batch buffer")
@@ -123,13 +125,26 @@ def main() -> None:
         start = 16
         step(ds.build(collator, *ds.plan(start)))  # the collator's first fresh batch: its stream and kernels warm
         torch.cuda.synchronize()
-        cpu, t = time.process_time(), time.perf_counter()
+        parts = dict.fromkeys(("plan", "collator.plan", "issue", "step"), 0.0)
+        cpu, main_cpu, t = time.process_time(), time.thread_time(), time.perf_counter()
         for b in range(start + 1, start + 1 + args.batches):
-            step(ds.build(collator, *ds.plan(b)))
+            t0 = time.perf_counter()
+            request = ds.request(*ds.plan(b))
+            t1 = time.perf_counter()
+            plan = collator.plan(**request)
+            t2 = time.perf_counter()
+            batch = collator.issue(plan)
+            t3 = time.perf_counter()
+            step(batch)
+            t4 = time.perf_counter()
+            for k, dt in zip(parts, (t1 - t0, t2 - t1, t3 - t2, t4 - t3), strict=True):
+                parts[k] += dt
         torch.cuda.synchronize()
-        dt, cpu = time.perf_counter() - t, time.process_time() - cpu
-        print(f"pipeline: {1e3 * dt / args.batches:.1f} ms/step wall, {1e3 * cpu / args.batches:.1f} ms/step host CPU "
-              f"(all threads), {dt / args.batches * 1000:.0f} GPU-s per 1k steps")
+        dt, cpu, main_cpu = time.perf_counter() - t, time.process_time() - cpu, time.thread_time() - main_cpu
+        n = args.batches
+        print(f"pipeline: {1e3 * dt / n:.1f} ms/step wall, {1e3 * cpu / n:.1f} ms/step host CPU (all threads), "
+              f"{1e3 * main_cpu / n:.1f} of it the main thread's, {dt / n * 1000:.0f} GPU-s per 1k steps; main thread "
+              f"wall per step: " + ", ".join(f"{k} {1e3 * v / n:.1f} ms" for k, v in parts.items()))
     print(f"peak allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, peak reserved "
           f"{torch.cuda.max_memory_reserved() / 2**30:.2f} GiB")
     forward(held[1])

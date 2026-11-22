@@ -26,6 +26,7 @@ import math
 import sys
 import time
 import uuid
+from bisect import bisect_right
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -106,6 +107,9 @@ class InverseTrainConfig:
     warmup_epochs: float = 2.0
     min_lr_frac: float = 0.05
     eval_every_epochs: float = 1.0
+    # EMA-only selection: evaluate the EMA weights alone, at the ends of these whole epochs and at the last step
+    # (instead of every eval_every_epochs), select among them, never cull. Empty: raw and EMA on the eval grid.
+    ema_selection_epochs: list[int] = field(default_factory=list)
     evaluate: str = ""  # a checkpoint: only validate it (its own model config), into run_dir/eval.json
     # A graph tower to start from (`init_graph_tower`): a casmi.inverse.pretrain checkpoint, or a forward model
     # (casmi.forward.train) whose molecule encoder becomes the tower's graph. The tower config must match.
@@ -128,6 +132,10 @@ class InverseTrainConfig:
     # Near-mass decoys of other formulas per spectrum (casmi.data.foreign): what a test query also
     # retrieves. Spectrum i owns 1 + decoys + foreign molecule slots.
     foreign: int = 0
+    # Of the same-formula decoy slots, this many hold training structures of the positive's formula measured in the
+    # same acquisition domain as its sampled spectrum (prior-matched negatives: a domain's chemistry prior cannot
+    # separate them from the positive), the rest random decoys, as are any the domain's pool cannot fill.
+    matched_negatives: int = 0
     # "contrastive" (the batch layout above) or "lists": each spectrum ranks its structure among a list of
     # `list_size` same-formula rivals of the kind a test query's shortlist holds (`casmi.inverse.lists`).
     objective: str = "contrastive"
@@ -178,9 +186,10 @@ class InverseTrainConfig:
     min_peaks: int = 2
     high_res_only: bool = True
     workers: int = 12  # loader processes of the list objective's batches and rival mining (contrastive: none)
-    # Where the spectrum side of the batch stores lives (`casmi.inverse.collate`): on the GPU (False) or in
-    # page-locked host memory, its batch's peaks gathered by the host, for when device memory is short.
-    spectra_on_host: bool = False
+    # Where the spectrum side of the batch stores lives (`casmi.inverse.collate.SpectrumSide`): in its memory-mapped
+    # part files, each batch's few peaks and annotations gathered by the host (True), or on the GPU, which costs the
+    # step ~4.5 GB of device memory (S0's shape no longer fits a 32 GB card).
+    spectra_on_host: bool = True
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -206,13 +215,16 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
-                      "npx_spectra_per_mol": 0, "spectra_on_host": False}
+                      "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "matched_negatives": 0}
+# Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
+PLACEMENT = ("spectra_on_host",)
 
 
 def canonical_objective_config(config: dict | None):
+    """A recorded configuration with the defaults of fields added since, without the placement fields."""
     if config is None:
         return None
-    return OBJECTIVE_DEFAULTS | config
+    return {k: v for k, v in (OBJECTIVE_DEFAULTS | config).items() if k not in PLACEMENT}
 
 
 def supervised_enabled(cfg: InverseTrainConfig) -> bool:
@@ -247,6 +259,15 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         if not cfg.negative_exclusions:
             # Stored keys alone let held-out-equivalent mined and generated rows through.
             raise ValueError("the list objective trains on mined and generated decoys: it needs an audited manifest")
+    if cfg.matched_negatives < 0 or cfg.matched_negatives + cfg.hard + cfg.mined > cfg.decoys \
+            or cfg.matched_negatives and cfg.objective != "contrastive":
+        raise ValueError("matched negatives take contrastive same-formula decoy slots beside hard and mined ones")
+    if cfg.ema_selection_epochs and (
+            cfg.ema_epochs <= 0 or cfg.init_model
+            or any(not isinstance(e, int) or isinstance(e, bool) or not 1 <= e <= cfg.epochs
+                   for e in cfg.ema_selection_epochs)):
+        raise ValueError("EMA-only selection needs an EMA (ema_epochs > 0), no init_model, and whole epochs in "
+                         "[1, epochs]")
     if cfg.select.startswith("npx"):  # npx structures are evaluation queries: logged, never selected on
         raise ValueError(f"select {cfg.select} would pick weights on evaluation queries")
 
@@ -479,8 +500,9 @@ class ContrastiveBatches:
     sets `epoch` and `shape`."""
 
     def __init__(self, groups: dict[int, np.ndarray], mols: MoleculeData, cfg: InverseTrainConfig, seed: int,
-                 downsampled: np.ndarray | None = None):
-        assert cfg.hard + cfg.mined <= cfg.decoys, "hard and mined decoys take same-formula decoy slots"
+                 downsampled: np.ndarray | None = None, domain: np.ndarray | None = None):
+        assert cfg.hard + cfg.mined + cfg.matched_negatives <= cfg.decoys, \
+            "hard, mined and matched decoys take same-formula decoy slots"
         self.mol_ids = np.array(sorted(groups))
         down = np.isin(self.mol_ids, downsampled if downsampled is not None else [])
         self.kept, self.down = self.mol_ids[~down], self.mol_ids[down]
@@ -489,6 +511,10 @@ class ContrastiveBatches:
         self.shape: InverseShape | None = None
         self.epoch = 0
         self._order: tuple[int, np.ndarray] | None = None
+        self.domain = domain
+        if cfg.matched_negatives:
+            assert domain is not None, "matched negatives need each spectrum's acquisition domain"
+            self.matched = MatchedPools(groups, mols.formula, domain)
 
     def __len__(self) -> int:
         return len(self.mol_ids) // self.cfg.batch_mols
@@ -529,15 +555,24 @@ class ContrastiveBatches:
             h = self.mols.hard_rows(m) if cfg.hard else np.zeros(0, np.int64)
             h = h[~np.isin(hashes[HARD][h], taken)]
             h = rng.choice(h, min(cfg.hard, len(h)), replace=False)
+            if cfg.matched_negatives:
+                taken = np.r_[taken, hashes[HARD][h]]
+                o = self.matched.pool(m, int(self.domain[spec[i]]))
+                o = o[(o != m) & (hashes[OWNER][o] != hashes[OWNER][m]) & ~np.isin(hashes[OWNER][o], taken)]
+                o = rng.choice(o, min(cfg.matched_negatives, len(o)), replace=False)
+                taken = np.r_[taken, hashes[OWNER][o]]
+            else:
+                o = np.zeros(0, np.int64)
             d = self.mols.decoy_rows(m)
             d = d[~np.isin(hashes[DECOY][d], np.r_[hashes[HARD][h], taken])]
-            d = rng.choice(d, min(cfg.decoys - len(h) - len(g), len(d)), replace=False)
+            d = rng.choice(d, min(cfg.decoys - len(h) - len(g) - len(o), len(d)), replace=False)
             f = self.mols.foreign_rows(m)
             f = f[~np.isin(hashes[FOREIGN][f], taken)]
             f = rng.choice(f, min(cfg.foreign, len(f)), replace=False)
-            n = len(g) + len(h) + len(d)
-            src += [OWNER] + [MINED] * len(g) + [HARD] * len(h) + [DECOY] * len(d) + [FOREIGN] * len(f)
-            rows += [m, *g.tolist(), *h.tolist(), *d.tolist(), *f.tolist()]
+            n = len(g) + len(h) + len(o) + len(d)
+            src += [OWNER] + [MINED] * len(g) + [HARD] * len(h) + [OWNER] * len(o) + [DECOY] * len(d) \
+                + [FOREIGN] * len(f)
+            rows += [m, *g.tolist(), *h.tolist(), *o.tolist(), *d.tolist(), *f.tolist()]
             slots += [i * C, *(i * C + 1 + np.arange(n)).tolist(), *(i * C + 1 + cfg.decoys + np.arange(len(f))).tolist()]
         p = cfg.peak_dropout
         drop = rng.random((len(chunk), cfg.max_peaks)) < p if p > 0 else None
@@ -546,20 +581,58 @@ class ContrastiveBatches:
     def build(self, collator, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
               drop: np.ndarray | None):
         """A planned batch collated by `collator` (`casmi.inverse.collate`)."""
+        buf, _ = collator.collate(**self.request(chunk, spec, src, rows, slots, drop))
+        return buf
+
+    def request(self, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
+                drop: np.ndarray | None) -> dict:
+        """A planned batch as the collator's arguments."""
         mols, shape = self.mols, self.shape
         B, C = len(chunk), shape.slots_per_spectrum
-        # Beyond the entry capacity (rare): fewer negatives, positives first.
-        order = np.argsort(src != OWNER, kind="stable")
+        # Beyond the entry capacity (rare): fewer negatives, positives (each spectrum's first slot) first.
+        order = np.argsort(slots % C != 0, kind="stable")
         fit = np.cumsum(mols.fp_lengths(src[order], rows[order])) <= shape.entries
         keep = np.sort(order[fit])
         src, rows, slots = src[keep], rows[keep], slots[keep]
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
         formulas.reshape(B * C, -1)[slots] = mols.formula_of(src, rows)
         cross_only = slots[src == MINED] if shape.cross_only else None
-        buf, _ = collator.collate(spec, (src, rows, slots), mol_hash=mols.molecule_hashes(src, rows),
-                                  target_hash=mols.hashes[OWNER][chunk], drop=drop, formulas=formulas,
-                                  cross_only=cross_only)
-        return buf
+        return dict(spec_ids=spec, mols=(src, rows, slots), mol_hash=mols.molecule_hashes(src, rows),
+                    target_hash=mols.hashes[OWNER][chunk], drop=drop, formulas=formulas, cross_only=cross_only)
+
+
+def acquisition_population(spectra: SpectrumStore) -> np.ndarray:
+    """Each spectrum's acquisition population, which matched negatives share with their positive's sampled spectrum:
+    its instrument domain."""
+    return np.asarray(spectra.domain_id)
+
+
+class MatchedPools:
+    """Training structures by (acquisition domain, formula): a structure is in the pool of each domain it has
+    training spectra in (`groups`: structure -> its training spectra; `domain` per spectrum)."""
+
+    def __init__(self, groups: dict[int, np.ndarray], formula: np.ndarray, domain: np.ndarray):
+        mol = np.concatenate([np.full(len(v), m, np.int64) for m, v in groups.items()])
+        dom = np.asarray(domain, np.int64)[np.concatenate(list(groups.values()))]
+        self.n_domains = int(np.asarray(domain).max()) + 1
+        pair = np.unique(mol * self.n_domains + dom)  # distinct (structure, domain), ascending
+        self.pair = pair
+        pm, pd = pair // self.n_domains, pair % self.n_domains
+        key = np.concatenate([pd[:, None], np.asarray(formula)[pm].astype(np.int64)], 1)
+        _, group = np.unique(key, axis=0, return_inverse=True)
+        group = group.ravel()
+        order = np.argsort(group, kind="stable")
+        self.members = pm[order]
+        self.off = np.r_[0, np.cumsum(np.bincount(group))]
+        self.group = group
+
+    def pool(self, m: int, domain: int) -> np.ndarray:
+        """The structures of m's formula with training spectra in `domain` (m among them if it has)."""
+        k = np.searchsorted(self.pair, m * self.n_domains + domain)
+        if k == len(self.pair) or self.pair[k] != m * self.n_domains + domain:
+            return np.zeros(0, np.int64)
+        g = self.group[k]
+        return self.members[self.off[g] : self.off[g + 1]]
 
 
 def fit_capacity(ds: ContrastiveBatches, sizes, n: int = 256) -> tuple[int, int, int]:
@@ -763,9 +836,11 @@ def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: Molecule
     return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device)
 
 
-def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes) -> ContrastiveBatches:
-    """The training batches of the contrastive objective, their shape fitted (`fit_capacity`, `sizes` as there)."""
-    ds = ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only)
+def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes,
+                        domain: np.ndarray | None = None) -> ContrastiveBatches:
+    """The training batches of the contrastive objective, their shape fitted (`fit_capacity`, `sizes` as there;
+    `domain`: each spectrum's acquisition domain, for matched negatives)."""
+    ds = ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only, domain=domain)
     ds.shape = make_shape(cfg, *fit_capacity(ds, sizes))
     return ds
 
@@ -1026,12 +1101,28 @@ class IsomerEval:
         return {"mrr": rr.mean().item(), "ce": ce.mean().item()}
 
 
+def evaluation_steps(cfg: InverseTrainConfig, steps_per_epoch: int, total: int) -> list[int]:
+    """The steps after which a run evaluates: every eval_every_epochs and the last, or with EMA-only selection the
+    ends of its epochs and the last."""
+    if cfg.ema_selection_epochs:
+        return sorted({e * steps_per_epoch for e in cfg.ema_selection_epochs} | {total})
+    every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
+    return [*range(every, total, every), total]
+
+
+def seen_libraries(model: InverseModel, lib_ids: np.ndarray) -> None:
+    """The training spectra's libraries, for a library-conditioned encoder (`SpectrumEncoder.set_seen_libs`)."""
+    if not model.spec.physics:
+        model.spec.set_seen_libs(lib_ids)
+
+
 @contextmanager
 def conditioned(model: InverseModel, serving: bool, domain: str = ""):
     """Spectra conditioned as test spectra (every library as `unseen_lib`, the domain as `domain`, "": their own)
-    inside the block, with `serving`; the buffers are updated in place, so captured graphs see it."""
+    inside the block, with `serving`; the buffers are updated in place, so captured graphs see it. A
+    physics-conditioned encoder conditions every spectrum as itself: serving changes nothing."""
     encoder = model.spec
-    if not serving:
+    if not serving or encoder.physics:
         yield
         return
     seen, domain_as = encoder.lib_seen.clone(), encoder.domain_as.clone()
@@ -1144,7 +1235,8 @@ def main(argv: list[str] | None = None) -> None:
         ds = list_objective.ListBatches(groups, mols, spectra, cfg, cfg.seed, weights)
         shape = ds.shape = list_objective.list_shape(cfg, *list_objective.fit_list_capacity(ds))
     else:
-        ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop))
+        ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop),
+                                 acquisition_population(spectra))
         shape = ds.shape
     collator = DeviceCollator(shape, spectra, side, store, device)
     print(f"batch stores on the GPU in {time.time() - t_store:.0f}s: molecules {store.nbytes() / 2**30:.2f} GiB, "
@@ -1163,7 +1255,7 @@ def main(argv: list[str] | None = None) -> None:
         with conditioned(model, cfg.serving_condition, cfg.model.serve_domain):
             metrics = isomer_eval(forward, scale, device)
         if npx_eval is not None:
-            for label, domain in NPX_DOMAINS.items():
+            for label, domain in (NPX_DOMAINS if not model.spec.physics else {"native": ""}).items():
                 with conditioned(model, True, domain):
                     metrics |= {k.replace("npx", f"npx_{label}", 1): v
                                 for k, v in npx_eval(forward, scale, device).items() if not k.endswith("_decoys")}
@@ -1173,7 +1265,7 @@ def main(argv: list[str] | None = None) -> None:
     steps_per_epoch = len(ds)
     total = int(cfg.epochs * steps_per_epoch)
     model = InverseModel(cfg.model).to(device)
-    model.spec.set_seen_libs(spectra.lib_id[train])
+    seen_libraries(model, spectra.lib_id[train])
     binding = kept_from(cfg)
     if cfg.init_tower:
         assert isinstance(model.mol, GraphTower), "init_tower is a graph tower"
@@ -1201,18 +1293,19 @@ def main(argv: list[str] | None = None) -> None:
         binding = initialised_binding(ROOT / cfg.init_model, initial, binding, cfg.splits,
                                       legacy_negatives=trained_negatives(ROOT / cfg.init_model, initial["config"]))
         model.load_state_dict(initial["model"])
-        model.spec.set_seen_libs(spectra.lib_id[train])
+        seen_libraries(model, spectra.lib_id[train])
         print(f"model from {cfg.init_model} ({initial.get('weights', 'raw')} weights, step {initial['step']}); "
               f"negatives recorded as {binding['negatives'] or 'held-out-key masks'}", flush=True)
         del initial
     if cfg.init_common:
         transfer_common_state(model, ROOT / cfg.init_common)
-        model.spec.set_seen_libs(spectra.lib_id[train])
+        seen_libraries(model, spectra.lib_id[train])
         torch.manual_seed(cfg.seed)  # added modules must not shift training dropout RNG
     opts = make_inverse_optimizers(model, cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
-    eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
+    ema_only = bool(cfg.ema_selection_epochs)
+    eval_steps = evaluation_steps(cfg, steps_per_epoch, total)
     cross = cfg.model.cross_layers > 0
     metrics_spec = {cfg.select: MetricSpec("max", 0.003)}
     if not cfg.ranking_manifest:
@@ -1227,7 +1320,7 @@ def main(argv: list[str] | None = None) -> None:
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if canonical_objective_config(state.get("config")) != asdict(cfg):
+        if canonical_objective_config(state.get("config")) != canonical_objective_config(asdict(cfg)):
             raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
         if state.get("shape") != shape.record():
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
@@ -1244,6 +1337,15 @@ def main(argv: list[str] | None = None) -> None:
         attempt = state.get("attempt", attempt)
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
+        if ema_only and math.isfinite(best):
+            saved = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
+            if saved["weights"] != "ema" or not 0 < saved["step"] <= step or saved["selection_value"] != best \
+                    or binding_changes(saved, binding):
+                raise SystemExit("EMA-only selection resumed without its matching best EMA checkpoint")
+            del saved
+    if ema_only and hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step) >= \
+            cfg.cull_warmup + cfg.cull_patience:
+        raise ValueError("EMA-only selection would skip a cull decision the schedule could reach")
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
@@ -1360,7 +1462,8 @@ def main(argv: list[str] | None = None) -> None:
         if in_epoch >= steps_per_epoch:
             ds.epoch += 1
             in_epoch = 0
-        stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
+        next_eval = eval_steps[bisect_right(eval_steps, step)]
+        stop = in_epoch + min(next_eval - step, steps_per_epoch - in_epoch,
                               refresh - step % refresh if refresh else total)
         if lists:  # list batches are collated on the host, by loader processes
             from torch.utils.data import DataLoader
@@ -1371,7 +1474,7 @@ def main(argv: list[str] | None = None) -> None:
         else:  # planned here while the previous step runs, collated on the device
             items = ((b, ds.build(collator, *ds.plan(b))) for b in range(in_epoch, stop))
         for index, buf in items:
-            next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
+            next_evaluates = step + 1 == next_eval
             elapsed = time.monotonic() - session_start
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
             if cfg.session_minutes > 0 and step > 0 and elapsed + reserve >= 60 * cfg.session_minutes:
@@ -1410,7 +1513,7 @@ def main(argv: list[str] | None = None) -> None:
                           + f" {100 * cfg.batch_mols / dt:.0f} spectra/s "
                           f"{100 / dt:.1f} steps/s", flush=True)
                 t0 = time.time()
-            evaluating = step % eval_every == 0 or step == total
+            evaluating = step == next_eval
             if not evaluating:
                 checkpointer.maybe_save()
                 if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
@@ -1422,21 +1525,25 @@ def main(argv: list[str] | None = None) -> None:
                     return
         # Exhausting the bounded iterator shuts down a list loader's worker pool before any
         # raw/EMA evaluation, including at the final batch.
-        evaluating = step % eval_every == 0 or step == total
+        evaluating = step == next_eval
+        decision = None
         if evaluating:
-            metrics = evaluate()
-            candidates = [selected(metrics, "raw")]
+            metrics, candidates = {}, []
+            if not ema_only:
+                metrics = evaluate()
+                candidates.append(selected(metrics, "raw"))
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)
-            decision = hook(**{k: metrics[k] for k in metrics_spec})
+            if not ema_only:
+                decision = hook(**{k: metrics[k] for k in metrics_spec})
             keep_best(candidates)
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
-        if evaluating and decision.should_cull:
+        if decision is not None and decision.should_cull:
             print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
             checkpointer.close()
             write_run_state(run, "culled", step, total, best, decision.reason)

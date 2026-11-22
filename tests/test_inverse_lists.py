@@ -283,7 +283,7 @@ def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
 
     cfg = InverseTrainConfig(mined=8, mined_retrieval=False)
     recorded = {k: v for k, v in asdict(cfg).items() if k not in OBJECTIVE_DEFAULTS or k in ("mined", "mined_retrieval")}
-    assert canonical_objective_config(recorded) == asdict(cfg)
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(cfg))
     shape = InverseShape(spectra=2, rows=1, row_len=8, peaks=1, mols=5, entries=8, ce_values=1)
     assert "pairs" not in shape.record() and "cross_only" not in shape.record()
     assert InverseShape(**shape.record()) == shape

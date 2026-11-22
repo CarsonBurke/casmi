@@ -128,9 +128,11 @@ def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon
 def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
     cfg = asdict(InverseTrainConfig(iso_infonce_weight=1.0, csls_alpha=1.0, csls_topk=32, sigreg_weight=0.05))
     legacy = {k: v for k, v in cfg.items() if k not in {"fp_weight_decay", "fp_bit_dropout"}}
-    assert canonical_objective_config(legacy) == cfg
+    assert canonical_objective_config(legacy) == canonical_objective_config(cfg)
     changed = dict(legacy, fp_weight_decay=0.1)
-    assert canonical_objective_config(changed) != cfg
+    assert canonical_objective_config(changed) != canonical_objective_config(cfg)
+    moved = dict(legacy, spectra_on_host=not cfg["spectra_on_host"])  # placement: a resume may change it
+    assert canonical_objective_config(moved) == canonical_objective_config(cfg)
     assert canonical_objective_config(dict(legacy, unknown_legacy_field=9))["unknown_legacy_field"] == 9
 
 
@@ -288,3 +290,18 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
         losses.append(loss.item())
     assert all(np.isfinite(losses)) and len(set(losses)) > 1
     assert encoder.fp_weight.grad.isfinite().all()
+
+
+def test_ema_selection_epochs_schedule_and_guards():
+    from casmi.inverse.train import evaluation_steps
+
+    assert evaluation_steps(InverseTrainConfig(epochs=7.0), 10, 70) == [10, 20, 30, 40, 50, 60, 70]
+    staged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7])
+    validate_objective_config(staged)
+    assert evaluation_steps(staged, 10, 70) == [50, 70]
+    assert evaluation_steps(InverseTrainConfig(epochs=7.5, ema_selection_epochs=[5]), 10, 75) == [50, 75]
+    for bad in (dict(ema_epochs=0.0), dict(init_model="runs/x/best.pt"), dict(ema_selection_epochs=[0]),
+                dict(ema_selection_epochs=[8]), dict(ema_selection_epochs=[5.0]), dict(ema_selection_epochs=[True])):
+        cfg = InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad))
+        with pytest.raises(ValueError, match="EMA-only"):
+            validate_objective_config(cfg)

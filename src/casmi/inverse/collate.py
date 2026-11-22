@@ -5,8 +5,9 @@ device buffer. The host plans the batch, which is small, sequential work: which 
 packing of spectra and graphs into their token rows, the cross head's queries, and an index for every value. The
 device moves the data: peaks, fingerprints, graph records and fragments are gathered from the stores held on it, and
 the fragment evidence is computed there (`casmi.kernels.fragment_match`). One host-to-device copy carries the plan; no
-step waits on the device. With `spectra_on_host` the spectrum side of the stores stays in page-locked host memory and
-the host gathers the batch's few peaks and annotations itself, for when device memory is short.
+step waits on the device. With `spectra_on_host` (training's default) the spectrum side of the stores stays in its
+memory-mapped part files (page cache, no private copy) and the host gathers the batch's few peaks and annotations
+into the plan's upload, which leaves the device's memory to the step.
 
 Annotations come from the spectrum store, where every peak is annotated against its spectrum's structure's formula.
 Training slots share that formula (same-formula decoys); a slot of another formula (near-mass or mined decoys, an
@@ -29,14 +30,18 @@ from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 F_ELEMENT, F_HS = 0, 2  # atom feature columns of a graph record (`casmi.inverse.fragments`)
 UPLOAD_CHUNK = 1 << 27  # bytes per host-to-device copy of a store array
+TORCH_DTYPE = {np.dtype(n): t for n, t in (("bool", torch.bool), ("uint8", torch.uint8), ("int8", torch.int8),
+                                          ("int16", torch.int16), ("int32", torch.int32), ("int64", torch.int64),
+                                          ("float16", torch.float16), ("float32", torch.float32),
+                                          ("float64", torch.float64))}
 
 
-def _to_device(a: np.ndarray, device, pin: bool = False) -> torch.Tensor:
-    """A (memory-mapped) host array on `device`, copied in chunks so no whole-array host copy is ever made; or, with
-    `pin`, into page-locked host memory."""
+def _to_device(a: np.ndarray, device) -> torch.Tensor:
+    """A (memory-mapped) host array on `device`, copied in chunks so no whole-array host copy is ever made."""
     a = np.asarray(a)
-    pin = pin and torch.cuda.is_available()  # a CPU-only process (tests) keeps it pageable
-    out = torch.empty(a.shape, dtype=torch.from_numpy(a[:0]).dtype, device="cpu" if pin else device, pin_memory=pin)
+    out = torch.empty(a.shape, dtype=TORCH_DTYPE[a.dtype], device=device)
+    if out.device.type == "meta":  # a collator that only plans (profiles): nothing is read
+        return out
     flat, n = out.view(-1), a.size
     step = max(1, UPLOAD_CHUNK // max(a.itemsize, 1))
     src = a.reshape(-1)
@@ -125,8 +130,10 @@ class MoleculeStore:
 
 class SpectrumSide:
     """A spectrum part's arrays where the collator reads them: the plan's (offsets, base peaks, queries, formulas) on
-    the host, the values (peaks, annotations) on the device or, with `on_host`, in page-locked host memory. The
-    annotation table is the peaks', then the precursors', then one empty record."""
+    the host, the values (peaks, annotations) on the device or, with `on_host`, in the part's own memory maps, read
+    into the page cache once here: the host gathers each batch's few values (`casmi.inverse.collate._Upload` stages
+    them through its small pinned ring), and no private copy of the part is made. The annotation table is the
+    peaks', then the precursors', then one empty record (on the host, three arrays indexed as one: `ann_rows`)."""
 
     def __init__(self, part: SpectrumPart, n_spectra: int, device, on_host: bool):
         self.part, self.on_host = part, on_host
@@ -139,15 +146,32 @@ class SpectrumSide:
         self.n_peaks = int(self.peak_off[-1])
         self.prec_base = self.n_peaks
         self.zero = self.n_peaks + len(part.spec)
-        ann = np.concatenate([np.asarray(part.ann), np.asarray(part.ann_prec), np.zeros((1, ANN_BYTES), np.uint8)])
-        self.mz = _to_device(part.mz, device, pin=on_host)
-        self.inten = _to_device(part.inten, device, pin=on_host)
-        self.ann = _to_device(ann, device, pin=on_host)
-        del ann
         if on_host:
-            self.mz_np, self.inten_np, self.ann_np = self.mz.numpy(), self.inten.numpy(), self.ann.numpy()
+            from casmi.cache import read_ahead
+
+            for a in (part.mz, part.inten, part.ann, part.ann_prec):
+                read_ahead(a, np.zeros(1, np.int64), np.array([len(a)]))
+            return
+        ann = np.concatenate([np.asarray(part.ann), np.asarray(part.ann_prec), np.zeros((1, ANN_BYTES), np.uint8)])
+        self.mz = _to_device(part.mz, device)
+        self.inten = _to_device(part.inten, device)
+        self.ann = _to_device(ann, device)
+        del ann
+
+    def ann_rows(self, idx: np.ndarray) -> np.ndarray:
+        """Host annotation records (idx.shape, ANN_BYTES) of indices into the table (`on_host`)."""
+        idx = np.asarray(idx, np.int64)
+        out = np.zeros((*idx.shape, ANN_BYTES), np.uint8)
+        peak = idx < self.prec_base
+        prec = ~peak & (idx < self.zero)
+        out[peak] = self.part.ann[idx[peak]]
+        out[prec] = self.part.ann_prec[idx[prec] - self.prec_base]
+        return out
 
     def nbytes(self) -> int:
+        """Bytes held on the device (`on_host`: 0, the maps are page cache)."""
+        if self.on_host:
+            return 0
         return sum(t.numel() * t.element_size() for t in (self.mz, self.inten, self.ann))
 
     def sizes(self, spec_ids: np.ndarray, max_peaks: int, drop: np.ndarray | None = None) -> np.ndarray:
@@ -165,22 +189,19 @@ class SpectrumSide:
 
 
 class _Upload:
-    """Host arrays of one batch packed into a page-locked buffer and moved to the device in one copy. Buffers are
-    reused round-robin, each once the copy that last read it has run."""
+    """A batch plan's host arrays packed into a page-locked buffer and moved to the device in one copy. Buffers are
+    reused round-robin, each once the copy that last read it has run (a blocking event: the host sleeps, never
+    spins, if it gets that far ahead)."""
 
     def __init__(self, device, slots: int = 3):
         self.device = device
         self.buffers: list[torch.Tensor | None] = [None] * slots
         self.events: list[torch.cuda.Event | None] = [None] * slots
         self.k = 0
-        self.items: list[tuple[str, np.ndarray]] = []
 
-    def add(self, name: str, a: np.ndarray) -> None:
-        self.items.append((name, np.ascontiguousarray(a)))
-
-    def send(self, stream) -> dict[str, torch.Tensor]:
+    def send(self, items: list[tuple[str, np.ndarray]], stream) -> dict[str, torch.Tensor]:
         offsets, total = [], 0
-        for _, a in self.items:
+        for _, a in items:
             offsets.append(total)
             total += -(-a.nbytes // 64) * 64
         total = max(total, 64)
@@ -192,18 +213,39 @@ class _Upload:
         if buf is None or buf.numel() < total:
             buf = self.buffers[slot] = torch.empty(int(total * 1.25), dtype=torch.uint8, pin_memory=True)
         host = buf.numpy()
-        for (_, a), o in zip(self.items, offsets, strict=True):
+        for (_, a), o in zip(items, offsets, strict=True):
             host[o : o + a.nbytes] = a.reshape(-1).view(np.uint8)
         with torch.cuda.stream(stream):
             dev = torch.empty(total, dtype=torch.uint8, device=self.device)
             dev.copy_(buf[:total], non_blocking=True)
-            event = self.events[slot] = torch.cuda.Event()
+            event = self.events[slot] = torch.cuda.Event(blocking=True)
             event.record(stream)
-        out = {}
-        for (name, a), o in zip(self.items, offsets, strict=True):
-            out[name] = dev[o : o + a.nbytes].view(torch.from_numpy(a[:0].reshape(-1)).dtype).view(a.shape)
-        self.items = []
-        return out
+        return {name: dev[o : o + a.nbytes].view(TORCH_DTYPE[a.dtype]).view(a.shape)
+                for (name, a), o in zip(items, offsets, strict=True)}
+
+
+@dataclass
+class BatchPlan:
+    """A batch as the host plans it (`DeviceCollator.plan`): the arrays the device reads (`items`, in one upload),
+    which of them are whole fields of the batch (`host`), the gathers' sizes, and the molecules left out."""
+
+    items: list[tuple[str, np.ndarray]]
+    host: list[str]
+    tokens: int = 0
+    mols: int = -1  # -1: no molecules
+    entries: int = 0
+    graphs: int = 0
+    graph_atoms: int = 0
+    graph_bonds: int = 0
+    fragments: int = 0
+    fragment_atoms: int = 0
+    pairs: int = 0
+    annotate: bool = False
+    fallback: bool = False
+    dropped: int = 0
+
+    def add(self, name: str, a: np.ndarray) -> None:
+        self.items.append((name, np.ascontiguousarray(a)))
 
 
 class DeviceCollator:
@@ -231,7 +273,7 @@ class DeviceCollator:
         self.ring = [torch.empty_like(self.template) for _ in range(slots)]
         self.free = [None] * slots
         self.k = 0
-        self.upload = _Upload(device)
+        self.upload = _Upload(device) if self.stream is not None else None
         self.fallback_cache: dict = {}
         from casmi.chem import ELEMENT_MASSES
         from casmi.kernels.fragment_match import log1p_table
@@ -256,7 +298,18 @@ class DeviceCollator:
         """`InverseShape.collate(spectra, spec_ids, MoleculeData.batch(src, rows, slots), ...)` on the device, for
         `mols` = (src, rows, slots) and `mol_hash` their metric-key hashes (None: left zero); returns the batch and
         how many molecules it left out (beyond the graph rows)."""
-        sh, side, up = self.shape, self.side, self.upload
+        plan = self.plan(spec_ids, mols, mol_hash, target_hash, drop, formulas, pair_mol, pair_pos, cross_only,
+                         fallback_key)
+        return self.issue(plan), plan.dropped
+
+    def plan(self, spec_ids, mols: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+             mol_hash: np.ndarray | None = None, target_hash: np.ndarray | None = None,
+             drop: np.ndarray | None = None, formulas: np.ndarray | None = None,
+             pair_mol: np.ndarray | None = None, pair_pos: np.ndarray | None = None,
+             cross_only: np.ndarray | None = None, fallback_key=None) -> BatchPlan:
+        """`collate`'s host half: numpy only, no device call."""
+        sh, side = self.shape, self.side
+        up = BatchPlan([], [])
         S, R, L, M = sh.spectra, sh.rows, sh.row_len, sh.mols
         spec_ids = np.asarray(spec_ids, np.int64)
         n = len(spec_ids)
@@ -314,7 +367,7 @@ class DeviceCollator:
                     peaks = top
                 else:
                     o = side.peak_off[p[k]]
-                    inten = np.asarray(side.part.inten[o + kept]) if not side.on_host else side.inten_np[o + kept]
+                    inten = np.asarray(side.part.inten[o + kept])
                     top = cross_top(inten, sh.cross_peaks)
                     peaks = kept[top]
                 q = len(top)
@@ -348,9 +401,9 @@ class DeviceCollator:
             src, rows, slots = src[order], rows[order], slots[order]
             hashes = None if mol_hash is None else np.asarray(mol_hash, np.int64)[order]
             uid = self.mols.ids(src, rows)
-            nm = len(uid)
+            nm = up.mols = len(uid)
             fp_len = self.mols.fp_off[uid + 1] - self.mols.fp_off[uid]
-            entries = int(fp_len.sum())
+            entries = up.entries = int(fp_len.sum())
             assert (slots < M - 1).all() and entries <= sh.entries, "molecules exceed the batch shape"
             mol_valid = np.zeros(M, bool)
             mol_valid[slots] = True
@@ -396,7 +449,7 @@ class DeviceCollator:
                 up.add("g_bond_at", grow[fi] * B + used_before)
                 up.add("g_offset", gstart[fi])
                 up.add("g_rec", self.mols.g_off[uid[fi]])
-                n_atoms_fit, n_bonds_fit = int(atoms[fi].sum()), int(m.sum())
+                up.graphs, up.graph_atoms, up.graph_bonds = len(fi), int(atoms[fi].sum()), int(m.sum())
             host["mol_valid"] = mol_valid
             frag = sh.fragment_cuts and sh.cross_peaks
             if frag:
@@ -426,7 +479,7 @@ class DeviceCollator:
                 up.add("pair_dest", pair)
                 up.add("pair_mol", pmol)
                 up.add("pair_spec", pair // C)
-                n_frags, n_atoms_all = int(f_len.sum()), int(self.mols.atoms[uid].sum())
+                up.fragments, up.fragment_atoms, up.pairs = int(f_len.sum()), int(self.mols.atoms[uid].sum()), len(pair)
         else:
             src = None
             host["mol_valid"] = np.zeros(M, bool)
@@ -458,18 +511,18 @@ class DeviceCollator:
 
         # Spectrum values: indices for the device to gather, or the values themselves from host memory.
         if side.on_host:
-            up.add("tok_mz_val", side.mz_np[tok_src])
-            up.add("tok_int_val", side.inten_np[tok_src])
+            up.add("tok_mz_val", side.part.mz[tok_src])
+            up.add("tok_int_val", side.part.inten[tok_src])
         else:
             up.add("tok_src", tok_src)
         up.add("tok_dest", tok_dest)
         if sh.cross_peaks:
             if side.on_host:
-                q_mz = np.where(q_peak >= 0, side.mz_np[np.maximum(q_peak, 0)], 0.0)
+                q_mz = np.where(q_peak >= 0, side.part.mz[np.maximum(q_peak, 0)], 0.0)
                 q_mz[:n, 0] = sp.precursor_mz[spec_ids]
                 up.add("query_mz", q_mz)
                 if annotate:
-                    up.add("ann_rec", side.ann_np[ann_idx])
+                    up.add("ann_rec", side.ann_rows(ann_idx))
             else:
                 prec = np.zeros(S)
                 prec[:n] = sp.precursor_mz[spec_ids]
@@ -490,35 +543,44 @@ class DeviceCollator:
                     up.add("fb_rec", recs)
         for name, a in host.items():
             up.add("host:" + name, a)
+        up.host = list(host)
+        up.tokens = len(tok_dest)
+        up.annotate = bool(sh.cross_peaks) and formulas is not None
+        up.fallback = up.annotate and fallback is not None
+        up.dropped = dropped
+        return up
 
-        # ------------------------------------------------------------------------------------- on the device
+    def issue(self, plan: BatchPlan) -> DeviceBatch:
+        """`collate`'s device half: `plan` uploaded and the batch gathered into the next ring buffer, on the
+        collation stream."""
+        sh = self.shape
         slot = self.k % len(self.ring)
         self.k += 1
         stream = self.stream
         with torch.cuda.stream(stream) if stream is not None else _null():
             if self.free[slot] is not None:
                 stream.wait_event(self.free[slot])
-            d = up.send(stream) if stream is not None else _send_cpu(up)
+            d = self.upload.send(plan.items, stream) if stream is not None else _send_cpu(plan.items)
             out = self.ring[slot]
             out.copy_(self.template)
             v = self._views(out)
-            for name in host:
+            for name in plan.host:
                 v[name].view(-1).copy_(d["host:" + name].view(-1))
-            self._spectra(v, d, len(tok_dest))
-            if sh.cross_peaks and formulas is not None:
-                self._annotations(v, d, fallback)
-            if mols is not None:
-                self._fingerprints(v, d, nm, entries)
+            self._spectra(v, d, plan.tokens)
+            if plan.annotate:
+                self._annotations(v, d, plan.fallback)
+            if plan.mols >= 0:
+                self._fingerprints(v, d, plan.mols, plan.entries)
                 if sh.graph_rows:
-                    self._graphs(v, d, len(fi), n_atoms_fit, n_bonds_fit)
+                    self._graphs(v, d, plan.graphs, plan.graph_atoms, plan.graph_bonds)
                 if sh.fragment_cuts and sh.cross_peaks:
-                    self._fragments(v, d, nm, n_frags, n_atoms_all, len(pair))
+                    self._fragments(v, d, plan.mols, plan.fragments, plan.fragment_atoms, plan.pairs)
             ready = None
             if stream is not None:
                 ready = torch.cuda.Event()
                 ready.record(stream)
                 self.free[slot] = torch.cuda.Event()
-        return DeviceBatch(out, ready, self.free[slot]), dropped
+        return DeviceBatch(out, ready, self.free[slot])
 
     def _views(self, buf: torch.Tensor) -> dict[str, torch.Tensor]:
         return self.shape.views(buf)
@@ -540,12 +602,11 @@ class DeviceCollator:
         result = None
         if differ.any():
             pairs, blocks, recs = [], [], []
-            mz_store = side.mz_np if side.on_host else side.part.mz
             for k in np.flatnonzero(differ.any(1)).tolist():
                 cs = np.flatnonzero(differ[k])
                 uniq, inv = np.unique(formulas[k, cs].astype(np.int64), axis=0, return_inverse=True)
                 qp = q_peak[k][q_peak[k] >= 0]
-                mz = np.asarray(mz_store[qp], np.float64)
+                mz = np.asarray(side.part.mz[qp], np.float64)
                 prec = float(self.spectra.precursor_mz[spec_ids[k]])
                 for u, formula in enumerate(uniq):
                     ann = np.zeros((1 + len(mz), N_ANN), np.int16)
@@ -589,7 +650,7 @@ class DeviceCollator:
         rec = d["ann_rec"] if self.side.on_host else self.side.ann[d["ann_idx"]]  # (S, Lq, ANN_BYTES)
         out = v["x_ann"]
         _expand(rec[:, None], d["formula"][:, :, None], out)
-        if fallback is not None:
+        if fallback:
             flat = out.view(-1, out.shape[2], out.shape[3])
             recs = d["fb_rec"][d["fb_block"]]  # (pairs, Lq, ANN_BYTES)
             formula = d["formula"].view(-1, E)[d["fb_pair"]][:, None]
@@ -711,8 +772,6 @@ class _null:
         return False
 
 
-def _send_cpu(up: _Upload) -> dict[str, torch.Tensor]:
+def _send_cpu(items: list[tuple[str, np.ndarray]]) -> dict[str, torch.Tensor]:
     """The plan's arrays as tensors on the host (a CPU-device collator: tests)."""
-    out = {name: torch.from_numpy(a) for name, a in up.items}
-    up.items = []
-    return out
+    return {name: torch.from_numpy(a) for name, a in items}
