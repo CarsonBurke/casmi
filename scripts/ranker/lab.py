@@ -313,7 +313,7 @@ class Arm:
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
     features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
     variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
-    constrain: str | None = None  # "prior_additive" (`constraints`)
+    constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
     fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
 
 
@@ -333,16 +333,25 @@ PRIOR = lambda n: n.startswith(("log_pc_", "prior_")) or n in ("formula_literatu
 PRIOR_MONOTONE = ("log_pc_literature", "log_pc_synonyms", "prior_pct")
 
 
+# The catalogue-density features: in pub C2 their truth-minus-rival gap grows with the truth's popularity and buys
+# nothing among the least popular truths; their value is C3's (ABLATIONS, routes by popularity).
+ROUTES = ("guided_routes", "n_routes")
+
+
 def constraints(names: list[str], kind: str | None) -> dict:
     """LightGBM params constraining the trees: "prior_additive" keeps the popularity prior in its own interaction set
     (a tree reads the prior alone or the rest alone, so the prior adds to the evidence instead of gating it) and
-    makes the score non-decreasing in literature, synonyms and the prior's percentile."""
+    makes the score non-decreasing in literature, synonyms and the prior's percentile; "routes_additive" does the
+    same and gives the route counts a third set of their own, non-decreasing."""
     if kind is None:
         return {}
-    assert kind == "prior_additive", kind
-    prior = [n for n in names if PRIOR(n)]
-    return {"interaction_constraints": [prior, [n for n in names if not PRIOR(n)]],
-            "monotone_constraints": [1 if n in PRIOR_MONOTONE else 0 for n in names],
+    assert kind in ("prior_additive", "routes_additive"), kind
+    sets = {"prior": PRIOR} | ({"routes": lambda n: n in ROUTES} if kind == "routes_additive" else {})
+    monotone = PRIOR_MONOTONE + (ROUTES if kind == "routes_additive" else ())
+    own = [[n for n in names if f(n)] for f in sets.values()]
+    rest = [n for n in names if not any(f(n) for f in sets.values())]
+    return {"interaction_constraints": [*own, rest],
+            "monotone_constraints": [1 if n in monotone else 0 for n in names],
             "monotone_constraints_method": "advanced"}
 
 
@@ -403,7 +412,9 @@ ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for 
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
 ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
-         "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive")}
+         "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),
+         # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
+         "e-m1-addroutes": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="routes_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
 ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50)}
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the

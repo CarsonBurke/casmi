@@ -62,3 +62,15 @@ def test_order_rule():
     got = lab.order(res, sd)
     assert [r["arm"] for r in got if not r["dominated_by"]] == [a, b]  # C fails the guard; A and B undominated
     assert {r["arm"]: r["dominated_by"] for r in got}[ref] == [b]  # B beats ref everywhere within SD and clearly
+
+
+def test_constraints_sets():
+    names = ["log_pc_literature", "prior_pct", "guided_routes", "n_routes", "guided_sim", "ms2_cos"]
+    prior = lab.constraints(names, "prior_additive")
+    assert prior["interaction_constraints"] == [["log_pc_literature", "prior_pct"],
+                                                ["guided_routes", "n_routes", "guided_sim", "ms2_cos"]]
+    routes = lab.constraints(names, "routes_additive")
+    assert routes["interaction_constraints"] == [["log_pc_literature", "prior_pct"], ["guided_routes", "n_routes"],
+                                                 ["guided_sim", "ms2_cos"]]
+    assert routes["monotone_constraints"] == [1, 1, 1, 1, 0, 0]
+    assert lab.constraints(names, None) == {}
