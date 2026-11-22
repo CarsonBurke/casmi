@@ -39,7 +39,7 @@ def test_unscored_candidate_remains_unusable_in_denominator(monkeypatch):
 
 
 def fake_forward():
-    encoder = SimpleNamespace(physics=False, lib_seen=torch.tensor([True, False, True]),
+    encoder = SimpleNamespace(redirectable=True, lib_seen=torch.tensor([True, False, True]),
                               unseen_lib=torch.tensor(LIB_INDEX["unknown"]))
     return SimpleNamespace(model=SimpleNamespace(spec=encoder))
 
@@ -51,7 +51,7 @@ def test_physics_encoder_is_scored_without_library_conditioning(monkeypatch):
     evaluator.candidates = pl.DataFrame({'qid': [1, 1, 2, 3, 4], 'metric_key': ['a', 'wrong', 'b', 'c', 'd']})
     evaluator.owner = np.array([0, 1, 2, 3, 4])
     monkeypatch.setattr(evaluator, 'scores', lambda *args: (torch.tensor([1., 2., 1., 1., 1.]), None))
-    physics = SimpleNamespace(model=SimpleNamespace(spec=SimpleNamespace(physics=True)))  # no library buffers
+    physics = SimpleNamespace(model=SimpleNamespace(spec=SimpleNamespace(redirectable=False)))  # no library buffers
     result = evaluator(physics, 1., 'cpu')
     np.testing.assert_allclose(evaluator.last_scores, [1., 2., 1., 1., 1.])
     assert result['ranking_macro_mrr25'] == .875

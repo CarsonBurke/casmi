@@ -64,7 +64,7 @@ def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: b
     state = torch.load(ckpt, map_location=device, weights_only=False)
     model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
     model.load_state_dict(state["model"])
-    if model.spec.physics:  # no library or domain conditioning: every spectrum as itself
+    if not model.spec.redirectable:  # no library or domain conditioning to redirect: every spectrum as itself
         if unseen_lib != "unknown" or own_library or domain:
             raise ValueError("a physics-conditioned model takes no library or domain conditioning")
         return model.eval(), state["config"]

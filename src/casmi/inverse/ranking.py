@@ -89,7 +89,7 @@ class ShortlistEval(IsomerEval):
         # Deployment conditions all acquisitions as the unknown library. Preserve
         # buffer storage for both captured graphs and restore training conditioning.
         encoder = forward.model.spec
-        if encoder.physics:  # no library conditioning: every acquisition is served as it is trained
+        if not encoder.redirectable:  # no library conditioning: every acquisition is served as it is trained
             bi, cross = self.scores(forward, scale, device)
             return self._metrics(bi, cross)
         if encoder.unseen_lib.item() != LIB_INDEX["unknown"]:

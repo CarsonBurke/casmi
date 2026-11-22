@@ -305,6 +305,16 @@ def test_ema_selection_epochs_schedule_and_guards():
     validate_objective_config(staged)
     assert evaluation_steps(staged, 10, 70) == [50, 70]
     assert evaluation_steps(InverseTrainConfig(epochs=7.5, ema_selection_epochs=[5]), 10, 75) == [50, 75]
+    from casmi.inverse.train import selection_steps
+
+    logged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7], ema_eval_epochs=[1, 2, 3, 4, 5, 6, 7])
+    validate_objective_config(logged)
+    assert evaluation_steps(logged, 10, 70) == [10, 20, 30, 40, 50, 60, 70]
+    assert selection_steps(logged, 10, 70) == [50, 70] == selection_steps(staged, 10, 70)
+    assert selection_steps(InverseTrainConfig(epochs=7.0), 10, 70) == [10, 20, 30, 40, 50, 60, 70]
+    for bad in (dict(ema_eval_epochs=[0]), dict(ema_eval_epochs=[3.0]), dict(ema_eval_epochs=[2], ema_selection_epochs=[])):
+        with pytest.raises(ValueError, match="ema_eval_epochs"):
+            validate_objective_config(InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad)))
     for bad in (dict(ema_epochs=0.0), dict(init_model="runs/x/best.pt"), dict(ema_selection_epochs=[0]),
                 dict(ema_selection_epochs=[8]), dict(ema_selection_epochs=[5.0]), dict(ema_selection_epochs=[True])):
         cfg = InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad))
@@ -337,3 +347,25 @@ def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypa
     assert w[5.0] == pytest.approx(2 ** (3 / 4)) and w[80.0] == pytest.approx(16 * w[5.0])  # first w past 0.3 scale
     ce = [got[5.0][f"val_isomer_ce_x{f:g}"] for f in (0.5, 1, 2)]
     assert ce[1] == got[5.0]["val_isomer_ce"] and len(set(ce)) == 3
+
+
+def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.inverse.train import DECOY, FOREIGN, OWNER, IsomerEval
+    from casmi.spectra import LIBS
+
+    ev = object.__new__(IsomerEval)
+    ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY, FOREIGN})
+    ev.cand_src = np.array([OWNER, DECOY, DECOY] * 3)
+    ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1, 2], 3), np.array([0, 3, 6]), np.arange(3)
+    ev.libs = np.array([2, 5, 2])
+    score = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 2.0, 0.0])  # ranks 1, 3, 2
+    monkeypatch.setattr(ev, "scores", lambda *_: (score, None))
+    m = ev(None, 1.0, "cpu")
+    assert m[f"val_lib/{LIBS[2]}_mrr"] == pytest.approx((1 + 1 / 2) / 2)
+    assert m[f"val_lib/{LIBS[5]}_mrr"] == pytest.approx(1 / 3)
+    assert "val_mixed_isomer_mrr" in m
+    ev.same_formula_only, ev.prefix = True, "fit"
+    m = ev(None, 1.0, "cpu")
+    assert not any(k.startswith(("fit_mixed", "val")) for k in m) and f"fit_lib/{LIBS[2]}_mrr" in m
