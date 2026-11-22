@@ -6,6 +6,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 
 | date | line | status | experiment | result |
 |---|---|---|---|---|
+| 2026-11-22 | ranker | running | [2026-11-22: label-blind-np-panel (ranker)](2026-11-22_ranker_label-blind-np-panel.md) | pending: guard mask confirmed label-dependent (12.7% of same-formula rivals removed vs 6.4% base); blind reference built, shard 0 replay and probe queued |
 | 2026-11-22 | kaggle | legacy | [2026-11-22 · kaggle: which domain token the served inverse should read hidden spectra under · registered before the read](2026-11-22_kaggle_which-domain-token-the-served-inverse-should-read.md) | unknown |
 | 2026-11-22 | kaggle | legacy | [2026-11-22 · kaggle: what the NP-seeded (unguided) move edits add to S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only](2026-11-22_kaggle_what-the-np-seeded-move-edits-add-to-s2o-nbl-s.md) | unknown |
 | 2026-11-22 | kaggle | legacy | [2026-11-22 · kaggle: v5's failure on Kaggle, the restaged bundle, and a pre-flight over each tree's import closure · CPU only; e2e queued, registered before it runs](2026-11-22_kaggle_v5-s-failure-on-kaggle-the-restaged-bundle-and-a-pre.md) | unknown |
