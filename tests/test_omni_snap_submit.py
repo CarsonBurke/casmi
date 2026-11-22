@@ -199,3 +199,23 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     (snap.TREE / "src/casmi/omni/evaluate.py").write_text("ARGS = []\n")  # a new snapshot, from before the check
     snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
     assert [c[0][0] for c in calls] == ["mlq"] and "queued unchecked" in capsys.readouterr().err
+
+
+def test_a_job_shares_the_queue_unless_it_asks_to_run_alone(snap, monkeypatch):
+    """mlq's own --max-parallel-runs default (1) drains the whole queue for a job; snap_submit passes 8 unless the
+    caller names a value, which is passed through unchanged."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--max-parallel-runs", "1", "--", "true"])
+    for args, want in zip(seen, ("8", "1")):
+        head = args[:args.index("--")]
+        assert head.count("--max-parallel-runs") == 1 and head[head.index("--max-parallel-runs") + 1] == want
