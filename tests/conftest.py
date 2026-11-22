@@ -1,5 +1,11 @@
 import os
 
+# Tests must be near-free on a shared machine: native thread pools default to every core, so a single test process
+# (or several in parallel) would otherwise run dozens of threads. Set before numpy, torch, polars or numba load.
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS",
+             "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS"):
+    os.environ.setdefault(_var, "2")
+
 # GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
 # skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
 GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
@@ -32,7 +38,6 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.chem as chem
     import casmi.data.corpus as corpus
     import casmi.data.gnps as gnps
-    import casmi.eval.candidates as candidates
     import casmi.generate.pipeline as pipeline
     import casmi.inverse.data as inverse_data
     import casmi.molgraph as molgraph
@@ -40,7 +45,6 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.structure.graph as structure_graph
 
     cache = tmp_path / "cache"
-    monkeypatch.setattr(candidates, "KEY_CACHE", cache / "metric_keys")
     monkeypatch.setattr(corpus, "INFO_CACHE", cache / "structure_info")
     monkeypatch.setattr(gnps, "INCHI_CACHE", cache / "smiles_of_inchi")
     monkeypatch.setattr(pipeline, "IDENTITY_CACHE", cache / "identities")

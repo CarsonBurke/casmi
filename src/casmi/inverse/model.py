@@ -33,7 +33,7 @@ from casmi.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
 from casmi.inverse.atom_masks import unpack_atom_masks
 from casmi.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.molgraph import MAX_ATOMS
+from casmi.molgraph import MAX_ATOMS, graph_pairs
 from casmi.spectra import LIB_INDEX, LIBS
 from casmi.transformer import TransformerBlock
 
@@ -286,17 +286,20 @@ class GraphTower(nn.Module):
         self.out = nn.Linear(cfg.graph_d, cfg.d_embed)
 
     def tokens(self, batch: dict[str, torch.Tensor], fp_n: int, fingerprint: bool = True,
-               hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+               hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
+               pair: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """States of every packed graph token (flat) and of each molecule's global token. Without
         `fingerprint`, every global token starts from the MLP of an empty fingerprint (the batch needs
-        no fingerprint fields); `hide` and `unknown` hide atom features (`casmi.forward.model.MoleculeEncoder`).
-        Both are for pretraining (`casmi.inverse.pretrain`)."""
+        no fingerprint fields); `hide` and `unknown` hide atom features (`casmi.forward.model.MoleculeEncoder`);
+        `pair` replaces the pair codes built from the batch's bonds (`casmi.molgraph.graph_pairs`). All three
+        are for pretraining (`casmi.inverse.pretrain`)."""
         if fingerprint:
             glob = self.fp.features(batch["fp_idx"], batch["fp_val"], batch["fp_row"], fp_n)
         else:
             glob = self.fp.net(self.fp.bias[None]).expand(fp_n, -1)
-        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), batch["g_pair"].long(),
-                          batch["g_mol_tok"].long(), glob, batch["g_mol"].long(), hide, unknown)
+        pair = graph_pairs(batch) if pair is None else pair
+        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), pair.long(), batch["g_mol_tok"].long(), glob,
+                          batch["g_mol"].long(), hide, unknown)
 
     def forward(self, batch: dict[str, torch.Tensor], fp_n: int, *, return_raw: bool = False):
         x, g = self.tokens(batch, fp_n)

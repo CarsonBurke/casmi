@@ -18,7 +18,8 @@ import numpy as np
 import polars as pl
 
 import casmi
-from casmi.eval.candidates import KEY_CACHE, metric_keys
+from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
+from casmi.eval.candidates import metric_keys
 from casmi.forward.ranking import CELLS, query_ranks, ranking_metrics, sha256
 from casmi.fragments import enumerate_fragments
 from casmi.inverse.annotate import ion_deltas

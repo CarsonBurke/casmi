@@ -1,5 +1,6 @@
 """Formula and adduct parsing."""
 
+import numpy as np
 import pytest
 
 from casmi.chem import adduct_carrier, metric_key, parse_adduct, parse_formula, skeleton_key
@@ -45,3 +46,25 @@ def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
     assert skeleton_key("C=CCO") == skeleton_key("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
     assert skeleton_key("CCOC") != skeleton_key("CCCO") and skeleton_key("CCN") != skeleton_key("CCO")
     assert skeleton_key("not a smiles") is None
+
+SMILES = ["CC(=O)C", "CC(C)=O", "OC1=CC=CC=N1", "O=c1cccc[nH]1", "C[C@H](N)C(=O)O", "not a smiles", "",
+          "[NH3+]CC(=O)[O-]", "CC(=O)NC(C)C(=O)NC(C)C(=O)O"]
+
+
+def test_metric_keys_equal_metric_key_computed_or_read(tmp_path, monkeypatch):
+    from casmi import chem
+
+    query = [*SMILES, None, SMILES[0], SMILES[3]]
+    want = np.array([(chem.metric_key(s) or "") if s is not None else "" for s in query], "S14")
+    store = chem.MetricKeys(tmp_path / "keys")
+    store.COMMIT_ROWS = 2
+    assert (store.keys(query[:4], workers=1) == want[:4]).all()
+    assert (store.keys(query, workers=2, chunk=1) == want).all()  # a pool, committing as tasks finish
+    assert len(store) == len(SMILES)  # each distinct SMILES once; nulls are not stored
+
+    def unreachable(smiles):
+        raise AssertionError(f"recomputed {smiles}")
+
+    monkeypatch.setattr(chem, "_key_column", unreachable)
+    assert (store.keys(query[::-1], workers=2) == want[::-1]).all()  # read from the store
+    assert store.keys([], workers=1).shape == (0,)
