@@ -22975,3 +22975,38 @@ File: `read_m1_noguide.json`.
   e180's own truths have less of but still benefit from.
 - The e180-in-training half (`e-noguide`, `e-m1-noguide`) is queued.
 - Transfer line, `m1-noguide`@1500 against `inc`@600: e180 C2 −.045, FAIL.
+
+### 2026-11-21 · ranker: make-fast pass on the harness · profile and exact wins (lead, 2b7c37e5)
+
+Profile of one fold of `inc` as `fit` runs it (1 booster thread), on a host at load 110-127/24.
+Script and output: `prof/profile_fit.py`, `prof/profile_cpu.json`.
+
+| phase | wall s | CPU s |
+|---|---|---|
+| slice raw rows (mmap page-in) | 50.9 | 8.4 |
+| construct and bin | 9.3 | 7.6 |
+| booster creation | 0.4 | 0.3 |
+| 600 rounds (p50 .39 s/round) | 255 | 186 |
+| ladder prediction | 21 | 5.7 |
+| per_query, one spec | 25 | 3.9 |
+| curve, 8 rungs | 42 | 21 |
+
+- Boosting is about 80% of a fit. A 600-round fit is about 300 s wall and 990 CPU-s; 1,500-2,000 rounds take
+  980-1,060 s and about 4,170 CPU-s. Every rung is already read from one model.
+- Exact, max |Δ| 0.0: the refit against the stored `inc` OOF; a binary-saved Dataset reloaded with weights set
+  afterwards; a Dataset constructed with wrong weights, then corrected with set_weight (50 rounds each).
+
+Changes, both exact:
+1. **Binned-Dataset cache** (`binned`, `BINNED`). Each fold's constructed Dataset is saved as binary.
+   - The key: the source's prep record, the training and copy rows, the feature view, and every parameter outside
+     `TRAIN_ONLY`. The seed is in the key, because it drives the binning's row sample.
+   - Arms that differ only in weights, wscale, λ, leaves, bagging, rounds or objective load it and set their
+     weights.
+   - Predicted 1.2× on 600-round fits, about 1.07× at 1,500.
+   - Check: `_parity50a` builds, `_parity50b` loads, both against `inc`@50.
+2. **Read cache** (`read_base`). The bench, shortlist index, flags and query table load once per process.
+   - Verified: a stored read reproduces exactly (208 values, max diff 0). A second read takes 8.7 s against 62 s.
+
+GPU:
+- The wheel lacks the CUDA learner. The OpenCL learner probe is mlq 22666.
+- A CUDA build is priced for the lead's decision.

@@ -33,6 +33,7 @@ Out of fold everywhere: each query is scored by the booster of the fold that hel
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -400,6 +401,8 @@ ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for 
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
 ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
+# The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
+ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50)}
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
@@ -481,6 +484,27 @@ def arm_folds(q: pl.DataFrame, arm: Arm) -> np.ndarray:
     return folds
 
 
+BINNED = LAB / "binned"  # constructed training Datasets, shared by arms that differ only in training parameters
+# Parameters that act on training only, never on a Dataset's binning (and the constraints, passed per booster); every
+# other parameter (the seed included: it drives the binning's row sample, data_random_seed) keys the binned set.
+TRAIN_ONLY = {"objective", "metric", "eval_at", "lambdarank_truncation_level", "label_gain", "learning_rate",
+              "num_leaves", "max_depth", "lambda_l1", "lambda_l2", "min_sum_hessian_in_leaf", "bagging_fraction",
+              "bagging_freq", "feature_fraction", "num_threads", "verbosity", "deterministic", "force_col_wise",
+              "num_iterations", "interaction_constraints", "monotone_constraints", "monotone_constraints_method"}
+
+
+def binned(prep_sha: str, tr: np.ndarray, ag: np.ndarray, features: str, view_names: list[str], params: dict) -> Path:
+    """Where a fold's constructed Dataset lives: keyed by its source matrices (their prep record), its rows (training
+    and copy rows), its feature view and every binning parameter. Labels and query groups follow the rows; weights are
+    set on the loaded set."""
+    h = hashlib.sha256()
+    for part in (prep_sha, tr.astype(np.int64).tobytes(), ag.astype(np.int64).tobytes(), features,
+                 json.dumps(view_names), json.dumps({k: v for k, v in sorted(params.items()) if k not in TRAIN_ONLY},
+                                                     default=str)):
+        h.update(part if isinstance(part, bytes) else part.encode())
+    return BINNED / f"{h.hexdigest()[:32]}.bin"
+
+
 def fit(name: str) -> None:
     import lightgbm as lgb
 
@@ -529,17 +553,29 @@ def fit(name: str) -> None:
             import numba
             numba.set_num_threads(THREADS - FOLDS + 1)
 
+        view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
+        prep_sha = hashlib.sha256((src / "prep.json").read_bytes()).hexdigest()
+
         def dataset(f: int):
             tr = np.flatnonzero(keep_t & (fold_q[qid_t] != f))
             ag = np.flatnonzero(aug_keep & (fold_q[qid_t[aug_index]] != f))
-            x = np.concatenate([X_train[tr], X_aug[ag]])
             qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
             label = np.concatenate([label_t[tr], label_t[aug_index[ag]]])
             weight = np.concatenate([weight_orig_q[qid_t[tr]], weight_copy_q[qid_t[aug_index[ag]]]])
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
-            x, view_names = feature_view(x, names, arm.features)
-            ds = rank._dataset(x, view_names, label, qids, weight, params | constraints(view_names, arm.constrain))
+            path = binned(prep_sha, tr, ag, arm.features, view_names, params)
+            if path.exists():
+                ds = lgb.Dataset(str(path), params=params).construct()
+                assert ds.num_data() == len(label) and (ds.get_label() == label).all(), f"{path}: stale binned set"
+                ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
+            else:
+                x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
+                ds = rank._dataset(x, view_names, label, qids, weight, params | constraints(view_names, arm.constrain))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(f".{os.getpid()}.tmp")
+                ds.save_binary(str(tmp))
+                tmp.rename(path)
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -550,7 +586,6 @@ def fit(name: str) -> None:
         # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
         # parallel, one thread each; update() is a ctypes call, which releases the GIL.
         boosters, fobjs = [], []
-        view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
         for ds, meta in built:
             boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
             fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
@@ -645,27 +680,17 @@ def canonical_truth() -> np.ndarray:
     return out
 
 
-def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.DataFrame:
-    """Per query RR for each score: best-of-spellings raw (`s`) and + 2q (`s+2q`), and one-representative + 2q
-    (`s+2q~1`); with the query's pool, class, family, truth NP membership and stratum label (`unit`: pool and
-    membership). `scope` "known" ranks among known rows only (others unscored; a truth that is not known is a
-    miss)."""
+@functools.cache
+def read_base(scope: str = "all") -> tuple:
+    """What every read shares, loaded once per process: the bench, the shortlist's bench rows, the scope mask, the
+    non-canonical true drawings (as bench rows) and the query table (pool, class, family, truth membership, stratum
+    `unit`, pool x class `cell`, obscurity weight `w_obs`)."""
     b = R.bench()
     listed, idx = R.shortlist_index(b)
     flags = row_flags()
     keep = np.ones(flags.height, bool) if scope == "all" else flags["known"].to_numpy()
     other_true = flags["is_true"].to_numpy() & ~canonical_truth()
-    scores = {}
-    for s in specs:
-        v = np.where(keep, scores_of(s), np.nan)
-        x = R.to_bench(b, v, listed, idx)
-        scores[s] = x
-        if fuse:
-            scores[f"{s}+2q"] = R.fuse_q(b, x)
-            # fused with every drawing present (the fusion is within (query, formula)), then read at one drawing
-            scores[f"{s}+2q~1"] = np.where(R.to_bench(b, other_true.astype(float), listed, idx) == 1, np.nan,
-                                           scores[f"{s}+2q"])
-    per = query_rr(b, scores, "all")
+    other_bench = R.to_bench(b, other_true.astype(float), listed, idx) == 1
     q = pl.read_parquet(LAB / "queries.parquet").select("qid", "pool", "cls", "family", "trainable")
     member = flags.filter("is_true").group_by("qid").agg(truth_member=pl.col("member").any())
     q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(
@@ -679,7 +704,24 @@ def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.Dat
                       pools={"np": 1.0, "pub": 1.0})
     q = q.join(w, on="qid", how="left", maintain_order="left").with_columns(
         w_obs=(pl.col("w") / pl.col("w").mean().over("pool", "cls")).fill_null(1.0)).drop("w")
-    return pl.concat([per, q.drop("qid")], how="horizontal")
+    return b, listed, idx, keep, other_bench, q.drop("qid")
+
+
+def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.DataFrame:
+    """Per query RR for each score: best-of-spellings raw (`s`) and + 2q (`s+2q`), and one-representative + 2q
+    (`s+2q~1`); with the query's pool, class, family, truth NP membership and stratum label (`unit`: pool and
+    membership). `scope` "known" ranks among known rows only (others unscored; a truth that is not known is a
+    miss)."""
+    b, listed, idx, keep, other_bench, q = read_base(scope)
+    scores = {}
+    for s in specs:
+        x = R.to_bench(b, np.where(keep, scores_of(s), np.nan), listed, idx)
+        scores[s] = x
+        if fuse:
+            scores[f"{s}+2q"] = R.fuse_q(b, x)
+            # fused with every drawing present (the fusion is within (query, formula)), then read at one drawing
+            scores[f"{s}+2q~1"] = np.where(other_bench, np.nan, scores[f"{s}+2q"])
+    return pl.concat([query_rr(b, scores, "all"), q], how="horizontal")
 
 
 # The board's class mix (kaggle's posterior, C1 .22 / C2 .55 / C3 .19 of .96), np and pub equally; board14w puts the
