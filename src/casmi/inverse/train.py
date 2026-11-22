@@ -11,6 +11,11 @@ Spectra are packed into token rows with attention restricted to each spectrum (n
 peaks), and batches are padded to one static shape (InverseShape); the whole train step (forward, loss, backward,
 clipping, optimisers, EMA) runs as one CUDA graph (casmi.cuda_graph), as does the evaluation forward.
 
+Batches are assembled on the GPU (`casmi.inverse.collate`) from compact stores built once per content by a CPU-only
+step (`casmi.inverse.store`), which runs of the same data share; the host only plans each batch, while the previous
+step runs, so no loader processes are involved:
+
+    uv run python -m casmi.inverse.store --config <config.json>  # CPU only; once per data, not per run
     uv run python -m casmi.inverse.train --set run_dir=runs/inverse/base
 """
 
@@ -30,7 +35,6 @@ import numpy as np
 import polars as pl
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
@@ -46,6 +50,7 @@ from casmi.holdout import (
     split_binding,
 )
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts
+from casmi.inverse.collate import DeviceCollator, HostCollator, MoleculeStore, SpectrumSide
 from casmi.inverse.data import (
     FingerprintRows,
     FingerprintStore,
@@ -53,7 +58,6 @@ from casmi.inverse.data import (
     MolBatch,
     key_hash,
     pack_first_fit,
-    spectrum_sizes,
 )
 from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel
 from casmi.inverse.objectives import SUPERVISED_STATS, SIGReg, supervised_contrastive_loss
@@ -173,7 +177,10 @@ class InverseTrainConfig:
     max_abs_ppm: float = 20.0
     min_peaks: int = 2
     high_res_only: bool = True
-    workers: int = 12
+    workers: int = 12  # loader processes of the list objective's batches and rival mining (contrastive: none)
+    # Where the spectrum side of the batch stores lives (`casmi.inverse.collate`): on the GPU (False) or in
+    # page-locked host memory, its batch's peaks gathered by the host, for when device memory is short.
+    spectra_on_host: bool = False
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -199,7 +206,7 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
-                      "npx_spectra_per_mol": 0}
+                      "npx_spectra_per_mol": 0, "spectra_on_host": False}
 
 
 def canonical_objective_config(config: dict | None):
@@ -352,14 +359,19 @@ class MoleculeData:
         self.ok = {source: self.usable[source] & ~np.isin(self.hashes[source], self.hashes[OWNER][held_out])
                    for source in EXCLUSION_NAMES}
         self.decoy_ok, self.foreign_ok, self.hard_ok = self.ok[DECOY], self.ok[FOREIGN], self.ok[HARD]
+        # The rows validation ranks against: every usable one, less an audited manifest's selection exclusions.
+        self.selection_ok = list(self.usable)
         if negative_exclusions:
-            from casmi.inverse.provenance import negative_exclusion_masks
+            from casmi.inverse.provenance import negative_masks_and_selection
             names = {source: name for source, name in EXCLUSION_NAMES.items() if source in enabled}
-            masks = negative_exclusion_masks(ROOT, Path(negative_exclusions), held_out,
-                                             {name: len(self.ok[source]) for source, name in names.items()},
-                                             {name: TABLES[source] for source, name in names.items()})
+            masks, selection = negative_masks_and_selection(
+                ROOT, Path(negative_exclusions), held_out,
+                {name: len(self.ok[source]) for source, name in names.items()},
+                {name: TABLES[source] for source, name in names.items()})
             for source, name in names.items():
                 self.ok[source] &= ~masks[name]
+                if name in selection:
+                    self.selection_ok[source] = self.usable[source] & ~selection[name]
         self.graphs = store if graphs else None
 
     def _load_owned(self, source: int, enabled: bool, n: int) -> None:
@@ -386,9 +398,9 @@ class MoleculeData:
     def decoy_rows(self, m: int, train: bool = True) -> np.ndarray:
         """Same-formula decoy rows of structure m (another metric key); for training, never a held-out
         structure, while validation ranks against every one (other held-out isomers are among the
-        hardest competitors)."""
+        hardest competitors) but those an audited manifest excludes from selection (`selection_ok`)."""
         rows = np.arange(self.lo[m], self.hi[m])
-        ok = self.ok[DECOY] if train else self.usable[DECOY]
+        ok = self.ok[DECOY] if train else self.selection_ok[DECOY]
         return rows[(self.hashes[DECOY][rows] != self.hashes[OWNER][m]) & ok[rows]]
 
     def owned_rows(self, source: int, m: int, train: bool = True, same_formula: bool = False) -> np.ndarray:
@@ -397,7 +409,7 @@ class MoleculeData:
         `same_formula`, only those of m's formula."""
         lo, hi, order = self.owned[source]
         rows = np.arange(lo[m], hi[m]) if order is None else order[lo[m] : hi[m]]
-        keep = (self.ok[source] if train else self.usable[source])[rows]
+        keep = (self.ok[source] if train else self.selection_ok[source])[rows]
         keep &= self.hashes[source][rows] != self.hashes[OWNER][m]
         if same_formula:
             keep &= self.same_formula[source][rows]
@@ -431,6 +443,9 @@ class MoleculeData:
     def formula_of(self, src: np.ndarray, rows: np.ndarray) -> np.ndarray:
         return self._per_source(self.formulas, src, rows)
 
+    def molecule_hashes(self, src: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        return self._per_source(self.hashes, src, rows)
+
     def batch(self, src: np.ndarray, rows: np.ndarray, slots: np.ndarray) -> MolBatch:
         """Molecules (source, row) for a batch, into molecule `slots`."""
         order = np.argsort(src, kind="stable")
@@ -455,28 +470,24 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
                         formula_metadata=bool(cfg.iso_infonce_weight or cfg.sigreg_weight))
 
 
-class ContrastiveBatches(IterableDataset):
+class ContrastiveBatches:
     """Shuffles training molecules each epoch into batches of `batch_mols`, each molecule with one
     sampled spectrum and up to `decoys` sampled same-formula decoys (`mined` of them its mined decoys, `hard`
     its hard decoys).
     Molecules in `downsampled` are sampled at `e180_share` the rate of the others. Every batch draws from
-    its own random stream, so a loader worker builds only its own batches and batches do not depend on
-    the worker count. The
-    training loop sets `epoch` and `skip` (batches already consumed in that epoch, for exact
-    resumption) and `shape`."""
+    its own random stream, so a batch depends on its epoch and index alone (exact resumption). The training loop
+    sets `epoch` and `shape`."""
 
-    def __init__(self, groups: dict[int, np.ndarray], mols: MoleculeData, spectra: SpectrumStore,
-                 cfg: InverseTrainConfig, seed: int, downsampled: np.ndarray | None = None):
+    def __init__(self, groups: dict[int, np.ndarray], mols: MoleculeData, cfg: InverseTrainConfig, seed: int,
+                 downsampled: np.ndarray | None = None):
         assert cfg.hard + cfg.mined <= cfg.decoys, "hard and mined decoys take same-formula decoy slots"
         self.mol_ids = np.array(sorted(groups))
         down = np.isin(self.mol_ids, downsampled if downsampled is not None else [])
         self.kept, self.down = self.mol_ids[~down], self.mol_ids[down]
         self.n_down = round(cfg.e180_share * len(self.down))
-        self.groups, self.mols, self.spectra, self.cfg, self.seed = groups, mols, spectra, cfg, seed
+        self.groups, self.mols, self.cfg, self.seed = groups, mols, cfg, seed
         self.shape: InverseShape | None = None
         self.epoch = 0
-        self.skip = 0
-        self.stop: int | None = None
         self._order: tuple[int, np.ndarray] | None = None
 
     def __len__(self) -> int:
@@ -532,8 +543,9 @@ class ContrastiveBatches(IterableDataset):
         drop = rng.random((len(chunk), cfg.max_peaks)) < p if p > 0 else None
         return chunk, spec, np.array(src), np.array(rows, np.int64), np.array(slots, np.int64), drop
 
-    def build(self, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
-              drop: np.ndarray | None) -> torch.Tensor:
+    def build(self, collator, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
+              drop: np.ndarray | None):
+        """A planned batch collated by `collator` (`casmi.inverse.collate`)."""
         mols, shape = self.mols, self.shape
         B, C = len(chunk), shape.slots_per_spectrum
         # Beyond the entry capacity (rare): fewer negatives, positives first.
@@ -544,21 +556,17 @@ class ContrastiveBatches(IterableDataset):
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
         formulas.reshape(B * C, -1)[slots] = mols.formula_of(src, rows)
         cross_only = slots[src == MINED] if shape.cross_only else None
-        buf, _ = shape.collate(self.spectra, spec, mols.batch(src, rows, slots), target_hash=mols.hashes[OWNER][chunk],
-                               drop=drop, formulas=formulas, cross_only=cross_only)
+        buf, _ = collator.collate(spec, (src, rows, slots), mol_hash=mols.molecule_hashes(src, rows),
+                                  target_hash=mols.hashes[OWNER][chunk], drop=drop, formulas=formulas,
+                                  cross_only=cross_only)
         return buf
 
-    def __iter__(self):
-        info = get_worker_info()
-        for b in range(self.skip, len(self) if self.stop is None else self.stop):
-            if info is None or (b - self.skip) % info.num_workers == info.id:
-                yield {"index": b, "buf": self.build(*self.plan(b))}
 
-
-def fit_capacity(ds: ContrastiveBatches, n: int = 256) -> tuple[int, int, int]:
+def fit_capacity(ds: ContrastiveBatches, sizes, n: int = 256) -> tuple[int, int, int]:
     """Batch capacity from the first `n` batches of epoch 0 (deterministic, so a resumed run gets the
     same shape): fingerprint entries, the `entry_quantile` rounded up to 1024, and spectrum rows and
-    graph rows (0 without the graph tower), the most any of them packs into."""
+    graph rows (0 without the graph tower), the most any of them packs into. `sizes(spec_ids, drop)`: the spectra's
+    tokens (`casmi.inverse.collate`)."""
     cfg, mols = ds.cfg, ds.mols
     epoch, ds.epoch = ds.epoch, 0
     plans = [ds.plan(b) for b in range(min(n, len(ds)))]
@@ -566,8 +574,8 @@ def fit_capacity(ds: ContrastiveBatches, n: int = 256) -> tuple[int, int, int]:
     entries = np.quantile([mols.fp_lengths(src, rows).sum() for _, _, src, rows, _, _ in plans], cfg.entry_quantile)
     rows_needed = graph_rows = 0
     for _, spec, src, rows, _, drop in plans:
-        sizes = spectrum_sizes(ds.spectra, np.asarray(spec), cfg.max_peaks, drop)
-        rows_needed = max(rows_needed, int(pack_first_fit(sizes, cfg.row_len, len(sizes))[0].max()) + 1)
+        sizes_ = sizes(np.asarray(spec), drop)
+        rows_needed = max(rows_needed, int(pack_first_fit(sizes_, cfg.row_len, len(sizes_))[0].max()) + 1)
         if mols.graphs is not None:
             atoms = mols.atoms(src, rows)
             graph_rows = max(graph_rows, int(pack_first_fit(atoms + 1, cfg.graph_row_len, len(atoms))[0].max()) + 1)
@@ -671,6 +679,97 @@ def validation_spectra(spectra: SpectrumStore, mols: MoleculeData, cfg: InverseT
     return val[usable_spectra(spectra, mols, cfg)[val]]
 
 
+@dataclass
+class Populations:
+    """A run's spectra: `held_out` structures (mol ids), `train` (a mask over the spectra) and its `groups` by
+    structure, the `val` spectra and the npx slice's (`npx`, empty without it), and the structures whose only
+    spectra are enveda-180's (`e180_only`, sampled at `e180_share`)."""
+
+    held_out: np.ndarray
+    train: np.ndarray
+    groups: dict[int, np.ndarray]
+    val: np.ndarray
+    npx: np.ndarray
+    e180_only: np.ndarray
+
+
+def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[MoleculeData, Populations]:
+    """The molecules (`MoleculeData`) and spectra of a run of `cfg`."""
+    splits = ROOT / cfg.splits
+    if cfg.negative_exclusions:
+        from casmi.inverse.provenance import verify_corrected_splits
+        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
+    held_out = np.load(splits / "train_excluded_mols.npy")
+    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
+                        enabled_sources=enabled_training_sources(cfg))
+    ok = usable_spectra(spectra, mols, cfg)
+    train = ok.copy()
+    train[np.isin(spectra.mol_id, held_out)] = False
+    train[np.load(splits / "train_excluded_spectra.npy")] = False
+    val = validation_spectra(spectra, mols, cfg)
+    npx = np.zeros(0, np.int64)
+    if cfg.npx_spectra_per_mol:
+        npx = np.flatnonzero(ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out))
+    libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
+    e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
+    return mols, Populations(held_out, train, group_by_mol(np.nonzero(train)[0], spectra.mol_id), val, npx, e180_only)
+
+
+def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
+                build: bool = False, workers: int = 4):
+    """The batch stores (`casmi.inverse.store`) a run of `cfg` reads, loaded or, with `build`, built where missing:
+    the spectrum part of its recipe, and per molecule source the rows its batches can hold: every structure and
+    formula decoy, and of the decoy tables owned by structures the rows of the structures it samples them for
+    (training, when it samples that kind) or ranks them for (validation and npx)."""
+    from casmi.inverse.store import MoleculePart, SpectrumPart, SpectrumRecipe
+
+    recipe = SpectrumRecipe.of(cfg)
+    structures = ROOT / TABLES[OWNER]
+    if build:
+        spectrum = SpectrumPart.build(spectra, mols.formula, recipe, structures, workers)
+    else:
+        spectrum = SpectrumPart.load(spectra.path, recipe, structures)
+    sampled = {FOREIGN: cfg.foreign > 0, HARD: cfg.hard > 0, MINED: cfg.mined > 0, GENERATED: False}
+    train_owners = np.array(sorted(pop.groups), np.int64)
+    # A ranking manifest replaces the validation split's ranking (its candidates are collated on the host), not npx's.
+    eval_owners = np.unique(spectra.mol_id[pop.npx if cfg.ranking_manifest else np.r_[pop.val, pop.npx]])
+    cuts = cfg.model.fragment_cuts if cfg.model.cross_layers else 0
+    parts = {}
+    for source in sorted(mols.enabled_sources):
+        if source in (OWNER, DECOY):
+            rows = np.arange(len(mols.hashes[source]))
+        else:
+            owners = np.union1d(eval_owners, train_owners) if sampled[source] and cfg.objective != "lists" \
+                else eval_owners
+            lo, hi, order = mols.owned[source]
+            spans = [np.arange(lo[m], hi[m]) for m in owners.tolist() if hi[m] > lo[m]]
+            rows = np.unique(np.concatenate(spans)) if spans else np.zeros(0, np.int64)
+            if order is not None:
+                rows = np.unique(order[rows])
+        graph_rows = mols.graph_rows[source]
+        if build:
+            parts[source] = MoleculePart.build(source, rows, graph_rows, cuts, workers)
+        else:
+            parts[source] = MoleculePart.load(source, rows, cuts)
+    return spectrum, parts
+
+
+def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
+                 device: torch.device) -> tuple[SpectrumSide, MoleculeStore]:
+    """The run's batch stores (`store_parts`) loaded for device collation: spectra on the GPU, or in pinned host
+    memory with `spectra_on_host`, and molecules on the GPU."""
+    spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
+    side = SpectrumSide(spectrum_part, len(spectra.precursor_mz), device, cfg.spectra_on_host)
+    return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device)
+
+
+def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes) -> ContrastiveBatches:
+    """The training batches of the contrastive objective, their shape fitted (`fit_capacity`, `sizes` as there)."""
+    ds = ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only)
+    ds.shape = make_shape(cfg, *fit_capacity(ds, sizes))
+    return ds
+
+
 def candidate_smiles(src: np.ndarray, rows: np.ndarray) -> list[str]:
     """SMILES of the structures (source, row)."""
     out = np.empty(len(src), object)
@@ -745,14 +844,17 @@ class IsomerEval:
     generated decoys loaded, among the same-formula candidates of every kind (`val_sf_*`, `val_sf_mrr`).
 
     Each spectrum's candidates (the true structure, then its decoys) are scored in units of up to C,
-    laid out as training batches lay out a spectrum and its slots; batches of units are collated by
-    loader workers and run through a GraphedForward. With shared lists (`InverseShape.pairs`) the spectra of a
+    laid out as training batches lay out a spectrum and its slots; batches of units are collated by `collator`
+    (`casmi.inverse.collate`; host annotations of other formulas cached across evaluations) and run through a
+    GraphedForward. With shared lists (`InverseShape.pairs`) the spectra of a
     structure, whose candidates are the same, share each unit (`unit_specs`): its molecules are encoded once
-    for all of them. `prefix` names the metrics of another population than the validation split."""
+    for all of them. `prefix` names the metrics of another population than the validation split. A host
+    collator (`HostCollator`) can collate in `workers` loader processes."""
 
-    def __init__(self, val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeData, spectra: SpectrumStore,
-                 shape: InverseShape, per_mol: int, workers: int, prefix: str = ""):
-        self.mols, self.spectra, self.shape, self.workers, self.prefix = mols, spectra, shape, workers, prefix
+    def __init__(self, val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeData, collator, per_mol: int,
+                 prefix: str = "", workers: int = 0):
+        self.mols, self.collator, self.shape, self.prefix, self.workers = mols, collator, collator.shape, prefix, workers
+        shape = self.shape
         self.specs, self.cand_src, self.cand_row = isomer_candidates(val_specs, mol_id, mols, per_mol)
         self.cand_spec = np.cumsum(self.cand_src == OWNER) - 1  # each spectrum's candidates start with its own
         self.n_cands = np.bincount(self.cand_spec, minlength=len(self.specs))
@@ -797,7 +899,7 @@ class IsomerEval:
         rows, _ = self._rows(plan)
         if len(rows) > sh.spectra:
             return False
-        sizes = spectrum_sizes(self.spectra, self.specs[rows], sh.peaks)
+        sizes = self.collator.sizes(self.specs[rows])
         if (pack_first_fit(sizes, sh.row_len, sh.rows)[0] < 0).any():
             return False
         if not sh.graph_rows:
@@ -821,7 +923,8 @@ class IsomerEval:
     def __len__(self) -> int:
         return len(self.plans)
 
-    def __getitem__(self, i: int) -> dict:
+    def batch(self, i: int):
+        """Batch i of the evaluation, collated."""
         units = self.units[self.plans[i]]
         rows, row_unit = self._rows(self.plans[i])
         idx = [np.arange(a, b) for _, a, b in units]
@@ -829,7 +932,7 @@ class IsomerEval:
         idx = np.concatenate(idx)
         unit_formulas = np.zeros((len(units), self.C, self.cand_formula.shape[1]), self.cand_formula.dtype)
         unit_formulas.reshape(-1, unit_formulas.shape[2])[slots] = self.cand_formula[idx]
-        batch = self.mols.batch(self.cand_src[idx], self.cand_row[idx], slots)
+        src, row = self.cand_src[idx], self.cand_row[idx]
         pair_mol = None
         if self.shape.pairs:
             pair_mol = np.full((len(units), self.C), -1, np.int64)
@@ -837,10 +940,26 @@ class IsomerEval:
             pair_mol = pair_mol[row_unit]
         else:
             assert len(rows) == len(units), "without shared lists each spectrum owns its unit"
-        buf, dropped = self.shape.collate(self.spectra, self.specs[rows].tolist(), batch,
-                                          formulas=unit_formulas[row_unit], pair_mol=pair_mol)
+        buf, dropped = self.collator.collate(self.specs[rows], (src, row, slots),
+                                             mol_hash=self.mols.molecule_hashes(src, row),
+                                             formulas=unit_formulas[row_unit], pair_mol=pair_mol,
+                                             fallback_key=(self.prefix or "val", i))
         assert dropped == 0, "an evaluation batch overflowed its graph rows"
-        return {"index": i, "buf": buf}
+        return buf
+
+    def __getitem__(self, i: int) -> dict:
+        return {"index": i, "buf": self.batch(i)}
+
+    def batches(self):
+        """(index, batch) of every batch, in order: each planned and collated while the previous one is scored, or
+        collated ahead by `workers` loader processes."""
+        if not self.workers:
+            return ((i, self.batch(i)) for i in range(len(self.plans)))
+        from torch.utils.data import DataLoader
+
+        assert isinstance(self.collator, HostCollator), "loader processes collate on the host"
+        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
+        return ((item["index"], item["buf"]) for item in loader)
 
     @torch.no_grad()
     def scores(self, forward: GraphedForward, scale: float, device) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -849,12 +968,11 @@ class IsomerEval:
         bi = torch.empty(n, device=device)
         cross = torch.empty(n, device=device) if self.shape.cross_peaks else None
         C = self.C
-        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
-        for item in loader:
-            plan = self.plans[item["index"]]
+        for i, buf in self.batches():
+            plan = self.plans[i]
             units = self.units[plan]
             rows, row_unit = self._rows(plan)
-            out = forward(item["buf"])
+            out = forward(buf)
             length = (units[:, 2] - units[:, 1])[row_unit]
             r = np.repeat(np.arange(len(rows)), length)
             c = np.concatenate([np.arange(L) for L in length.tolist()])
@@ -990,14 +1108,21 @@ def write_run_state(run: Path, status: str, step: int, total: int, best: float, 
     temporary.replace(run / "run_state.json")
 
 
-def main(argv: list[str] | None = None) -> None:
-    session_start = time.monotonic()
+def run_config(argv: list[str] | None = None) -> tuple[InverseTrainConfig, dict | None]:
+    """The run's config from the command line, and with `evaluate` the checkpoint evaluated, whose model and peak cut
+    the config takes."""
     cfg = parse_config(InverseTrainConfig(), argv)
     validate_objective_config(cfg)
     evaluated = torch.load(ROOT / cfg.evaluate, map_location="cpu", weights_only=False) if cfg.evaluate else None
     if evaluated is not None:
         cfg.model = InverseConfig(**evaluated["config"]["model"])
         cfg.max_peaks = evaluated["config"]["max_peaks"]
+    return cfg, evaluated
+
+
+def main(argv: list[str] | None = None) -> None:
+    session_start = time.monotonic()
+    cfg, evaluated = run_config(argv)
     use_expandable_segments()
     torch._functorch.config.activation_memory_budget = cfg.activation_memory_budget
     torch.manual_seed(cfg.seed)
@@ -1007,41 +1132,31 @@ def main(argv: list[str] | None = None) -> None:
 
     spectra = SpectrumStore()
     cfg.model.n_adducts = len(spectra.adducts)
-    splits = ROOT / cfg.splits
-    if cfg.negative_exclusions:
-        from casmi.inverse.provenance import verify_corrected_splits
-        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
-    held_out = np.load(splits / "train_excluded_mols.npy")
-    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
-    ok = usable_spectra(spectra, mols, cfg)
-    train = ok.copy()
-    train[np.isin(spectra.mol_id, held_out)] = False
-    train[np.load(splits / "train_excluded_spectra.npy")] = False
-    val = validation_spectra(spectra, mols, cfg)
-    groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
-    libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
-    e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
+    mols, pop = populations(cfg, spectra)
+    train, val, npx, groups = pop.train, pop.val, pop.npx, pop.groups
     lists = cfg.objective == "lists"
+    t_store = time.time()
+    side, store = batch_stores(cfg, spectra, mols, pop, device)
     if lists:
         from casmi.inverse import lists as list_objective
         mol_ids = np.array(sorted(groups))
-        weights = list_objective.anchor_weights(mol_ids, cfg, e180_only, ROOT)
+        weights = list_objective.anchor_weights(mol_ids, cfg, pop.e180_only, ROOT)
         ds = list_objective.ListBatches(groups, mols, spectra, cfg, cfg.seed, weights)
         shape = ds.shape = list_objective.list_shape(cfg, *list_objective.fit_list_capacity(ds))
     else:
-        ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=e180_only)
-        shape = ds.shape = make_shape(cfg, *fit_capacity(ds))
+        ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop))
+        shape = ds.shape
+    collator = DeviceCollator(shape, spectra, side, store, device)
+    print(f"batch stores on the GPU in {time.time() - t_store:.0f}s: molecules {store.nbytes() / 2**30:.2f} GiB, "
+          f"spectra {side.nbytes() / 2**30:.2f} GiB ({'host' if cfg.spectra_on_host else 'device'})", flush=True)
     if cfg.ranking_manifest:
         from casmi.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
     else:
-        isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
+        isomer_eval = IsomerEval(val, spectra.mol_id, mols, collator, cfg.val_spectra_per_mol)
     npx_eval = None
     if cfg.npx_spectra_per_mol:
-        npx = ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out)
-        npx_eval = IsomerEval(np.flatnonzero(npx), spectra.mol_id, mols, spectra, shape, cfg.npx_spectra_per_mol,
-                              cfg.workers, prefix="npx")
+        npx_eval = IsomerEval(npx, spectra.mol_id, mols, collator, cfg.npx_spectra_per_mol, prefix="npx")
 
     def validate(forward: GraphedForward, scale: float) -> dict[str, float]:
         """The validation metrics (as test spectra are conditioned, with `serving_condition`) and the npx slice's."""
@@ -1245,12 +1360,17 @@ def main(argv: list[str] | None = None) -> None:
         if in_epoch >= steps_per_epoch:
             ds.epoch += 1
             in_epoch = 0
-        ds.skip = in_epoch
-        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
-                                 refresh - step % refresh if refresh else total)
-        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
-                            **({"prefetch_factor": 2} if cfg.workers else {}))
-        for item in loader:
+        stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
+                              refresh - step % refresh if refresh else total)
+        if lists:  # list batches are collated on the host, by loader processes
+            from torch.utils.data import DataLoader
+            ds.skip, ds.stop = in_epoch, stop
+            loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
+                                **({"prefetch_factor": 2} if cfg.workers else {}))
+            items = ((item["index"], item["buf"]) for item in loader)
+        else:  # planned here while the previous step runs, collated on the device
+            items = ((b, ds.build(collator, *ds.plan(b))) for b in range(in_epoch, stop))
+        for index, buf in items:
             next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
             elapsed = time.monotonic() - session_start
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
@@ -1265,13 +1385,13 @@ def main(argv: list[str] | None = None) -> None:
                 # The evaluation forward's eager warm-up, before the train step's: its cached blocks are
                 # released before the step's own warm-up, where after the step's capture they would add
                 # to its pool (the evaluation capture then reuses that pool).
-                eval_forward(item["buf"])
+                eval_forward(buf)
                 torch.cuda.empty_cache()
             scale = lr_at(step, total, warmup, cfg) / cfg.lr
             set_lr_scale(opts, scale)
-            train_step(item["buf"])
+            train_step(buf)
             step += 1
-            in_epoch = item["index"] + 1
+            in_epoch = index + 1
             if step % 100 == 0:
                 dt = time.time() - t0
                 *totals, n = train_step.totals.tolist()
@@ -1300,8 +1420,8 @@ def main(argv: list[str] | None = None) -> None:
                     writer.close()
                     print(f"session paused safely at step {step}/{total}", flush=True)
                     return
-        # Exhausting the bounded iterator shuts down its worker pool before any
-        # raw/EMA evaluation creates a new pool, including at the final batch.
+        # Exhausting the bounded iterator shuts down a list loader's worker pool before any
+        # raw/EMA evaluation, including at the final batch.
         evaluating = step % eval_every == 0 or step == total
         if evaluating:
             metrics = evaluate()

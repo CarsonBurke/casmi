@@ -1,0 +1,422 @@
+"""The device collator (`casmi.inverse.collate`) writes `InverseShape.collate`'s batches byte for byte, from the compact
+stores of `casmi.inverse.store`; the fragment kernels (`casmi.kernels.fragment_match`) are bit-exact against the numba
+matcher, ties included. On the CPU the kernels run in Triton's interpreter."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from rdkit import Chem
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+from casmi.chem import ELEMENT_MASSES, MONOISOTOPIC, PROTON, formula_vector, parse_formula
+from casmi.inverse.annotate import N_ELEMENTS
+from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, build_fp_store
+from casmi.molgraph import GraphStore, encode
+from casmi.spectra import MAX_CE_VALUES
+
+SMILES = [
+    "CCO", "c1ccccc1O", "CC(=O)Nc1ccc(O)cc1", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C", "OCC1OC(O)C(O)C(O)C1O",
+    "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "c1ccc2ccccc2c1", "C1CCC2(CC1)OCCO2", "OC(=O)c1ccccc1O", "CC(O)CC(C)O",
+    "C" * 70,  # more than 64 atoms: fragments with a high mask word
+    "OC1C(O)C(O)C(OC2OC(CO)C(O)C(O)C2O)C(O)C1" + "OCC" * 12 + "c1ccccc1",  # wide, rings and a chain
+    "not a smiles",  # no graph: no fragments
+]
+OWNER, DECOY = 0, 1
+
+
+def _formula(smiles: str) -> np.ndarray:
+    mol = Chem.MolFromSmiles(smiles)
+    return np.zeros(N_ELEMENTS, np.int16) if mol is None else formula_vector(parse_formula(CalcMolFormula(mol)))
+
+
+FORMULAS = np.stack([_formula(s) for s in SMILES]).astype(np.int16)
+
+
+@pytest.fixture(scope="module")
+def graphs() -> GraphStore:
+    parts = [encode(s) for s in SMILES]
+    return GraphStore(np.concatenate(parts), np.r_[0, np.cumsum([len(p) for p in parts])].astype(np.int64))
+
+
+@pytest.fixture(scope="module")
+def fps(tmp_path_factory) -> FingerprintStore:
+    out = tmp_path_factory.mktemp("fp")
+    build_fp_store(SMILES, out, workers=2, chunk=4)
+    return FingerprintStore.load(out)
+
+
+class Spectra:
+    """Toy spectra of the SMILES molecules: peaks at fragment ions of their structure and of others (so several
+    molecules match, some at equal masses), noise, equal intensities (ties in every top-k cut)."""
+
+    def __init__(self, graphs: GraphStore, n: int, rng: np.random.Generator, max_peaks: int):
+        from casmi.inverse.fragments import molecule_fragments
+
+        frag_off, masses, _, _ = molecule_fragments(*graphs.gather(np.arange(len(SMILES))), 2)
+        self.mol_id = rng.integers(0, len(SMILES) - 1, n)
+        mz, inten, counts = [], [], []
+        for s in range(n):
+            k = int(rng.integers(0, max_peaks + 12))  # some beyond max_peaks, some empty
+            own = masses[frag_off[self.mol_id[s]] : frag_off[self.mol_id[s] + 1]]
+            other = masses[rng.integers(0, len(masses), k)]
+            pick = np.r_[rng.choice(own, min(k // 2, len(own))) if len(own) else [], other][:k]
+            pick = pick + PROTON + rng.integers(-2, 3, len(pick)) * MONOISOTOPIC["H"] + rng.normal(0, 2e-4, len(pick))
+            pick = np.sort(np.r_[pick, rng.uniform(40, 600, k - len(pick))])
+            mz.append(pick)
+            inten.append(rng.choice([1.0, 2.0, 2.0, 3.0, 5.0], k).astype(np.float32) * rng.choice([1, 7], k))
+            counts.append(k)
+        self.peak_off = np.r_[0, np.cumsum(counts)]
+        self.mz, self.intensity = np.concatenate(mz), np.concatenate(inten).astype(np.float32)
+        mono = (FORMULAS.astype(np.float64) * ELEMENT_MASSES).sum(1)
+        self.precursor_mz = mono[self.mol_id] + PROTON + rng.choice([0.0, 0.01], n)
+        self.adduct_id = rng.integers(0, 3, n)
+        self.domain_id = rng.integers(0, 3, n).astype(np.int8)
+        self.lib_id = rng.integers(0, 3, n).astype(np.int8)
+        self.ce = np.full((n, MAX_CE_VALUES), np.nan, np.float32)
+        self.ce[::2, 0] = 30.0
+        self.adducts = SimpleNamespace(charge=np.array([1, -1, 1]), carrier_mass=np.array([np.nan, np.nan, 22.98977]))
+
+    def peaks(self, s: int):
+        sl = slice(self.peak_off[s], self.peak_off[s + 1])
+        return self.mz[sl], self.intensity[sl]
+
+
+def _parts(spectra: Spectra, graphs, fps, shape: InverseShape, decoy_rows: np.ndarray):
+    from casmi.inverse.collate import MoleculeStore
+    from casmi.inverse.store import (
+        MoleculePart,
+        SpectrumPart,
+        molecule_arrays,
+        molecule_part_arrays,
+        spectrum_arrays,
+        spectrum_part_arrays,
+    )
+
+    ids = np.arange(len(spectra.mol_id))
+    formulas = FORMULAS[spectra.mol_id]
+    chunks = [spectrum_arrays(spectra, ids[a : a + 5], formulas[a : a + 5], shape.peaks, shape.cross_peaks)
+              for a in range(0, len(ids), 5)]
+    part = SpectrumPart(spectrum_part_arrays(chunks, ids, formulas),
+                        {"recipe": {"max_peaks": shape.peaks, "cross_peaks": shape.cross_peaks}})
+    mparts = {}
+    for source, rows in ((OWNER, np.arange(len(SMILES))), (DECOY, decoy_rows)):
+        chunk = [molecule_arrays(*graphs.gather(rows[a : a + 4]), shape.fragment_cuts) for a in range(0, len(rows), 4)]
+        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps.take(rows), chunk, shape.fragment_cuts), {})
+    return part, MoleculeStore(mparts, {OWNER: len(SMILES), DECOY: len(SMILES)}, "cpu")
+
+
+def _shape(**kw) -> InverseShape:
+    base = dict(spectra=4, rows=3, row_len=40, peaks=24, mols=4 * 5 + 1, entries=8192, ce_values=MAX_CE_VALUES,
+                graph_rows=4, graph_row_len=136, cross_peaks=8, fragment_cuts=2)
+    return InverseShape(**(base | kw))
+
+
+def _assert_same(shape: InverseShape, ref: torch.Tensor, got: torch.Tensor) -> None:
+    a, b = shape.views(ref.numpy()), shape.views(got.cpu().numpy())
+    bad = [k for k in a if a[k].tobytes() != b[k].tobytes()]
+    assert not bad, f"fields differ: {bad}"
+    assert ref.numpy().tobytes() == got.cpu().numpy().tobytes()
+
+
+def _molbatch(src, rows, slots, graphs, fps, hashes):
+    order = np.argsort(src, kind="stable")
+    src, rows, slots = src[order], rows[order], slots[order]
+    return MolBatch(fps.gather(rows), slots, hashes[order], graphs, rows)
+
+
+def _cases(rng, spectra, shape, n_batches: int, decoy_rows):
+    """Random training-layout requests: spectra, molecules (owner of each spectrum, then decoys) and formulas."""
+    C = shape.slots_per_spectrum
+    for _ in range(n_batches):
+        n = int(rng.integers(1, shape.spectra + 1))
+        spec = rng.choice(len(spectra.mol_id), n, replace=False)
+        src, rows, slots = [], [], []
+        for i, s in enumerate(spec.tolist()):
+            k = int(rng.integers(0, C))
+            d = rng.choice(len(decoy_rows), k, replace=False)
+            src += [OWNER] + [DECOY] * k
+            rows += [int(spectra.mol_id[s]), *decoy_rows[d].tolist()]
+            slots += [i * C, *(i * C + 1 + np.arange(k)).tolist()]
+        src, rows, slots = np.array(src), np.array(rows, np.int64), np.array(slots, np.int64)
+        formulas = np.repeat(FORMULAS[spectra.mol_id[spec]][:, None], C, 1)
+        same = rng.random(len(src)) < 0.6  # the rest annotated as another formula: the host fallback
+        formulas.reshape(n * C, -1)[slots[~same]] = FORMULAS[rows[~same]]
+        yield spec, src, rows, slots, formulas
+
+
+@pytest.mark.parametrize("dropout", [False, True])
+@pytest.mark.parametrize("on_host", [False, True])
+def test_device_collate_matches_host_collate(graphs, fps, dropout, on_host):
+    from casmi.inverse.collate import DeviceCollator, SpectrumSide
+
+    rng = np.random.default_rng(1 + dropout + 2 * on_host)
+    shape = _shape(cross_only=True, graph_rows=2)
+    spectra = Spectra(graphs, 23, rng, shape.peaks)
+    decoy_rows = np.array([1, 3, 4, 6, 9, 10, 11, 12])
+    part, mstore = _parts(spectra, graphs, fps, shape, decoy_rows)
+    dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cpu", on_host), mstore, "cpu")
+    hashes = {OWNER: np.arange(len(SMILES)) * 7 + 1, DECOY: np.arange(len(SMILES)) * 7 + 1}
+    dropped_any = False
+    for spec, src, rows, slots, formulas in _cases(rng, spectra, shape, 12, decoy_rows):
+        drop = rng.random((len(spec), shape.peaks)) < 0.4 if dropout else None
+        mh = np.where(src == OWNER, hashes[OWNER][rows], hashes[DECOY][rows])
+        target = hashes[OWNER][spectra.mol_id[spec]]
+        cross_only = slots[src == DECOY][::3]
+        ref, dropped = shape.collate(spectra, spec.tolist(), _molbatch(src, rows, slots, graphs, fps, mh),
+                                     target_hash=target, drop=drop, formulas=formulas, cross_only=cross_only)
+        got, d2 = dc.collate(spec, (src, rows, slots), mol_hash=mh, target_hash=target, drop=drop, formulas=formulas,
+                             cross_only=cross_only)
+        assert dropped == d2
+        dropped_any |= dropped > 0
+        _assert_same(shape, ref, got.buf)
+    assert dropped_any, "the cases should overflow the graph rows at least once"
+
+
+def test_device_collate_without_formulas_or_molecules(graphs, fps):
+    """Queries without annotations (formulas None), spectra alone, molecules alone."""
+    from casmi.inverse.collate import DeviceCollator, SpectrumSide
+
+    rng = np.random.default_rng(5)
+    shape = _shape(graph_rows=8)
+    spectra = Spectra(graphs, 9, rng, shape.peaks)
+    decoy_rows = np.array([2, 5, 7, 8, 9])
+    part, mstore = _parts(spectra, graphs, fps, shape, decoy_rows)
+    dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cpu", False), mstore, "cpu")
+    spec, src, rows, slots, _ = next(_cases(rng, spectra, shape, 1, decoy_rows))
+    mh = np.zeros(len(src), np.int64)
+    ref, _ = shape.collate(spectra, spec.tolist(), _molbatch(src, rows, slots, graphs, fps, mh))
+    _assert_same(shape, ref, dc.collate(spec, (src, rows, slots), mol_hash=mh)[0].buf)
+    ref, _ = shape.collate(spectra, spec.tolist(), None)
+    _assert_same(shape, ref, dc.collate(spec)[0].buf)
+    ref, _ = shape.collate(None, [], _molbatch(src, rows, slots, graphs, fps, mh))
+    _assert_same(shape, ref, dc.collate([], (src, rows, slots), mol_hash=mh)[0].buf)
+
+
+def test_device_collate_shared_lists(graphs, fps):
+    """The evaluation layout with shared lists (`pairs`): spectra of a structure share a unit's molecules, empty
+    slots annotate as the zero formula, and the fallback cache serves a repeated batch."""
+    from casmi.inverse.collate import DeviceCollator, SpectrumSide
+
+    rng = np.random.default_rng(9)
+    C = 4
+    shape = _shape(spectra=4, mols=2 * C + 1, pairs=C, graph_rows=6)
+    spectra = Spectra(graphs, 11, rng, shape.peaks)
+    decoy_rows = np.array([0, 2, 5, 8, 11])
+    part, mstore = _parts(spectra, graphs, fps, shape, decoy_rows)
+    dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cpu", False), mstore, "cpu")
+    spec = np.array([3, 4, 7])
+    src = np.array([OWNER, DECOY, DECOY, OWNER, DECOY])
+    rows = np.array([spectra.mol_id[3], 2, 8, spectra.mol_id[7], 11])
+    slots = np.array([0, 1, 2, C, C + 1])
+    unit_formulas = np.zeros((2, C, N_ELEMENTS), np.int16)
+    unit_formulas.reshape(-1, N_ELEMENTS)[slots] = FORMULAS[rows]
+    row_unit = np.array([0, 0, 1])
+    pair_mol = np.full((2, C), -1, np.int64)
+    pair_mol.reshape(-1)[slots] = slots
+    pair_mol = pair_mol[row_unit]
+    mh = np.arange(len(src)) + 100
+    ref, _ = shape.collate(spectra, spec.tolist(), _molbatch(src, rows, slots, graphs, fps, mh),
+                           formulas=unit_formulas[row_unit], pair_mol=pair_mol)
+    for _ in range(2):
+        got, _ = dc.collate(spec, (src, rows, slots), mol_hash=mh, formulas=unit_formulas[row_unit], pair_mol=pair_mol,
+                            fallback_key=("eval", 0))
+        _assert_same(shape, ref, got.buf)
+    assert ("eval", 0) in dc.fallback_cache
+
+
+def test_fragment_kernels_match_numba_with_ties(graphs):
+    """Masses recomputed from the stored masks equal the enumeration's; matches at equal masses (symmetric atoms,
+    queries exactly on fragment ions) keep the numba matcher's first-smallest-error code and union."""
+    from casmi.inverse.fragments import match_fragments as numba_match
+    from casmi.inverse.fragments import molecule_fragments, unpack_atoms
+    from casmi.kernels.fragment_match import fragment_masses, log1p_table, match_fragments
+    from casmi.molgraph import MAX_ATOMS
+    from casmi.molstore import N_ATOM_FEAT
+
+    rows = np.arange(len(SMILES))
+    data, off = graphs.gather(rows)
+    frag_off, masses, cuts, masks = molecule_fragments(data, off, 2)
+    nm, cnt = len(rows), np.diff(frag_off)
+    assert (np.diff(masses)[np.diff(np.repeat(rows, cnt)) == 0] == 0).any(), "the fixture should have tied masses"
+    atom_mass = np.zeros((nm, MAX_ATOMS))
+    for i in range(nm):
+        o = off[i]
+        if off[i + 1] > o:
+            for a in range(data[o]):
+                at = o + 3 + a * N_ATOM_FEAT
+                atom_mass[i, a] = ELEMENT_MASSES[data[at]] + data[at + 2] * MONOISOTOPIC["H"]
+    t = lambda a: torch.from_numpy(np.ascontiguousarray(a))  # noqa: E731
+    lo, hi = t(masks[:, 0].view(np.int64)), t(masks[:, 1].view(np.int64))
+    got = fragment_masses(lo, hi, t(np.arange(len(masses))), t(np.arange(len(masses))), t(np.repeat(rows, cnt)),
+                          t(atom_mass))
+    assert got.numpy().tobytes() == masses.tobytes()
+    rng = np.random.default_rng(3)
+    S, Q = 5, 12
+    mz = masses[rng.integers(0, len(masses), (S, Q))] + PROTON  # exactly on ions: ties of |error| across shifts
+    mz[:, ::3] += rng.normal(0, 0.004, (S, 4))
+    n_mz = np.array([Q, 7, 0, Q, Q])
+    deltas = np.array([[PROTON, np.nan], [PROTON, 22.98922], [-PROTON, np.nan], [PROTON, PROTON], [PROTON, np.nan]])
+    pm, ps = np.repeat(rows, S), np.tile(np.arange(S), nm)
+    P = len(pm)
+    code, mask, stat = np.zeros((P, Q), np.uint8), np.zeros((P, Q, 2), np.uint64), np.zeros((P, Q, 3), np.float32)
+    numba_match(frag_off, masses, cuts, masks, pm, ps, mz, n_mz, deltas, code, mask, stat)
+    assert (code > 0).sum() > 50
+    oc, oa, os_ = torch.zeros(P, Q, dtype=torch.uint8), torch.zeros(P, Q, 128, dtype=torch.bool), torch.zeros(P, Q, 3)
+    dest = rng.permutation(P)
+    match_fragments(t(pm), t(ps), t(dest), t(frag_off[:-1]), t(cnt), t(frag_off[:-1]), t(frag_off[:-1]), got,
+                    t(cuts), lo, hi, t(mz), t(n_mz.astype(np.int32)), t(deltas), log1p_table("cpu"), oc, oa, os_,
+                    20.0, 0.002)
+    assert oc.numpy()[dest].tobytes() == code.tobytes()
+    assert np.array_equal(oa.numpy()[dest], unpack_atoms(mask))
+    assert os_.numpy()[dest].tobytes() == stat.tobytes()
+
+
+def test_log1p_table_is_the_matchers():
+    from numba import njit
+
+    from casmi.kernels.fragment_match import MAX_MATCHES, log1p_table
+
+    @njit
+    def reference(n):
+        out = np.zeros(n + 1, np.float32)
+        for i in range(n + 1):
+            out[i] = np.log1p(i)
+        return out
+
+    assert log1p_table("cpu").numpy().tobytes() == reference(MAX_MATCHES).tobytes()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA (an mlq job)")
+def test_device_collate_on_cuda_matches_host_collate(graphs, fps):
+    """The CUDA path (collation stream, compiled kernels without contraction) is the CPU path's."""
+    from casmi.inverse.collate import DeviceCollator, MoleculeStore, SpectrumSide
+
+    assert not os.environ.get("TRITON_INTERPRET")
+    rng = np.random.default_rng(11)
+    shape = _shape(cross_only=True)
+    spectra = Spectra(graphs, 23, rng, shape.peaks)
+    decoy_rows = np.array([1, 3, 4, 6, 9, 10, 11, 12])
+    part, cpu_store = _parts(spectra, graphs, fps, shape, decoy_rows)
+    del cpu_store
+    from casmi.inverse.store import MoleculePart, molecule_arrays, molecule_part_arrays
+
+    mparts = {}
+    for source, rows in ((OWNER, np.arange(len(SMILES))), (DECOY, decoy_rows)):
+        chunk = [molecule_arrays(*graphs.gather(rows), shape.fragment_cuts)]
+        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps.take(rows), chunk, shape.fragment_cuts), {})
+    mstore = MoleculeStore(mparts, {OWNER: len(SMILES), DECOY: len(SMILES)}, "cuda")
+    for on_host in (False, True):
+        dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cuda", on_host), mstore, "cuda")
+        hashes = np.arange(len(SMILES)) * 7 + 1
+        for spec, src, rows, slots, formulas in _cases(rng, spectra, shape, 8, decoy_rows):
+            mh = hashes[rows]
+            drop = rng.random((len(spec), shape.peaks)) < 0.3
+            ref, _ = shape.collate(spectra, spec.tolist(), _molbatch(src, rows, slots, graphs, fps, mh),
+                                   target_hash=hashes[spectra.mol_id[spec]], drop=drop, formulas=formulas)
+            got, _ = dc.collate(spec, (src, rows, slots), mol_hash=mh, target_hash=hashes[spectra.mol_id[spec]],
+                                drop=drop, formulas=formulas)
+            got.ready.synchronize()
+            _assert_same(shape, ref, got.buf)
+
+
+def _store_requests(cfg, monkeypatch) -> dict:
+    """What `casmi.inverse.train.store_parts` asks the batch stores for under `cfg`: the spectrum recipe and, per
+    molecule source, (rows, cuts); over a toy population (structures 0..5 train, 6 and 7 validation, each owning two
+    rows of every owned decoy table)."""
+    from casmi.inverse import store, train
+
+    requests = {}
+    monkeypatch.setattr(store.SpectrumPart, "load", classmethod(lambda cls, path, recipe, s: requests.setdefault(
+        "spectra", recipe)))
+    monkeypatch.setattr(store.MoleculePart, "load", classmethod(lambda cls, source, rows, cuts: requests.setdefault(
+        source, (rows.tolist(), cuts))))
+    n = 8
+    owned = {k: (np.arange(n) * 2, np.arange(n) * 2 + 2, None) for k in (train.FOREIGN, train.HARD, train.MINED)}
+    mols = SimpleNamespace(enabled_sources=train.enabled_training_sources(cfg), owned=owned,
+                           hashes=[np.arange(n), np.arange(20), *(np.arange(2 * n) for _ in range(4))],
+                           graph_rows=[None] * 6)
+    spectra = SimpleNamespace(path="spectra", mol_id=np.arange(n))
+    pop = SimpleNamespace(groups={m: np.array([m]) for m in range(6)}, val=np.array([6, 7]), npx=np.zeros(0, np.int64))
+    train.store_parts(cfg, spectra, mols, pop)
+    return requests
+
+
+def test_one_store_serves_arms_that_differ_in_training_recipe_alone(monkeypatch):
+    """Arms that differ in what the model does with a batch (S0 and S1: domain dropout, the served domain) read the same
+    store parts; what changes the batches' contents (sampling hard decoys, the peak cut) asks for other parts."""
+    from casmi.inverse import train
+
+    def arm(**changes):
+        cfg = train.InverseTrainConfig(decoys=7, hard=0, mined=0, foreign=0)
+        for k, v in changes.items():
+            setattr(cfg.model if k in ("domain_dropout", "serve_domain") else cfg, k, v)
+        return _store_requests(cfg, monkeypatch)
+
+    s0 = arm()
+    assert s0 == arm(domain_dropout=0.1, serve_domain="unknown")
+    assert s0[train.HARD][0] == [12, 13, 14, 15]  # validation owners only: S0 samples no hard decoys
+    hard = arm(hard=2)
+    assert hard[train.HARD][0] == list(range(16)) and hard["spectra"] == s0["spectra"]
+    assert {k: v for k, v in hard.items() if k != train.HARD} == {k: v for k, v in s0.items() if k != train.HARD}
+    peaks = arm(max_peaks=64)
+    assert peaks["spectra"] != s0["spectra"] and {k: v for k, v in peaks.items() if k != "spectra"} == \
+        {k: v for k, v in s0.items() if k != "spectra"}
+
+
+def _sealed_pairs(store: GraphStore, rows: np.ndarray, row: np.ndarray, start: np.ndarray, R: int, L: int) -> np.ndarray:
+    """Pair codes as the host collation of the sealed bench runtime wrote them (`casmi.molgraph._fill` before the
+    device build, f268987a): per molecule a breadth-first `shortest_paths`, its global token's codes, then its bonds'
+    types added."""
+    from casmi.forward.data import (N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_MASKED, SPD_SELF,
+                                    shortest_paths)
+    from casmi.molgraph import HEADER, MAX_ATOMS
+    from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
+
+    pair = np.full((R, L, L), SPD_MASKED * N_BOND_CODES + NO_BOND, np.int64)
+    pair[:, np.arange(L), np.arange(L)] = SPD_SELF * N_BOND_CODES + NO_BOND
+    spd = np.empty((MAX_ATOMS, MAX_ATOMS), np.int64)
+    data, off = store.gather(rows)
+    for i in range(len(rows)):
+        r, o, rec = row[i], start[i], off[i]
+        if r < 0:
+            continue
+        n, m = int(data[rec]), int(data[rec + 1]) + 256 * int(data[rec + 2])
+        bd = rec + HEADER + n * N_ATOM_FEAT
+        bonds = np.asarray(data[bd : bd + 2 * m], np.int64).reshape(m, 2)
+        shortest_paths(n, bonds, spd)
+        pair[r, o + 1 : o + 1 + n, o + 1 : o + 1 + n] = spd[:n, :n] * N_BOND_CODES
+        pair[r, o, o + 1 : o + 1 + n] = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
+        pair[r, o + 1 : o + 1 + n, o] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
+        for b in range(m):
+            u, v, t = bonds[b, 0], bonds[b, 1], int(data[bd + 2 * m + b * N_BOND_FEAT])
+            pair[r, o + 1 + u, o + 1 + v] += t
+            pair[r, o + 1 + v, o + 1 + u] += t
+    return pair.astype(np.uint8)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_graph_pairs_equal_the_sealed_runtimes_host_pair_codes(graphs, device):
+    """`casmi.molgraph.graph_pairs` (the tower's pair codes, built on the device from a batch's bonds) equals the pair
+    codes the sealed bench runtime's host collation wrote, with several molecules packed per token row, one past 64
+    atoms, and an empty graph."""
+    from casmi.inverse.data import pack_first_fit
+    from casmi.molgraph import graph_fields, graph_pairs, pack_graphs, reset_graphs
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    R, L, M = 6, 136, 2 * len(SMILES) + 1
+    rows = np.r_[np.arange(len(SMILES)), np.arange(len(SMILES))[::-1]]
+    out = {k: np.zeros(s, t) for k, (t, s) in graph_fields(R, L, M, 4).items()}
+    reset_graphs(out, M - 1)
+    packed = []
+    fit = pack_graphs(graphs, rows, np.arange(len(rows)), out, lambda *a: packed.append(pack_first_fit(*a)) or packed[-1])
+    assert fit.all() and len(np.unique(packed[0][0])) < len(rows)  # rows shared
+    expect = _sealed_pairs(graphs, rows, *packed[0], R, L)
+    got = graph_pairs({k: torch.from_numpy(v).to(device) for k, v in out.items()}).cpu().numpy()
+    np.testing.assert_array_equal(got, expect)

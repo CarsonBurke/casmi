@@ -45,6 +45,14 @@ def verify_data_inputs(root: Path, inputs: dict) -> None:
 def negative_exclusion_masks(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
                              tables: dict[str, str] | None = None):
     """Verify corrected identity exclusions against exact tables and owner masks."""
+    return negative_masks_and_selection(root, manifest_path, held_out, sizes, tables)[0]
+
+
+def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
+                                 tables: dict[str, str] | None = None):
+    """The training exclusion masks (`corrected_exclusion_mask`) and, where a source's record has one, its separate
+    checkpoint-selection mask (`selection_exclusion_mask`: the rows validation must not rank against), from one
+    verified receipt: per source name, (rows,) bool, True where excluded."""
     import json
 
     import numpy as np
@@ -57,22 +65,27 @@ def negative_exclusion_masks(root: Path, manifest_path: Path, held_out, sizes: d
     expected = np.load(root / splits['train_excluded_mols.npy']['path'])
     if not np.array_equal(np.asarray(held_out), expected):
         raise ValueError('training held-out owner IDs differ from corrected identity audit')
-    masks = {}
+    training, selection = {}, {}
     for name, rows in sizes.items():
         source = manifest['sources'][name]
         if tables is not None and (root / source['table']['path']).resolve() != (root / tables[name]).resolve():
             raise ValueError(f'negative exclusion table binding differs: {name}')
         if source['rows'] != rows:
             raise ValueError(f'negative exclusion row count differs: {name}')
-        for field in ('table', 'corrected_exclusion_mask'):
+        record = source['table']
+        if file_digest(root / record['path']) != record['sha256']:
+            raise ValueError(f'frozen negative exclusion input changed: {name}/table')
+        for field, masks in (('corrected_exclusion_mask', training), ('selection_exclusion_mask', selection)):
+            if field == 'selection_exclusion_mask' and field not in source:
+                continue
             record = source[field]
             if file_digest(root / record['path']) != record['sha256']:
                 raise ValueError(f'frozen negative exclusion input changed: {name}/{field}')
-        mask = np.load(root / source['corrected_exclusion_mask']['path'])
-        if mask.dtype != np.bool_ or mask.shape != (rows,):
-            raise ValueError(f'invalid negative exclusion mask dtype or shape: {name}')
-        masks[name] = mask
-    return masks
+            mask = np.load(root / record['path'])
+            if mask.dtype != np.bool_ or mask.shape != (rows,):
+                raise ValueError(f'invalid negative exclusion mask dtype or shape: {name}/{field}')
+            masks[name] = mask
+    return training, selection
 
 
 def verify_corrected_splits(root: Path, manifest_path: Path, splits_dir: Path) -> None:

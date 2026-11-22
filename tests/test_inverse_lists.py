@@ -119,6 +119,9 @@ class ToyMolecules:
     def _per_source(self, table, src, rows):
         return np.array([table[s][r] for s, r in zip(src.tolist(), rows.tolist(), strict=True)], np.int64)
 
+    def molecule_hashes(self, src, rows):
+        return self._per_source(self.hashes, src, rows)
+
     def owned_rows(self, source, m, train=True, same_formula=False):
         per = {3: 3, 4: 6, 5: 5}[source]
         rows = np.arange(per * m, per * m + per)
@@ -180,6 +183,7 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
 def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
+    from casmi.inverse.collate import HostCollator
     from casmi.inverse.train import DECOY, OWNER, IsomerEval
 
     class Mols(ToyMolecules):
@@ -215,9 +219,10 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
 
     results = {}
     for name, shape in shapes.items():
-        ev = IsomerEval(np.arange(30), mol_id, mols, spectra, shape, per_mol=3, workers=0)
+        ev = IsomerEval(np.arange(30), mol_id, mols, HostCollator(shape, spectra, mols), per_mol=3)
         if name == "shared":
-            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, spectra, shapes["own"], 3, 0).units)
+            own = HostCollator(shapes["own"], spectra, mols)
+            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, own, 3).units)
         bi, _ = ev.scores(forward, 1.0, "cpu")
         hashes = mols._per_source(mols.hashes, ev.cand_src, ev.cand_row)
         prec = spectra.precursor_mz[ev.specs[ev.cand_spec]].astype(np.float32)

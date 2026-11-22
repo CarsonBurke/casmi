@@ -1,0 +1,419 @@
+"""Compact training stores of the inverse model, built once per content and read by the device collator.
+
+Everything a training batch reads that does not depend on the sampled batch is computed here once, not per step and
+not per run: the spectra's packed peaks and the annotation of every peak against its structure's formula, and each
+molecule's fingerprint, graph record and fragments. `casmi.inverse.collate.DeviceCollator` keeps them resident on the
+GPU (or the spectrum side in host memory) and assembles each batch there, byte for byte the batch
+`casmi.inverse.data.InverseShape.collate` writes.
+
+Two kinds of part, each a directory of arrays keyed by a digest of everything its contents depend on (`SpectrumPart.key`,
+`MoleculePart.key`: input files by path, size and mtime, the code computing them, the recipe). Runs that differ in what
+the model does with a batch (dropouts, losses, learning rates, seed, epochs) share them all; the spectrum part depends
+on the spectrum recipe alone, the structure and formula decoy tables are stored whole, and the decoy tables owned by
+structures (hard, foreign, mined, generated) hold the rows of the structures a run trains or ranks them for
+(`casmi.inverse.train.store_parts`), so a run with another split or another set of sampled kinds builds those anew:
+
+- spectra: the training store's eligible spectra (`casmi.training.eligible_spectra`'s fields), each its top-`max_peaks`
+  peaks in m/z order (`spectrum_peaks`), its base peak, the cross head's queries without peak dropout (`cross_top`) and
+  the compact annotation (`ANN_BYTES`) of its precursor and of every peak against its structure's formula;
+- molecules: rows of one structure table (`casmi.inverse.train.TABLES`): fingerprints (CSR), graph records
+  (`casmi.molgraph`) and fragments (`casmi.inverse.fragments.molecule_fragments`: the low atom-mask word and the cut
+  count of each, mass-ascending; the high word only for molecules of more than 64 atoms). Fragment masses are not
+  stored: the collator recomputes them on the device in the enumeration's own order (bit-exact).
+
+    uv run python -m casmi.inverse.store --config runs/inverse/<run>/config.json  # build what a run needs
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import inspect
+import json
+import multiprocessing as mp
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from casmi.cache import CACHE, _fsync_dir, locked
+from casmi.inverse.annotate import N_ELEMENTS
+
+FORMAT = 1
+STORE_ROOT = CACHE / "inverse_store"
+# A compact annotation (`casmi.inverse.annotate`, N_ANN int16 fields) of one query against one formula: the
+# subformula's element counts (N_ELEMENTS bytes; every formula count is below 256), matches, ion kind, and the
+# error (int16, little-endian). F - f and `matched` follow from the formula and `matches`.
+ANN_BYTES = N_ELEMENTS + 4
+WIDE_ATOMS = 64  # molecules of more atoms carry a second mask word per fragment
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _stat(path: Path) -> dict:
+    s = path.stat()
+    return {"path": str(path.resolve()), "size": s.st_size, "mtime_ns": s.st_mtime_ns}
+
+
+def _source_digest(*objects) -> str:
+    """Digest of the source of the functions or modules a part's contents are computed by."""
+    return hashlib.sha256("".join(inspect.getsource(o) for o in objects).encode()).hexdigest()
+
+
+def _workers(parts: list[dict]) -> dict:
+    """The pool's CPU seconds and largest worker peak RSS (`casmi.usage.Workers`) from the chunks' readings."""
+    from casmi.usage import Workers
+
+    readings = Workers()
+    for p in parts:
+        readings.add(p.pop("usage"))
+    return readings.report()
+
+
+def _write_part(path: Path, arrays: dict[str, np.ndarray], manifest: dict) -> None:
+    """Arrays and manifest written whole under a temporary name, then renamed into place."""
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for name, a in arrays.items():
+        with open(tmp / f"{name}.npy", "wb") as f:
+            np.save(f, a)
+            os.fsync(f.fileno())
+    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
+    os.replace(tmp, path)
+    _fsync_dir(path.parent)
+
+
+def _load_part(path: Path) -> dict[str, np.ndarray]:
+    return {p.stem: np.load(p, mmap_mode="r") for p in sorted(path.glob("*.npy"))}
+
+
+def _pool(workers: int):
+    return mp.get_context("forkserver").Pool(workers)
+
+
+# ----------------------------------------------------------------------------------------------------- spectra
+
+
+@dataclass(frozen=True)
+class SpectrumRecipe:
+    """What a spectrum part's contents depend on beyond the stores: eligibility, the peak cut and the queries."""
+
+    min_peaks: int
+    max_abs_ppm: float
+    high_res_only: bool
+    max_peaks: int
+    cross_peaks: int
+
+    def __post_init__(self):
+        assert self.max_peaks <= 256 and self.cross_peaks <= self.max_peaks, "peak indices are bytes"
+
+    @classmethod
+    def of(cls, cfg) -> SpectrumRecipe:
+        return cls(cfg.min_peaks, cfg.max_abs_ppm, cfg.high_res_only, cfg.max_peaks,
+                   cfg.model.cross_peaks if cfg.model.cross_layers else 0)
+
+
+def _ann_compact(ann: np.ndarray) -> np.ndarray:
+    """(n, N_ANN) int16 annotations as (n, ANN_BYTES) uint8 records."""
+    from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHES
+
+    assert ((ann[:, :N_ELEMENTS] < 256).all() and (ann[:, A_MATCHES] < 256).all() and (ann[:, A_KIND] < 256).all()), \
+        "compact annotations hold formula counts, matches and kinds below 256"
+    out = np.zeros((len(ann), ANN_BYTES), np.uint8)
+    out[:, :N_ELEMENTS] = ann[:, :N_ELEMENTS]
+    out[:, N_ELEMENTS] = ann[:, A_MATCHES]
+    out[:, N_ELEMENTS + 1] = ann[:, A_KIND]
+    out[:, N_ELEMENTS + 2 :] = ann[:, A_ERR].astype("<i2")[:, None].view(np.uint8).reshape(-1, 2)
+    return out
+
+
+def ann_expand(rec: np.ndarray, formula: np.ndarray) -> np.ndarray:
+    """(..., ANN_BYTES) records against `formula` (broadcastable (..., N_ELEMENTS)) as (..., N_ANN) int16: the
+    annotation `casmi.inverse.annotate.annotate` writes."""
+    from casmi.inverse.annotate import N_ANN
+
+    E = N_ELEMENTS
+    rec = np.asarray(rec)
+    f = rec[..., :E].astype(np.int16)
+    matches = rec[..., E].astype(np.int16)
+    matched = matches > 0
+    out = np.zeros((*rec.shape[:-1], N_ANN), np.int16)
+    out[..., :E] = f
+    out[..., E : 2 * E] = np.where(matched[..., None], np.asarray(formula, np.int16) - f, 0)
+    out[..., 2 * E] = matched
+    out[..., 2 * E + 1] = matches
+    out[..., 2 * E + 2] = rec[..., E + 1]
+    out[..., 2 * E + 3] = np.ascontiguousarray(rec[..., E + 2 :]).view("<i2")[..., 0]
+    return out
+
+
+def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: int, cross_peaks: int) -> dict:
+    """Part arrays (`SpectrumPart`, without offsets: `n_peaks`, `q_len`) of spectra `ids` of a SpectrumStore, each
+    annotated against its row of `formulas`."""
+    from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
+    from casmi.inverse.data import cross_top
+
+    n_peaks = np.zeros(len(ids), np.int64)
+    base = np.zeros(len(ids), np.uint8)
+    q_len = np.zeros(len(ids), np.int64)
+    mz_parts, int_parts, q_parts, ann_parts = [], [], [], []
+    prec = np.zeros((len(ids), ANN_BYTES), np.uint8)
+    for k, s in enumerate(np.asarray(ids).tolist()):
+        m, i = spectra.peaks(s)
+        if len(m) > max_peaks:
+            keep = np.sort(np.argpartition(-i, max_peaks)[:max_peaks])
+            m, i = m[keep], i[keep]
+        # As `casmi.inverse.data.spectrum_peaks`: the base peak is the raw maximum (peak dropout keeps it).
+        b = int(np.argmax(i)) if len(m) else 0
+        m = np.asarray(m, np.float64)
+        inten = (np.sqrt(i / i.max()) if len(m) else np.zeros(0)).astype(np.float32)
+        n_peaks[k], base[k] = len(m), b
+        mz_parts.append(m)
+        int_parts.append(inten)
+        if cross_peaks:
+            q = cross_top(inten, cross_peaks).astype(np.uint8)
+            q_parts.append(q)
+            q_len[k] = len(q)
+        a = int(spectra.adduct_id[s])
+        ann = np.zeros((1 + len(m), N_ANN), np.int16)
+        if a >= 0:
+            deltas = ion_deltas(int(spectra.adducts.charge[a]), float(spectra.adducts.carrier_mass[a]))
+            f = np.asarray(formulas[k], np.int64)
+            assert (f < 256).all(), "compact annotations hold formula counts below 256"
+            annotate_spectrum(f, float(spectra.precursor_mz[s]), m, deltas, ann)
+        compact = _ann_compact(ann)
+        prec[k] = compact[0]
+        ann_parts.append(compact[1:])
+    cat = lambda parts, dtype, shape=(): np.concatenate(parts) if parts else np.zeros((0, *shape), dtype)  # noqa: E731
+    return {"n_peaks": n_peaks, "base": base, "q_len": q_len, "mz": cat(mz_parts, np.float64),
+            "inten": cat(int_parts, np.float32), "q_idx": cat(q_parts, np.uint8),
+            "ann": cat(ann_parts, np.uint8, (ANN_BYTES,)), "ann_prec": prec}
+
+
+def spectrum_part_arrays(chunks: list[dict], ids: np.ndarray, formulas: np.ndarray) -> dict[str, np.ndarray]:
+    """A part's arrays from `spectrum_arrays` of consecutive chunks of `ids`."""
+    cat = lambda k: np.concatenate([c[k] for c in chunks])  # noqa: E731
+    return {"spec": np.asarray(ids, np.int64), "peak_off": np.r_[0, np.cumsum(cat("n_peaks"))].astype(np.int64),
+            "mz": cat("mz"), "inten": cat("inten"), "base": cat("base"),
+            "q_off": np.r_[0, np.cumsum(cat("q_len"))].astype(np.int64), "q_idx": cat("q_idx"), "ann": cat("ann"),
+            "ann_prec": cat("ann_prec"), "formula": np.asarray(formulas, np.int16)}
+
+
+_SPECTRA: dict = {}
+
+
+def _spectra_chunk(task) -> dict:
+    from casmi.spectra import SpectrumStore
+    from casmi.usage import process
+
+    ids, formulas, max_peaks, cross_peaks, path = task
+    if _SPECTRA.get("path") != path:
+        _SPECTRA.update(path=path, store=SpectrumStore(Path(path)))
+    return spectrum_arrays(_SPECTRA["store"], ids, formulas, max_peaks, cross_peaks) | {"usage": process()}
+
+
+class _Part:
+    """A part's arrays (memory-mapped when opened from its directory) and manifest."""
+
+    def __init__(self, arrays: dict[str, np.ndarray], manifest: dict, path: Path | None = None):
+        self.arrays, self.manifest, self.path = arrays, manifest, path
+        for k, v in arrays.items():
+            setattr(self, k, v)
+
+    @classmethod
+    def open(cls, path: Path):
+        return cls(_load_part(path), json.loads((path / "manifest.json").read_text()), path)
+
+
+class SpectrumPart(_Part):
+    """The eligible spectra of a spectrum store under a recipe (module docstring). Arrays, by part row: `spec` (the
+    store's spectrum id, ascending), `peak_off`, `mz` (float64), `inten` (float32, sqrt-scaled to max 1), `base` (the
+    base peak's index), `q_off`/`q_idx` (cross-head queries without dropout, indices into the spectrum's peaks),
+    `ann` (a record per peak against the structure's formula), `ann_prec` (the precursor's) and `formula`
+    (the formula annotated against)."""
+
+    @staticmethod
+    def key(spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> str:
+        from casmi import chem
+        from casmi.inverse import annotate, data
+        from casmi.spectra import AdductVocab
+
+        files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
+        return _digest({"format": FORMAT, "spectra": files, "recipe": recipe.__dict__, "structures": _stat(structures),
+                        "code": _source_digest(chem, AdductVocab, annotate, data.cross_top, data.spectrum_peaks,
+                                               spectrum_arrays, _ann_compact)})
+
+    @classmethod
+    def path_for(cls, key: str) -> Path:
+        return STORE_ROOT / f"spectra-{key[:20]}"
+
+    @classmethod
+    def build(cls, spectra, formula: np.ndarray, recipe: SpectrumRecipe, structures: Path, workers: int = 4,
+              chunk: int = 8192) -> SpectrumPart:
+        """The part of `spectra` (a SpectrumStore) under `recipe`, built if missing; `formula` is the structure
+        table's (N_ELEMENTS counts by mol id)."""
+        from casmi.training import eligible_spectra
+
+        key = cls.key(spectra.path, recipe, structures)
+        path = cls.path_for(key)
+        with locked(STORE_ROOT / f"{path.name}.lock"):
+            if not path.exists():
+                ids = np.flatnonzero(eligible_spectra(spectra, None, recipe))
+                tasks = [(ids[a : a + chunk], formula[spectra.mol_id[ids[a : a + chunk]]], recipe.max_peaks,
+                          recipe.cross_peaks, str(spectra.path)) for a in range(0, len(ids), chunk)]
+                with _pool(workers) as pool:
+                    parts = list(pool.imap(_spectra_chunk, tasks))
+                arrays = spectrum_part_arrays(parts, ids, formula[spectra.mol_id[ids]])
+                workers_used = _workers(parts)
+                _write_part(path, arrays, {"key": key, "kind": "spectra", "recipe": recipe.__dict__,
+                                           "spectra": str(spectra.path), "rows": len(ids), "workers": workers_used})
+        return cls.open(path)
+
+    @classmethod
+    def load(cls, spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> SpectrumPart:
+        path = cls.path_for(cls.key(spectra_path, recipe, structures))
+        if not path.exists():
+            raise FileNotFoundError(f"{path}: the spectrum part is not built; run python -m casmi.inverse.store")
+        return cls.open(path)
+
+
+# --------------------------------------------------------------------------------------------------- molecules
+
+
+def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, np.ndarray]:
+    """Per-molecule arrays of gathered graph records (`casmi.molgraph.GraphStore.gather`): record lengths, atoms and
+    bonds, and with `cuts` the fragments (`MoleculePart`; lengths, not offsets)."""
+    from casmi.inverse.fragments import molecule_fragments
+
+    heads = off[:-1]
+    atoms = np.asarray(data[heads], np.int64) if len(heads) else np.zeros(0, np.int64)
+    bonds = (np.asarray(data[heads + 1], np.int64) + 256 * np.asarray(data[heads + 2], np.int64)) if len(heads) else atoms
+    empty = np.diff(off) == 0
+    atoms, bonds = np.where(empty, 0, atoms), np.where(empty, 0, bonds)
+    out = {"g_data": np.asarray(data, np.uint8), "g_len": np.diff(off), "atoms": atoms.astype(np.uint8),
+           "bonds": bonds.astype(np.uint16)}
+    if cuts:
+        frag_off, _, frag_cuts, masks = molecule_fragments(data, off, cuts)
+        wide = atoms > WIDE_ATOMS
+        counts = np.diff(frag_off)
+        assert not masks[np.repeat(~wide, counts), 1].any(), "a narrow molecule's fragment has a high mask word"
+        out |= {"f_len": counts, "f_cuts": frag_cuts, "f_lo": masks[:, 0].view(np.int64),
+                "f_hi": masks[np.repeat(wide, counts), 1].view(np.int64), "f_wide": wide}
+    return out
+
+
+def molecule_part_arrays(rows: np.ndarray, fp, chunks: list[dict], cuts: int) -> dict[str, np.ndarray]:
+    """A part's arrays: rows `rows`, their fingerprints `fp` (a FingerprintStore of those rows, in order) and
+    `molecule_arrays` of consecutive chunks of them."""
+    cat = lambda k, dtype: np.concatenate([c[k] for c in chunks]) if chunks else np.zeros(0, dtype)  # noqa: E731
+    assert len(fp.off) == len(rows) + 1 and (np.asarray(fp.idx) < 2**15).all()
+    arrays = {"rows": np.asarray(rows, np.int64), "fp_off": np.asarray(fp.off, np.int64),
+              "fp_idx": np.asarray(fp.idx, np.int16), "fp_val": np.asarray(fp.val, np.uint8),
+              "g_data": cat("g_data", np.uint8), "g_off": np.r_[0, np.cumsum(cat("g_len", np.int64))].astype(np.int64),
+              "atoms": cat("atoms", np.uint8), "bonds": cat("bonds", np.uint16)}
+    if cuts:
+        f_len, wide = cat("f_len", np.int64), cat("f_wide", bool)
+        hi_len = np.where(wide, f_len, 0)
+        arrays |= {"f_off": np.r_[0, np.cumsum(f_len)].astype(np.int64), "f_cuts": cat("f_cuts", np.uint8),
+                   "f_lo": cat("f_lo", np.int64), "f_hi": cat("f_hi", np.int64),
+                   "f_hi_off": np.where(wide, np.r_[0, np.cumsum(hi_len)][:-1], -1).astype(np.int64)}
+    return arrays
+
+
+_MOLS: dict = {}
+
+
+def _mol_chunk(task) -> dict:
+    from casmi.molgraph import GraphStore, graph_cache
+    from casmi.usage import process
+
+    graph_rows, cuts = task
+    if "graphs" not in _MOLS:
+        _MOLS["graphs"] = GraphStore.cached(graph_cache())
+    data, off = _MOLS["graphs"].gather(graph_rows)
+    return molecule_arrays(data, off, cuts) | {"usage": process()}
+
+
+class MoleculePart(_Part):
+    """Rows `rows` of one structure table (module docstring). Arrays, by part row: `rows` (the table rows),
+    `fp_off`/`fp_idx`/`fp_val` (fingerprints, CSR), `g_off`/`g_data` (graph records), and with fragments `f_off`,
+    `f_cuts`, `f_lo` (the low mask word, int64 bits) and `f_hi_off` (each molecule's first entry in `f_hi`, its
+    fragments' high mask words, -1 for molecules of at most 64 atoms), `atoms`/`bonds` per molecule."""
+
+    @staticmethod
+    def key(source: int, rows: np.ndarray, cuts: int) -> str:
+        from casmi.inverse import fragments, train
+        from casmi.molgraph import graph_cache
+
+        cache = graph_cache()
+        fp = Path(train.ROOT / train.FP_STORES[source])
+        return _digest({"format": FORMAT, "table": _stat(train.ROOT / train.TABLES[source]),
+                        "fp": [_stat(fp / f"{n}.npy") for n in ("idx", "val", "off")],
+                        "graphs": [cache.root.name, cache.generation()], "cuts": cuts,
+                        "rows": hashlib.sha256(np.ascontiguousarray(rows, np.int64).tobytes()).hexdigest(),
+                        "code": _source_digest(fragments, molecule_arrays, molecule_part_arrays)})
+
+    @classmethod
+    def path_for(cls, source: int, key: str) -> Path:
+        return STORE_ROOT / f"mols{source}-{key[:20]}"
+
+    @classmethod
+    def build(cls, source: int, rows: np.ndarray, graph_rows: np.ndarray, cuts: int, workers: int = 4,
+              chunk: int = 32768) -> MoleculePart:
+        """Rows `rows` (ascending) of table `source`, whose graph-cache rows are `graph_rows` (per table row)."""
+        from casmi.inverse import train
+        from casmi.inverse.data import FingerprintStore
+
+        rows = np.asarray(rows, np.int64)
+        assert (np.diff(rows) > 0).all(), "part rows are ascending and distinct"
+        key = cls.key(source, rows, cuts)
+        path = cls.path_for(source, key)
+        with locked(STORE_ROOT / f"{path.name}.lock"):
+            if not path.exists():
+                fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source]).take(rows)
+                tasks = [(graph_rows[rows[a : a + chunk]], cuts) for a in range(0, len(rows), chunk)]
+                with _pool(workers) as pool:
+                    parts = list(pool.imap(_mol_chunk, tasks))
+                arrays = molecule_part_arrays(rows, fp, parts, cuts)
+                workers_used = _workers(parts)
+                _write_part(path, arrays, {"key": key, "kind": "molecules", "source": source, "rows": len(rows),
+                                           "cuts": cuts, "workers": workers_used})
+        return cls.open(path)
+
+    @classmethod
+    def load(cls, source: int, rows: np.ndarray, cuts: int) -> MoleculePart:
+        path = cls.path_for(source, cls.key(source, rows, cuts))
+        if not path.exists():
+            raise FileNotFoundError(f"{path}: the molecule part is not built; run python -m casmi.inverse.store")
+        return cls.open(path)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Builds the parts a training config reads (`casmi.inverse.train.store_parts`), on the CPU."""
+    from casmi.inverse import train
+    from casmi.spectra import SpectrumStore
+    from casmi.usage import Scope
+
+    p = argparse.ArgumentParser(description=main.__doc__)
+    p.add_argument("--config", required=True, help="a training config (json), as casmi.inverse.train reads it")
+    p.add_argument("--set", nargs="*", default=[], help="config overrides, as casmi.inverse.train takes them")
+    p.add_argument("--workers", type=int, default=4)
+    a = p.parse_args(argv)
+    cfg, _ = train.run_config(["--config", a.config, "--set", *a.set])
+    with Scope() as scope:
+        spectra = SpectrumStore()
+        mols, pop = train.populations(cfg, spectra)
+        spectrum, molecules = train.store_parts(cfg, spectra, mols, pop, build=True, workers=a.workers)
+    parts = [spectrum, *molecules.values()]
+    print(json.dumps({"parts": {str(x.path): {k: x.manifest.get(k) for k in ("kind", "rows", "workers")}
+                                | {"bytes": sum(f.stat().st_size for f in x.path.glob("*.npy"))} for x in parts},
+                      "scope": scope.report()}, indent=1, default=str), flush=True)
+
+
+if __name__ == "__main__":
+    main()

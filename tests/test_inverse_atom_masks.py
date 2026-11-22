@@ -164,7 +164,7 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
 
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
     from casmi.inverse.model import fingerprint
-    from casmi.molgraph import GraphStore, encode
+    from casmi.molgraph import GraphStore, encode, graph_pairs
     from casmi.spectra import MAX_CE_VALUES
 
     frozen = Path(__file__).resolve().parents[1]/'data/tmp/inverse_architecture_fast_v3/profile_snapshot/src/casmi/inverse/data.py'
@@ -174,6 +174,13 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
     reference = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = reference
     spec.loader.exec_module(reference)
+    # The reference collates graphs with its own molgraph, whose host build wrote the pair codes (`g_pair`) that the
+    # current batch replaces by bonds the device builds them from (`casmi.molgraph.graph_pairs`).
+    spec = importlib.util.spec_from_file_location('inverse_mask_reference_molgraph', frozen.parents[1]/'molgraph.py')
+    reference_graphs = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = reference_graphs
+    spec.loader.exec_module(reference_graphs)
+    reference.pack_graphs, reference.reset_graphs = reference_graphs.pack_graphs, reference_graphs.reset_graphs
     rng = np.random.default_rng(2)
     spectra = ToySpectra(1, rng)
     plant_fragment_ions(spectra, 0, SMILES[4], 5, rng)
@@ -192,6 +199,8 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
     expected = old_shape.views(old_buf.numpy())
     observed = new_shape.views(new_buf.numpy())
     observed['x_alt_atoms'] = unpack_atom_masks(torch.from_numpy(observed.pop('x_alt_mask'))).numpy()
+    observed['g_pair'] = graph_pairs({k: torch.from_numpy(v) for k, v in observed.items() if k.startswith('g_')}).numpy()
+    del observed['g_bond'], observed['g_bond_pos']
     assert expected.keys() == observed.keys()
     for name in expected:
         assert expected[name].dtype == observed[name].dtype, name

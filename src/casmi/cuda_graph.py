@@ -149,23 +149,34 @@ class StaticBatch:
 
     `load` moves a host batch in through a staging buffer: the host-to-device transfer runs on a copy
     stream and waits only until the previous batch has left staging, so it overlaps the previous step's
-    kernels; the step then pays one device-to-device copy.
+    kernels; the step then pays one device-to-device copy. A batch already on the device (collated there, with
+    `ready` and `free` events) is copied in directly once ready.
     """
 
     def __init__(self, shape: Shape, device: torch.device):
         _, nbytes = shape.layout()
         self.buf = torch.zeros(nbytes, dtype=torch.uint8, device=device)
-        self.staging = torch.empty_like(self.buf)
+        self.staging = None  # for host batches, made by the first
         self.views = shape.views(self.buf)
         self.copy_stream = torch.cuda.Stream(device)
-        # Even an empty tensor can reuse memory with writes still queued on its
-        # allocation stream. First H2D copy must follow those writes, otherwise
-        # a later write may corrupt the staging buffer before the main copy.
-        self.copy_stream.wait_stream(torch.cuda.current_stream(device))
-        self.staging.record_stream(self.copy_stream)
         self.staging_free = torch.cuda.Event()
 
-    def load(self, buf: torch.Tensor) -> None:
+    def load(self, buf) -> None:
+        if hasattr(buf, "ready"):  # a batch collated on the device (`casmi.inverse.collate.DeviceBatch`)
+            main = torch.cuda.current_stream()
+            if buf.ready is not None:
+                main.wait_event(buf.ready)
+            self.buf.copy_(buf.buf)
+            if buf.free is not None:
+                buf.free.record(main)
+            return
+        if self.staging is None:
+            self.staging = torch.empty_like(self.buf)
+            # Even an empty tensor can reuse memory with writes still queued on its
+            # allocation stream. First H2D copy must follow those writes, otherwise
+            # a later write may corrupt the staging buffer before the main copy.
+            self.copy_stream.wait_stream(torch.cuda.current_stream(self.buf.device))
+            self.staging.record_stream(self.copy_stream)
         self.copy_stream.wait_event(self.staging_free)  # no-op before the first record
         with torch.cuda.stream(self.copy_stream):
             self.staging.copy_(buf, non_blocking=True)

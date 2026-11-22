@@ -16,6 +16,7 @@ import torch
 
 import casmi
 from casmi.config import apply_overrides
+from casmi.inverse.collate import HostCollator
 from casmi.inverse.data import InverseShape
 from casmi.inverse.provenance import file_digest
 from casmi.inverse.train import (
@@ -117,8 +118,9 @@ def main():
     groups = group_by_mol(np.flatnonzero(eligible), spectra.mol_id)
     structures = pl.read_parquet('data/corpus/structures.parquet', columns=['mol_id', 'libs'])
     down = structures.filter(pl.col('libs') == pl.lit(['enveda-180']))['mol_id'].to_numpy()
-    ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=down)
+    ds = ContrastiveBatches(groups, mols, cfg, cfg.seed, downsampled=down)
     ds.shape = shape
+    collator = HostCollator(shape, spectra, mols)
     total = int(cfg.epochs * len(ds))
     # Last and selected checkpoints may contain distinct completed exposure counts.
     last_step = checkpoints['last'].get('step')
@@ -157,7 +159,7 @@ def main():
             hit = [i for i, (source, row) in enumerate(zip(src, rows, strict=True))
                    if source == DECOY and int(row) in conflict_rows]
             if hit:
-                packed = ds.shape.views(ds.build(*plan))
+                packed = ds.shape.views(ds.build(collator, *plan))
                 collated_plans += 1
                 for index in hit:
                     slot = int(slots[index])

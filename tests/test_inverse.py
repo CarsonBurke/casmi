@@ -653,7 +653,7 @@ def test_batches_put_hard_decoys_first_and_downsample_e180():
     mols = SimpleNamespace(hashes=hashes, decoy_rows=lambda m: np.arange(20 * m, 20 * m + 20),
                            hard_rows=lambda m: np.arange(10 * m, 10 * m + 10), foreign_rows=lambda m: np.zeros(0, np.int64))
     cfg = InverseTrainConfig(batch_mols=2, decoys=6, hard=4, foreign=0, e180_share=0.5)
-    ds = ContrastiveBatches({m: np.array([m]) for m in range(6)}, mols, None, cfg, seed=0, downsampled=np.array([4, 5]))
+    ds = ContrastiveBatches({m: np.array([m]) for m in range(6)}, mols, cfg, seed=0, downsampled=np.array([4, 5]))
     assert len(ds) == 6 // 2  # as many steps as without downsampling
     for epoch in range(4):
         ds.epoch = epoch

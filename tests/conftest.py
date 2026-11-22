@@ -11,6 +11,8 @@ for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLA
 GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 if GPU_HIDDEN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    # Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is decorated).
+    os.environ.setdefault("TRITON_INTERPRET", "1")
 
 import pytest  # noqa: E402
 
