@@ -3,7 +3,8 @@ date: 2026-11-22
 line: omni-scale
 arm: step-0-which-of-the-domain-token-s-routes-carries
 status: completed
-result: "calib's np DiD survives the paired re-check (+.058 [+.010, +.101]); m1 holds e180 under the relabel (−.005), so the timsTOF label is miscalibration; m2's domain arm is (iii) token dropout + (i) density-fitted floor/detect"
+result: "calib's np DiD survives the paired re-check (+.058 [+.010, +.101]); m1 holds e180 under the relabel (−.005), so the timsTOF label is miscalibration (confirmed at candidate level by step 0a: no chemistry axis, R² < .01); m2 trains (i) the density floor alone, (iii) dropout withdrawn (reconciliation section)"
+topics: omni, domain-token, instrument-shift, np-chemistry, e180
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 ---
 ### 2026-11-22 · omni-scale step 0: which of the domain token's routes carries m1's np effect · GPU route surgery, read
@@ -165,3 +166,37 @@ Top1 effect, m1 / kin2 (DiD m1 − kin2, 90% paired query bootstrap). Each route
   - e180 holding under the relabel says a domain-free timsTOF reading need not cost e180.
   - Today's null token does cost e180 (−.041), so m2's reads must check e180 on its trained null reading. Registered for m2: e180 C2+C3 null-reading top1 within ±.015 of its labelled reading. np C2+C3 null-reading against labelled: +.02 to +.06.
 - **Caveats.** One checkpoint per model and one relabel realisation. The np cells are small (95–208), and np/C1 runs the other way at n 40.
+
+### 2026-11-22 · reconciliation with step 0a and the token-free frame (docs/model.md's flagged contradiction)
+Three statements were in tension:
+- This record's reading, that m1's timsTOF label is miscalibration and m2's domain arm is (iii) dropout + (i).
+- Step 0a's reading, calibration-route (`2026-11-22_omni-scale_physics-keyed-omni-retrain-no-domain-token.md`,
+  "revision" section; data/tmp/omniscale_20261121/slope/token_slope.json).
+- The lead's frame, that the token comes out of the conditioning.
+
+How they fit:
+- **Miscalibration and calibration-route are one finding, measured two ways.**
+  - Here: the route surgery (calibration rows carry +.023 of the full route's +.034 on np), and m1 holding e180
+    within ±.01 under the full relabel.
+  - In 0a: per W1 candidate, the token shift z(timstof) − z(qtof) has almost no chemistry axis. The e180-member gap
+    is −.031 SD [−.072, −.006] on np and +.023 [+.017, +.027] on e180, and the R² of nine chemistry axes is .008 and
+    .003. The inverse's token, by contrast, is a +.75 SD e180 prior.
+  - Both say m1's token mis-sets acquisition physics for NP spectra. Neither finds a peak-independent e180 chemistry
+    prior.
+  - Scope: this holds for m1. kin2's label does carry e180 (calib −.048, full −.035, above), and 0a hasn't measured
+    kin2.
+- **(iii) dropout is withdrawn for m2.**
+  - The lead decided m2 trains (i) alone, with drop_domain 0, since serving, dev e180 and training all give timstof
+    index 0.
+  - It is read paired against m2-ctl (the domain floor, the same kmine2 plan), with predictions in
+    data/tmp/omniscale_20261121/m2/prediction.md.
+  - "Decision: m2's domain arm is final as (iii) + (i)" above is superseded by this section.
+- **The token-free frame is a different argument.** It is the principle that no table may key on a library's
+  identity. For omni it stands on that principle, and on the fact that timstof's identity-keyed rows can't be refit
+  without re-teaching e180 (the calibration refit was closed on that ground). It does not stand on a measured
+  chemistry shortcut, which 0a didn't find on m1.
+  - If step 0b (Q's metadata channel: the raw count or cut flag, and the stepped CE set) is also small, the class
+    retrain is justified as the calibration fix (physics rows shared with public qtof, so NP spectra under timsTOF
+    are read with beam-CID physics), not as a shortcut fix.
+  - It would then be judged on the board-mix pairing and np under its own physics (the lead's rule), not on
+    decodability.
