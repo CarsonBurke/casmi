@@ -3,7 +3,7 @@ date: 2026-11-20
 line: kaggle
 arm: board-probes-for-the-hidden-population-cpu-only
 status: legacy
-result: rows_not_pubchem probe on .510 read .063 (board SD ~.03; eval-like .12-.17): absent credit about half eval's; top1 probe dropped (reads a+z, not a); rows_library and novelty probes designed, not submitted
+result: rows_not_pubchem on .510 read .063 (eval-like .12-.17): absent credit about half eval's; rows_library read .157 (58699964; map .148/.171/.199 at C1 .16/.20/.25) -> hidden C1 ~.18 [~.13,.22], conditional on the October libonly .151 anchor; top1 probe dropped (reads a+z, not a)
 topics: board-probes, c3-absent-truth, kaggle-serving
 moved_from: ABLATIONS.md line 23438 at b2b89c7b
 ---
@@ -240,3 +240,20 @@ reweighted between far (truth nn_lib < .4) and near truths.
   minute of CPU), its eval identity check in `probe_checks`, and a 1 KB probe dataset. The probes release would need a
   new version, because `w1.py` lives in it.
 
+
+### 2026-11-22 · `rows_library` read: .157 (58699964)
+
+- **Read:** the public score of 58699964 (casmi-w1-writer-probe-rows-library v1) is **.157**, checked with
+  `kaggle competitions submissions` on 2026-11-22.
+- **Against the registered map** (rows_library .148 / .171 / .199 at hidden C1 .16 / .20 / .25, with libonly .151):
+  - Linear interpolation puts hidden C1 at about **.18** (between .16 and .20, nearer .16), with m, the pub-like
+    share of C1, about .2.
+  - The probe's SD alone is .03, so C1 is roughly .13–.22.
+  - The hidden-population refit predicted .18 [.08, .27], and the reading falls at its centre. The eval-like mixes
+    (.04–.12 C1 credit) are disfavoured.
+- **The reading is conditional.** The map's C1 axis comes from the October libonly anchor (.151). This read is
+  therefore not an independent C1 anchor: if libonly's .151 is wrong, the C1 axis moves with it.
+  - What it does establish independently: the "anchor too high" case needed a reading of .12 or below, and .157
+    rules it out.
+- **Assumptions:** hidden C1 is modelled as a mix of eval's two C1 types (above). A weaker-matching hidden C1 would
+  read as a smaller C1 with a higher m. The run-to-run term is ≲ .002.
