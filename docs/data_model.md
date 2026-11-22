@@ -160,7 +160,9 @@ It decodes formula-compatible SMILES from inverse embeddings and optional retrie
 relatives, then validates complete formulas and deduplicates metric keys. Its corpus,
 hard-C3/time-split benchmarks, measured-error calibration and resumable training are
 separate content-bound stages. [Protocol](history/v13-generator-plan.md) and
-[coordinator](../scripts/v13/run.py). Frozen numerical training passed CUDA correctness
+coordinator (`scripts/v13/run.py`; it and the v13 training and evaluation code
+were retired on November 21, see [maintenance](maintenance.md#retired-code-november-21)).
+Frozen numerical training passed CUDA correctness
 and reached33,542updates; the selected EMA checkpoint is at12,288updates by development
 teacher loss. Training is held while generation and full-chain usefulness are evaluated.
 Current scalar readouts are in TensorBoard (`runs/denovo/v13`); completed diagnostic

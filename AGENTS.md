@@ -76,10 +76,17 @@ problem, not a style problem.
   slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
-- The user works on this machine. About 15 lines share it, so 8 workers each would swamp it. Run one parallel pool
-  per line at a time, sized to the work (usually 4 or fewer), at nice 19 for anything that isn't feeding a GPU. Before
-  starting a pool, look at `uptime` and `free -g`. If the load is above about 30 or available RAM is under about 15 GB,
-  make your job leaner or wait rather than piling on.
+- The user works on this machine, and about 15 lines share it. Judging the load line by line froze the desktop
+  (2026-11-21, memory stalls and swap), so admission is shared. Any CPU job above about 1 GB or 1 CPU-minute runs
+  through `scripts/host/cpujob --mem <peak+margin> --threads <n> --name <line-what> -- cmd`. That includes test runs
+  beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
+  first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
+  peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
+  `mlq-jobs.slice` (18/22 GB). A job that wraps itself in `systemd-run --user --scope` must pass
+  `--slice=mlq-jobs.slice` and a MemoryHigh below its MemoryMax (`scripts/omni/snap_submit.py` does both). Without
+  the slice it escapes to the uncapped app.slice. So a GPU job's host side is held to the same standard: set
+  `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
+  wait. The wait is the host telling you the work is too big or too many; make the job leaner.
 - Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
   bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
   stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being

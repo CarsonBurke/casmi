@@ -66,7 +66,8 @@ Headlines recorded before this date count duplicates. Compare an old headline wi
   (`casmi.{forward,inverse}.score`) do not check: fold pipelines score whole pools with models that trained
   on some queries and drop those downstream (`data/tmp/npfold/pipeline.sh`), so the consumer owns that subset.
 - Generator (v13) checkpoint selection uses no relatives and one acquisition per identity, unlike
-  training and production generation (`casmi.denovo.train`); a relative-aware gain can go unselected.
+  training and production generation (`casmi.denovo.train`, retired November 21); a relative-aware gain
+  can go unselected.
 - C1 may retain independent reference acquisitions. C2 may retain unlabeled database structure.
 - Acquisition copies (ABLATIONS `mirror-audit`): libraries re-deposit each other's records (13% of library rows have
   a copy; `data/library/mirrors`). Withhold a query's records by copy group (`Mirrors.copies`) plus processed copies,
