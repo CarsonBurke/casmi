@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: toy-synth
 arm: the-f-world-search-and-verification-against-a
-status: legacy
-result: unknown
+status: completed
+result: F-world with exact verifier: A's rivals separate at RR .998 (N=300) vs real f0 .382; search reach .45, RR .388 (found first .81); a later-checkpoint verifier cuts RR to .153; verifier error 4.8x higher in search pools than lists
+topics: toy, forward-model, editsearch-guided
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 14288 at b2b89c7b
 ---

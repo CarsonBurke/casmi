@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-judge-arm-j-result
 status: legacy
-result: unknown
+result: E2S judge arm J (18k steps, ~1,330 GPU-s) np/pub C2/C3 macro .174 (swap .029) vs fwd_ll .257, gf_ll_80 .286; e180 .415; fused with gf_ll_80 np/pub .375, but adds only .009 once the inverse score is in
+topics: architecture, forward-model, neural-ranker
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10143 at b2b89c7b
 ---

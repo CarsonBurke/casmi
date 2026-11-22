@@ -3,7 +3,8 @@ date: 2026-11-21
 line: recall
 arm: amendment-edit-products-dilute-a-spectral-embedding-score-a
 status: legacy
-result: unknown
+result: edit products dilute spectral scores: np A0@500 .95 among catalogue rows vs .70 all rows (20-bag sample); W1 inv_mean np C2 @500 .965 -> .761; W1 ranker with non-spectral features undoes it to <= .025 at @25
+topics: retrieval-recall, generation, shortlist
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27944 at b2b89c7b
 ---

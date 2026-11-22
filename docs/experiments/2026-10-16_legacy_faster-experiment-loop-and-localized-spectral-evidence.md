@@ -2,8 +2,9 @@
 date: 2026-10-16
 line: legacy
 arm: faster-experiment-loop-and-localized-spectral-evidence
-status: legacy
-result: unknown
+status: completed
+result: latent alignment gate passed (angular error U-A .192, F-A .038; decoded MRR not measured); full-bank retrieval 428 queries 29.9 s (~106x singleton, retrieval only); FCP envelope engineering pass; W1 density keys all covered
+topics: generation, speed, spectrum-density, compute-infra
 moved_from: ABLATIONS.md line 4928 at b2b89c7b
 ---
 ### 2026-10-16 — faster experiment loop and localized spectral evidence (new authorization)

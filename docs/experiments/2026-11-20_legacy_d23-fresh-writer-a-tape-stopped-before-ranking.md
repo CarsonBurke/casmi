@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d23-fresh-writer-a-tape-stopped-before-ranking
 status: legacy
-result: unknown
+result: decode only: 268,288 raw token paths on 524 C3 <.7 bags (step 15000, 512 attempts each) in 96 s wall; stopped before F0 ranking, no outcome; D19 remains the scored baseline
+topics: generation, speed
 parent: Frozen-f0 checkout-only merge
 moved_from: ABLATIONS.md line 17916 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: unlabelled-spectra-as-supervision-for-the-writer-feasibility
 status: legacy
-result: unknown
+result: GeMS pseudo-labels feasibility: no measured rule gives .8 label precision at pi <= .1 (best rule B accepts .15, accepted open .008 np/.039 pub); P(+.02 RR) ~.1 (author's guess); nothing trained
+topics: data-sources, writer
 moved_from: ABLATIONS.md line 13730 at b2b89c7b
 ---
 ## 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)

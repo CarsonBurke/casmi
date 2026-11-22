@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: selection-among-guard-passers-on-boardw-amendment
 status: legacy
-result: unknown
+result: amendment: among e-inc guard passers boardw (np/pub, obscurity-weighted, +2q) picks; board14w reported never decides; e-m1 recipe is lead candidate with winner's-curse read from fold seed 7
+topics: eval-protocol, ranker-gbdt, dev-panels
 moved_from: ABLATIONS.md line 29153 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: selection among guard passers on boardw · amendment (lead, 10abf0c0)

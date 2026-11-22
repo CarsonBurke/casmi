@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: own-keys-reads-the-metric-key-store-first-speed
-status: legacy
-result: unknown
+status: completed
+result: own_keys reads the metric-key store first: 190.9 CPU-s warm (about 415 cold) -> 6.3 CPU-s and 1.9 GiB on bench v3 dev shortlist; withholding unchanged on all 1,371,319 rows
+topics: speed, metric-key
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27458 at b2b89c7b
 ---

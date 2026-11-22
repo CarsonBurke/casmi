@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: explained-share-as-a-reusable-spectrum-quality
-status: legacy
-result: unknown
+status: completed
+result: tool: casmi.quality.explained_share spectrum-quality table over 2,184,776 corpus spectra (28,330 NaN); median explained share by library .80-.99, RIKEN .381 and MSDIAL .376 below .6; predicts S1 unrelated losses; reproduces uaudit exactly
+topics: training-recipe, data-sources, omni
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27340 at b2b89c7b
 ---

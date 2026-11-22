@@ -2,8 +2,9 @@
 date: 2026-10-01
 line: legacy
 arm: forward-model-raw-logit-magnitude-investigation
-status: legacy
-result: unknown
+status: completed
+result: diagnostic only: raw logit absmax peaked 36.8 without val collapse (val_ll best -1.7587, EMA -1.7439); no clamp justified, soft cap 30 tanh(z/30) adopted anyway, effect not isolated
+topics: forward-model, training-recipe
 moved_from: ABLATIONS.md line 2374 at b2b89c7b
 ---
 ### Forward model: raw logit magnitude investigation (2026-10-01)

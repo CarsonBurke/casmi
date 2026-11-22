@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-s-inputs-and-its-first-failure-measured
 status: legacy
-result: unknown
+result: m1 lists r0 built (1.02M rows, generated mass .430); first m1 run failed in 41 s on prepare's uncounted edges (4.05M instances missing); fixed bf5914a, edge counts now stamped with rows id
+topics: omni, training-recipe, compute-infra
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22878 at b2b89c7b
 ---

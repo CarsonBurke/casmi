@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: serial-refits-the-guard-line-prior-kept-additive-pre
 status: legacy
-result: unknown
+result: pre-registration: serial booster creation (inc-serial reproduces inc bit for bit, read in ...where-dev-s-guided-route-gap-comes-from-diagnosis.md), guard line (fam-m1@200 FAIL e180 C2 -.014, inc-noguide FAIL np·non -.032), m1-addprior
+topics: ranker-gbdt, eval-protocol, catalogue-prior
 moved_from: ABLATIONS.md line 28886 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: serial refits, the guard line, prior kept additive · pre-registration

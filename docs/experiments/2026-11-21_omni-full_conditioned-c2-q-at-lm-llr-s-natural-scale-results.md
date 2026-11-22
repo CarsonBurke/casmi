@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: conditioned-c2-q-at-lm-llr-s-natural-scale-results
-status: legacy
-result: unknown
+status: completed
+result: conditioned c2_q null: every fold picks the served weights (2,2,2), no grid point beats it (.7605 vs .7605), w_lo < w_hi in 0/5 folds; fix for library-rival losses belongs in the ranker, not 2q
+topics: decision-layer-2q, library-matching
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26875 at b2b89c7b
 ---

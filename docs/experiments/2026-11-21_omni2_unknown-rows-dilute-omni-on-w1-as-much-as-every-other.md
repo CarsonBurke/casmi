@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni2
 arm: unknown-rows-dilute-omni-on-w1-as-much-as-every-other
-status: legacy
-result: unknown
+status: completed
+result: W1 same-formula RR@25: unknown rivals cost every spectral score .24-.26 on known truths (omni-kin2 .442 all rows -> .680 known, +.238 [.225,.251]); omni-kin2 - kin2 +.038 all, +.025 known; 34.5% of rows known
+topics: omni, eval-protocol, dev-panels
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21852 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-two-donor-writer
-status: legacy
-result: unknown
+status: completed
+result: two-donor fragment join writes 3/685 absent truths (MRR@25 .000792) vs 76/685 (.03108) for the holdout SMILES writer on the same bags; 5% reach gate failed
+topics: toy, generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11611 at b2b89c7b
 ---

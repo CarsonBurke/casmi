@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: the-omni128-fp16-gate-miss-is-a-stale-bf16-reference
-status: legacy
-result: unknown
+status: completed
+result: omni128 fp16 gate miss (-.0093 MRR@25) is a stale bf16 reference: fp32 .7854, fp16 .7854, bf16 .7881/.7947; qualification restaged with fp32 reference; not a serving regression
+topics: kaggle-serving, eval-protocol
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24772 at b2b89c7b
 ---

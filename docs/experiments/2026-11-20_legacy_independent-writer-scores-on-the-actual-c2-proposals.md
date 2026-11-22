@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: independent-writer-scores-on-the-actual-c2-proposals
-status: legacy
-result: unknown
+status: completed
+result: A-prime replacing c2 in F+.1q placement: +.0906 [.0602,.1256] native judge but still -.0652 [-.0836,-.0481] vs issued .510; single-promotion A-prime +.00108 [-.00165,+.00460] native, +.00813 uniform
+topics: decision-layer-2q, likelihood-q, generation
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 13174 at b2b89c7b
 ---

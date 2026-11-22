@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-training-acquisitions-at-256-usable-fit-owners-and
 status: legacy
-result: unknown
+result: data availability: 256 usable fit bags of first 263 acquisitions, 61 of 64 fixed controls; 3,616 fit drawings, 1,290 scans, 16,039 graph/condition pairs; validation bank 861 drawings; no model result
+topics: data-sources, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18350 at b2b89c7b
 ---

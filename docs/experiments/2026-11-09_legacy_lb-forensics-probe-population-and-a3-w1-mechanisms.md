@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: lb-forensics-probe-population-and-a3-w1-mechanisms
-status: legacy
-result: unknown
+status: completed
+result: LB forensics: A3 < W1 real at ~2.3 SD, best-supported share -.01..-.02 from env prior (e180 C2 -.017 +/-.007) plus non-transferring simulated C3; fixes: e180 in ranker training, drop clearing and env; RFX2 +.053 +/-.009 on e180 C2
+topics: shortcut-leakage, prior-shift, popularity
 moved_from: ABLATIONS.md line 9127 at b2b89c7b
 ---
 ## 2026-11-09: LB forensics — probe population and A3 - W1 mechanisms (completed analysis, CPU only)

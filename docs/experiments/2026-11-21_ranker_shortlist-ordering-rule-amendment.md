@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: shortlist-ordering-rule-amendment
 status: legacy
-result: unknown
+result: amendment: shortlist ordered in code (lab.order): guard passers vs e-inc, then seed-SD dominance on four np/pub populations, boardw only breaks ties and is never reported as a board estimate
+topics: eval-protocol, ranker-gbdt, dev-panels
 moved_from: ABLATIONS.md line 29327 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: shortlist ordering rule · amendment (lead, 97482475; committed before any gate read)

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: gems-species-tags-applied-to-actual-510-top-two-decisions
 status: legacy
-result: unknown
+result: GeMS species-match swap on top two, 2,750 queries: 8 improved, 1 lost, judge RR +.002832 [+.000741,+.005498] vs sham +.001786; 91.1% of excess from two NP-example queries; narrow same-dataset result
+topics: decision-layer-2q, data-sources
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18370 at b2b89c7b
 ---

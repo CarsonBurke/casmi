@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-guided-gain-under-the-lead-s-three-checks-rdkit
 status: legacy
-result: unknown
+result: guided gain survives 2q off (np C3 +.127, pub C3 +.059 raw), sits where truth has 4+ routes (+.163/+.168), 1 route pub -.042; npl and qlib registered, read in ...rdkit-np-likeness-and-a-c1-query-level-feature-read
+topics: ranker-gbdt, generation, shortcut-leakage
 moved_from: ABLATIONS.md line 30907 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the guided gain under the lead's three checks; RDKit NP-likeness; a C1 query-level feature · pre-registration and reads

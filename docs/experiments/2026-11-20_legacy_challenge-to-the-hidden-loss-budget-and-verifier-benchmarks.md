@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: challenge-to-the-hidden-loss-budget-and-verifier-benchmarks
 status: legacy
-result: unknown
+result: clean-z writer 124 truths on 688 q: f0 reranking .0311 -> .0796 RR@25 (paired +.0485 [.0323,.0647]); F+.1 q .0849 on materialized unions, .2248 vs F .3735 with truth inserted; negative writer weight hurt
+topics: generation, likelihood-q, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11896 at b2b89c7b
 ---

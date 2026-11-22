@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: prior2-fixed-librival-handoff
-status: legacy
-result: unknown
+status: completed
+result: 31 fixed NP C2 librival pairs: plant prior prefers truth on 19/31, PubChem popularity on 26/31 (plant-only correct 3, popularity-only 10); none of 31 truths obscure under the metric-key gate, so the narrow plant arm has no support
+topics: popularity, catalogue-prior, library-matching
 parent: 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
 moved_from: ABLATIONS.md line 30280 at b2b89c7b
 ---

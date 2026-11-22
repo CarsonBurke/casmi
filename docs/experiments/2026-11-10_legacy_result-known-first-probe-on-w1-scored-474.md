@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-known-first-probe-on-w1-scored-474
-status: legacy
-result: unknown
+status: completed
+result: known-first probe on W1 scored public LB .474 vs prediction .469 (.455-.485) and W1 .484 (difference -.010, inside noise); W1's net MRR mass on generated truths about .01
+topics: board-probes, kaggle-serving, c3-absent-truth
 parent: 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)
 moved_from: ABLATIONS.md line 9771 at b2b89c7b
 ---

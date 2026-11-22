@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-s-strict-read-at-fp16-and-what-precision-alone
 status: legacy
-result: unknown
+result: m1 at fp16 vs omni-kin2: np/C3 top1 -.095 [-.158,-.032], pub/C2 +.029 [+.007,+.051], all +.005 [-.008,+.018]; precision alone moves np/C3 about +-.02 (near-ties)
+topics: omni, np-chemistry, eval-protocol
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 27534 at b2b89c7b
 ---

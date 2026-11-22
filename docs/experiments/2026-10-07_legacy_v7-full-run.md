@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: v7-full-run
-status: legacy
-result: unknown
+status: completed
+result: v7 critic fused score adds over novel constant: pooled +.0225 (SE .0082; np +.019, pub +.026 MRR@25); posterior head fails (np .588 < .636); real episodes memorised (np gap .07 -> .44); not submitted
+topics: omni, neural-ranker
 moved_from: ABLATIONS.md line 1502 at b2b89c7b
 ---
 ### V7 full run (12001, 2026-10-07)

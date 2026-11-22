@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: fixed-background-f0-work-reduction
 status: legacy
-result: unknown
+result: f0 work reduction closed: exact graph/acquisition grouping removes only 8.94% of the remaining 4,288,141 views (about 165.67 -> 157.44 GPU-s bound); representative proxies fail the .006-nat gate (max 5.2 nats); noise binning saves 26 peaks
+topics: speed, forward-model
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15333 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: fixed-listed-slot-decisions-on-the-released-510-orders
 status: legacy
-result: unknown
+result: fixed listed-slot exchange on 892 positive-weight C2 queries (base RR .70899): raw c2 -.35558, PMI -.58955, W1 alone -.000003 [-.02026,+.02201]; full-judge -.19461, -.48291, -.02959
+topics: decision-layer-2q, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18366 at b2b89c7b
 ---

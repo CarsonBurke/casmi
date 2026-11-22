@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-one-fold-at-a-time-cuda-fit-and-cuda-s-run-to-run
 status: legacy
-result: unknown
+result: per-fold CUDA fit anon peak 2.83 -> 1.18 GB, 735 -> 167 CPU-s; CUDA rerun is chaos: boardw +.009 [-.002,+.024], np/C1 -.025, so single-run g-* deltas under ~.01 boardw (.03 on C1) are unreadable
+topics: speed, compute-infra, ranker-gbdt, eval-protocol
 moved_from: ABLATIONS.md line 31479 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the one-fold-at-a-time CUDA fit, and CUDA's run-to-run noise in board units · measured, read

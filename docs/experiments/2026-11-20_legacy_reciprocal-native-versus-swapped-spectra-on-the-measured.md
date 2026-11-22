@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: reciprocal-native-versus-swapped-spectra-on-the-measured
 status: legacy
-result: unknown
+result: native-vs-swapped spectra assignment saturated: three writers 255/255 controls (margins 76.95/184.88/182.87 nats); on 10 near controls 9/10, 10/10, 10/10 but each orders both graphs right on only 5 of 10
+topics: writer, decision-layer-2q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20856 at b2b89c7b
 ---

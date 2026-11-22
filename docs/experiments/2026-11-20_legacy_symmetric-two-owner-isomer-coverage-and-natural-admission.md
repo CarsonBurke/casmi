@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: symmetric-two-owner-isomer-coverage-and-natural-admission
 status: legacy
-result: unknown
+result: supply audit: guarded reciprocal swap pairs 1,317 fit (510 formulas) and 175 read; identical acquisition settings only 21 fit and 2 read; saved c2/512 draws give 0 pairs with both owners sampled; natural pairs win .846/.858
+topics: c3-absent-truth, writer, data-sources
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20842 at b2b89c7b
 ---

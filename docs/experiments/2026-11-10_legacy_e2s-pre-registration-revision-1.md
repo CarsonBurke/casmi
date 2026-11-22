@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-pre-registration-revision-1
 status: legacy
-result: unknown
+result: pre-registration only: E2S revision 1 (gate np/pub C2/C3 macro vs fwd_ll .250, gf_ll_80 .279; predicted .27, P(>=.28) .4); red-team: 32-atom cap covers 67-78% of truths; read in 2026-11-10_legacy_e2s-t1-scored-result.md
+topics: architecture, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9838 at b2b89c7b
 ---

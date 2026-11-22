@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: writer-benchmark-exact-native-510-baseline-and-delta
 status: legacy
-result: unknown
+result: exact native .510 baseline: C3 nn_lib<.7 (524 queries) conditional RR .291184 vs W1 .199865; full .510 lacks 151 of 2,750 truths (.089127 weight), 96 headline truths (.080998 weight); no benchmark writer run
+topics: eval-protocol, c3-absent-truth, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16941 at b2b89c7b
 ---

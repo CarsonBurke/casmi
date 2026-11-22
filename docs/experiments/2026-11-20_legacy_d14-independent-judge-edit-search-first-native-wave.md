@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d14-independent-judge-edit-search-first-native-wave
 status: legacy
-result: unknown
+result: edit search wave one on 64 qids: 892 keys outside full .510 order on 63/64 queries from 509 parents; no labels joined, no RR result; D13 rollout 21964 gave 38,912 draws, no head fitted
+topics: editsearch-guided, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16987 at b2b89c7b
 ---

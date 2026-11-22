@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: reach-rows-v6-decision-c
 status: legacy
-result: unknown
+result: reach rows v6 vs v5 on 44,465 owners: truth generated .852 (v5 .851), database matches missed .54% (kill line 5%), 0 lists cut short (v5 591); 6.4 min wall at 8 workers; serving 0.057 CPU-s/query
+topics: generation, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10934 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: combined-per-peak-scorer-over-every-component-s-evidence-not
-status: legacy
-result: unknown
+status: completed
+result: combined per-peak scorer (B2) not adopted: group blocks +0.0031 (90% -.0045..+.0135, p .65) vs readout chain 0.5217; frag/ann/xe add nothing, expl hurts, ana redundant with stage-2 analogs
+topics: neural-ranker, ranker-gbdt
 moved_from: ABLATIONS.md line 1971 at b2b89c7b
 ---
 ### Combined per-peak scorer over every component's evidence (2026-10-05, Path B2): not adopted

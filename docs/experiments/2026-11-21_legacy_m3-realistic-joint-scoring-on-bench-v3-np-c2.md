@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: m3-realistic-joint-scoring-on-bench-v3-np-c2
-status: legacy
-result: unknown
+status: completed
+result: realistic joint scoring on np C2: +.049 [+.010,+.090] over inverse (placebo +.008) but -.010 [-.025,+.003] over inverse+catalogue-prior stack; oracle neighbour messages over stack +.003 [-.013,+.023]; joint scoring closed as board lever
+topics: np-chemistry, catalogue-prior, popularity
 parent: Joint line (2026-11-21): rank the hidden queries jointly
 moved_from: ABLATIONS.md line 29509 at b2b89c7b
 ---

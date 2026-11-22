@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: lead-takeover-temporal-reach-of-new-natural-products
 status: legacy
-result: unknown
+result: temporal reach: for NPs first reported >=2017, one-edit reach from pre-2017 seeds is .240 NP-seed strict vs control .490, none-reachable .725 vs .446 (predicted .40 vs .65); offline probe stand-ins; fork-and-fuse of public ensemble dropped
+topics: catalogue-prior, generation, board-probes
 moved_from: ABLATIONS.md line 9515 at b2b89c7b
 ---
 ## 2026-11-09: lead takeover: temporal reach of new natural products, partition probes, fork-and-fuse dropped

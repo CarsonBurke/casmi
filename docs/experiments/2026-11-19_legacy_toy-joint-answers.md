@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-joint-answers
-status: legacy
-result: unknown
+status: completed
+result: joint CCA scorer: distant-pair top-1 .827 (forecast .86-.95) vs Bernoulli-sum .884 (paired .254, CI .194-.311); full-bucket MRR@25 joint .161, tree .103, Bernoulli sum .211; none reaches adoption line
+topics: toy, likelihood-q
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11268 at b2b89c7b
 ---

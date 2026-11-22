@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: e3-discriminative-fine-tune-of-fwd-v2
 status: legacy
-result: unknown
+result: E3 rank fine-tune of fwd-v2: np/pub generated RR rank-mle +.108+-.013 but spectrum-dependent part only +.009+-.023 (swap control), e180 .759 -> .612, all .322 fwd_readout vs .302; gain is a structure-only cue, premise not supported
+topics: neural-ranker, shortcut-leakage
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10830 at b2b89c7b
 ---

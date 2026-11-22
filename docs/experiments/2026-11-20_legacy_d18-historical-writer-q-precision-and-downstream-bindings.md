@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d18-historical-writer-q-precision-and-downstream-bindings
 status: legacy
-result: unknown
+result: source-and-receipt inventory: sampler and D1 teacher both used BF16 autocast with FP32 logits and FP32/Float64 accumulation, so the same-token drift is upstream of the reductions; no reader switched precision
+topics: inverse, likelihood-q
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17185 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october-27-utc-reviewed-unapplied-forward-v3-restoration-cpu
 status: legacy
-result: unknown
+result: forward-v3 restoration patch reviewed, unapplied: keeps 26 trained tensors (396,640 params); v2 step5180 and v3 step5772 strict-load 140/166 META tensors; CPU/META only, no quality or GPU admission
+topics: forward-model, checkpoints-ema
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6522 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: the-board-is-np-pub-like-so-the-augmentation
 status: legacy
-result: unknown
+result: pre-registration only: m1-aug retargeted to W1-pub (phi .417 pub, .073 np, .024 e180), predicting pub +.004, np -.002 RR@25 vs m1
+topics: omni, spectrum-density, training-recipe
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22774 at b2b89c7b
 ---

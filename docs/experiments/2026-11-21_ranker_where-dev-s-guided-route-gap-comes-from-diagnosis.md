@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: where-dev-s-guided-route-gap-comes-from-diagnosis
 status: legacy
-result: unknown
+result: route gap is catalogue density, not sibling leakage (siblings amplify up to 2x in pub; e180 gap -.065 despite 95% top-5 seeding); inc-nosub np·non +.021 not adopted; 8-seed bag-1 SD np·non .0072, np/C2 .0082
+topics: ranker-gbdt, shortcut-leakage, generation, eval-protocol
 moved_from: ABLATIONS.md line 28975 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: where dev's guided-route gap comes from · diagnosis (lead's sibling check)

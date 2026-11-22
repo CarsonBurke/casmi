@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: make-fast-under-the-host-hold-measured
 status: legacy
-result: unknown
+result: additive variant prep 2.9-4.6 GB/~40 s/2.2 GB disk -> 1.31 GB/0.9 s/73 MB; variants disk 28 -> 9.9 GB; per-fold GPU fits cut anon peak; stage-1 stacking reduced to one g-m1:stage1 read; np weighted fit ESS 21 of 113
+topics: speed, compute-infra, ranker-gbdt
 moved_from: ABLATIONS.md line 31438 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: make-fast under the host HOLD (lead, HOLD-2026-11-21) · measured

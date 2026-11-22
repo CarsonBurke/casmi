@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-iteration-2-fresh-policy-decision-and-ws9-pre
 status: legacy
-result: unknown
+result: fresh M0+M1 minus M0 at budget 299: restored full -.0028 [-.0063,+.0007], route-free headline -.0060 [-.0107,-.0017]; M0+M1 not promoted though pub reach 62 -> 66; loss audit: owned slots take 90% of negative softmax mass
+topics: generation, decision-layer-2q
 parent: Weight-first checkpoint reading, 2026-11-07
 moved_from: ABLATIONS.md line 8802 at b2b89c7b
 ---

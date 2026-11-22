@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october26-forward-fragment-assay-closed-at-cached-control
 status: legacy
-result: unknown
+result: forward-fragment assay closed at control admission: 23/2130 discordant pairs = 1.0798% exceeds 1.0% (primary pair-win drift .000469 passes .005); v3_set arm never ran, no architecture or MRR verdict
+topics: forward-model, eval-protocol, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6430 at b2b89c7b
 ---

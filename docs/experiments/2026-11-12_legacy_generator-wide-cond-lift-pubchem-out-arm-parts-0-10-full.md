@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: generator-wide-cond-lift-pubchem-out-arm-parts-0-10-full
 status: legacy
-result: unknown
+result: wide_cond_lift eval C3 reach@300 .623 -> .745; e180-absent @300 .771 main, .436 nocore, .323 noe180, .062 nopub: the gain is the registered public series; v4 parts 0-10 truth made .851
+topics: generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10867 at b2b89c7b
 ---

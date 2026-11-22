@@ -2,8 +2,9 @@
 date: 2026-10-22
 line: legacy
 arm: october20-within-policy-connector-mlq14220-completed-both
-status: legacy
-result: unknown
+status: completed
+result: within-policy connector failed both gates (128 e180 evaluation): direct-pooled +.059 nat (needed >=1), direct-U -1.58 nat (rescues 6, losses 9); strongest-rival support rises more than truth; neither head adopted
+topics: generation, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5858 at b2b89c7b
 ---

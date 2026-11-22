@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: pre-registration-b-matched-pair-substituent-exchange-reach
 status: legacy
-result: unknown
+result: pre-registration only: data-read substituent vocabulary, one-exchange reach on post-2017 NPs (predicts .50 vs grammar .275); read in 2026-11-10_legacy_interim-substituent-exchange-reach-reach-side-only.md (.451)
+topics: generation, analogs
 parent: 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)
 moved_from: ABLATIONS.md line 9747 at b2b89c7b
 ---

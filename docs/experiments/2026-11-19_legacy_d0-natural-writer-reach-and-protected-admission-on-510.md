@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: d0-natural-writer-reach-and-protected-admission-on-510
-status: legacy
-result: unknown
+status: completed
+result: writer reach on .510: clean z key missing for .820 of 688, e180 C3 pool-absent .122; reserved-slot admission gains at most +.00115 uniform even with perfect selection; no release change
+topics: generation, decision-layer-2q, c3-absent-truth
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12469 at b2b89c7b
 ---

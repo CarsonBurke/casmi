@@ -3,7 +3,8 @@ date: 2026-10-25
 line: legacy
 arm: october26-novelty-through-inverse-killed-at-stage-2-diffms
 status: legacy
-result: unknown
+result: novelty-through-inverse (sim pretrain then mined8x) killed at stage 2: P -.0097 [-.0246,+.0034], judge -.008; released DiffMS on W1-absent pub truths 0/26 top-10 (capped and uncapped); gated fusion closed -.0055 [-.0152,+.0012]
+topics: inverse, generation, c3-absent-truth
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6338 at b2b89c7b
 ---

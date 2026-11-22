@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: c2-s-q-and-familiarity-on-base-failed-queries-pre
 status: legacy
-result: unknown
+result: pre-registration only: does c2_q prefer exposed or library rivals on S2o-nbL base-failed queries; predicts pub C2 failed exposed .85-.95 vs unexposed .60-.75, M4 offset +.3 to +.8 SD; read in c2-s-q-and-familiarity results
+topics: decision-layer-2q, shortcut-leakage
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26293 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: stage-1-s-score-as-a-stage-2-feature-audit-ess-pre
 status: legacy
-result: unknown
+result: audit: stage 1's sibling credit not detectable (stage1-minus-served gap more negative with siblings); obscurity-weight ESS np/C2 21 of 113, pub/C2 99 of 779; stacking s1 pre-registered (pub/C1 +.000 to +.015)
+topics: ranker-gbdt, eval-protocol, dev-panels
 moved_from: ABLATIONS.md line 31366 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: stage 1's score as a stage-2 feature (lead's lost-25, 872e457a) · audit, ESS, pre-registration

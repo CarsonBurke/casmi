@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-set-ranker-design-pre-registration
 status: legacy
-result: unknown
+result: pre-registration only: listwise set-transformer ranker (0.6M params, n-m1 vs n-row control), predicting n-m1 within +-.02 of e-m1@800 members and +.01 on C3 over n-row; read in ...the-set-ranker-s-first-read-read.md
+topics: neural-ranker, ranker-gbdt, architecture
 moved_from: ABLATIONS.md line 30829 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the set ranker (listwise set transformer, the line's main build) · design, pre-registration

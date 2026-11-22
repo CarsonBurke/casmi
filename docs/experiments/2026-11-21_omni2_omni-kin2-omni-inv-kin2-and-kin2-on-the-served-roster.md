@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni2
 arm: omni-kin2-omni-inv-kin2-and-kin2-on-the-served-roster
-status: legacy
-result: unknown
+status: completed
+result: uniform-127 catalogue-only roster panels (series-guard-v2, 2,000 queries each): omni-kin2 - kin2 +.041 [+.030,+.051] np (.616 -> .656), +.017 [+.011,+.023] enveda (.963 -> .980); omni-inv-kin2 adds nothing over omni-kin2 (.003)
+topics: omni, dev-panels, inverse
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21889 at b2b89c7b
 ---

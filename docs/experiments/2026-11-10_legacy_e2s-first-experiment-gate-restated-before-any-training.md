@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-first-experiment-gate-restated-before-any-training
 status: legacy
-result: unknown
+result: pre-registration only: E2S gate restated on scored queries (pass np/pub C2/C3 macro >= gf_ll_80, fail > .03 below fwd_ll); 32-atom cap covers only 67-78% of np/pub truths; point prediction P(pass) .4; read in 2026-11-10_legacy_e2s-t1-scored-result.md
+topics: architecture, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9858 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: does-the-bet-1-c2-preference-design-require-spectral
-status: legacy
-result: unknown
+status: completed
+result: TRAIN positives never appear among 30,833 rival rows so one key lookup ranks all perfectly; on 75 historical C2 pairs joint accuracy .957 full-peak, .944 64-peak, .889 for both MLE and listwise; full .510 listwise -.00604
+topics: shortcut-leakage, training-recipe, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18414 at b2b89c7b
 ---
