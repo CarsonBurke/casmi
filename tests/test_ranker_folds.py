@@ -67,10 +67,42 @@ def test_order_rule():
 def test_constraints_sets():
     names = ["log_pc_literature", "prior_pct", "guided_routes", "n_routes", "guided_sim", "ms2_cos"]
     prior = lab.constraints(names, "prior_additive")
-    assert prior["interaction_constraints"] == [["log_pc_literature", "prior_pct"],
-                                                ["guided_routes", "n_routes", "guided_sim", "ms2_cos"]]
+    assert prior["interaction_constraints"] == [[0, 1], [2, 3, 4, 5]]
     routes = lab.constraints(names, "routes_additive")
-    assert routes["interaction_constraints"] == [["log_pc_literature", "prior_pct"], ["guided_routes", "n_routes"],
-                                                 ["guided_sim", "ms2_cos"]]
+    assert routes["interaction_constraints"] == [[0, 1], [2, 3], [4, 5]]
     assert routes["monotone_constraints"] == [1, 1, 1, 1, 0, 0]
     assert lab.constraints(names, None) == {}
+
+
+def test_constraints_reach_lightgbm():
+    """The sets constrain LightGBM's trees as written: each tree splits within one set, and every set is used
+    (names in place of indices read as feature 0, and the trees split on it alone)."""
+    import lightgbm as lgb
+    names = ["log_pc_literature", "prior_pct", "guided_routes", "n_routes", "guided_sim", "ms2_cos"]
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(2000, 6))
+    y = x @ np.array([1, 1, 1, 1, 1, 1.0]) + x[:, 2] * x[:, 4] + rng.normal(size=2000)
+    params = {"objective": "regression", "verbosity": -1, "num_leaves": 7, "min_data_in_leaf": 20,
+              "deterministic": True, "num_threads": 1} | lab.constraints(names, "routes_additive")
+    b = lgb.train(params, lgb.Dataset(x, y, feature_name=names), num_boost_round=30)
+    def split_features(node: dict) -> set[int]:
+        if "split_feature" not in node:
+            return set()
+        return {node["split_feature"]} | split_features(node["left_child"]) | split_features(node["right_child"])
+
+    per_tree = [split_features(t["tree_structure"]) for t in b.dump_model()["tree_info"]]
+    sets = [set(s) for s in params["interaction_constraints"]]
+    assert all(any(t <= s for s in sets) for t in per_tree)
+    assert set().union(*per_tree) == set(range(len(names)))
+
+
+def test_cuda_twins_and_devices():
+    twins = {k for k in lab.ARMS if k.startswith("g-")}
+    assert {"g-inc", "g-m1", "g-fam"} <= twins and not {"g-m1-addprior", "g-m1-addroutes"} & twins  # monotone: CPU only
+    for k in twins - {f"g-inc-s{s}" for s in range(3, 8)}:
+        assert lab.ARMS[k] == lab.replace(lab.ARMS["e" + k[1:]], device="cuda")
+    assert lab.device_of("g-inc@600") == "cuda" and lab.device_of("e-inc@600") == "cpu"
+    assert lab.device_of("g-inc&g-inc-s1@600") == "cuda"
+    with pytest.raises(ValueError):
+        lab.device_of("e-inc&g-inc@600")
+    assert lab.predicted_wall(lab.ARMS["g-fam"]) > lab.predicted_wall(lab.ARMS["g-inc"])

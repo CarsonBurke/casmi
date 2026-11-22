@@ -29418,6 +29418,73 @@ Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, c
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
 
 
+### 2026-11-21 — Reuse forward acquisition templates within a query
+
+Forward peak export had been clipping and summing the same scan
+lengths twice per candidate. Cache the scan chunks, clipped counts
+and relative offsets once per query. The unavoidable work is one
+template per bag and one set of output offsets per physical unit.
+Shared scan lists are read-only in the packer.
+
+On the saved 128-bag NP shortlist with 64,000 supported rows and
+303,000 candidate–scan pairs, median host planner CPU time across
+three interleaved trials fell from 0.786 to 0.115 s. Physical
+unit order, offsets, per-peak bases and acquisition positions
+matched exactly. The profiler used 5.61 CPU-s and 0.64 GiB
+peak anonymous memory. The first combined attempt was stopped
+after consuming 10.43 CPU-s on an unnecessary molecule-cache bind.
+The corrected comparison uses equal placeholder molecule ordinals
+because the planner only copies them into the result. This scope
+does not measure collation, transfer or model time. The 14 existing
+CPU checks for forward prediction passed.
+[Registered prediction and signed timing](data/tmp/bench_20261120/refit/whole-source-v2/np-series/forward-host-fast/timing.json)
+
+### 2026-11-21 · ranker: the lab on LightGBM's CUDA learner · build, profile, pre-registration (lead, bda80b92)
+
+Build:
+- LightGBM 4.7.0 from source with `USE_CUDA=ON`, `CMAKE_CUDA_ARCHITECTURES=120` (RTX 5090; the default arch list
+  includes archs nvcc 13.5 dropped) and `BUILD_WITH_SHARED_NCCL=ON` against the system's libnccl 2.32.
+- Wheel: `data/tmp/ranker_20261121/wheels/` (`lab.CUDA_WHEEL`). Jobs run it as `uv run --with WHEEL`, so the
+  project's environment is untouched.
+- Its CPU path equals the PyPI wheel's bit for bit: 100 rounds on inc fold 0, max |Δ| 0 (`prof/wheel_parity.py`).
+  So every lab job, CPU or CUDA, now runs this build.
+
+Profile, one fold of `inc` (877k rows, 184 features, 600 rounds; `prof/profile_cuda.json`, mlq 22685):
+
+| phase | CPU learner | CUDA learner |
+|---|---|---|
+| boost, 600 rounds | 255 s wall / 186 CPU-s | 11.2 s wall / 8.3 CPU-s |
+| per round, p50 | .39 s | .016 s |
+| booster creation | .4 s | 2.6 s |
+
+That is 23× wall and 22× CPU on the boost, which was 94% of a fit.
+
+Caveats, all measured:
+- Not bit-exact with the CPU learner: raw scores differ by up to 12.9 at 600 rounds; their ranking is what a read
+  tests.
+- Not deterministic run to run: two fits on one set differ by 1e-5 at 50 rounds.
+- A fresh in-memory Dataset and its binary reload diverge by .11 at 50 rounds. So `fit` now always builds on the CPU,
+  saves, and trains every arm on the loaded binary; on the CPU that is bit-identical to before.
+- The CUDA learner has no monotone constraints: only the CPU serial learner implements them, and CUDA would drop
+  them silently. `fit` refuses them on CUDA. `e-m1-addprior` and `e-m1-addroutes` stay on the CPU and read against
+  the CPU `e-inc`.
+
+Design:
+- Every e180-setup arm without constraints has a CUDA twin, named g-* for e-*. Seeds 1–7 of `g-inc` give the CUDA
+  seed SD.
+- Each learner gates against its own incumbent (`GUARD_REFS`: `e-inc`@600 on CPU, `g-inc`@600 on CUDA).
+- CUDA folds train one after another on THREADS host threads, one mlq job per fit. The `--time-limit` is twice
+  `lab.py plan`'s predicted wall: 272 s at 600 rounds, 555 s at 2,000.
+
+Registered predictions, `g-inc` against `e-inc` (both @600, + 2q best-of), before any CUDA read:
+1. Every population (np·member, np·non, pub·member, pub·non, e180·non) and e180 C2 within 1.5 single-seed delta SDs
+   of the CPU incumbent. A float-order change should be chaos-level, the same size as a seed change.
+2. The CUDA seed SD per population (8 seeds) within a factor of 1.5 of the CPU held-out setup's 8-seed SD
+   (np·non .0072, pub·non .0020).
+3. A 600-round CUDA fit takes under 300 s wall.
+
+If prediction 1 fails, the CUDA learner is a different model, and the lab stays on the CPU until the cause is found.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
