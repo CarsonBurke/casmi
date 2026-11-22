@@ -8,12 +8,12 @@ complete physical row-to-key sidecar after all worklist groups have committed.
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import json
 import multiprocessing as mp
 import shutil
 import tempfile
 import time
+from hashlib import sha256
 from pathlib import Path
 
 import duckdb
@@ -25,8 +25,10 @@ import pyarrow.parquet as pq
 from casmi import receipt, usage
 from casmi.cache import CACHE, locked, write_part
 from casmi.chem import metric_key
-from scripts.bench.key_price import ISOMERS, POOL, QUERIES
 
+QUERIES = Path("eval_lists/v1/queries.parquet")
+POOL = Path("eval_v2g/pool.parquet")
+ISOMERS = Path("e2s/isomers")
 WAVE = 65_536
 TASK = 32
 BATCH = 1 << 16

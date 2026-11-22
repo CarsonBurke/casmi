@@ -2168,7 +2168,8 @@ sample's 7,930 initial misses, four native phase timings, exact
 allocator and rule-pruning parity, and bounded worker receipts. The
 pinned RDKit transform source is a profiling input. The benchmark
 records use the existing metric key and graph caches for the hit
-audit. [Sample and native profiler](../scripts/bench/key_price.py) ·
+audit. Sample and native profiler (`scripts/bench/key_price.py`, removed after `ff571cdb4a` with the finished old-cache
+measurements) ·
 [Worker comparison](../scripts/bench/key_topology.py).
 
 The whole-source refit work directory's private `matched-inverse/`
