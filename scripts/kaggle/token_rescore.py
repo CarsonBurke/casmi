@@ -4,8 +4,8 @@ item, 2026-11-21).
 
 The kernel conditions every test spectrum as its own instrument_type's domain, so Enveda's timsTOF spectra get the
 timstof token, whose only training spectra are Enveda-180's. This scores the same rows under "own" (what was served and
-what stage 2 was fit on), qtof, orbitrap and timstof (a pub query forced to timstof is how the board serves pub-like
-chemistry: Enveda timsTOF spectra). Molecule work is shared across domains (`score_joint(domains=...)`).
+what stage 2 was fit on), qtof, orbitrap, timstof (a pub query forced to timstof is how the board serves pub-like
+chemistry: Enveda timsTOF spectra) and unknown (an untrained row, inverse2 22270: the "not timstof" placebo). Molecule work is shared across domains (`score_joint(domains=...)`).
 
 "own" must reproduce the shortlist's stored inv_mean/inv_max (data/tmp/anatomy_20261120/s2/cands.parquet, from
 data/eval_v2g/scores/inv_v3_frag.parquet); the parity is written beside the scores and checked before anything is read.
@@ -24,7 +24,7 @@ DATA = Path("/home/marvin/Documents/repositories/casmi/data")
 CKPT = DATA.parent / "runs/inverse/v3_frag/best.pt"
 ROSTER = DATA / "tmp/inverse2_20261121/shortlist/roster.parquet"  # (qid, ik14, smiles, formula), S2o-nbL's row order
 STAGE2 = DATA / "tmp/anatomy_20261120/s2/cands.parquet"
-DOMAINS = ("", "qtof", "orbitrap", "timstof")
+DOMAINS = ("", "qtof", "orbitrap", "timstof", "unknown")
 
 
 def main() -> None:
