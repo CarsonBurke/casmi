@@ -228,6 +228,23 @@ def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 25
         np.save(out / f"{g}.npy", np.r_[0, np.cumsum(np.concatenate(n))].astype(np.int64))
 
 
+# Featuriser digests whose code changed but whose records did not, each to the digest of the store it reads: a
+# refactor shown byte-identical on real structures keeps the store (hundreds of GB) rather than renaming it. A
+# digest absent here names its own store, so any change not shown identical still never reads a stale one.
+SAME_RECORDS = {
+    # 4bf8d82a (atoms and bonds indexed directly, ring membership summarised once): every column of process_smiles
+    # equal on 8,020 eval-pool SMILES and 20 edge cases against main 7f6b7acc
+    "901c868be249": "b370d7adc364",
+}
+
+
+def store_digest() -> str:
+    """The digest naming the shared store: the featuriser's (`_featuriser_digest`), or the one whose records it
+    is shown to repeat (`SAME_RECORDS`)."""
+    digest = _featuriser_digest()
+    return SAME_RECORDS.get(digest, digest)
+
+
 def _featuriser_digest() -> str:
     """Identity of everything a record depends on besides RDKit (whose version names `CACHE`): the
     featurising code (all of `casmi.fragments`, this module's record functions), the element table and
@@ -257,7 +274,7 @@ def mol_cache() -> CSRCache:
     store (`GraphRecordCache`)."""
     from casmi.structure.graph import graph_cache
 
-    return GraphRecordCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", graph_cache())
+    return GraphRecordCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{store_digest()}", graph_cache())
 
 
 class GraphRecordCache(CSRCache):
