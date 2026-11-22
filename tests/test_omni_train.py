@@ -479,6 +479,21 @@ def test_warm_start_groups_and_schedule(tmp_path):
     plain = [o for os in warm_optimizers(net, tcfg, None).values() for o in os]  # no warm start: no warm group
     assert not any(g["warm"] for o in plain for g in o.param_groups)
 
+    # Fast parameters (`OConfig.fast_params`): AdamW groups of their own, undecayed, at the factor times the rate
+    # they had (the warm start's for a loaded one); a NorMuon matrix or an unknown name is refused.
+    names = ["emission.acquisition.floor", "emission.acquisition.log_detect", "emission.acquisition.log_t_domain"]
+    named = dict(net.named_parameters())
+    fast = [o for os in warm_optimizers(net, tcfg, kin, dict.fromkeys(names, 10.0)).values() for o in os]
+    for n in names:
+        g = next(g for o in fast for g in o.param_groups if any(q is named[n] for q in g["params"]))
+        assert {id(q) for q in g["params"]} <= {id(named[m]) for m in names}
+        assert g["warm"] and g["weight_decay"] == 0 and g["base_lr"] == pytest.approx(10 * kin["lr"])
+    with pytest.raises(ValueError, match="not one of"):
+        warm_optimizers(net, tcfg, kin, {"emission.nope": 10.0})
+    matrix = next(n for n, q in net.named_parameters() if any(q is h for ps in net.param_sets().values() for h in ps.hidden))
+    with pytest.raises(ValueError, match="NorMuon"):
+        warm_optimizers(net, tcfg, kin, {matrix: 10.0})
+
 
 def test_warm_lr_needs_init():
     with pytest.raises(ValueError, match="warm_lr_mult"):

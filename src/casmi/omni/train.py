@@ -304,6 +304,12 @@ class OConfig(KConfig):
     # steps had also trained less).
     warm_lr_mult: float = 0.0
     warm_lr_warmup: int = 100
+    # Parameters (comma-separated names, `OmniModel.named_parameters`') trained at `fast_lr_mult` times the rate they
+    # would have, in AdamW groups of their own (no weight decay: none is a Linear weight). The arm the scalar audit
+    # proposed (ABLATIONS 2026-11-21): E's acquisition scalars still moving at the allowed rate at the end of
+    # omni-kin2 and m1 (log_t_domain, floor, log_detect) are LR-limited. "": none.
+    fast_params: str = ""
+    fast_lr_mult: float = 10.0
     # The decay of both schedules (the run's, `lr_at`; the warm start's, `warm_lr_scale`): "cosine" over every step
     # after the warm-up, or "wsd" (warmup-stable-decay): each rate held at its peak until the last `decay_share` of
     # the steps, then 1 - sqrt of their elapsed share down to its floor. A WSD run's checkpoints before the decay are
@@ -374,6 +380,8 @@ class OConfig(KConfig):
             raise ValueError(f"schedule in {SCHEDULES}; decay_share in (0, 1]")
         if self.warm_lr_mult and not self.init:
             raise ValueError("warm_lr_mult schedules what --init loads: give --init")
+        if self.fast_params and self.fast_lr_mult <= 0:
+            raise ValueError("fast_lr_mult is a positive factor")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
             raise ValueError("fast_reads is a share in [0, 1), with the query read layout")
         if self.arm not in ("full", "mle"):
@@ -576,16 +584,25 @@ def decay_steps(cfg: OConfig) -> int:
     return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
 
 
-def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None) -> dict[str, list[torch.optim.Optimizer]]:
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None,
+                    fast: dict[str, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
     """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
     `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
-    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`)."""
-    warm, lr_scale = set(), None
+    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`). `fast`: parameter name -> a factor on
+    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own."""
+    warm, lr_scale = set(), {}
+    hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
     if kin is not None:
         warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
-        hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
         lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
-    opts = net.optimizers(tcfg, lr_scale)
+    named = dict(net.named_parameters())
+    for name, k in (fast or {}).items():
+        if name not in named:
+            raise ValueError(f"fast parameter {name!r} is not one of the network's")
+        if id(named[name]) in hidden:
+            raise ValueError(f"fast parameter {name!r} is a NorMuon matrix: its updates are orthogonalised, not scaled")
+        lr_scale[id(named[name])] = lr_scale.get(id(named[name]), 1.0) * k
+    opts = net.optimizers(tcfg, lr_scale or None)
     for opt in (o for os in opts.values() for o in os):
         for g in opt.param_groups:
             ids = {id(p) for p in g["params"]}
@@ -1665,7 +1682,9 @@ class Run:
         self.param_sets = self.net.param_sets()  # in checkpoint order (core first, prior last: rung 1's)
         if self.init is not None and cfg.warm_lr_mult:
             self.init["lr"] = kinetics_lr(Path(cfg.init))
-        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None)
+        fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
+        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
+                                        fast)
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
