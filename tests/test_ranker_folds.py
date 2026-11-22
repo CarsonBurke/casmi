@@ -74,3 +74,15 @@ def test_constraints_sets():
                                                  ["guided_sim", "ms2_cos"]]
     assert routes["monotone_constraints"] == [1, 1, 1, 1, 0, 0]
     assert lab.constraints(names, None) == {}
+
+
+def test_cuda_twins_and_devices():
+    twins = {k for k in lab.ARMS if k.startswith("g-")}
+    assert {"g-inc", "g-m1", "g-fam"} <= twins and not {"g-m1-addprior", "g-m1-addroutes"} & twins  # monotone: CPU only
+    for k in twins - {f"g-inc-s{s}" for s in range(3, 8)}:
+        assert lab.ARMS[k] == lab.replace(lab.ARMS["e" + k[1:]], device="cuda")
+    assert lab.device_of("g-inc@600") == "cuda" and lab.device_of("e-inc@600") == "cpu"
+    assert lab.device_of("g-inc&g-inc-s1@600") == "cuda"
+    with pytest.raises(ValueError):
+        lab.device_of("e-inc&g-inc@600")
+    assert lab.predicted_wall(lab.ARMS["g-fam"]) > lab.predicted_wall(lab.ARMS["g-inc"])
