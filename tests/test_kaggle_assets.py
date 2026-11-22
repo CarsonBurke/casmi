@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -518,9 +519,97 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     for name in ("src/casmi/__init__.py", "run/best.pt", "casmi-writer.json"):
         assert (clone / name).read_bytes() == (release / name).read_bytes()
     assert (clone / "compile_cache.py").read_text() == "compiler = 1\n"
+    visible = shared / "raw/competition/test.parquet"
+    visible.parent.mkdir(parents=True)
+    visible.write_bytes(b"the visible placeholder")
+    builder.stage_writer("reduced-writer", None, None, 500, frozen=release, data_root=shared, commit_queries=40)
+    reduced = json.loads((shared / "kaggle/reduced-writer/casmi-writer.json").read_text())
+    assert reduced == {**header, "commit_queries": {"molecules": 40, "test_sha256": builder.file_digest(visible)["sha256"]}}
+    builder.stage_writer("full-writer", None, None, 500, frozen=shared / "kaggle/reduced-writer", data_root=shared)
+    assert json.loads((shared / "kaggle/full-writer/casmi-writer.json").read_text()) == header
+    with pytest.raises(ValueError, match="at least one molecule"):
+        builder.stage_writer("empty-writer", None, None, 500, frozen=release, data_root=shared, commit_queries=0)
     (release / "src/casmi/__init__.py").write_text("modified after release\n")
     with pytest.raises(ValueError, match="source does not match"):
         builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)
+
+
+def test_a_probe_dataset_names_one_of_the_entry_points_probes(builder, tmp_path):
+    builder.stage_probe("probe-top1", "top1", data_root=tmp_path)
+    release = tmp_path / "kaggle/probe-top1"
+    assert json.loads((release / "casmi-probe.json").read_text()) == {"probe": "top1"}
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-probe.json"}
+    with pytest.raises(ValueError, match="unknown probe"):
+        builder.stage_probe("probe-x", "np_tail", data_root=tmp_path)
+
+
+def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
+    import torch
+
+    (tmp_path / "src/casmi").mkdir(parents=True)
+    (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
+    (tmp_path / "w1.py").write_text("entry = 1\n")
+    (tmp_path / "compile_cache.py").write_text("compiler = 1\n")
+    run, aprime = tmp_path / "runs/writer", tmp_path / "runs/aprime"
+    for path, step in ((run, 7), (aprime, 15)):
+        path.mkdir(parents=True)
+        torch.save({"step": step}, path / "best.pt")
+    from casmi.absent.slotfill import Weights
+
+    fitted = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}  # as a release header has them
+
+    def weights_file(name, names, stage=fitted):
+        path = tmp_path / name
+        n = len(names)
+        Weights(name, tuple(names), (1.0,) * n, (1.0,) * n, (0.0,) * n, (1.0,) * n, 1.0, {"stage": stage}).save(path)
+        return path
+
+    weights = weights_file("weights.json", ["a_gap"])
+    fill = {"policy": "slot_fill", "draws": 512, "insert": 50, "bias": -0.5}
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
+    monkeypatch.setattr(builder, "committed_source", lambda: "abc")
+    builder.stage_writer("filler", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights)
+    release = tmp_path / "data/kaggle/filler"
+    manifest = json.loads((release / builder.RELEASE).read_text())
+    assert {"aprime/best.pt", "slot_fill.json", "run/best.pt"} <= set(manifest["files"])
+    header = json.loads((release / "casmi-writer.json").read_text())
+    assert header["arguments"] == {"weight": 2.0, "top": 500, **fill, "aprime": "aprime", "slot-fill": "slot_fill.json"}
+    assert header["aprime"] == {"run": str(aprime), "step": 15, "sha256": builder.file_digest(aprime / "best.pt")}
+    assert header["slot_fill_sha256"] == builder.file_digest(weights)
+    with pytest.raises(ValueError, match="slot_fill"):
+        builder.stage_writer("filler2", run, 2.0, 500, {"policy": "interleave"}, aprime=aprime, slot_fill=weights)
+    with pytest.raises(ValueError, match="slot_fill"):
+        builder.stage_writer("filler3", run, 2.0, 500, {"policy": "slot_fill"})
+    builder.stage_writer("filler-fast", None, None, 500, frozen=release)  # a performance copy keeps both
+    fast = tmp_path / "data/kaggle/filler-fast"
+    assert (fast / "aprime/best.pt").read_bytes() == (aprime / "best.pt").read_bytes()
+    assert (fast / "slot_fill.json").read_bytes() == weights.read_bytes()
+    assert json.loads((fast / "casmi-writer.json").read_text())["aprime"] == header["aprime"]
+    with pytest.raises(ValueError, match="retains"):
+        builder.stage_writer("filler-fast2", None, None, 500, frozen=release, aprime=aprime, slot_fill=weights)
+    (release / "slot_fill.json").write_text('{"variant": "other"}\n')
+    with pytest.raises(ValueError, match="slot-fill digest"):
+        builder.stage_writer("filler-fast3", None, None, 500, frozen=release)
+    with pytest.raises(ValueError, match="stage differs"):  # the features are of the stage the weights were fitted on
+        builder.stage_writer("filler6", run, 2.0, 500, fill | {"insert": 30}, aprime=aprime, slot_fill=weights)
+    with pytest.raises(ValueError, match="refit"):
+        builder.stage_writer("filler7", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights_file("old.json", ["a_gap"], None))
+    reads_f0 = weights_file("weights_f0.json", ["f0_gap", "a_gap"])
+    f0 = tmp_path / "f0.pt"
+    torch.save({"step": 4737, "source": {"run": "runs/one/forward/f0/step4737", "sha256": "ab"}}, f0)
+    with pytest.raises(ValueError, match="--f0"):
+        builder.stage_writer("filler4", run, 2.0, 500, fill, aprime=aprime, slot_fill=reads_f0)
+    with pytest.raises(ValueError, match="--f0"):
+        builder.stage_writer("filler5", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights, f0=f0)
+    builder.stage_writer("filler-f0", run, 2.0, 500, fill, aprime=aprime, slot_fill=reads_f0, f0=f0)
+    with_f0 = tmp_path / "data/kaggle/filler-f0"
+    header = json.loads((with_f0 / "casmi-writer.json").read_text())
+    assert header["arguments"]["f0"] == "f0/f0.pt" and (with_f0 / "f0/f0.pt").read_bytes() == f0.read_bytes()
+    assert header["f0"] == {"file": str(f0), "step": 4737, "source": {"run": "runs/one/forward/f0/step4737", "sha256": "ab"},
+                            "sha256": builder.file_digest(f0)}
+    builder.stage_writer("filler-f0-fast", None, None, 500, frozen=with_f0)
+    assert (tmp_path / "data/kaggle/filler-f0-fast/f0/f0.pt").read_bytes() == f0.read_bytes()
 
 
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
@@ -573,3 +662,223 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         assert manifest["files"][rel] == builder.file_digest(shared_root / rel.removeprefix("data/"))
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
+
+
+def _boosters(directory: Path, names: list[str]) -> None:
+    import lightgbm as lgb
+    import numpy as np
+
+    directory.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, len(names)))
+    for i in range(5):
+        data = lgb.Dataset(x, label=x[:, 0] > 0, feature_name=names, free_raw_data=False)
+        lgb.train({"objective": "binary", "verbose": -1, "num_leaves": 2}, data, 2).save_model(str(directory / f"fold{i}.txt"))
+
+
+def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    patch = tmp_path / "kaggle/overlay_s2o/src"
+    (patch / "casmi").mkdir(parents=True)
+    (patch / "casmi/submit.py").write_text("patched submit")
+    (patch / "casmi/rank.py").write_text("patched rank")
+    monkeypatch.setattr(builder, "S2O_PATCH", patch)
+    sha = lambda text: __import__("hashlib").sha256(text.encode()).hexdigest()
+    (patch.parent / "base.json").write_text(json.dumps({"files": {"casmi/submit.py": sha("frozen submit.py"),
+                                                                   "casmi/rank.py": sha("frozen rank.py")}}))
+    base = staged_base(builder, tmp_path / "base", ["data/db/structures.parquet"])
+    archive = tmp_path / "archive"
+    (archive / "src/casmi").mkdir(parents=True)
+    for name in ("submit.py", "rank.py", "other.py"):
+        (archive / "src/casmi" / name).write_text("frozen " + name)
+    (archive / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker", "data": []}))
+    models = archive / "data/models"
+    models.mkdir(parents=True)
+    for name in ("inverse.pt", "forward.pt", "readout.pt"):
+        (models / name).write_text(name)
+    for name in ("ranker", "ranker_g"):
+        (models / name).mkdir()
+        for i in range(5):
+            (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
+    _boosters(models / "ranker_s2", ["a", "b"])
+    for name in builder.FROZEN_W1_UPDATES:
+        path = tmp_path / "src/casmi" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("updated " + name)
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(serve: str) -> str:
+        (tmp_path / "src/casmi/omni").mkdir(parents=True, exist_ok=True)
+        for d in ("casmi", "casmi/omni"):
+            (tmp_path / "src" / d / "__init__.py").write_text("")
+        (tmp_path / "src/casmi/omni/serve.py").write_text(serve)
+        git("add", "src/casmi/__init__.py", "src/casmi/omni")
+        git("commit", "-qm", "omni")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    good = commit("READ = True\n")
+    fitted = tmp_path / "runs/omni/ema.pt"
+    fitted.parent.mkdir(parents=True)
+    fitted.write_bytes(b"weights")
+    contract = json.dumps({"receipt": {"config": {"omni_checkpoint": ["runs/omni/ema.pt"]}}})
+    wrong = tmp_path / "wrong"
+    _boosters(wrong, ["a", "b", "omni_total", "lm_llr"])
+    (wrong / "contract.json").write_text(contract)
+
+    def stage(slug: str, boosters: Path | None, omni: str | None) -> Path:
+        builder.stage_overlay(slug, None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=boosters, omni=omni)
+        return tmp_path / "shared/kaggle" / slug
+
+    with pytest.raises(ValueError, match="not omni's"):
+        stage("bad-s2o", wrong, good)
+    with pytest.raises(ValueError, match="go together"):
+        stage("half-s2o", wrong, None)
+    s2o = tmp_path / "s2o"
+    _boosters(s2o, ["a", "b", *sorted(builder.S2O_FEATURES)])
+    (s2o / "contract.json").write_text(json.dumps({"receipt": {"config": {"omni_checkpoint": ["runs/omni/gone.pt"]}}}))
+    with pytest.raises(ValueError, match="names no one omni checkpoint"):
+        stage("stale-s2o", s2o, good)
+    (s2o / "contract.json").write_text(contract)
+    broken = commit("import casmi.omni.missing\n")
+    with pytest.raises(ValueError, match="does not import"):
+        stage("broken-s2o", s2o, broken)
+    (archive / "src/casmi/submit.py").write_text("another frozen submit")
+    with pytest.raises(ValueError, match="not the one the S2o patch was cut from"):
+        stage("other-s2o", s2o, good)
+    (archive / "src/casmi/submit.py").write_text("frozen submit.py")
+
+    out = stage("s2o-w1", s2o, good[:7])
+    assert (out / "src/casmi/submit.py").read_text() == "patched submit"
+    assert (out / "src/casmi/rank.py").read_text() == "patched rank"
+    assert (out / "src/casmi/other.py").read_text() == "frozen other.py"
+    for i in range(5):
+        assert (out / f"data/models/ranker_s2/fold{i}.txt").read_bytes() == (s2o / f"fold{i}.txt").read_bytes()
+    release = out / "data/models/omni"
+    assert (release / "src/casmi/omni/serve.py").read_text() == "READ = True\n"
+    assert (release / "ema.pt").read_bytes() == b"weights"
+    assert (out / "data/models/ranker_s2/contract.json").read_text() == contract
+    omni = {"commit": good, "src": "src", "ckpt": "ema.pt", "precision": "fp16"}
+    assert json.loads((release / "omni.json").read_text()) == omni
+    header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
+    assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni
+    assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
+    assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
+
+
+FAKE_RUNNER = '''
+import argparse, json, sys
+from pathlib import Path
+p = argparse.ArgumentParser()
+p.add_argument("--spec", type=Path); p.add_argument("--bench-src", type=Path); p.add_argument("--preflight", action="store_true")
+a = p.parse_args()
+import precision_metrics, omni_labelled_precision  # the runner's neighbours
+assert (a.bench_src / "scripts/bench/refit_inverse_scores.py").is_file()
+cfg = json.loads(a.spec.read_text())
+print(json.dumps({k: {f: str((a.spec.parent / v).resolve(strict=True)) for f, v in arm.items()} for k, arm in cfg.items()}))
+'''
+
+
+def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_to_its_manifest(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def write(rel: str, text: str) -> Path:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    git("init", "-q")
+    write("scripts/serving_parity/t4_qualification.py", FAKE_RUNNER)
+    write("scripts/serving_parity/precision_metrics.py", "")
+    write("scripts/serving_parity/omni_labelled_precision.py", "")
+    write("scripts/serving_parity/unrelated.py", "")
+    write("scripts/bench/refit_inverse_scores.py", "PACK = 1\n")
+    write("src/casmi/omni/evaluate.py", "READ = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "runner, bench and omni")
+    commit = git("rev-parse", "HEAD")
+    write("src/casmi/omni/evaluate.py", "READ = 2\n")  # the live tree moves on; the pin keeps the committed one
+    git("commit", "-qam", "omni moves on")
+
+    work = tmp_path / "work"
+    omni = work / "omni-archive/src"
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 1\n")
+    write("work/omni-archive/src/casmi/omni/__pycache__/evaluate.pyc", "bytecode")
+    write("work/runtime/src/casmi/inverse/score.py", "SCORE = 1\n")
+    (work / "runtime/data").symlink_to(tmp_path / "scripts", target_is_directory=True)  # a reader's tree's data/
+    write("work/inverse-pack/blocks/000000.pt", "block")
+    write("work/inverse-pack/manifest.json", "{}")
+    write("work/spectra/meta.parquet", "meta")
+    for name in ("best.pt", "ema_128.pt", "ema_512.pt", "ref.parquet", "ref128.parquet", "ref512.parquet"):
+        write(f"work/{name}", name)
+    write("work/graphs/packed/rows.bin", "shared graphs")
+    for panel in ("p128", "p512"):
+        (work / panel).mkdir()
+        (work / panel / "packed").symlink_to(work / "graphs/packed", target_is_directory=True)  # a farm of links
+        write(f"work/{panel}/spectra/mz.npy", panel)
+    arms = {"inverse": {"src": "runtime/src", "pack": "inverse-pack", "checkpoint": "best.pt", "spectra": "spectra",
+                        "reference": "ref.parquet"},
+            "omni128": {"src": str(omni), "pack": "p128", "checkpoint": "ema_128.pt", "reference": "ref128.parquet"},
+            "omni512": {"src": str(omni), "pack": "p512", "checkpoint": "ema_512.pt", "reference": "ref512.parquet"}}
+    spec = work / "spec.json"
+
+    def stage(slug: str, cfg: dict, pins: dict[str, str]) -> Path:
+        spec.write_text(json.dumps(cfg))
+        builder.stage_qualification(slug, spec, commit, commit[:8], pins, data_root=tmp_path / "shared")
+        return tmp_path / "shared/kaggle" / slug
+
+    pins = {"omni128": commit, "omni512": commit[:10]}
+    with pytest.raises(ValueError, match="needs"):
+        stage("missing", {**arms, "omni512": {k: v for k, v in arms["omni512"].items() if k != "reference"}}, pins)
+    # An omni reference must be a read at T4 precision or finer, as its receipt beside it declares.
+    with pytest.raises(ValueError, match="omni128's reference .* declares precision None"):
+        stage("no_receipt", arms, pins)
+    write("work/ref128.json", json.dumps({"precision": "bfloat16"}))
+    write("work/ref512.json", json.dumps({"precision": "float32"}))
+    with pytest.raises(ValueError, match="declares precision 'bfloat16'"):
+        stage("bf16", arms, pins)
+    write("work/ref128.json", json.dumps({"precision": "float32"}))
+    with pytest.raises(ValueError, match="share one reference"):
+        stage("shared_ref", {**arms, "omni512": {**arms["omni512"], "reference": "ref128.parquet"}}, pins)
+    with pytest.raises(ValueError, match="pinned differently"):
+        stage("split", arms, {"omni128": commit})
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 2\n")
+    with pytest.raises(ValueError, match="is not src at"):
+        stage("drifted", arms, pins)
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 1\n")
+
+    out = stage("qual", arms, pins)
+    manifest = json.loads((out / builder.QUALIFICATION).read_text())
+    assert manifest["omni128"]["src"] == manifest["omni512"]["src"]  # one copy of a shared source
+    assert len(list((out / "sources").iterdir())) == 2
+    assert (out / manifest["omni128"]["src"] / "casmi/omni/evaluate.py").read_text() == "READ = 1\n"
+    assert not list((out / "sources").rglob("__pycache__"))
+    inverse_root = (out / manifest["inverse"]["src"]).parent
+    assert sorted(p.name for p in inverse_root.iterdir()) == ["src"]  # not the reader tree's data/
+    for arm, fields in manifest.items():
+        for field, rel in fields.items():
+            assert not Path(rel).is_absolute() and (out / rel).exists()
+    assert (out / manifest["omni512"]["pack"] / "packed/rows.bin").read_text() == "shared graphs"
+    assert (out / manifest["inverse"]["checkpoint"]).read_text() == "best.pt"
+    assert sorted(p.name for p in out.glob("*.py")) == sorted(builder.QUALIFICATION_RUNNER)
+    assert (out / "bench/scripts/bench/refit_inverse_scores.py").read_text() == "PACK = 1\n"
+    provenance = json.loads((out / "casmi-t4-provenance.json").read_text())
+    assert provenance["runner"] == provenance["bench"] == commit
+    assert {v["commit"] for v in provenance["sources"].values()} == {commit, None}
+    assert builder.RELEASE in {p.name for p in out.iterdir()}
+
+    git("rm", "-q", "scripts/serving_parity/precision_metrics.py")
+    write("scripts/serving_parity/precision_metrics.py", "raise SystemExit('the preflight fails')\n")
+    git("add", "-A")
+    git("commit", "-qm", "a runner that fails")
+    with pytest.raises(ValueError, match="fails its preflight"):
+        builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")
