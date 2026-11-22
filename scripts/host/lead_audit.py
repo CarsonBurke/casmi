@@ -127,7 +127,11 @@ def admission() -> None:
     except (OSError, ValueError):
         print("cpujob ledger unreadable")
         return
-    now, running, waiting = time.time(), state.get("running", {}), state.get("waiting", {})
+    # As cpujob reads it, without the dead (a cpujob killed while it waited, or a job ended under one killed), but
+    # read-only: an audit doesn't take the ledger's lock or rewrite it.
+    now = time.time()
+    running, waiting = ({t: j for t, j in state.get(k, {}).items() if cpujob.admission.held(j)}
+                        for k in ("running", "waiting"))
     rows = []
     for j in running.values():
         use = cpujob.resident(j)
@@ -153,7 +157,8 @@ def admission() -> None:
               f"{'?' if use is None else f'{use:.2f}'} GB resident now{peak}, "
               f"{mins:4.0f} min{' since queued' if 'started' not in j else ''}{flag}")
     print(f"  resident {sum(u or 0.0 for _, u, _ in rows):.1f} GB of {sum(c for _, _, c in rows):.1f} charged")
-    for _, j in sorted(waiting.items()):  # tickets count up: oldest first, the order they are admitted in
+    for _, j in sorted(waiting.items()):  # zero-padded tickets count up: oldest first, the head of the queue
+        # (admitted first unless a younger job backfills room the head can't use)
         minutes = "" if j.get("minutes") is None else f", --minutes {j['minutes']:g}"
         old = "" if j.get("rule") == cpujob.RULE else ", old cpujob"
         print(f"  {j['name']:<32} wait  {j['mem']:5.1f} GB declared, {j['threads']} threads{minutes}, pid {j['pid']}, "
