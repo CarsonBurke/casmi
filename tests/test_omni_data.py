@@ -468,6 +468,42 @@ def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch
         coll[int(plan.comb_bucket[s])](plan.nll.batch(s), plan.rank.batch(s), step=s)  # raises past any capacity
 
 
+def test_a_pinned_plan_keeps_its_steps_in_the_pinned_shapes(kg, tmp_path):
+    """`--pin-shapes`: the group plan's steps are packed as without the pin (same digests), then each goes to the
+    smallest pinned shape holding its chunks and rows, and collates there; every other capacity grows to the pin's.
+    A pin any step overflows raises instead of truncating."""
+    import json
+
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    kw = dict(rank_pairs=15_000, unit_epochs=2.0, query=True, read_layout="query", members=3)
+    own = odata.build_plan(group_cfg(**kw), g, ct, lists)
+    # The union of a bigger sibling's shapes: one more molecule class, every bucket's rows and chunks grown.
+    grown = tuple(dataclasses.replace(sh, mols=sh.mols + 64, rows=sh.rows + 8, atoms=(sh.rows + 8) * sh.row_len,
+                                      codes=(sh.rows + 8) * sh.row_len**2, chunks=sh.chunks + 32,
+                                      frags=(sh.chunks + 32) * sh.chunk_len) for sh in own.comb_shapes)
+    path = tmp_path / "pin.json"
+    path.write_text(json.dumps({"comb_shapes": [dataclasses.asdict(sh) for sh in grown]}))
+    plan = odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+    assert plan.rank.digest() == own.rank.digest() and plan.nll.digest() == own.nll.digest()
+    assert plan.comb_shapes == grown and plan.info["comb"]["pinned"] == str(path)
+    # Each pinned bucket holds its own bucket's steps, so a step lands there or in a smaller one that also holds it.
+    assert (plan.comb_bucket <= own.comb_bucket).all()
+    raw = np.diff(ps.off).astype(np.int32)
+    coll = [OmniCollator(store, ps, sh, g, lists, raw_peaks=raw) for sh in plan.comb_shapes]
+    for s in range(len(plan.rank.ends)):
+        coll[int(plan.comb_bucket[s])](plan.nll.batch(s), plan.rank.batch(s), step=s)  # raises past any capacity
+    small = [dataclasses.asdict(dataclasses.replace(sh, mols=sh.mols - 64)) for sh in own.comb_shapes]
+    path.write_text(json.dumps(small))
+    with pytest.raises(ValueError, match="mols"):
+        odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+    top = own.comb_shapes[-1]  # every capacity but chunks the plan's largest: steps overflow on chunks alone
+    tight = [dataclasses.asdict(dataclasses.replace(top, chunks=1, frags=top.chunk_len))]
+    path.write_text(json.dumps(tight))
+    with pytest.raises(ValueError, match="steps need up to"):
+        odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+
+
 def test_query_slots_keep_each_query_contiguous_and_point_at_its_spectra(kg):
     _, store, ps, g, _, _ = kg
     nll = (a(0, 1, 3), a(0, 2, 4, 6), a(0, 1, 3, 4, 3, 5))  # rows 0, 1, 3; row 3 shares spectrum 3 with row 1
