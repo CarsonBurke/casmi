@@ -149,3 +149,44 @@ resampled):
 Decision (lead): if |AUC - .5| for e180 membership or origin is at least twice that for np's truth against decoys,
 u is the shortcut's axis. The fix to test is then projecting u out of z_mol, or penalising it, before the token-free
 retrain. If truth separates as well as membership or origin, u carries real evidence and projection would cost it.
+
+#### 2026-11-22 · counterfactual result (mlq 22968; `token_sides/counterfactual/counterfactual.json`)
+
+Parity holds: none against stored timstof 0.052 max abs, full against stored qtof 0.071 (limit 0.25), RR gaps
+.0001 / .0006. np RR@25: none .065, full .202.
+
+| share of np's qtof - timstof RR gain | prediction | result [CI90, families] |
+|---|---|---|
+| u_other (e180 and pub's mean shift, no np input) | .45 [.15, .80] | 1.00 [.93, 1.08] |
+| u_np | .65 [.35, .90] | .96 [.89, 1.04] |
+| u_e180 at np's statistics | - | 1.04 [.96, 1.12] |
+| statistics map | .50 [.20, .85] | .99 [.92, 1.08] |
+
+**Decision (as registered): S.** One constant vector, estimated without any np spectrum, recovers all of np's gain.
+The statistics map recovers it too only because it is almost that constant (token_shift: +.05 beyond it). The gain
+does not depend on the spectrum. So the token-free retrain (S1) is the fix, not calibration. My predictions were well
+below the result: I gave the common part far too little weight.
+
+#### 2026-11-22 · axis result (mlq 22971; `token_sides/axis/axis.json`)
+
+a(c) = scale * <z_mol(c), u> (scale 55.0; SD 2.9 score units, against about 10 for the score). It is one axis
+whichever u: pairwise correlations of the four are .994-.999. AUC, high = lifted by qtof, u_other (the others are
+within .01):
+
+| read | prediction | result: pooled / within query [CI90] |
+|---|---|---|
+| e180 training structure (member) | .20 / .30 | .08 / .14 [.13, .15]; within np .05, pub .05, e180 .18 |
+| corpus against catalogue | .35 / .40 | .44 / .54 [.52, .56]; within np .63, pub .63, e180 .39 |
+| truth against decoys, np | .60 | .67 / .75 [.73, .78] |
+| truth against decoys, pub | .55 | .63 / .69 [.67, .72] |
+| truth against decoys, e180 | .30 | .20 / .19 [.18, .20] |
+| reference: the timstof score's own truth AUC, np | .85 [.75, .92] | .62 / .74 [.72, .76]: just below |
+
+**Lead's rule: not met.** Membership's |AUC - .5| within query is .36 (np's own .45), against np truth's .25: a ratio
+of 1.4 (1.8 within np), under 2. Origin barely separates (.04). So u is a membership axis, "is this an Enveda-180
+training structure", and it also carries truth evidence: on np and pub, where truths are never e180 training
+structures, it alone ranks the truth at .75 / .69, as well as the whole timstof score does on np (.74). On e180's
+own queries, whose truths are training structures, it ranks them at .19. Projecting u out of z_mol would remove np's
+gain along with the shortcut, so it is not the fix to test. The finding to carry forward: the qtof gain on np is
+largely "demote structures the model trained on". That prior is valid exactly as far as test truths are novel, and
+e180's own-pool score under timstof (truth AUC .976) leans on memorised membership.
