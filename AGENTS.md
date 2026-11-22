@@ -79,7 +79,7 @@ problem, not a style problem.
 - The user works on this machine, and about 15 lines share it. Judging the load line by line froze the desktop
   (2026-11-21, memory stalls and swap), so admission is shared. Any CPU job above about 1 GB or 1 CPU-minute runs
   through `scripts/host/cpujob --mem <peak+margin> --threads <n> --name <line-what> -- cmd`. That includes test runs
-  beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 16 threads, oldest
+  beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
   first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
   peak against the declaration. GPU work goes through mlq. mlq jobs are capped at 20 GB host memory in total,
   so a GPU job's host side is held to the same standard. Never start work outside these two queues to get round a

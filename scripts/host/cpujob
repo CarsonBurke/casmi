@@ -7,10 +7,11 @@ Why: about fifteen lines share this host, and each judging the load for itself o
 desktop froze (2026-11-21: agents.slice fully stalled on memory for 60% of five minutes, with swap in use). So a job declares its
 peak memory and threads, and waits until the casmi budget has room for both, oldest waiter first. Then it runs
 in `agents-casmi.slice` (`~/.config/systemd/user/agents-casmi.slice`, a kernel cap on the project as a whole) as
-its own scope, capped at the declared memory with no swap, at nice 19 and idle IO. At exit it prints its measured
-peak beside the declaration. A declaration far above the peak wastes the budget; a peak at the cap is a kill.
+its own scope, capped at the declared memory with no swap, at nice 19 and idle IO. At exit it prints its peak anon
+memory (the job's own) and its peak with page cache (what the cap counts; cache is reclaimed before a kill) beside
+the declaration. A declaration far above the peak wastes the budget; a peak at the cap is a kill.
 
-Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 16), shared through a ledger in
+Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 24; the slice's 16-core quota is what bounds CPU, so threads only guard against oversubscribing it badly), shared through a ledger in
 $XDG_RUNTIME_DIR. A job is also held while MemAvailable would drop below CASMI_DESKTOP_RESERVE (GB, default 10) after
 its admission. GPU work goes through mlq, not this. Stdlib only, so it starts in milliseconds.
 """
@@ -113,13 +114,16 @@ def release(ticket: str) -> None:
 
 
 def watch_peak(unit: str, stop: threading.Event, out: list) -> None:
-    """The scope's memory.peak, read until it exits (its cgroup goes with it)."""
+    """The scope's memory.peak (anon plus page cache, what the cap counts) and its peak anon (the job's own memory,
+    sampled from memory.stat each second), read until it exits (its cgroup goes with it)."""
     base = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
-    path = base / "agents.slice" / SLICE / f"{unit}.scope" / "memory.peak"
+    scope = base / "agents.slice" / SLICE / f"{unit}.scope"
     while not stop.wait(1.0):
         try:
-            out[0] = max(out[0], int(path.read_text()))
-        except (FileNotFoundError, ValueError, OSError):
+            out[0] = max(out[0], int((scope / "memory.peak").read_text()))
+            stat = dict(line.split() for line in (scope / "memory.stat").read_text().splitlines())
+            out[1] = max(out[1], int(stat["anon"]))
+        except (FileNotFoundError, ValueError, KeyError, OSError):
             pass
 
 
@@ -137,9 +141,9 @@ def main() -> int:
     job = {"pid": os.getpid(), "mem": a.mem, "threads": a.threads, "name": name, "cwd": os.getcwd(),
            "since": time.time()}
     ticket = admit(job, float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
-                   int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 16)), float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)))
+                   int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24)), float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)))
     unit = f"cpujob-{name}-{secrets.token_hex(3)}"
-    peak, stop = [0], threading.Event()
+    peak, stop = [0, 0], threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, stop, peak), daemon=True)
     env = {**os.environ, "CASMI_THREADS": str(a.threads)}
     t0 = time.monotonic()
@@ -151,7 +155,8 @@ def main() -> int:
     finally:
         stop.set()
         release(ticket)
-    print(f"cpujob: {name} exit {rc}, {time.monotonic() - t0:.0f} s wall, peak {peak[0] / 2**30:.2f} GB of {a.mem:g} declared",
+    print(f"cpujob: {name} exit {rc}, {time.monotonic() - t0:.0f} s wall, peak anon {peak[1] / 2**30:.2f} GB, "
+          f"with page cache {peak[0] / 2**30:.2f} GB, of {a.mem:g} declared (1 s sampling)",
           file=sys.stderr, flush=True)
     return rc
 
