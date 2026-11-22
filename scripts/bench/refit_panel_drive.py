@@ -13,14 +13,14 @@ from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 from scripts.bench.refit_evidence_run import (
+    FORWARD_JOB,
     FORWARD_SCORE,
-    GPU_PARALLEL,
-    REFIT_PRIORITY,
     ROOT,
     follow,
     read_part,
     scoped,
     stage,
+    submission,
 )
 
 
@@ -124,7 +124,6 @@ def forward(a, work: Path) -> None:
     staged = json.loads(packed.read_text())["native"]
     forecast = {"stage2": round(45 + 1.55 * staged["blocks"]),
                 "readout": round(45 + 80e-6 * staged["packed_acquisitions"])}
-    uid = os.getuid()
     origins = receipt.file_digest(a.rankers / "forward-scores/manifest.json")["sha256"]
     shortlist = receipt.file_digest(work / "shortlist/complete.json")["sha256"]
     for phase, limit in forecast.items():
@@ -141,10 +140,7 @@ def forward(a, work: Path) -> None:
             job = json.loads(booked.read_text())["job"]
         else:
             label = f"casmi-bench-clean-{a.arm}-{a.start:05d}-{phase}"
-            call = ["mlq", "--idempotency-key", f"{label}-{shortlist[:16]}-{origins[:16]}", "submit", "--json",
-                    "--name", label, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(GPU_PARALLEL), "--cwd", str(ROOT),
-                    "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-                    "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
+            call = submission(f"{label}-{shortlist[:16]}-{origins[:16]}", label, limit, command, **FORWARD_JOB)
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             receipt.write(booked, {"job": job, "limit_s": limit})
         if not output.is_file():

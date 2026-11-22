@@ -18,8 +18,6 @@ from scripts.bench.incumbent_drive import lease_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
 REFIT_PRIORITY = 2
-# GPU leases are admitted by gpuscope on declared host memory and VRAM, so mlq's job count is only a backstop.
-GPU_PARALLEL = 8
 LIVE = {"queued", "held", "running"}
 GPUSCOPE = ROOT.parents[1] / "scripts/host/gpuscope"
 # Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
@@ -27,17 +25,28 @@ INVERSE_READ = {"memory_max": "2800M", "vram": 10}
 # Forward peaks, readout and stage-2 shortlist scoring have no GPU measurement yet: the old 4 GiB scope cap and a VRAM
 # bound above the forward model's batch working set. Their manifests record gpu_peak_bytes; tighten after the first.
 FORWARD_SCORE = {"memory_max": "4G", "vram": 12}
+# What each lease declares to mlq, which admits on measured and declared memory, VRAM and CPU (controlled admission,
+# 2026-11-22). `memory` is the attempt's hard cap over gpuscope's scope, the wrapper and page cache: about 1.3x the
+# peak with page cache. An inverse read peaked at 4.5 GB with page cache (job 23035, at the lead's 7G); forward and
+# training are unmeasured. VRAM is gpuscope's bound, charged in full until a run confirms it.
+INVERSE_READ_JOB = {"memory": "7G", "vram": INVERSE_READ["vram"], "cpus": 2}
+FORWARD_JOB = {"memory": "8G", "vram": FORWARD_SCORE["vram"], "cpus": 2}
+INVERSE_TRAIN_JOB = {"memory": "8G", "vram": 28, "cpus": 4}
 COMPILER = ROOT.parents[1] / "data/tmp/bench_20261120/refit/compiler"
 COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "TRITON_CACHE_DIR": str(COMPILER / "triton"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
-def in_cpujob() -> bool:
-    """Whether this process runs in a `scripts/host/cpujob` scope (under `agents-casmi.slice`). A CPU stage started
-    from one stays in it: a transient scope of its own would sit outside the job's cgroup, uncapped by its declaration
-    and unseen by its measurement (np-rank, 2026-11-22: cpujob measured 0.2 GB of a 13G job)."""
-    return "/agents-casmi.slice/cpujob-" in Path("/proc/self/cgroup").read_text()
+JOB_SCOPES = ("/agents-casmi.slice/cpujob-", "/mlqueue.slice/mlq-")
+
+
+def in_job_scope() -> bool:
+    """Whether this process runs in a job's own scope: a `scripts/host/cpujob` scope or an mlq attempt's. A CPU stage
+    started from one stays in it: a transient scope of its own would sit outside the job's cgroup, uncapped by its
+    declaration and unseen by its measurement (np-rank, 2026-11-22: cpujob measured 0.2 GB of a 13G job)."""
+    cgroup = Path("/proc/self/cgroup").read_text()
+    return any(scope in cgroup for scope in JOB_SCOPES)
 
 
 def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
@@ -50,7 +59,7 @@ def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
         if memory_max is None or vram is None:
             raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
         scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
-    elif in_cpujob():
+    elif in_job_scope():
         scope = []  # the job's own scope caps and measures the stage; its declaration covers the largest stage
     else:
         scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
@@ -68,6 +77,16 @@ def stage(command: list[str], out: Path) -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
 
+def submission(key: str, name: str, limit_s: int, command: list, *, memory: str, vram: int, cpus: int,
+               priority: int = REFIT_PRIORITY) -> list[str]:
+    """The `mlq submit` argv of a refit GPU lease. No job-count cap: mlq sizes concurrency from the declarations."""
+    uid = os.getuid()
+    return ["mlq", "--idempotency-key", key, "submit", "--json", "--name", name, "--priority", str(priority),
+            "--memory", memory, "--vram", f"{vram}G", "--cpus", str(cpus), "--cwd", str(ROOT),
+            "--time-limit", f"{limit_s}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *map(str, command)]
+
+
 def follow(job: int) -> subprocess.CompletedProcess:
     """`mlq follow` until the job is terminal. A daemon restart ends a subscription with an error while the job lives
     on, so an exit is believed only once `mlq show` reports a terminal state."""
@@ -81,7 +100,7 @@ def follow(job: int) -> subprocess.CompletedProcess:
 
 def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path,
               spectra: Path | None = None, label: str | None = None, *,
-              prepared_fit: Path | None = None, max_parallel_runs: int = GPU_PARALLEL,
+              prepared_fit: Path | None = None,
               priority: int = REFIT_PRIORITY) -> dict:
     record = root / "leases" / f"{idx:04d}.json"
     if (out / "manifest.json").exists() and not record.exists():
@@ -105,18 +124,12 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
             raise ValueError("inverse lease was bound to a different scoring runtime")
         job = saved["job"]
     else:
-        uid = os.getuid()
         job_name = f"casmi-bench-clean-{label or root.name}-inv-{idx:04d}"
         plan_id = receipt.file_digest(root / "plan/manifest.json")["sha256"]
         key = f"{job_name}-{plan_id[:16]}-{checkpoint_id['sha256'][:16]}"
         if runtime is not None:
             key += f"-{runtime['sha256'][:16]}"
-        made = subprocess.check_output([
-            "mlq", "--idempotency-key", key, "submit", "--json",
-            "--name", job_name, "--priority", str(priority), "--max-parallel-runs", str(max_parallel_runs), "--cwd", str(ROOT),
-            "--time-limit", f"{bound}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-            "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
-        ], text=True)
+        made = subprocess.check_output(submission(key, job_name, bound, command, priority=priority, **INVERSE_READ_JOB), text=True)
         job = int(json.loads(made)["id"])
         receipt.write(record, {"part": part, "job": job, "limit_s": bound, "runtime": runtime})
     completed = out / "manifest.json"

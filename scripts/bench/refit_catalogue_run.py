@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +20,14 @@ from scripts.bench.refit_catalogue_inverse import (
     strict_regime,
     terminal_fit,
 )
-from scripts.bench.refit_evidence_run import INVERSE_READ, REFIT_PRIORITY, ROOT, follow, scoped, stage
+from scripts.bench.refit_evidence_run import (
+    INVERSE_READ,
+    INVERSE_READ_JOB,
+    follow,
+    scoped,
+    stage,
+    submission,
+)
 from scripts.bench.refit_reference import checked
 
 
@@ -149,13 +155,8 @@ def driver(a) -> None:
                 raise ValueError("the catalogue lease belongs to another prepared read")
             job = scheduled["job"]
         else:
-            uid = os.getuid()
             key = f"{name}-{plan_id['sha256'][:12]}-{checkpoint['sha256'][:12]}-{runtime['sha256'][:12]}-{int(pinned)}"
-            request = ["mlq", "--idempotency-key", key,
-                       "submit", "--json", "--name", name, "--priority", str(REFIT_PRIORITY),
-                       "--max-parallel-runs", "1", "--cwd", str(ROOT), "--time-limit", f"{limit}s",
-                       "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-                       "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *cmd]
+            request = submission(key, name, limit, cmd, **INVERSE_READ_JOB)
             job = int(json.loads(subprocess.check_output(request, text=True))["id"])
             scheduled = {"job": job, "bindings": bindings, "pair_count": cells, "time_limit_s": limit,
                          "estimated_s": estimate}
