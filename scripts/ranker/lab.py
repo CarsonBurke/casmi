@@ -19,6 +19,7 @@ Stages (CPU stages through scripts/host/cpujob, at most 8 threads; GPU fits thro
     python scripts/ranker/lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--replace]]  # a component's matrices
     python scripts/ranker/lab.py variant NAME --extra P [--parent V]  # additive: its own columns only, on the base or V
     python scripts/ranker/lab.py restack NAME... [--parent V]  # store an existing additive variant as its own columns
+    python scripts/ranker/lab.py bin ARM [ARM...]  # a GPU arm's binned sets, on the CPU, outside its lease
     python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder (ARM:VARIANT)
     python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
     python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
@@ -919,8 +920,20 @@ def fit(name: str) -> None:
     print(json.dumps(rec, default=str), flush=True)
 
 
-def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
-    """LightGBM boosters per fold (saved as fold<f>.txt) and their out-of-fold scores at every rung of `ladder`."""
+def bin_sets(name: str) -> None:
+    """A LightGBM arm's binned sets, built on the CPU (under cpujob) ahead of its GPU fit."""
+    arm = arm_of(name)
+    assert arm.learner != "set", f"{name}: the set ranker reads no binned sets"
+    with usage.Scope(whole=True) as scope:
+        fit_gbdt(name, training(arm), LAB / "arms" / name, [], time.time(), bin_only=True)
+    print(json.dumps({"arm": name, "binned": True, "usage": scope.report()}, default=str), flush=True)
+
+
+def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
+             bin_only: bool = False) -> tuple[np.ndarray, dict]:
+    """LightGBM boosters per fold (saved as fold<f>.txt) and their out-of-fold scores at every rung of `ladder`. With
+    `bin_only`, only each fold's binned set (`binned`), built on the CPU: `lab.py bin`, so a GPU fit's lease only
+    loads them."""
     import lightgbm as lgb
 
     arm, names = t.arm, t.names
@@ -954,6 +967,8 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) ->
         assert (np.diff(qids) >= 0).all()
         path = binned(prep_sha, tr, ag, arm.features, view_names, params)
         if not path.exists():  # binned on the CPU whatever the learner: one set per fold for every device
+            if arm.device == "cuda" and not bin_only:
+                print(f"{name}: fold {f} binned inside the GPU lease (run `lab.py bin {name}` first)", flush=True)
             x = feature_view(np.concatenate([X_train[tr], X_aug[ag]]), names, arm.features)[0]
             cpu = {k: v for k, v in params.items() if k != "device_type"}
             ds = rank._dataset(x, view_names, label, qids, weight, cpu | constraints(view_names, arm.constrain))
@@ -962,6 +977,8 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) ->
             ds.save_binary(str(tmp))
             tmp.rename(path)
             del ds, x
+        if bin_only:
+            return None, None
         # Every arm trains on the loaded binary: on the CPU it equals the in-memory set bit for bit (ABLATIONS,
         # make-fast); on CUDA a fresh in-memory set and its reload diverge (.11 at 50 rounds against 1e-5 run to
         # run, prof/profile_cuda.json), so one path for all.
@@ -970,6 +987,11 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) ->
         ds.set_weight(weight)  # the binning never reads the weights (bit-identical: ABLATIONS, make-fast)
         meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
         return ds, meta
+
+    if bin_only:
+        for f in range(FOLDS):
+            dataset(f)
+        return None, {}
 
     def booster(f: int):
         ds, meta = dataset(f)
@@ -1417,7 +1439,7 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str |
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "variant", "restack", "fit", "plan", "read", "curve"))
+    ap.add_argument("stage", choices=("prep", "variant", "restack", "bin", "fit", "plan", "read", "curve"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
@@ -1448,6 +1470,9 @@ def main() -> None:
     elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
         for name in args.arms:
             restack(name, args.parent)
+    elif args.stage == "bin":  # lab.py bin ARM...: a GPU arm's binned sets, on the CPU, before its fit's lease
+        for a in args.arms:
+            bin_sets(a)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)

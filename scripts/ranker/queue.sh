@@ -8,8 +8,8 @@
 #   margin; cpujob prints the measured peak beside them.
 # - A GPU arm (`lab.py plan` says cuda: LightGBM's CUDA learner, or the set ranker) is an mlq job (mlqd.service carries the kernel cap):
 #   its --time-limit is four times `lab.py plan`'s predicted wall (a hang guard); mlq admits it to the GPU beside up
-#   to two other jobs (--max-parallel-runs 3: a fit takes 2-3 GB of the card), at priority 2 (lead: 3 is for jobs
-#   that gate something).
+#   to five other jobs (--max-parallel-runs 6: a fit takes 2-3 GB of the card's 32 and 1.2-3 GB host anon, and cannot
+#   fill the card alone), at priority 2 (lead: 3 is for jobs a decision waits on).
 # - Jobs run one at a time: the driver waits for each to end. One driver at a time.
 # Jobs come from a queue file (one per line, re-read before every job, so it can be reordered while one runs), or
 # from the arguments.
@@ -46,7 +46,9 @@ run() {
     # The fit gets a scope of its own, so its casmi.usage record is its alone, in mlq-jobs.slice, which caps every GPU
     # job's host side together (a scope naming no slice leaves mlqd.service for the uncapped app.slice). MemoryHigh at
     # 80% of the cap reclaims the matrices' page cache first. The cap: the set ranker's 3.5 GB anon plus margin.
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 3 --time-limit "$((4 * wall))s" \
+    # The CPU work goes outside the lease: the arm's binned sets are built under cpujob first (the set ranker has none).
+    [[ $1 == n-* ]] || cpu "bin-$1" 4G 4 bin "$1" > "$LOGS/$1.bin.log" 2>&1 || { echo "$1: bin failed"; return; }
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 6 --time-limit "$((4 * wall))s" \
       --env "XDG_RUNTIME_DIR=/run/user/$(id -u)" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" -- \
       systemd-run --user --scope --quiet --slice=mlq-jobs.slice -p MemoryMax=5G -p MemoryHigh=4096M \
       -p MemorySwapMax=0 -- \
