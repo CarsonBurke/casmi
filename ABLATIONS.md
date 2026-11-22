@@ -30499,8 +30499,14 @@ four domains) was cancelled before it started and resubmitted with five.
     That is instrument and processing, not chemistry: np's dev spectra are timsTOF too.
 - **Component for the integration harness** (`token_component.py`;
   `data/tmp/kaggle_20261122/components/token/score.parquet`, 1,371,319 rows in S2o-nbL's order):
-  - Columns: inv_mean/inv_max under qtof, under unknown, and "rep" (qtof where the query's spectra are timsTOF, own
-    elsewhere: what the kernel would serve if it conditioned timsTOF as qtof).
+  - Columns: the six stage-2 inverse scores ({inv,xe,joint}_{mean,max}, all from the one v3_frag pass) under qtof, under
+    unknown, as "rep" (qtof where the query's spectra are timsTOF, own elsewhere: what the kernel would serve if it
+    conditioned timsTOF as qtof) and as "pubts" (timstof for the 1,499 pub queries, own elsewhere: pub chemistry as
+    the board serves timsTOF spectra). First delivered with inv_* only; xe_*/joint_* and pubts added at omni-full's
+    request (a3a9453b).
+  - rep's and pubts' own rows are the stored stage-2 columns, so unswapped queries are bit-identical to stage 2's fit
+    (checked: rep equals stored on all pub rows, 54.4%; pubts on all others, 45.6%). The rescore's own differs from
+    the stored by float noise: median |diff| .001-.003, max .07-.10, against sds of 7-17 (ed2d57fd).
   - 1,250 queries are timsTOF: all of e180 and np. 174 pub queries mix orbitrap, qtof and itft spectra and stay own.
     No query mixes timsTOF with another domain.
   - Strict as the stored inv_* are: v3_frag is trained on the training split and reads no reference, so the score
