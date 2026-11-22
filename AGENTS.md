@@ -94,8 +94,9 @@ problem, not a style problem.
   its declarations fit in 18 GiB host and 30 GiB VRAM beside the running GPU jobs (each at the larger of its
   declaration and its measured use, plus whatever else the slice and the card hold), oldest first with the same
   bounded backfill; a job that can't fit beside the display's VRAM runs alone. The wait does not eat `--time-limit`
-  (gpuscope raises the attempt's limit by it). So `--max-parallel-runs` is only a backstop: declare 4, and 1 only for
-  an exclusive timed window. `scripts/chain_sf/rss.py` prints each job's peaks against its declarations; declare from
+  (gpuscope raises the attempt's limit by it). The wait happens inside an mlq lease, so a low `--max-parallel-runs`
+  lets waiting jobs hold every lease while the card idles: declare 8, and 1 only for an exclusive timed window. A job
+  that is mostly CPU work runs under cpujob, not on a GPU lease. `scripts/chain_sf/rss.py` prints each job's peaks against its declarations; declare from
   them, since an over-declaration idles the card and an under-declaration spends room promised to other jobs. Never
   start work outside these two queues to get round a wait. The wait is the host telling you the work is too big or
   too many; make the job leaner.
