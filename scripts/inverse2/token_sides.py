@@ -31,9 +31,10 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 import polars as pl
+import scipy.sparse as sp
 
 from casmi import usage
-from casmi.chem import morgan_fingerprints
+from casmi.chem import MORGAN_BITS, morgan_cache, pack_morgan
 from casmi.studies.prior import FOLDS, fold_of
 
 D = Path("/home/marvin/Documents/repositories/casmi/data")
@@ -45,8 +46,25 @@ N_NEG, CHUNK, BOOT = 80_000, 100_000, 1000
 rng = np.random.default_rng(0)
 
 
-def bits(smiles: list[str]) -> np.ndarray:
-    return np.unpackbits(morgan_fingerprints(smiles, 8).view(np.uint8), axis=1)
+class Morgan:
+    """Morgan bits of every structure the read touches, read once from the shared cache (AGENTS.md: once per
+    structure): CSR rows for LightGBM, packed rows for Tanimoto."""
+
+    def __init__(self, smiles: pl.Series):
+        cache = morgan_cache()
+        self.rows = cache.rows(smiles, 8)  # aligned with `smiles`
+        self.idx, _, self.off = cache.arrays()
+
+    def csr(self, rows: np.ndarray) -> sp.csr_matrix:
+        starts, lens = self.off[rows], self.off[rows + 1] - self.off[rows]
+        indptr = np.concatenate([[0], np.cumsum(lens)])
+        pos = np.arange(int(indptr[-1]), dtype=np.int64) + np.repeat(starts - indptr[:-1], lens)
+        indices = np.asarray(self.idx[pos], np.int32)
+        return sp.csr_matrix((np.ones(len(indices), np.float32), indices, indptr), shape=(len(rows), MORGAN_BITS))
+
+    def packed(self, rows: np.ndarray) -> np.ndarray:
+        # pack_morgan expands to (rows, MORGAN_BITS) bools: chunked, about 200 MB at a time
+        return np.concatenate([pack_morgan(self.idx, self.off, rows[i:i + CHUNK]) for i in range(0, len(rows), CHUNK)])
 
 
 def rr25(frame: pl.DataFrame, score: str) -> pl.DataFrame:
@@ -111,7 +129,10 @@ if __name__ == "__main__":
     formulas = pl.concat([train["formula"], t["formula"]]).unique().sort()
     fold_map = dict(zip(formulas.to_list(), fold_of(np.arange(len(formulas))).tolist()))
     tf = train["formula"].replace_strict(fold_map).to_numpy()
-    X, y = bits(train["smiles"].to_list()), train["e180"].to_numpy().astype(np.int8)
+    cands = t.select("smiles", "formula").unique(maintain_order=True)
+    fp = Morgan(pl.concat([train["smiles"], cands["smiles"]]))
+    train_rows, cand_rows = fp.rows[:train.height], fp.rows[train.height:]
+    X, y = fp.csr(train_rows), train["e180"].to_numpy().astype(np.int8)
     params = {"objective": "binary", "learning_rate": 0.05, "num_leaves": 63, "min_data_in_leaf": 50,
               "feature_fraction": 0.5, "bagging_fraction": 0.8, "bagging_freq": 1, "verbose": -1, "num_threads": 8}
     models, oof = [], np.zeros(len(y))
@@ -123,12 +144,11 @@ if __name__ == "__main__":
     probe = {"positives": pos.height, "negatives": neg.height, "oof_auc": round(float(roc_auc_score(y, oof)), 4)}
     print("probe", probe, flush=True)
     del X
-    cands = t.select("smiles", "formula").unique(maintain_order=True)
     cf = cands["formula"].replace_strict(fold_map).to_numpy()
     logit = np.zeros(cands.height)
     for start in range(0, cands.height, CHUNK):
         sl = slice(start, start + CHUNK)
-        Xc, f = bits(cands["smiles"][sl].to_list()), cf[sl]
+        Xc, f = fp.csr(cand_rows[sl]), cf[sl]
         part = np.zeros(len(f))
         for k in range(FOLDS):
             if (f == k).any():
@@ -145,7 +165,7 @@ if __name__ == "__main__":
     e180_keys = structures.filter(pl.col("mol_id").is_in(pos["mol_id"].implode())).select("mol_id")
     e180_keys = pl.read_parquet(D / "corpus/structures.parquet", columns=["mol_id", "key"]).join(e180_keys, on="mol_id")
     t = t.with_columns(member=pl.col("ik14").is_in(e180_keys["key"].implode()).cast(pl.Float64))
-    fps = morgan_fingerprints(cands["smiles"].to_list(), 8)
+    fps = fp.packed(cand_rows)
     cand_row = t.join(cands.with_row_index("crow"), on=["smiles", "formula"], how="left", maintain_order="left")["crow"]
     truth_row = (t.with_columns(crow=cand_row).filter("is_true").group_by("qid").agg(trow=pl.col("crow").first()))
     t = t.with_columns(crow=cand_row).join(truth_row, on="qid", how="left", maintain_order="left")
