@@ -7,8 +7,12 @@ the control all 250; r1-fk must differ from fk only in the boost, its run direct
      mirrors), the arm trains exactly those of its released structures, and each released structure trains;
   B. no training spectrum is a held structure's held spectrum, or a spectrum of another structure whose metric key
      is a held-out one's (a held C1 structure's other spectra train: C1 by design, as for f844f216);
-  C. no training spectrum of another structure copies a held spectrum: same mode, precursor within 10 ppm and
-     entropy similarity >= MIRROR_SIM (the same measurement deposited under another structure);
+  C. no training spectrum of another structure copies a read spectrum (a query spectrum of the held fold): same
+     mode, precursor within 10 ppm and entropy similarity >= MIRROR_SIM (the same measurement deposited under another
+     structure). Copies of the held structures' other (public) spectra are counted, not failed: they train a held
+     truth's spectrum toward another structure, mostly one of its shortlist rivals (`leak_c_detail.py`, control: 1,556
+     pairs, 0 of a query spectrum, 1,449 a rival). That works against the read, alike in every arm and in f844f216.
+     Removing them would edit training by the held truths, itself a leak;
   D. no row of any negative table whose metric key is one of the 250 truths' (both keys of npchem's hold) or one of
      their shortlist rows' (metric key and ik14, recomputed here from the roster) is unmasked, for training or
      selection;
@@ -108,6 +112,14 @@ if __name__ == "__main__":
     roster250 = roster.filter(pl.col("qid").is_in(qids["qid"].cast(pl.UInt32).implode()))
     assert roster250["qid"].n_unique() == 250
     shortlist_keys = pl.concat([metric_keys(roster250["smiles"].to_list(), 8)["key"].drop_nulls(), roster250["ik14"]])
+    query_spectra = (pl.read_parquet(ROOT / "data/splits/queries.parquet", columns=["key", "spectra"])
+                     .join(pl.read_parquet(FOLDS, columns=["key", "fold"]), on="key"))
+
+    def fold_query_spectra(held: pl.DataFrame) -> np.ndarray:
+        """The spectra a read of these held structures' folds scores: their queries' own."""
+        return (query_spectra.filter(pl.col("fold").is_in(held["fold"].unique().implode()))["spectra"]
+                .explode().to_numpy().astype(np.int64))
+
     report, failures, initials = {}, [], {}
     configs = {arm: json.loads((config_dir / f"{arm}.json").read_text()) for arm in ARMS}
     for k in range(5):
@@ -150,9 +162,12 @@ if __name__ == "__main__":
                             f"same-key structures train")
         # C
         hits = copies(spectra, held_f, train)
-        r["C"] = {"copies": len(hits), "examples": hits[:10]}
-        if hits:
-            failures.append(f"{arm} C: {len(hits)} training spectra copy a held spectrum")
+        read = set(fold_query_spectra(held_fold).tolist())
+        of_read = [h for h in hits if h[0] in read]
+        r["C"] = {"copies_of_read_spectra": len(of_read), "copies_of_other_held_spectra": len(hits) - len(of_read),
+                  "examples": (of_read or hits)[:10]}
+        if of_read:
+            failures.append(f"{arm} C: {len(of_read)} training spectra copy a read (query) spectrum")
         # D
         manifest = json.loads((ROOT / cfg.negative_exclusions).read_text())
         hold = pl.read_parquet(ROOT / "data/e2s/npft/v1/hold.parquet", columns=["key", "metric_key"])

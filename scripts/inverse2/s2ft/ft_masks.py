@@ -1,6 +1,6 @@
 """S2-ft negative masks: f844f216's negative-identity manifest with every row whose metric key is a shortlist
 candidate of one of the 250 np-example queries (S2o-nbL's shortlist; metric keys from the project key store, plus
-the rows' ik14 to be conservative) added to each table's training and selection masks. Splits and tables are
+the rows' ik14 to be conservative), and the 250 truths' own keys, added to each table's training and selection masks. Splits and tables are
 f844f216's, so the manifest contains its initialiser's (casmi.holdout.initialised_binding).
 usage: ft_masks.py OUT_DIR"""
 import json
@@ -26,7 +26,12 @@ if __name__ == "__main__":
     roster = pl.read_parquet(D / "tmp/inverse2_20261121/shortlist/roster.parquet").filter(pl.col("qid").is_in(qids.implode()))
     assert roster["qid"].n_unique() == 250, roster["qid"].n_unique()
     mk = metric_keys(roster["smiles"].to_list(), 4)
-    keys = set(mk["key"].drop_nulls().to_list()) | set(roster["ik14"].to_list())
+    # the 250 truths' own keys too (npchem's folds and hold, both keys): a truth whose shortlist SMILES keys otherwise
+    # would leave its decoy rows unmasked for selection (leak check D found two)
+    hold = pl.read_parquet(D / "e2s/npft/v1/hold.parquet", columns=["key", "metric_key"])
+    truths = pl.read_parquet(D / "e2s/npft/v1/folds.parquet", columns=["metric_key"])["metric_key"]
+    keys = (set(mk["key"].drop_nulls().to_list()) | set(roster["ik14"].to_list()) | set(truths.to_list())
+            | set(hold["key"].to_list()) | set(hold["metric_key"].to_list()))
     print(f"{roster.height} shortlist rows of 250 queries; {mk['key'].null_count()} unkeyable; {len(keys)} keys", flush=True)
     key_series = pl.Series(sorted(keys))
     manifest = json.loads(json.dumps(base))
