@@ -20,7 +20,7 @@ fi
 uid=$(id -u)
 mlq submit --json --name "casmi-inverse2-domain-$domain${CKPT:+-$(basename "$CKPT" .pt)}" --priority 2 --max-parallel-runs 2 --cwd "$WT" \
   --time-limit "$limit" --env XDG_RUNTIME_DIR=/run/user/$uid --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus -- \
-  systemd-run --user --scope --slice=mlq-jobs.slice --property=MemoryMax=4G --property=MemoryHigh=3276M --property=MemorySwapMax=0 \
+  $ROOT/scripts/host/gpuscope --mem 4G -- \
   env PYTHONPATH=$PREP/runtime/src:$ROOT/.worktrees/bench POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
   NUMBA_NUM_THREADS=2 TORCHINDUCTOR_COMPILE_THREADS=2 TORCHINDUCTOR_CACHE_DIR=$CC/inductor TRITON_CACHE_DIR=$CC/triton \
   NUMBA_CACHE_DIR=$CC/numba \
