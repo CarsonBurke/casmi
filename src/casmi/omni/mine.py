@@ -604,9 +604,12 @@ def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Dat
                    on="qid")
              .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
              # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from
-             # several members or spellings keeps its least (owner, product).
-             .sort("group", "ik14", "owner", "product")
-             .unique(["group", "ik14"], keep="first", maintain_order=True).drop("ik14").sort("group", "product"))
+             # several members or spellings keeps its least (owner, product): the minimum of the two packed in one
+             # integer, a hash aggregate (a sort of every route's columns peaked over 8 GB on m2's draw).
+             .select("group", "ik14", op=pl.col("owner").cast(pl.Int64) * 2**32 + pl.col("product").cast(pl.Int64))
+             .group_by("group", "ik14").agg(pl.col("op").min())
+             .select("group", owner=pl.col("op") // 2**32, product=(pl.col("op") % 2**32).cast(pl.UInt32))
+             .sort("group", "product"))
         raws.append(t.group_by("group").len())
         parts.append(t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
                      .filter(pl.int_range(pl.len()).over("group") < k + k // 4).drop("rk"))

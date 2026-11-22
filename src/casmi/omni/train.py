@@ -2043,6 +2043,9 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         theirs = json.loads((control_dir / "config.json").read_text())
         if (theirs["read_every"], theirs["steps"], theirs["fast_reads"]) != (cfg.read_every, cfg.steps, cfg.fast_reads):
             raise ValueError(f"{control_dir}: another read schedule (read_every, steps, fast_reads) than this run's")
+        their_plan = json.loads((control_dir / "plan.json").read_text())
+        if any(their_plan.get(k, {}).get("digest") != plan.info.get(k, {}).get("digest") for k in ("nll", "units")):
+            raise ValueError(f"{control_dir}: another plan (its streams' digests differ): a step is not the same step")
     if against_mle:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the reference saw another NLL stream"
