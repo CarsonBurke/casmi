@@ -3,6 +3,7 @@ A fault here raises no error: it oversubscribes host memory or VRAM (an OOM kill
 newer job overtake an older one for ever, or idles the card behind a share nobody holds."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import random
 import signal
@@ -129,20 +130,24 @@ def starts(state: dict, ticket: str, **kw) -> str | None:
     return admission.may_start(state, ticket, where, NOW)
 
 
-def test_a_warming_up_job_is_charged_its_declaration_and_a_settled_one_its_forecast():
-    assert cpujob.forecast(started(10, age=cpujob.WARMUP_S - 1), 0.2, NOW) == 10
-    assert cpujob.forecast(started(10), 0.2, NOW) == pytest.approx(10 * cpujob.FLOOR)
-    assert cpujob.forecast(started(10), None, NOW) == 10  # a scope it can't read (gone, or never started)
-    entry = started(10)
-    del entry["started"]
-    assert cpujob.forecast(entry, 0.2, NOW) == 10  # admitted but not yet stamped
+def test_a_job_is_charged_its_forecast_from_its_start_and_a_burst_of_starts_is_bounded():
+    assert cpujob.forecast(started(10, age=1), 0.2) == pytest.approx(10 * cpujob.FLOOR)  # no full warm-up charge
+    assert cpujob.forecast(started(10), None) == 10  # a scope it can't read (gone, or never started)
     old = {"mem": 10.0, "threads": 2, "pid": 1, "since": NOW - 3600, "pool": "main"}  # an older cpujob's entry
-    assert cpujob.forecast(old, 0.2, NOW) == 10
-    # Just admitted, the job holds its whole declaration: nothing else fits beside it until its warm-up ends.
-    state = ledger([started(14, age=10)], waiter(1))
-    assert starts(state, "000000001") is None
-    state = ledger([started(14, age=cpujob.WARMUP_S)], waiter(8))
-    assert starts(state, "000000001") == "main"  # 0.4 x 14 + 8 <= 14
+    assert cpujob.forecast(old, 0.2) == 10
+    # Just started at 14 GB, charged 5.6: an 8 GB waiter's 3.2 fits the budget (5.6 + 3.2 <= 14), but both loading
+    # at once would reach 14 + 8 = 22, past the budget plus the 6 GB to the slice's cap (14 + 6): it waits.
+    assert starts(ledger([started(14, age=10)], waiter(8)), "000000001") is None
+    assert starts(ledger([started(14, age=cpujob.YOUNG_S)], waiter(8)), "000000001") == "main"  # loaded: 5.6 + 8
+    # Beside a young 10 GB job, a 9 GB one fits (10 + 9 <= 20), an 11 GB one doesn't; a settled job's charge counts.
+    assert starts(ledger([started(10, age=10)], waiter(9)), "000000001") == "main"
+    assert starts(ledger([started(10, age=10)], waiter(11)), "000000001") is None
+    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(9)), "000000002") is None  # 2 + 10 + 9
+    assert starts(ledger([started(10, age=10), started(5, unit="s")], waiter(7)), "000000002") == "main"
+    # No young job, but the new one loads too: 7 GB charged and a 14 GB job reaching its declaration would pass
+    # the slice's cap, though its 5.6 fits the budget; beside 0.8 charged it starts.
+    assert starts(ledger([started(10, peak=5.6)], waiter(14)), "000000001") is None
+    assert starts(ledger([started(2)], waiter(14)), "000000001") == "main"
 
 
 def test_a_late_peak_is_charged_as_it_grows_and_its_peak_is_kept_after_it_falls():
@@ -162,13 +167,14 @@ def test_the_declared_ceiling_holds_however_small_the_forecasts():
     assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=20) is None  # 16 + 2 > 20 - 4
     assert starts(ledger(four, waiter(2)), "000000004", use=0.01, ceiling=22) == "main"  # 18, at the line
     five = [started(6, threads=1, unit=f"s{i}") for i in range(5)]  # 30 declared, 12 forecast: the forecast binds
-    assert starts(ledger(five, waiter(1.5)), "000000005", use=0.01, ceiling=100) == "main"
-    assert starts(ledger(five, waiter(2.5)), "000000005", use=0.01, ceiling=100) is None
+    assert starts(ledger(five, waiter(4.5)), "000000005", use=0.01, ceiling=100) == "main"  # its floor 1.8: 13.8
+    assert starts(ledger(five, waiter(5.5)), "000000005", use=0.01, ceiling=100) is None
 
 
 def test_admissions_never_break_the_ceiling_or_the_budget_at_their_start():
-    """Whatever the jobs use, each admission leaves the main pool's declarations under the ceiling and its forecast
-    (the new job at its declaration) inside the budget, unless the job runs alone."""
+    """Whatever the jobs use, each admission leaves the main pool's declarations under the ceiling, its forecast
+    (the new job at its starting charge) inside the budget, and what its young jobs may still grow by inside the
+    start-rate room (or the new job is the only one still loading), unless the job runs alone."""
     rng = random.Random(0)
     for trial in range(300):
         ceiling = (20, 36)[trial % 2]  # one where the ceiling binds before the forecast, and the default
@@ -180,23 +186,29 @@ def test_admissions_never_break_the_ceiling_or_the_budget_at_their_start():
             ticket = f"{len(running):09d}"
             if (pool := starts(state, ticket, use=use, ceiling=ceiling)) is None:
                 continue
-            charged_now, _ = cpujob.charged(state, NOW, read=lambda j: use.get(j["unit"]))
+            charged_now, _ = cpujob.charged(state, NOW, read=lambda j, use=use: use.get(j["unit"]))
             main = [j for j in charged_now if j["pool"] != admission.LANE]
+            own = cpujob.starting_charge(state["waiting"][ticket])
+            ramping = sum(j["mem"] - j["charge"] for j in main if j["young"])
+            charges = sum(j["charge"] for j in main)
             assert not main or (sum(j["mem"] for j in main) + mem <= ceiling - cpujob.LANE_MEM
-                                and sum(j["charge"] for j in main) + mem <= 18 - cpujob.LANE_MEM)
+                                and charges + own <= 18 - cpujob.LANE_MEM
+                                and charges + ramping + mem <= 18 - cpujob.LANE_MEM + cpujob.ramp_room(18))
             running.append(started(mem, threads=state["waiting"][ticket]["threads"], unit=f"j{i}",
                                    age=rng.choice([0, 60, 600]), pool=pool))
 
 
 def test_the_starvation_bound_holds_under_forecasts():
-    # The head needs its whole declaration, not its floor: 5.2 charged + 10 > 14, though 5.2 + 4 would fit.
-    running = [started(13, unit="big")]
+    # The head is charged its floor at its start: beside a 13 GB job peaking at 9 (charged 11.25), a 10 GB head's 4
+    # doesn't fit the 14, though a 1 GB job's 0.4 does.
+    running = [started(13, peak=9.0, unit="big")]
     fresh = ledger(running, waiter(10, threads=8, waited=60), waiter(1))
     assert starts(fresh, "000000001") is None
     assert starts(fresh, "000000002") == "main"  # backfill while the head can't start
     starved = ledger(running, waiter(10, threads=8, waited=admission.STARVE_S), waiter(1))
     assert starts(starved, "000000002") is None  # nothing overtakes a starved head, however small
-    assert starts(ledger(running, waiter(8, waited=admission.STARVE_S)), "000000001") == "main"  # 5.2 + 8 fits
+    assert starts(ledger(running, waiter(6, waited=admission.STARVE_S)), "000000001") == "main"  # 11.25 + 2.4 fits
+    assert starts(ledger([started(4, unit="small")], waiter(10, threads=8, waited=60)), "000000001") == "main"
     assert starts(ledger([], waiter(10, waited=admission.STARVE_S), waiter(1)), "000000000") == "main"
 
 
@@ -208,9 +220,11 @@ def test_an_older_cpujobs_head_is_judged_by_declarations_as_it_judges_itself():
 
 
 def test_the_desktop_reserve_counts_what_admitted_jobs_are_forecast_to_grow_by():
-    warming = [started(8, age=10, unit="w")]  # charged 8, using 1: 7 GB still to come
-    assert starts(ledger(warming, waiter(3)), "000000001", use=1.0, free=19.0) is None  # 19 - 10 - 7 < 3
-    assert starts(ledger(warming, waiter(3)), "000000001", use=1.0, free=20.5) == "main"
+    loading = [started(6, age=10, unit="w")]  # charged 2.4, using 1, still loading: up to 5 GB more to come
+    assert starts(ledger(loading, waiter(3)), "000000001", use=1.0, free=17.5) is None  # 17.5 - 10 - 5 < 3
+    assert starts(ledger(loading, waiter(3)), "000000001", use=1.0, free=18.5) == "main"
+    loaded = [started(6, unit="w")]  # past YOUNG_S: only its charge less use, 1.4, is to come
+    assert starts(ledger(loaded, waiter(3)), "000000001", use=1.0, free=14.5) == "main"
     assert starts(ledger([], waiter(3)), "000000000", use=1.0, free=13.0) == "main"
 
 
@@ -611,3 +625,16 @@ def test_the_job_does_not_inherit_the_local_mark(monkeypatch, capsys, tmp_path, 
     monkeypatch.setenv("CASMI_CPUJOB_LOCAL", "1")
     rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", 'test -z "$CASMI_CPUJOB_LOCAL"')
     assert rc == 0, err
+
+
+@USER_SYSTEMD
+def test_a_clean_exit_goes_into_the_history_and_a_failed_one_does_not(monkeypatch, capsys, tmp_path, name):
+    history = tmp_path / "state" / "history.jsonl"
+    monkeypatch.setenv("CASMI_CPU_HISTORY", str(history))
+    assert run_cpujob(monkeypatch, capsys, tmp_path, name, "true")[0] == 0
+    assert run_cpujob(monkeypatch, capsys, tmp_path, name, "false")[0] == 1
+    assert run_cpujob(monkeypatch, capsys, tmp_path, name, "true", "x")[0] == 0
+    runs = [json.loads(line) for line in history.read_text().splitlines()]
+    assert [r["cmd"] for r in runs] == [cpujob.command_key(["true"]), cpujob.command_key(["true", "x"])]
+    assert all(r["name"] == name and r["mem"] == 0.0625 and r["wall"] >= 0 and "resident" in r for r in runs)
+    assert cpujob.command_key(["true", "x"]) != cpujob.command_key(["true x"])  # argv, not a joined string

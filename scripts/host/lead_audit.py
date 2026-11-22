@@ -8,8 +8,8 @@
 Run it every lead cycle (AGENTS.md, "Lead"). CPU: every casmi job using more than a core should be one whose price
 (CPU-s against its analytic minimum) the lead has seen; anything else is a question to its owner. Branches: an
 established result or speedup that sits off main is a defect, as is a worktree far behind main's fixes. Admission:
-cpujob charges a running job its forecast (its measured peak x 1.25, at least 0.4 x its declaration; in full while it
-warms up, or if an older cpujob admitted it), so an over-declared job now costs others its floor, not its cap. A job
+cpujob charges a running job its forecast from its start (its measured peak x 1.25, at least 0.4 x its declaration;
+in full if an older cpujob admitted it), so an over-declared job costs others its floor, not its cap. A job
 charged in full long after its start (an older cpujob's, or a scope cpujob can't read) still idles the pool.
 """
 
@@ -140,7 +140,7 @@ def admission() -> None:
             use = max((g for d in cpujob.SLICE_DIR.glob(f"cpujob-{j['name']}-*.scope")
                        if d.name.rsplit("-", 1)[0] == f"cpujob-{j['name']}"
                        and (g := cpujob.admission.resident_gib(d)) is not None), default=None)
-        charge = cpujob.forecast({**j, "peak": max(j.get("peak", 0.0), use or 0.0)}, use, now)
+        charge = cpujob.forecast({**j, "peak": max(j.get("peak", 0.0), use or 0.0)}, use)
         rows.append((j, use, charge))
     main = [r for r in rows if r[0].get("pool") != cpujob.admission.LANE]
     print(f"cpujob: {len(running)} admitted ({sum(j['mem'] for j in running.values()):.1f} GB declared, "
@@ -150,7 +150,7 @@ def admission() -> None:
     for j, use, charge in sorted(rows, key=lambda r: -r[2]):
         mins = (now - j.get("started", j["since"])) / 60
         why = "old cpujob" if j.get("rule") != cpujob.RULE else (
-            "warm-up" if now - j.get("started", now) < cpujob.WARMUP_S else "unreadable" if use is None else "")
+            "unreadable" if use is None else "")
         flag = f"  <- charged in full ({why})" if charge >= j["mem"] and why and mins > 10 else ""
         peak = f", peak {j['peak']:.2f}" if "peak" in j else ""
         print(f"  {j['name']:<32} {j.get('pool') or 'main':<5} {j['mem']:5.1f} GB declared, {charge:5.1f} charged, "
