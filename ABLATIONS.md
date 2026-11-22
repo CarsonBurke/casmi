@@ -31283,3 +31283,16 @@ Peaks are cpujob's line (the scope's memory.peak, which counts page cache) and c
   CUDA learner, read against g-m1 and g-m1-noguide at @300 and over the ladder. Predictions unchanged.
 - **Queue.** The seed arms (g-inc-s1..s7, g-m1-s1..s3, e-*-s2/s3) are dropped (one seed per arm). The CPU arms with a
   GPU twin are dropped. e-m1-addroutes stays on the CPU: its monotone constraints exist only in the CPU learner.
+- **Lead's decision (a986edc1).** The stacking case is weak now. Its premise was pub/C1, and served @300 already beats
+  stage 1 there (.772 against .763). The weighted reads are uninformative at about ±.06.
+  - One GPU fit, g-m1:stage1, as a read only; no noguide control. Random query folds are acceptable for a read.
+  - The family-fold refit runs only if that read gains on unweighted pub/C1+C2 by more than its interval.
+- **The weighted np fit is in effect a fit to about 21 queries.** ESS np/C2 is 21 of 113 (np/C3 26 of 97; pub/C2 99
+  of 779). The obscurity weights concentrate the fit as much as the read.
+- **Why the family refit took 19 GB** (`casmi.rank.fit_boosters`, read from the code, not profiled):
+  - The whole stage-1 pool (41.5M rows) is materialised as one polars frame, its inputs cast to Float64: about 20 GB.
+  - Each per-row array beside it (qids, labels, random ranks, hard ranks) is 41.5M rows at 4–8 B.
+  - What has to be resident is the sampled training matrix. At most 2000 random plus 500 hard negatives per query
+    is ≤ 6.9M rows × 123 f32 ≈ 3.4 GB, or ~.85 GB once binned (uint8). Scoring can stream.
+  - Fix, if the refit is ever run: read the pool in qid blocks (a streamed scan), keep only the sampled rows, bin
+    them, and score held-out blocks as they stream. Predicted peak 2–4 GB.
