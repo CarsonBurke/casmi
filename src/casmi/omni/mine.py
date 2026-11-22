@@ -72,7 +72,8 @@ is put in it by `reorder` (with the tables built over it). Alongside:
 The store's spectra are kgroups' (128 peaks). `<store>512` is the same store over omni2's 512-peak pack
 (`kgroups512`).
 Appending (`append`): catalogue rows a later round needs (another arm's proposals) join the store in place, after
-its last row (`kpack.append_store`), so existing rows keep their ids. `rows.parquet` maps every catalogue row (prow)
+its last row (`kpack.append_records`, the records made from their drawn graphs: a sparse gather from the shared
+cache costs ten times the wall), so existing rows keep their ids. `rows.parquet` maps every catalogue row (prow)
 the store holds to its row, cumulatively; it is not pool.parquet, which is one row per group candidate and feeds the
 lists. Two prows of one SMILES share one row, and both are listed.
 
@@ -869,7 +870,8 @@ def row_map(dest: Path) -> pl.DataFrame:
 def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list[str]] | None = None,
            workers: int = 4, log=print) -> pl.DataFrame:
     """Store rows for catalogue rows `prows` (roster/isomer rows), appending the records the store lacks
-    (`kpack.append_store`, in place: existing rows keep their ids, so every edge count over them stays valid) and
+    (`kpack.append_records`, in place: existing rows keep their ids, so every edge count over them stays valid;
+    made again from their drawn graphs, `molstore.featurise`, not gathered from the shared cache) and
     extending `rows.parquet` (`row_map`, cumulative). Returns (prow, row, smiles, appended, featurised) per distinct
     prow, in first-seen order. A prow whose SMILES the store holds already (a kgroups list row, a candidate, an
     earlier append) maps to that row: two prows can share one row, and neither is dropped. `featurised` is false
@@ -877,9 +879,8 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
     512-peak twin (`store`) reads the same packed directory and map. `smiles_of`: a
     catalogue row's SMILES (default the isomer store's). Readers of the store must not run while it grows."""
     from casmi.cache import locked
-    from casmi.e2s.kgroups import records
-    from casmi.e2s.kpack import append_store, roll_back
-    from casmi.molstore import MolStore, mol_cache
+    from casmi.e2s.kpack import append_records, roll_back
+    from casmi.molstore import featurise
     from casmi.omni.evaluate import UNSCORED
 
     want = pl.Series("prow", np.asarray(prows, np.int64)).unique(maintain_order=True)
@@ -909,12 +910,11 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
         ]).unique("smiles", keep="first")
         new = new.join(held, on="smiles", how="left", maintain_order="left")
         lacking = new.filter(pl.col("row").is_null())["smiles"].unique(maintain_order=True)
+        tally = {}
         if len(lacking):
-            found = records(lacking, workers, log).join(lacking.to_frame(), on="smiles", how="right")
-            got = pl.DataFrame({"smiles": found["smiles"], "new_row": np.arange(n, n + len(found), dtype=np.int64)})
+            got = pl.DataFrame({"smiles": lacking, "new_row": np.arange(n, n + len(lacking), dtype=np.int64)})
             write_parquet(pl.concat([done, got.rename({"new_row": "row"})]), journal)
-            cache = MolStore(mol_cache())
-            rows = append_store(dest / "packed", cache, found["idx"].to_numpy())
+            rows = append_records(dest / "packed", featurise(lacking.to_list(), workers), log=tally.update)
             assert (rows == got["new_row"].to_numpy()).all()
             new = (new.join(got, on="smiles", how="left", maintain_order="left")
                    .with_columns(pl.coalesce("row", "new_row").alias("row")).drop("new_row"))
@@ -930,7 +930,7 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
         res = res.with_columns(appended=pl.col("row") >= n,
                                featurised=pl.Series(np.asarray(status)[res["row"].to_numpy()] != UNSCORED))
     log(json.dumps({"prows": len(want), "mapped_before": len(want) - len(todo), "appended_records": len(lacking),
-                    "unfeaturised": int((~res["featurised"]).sum())}))
+                    "unfeaturised": int((~res["featurised"]).sum()), "append": tally}))
     return res
 
 

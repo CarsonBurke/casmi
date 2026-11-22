@@ -36,7 +36,9 @@ from casmi.e2s.kpack import (
     PackedStore,
     RaggedCollator,
     RaggedShape,
+    Records,
     _grow_npy,
+    append_records,
     append_store,
     copy_runs,
     first_fit,
@@ -554,6 +556,44 @@ def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
     assert len(PackedStore(tmp_path / "grown")) == len(refs)
+
+
+def chunks_of(store, rows: list[int], per: int) -> list[tuple[dict, dict]]:
+    """`store`'s records at `rows` as `molstore.featurise` yields them: chunks of `per` records, each (columns,
+    each group's row lengths)."""
+    from casmi.molstore import COLUMNS
+    from casmi.molstore import GROUPS as MOL_GROUPS
+
+    group = {name: g for g, cols in MOL_GROUPS.items() for name in cols}
+    out = []
+    for i in range(0, len(rows), per):
+        part = rows[i : i + per]
+        values = {name: np.concatenate([np.asarray(getattr(store, name))[r : r + 1] if group[name] is None else
+                                        np.asarray(getattr(store, name))[getattr(store, group[name])[r]:getattr(store, group[name])[r + 1]]
+                                        for r in part]).astype(dtype, copy=False).reshape(-1, *shape)
+                  for name, (dtype, shape) in COLUMNS.items()}
+        lengths = {g: np.diff(np.asarray(getattr(store, g)))[part] for g in MOL_GROUPS if g is not None}
+        out.append((values, lengths))
+    return out
+
+
+@pytest.mark.parametrize("cut", [{"per": 1, "batch": 1}, {"per": 2, "batch": 1 << 30}, {"per": 3, "batch": 3000, "block": 1}])
+def test_append_records_equals_packing_everything_at_once(setup, tmp_path, cut):  # noqa: F811
+    """Records made in memory (`molstore.featurise`'s chunks) appended to a packed store give the store packing them
+    all at once, file by file and byte for byte, however they are chunked and committed (a commit a record, all in
+    one, a few); the rows returned are the appended ones."""
+    store, _ = setup
+    order = [m for m in ORDER] + [1, 0]
+    pack_store([(store, i) for i in order], tmp_path / "whole")
+    pack_store([(store, i) for i in order[:3]], tmp_path / "grown")
+    tally = []
+    per = cut.pop("per")
+    rows = append_records(tmp_path / "grown", iter(chunks_of(store, order[3:], per)), **cut, log=tally.append)
+    assert rows.tolist() == list(range(3, len(order))) and tally[0]["records"] == len(order) - 3
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
+    recs = Records.of(chunks_of(store, [2, 0], 1))
+    assert len(recs) == 2 and recs.atom_off.tolist() == [0, *np.cumsum(np.diff(store.atom_off)[[2, 0]]).tolist()]
 
 
 def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp_path):

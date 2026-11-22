@@ -26,6 +26,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -440,21 +441,20 @@ def _pwrite(fd: int, buf: np.ndarray, offset: int) -> None:
 
 @dataclass
 class _Gather:
-    """One append's gather: the source store's column files and the destination's, open, and its tallies."""
+    """One append's gather from a store's column files (open), and its tallies."""
 
     store: MolStore
     lay: _Layout
     src: dict  # column -> (fd, byte offset of entry 0), None for an empty column
-    dst: dict  # column -> (fd, byte offset of the appended entry 0)
     gap: int
     request: int
     read: int = 0  # bytes read, gaps included
     needed: int = 0  # bytes the records hold
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def block(self, c0: int, c1: int) -> None:
-        """Records c0:c1: each column's ranges read in source order, copied into the block's entries in record
-        order, the transformed columns finished (`_finish_block`), every column written at its place."""
+    def __call__(self, c0: int, c1: int) -> dict[str, np.ndarray]:
+        """Records c0:c1's copied columns: each column's ranges read in source order, copied into the block's
+        entries in record order."""
         lay, rows = self.lay, self.lay.row[c0:c1]
         order = np.argsort(rows, kind="stable")
         part, read, needed = {}, 0, 0
@@ -480,14 +480,44 @@ class _Gather:
                     _scatter(out, buf, at[which] + s - rs[which], e - s, dst_at * eb)
                     read, needed = read + len(buf), needed + len(out)
                 part[name] = out.view(dtype).reshape(-1, *shape)
-        part |= _finish_block(part, lay, c0, c1)
-        for name, x in part.items():
-            fd, base = self.dst[name]
-            at = base + int(lay.offs[GROUP_OF[name]][c0]) * x.itemsize * int(np.prod(x.shape[1:], dtype=np.int64))
-            _pwrite(fd, x, at)
-            os.posix_fadvise(fd, at, x.nbytes, os.POSIX_FADV_DONTNEED)  # starts its writeback; clean pages go later
         with self.lock:
             self.read, self.needed = self.read + read, self.needed + needed
+        return part
+
+
+@dataclass
+class Records:
+    """Records held in memory as a `MolStore` holds them: every column's entries back to back, each group's row
+    offsets, and status. `append_records`' source; `molstore.featurise` yields the chunks it is made of."""
+
+    values: dict[str, np.ndarray]
+    offsets: dict[str, np.ndarray]
+
+    @classmethod
+    def of(cls, chunks: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]]) -> Records:
+        """The records of `chunks` in order, each (columns, each group's row lengths) as `molstore._record_columns`
+        returns them."""
+        values = {name: np.concatenate([c[name] for c, _ in chunks]) for name in chunks[0][0]}
+        offsets = {g: np.r_[0, np.cumsum(np.concatenate([n[g] for _, n in chunks]))].astype(np.int64) for g in chunks[0][1]}
+        return cls(values, offsets)
+
+    def __len__(self) -> int:
+        return len(self.values["status"])
+
+    def __getattr__(self, name: str) -> np.ndarray:  # a group's offsets, or status: what `_Layout.over` reads
+        try:
+            return self.offsets[name] if name in self.offsets else self.values[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __call__(self, c0: int, c1: int) -> dict[str, np.ndarray]:
+        """Records c0:c1's copied columns: slices, as the records are already in order."""
+        return {name: self.values[name][self.offsets[g][c0]:self.offsets[g][c1]]
+                for g, cols in GROUPS.items() if g is not None for name in cols}
+
+    @property
+    def nbytes(self) -> int:
+        return sum(v.nbytes for v in self.values.values())
 
 
 def _blocks(lay: _Layout, size: int) -> list[tuple[int, int]]:
@@ -548,48 +578,104 @@ def roll_back(out: Path) -> int:
     return n
 
 
-def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GATHER_THREADS,
-                 block: int = GATHER_BLOCK, gap: int = GATHER_GAP, request: int = GATHER_REQUEST, log=None) -> np.ndarray:
-    """Appends rows `rows` of `store` to the packed store at `out`, in place, as rows `len(out)` on (their order),
-    and returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), gathered from the store's
-    column files in large concurrent reads (`_Gather`; ascending `rows` read each file in one sweep) into room grown
-    at the end of each column's file (`_open_tail`). Synced, the columns' headers claim it, then the molecule-level
-    arrays (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and an append that
-    died before it is rolled back first (`roll_back`). Rows already in the store keep their ids and bytes, so every
-    count and plan over them stays valid. One appender at a time (the caller locks); a reader opened before an append
-    keeps its view of the rows it had. `log`: given the gather's tallies (bytes read and needed, seconds)."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    t0 = time.monotonic()
+def _append(out: Path, lay: _Layout, part: Callable[[int, int], dict[str, np.ndarray]], threads: int,
+            block: int) -> np.ndarray:
+    """Appends `lay`'s records to the packed store at `out`, in place, as rows `len(out)` on: each block's copied
+    columns from `part(c0, c1)`, the transformed ones finished (`_finish_block`), every column written into room
+    grown at the end of its file (`_open_tail`), on `threads` threads. Synced, the columns' headers claim it, then
+    the molecule-level arrays (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and
+    an append that died before it is rolled back first (`roll_back`). Returns the rows appended."""
     n = roll_back(out)
-    rows = np.asarray(rows, np.int64)
-    lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     tails = {name: _open_tail(out / f"{name}.npy", r) for name, (_, _, r) in lay.columns().items()}
     files = {name: os.open(out / f"{name}.npy", os.O_RDWR) for name in tails}
-    srcs = {name: store.column_file(name) for name in GROUP_OF if name != "code"}
-    src_fds = {name: os.open(f[0], os.O_RDONLY) for name, f in srcs.items() if f is not None}
+
+    def write(c0: int, c1: int) -> None:
+        cols = part(c0, c1)
+        cols |= _finish_block(cols, lay, c0, c1)
+        for name, x in cols.items():
+            fd, base = files[name], tails[name][0]
+            at = base + int(lay.offs[GROUP_OF[name]][c0]) * x.itemsize * int(np.prod(x.shape[1:], dtype=np.int64))
+            _pwrite(fd, x, at)
+            os.posix_fadvise(fd, at, x.nbytes, os.POSIX_FADV_DONTNEED)  # starts its writeback; clean pages go later
+
     try:
-        gather = _Gather(store, lay, {name: (src_fds[name], f[1]) if f else None for name, f in srcs.items()},
-                         {name: (files[name], tails[name][0]) for name in tails}, gap, request)
         with ThreadPoolExecutor(threads) as pool:
-            for f in [pool.submit(gather.block, c0, c1) for c0, c1 in _blocks(lay, block)]:
+            for f in [pool.submit(write, c0, c1) for c0, c1 in _blocks(lay, block)]:
                 f.result()
         for name, (_, header) in tails.items():
             os.fsync(files[name])  # the rows' bytes durable before the header claims them
             os.pwrite(files[name], header, 0)
             os.fsync(files[name])
     finally:
-        for fd in (*files.values(), *src_fds.values()):
+        for fd in files.values():
             os.close(fd)
     for g, o in lay.offs.items():
         base = np.load(out / f"{g}.npy", mmap_mode="r")[-1]
         _grow_npy(out / f"{g}.npy", o[1:] + base)
     _grow_npy(out / "status.npy", lay.status)
-    _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(rows)})
+    _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(lay.row)})
+    return np.arange(n, n + len(lay.row))
+
+
+def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GATHER_THREADS,
+                 block: int = GATHER_BLOCK, gap: int = GATHER_GAP, request: int = GATHER_REQUEST, log=None) -> np.ndarray:
+    """Appends rows `rows` of `store` to the packed store at `out` (`_append`: in place, as rows `len(out)` on, in
+    their order), and returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), gathered from
+    the store's column files in large concurrent reads (`_Gather`; ascending `rows` read each file in one sweep).
+    Rows already in the store keep their ids and bytes, so every count and plan over them stays valid. One appender
+    at a time (the caller locks); a reader opened before an append keeps its view of the rows it had. `log`: given
+    the gather's tallies (bytes read and needed, seconds).
+
+    A sparse gather from a large store is slow: each range decompresses a whole extent of every column file
+    (`_Gather`'s note). Records a draw lacks are cheaper made again from their drawn graphs (`append_records`)."""
+    t0 = time.monotonic()
+    rows = np.asarray(rows, np.int64)
+    lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
+    srcs = {name: store.column_file(name) for name in GROUP_OF if name != "code"}
+    src_fds = {name: os.open(f[0], os.O_RDONLY) for name, f in srcs.items() if f is not None}
+    try:
+        gather = _Gather(store, lay, {name: (src_fds[name], f[1]) if f else None for name, f in srcs.items()}, gap, request)
+        out_rows = _append(out, lay, gather, threads, block)
+    finally:
+        for fd in src_fds.values():
+            os.close(fd)
     if log is not None:
         log({"records": len(rows), "read_bytes": gather.read, "needed_bytes": gather.needed,
              "seconds": time.monotonic() - t0})
-    return np.arange(n, n + len(rows))
+    return out_rows
+
+
+APPEND_BATCH = 1 << 28  # record bytes `append_records` holds before committing them
+
+
+def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]],
+                   batch: int = APPEND_BATCH, threads: int = 4, block: int = GATHER_BLOCK, log=None) -> np.ndarray:
+    """Appends records made in memory to the packed store at `out` (`_append`), in order, as rows `len(out)` on, and
+    returns those rows: `chunks` as `molstore.featurise` yields them, committed every `batch` bytes or so (an append
+    that dies keeps the batches committed before it). Packed as `append_store` packs the same records, byte for byte.
+    `log`: given the tallies (records, bytes, batches, seconds)."""
+    t0 = time.monotonic()
+    first = len(np.load(out / "status.npy", mmap_mode="r"))
+    held, size, batches, written = [], 0, 0, 0
+
+    def commit() -> None:
+        nonlocal size, batches, written
+        recs = Records.of(held)
+        _append(out, _Layout.over([recs], np.zeros(len(recs), np.int64), np.arange(len(recs))), recs, threads, block)
+        held.clear()
+        size, batches, written = 0, batches + 1, written + recs.nbytes
+
+    for chunk in chunks:
+        held.append(chunk)
+        size += sum(v.nbytes for v in chunk[0].values())
+        if size >= batch:
+            commit()
+    if held:
+        commit()
+    n = len(np.load(out / "status.npy", mmap_mode="r"))
+    if log is not None:
+        log({"records": n - first, "bytes": written, "batches": batches, "seconds": time.monotonic() - t0})
+    return np.arange(first, n)
 
 
 # The permutation (`permute_store`). A store's rows reordered by random reads would decompress a whole 128 KB zstd

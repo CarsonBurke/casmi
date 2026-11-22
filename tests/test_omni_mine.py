@@ -203,7 +203,8 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
     """A prow whose SMILES the store holds (a kgroups list row, a pool candidate, an earlier append) maps to that
     row; the rest are appended after the last row, with their records, two prows of one SMILES sharing one; the map
     is cumulative; a record a dead call committed but never mapped is found again, not appended twice."""
-    import casmi.e2s.kgroups as kgroups
+    from test_e2s_kpack import chunks_of
+
     import casmi.molstore as molstore
     from casmi.e2s.kpack import PackedStore, append_store, pack_store
 
@@ -214,17 +215,14 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
     pl.DataFrame({"row": [0, 1], "smiles": ["S0", "S1"]}, schema_overrides={"row": pl.Int64}).write_parquet(dest / "smiles.parquet")
     pl.DataFrame({"prow": [-1, 10, 11], "row": [0, 1, 2], "smiles": ["S0", "S1", "S2"]},
                  schema_overrides={"prow": pl.Int64, "row": pl.Int64}).write_parquet(dest / "pool.parquet")
-    cache = {"S3": 2, "S4": 1, "S5": 0, "S6": 1}  # the shared cache's rows: the toy store's
+    record = {"S3": 2, "S4": 1, "S5": 0, "S6": 1}  # each SMILES' record: the toy store's row
     asked = []
 
-    def records(s, workers, log):
-        asked.append(sorted(s))
-        u = s.unique().shuffle(seed=0)  # `records` returns its rows in no particular order
-        return pl.DataFrame({"smiles": u, "idx": [cache[x] for x in u]})
+    def featurise(smiles, workers):
+        asked.append(sorted(smiles))
+        return iter(chunks_of(store, [record[x] for x in smiles], 1))
 
-    monkeypatch.setattr(kgroups, "records", records)
-    monkeypatch.setattr(molstore, "mol_cache", lambda: None)
-    monkeypatch.setattr(molstore, "MolStore", lambda _: store)
+    monkeypatch.setattr(molstore, "featurise", featurise)
     of = {10: "S1", 11: "S2", 12: "S3", 13: "S3", 14: "S4", 15: "S3", 16: "S2", 17: "S5", 18: "S6"}
     smiles_of = lambda rows: [of[int(r)] for r in rows]  # noqa: E731
     quiet = lambda m: None  # noqa: E731

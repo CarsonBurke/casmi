@@ -282,6 +282,22 @@ class GraphRecordCache(CSRCache):
         return _graph_record_columns, tasks
 
 
+def featurise(smiles: list[str], workers: int = 4, chunk: int = 256):
+    """The records of `smiles`, in order, as chunks of `_record_columns` (columns, each group's row lengths), made
+    as the shared cache makes those it lacks (`GraphRecordCache.plan`: from the drawn graphs, RDKit only for a
+    structure the graph store lacks, which it then holds) on `workers` processes, without reading or writing the
+    record cache. A record costs about 3.4 ms of CPU made again, against tens of milliseconds of wall read from a
+    sparse place in the shared cache, which decompresses a whole extent of each of its column files a record
+    (`kpack._Gather`; job r2-widen-prof, 2026-11-21: 31,646 made in 27 s on 4 processes, 44,887 gathered in about
+    1,550 s). For `kpack.append_records`."""
+    from casmi.cache import _imap_tasks
+
+    compute, tasks = mol_cache().plan(smiles, chunk, workers)
+    if compute is None:
+        compute, tasks = _record_columns, [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
+    yield from _imap_tasks(compute, tasks, workers, "featurise")
+
+
 _GRAPHS: dict[str, dict[str, np.ndarray]] = {}  # per worker: the graph store's columns, by root
 
 
