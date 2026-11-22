@@ -29417,3 +29417,24 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
 
+
+### 2026-11-21 — Reuse forward acquisition templates within a query
+
+Forward peak export had been clipping and summing the same scan
+lengths twice per candidate. Cache the scan chunks, clipped counts
+and relative offsets once per query. The unavoidable work is one
+template per bag and one set of output offsets per physical unit.
+Shared scan lists are read-only in the packer.
+
+On the saved 128-bag NP shortlist with 64,000 supported rows and
+303,000 candidate–scan pairs, median host planner CPU time across
+three interleaved trials fell from 0.786 to 0.115 s. Physical
+unit order, offsets, per-peak bases and acquisition positions
+matched exactly. The profiler used 5.61 CPU-s and 0.64 GiB
+peak anonymous memory. The first combined attempt was stopped
+after consuming 10.43 CPU-s on an unnecessary molecule-cache bind.
+The corrected comparison uses equal placeholder molecule ordinals
+because the planner only copies them into the result. This scope
+does not measure collation, transfer or model time. The 14 existing
+CPU checks for forward prediction passed.
+[Registered prediction and signed timing](data/tmp/bench_20261120/refit/whole-source-v2/np-series/forward-host-fast/timing.json)
