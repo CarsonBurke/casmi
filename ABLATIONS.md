@@ -22818,8 +22818,9 @@ then test in training.
 S1-T (relabel public high-res spectra as timstof at p=.5, plus domain dropout) is withdrawn before queueing. Every
 timsTOF training spectrum is Enveda-180's, so no relabel can identify an instrument-only timstof token. At p=.5,
 timstof's Enveda share is still about 64%, against about 47% overall. It reaches the marginal only at p=1, where the
-token carries nothing (S1-P). So S1-T only interpolates between S1-A and S1-P. Its code
-(`InverseConfig.timstof_relabel`, with a test) stays on branch inverse2-s1t at e5c7409f and is not merged.
+token carries nothing (S1-P). So S1-T only interpolates between S1-A and S1-P. Its code was written and then deleted unmerged:
+`InverseConfig.timstof_relabel`, which flips the domain in `SpectrumEncoder._source` for non-Enveda qtof, orbitrap
+and itft spectra before domain dropout, with a test.
 
 S1-APF: S1-A's config, unchanged, plus `priors` = the cross-fitted source priors b0/b1 that S1-PF uses (b(lib,
 domain, m), fit on chemistry alone and added to both heads' training logits; evaluation and serving read the model
