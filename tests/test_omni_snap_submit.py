@@ -201,9 +201,9 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
     assert [c[0][0] for c in calls] == ["mlq"] and "queued unchecked" in capsys.readouterr().err
 
 
-def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
-    """Under controlled admission mlq sizes concurrency from measured headroom, so snap_submit passes no
-    --max-parallel-runs of its own; a caller's value is passed through unchanged."""
+def test_a_job_shares_the_queue_unless_it_asks_to_run_alone(snap, monkeypatch):
+    """mlq's own --max-parallel-runs default (1) drains the whole queue for a job; snap_submit passes 8 unless the
+    caller names a value, which is passed through unchanged."""
     seen = []
 
     def mlq(args, **kw):
@@ -216,6 +216,6 @@ def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
     snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
     snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--max-parallel-runs", "1", "--", "true"])
-    heads = [args[:args.index("--")] for args in seen]
-    assert "--max-parallel-runs" not in heads[0]
-    assert heads[1][heads[1].index("--max-parallel-runs") + 1] == "1"
+    for args, want in zip(seen, ("8", "1")):
+        head = args[:args.index("--")]
+        assert head.count("--max-parallel-runs") == 1 and head[head.index("--max-parallel-runs") + 1] == want
