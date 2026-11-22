@@ -62,6 +62,7 @@ account.
 - `rank/phase-walls.json` records per-phase walls. fit-base:fit-samples dominated: 3,208 s wall at 0.82 cores. Its signed params are 1 thread a fold, and the sampled path trained the 5 folds one at a time, so it was CPU-bound and serial. `rank.fit_sampled` now trains them concurrently; a test checks the result is bit-identical to sequential fits. Predicted fit-guided:fit-samples about 12 min (was 53).
 - np-rank relaunched 12:48, predicted 65 min, checked at 130.
 - casmi-ce's correction: no splitting that adds setup or contention. This supersedes the 12:40 table's shard plan. Shard 0 runs blind, then guard, in one job, with the guard reusing blind's inverse scores where the pools overlap (to be measured). Shards 1-11 run in one job, in sequence, with `curve_panel.py` read as they land.
+- Code ref: np-rank (launched 12:48) runs on `a0186235` (branch `fix/graph-cache-partial`). Its tree is byte-identical to bench's working tree at launch. It holds bench's uncommitted tree (`100fc9ae`, branch `bench-tree`, mostly bench's work, with the ranker's edits listed in its message) plus the graph-cache fix.
 
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
