@@ -48,15 +48,19 @@ def populated(cgroup: str) -> bool:
     """Whether a cgroup (an absolute path under /sys/fs/cgroup) still holds a process."""
     try:
         return "populated 1" in (Path(cgroup) / "cgroup.events").read_text().splitlines()
-    except OSError:
+    except FileNotFoundError:  # removed: its last process has gone
         return False
+    except OSError:  # unreadable is not gone: hold
+        return True
 
 
 def held(job: dict) -> bool:
     """Whether a job still holds its place: its pid lives, or, for a job whose processes run in a cgroup of their
-    own ("cgroup", cpujob's scope), that cgroup still holds one. The second keeps the share of a job whose cpujob
-    was killed outright (SIGKILL, no cleanup) for as long as the job runs on."""
-    return alive(job["pid"]) or ("cgroup" in job and populated(job["cgroup"]))
+    own ("cgroup", cpujob's scope), that cgroup still holds one, or the job's own process ("child") lives. These
+    keep the share of a job whose cpujob was killed outright (SIGKILL, no cleanup) for as long as the job runs on,
+    "child" covering the moment before systemd has moved it into its scope."""
+    return (alive(job["pid"]) or ("child" in job and alive(job["child"]))
+            or ("cgroup" in job and populated(job["cgroup"])))
 
 
 class Ledger:

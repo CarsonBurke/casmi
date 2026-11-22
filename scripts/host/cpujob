@@ -238,10 +238,20 @@ def show(unit: str, run=systemctl) -> dict[str, str]:
 def free_unit(name: str, run=systemctl) -> str:
     """A scope name no unit holds: cpujob's pid (unique among live cpujobs) and 32 random bits. systemd-run refuses a
     name already loaded, and the scope that holds it is someone else's, which `settle` would then stop."""
-    while True:
+    for _ in range(100):  # a random name is free at once but where systemd answers "loaded" to every name
         unit = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(4)}"
         if not scope_dir(unit).exists() and show(unit, run).get("LoadState") in ("not-found", None):
             return unit
+    raise SystemExit(f"cpujob: no free scope name for {name}: systemd reports every one loaded")
+
+
+def foreground() -> bool:
+    """Whether cpujob runs in its terminal's foreground process group, where the terminal's SIGINT reaches the job
+    too."""
+    try:
+        return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except OSError:  # no terminal
+        return False
 
 
 def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, scope: Path | None = None
@@ -252,7 +262,8 @@ def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, sco
 
     A scope holds out while any process in it lives, so a job's leftovers (a forkserver, a daemonised child) would
     hold memory and CPU after the ledger released the job's share. They get `grace` seconds, then the scope is
-    stopped (SIGTERM, then SIGKILL after systemd's stop timeout). systemd unloads a scope that ends cleanly at once;
+    stopped (SIGTERM, then SIGKILL after the scope's 10 s TimeoutStopSec), and should systemd fail to, killed
+    through the cgroup (`cgroup.kill`). systemd unloads a scope that ends cleanly at once;
     one the kernel OOM-killed is left failed (Result=oom-kill, with its true MemoryPeak) and would stay listed
     until reset, so its state is read and then reset."""
     scope = scope or scope_dir(unit)
@@ -264,7 +275,13 @@ def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, sco
             left = len((scope / "cgroup.procs").read_text().split())
         except OSError:  # emptied just now
             left = 0
-        run("stop", f"{unit}.scope", timeout=120)  # systemd's stop timeout, then SIGKILL; this waits for it
+        run("stop", f"{unit}.scope", timeout=30)  # SIGTERM, SIGKILL after the scope's TimeoutStopSec; waits for it
+        if admission.populated(str(scope)):  # systemd failed or timed out: the kernel kills them itself
+            with contextlib.suppress(OSError):
+                (scope / "cgroup.kill").write_text("1")
+            end = time.monotonic() + grace
+            while admission.populated(str(scope)) and time.monotonic() < end:
+                time.sleep(poll)
     state = show(unit, run)
     if state.get("LoadState") == "loaded" and state.get("ActiveState") == "failed":
         run("reset-failed", f"{unit}.scope")
@@ -321,17 +338,25 @@ def main() -> int:
         file=sys.stderr, flush=True))
     overrun.daemon = True
     t0 = time.monotonic()
-    child, empty = None, False  # if settling fails, the share stays held while the cgroup is
+    child, empty, pending = None, False, []  # if settling fails, the share stays held while the cgroup is
 
     def forward(signum, _frame):
-        # SIGTERM or SIGHUP to cpujob goes to the job, which then exits and is settled as any other. SIGINT, from
-        # the terminal, reaches the job (cpujob's process group) by itself, and gets the job its own time to stop;
-        # cpujob waits for it.
-        if child is not None and signum != signal.SIGINT:
-            with contextlib.suppress(ProcessLookupError):
-                child.send_signal(signum)
+        # SIGTERM or SIGHUP to cpujob goes to the job, which then exits and is settled as any other; one that comes
+        # before the job has started is passed on once it has. SIGINT from the terminal reaches the job (in
+        # cpujob's foreground process group) by itself, so only one sent to cpujob alone is passed on.
+        if signum == signal.SIGINT and foreground():
+            return
+        if child is None:
+            pending.append(signum)
+            return
+        with contextlib.suppress(ProcessLookupError):
+            child.send_signal(signum)
 
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # handlers, not SIG_IGN: exec resets them
+    # Handlers, which exec resets, so the job sees the signals' defaults; but one ignored (nohup's SIGHUP, SIGINT
+    # in a background job) is left ignored, so the job inherits that.
+    handled = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+               if signal.getsignal(s) is not signal.SIG_IGN}
+    for signum in handled:
         signal.signal(signum, forward)
     try:
         watcher.start()
@@ -339,7 +364,13 @@ def main() -> int:
             overrun.start()
         child = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
                                   "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
-                                  "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
+                                  "-p", "TimeoutStopSec=10s", "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
+        with book as s:  # systemd-run execs the job: until it is in its scope, its pid is all that holds it
+            if ticket in s["running"]:
+                s["running"][ticket]["child"] = child.pid
+        for signum in pending:
+            with contextlib.suppress(ProcessLookupError):
+                child.send_signal(signum)
         rc = child.wait()
     finally:
         overrun.cancel()
@@ -352,6 +383,9 @@ def main() -> int:
             watcher.join(10)
             if empty:  # else the share stays, held by the scope's cgroup (`casmi_admission.held`) until it empties
                 admission.release(book, ticket)
+            for signum, before in handled.items():  # settled: a caller in process (the tests) gets its own back
+                if before is not None:
+                    signal.signal(signum, before)
     if left:
         print(f"cpujob: WARNING: {name} left {left} process(es) running in its scope after it exited: "
               + ("they were stopped" if empty else "stopping them failed, so its share stays held while they run"),

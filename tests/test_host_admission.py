@@ -316,6 +316,9 @@ def test_a_job_holds_its_place_while_its_cgroup_does_after_its_pid_is_gone(tmp_p
     (cgroup / "cgroup.events").write_text("populated 0\n")
     with book as s:
         assert not s["running"]
+    assert admission.held({"pid": gone.pid, "child": os.getpid()})  # the job before systemd moved it to its scope
+    (cgroup / "cgroup.events").chmod(0)
+    assert os.geteuid() == 0 or admission.populated(str(cgroup))  # unreadable is not gone
 
 
 def test_cpujob_never_names_its_scope_as_one_already_loaded(monkeypatch):
@@ -346,14 +349,15 @@ def run_cpujob(monkeypatch, capsys, tmp_path, name: str, *cmd: str) -> tuple[int
     return rc, capsys.readouterr().err
 
 
-def admitted(tmp_path, name: str, *cmd: str) -> tuple[subprocess.Popen, dict]:
-    """The cpujob script itself running `cmd` on its own ledger, once its job is admitted: the process and the
-    job's ledger entry."""
+def admitted(tmp_path, name: str, *cmd: str, ignore: tuple = ()) -> tuple[subprocess.Popen, dict]:
+    """The cpujob script itself running `cmd` on its own ledger (with the signals `ignore` ignored, as nohup
+    does), once its job runs: the process and the job's ledger entry."""
     env = {**os.environ, "CASMI_CPU_LEDGER": str(tmp_path / "casmi-cpujob"), "CASMI_DESKTOP_RESERVE": "0"}
     with (tmp_path / "err").open("w") as err:
         proc = subprocess.Popen(["python3", "-I", str(HOST / "cpujob"), "--mem", "64M", "--threads", "1", "--name",
-                                 name, "--", *cmd], env=env, stderr=err)
-    for _ in range(200):
+                                 name, "--", *cmd], env=env, stderr=err, stdin=subprocess.DEVNULL,
+                                preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN) for s in ignore])
+    for _ in range(1200):  # a minute: nice 19 on a busy host
         with admission.Ledger(tmp_path / "casmi-cpujob") as s:
             if (jobs := list(s["running"].values())) and admission.populated(jobs[0]["cgroup"]):
                 return proc, jobs[0]
@@ -394,8 +398,10 @@ def test_cpujob_stops_what_a_job_leaves_running_before_releasing_its_share(monke
         release(book, ticket)
 
     monkeypatch.setattr(cpujob.admission, "release", watched)
+    before = signal.getsignal(signal.SIGTERM)
     rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", f"sleep 300 & echo $! > {pid}")
     assert empty_at_release == [True]  # settled before the share went
+    assert signal.getsignal(signal.SIGTERM) is before  # its handlers are gone with it
     assert rc == 0 and "left 1 process(es) running" in err, err
     assert not admission.alive(int(pid.read_text())) and not lingering(name)
     with admission.Ledger(tmp_path / "casmi-cpujob") as s:
@@ -498,3 +504,42 @@ def test_a_job_whose_cpujob_is_killed_outright_keeps_its_share_until_it_ends(tmp
     subprocess.run(["systemctl", "--user", "stop", f"{job['unit']}.scope"], check=True, timeout=60)
     with admission.Ledger(tmp_path / "casmi-cpujob") as s:
         assert not s["running"]
+
+
+@USER_SYSTEMD
+def test_where_systemd_cannot_stop_leftovers_the_kernel_does(monkeypatch, capsys, tmp_path, name):
+    settle = cpujob.settle
+    mute = lambda *a, **k: None  # noqa: E731 (a manager that never answers)
+    monkeypatch.setattr(cpujob, "settle", lambda unit: settle(unit, mute))
+    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", "sleep 300 &")
+    assert rc == 0 and "left 1 process(es)" in err and "they were stopped" in err, err
+    with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+        assert not s["running"]
+
+
+@USER_SYSTEMD
+def test_a_signal_before_the_job_starts_reaches_it_once_it_has(monkeypatch, capsys, tmp_path, name):
+    popen = cpujob.subprocess.Popen
+
+    def late(cmd, *args, **kw):  # a supervisor's SIGTERM while systemd-run starts up
+        if cmd[0] == "systemd-run":
+            os.kill(os.getpid(), signal.SIGTERM)
+        return popen(cmd, *args, **kw)
+
+    monkeypatch.setattr(cpujob.subprocess, "Popen", late)
+    t0 = time.monotonic()
+    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "sleep", "60")
+    assert rc == 128 + signal.SIGTERM and time.monotonic() - t0 < 30, err
+
+
+@USER_SYSTEMD
+def test_an_ignored_hangup_stays_ignored_by_the_job(tmp_path, name):
+    proc, job = admitted(tmp_path, name, "sleep", "60", ignore=(signal.SIGHUP,))
+    ignored = next(int(line.split()[1], 16) for line in Path(f"/proc/{job['child']}/status").read_text().splitlines()
+                   if line.startswith("SigIgn:"))
+    assert ignored >> (signal.SIGHUP - 1) & 1  # as under nohup
+    proc.send_signal(signal.SIGHUP)
+    time.sleep(0.3)
+    assert proc.poll() is None and admission.populated(job["cgroup"])
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=30) == 128 + signal.SIGTERM
