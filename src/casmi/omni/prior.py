@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 import torch
 from torch import nn
 
@@ -72,24 +73,36 @@ def build_class_index(path: Path = STRUCTURES) -> dict:
     lit.npy, and source.json naming the database file it was built from by size and mtime and the class rules by
     `_rules`): what `molecule_classes` binary-searches in place of scanning the database (91M rows, ~8 s a call).
     Null keys are left out (a join matches none); any other key that is not 14 ASCII characters refuses the build.
-    A key the database holds twice keeps its first row in key order, as any row (the scan's `unique`) is one of
+    A key the database holds twice keeps its first row in file order, as any row (the scan's `unique`) is one of
     them. Written to a fresh directory and renamed into place: a reader sees the old index or the new, whole.
 
       python -m casmi.omni.prior index   # under cpujob"""
-    t = (_classes(pl.scan_parquet(path).select(CLASS_COLUMNS).filter(pl.col("ik14").is_not_null()))
-         .select("ik14", "cls", "lit").sort("ik14", maintain_order=True)
-         .unique("ik14", keep="first", maintain_order=True).collect())
-    bad = t.filter(~_keyed(pl.col("ik14")))
-    if len(bad):
-        raise ValueError(f"{len(bad)} database keys are not 14 ASCII characters, e.g. {bad['ik14'].head(3).to_list()}")
+    keys, cls_, lit = [], [], []  # by row group, as fixed-width arrays: a sort of 91M strings in polars takes >8 GB
+    pf = pq.ParquetFile(path)
+    for i in range(pf.num_row_groups):
+        t = _classes(pl.from_arrow(pf.read_row_group(i, columns=list(CLASS_COLUMNS)))
+                     .filter(pl.col("ik14").is_not_null()))
+        bad = t.filter(~_keyed(pl.col("ik14")))
+        if len(bad):
+            raise ValueError(f"database keys that are not 14 ASCII characters, e.g. {bad['ik14'].head(3).to_list()}")
+        keys.append(t["ik14"].to_numpy().astype("S14"))
+        cls_.append(t["cls"].to_numpy())
+        lit.append(t["lit"].to_numpy())
+    keys, cls_, lit = (np.concatenate(a) for a in (keys, cls_, lit))
+    order = np.argsort(keys, kind="stable")  # a key held twice: its first row in file order leads
+    keys = keys[order]
+    first = np.ones(len(keys), bool)
+    first[1:] = keys[1:] != keys[:-1]
+    take = order[first]
+    keys, cls_, lit = keys[first], cls_[take], lit[take]
+    del order, first, take
     out = class_index_dir(path)
     tmp = out.with_name(f"{out.name}.tmp{os.getpid()}")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
-    keys = t["ik14"].to_numpy().astype("S14")
     np.save(tmp / "ik14.npy", keys)
-    np.save(tmp / "cls.npy", t["cls"].to_numpy())
-    np.save(tmp / "lit.npy", t["lit"].to_numpy())
+    np.save(tmp / "cls.npy", cls_)
+    np.save(tmp / "lit.npy", lit)
     st = path.stat()
     rec = {"source": str(path.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "rules": _rules(),
            "keys": len(keys)}
