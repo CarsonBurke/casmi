@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: rdkit-np-likeness-and-a-c1-query-level-feature-read
 status: legacy
-result: unknown
+result: RDKit npl is null vs g-m1 (boardw -.0005 [-.013,+.010]), adoptable; qlib fails (pub/C1 -.010, boardw +.002): weak-library-match C1 truths lose more, not adopted
+topics: ranker-gbdt, np-chemistry, library-matching
 moved_from: ABLATIONS.md line 31078 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: RDKit NP-likeness (npl) and a C1 query-level feature (qlib) · read

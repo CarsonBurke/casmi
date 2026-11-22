@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: one-skeleton-definition-across-evaluation-store-identity
 status: legacy
-result: unknown
+result: certificate-v1 skeleton used across eval: one truth label changes (query 773, dropped from candidates as a C3 leak); full suite 3054 passed; PoE fit now thread-count deterministic; v7 build made .872 (training lists, not hidden reach)
+topics: data-sources, eval-protocol
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11003 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-18-48-utc-v3-replacement-contrasts-and-queue
 status: legacy
-result: unknown
+result: v3_swap vs full +.0021 [-.0029,+.0070] headline, route-free +.0060 [-.0008,+.0128] (LB lower bound below 0, does not qualify); v3_swap_all (no fwd_readout) -.0136 [-.0312,+.0059]
+topics: forward-model, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7801 at b2b89c7b
 ---

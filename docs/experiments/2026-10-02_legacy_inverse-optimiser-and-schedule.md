@@ -2,8 +2,9 @@
 date: 2026-10-02
 line: legacy
 arm: inverse-optimiser-and-schedule
-status: legacy
-result: unknown
+status: completed
+result: inverse v2 val MRR: NorMuon lr .005 0.567 (vs Muon .508, +recipe .544, NorMuon .02 .562); 7 epochs 0.568 at 58% compute, peak dropout no gain; plateaus epoch 8-9; headline 0.518 -> 0.545 (paired +0.027, 90% .015-.039)
+topics: inverse, training-recipe
 moved_from: ABLATIONS.md line 2519 at b2b89c7b
 ---
 ### Inverse optimiser and schedule (v2, 2026-10-02)

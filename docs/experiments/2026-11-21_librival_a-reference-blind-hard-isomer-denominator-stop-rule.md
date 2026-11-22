@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: librival
 arm: a-reference-blind-hard-isomer-denominator-stop-rule
-status: legacy
-result: unknown
+status: completed
+result: hard-isomer (top-48 mined) denominator LR: fixed NP C2 library rivals with BF>10 fall 10/19 to 1/19 but C1 truths' BF>10 also fall 18/32 to 2/32; AUC stays near chance (.449 -> .474); stop rule registered, closed in sibling record
+topics: library-matching, likelihood-q
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28406 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: d3-same-writer-under-series-retention-and-series-exclusion
-status: legacy
-result: unknown
+status: completed
+result: series exclusion costs writer reach: standardized write@512 .099 clean z vs .428 clean z_mate (gap .329, forecast >= .35 missed; raw .495)
+topics: generation, dev-panels
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12660 at b2b89c7b
 ---

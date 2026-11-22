@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d10-fixed-graph-spectrum-interaction-in-f-and-a
 status: legacy
-result: unknown
+result: fixed-graph clean-z donors, 132 queries: F own-minus-donor preference +.330, A -.038, F surplus +.367 [.271,.464]; supports first value-head prototype (5 NP cases only)
+topics: forward-model, inverse
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16827 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-64-versus-128-peaks-on-the-same-signed-judge-lists
 status: legacy
-result: unknown
+result: pooled judge, 61 readable controls: cap64 RR@25 .26452 vs cap128 .25898, 128-64 -.00554 [-.01234,+.00026]; 128 peaks do not help
+topics: forward-model, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20217 at b2b89c7b
 ---

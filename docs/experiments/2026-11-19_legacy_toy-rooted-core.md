@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-rooted-core
-status: legacy
-result: unknown
+status: completed
+result: shared rooted-core relation: up-to-eight top-1 .553 on 26 eligible endpoints (forecast .85); even revealing the true yes/no gives .942/.662; ion rule found the witness for 1 of 13 pairs; not incorporated
+topics: toy
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11256 at b2b89c7b
 ---

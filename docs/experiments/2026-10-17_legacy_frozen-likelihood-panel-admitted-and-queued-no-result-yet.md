@@ -3,7 +3,8 @@ date: 2026-10-17
 line: legacy
 arm: frozen-likelihood-panel-admitted-and-queued-no-result-yet
 status: legacy
-result: unknown
+result: pre-registration only: one 24-query/1,818-score U/A/F common/empty likelihood panel, primary canonical truth sum-LL minus wrong-string maximum; read in 2026-10-17_legacy_complete-likelihood-panel-canonical-margin-diagnostic
+topics: generation, forward-model
 moved_from: ABLATIONS.md line 5598 at b2b89c7b
 ---
 ## 2026-10-17: frozen likelihood panel admitted and queued, no result yet

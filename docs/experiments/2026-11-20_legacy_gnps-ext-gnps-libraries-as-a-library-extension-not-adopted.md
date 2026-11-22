@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: gnps-ext-gnps-libraries-as-a-library-extension-not-adopted
-status: legacy
-result: unknown
+status: completed
+result: GNPS library extension not adopted: W1 rescore t minus cp +.0022 (90% CI -.0009..+.0054), library channel +.00001, analog +.0022, 89% from one NP C3 query (+.0003 without); 0 eval truths gain references
+topics: library-matching, data-sources, analogs
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11199 at b2b89c7b
 ---

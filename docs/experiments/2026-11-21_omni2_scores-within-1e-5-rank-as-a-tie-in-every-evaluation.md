@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni2
 arm: scores-within-1e-5-rank-as-a-tie-in-every-evaluation
-status: legacy
-result: unknown
+status: completed
+result: tie rule (scores within 1e-5 tie, expected RR) moves 1-15 queries per score on W1 same-formula (2,215), no aggregate by more than 1.1e-4 (omni-kin2 .42816 -> .42819); omni cannot rank isomers on 2-7 peak spectra
+topics: eval-protocol, metric-key, omni
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21807 at b2b89c7b
 ---

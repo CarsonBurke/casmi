@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: where-the-512-chain-s-26-gpu-min-over-its-minimum-go
 status: legacy
-result: unknown
+result: pre-registration only: omni-p512 predicts +.010 to +.030 on W1, placebo, dose and floor shift; read in omni2_omni-p512-against-omni-kin2-512-against-128-peaks-gpu.md (W1 +.0002, all missed); 26 of 40 GPU-min overhead is cold compile, resumes, reads
+topics: omni, spectrum-density, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21534 at b2b89c7b
 ---

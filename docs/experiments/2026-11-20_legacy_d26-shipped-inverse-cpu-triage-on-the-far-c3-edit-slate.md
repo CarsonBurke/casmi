@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d26-shipped-inverse-cpu-triage-on-the-far-c3-edit-slate
 status: legacy
-result: unknown
+result: CPU triage of 21 far C3 truths among 128 edits: shipped inverse joint puts 14 in top 25 (5 in top 5), F0 puts 18 (10-11 in top 5); proposal triage only, no issuance result
+topics: inverse, editsearch-guided, ranker-gbdt
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18421 at b2b89c7b
 ---

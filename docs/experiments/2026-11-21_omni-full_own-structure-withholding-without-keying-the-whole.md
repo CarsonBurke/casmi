@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: own-structure-withholding-without-keying-the-whole
-status: legacy
-result: unknown
+status: completed
+result: composition and skeleton filters cut own-structure keying from about 14,600 to about 415 CPU-s (368k structures pass composition, 19,982 skeleton) on bench v3 dev; rebuild reproduces anb_mk.parquet with 0 differing rows
+topics: speed, metric-key
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 27445 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: why-omni-s-selection-gain-did-not-reach-the-w1-rows
 status: legacy
-result: unknown
+result: gain did transfer: W1 same-formula omni-full2 minus kin +.046 [.035,.057], but still -.018 vs leaky fwd_readout; omni + writer .637 vs omni .441, writer .542; c2 in-sample on omni units (pmi AUC .989 vs .827 held out)
+topics: omni, dev-panels, decision-layer-2q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21045 at b2b89c7b
 ---

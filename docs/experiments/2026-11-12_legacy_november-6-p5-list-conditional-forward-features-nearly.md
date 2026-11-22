@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p5-list-conditional-forward-features-nearly
 status: legacy
-result: unknown
+result: P5 training-free list-conditional forward aggregates add +.0006 [-.0034,+.0045] over P6 base; as swap recover ~90% (.069 of .077) of fwd_* value; no new evidence channel
+topics: forward-model, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6885 at b2b89c7b
 ---

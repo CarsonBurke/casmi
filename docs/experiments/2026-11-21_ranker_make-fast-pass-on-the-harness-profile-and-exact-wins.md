@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: make-fast-pass-on-the-harness-profile-and-exact-wins
 status: legacy
-result: unknown
+result: binned-Dataset cache saves 106 s and 58 CPU-s per fit (142 s -> 36 s, bit-exact); read cache 62 s -> 8.7 s; CPU boost at floor (histograms 61%), CUDA learner is the remaining lever
+topics: speed, ranker-gbdt, compute-infra
 moved_from: ABLATIONS.md line 29250 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: make-fast pass on the harness · profile and exact wins (lead, 2b7c37e5)

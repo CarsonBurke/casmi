@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: red-team-corrections-and-100-results-and-amendment
 status: legacy
-result: unknown
+result: red team: no leakage, headline reproduced (board +.051); 'partly a prior shortcut' withdrawn; lambda 100 moves along same board/e180 frontier (board14w +.0127 vs +.0136 for fam-m1); custom objective bugs fixed
+topics: ranker-gbdt, training-recipe, eval-protocol
 moved_from: ABLATIONS.md line 28635 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: red-team corrections and λ 100 · results and amendment

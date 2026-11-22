@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: own-keys-made-cheaper-overlay-restaged-still-not
-status: legacy
-result: unknown
+status: completed
+result: tokenizer composition and ring-count prefilter makes own_keys 304.5 -> 210.6 s (-31%, 400 queries, 6.38M rows) with byte-identical keys; S2o-nbL-mk overlay restaged but not uploaded (score-neutral)
+topics: speed, kaggle-serving
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24896 at b2b89c7b
 ---

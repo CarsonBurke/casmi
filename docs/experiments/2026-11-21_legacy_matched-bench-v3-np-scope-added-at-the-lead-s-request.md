@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: matched-bench-v3-np-scope-added-at-the-lead-s-request
-status: legacy
-result: unknown
+status: completed
+result: bench v3 NP C2 (113 bags, eval_v2g, strict): static NP-first RR@25 .848, PubChem popularity .836, strict inverse .259 known / .089 all rows; hindsight selector gain +.601 [.540,.661]; multi-truth prediction not evaluable
+topics: popularity, catalogue-prior, np-chemistry, dev-panels
 parent: 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
 moved_from: ABLATIONS.md line 29765 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-16
 line: legacy
 arm: residual-evidence-next-rapid-comparison
-status: legacy
-result: unknown
+status: completed
+result: forward fusion (alpha .5, v2 + FCP control head) on reserved fold1 RR25 .247 -> .326 (+.079; NP35 +.214, Pub208 +.035), conditional not W1; residual fits read in 2026-10-16_legacy_october16-fast-ablation-correction
+topics: forward-model, neural-ranker
 moved_from: ABLATIONS.md line 5276 at b2b89c7b
 ---
 ### 2026-10-16 — residual evidence, next rapid comparison (running)

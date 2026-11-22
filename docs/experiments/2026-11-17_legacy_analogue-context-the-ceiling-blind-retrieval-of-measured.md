@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: analogue-context-the-ceiling-blind-retrieval-of-measured
 status: legacy
-result: unknown
+result: blind neighbour retrieval passes (53% vs 40% line), far-rival read fails (37% vs 55%); neighbour features add nothing to W1+writer (cross-fitted -.0005); no np truth has a timsTOF analogue (oracle .6+ 1%)
+topics: analogs, library-matching, instrument-shift
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 13807 at b2b89c7b
 ---

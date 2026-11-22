@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-v4-400-query-t4-budget-before-publication
 status: legacy
-result: unknown
+result: projection only (not a measurement): frozen v4 400-query T4 wall envelope 2,010-5,515 s (0.56-1.53 h) vs 11,960 s issued run, conditional on staged assets and at least six prediction threads
+topics: kaggle-serving, speed
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18836 at b2b89c7b
 ---

@@ -2,8 +2,9 @@
 date: 2026-10-19
 line: legacy
 arm: matched-connector-study-failed-numerical-admission-before
-status: legacy
-result: unknown
+status: stopped
+result: withdrawn: matched connector study MLQ14095 failed numerical admission (zero-offset U memory check on first 64 train) before any fitting; cause unresolved, no scientific scores
+topics: generation, compute-infra
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5759 at b2b89c7b
 ---

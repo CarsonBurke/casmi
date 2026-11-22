@@ -2,8 +2,9 @@
 date: 2026-10-05
 line: legacy
 arm: stage-2-sensitivity-to-its-inputs
-status: legacy
-result: unknown
+status: completed
+result: stage-2 is deterministic but bf16 re-scoring of the same fwd-v2 moved headline 0.5164 -> 0.5089 (+0.0075 CI excludes 0); single-fit sd ~0.003, so single-fit diffs of 0.005-0.007 are within noise; bagging 8 fits adds <=0.001
+topics: eval-protocol, ranker-gbdt
 moved_from: ABLATIONS.md line 2080 at b2b89c7b
 ---
 ### Stage-2 sensitivity to its inputs (2026-10-05, analysis)

@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-discriminate
-status: legacy
-result: unknown
+status: completed
+result: flavonoid toy: best design (frag) reaches RR .407 outer, top-1 .24 vs c2 .56-.64 on same queries; transfers nothing outside class (S .113, P .059, untrained level .07-.08); c2 stays primary, frag a feature
+topics: toy, forward-model, neural-ranker
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 12045 at b2b89c7b
 ---

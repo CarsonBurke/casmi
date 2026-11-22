@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d21-native-weighted-writer-decision-readout-and-exact-served
 status: legacy
-result: unknown
+result: C3 <.7 (524 q) served W1 -> .510 uniform RR .18558 -> .39747, native-weighted .19986 -> .29118 (ESS 87.31); gross credit on newly present truths .01014 native, public .00939
+topics: eval-protocol, c3-absent-truth, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 17303 at b2b89c7b
 ---

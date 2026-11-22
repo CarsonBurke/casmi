@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-t1-scored-at-step-240k-before-training-ends
 status: legacy
-result: unknown
+result: pre-registration only: score E2S t1 at ~240k steps (predicted np/pub macro e2s_lr .25, tour >= gf_ll_80 .279 P .5); read in 2026-11-10_legacy_e2s-t1-scored-result.md
+topics: architecture, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10051 at b2b89c7b
 ---

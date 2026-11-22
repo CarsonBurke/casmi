@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: challenge-adduct-does-selection-by-observed-adduct
 status: legacy
-result: unknown
+result: adduct-selection gate fails: equal-truth AUC .507 (M, n=242), .472 (X, n=94), .368 (np/C2); swap controls .49-.59; added to incumbent ranks X F/c2 -.0094/+.0067, CIs cross zero
+topics: formula-adduct, instrument-shift
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11926 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-measured-assignment-feature-pack-and-registered
 status: legacy
-result: unknown
+result: feature pack built: 18,825 train and 7,138 S2 measured quartets; registered synth2 has matching rows for only 458 of 18,803 train quartets (forecast 65-90%); no ranking read
+topics: forward-model, data-sources
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15396 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: m1-audit-is-the-np-loss-carried-by-the-instrument
 status: legacy
-result: unknown
+result: domain-swap on m1: np C2+C3 top1 diff-in-diff +.039 [-.005,+.087] (bar +.03), pub qtof -.029 [-.059,+.002]; m1 learned a timsTOF label reading kin2 lacks; H at point-estimate strength
+topics: omni, domain-token, instrument-shift
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 23203 at b2b89c7b
 ---

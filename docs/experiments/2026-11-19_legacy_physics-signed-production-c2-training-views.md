@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-signed-production-c2-training-views
 status: legacy
-result: unknown
+result: infrastructure: 122 of 128 fit bags are fragment- and scan-complete at both depths; measured fragment bank at 128 attempts has 9,060 views, 2.763M edges, 85.8 MB; no fit read
+topics: forward-model, data-sources
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15902 at b2b89c7b
 ---

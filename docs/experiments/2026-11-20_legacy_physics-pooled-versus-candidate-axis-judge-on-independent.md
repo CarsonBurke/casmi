@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-pooled-versus-candidate-axis-judge-on-independent
 status: legacy
-result: unknown
+result: 61 controls: pooled RR@25 .25079 vs candidate-axis .24292, delta -.00787 [-.01614,-.00013]; all-64 .23903 vs .23153; pooled favored; also final D11 release of 1,520 frozen F scores
+topics: neural-ranker, forward-model
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20138 at b2b89c7b
 ---

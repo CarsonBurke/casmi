@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: recall
 arm: closing-entry-the-recall-line-ends
-status: legacy
-result: unknown
+status: completed
+result: recall line closed: catalogue recall cost-only, np panel mass cap is precursor precision, generated reach ~.002 board, edit rows dilute bare A0 (use budgeted channel or ranker); embed make-fast 615 -> 187 s
+topics: retrieval-recall, generation, speed
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28008 at b2b89c7b
 ---

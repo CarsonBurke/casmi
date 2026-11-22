@@ -3,7 +3,8 @@ date: 2026-11-21
 line: recall
 arm: amendment-c3-reach-traced-on-w1-s-pipeline-roster-v2-s-edits
 status: legacy
-result: unknown
+result: C3 reach: stage-1 gap is writer-only truths (pub C3 shortlist .744, cut .024, written-only .109, nowhere .126); np panel mass cap is 2-decimal library precursors (np @1k .951, in-window .9865); unreached C3 worth ~.002 board
+topics: retrieval-recall, c3-absent-truth, generation
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 27906 at b2b89c7b
 ---

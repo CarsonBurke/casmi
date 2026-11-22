@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: de-novo-ranking-adaptation-and-two-edit-reach-completed-cpu
-status: legacy
-result: unknown
+status: completed
+result: perfect ordering of written identities at existing ranks +.00235 native RR@25, true writes at rank one +.02131; two A/B edits reach at most 138/564 misses, upper bound +.03962 RR; no adaptation throughput measured
+topics: editsearch-guided, c3-absent-truth, generation
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20824 at b2b89c7b
 ---

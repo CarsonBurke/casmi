@@ -2,8 +2,9 @@
 date: 2026-10-16
 line: legacy
 arm: october16-fast-ablation-correction
-status: legacy
-result: unknown
+status: completed
+result: fast ablations: relational action head test64 RR25 .172 vs frozen stage-1 incumbent .622; fast48 raw hits U6/A9/F4; intensity p0 vs p.5 -0.00003 (NP -.024, Pub +.008); FCP query head -0.034 vs control; chunk8 decode no speedup
+topics: neural-ranker, generation, spectrum-density, speed
 moved_from: ABLATIONS.md line 5149 at b2b89c7b
 ---
 ### October16: fast-ablation correction

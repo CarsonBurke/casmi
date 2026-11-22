@@ -2,8 +2,9 @@
 date: 2026-10-22
 line: legacy
 arm: october22-library-presence-explained-away-check-on-w1
-status: legacy
-result: unknown
+status: completed
+result: W1 library check: 919 of 2,235 truth-present queries lose rank 1; 273 have a library-backed wrong top (lib_sim_max median .79 vs .82 truths), ~26 below truths' 10th pct; explained-away feature reaches ~26 queries, not pursued
+topics: library-matching, ranker-gbdt
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 5877 at b2b89c7b
 ---

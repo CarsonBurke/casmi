@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-1-failed-factor-swap-recovery-and-convex-blend
 status: legacy
-result: unknown
+result: failed MLQ factor-swap job gave no result; CPU analysis of 2,130 pairs bounds any convex v2/v3 blend at pair-win .5423, below the frozen .55 nomination gate
+topics: neural-ranker, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6759 at b2b89c7b
 ---

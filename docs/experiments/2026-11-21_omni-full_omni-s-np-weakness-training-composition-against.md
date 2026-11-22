@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: omni-s-np-weakness-training-composition-against
 status: legacy
-result: unknown
+result: pre-registration only: omni-kin2 NP weakness, training composition vs architecture vs information profile (S1, S2, memo); predicts S1 non-e180 RR gap +.15 to +.30 persisting after information matching; read in the results record
+topics: omni, np-chemistry, training-recipe
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26601 at b2b89c7b
 ---

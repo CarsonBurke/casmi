@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni2
 arm: what-weaker-query-spectra-cost-omni-and-kin2-gpu
 status: legacy
-result: unknown
+result: degraded query spectra, W1 RR@25 base omni-kin2 .428: floor .5/1/2% costs -.008/-.023/-.037 (omni minus kin2 within +-.002), cap 64 free (-.0005), cap 32 -.005; Enveda omni loses .02-.03 less (CIs cross 0)
+topics: omni, spectrum-density, instrument-shift
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 21754 at b2b89c7b
 ---

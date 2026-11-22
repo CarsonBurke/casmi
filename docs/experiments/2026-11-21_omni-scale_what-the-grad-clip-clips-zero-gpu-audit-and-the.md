@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-scale
 arm: what-the-grad-clip-clips-zero-gpu-audit-and-the
 status: legacy
-result: unknown
+result: zero-GPU audit: grad clip 1.0 fires every step (core pre-clip median 2.29 kin2, 4.34 m1), near-no-op under NorMuon/AdamW; per-step norm logging built; drop clip if no spikes over 5x in retrain
+topics: omni, training-recipe
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 27549 at b2b89c7b
 ---

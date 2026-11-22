@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: anatomy-of-present-truth-failures-np-vs-enveda-2
-status: legacy
-result: unknown
+status: completed
+result: S2o-lm bench v3 dev: NP present-truth failures (23) are a measured library rival vs an unmeasured truth: failure rate .34 with a library-ref rival vs .10 without; ana_max prefers the rival in 95%; not isomer count
+topics: analogs, library-matching, np-chemistry, shortcut-leakage
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25693 at b2b89c7b
 ---

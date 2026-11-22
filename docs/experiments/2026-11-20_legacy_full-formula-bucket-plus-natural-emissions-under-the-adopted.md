@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: legacy
 arm: full-formula-bucket-plus-natural-emissions-under-the-adopted
-status: legacy
-result: unknown
+status: completed
+result: 688 clean-z queries (124 correct writer keys): adding the full same-formula DB bucket moved F RR@25 .07962 -> .07913 (paired -.00049 [-.00140,.00000], 3 lost, 0 gained); F + .1 q .08490 -> .08486
+topics: generation, c3-absent-truth
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19244 at b2b89c7b
 ---

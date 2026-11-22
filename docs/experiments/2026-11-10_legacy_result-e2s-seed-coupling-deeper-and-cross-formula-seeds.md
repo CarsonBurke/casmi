@@ -2,8 +2,9 @@
 date: 2026-11-10
 line: legacy
 arm: result-e2s-seed-coupling-deeper-and-cross-formula-seeds
-status: legacy
-result: unknown
+status: completed
+result: deeper seed search no help (20->200 seeds: within 6 .140 -> .142, within 12 .385 -> .403); seeds one group away in formula closer than isomers (within 6 .446 vs .352); 169 no-same-formula targets not rescued (.053 within 6)
+topics: generation, catalogue-prior
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 9926 at b2b89c7b
 ---

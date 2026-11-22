@@ -2,8 +2,9 @@
 date: 2026-11-08
 line: legacy
 arm: c3-de-novo-comparison-v13-vs-edit-generators-vs-diffms
-status: legacy
-result: unknown
+status: completed
+result: C3 de novo hits@1000 (panels A/B): edit_chim 23/25, edit_gen 16/32, v13 9/20 (v13@100 1/10); DiffMS-MSG 5 hits all in its training set, CANOPUS 0; do not adopt DiffMS, add v13@1000 as C3 source
+topics: generation, c3-absent-truth
 moved_from: ABLATIONS.md line 8939 at b2b89c7b
 ---
 ## 2026-11-08: C3 de novo comparison: v13 vs edit generators vs DiffMS (completed)

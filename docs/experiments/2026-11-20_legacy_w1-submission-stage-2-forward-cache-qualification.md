@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: w1-submission-stage-2-forward-cache-qualification
 status: legacy
-result: unknown
+result: Pipefast 40-query issued-list gate: wall 462 -> 272 s, CPU 890 -> 431 s; restored compiler archive cut first forward 14.36 -> 3.25 s but changed 31 ordered lists and failed the issued-list gate, discarded
+topics: speed, kaggle-serving, compute-infra
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19260 at b2b89c7b
 ---

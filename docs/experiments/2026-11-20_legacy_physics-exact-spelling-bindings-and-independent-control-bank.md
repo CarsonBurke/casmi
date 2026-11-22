@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: physics-exact-spelling-bindings-and-independent-control-bank
 status: legacy
-result: unknown
+result: infrastructure: 861 control drawings keep exact token bytes; control bank covers 61 of 64 owners; only 731 of 988 synth2 drawings have supported spelling (231 of 512 synthetic lists kept; 257 unsupported all stereo); no ranking result
+topics: data-sources, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20110 at b2b89c7b
 ---

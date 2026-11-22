@@ -3,7 +3,8 @@ date: 2026-11-20
 line: c2-rank
 arm: discriminative-c2-continuation-on-frozen-510-slots
 status: legacy
-result: unknown
+result: keep .510: discriminative c2 continuation fails gates, native judge MLE -.00142 [-.01602, +.00998], MLE+listwise -.00604 [-.02190, +.00723]; the 118 -> 64 peak quota explains 90% of the untouched -.00648
+topics: writer, decision-layer-2q, training-recipe
 moved_from: ABLATIONS.md line 17762 at b2b89c7b
 ---
 ## c2-rank — discriminative c2 continuation on frozen .510 slots

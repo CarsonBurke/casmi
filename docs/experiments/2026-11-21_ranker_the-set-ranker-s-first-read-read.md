@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-set-ranker-s-first-read-read
 status: legacy
-result: unknown
+result: set ranker n-m1@40 vs e-m1@800: boardw -.048 [-.072,-.028], pub/C1 -.091, np·member -.032; overfits (train RR 1.000, ESS ~350 lists); np/C3 .777 at epoch 5 above e-m1 .762
+topics: neural-ranker, ranker-gbdt, training-recipe
 moved_from: ABLATIONS.md line 30958 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the set ranker's first read (n-m1@40 against e-m1@800) · read

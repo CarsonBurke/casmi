@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: physics-shared-sparse-explanation-channel-and-real-list
 status: legacy
-result: unknown
+result: interface and resource profile only, no ranking result: listwise gradient reaches the fragment encoder, scores invariant to writer inputs; 16 lists give 10.6M edges (median 388 per view), bank ~490 MiB
+topics: forward-model, compute-infra
 parent: Centred-f0 fixed lookup packages
 moved_from: ABLATIONS.md line 15558 at b2b89c7b
 ---

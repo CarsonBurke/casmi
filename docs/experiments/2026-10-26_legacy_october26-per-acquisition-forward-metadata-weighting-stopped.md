@@ -3,7 +3,8 @@ date: 2026-10-26
 line: legacy
 arm: october26-per-acquisition-forward-metadata-weighting-stopped
 status: legacy
-result: unknown
+result: per-acquisition forward metadata weighting STOPPED: far-tail reduction 1.305-1.324% (90% env -.481 to +3.052%, needs >=10%); sampled-list RR delta -.000448..+.000120; NP +.00798, PUB -.00289..-.00215
+topics: forward-model, spectrum-density
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6395 at b2b89c7b
 ---
