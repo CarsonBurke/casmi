@@ -27713,7 +27713,8 @@ Scripts and outputs: data/tmp/omniscale_20261121/negdom/negdom.{py,json} and fct
     - The table can't see that leak. S2's probes can: P1 by u (drawn vs database form of the same compounds) and P2.
   - **Registered check for m2.**
     - P1 by u within .5 ± 2 SE.
-    - The learned β per stratum reported. Its spread is the size of the cue the network would otherwise have carried.
+    - The fitted β table reported by stratum. Its spread is the size of the cue the network would otherwise have carried.
+    - The gap between e180 and public strata at the same domain is the board-shift risk, measured (lead). A large gap means origin's weight is class-specific, so a ranker fitted on a class mix unlike the board's would misweight it.
     - The origin AUC among served rivals by stratum against omni-kin2's.
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
