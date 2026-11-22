@@ -1,6 +1,7 @@
 """Formula and adduct parsing."""
 
 import numpy as np
+import polars as pl
 import pytest
 
 from casmi.chem import adduct_carrier, parse_adduct, parse_formula
@@ -136,3 +137,49 @@ def test_key_duplicates_deduplicates_as_every_key_does():
             want.append(bool(k) and (g, k) in seen)
             seen.add((g, k))
         assert chem.key_duplicates(SHARING, groups).tolist() == want
+
+
+def test_a_drawing_is_of_the_structure_whatever_its_spelling():
+    from casmi.chem import drawing_smiles, structure_smiles
+
+    assert structure_smiles("OCC") == structure_smiles("C(O)C") == "CCO"
+    assert drawing_smiles("Oc1ccccn1") == drawing_smiles("n1c(O)cccc1") == "O=c1cccc[nH]1"  # the canonical tautomer
+    assert drawing_smiles("CN(=O)=O") == "C[N+](=O)[O-]" and drawing_smiles("CS(C)=O") == "C[S+](C)[O-]"  # normalised
+    assert drawing_smiles("C[C@H](O)CCN") == "C[C@H](O)CCN"  # stereo kept, but where a tautomer moves a hydrogen:
+    assert drawing_smiles("C[C@H](N)C(=O)O") == "CC(N)C(=O)O"  # RDKit's enumerator drops it there
+    assert drawing_smiles("not a smiles") is None and drawing_smiles("") is None and drawing_smiles(None) is None
+
+
+def test_canonical_drawings_equal_drawing_smiles_computed_or_read_and_draw_a_structure_once(tmp_path, monkeypatch):
+    from casmi import chem
+
+    query = [*SMILES, None, "C(C)(C)=O", "n1c(O)cccc1", SMILES[0]]
+    want = [chem.drawing_smiles(s, 256) for s in query]
+    store = chem.CanonicalDrawings(256, tmp_path / "drawings")
+    store.COMMIT_ROWS = 2
+    assert store.drawings(query[:4], workers=1) == want[:4]
+    assert store.drawings(query, workers=2, chunk=1) == want  # a pool, committing as tasks finish
+    structures = {chem.structure_smiles(s) for s in query} - {None}
+    assert len(store) == len(structures) < len(set(query) - {None})  # one row a structure, however it was spelled
+
+    def unreachable(*task):
+        raise AssertionError(f"redrew {task}")
+
+    monkeypatch.setattr(chem, "_drawing_task", unreachable)
+    assert store.drawings(query[::-1], workers=2) == want[::-1]  # read from the store
+    assert store.drawings([], workers=1) == []
+    assert chem.CanonicalDrawings(None, tmp_path / "full").root.name == "full"
+    assert chem.CanonicalDrawings(256).root.name == "canonical_drawings_t256"
+    assert chem.CanonicalDrawings().root.name == "canonical_drawings"
+
+
+def test_a_cache_adds_rows_of_an_offsets_group_and_skips_those_held(tmp_path):
+    from casmi.cache import CSRCache
+
+    store = CSRCache(tmp_path / "c", None, {"off": {"v": (np.dtype(np.uint8), ())}})
+    assert store.add(["a", "b"], {"v": np.array([1, 2, 3], np.uint8)}, {"off": np.array([1, 2])}) == 2
+    assert store.add(["b", "c", "d"], {"v": np.array([9, 9, 4, 5, 6], np.uint8)}, {"off": np.array([2, 0, 3])}) == 2
+    cols = store.columns()
+    rows = dict(store.found(pl.Series(["a", "b", "c", "d"])).iter_rows())
+    got = {k: cols["v"][cols["off"][r]:cols["off"][r + 1]].tolist() for k, r in rows.items()}
+    assert got == {"a": [1], "b": [2, 3], "c": [], "d": [4, 5, 6]}

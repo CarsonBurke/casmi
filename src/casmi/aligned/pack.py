@@ -98,22 +98,27 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
             out_w[o + j] = np.sqrt(max(x[keep[j]], 0.0) / top) if top > 0 else 0.0
 
 
-def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
-    """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
-    the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
-    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`,
-    or, where that drawing has no spelling in the vocabulary, the first that has of: the drawing as given (the
-    canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g. [n-], [s+]), then its
-    `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of the same metric key):
-    the same compound, a drawing the writer can spell."""
+def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
+    """A structure's (id, SMILES, random spellings to draw[, its drawing]) distinct spellings as token ids (BOS..EOS),
+    those inside the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones;
+    and whether the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's
+    `casmi.chem.drawing_smiles` (the task's drawing where it carries one, from `casmi.chem.CanonicalDrawings`;
+    drawn here otherwise), or, where that drawing has no spelling in the vocabulary, the first that has of: the
+    drawing as given (the canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g.
+    [n-], [s+]), then its `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of
+    the same metric key): the same compound, a drawing the writer can spell."""
     from rdkit import Chem
 
-    from casmi.chem import canonical_drawing, neutral_drawings
+    from casmi.chem import drawing_smiles, neutral_drawings
     from casmi.denovo.tokens import random_smiles, stereo_free
 
-    mol_id, smiles, draws = task
+    mol_id, smiles, draws, *drawn = task
     given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
-    drawings = itertools.chain([canonical_drawing(given), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
+    if given is not None and _DRAWING:
+        drawing = drawn[0] if drawn else drawing_smiles(smiles, _MAX_TAUTOMERS)
+        drawings = itertools.chain([Chem.MolFromSmiles(drawing) if drawing else None, given], neutral_drawings(given))
+    else:
+        drawings = [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
@@ -140,13 +145,16 @@ def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, di
 
 
 _DRAWING = False
+_MAX_TAUTOMERS = None
 
 
-def _init_spell(tokens: tuple[str, ...], drawing: bool = False) -> None:
-    global _VOCAB, _DRAWING
+def _init_spell(tokens: tuple[str, ...], drawing: bool = False, max_tautomers: int | None = None) -> None:
+    """`_spell`'s vocabulary, whether it spells `casmi.chem.drawing_smiles`, and the tautomer cap of the drawings it
+    makes itself (`casmi.chem.tautomer_enumerator(max_tautomers)`)."""
+    global _VOCAB, _DRAWING, _MAX_TAUTOMERS
     from casmi.denovo.tokens import Vocab
 
-    _VOCAB, _DRAWING = Vocab(tokens), drawing
+    _VOCAB, _DRAWING, _MAX_TAUTOMERS = Vocab(tokens), drawing, max_tautomers
 
 
 def vocab():
