@@ -31,15 +31,25 @@ COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
+def in_cpujob() -> bool:
+    """Whether this process runs in a `scripts/host/cpujob` scope (under `agents-casmi.slice`). A CPU stage started
+    from one stays in it: a transient scope of its own would sit outside the job's cgroup, uncapped by its declaration
+    and unseen by its measurement (np-rank, 2026-11-22: cpujob measured 0.2 GB of a 13G job)."""
+    return "/agents-casmi.slice/cpujob-" in Path("/proc/self/cgroup").read_text()
+
+
 def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
            source: Path = ROOT / "src", polars_threads: int = 2) -> list[str]:
     """A bounded command for one stage. A GPU stage declares its measured host memory and VRAM to gpuscope, which
-    admits it beside other mlq jobs and runs it in its own capped scope; a CPU stage gets an idle-weight scope."""
+    admits it beside other mlq jobs and runs it in its own capped scope. A CPU stage gets an idle-weight scope of its
+    own, or, inside a cpujob, runs in the job's scope."""
     target = 10 if gpu else 19
     if gpu:
         if memory_max is None or vram is None:
             raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
         scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
+    elif in_cpujob():
+        scope = []  # the job's own scope caps and measures the stage; its declaration covers the largest stage
     else:
         scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
                  "--property=IOWeight=1", f"--property=MemoryMax={memory_max or '6G'}", "--property=MemorySwapMax=0"]
