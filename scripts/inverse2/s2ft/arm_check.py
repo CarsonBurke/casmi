@@ -4,7 +4,8 @@
 - the binding records exactly the corpus keys of the arm's release (npchem's unhold), none for the control;
 - the negatives are f844f216's (262119f6, inherited), from the manifest the checkpoint names (negatives_manifest),
   and its own config's manifest is the S2-ft one;
-- it took exactly the registered steps.
+- it took exactly the registered steps (last.pt); best.pt is the best of every evaluation, so it may be the
+  initialiser's (step 0, weights "init": the fine-tune never beat f844f216) or the last step's.
 Both checkpoints of the run (best.pt, which the reads take, and last.pt) are checked, so neither can be read unchecked.
 usage: arm_check.py RUN_DIR CONFIG_JSON STEPS"""
 import json
@@ -20,7 +21,7 @@ from casmi.spectra import LIB_INDEX
 ROOT = Path("/home/marvin/Documents/repositories/casmi")
 F844_MANIFEST = "data/tmp/bench_20261120/refit/whole-source-v2/inverse-prepared/negative-identity.json"
 
-def problems(state: dict, config: dict, steps: int) -> list[str]:
+def problems(state: dict, config: dict, steps: int, best: bool = False) -> list[str]:
     found = []
     if bool(state["model"]["spec.lib_seen"][LIB_INDEX["enveda-np-examples"]]):
         found.append("the np-examples library is seen")
@@ -35,7 +36,10 @@ def problems(state: dict, config: dict, steps: int) -> list[str]:
         found.append(f"negatives {negatives[:8]} are not its manifest's")
     if state["config"]["negative_exclusions"] != config["negative_exclusions"]:
         found.append("trained under another manifest than its config's")
-    if state["step"] != steps:
+    if best:
+        if (state["step"], state["weights"] == "init") not in {(0, True), (steps, False)}:
+            found.append(f"best is {state['weights']} at step {state['step']}, not an evaluation (0 or {steps})")
+    elif state["step"] != steps:
         found.append(f"step {state['step']}, not {steps}")
     return found
 
@@ -44,7 +48,8 @@ if __name__ == "__main__":
     run, config, steps = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text()), int(sys.argv[3])
     failed = False
     for name in ("best.pt", "last.pt"):
-        found = problems(torch.load(run / name, map_location="cpu", weights_only=False), config, steps)
+        found = problems(torch.load(run / name, map_location="cpu", weights_only=False), config, steps,
+                         best=name == "best.pt")
         print(run / name, "OK" if not found else "FAILED: " + "; ".join(found), flush=True)
         failed |= bool(found)
     sys.exit(1 if failed else 0)
