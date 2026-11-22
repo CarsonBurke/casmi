@@ -82,9 +82,9 @@ problem, not a style problem.
   beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
   first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
   peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
-  `mlq-jobs.slice` (18/22 GB). A job that wraps itself in `systemd-run --user --scope` must pass
-  `--slice=mlq-jobs.slice` and a MemoryHigh below its MemoryMax (`scripts/omni/snap_submit.py` does both). Without
-  the slice it escapes to the uncapped app.slice. So a GPU job's host side is held to the same standard: set
+  `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem <max> -- cmd`
+  (`scripts/omni/snap_submit.py` does), never a bare `systemd-run --scope`: a host drop-in moves every `run-*`
+  scope to agents.slice whatever `--slice` says, so until 2026-11-21 late no GPU job was in the GPU cap at all. So a GPU job's host side is held to the same standard: set
   `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
   wait. The wait is the host telling you the work is too big or too many; make the job leaner.
 - The card's idle capacity is a cost too. Per-job efficiency let the 5090 sit at 60 W while 28 jobs waited behind one

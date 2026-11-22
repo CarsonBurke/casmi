@@ -29,6 +29,8 @@ from pathlib import Path
 
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "casmi-cpujob"
 SLICE = "agents-casmi.slice"
+POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
+             "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
 
 
 def gib(text: str) -> float:
@@ -146,6 +148,12 @@ def main() -> int:
     peak, stop = [0, 0], threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, stop, peak), daemon=True)
     env = {**os.environ, "CASMI_THREADS": str(a.threads)}
+    # The venv's casmi_threads.pth sizes native pools from CASMI_THREADS, but other interpreters (`uv run --with`
+    # overlays, system python) skip it and start one thread per core. So set the pools here, keeping a caller's
+    # smaller value (e.g. 1 per worker) and capping a larger one at the declaration.
+    for var in POOL_VARS:
+        given = env.get(var, "")
+        env[var] = given if given.isdigit() and 0 < int(given) <= a.threads else str(a.threads)
     t0 = time.monotonic()
     try:
         watcher.start()
