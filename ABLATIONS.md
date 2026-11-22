@@ -22669,3 +22669,39 @@ outlier-level clip (about 5x the median pre-clip norm) goes to the next new-reci
   epoch-2 evaluations.
 Order: S1-A, then S1-P and S1-PF (the domain set first, as approved), then W2 and W8, MP, and then the architecture
 pair. If invfast's per-arm cost lets two run per window, W2 and W8 can pair with S1-P/PF.
+
+#### Grad clip: where the 2-31 norms live, and arm NC (lead inbox, grad clipping)
+The trainer already logs the pre-clip norm per top-level module (tensorboard grad/{spec,mol,cross,log_scale},
+every 100 steps). The table is guarded-w1-whole-source-v2: total norm, then each module's norm and its share of
+the squared total.
+
+| step | total | spec | mol | cross | log_scale |
+|---|---|---|---|---|---|
+| 100 | 5.2 | 1.7 (11%) | 4.9 (88%) | .5 (1%) | .04 |
+| 200 | 8.6 | 3.2 (14%) | 4.9 (33%) | 6.2 (53%) | .12 |
+| 400-500 | 31 | 28.6 (85%) | 11.5 (13%) | 3.7 (2%) | .6 |
+| 600-700 | 18 | 15.9 (78%) | 8.0 (20%) | 2.3 (2%) | .6 |
+| 1000 | 10.7 | 8.2 (59%) | 6.6 (38%) | 1.7 (2%) | .6 |
+| 1900 | 4.1 | 2.8 (46%) | 2.9 (50%) | .7 (3%) | .4 |
+| 3500 | 2.5 | 1.6 (42%) | 1.9 (56%) | .3 (1%) | .2 |
+| 6700 | 2.2 | 1.2 (31%) | 1.8 (66%) | .4 (2%) | .00 |
+
+- After step 3000, the total runs 1.87-3.05 (5th-95th percentile, max 3.18). There are no outlier batches at this
+  sampling.
+- log_scale is never above 1% of the squared norm. cross is at most 3%, apart from step 200, when it switches on.
+- So clipping at 1.0 has two effects:
+  - Late in training, it is a near-constant x.4 rescale. Muon/NorMuon and Adam are close to invariant to that, so
+    the clip changes only how steps are weighted in the moment EMAs.
+  - Early on, it damps a sustained spectrum-encoder surge, by up to 30x over steps 300-1000. That is mid-warmup
+    (warmup is 2 epochs, about 1,900 steps), and the surge peaks around step 450.
+  If clipping compensates for anything, it is that surge.
+- Arm NC: S1-A's recipe with no clip (max_grad_norm = inf, still logging the norm), with S1-A as the control.
+  - Cost: about 13 GPU-min.
+  - Read: val_mix_mrr at selection and at final EMA, the epoch-1 and epoch-2 EMA evaluations, and the grad/spec
+    trajectory over steps 200-1500.
+  - Prediction: val_mix_mrr -.002 [-.012, +.006]. The early spectrum-encoder updates grow during the surge. Late
+    in training there is no difference.
+  - If NC costs more than .005, the next arm fixes the surge itself, not by keeping the clip. The candidates are a
+    longer warmup for the spectrum-encoder groups or a cap on attention logits. That needs per-submodule spectrum
+    norms (embedding, condition, each layer) logged in NC, at no GPU cost. If NC holds within .005, the clip goes,
+    or moves to an outlier level of 5x the late median, about 12.
