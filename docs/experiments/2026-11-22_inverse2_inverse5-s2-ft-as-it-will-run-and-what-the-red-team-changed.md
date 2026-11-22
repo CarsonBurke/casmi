@@ -126,3 +126,16 @@ fine-tune at step 1,000, its one epoch (`eval_every_epochs` = `epochs`). best.pt
 `arm_check.py` had required best.pt at step 1,000, which would have stopped the job whenever the initialiser won. It
 now accepts best.pt at either evaluation (step 0 with weights "init", or step 1,000) and still requires last.pt at
 exactly 1,000. An arm whose best is "init" reads as f844f216 itself: a null result, reported as such.
+
+#### 2026-11-22 · leak check PASS; submitted (mlq 22981)
+
+The recheck ran in one CPU job: ft_masks with the truths' own keys, leak_check, ft_configs (297 s, 4.5 GB anon).
+`data/tmp/inverse2_20261121/s2ft/leak_check.json` passes on all 11 configs. A, B, E, F pass, np-examples is unseen,
+and r1 differs from fk only in its step fields.
+- C: no held copy of a read query spectrum (the 1,556 same-measurement pairs are other held spectra, mostly
+  same-formula rivals, which every arm and f844f216 share).
+- D: the decoys' selection mask gained exactly the two rows it missed, 41,292 -> 41,294. Every other mask count is
+  unchanged: decoys training 44,224; foreign 2,889 / 2,681; hard 31,367 / 28,155.
+The configs were regenerated from the checked set and asserted equal to it. S2-ft was submitted by the gate
+(`s2ft/submit_gate.sh`, only on the recheck's exit 0) from inverse-s2 at 09c8a875, clean snapshot 737e0896f790:
+mlq 22981, 11 arms in sequence, each checked by arm_check before the next.
