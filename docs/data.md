@@ -109,7 +109,6 @@ The .510 replay's frozen full-reference entropy index is shared by the H1 and pi
 | `structure.composition` | `composition_rings(smiles)`: heavy-atom composition (u64 digest) and skeleton ring count read from the SMILES text by a numba scan (~.3 us a structure; after kaggle fa8e6557's tokenizer), unknown where the text leaves them so; the key gate's first stage |
 | `structure.skeleton` | `skeleton_of`, `skeleton_digest` (moved from `generate.products`, which re-exports them) and `elementgraph_hash` (the old `isomers._skeleton`: RDKit's hash, the certificate's fallback for a refused graph); `SKELETON` (the definition tag) and `check_skeleton` |
 | `structure.graph` | `drawn_graph` (molgraph's 9 + 3 features, H and charge exact, RDKit bond order) and `graph_cache`: `graph_drawn_a9_b3_<digest>`, a CSRCache whose rows 0..90,821,722 are the isomer-store rows in order (`build`; `database.json` records the store build); other structures append after. Built 2026-11-12: 36 GB, 2.375G atoms, 2.551G bonds, 26,715,861 rows copied from molgraph, 0 without a graph, 100k sampled rows equal to `drawn_graph` (0 wrong), 27 min wall on 8 workers **V** |
-| `structure.features` | the same features derived in numba from (element, H, charge, bonds); a cross-check, 99.72 % row parity |
 | `molstore.record_from_graph` | a shared-store record from a drawn graph without RDKit; equal to `process_smiles` (test pinned to digest `b370d7adc364`) |
 
 Measurements behind it (2026-11-12, `data/tmp/datacore_20261112/`): table fingerprint stores are 48 % covered by
@@ -252,7 +251,7 @@ in the library.
 |---|---|---|---|---|---|---|
 | `decoys.parquet` + `fp/` | 54M + 1.8G | 2.36M **V** | formula, key, smiles, source; CSR inverse fingerprint per table row | `python -m casmi.data.decoys`; `casmi.inverse.data` main **I** | inverse train `TABLES`/`FP_STORES`, v4_data, e2s isomers `--decoys`, scripts **I** | current |
 | `foreign.parquet` + `foreign_fp/` | 113M + 2.8G | 4.32M **V** | mol_id, formula, key, smiles | `casmi.data.foreign` | inverse train, e2s regions, isomers | current |
-| `hard.parquet` + `hard_fp/` | 191M + 5.8G | 8.55M **V** | + tanimoto | `casmi.data.hard` | inverse train, v4_data, e2s regions, isomers | current |
+| `hard.parquet` + `hard_fp/` | 191M + 5.8G | 8.55M **V** | + tanimoto | `casmi.data.hard` | inverse train, e2s regions, isomers | current |
 | `mined.parquet` + `mined_fp/` + `mined_owners` | 316M + 8.8G | 12.76M **V** | + score, rank | **no builder in the tree** (`casmi.data.mined` is cited but absent) **I** | inverse train, exclusions, e2s regions, isomers | current; not reproducible |
 | `generated.parquet` + `generated_fp/` + owners | 79M + 2.7G | 3.53M **V** | + tanimoto, same_formula, edit_name | `casmi.data.generated` | none (scripts/datacore/measure0 archived in `data/tmp/archive/datacore-skeleton-switch-2026-11-12.tgz`; e2s/slices' generated rows retired 2026-11-12: kgroups reads reach v6) | v4 generator; superseded by reach |
 | `generated_far.parquet` + `_fp/` + owners | 109M + 3.7G | 4.68M **V** | + far | `casmi.data.generated --far 128` | inverse train, exclusions | current |
@@ -265,7 +264,7 @@ The `*_fp` directories hold the same fingerprint definition as `fp_morgan3-4096_
 
 | path | size (excl) | rows | consumers | status |
 |---|---|---|---|---|
-| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`) | current: fwd-v2 training store |
+| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference; e2s kgroups (`training_spectra`) | current: fwd-v2 training store |
 | `fcp_dev` | 6.0G | FCP dev candidates | forward/rag_eval `dev` set, scripts/fcp, weight_space **I** | frozen FCP; mtime 10-09 |
 
 These hold the same records as `molstore_k3_*` for the same SMILES. The FCP protocol needs file-hash-stable

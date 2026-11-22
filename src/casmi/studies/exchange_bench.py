@@ -382,7 +382,7 @@ def _is_truth(task: tuple[str, str, str]) -> bool:
 
 
 def tables(args: argparse.Namespace) -> None:
-    """OUT/tables/NAME.parquet, the list `casmi.e2s.score --table` and `casmi.forward.score --candidates` read
+    """OUT/tables/NAME.parquet, the list `casmi.forward.score --candidates` reads
     (qid, ik14, smiles, formula, source, is_true and the generator's provenance): per query, the pool's rows of
     its formula and the generator's candidates the pool lacks. `--formula truth` is the truth's formula, `served`
     the served ranking's first; the label of a generated row is its `metric_key` being the truth's."""
