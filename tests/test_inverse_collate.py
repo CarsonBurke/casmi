@@ -106,7 +106,7 @@ def _parts(spectra: Spectra, graphs, fps, shape: InverseShape, decoy_rows: np.nd
     mparts = {}
     for source, rows in ((OWNER, np.arange(len(SMILES))), (DECOY, decoy_rows)):
         chunk = [molecule_arrays(*graphs.gather(rows[a : a + 4]), shape.fragment_cuts) for a in range(0, len(rows), 4)]
-        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps.take(rows), chunk, shape.fragment_cuts), {})
+        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps, chunk, shape.fragment_cuts), {})
     return part, MoleculeStore(mparts, {OWNER: len(SMILES), DECOY: len(SMILES)}, "cpu")
 
 
@@ -175,6 +175,23 @@ def test_device_collate_matches_host_collate(graphs, fps, dropout, on_host):
         dropped_any |= dropped > 0
         _assert_same(shape, ref, got.buf)
     assert dropped_any, "the cases should overflow the graph rows at least once"
+
+
+def test_molecule_part_streamed_to_disk_equals_the_part_in_memory(graphs, fps, tmp_path):
+    """A part written chunk by chunk (`_PartWriter`, fingerprints a slice of rows at a time) reads back as the
+    arrays built whole in memory."""
+    from casmi.inverse.store import _load_part, _PartWriter, molecule_arrays, molecule_part_arrays, write_molecule_part
+
+    rows = np.array([0, 2, 3, 5])
+    chunks = [molecule_arrays(*graphs.gather(rows[a : a + 3]), 2) for a in range(0, len(rows), 3)]
+    whole = molecule_part_arrays(rows, fps, chunks, 2)
+    writer = _PartWriter(tmp_path / "part")
+    write_molecule_part(writer, rows, fps, iter(chunks), 2, fp_chunk=3)
+    writer.commit({})
+    disk = _load_part(tmp_path / "part")
+    assert sorted(disk) == sorted(whole)
+    for k, a in whole.items():
+        assert disk[k].dtype == a.dtype and disk[k].shape == a.shape and np.array_equal(disk[k], a), k
 
 
 def test_device_collate_without_formulas_or_molecules(graphs, fps):
@@ -309,7 +326,7 @@ def test_device_collate_on_cuda_matches_host_collate(graphs, fps):
     mparts = {}
     for source, rows in ((OWNER, np.arange(len(SMILES))), (DECOY, decoy_rows)):
         chunk = [molecule_arrays(*graphs.gather(rows), shape.fragment_cuts)]
-        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps.take(rows), chunk, shape.fragment_cuts), {})
+        mparts[source] = MoleculePart(molecule_part_arrays(rows, fps, chunk, shape.fragment_cuts), {})
     mstore = MoleculeStore(mparts, {OWNER: len(SMILES), DECOY: len(SMILES)}, "cuda")
     for on_host in (False, True):
         dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cuda", on_host), mstore, "cuda")

@@ -33,8 +33,10 @@ import json
 import multiprocessing as mp
 import os
 import shutil
+import struct
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -64,6 +66,16 @@ def _source_digest(*objects) -> str:
     return hashlib.sha256("".join(inspect.getsource(o) for o in objects).encode()).hexdigest()
 
 
+def _chem_digest() -> str:
+    """Digest of what the parts read from `casmi.chem`: the element masses and formula parsing (the module whole
+    would make every unrelated chem edit rebuild the stores)."""
+    from casmi import chem
+
+    values = {"monoisotopic": chem.MONOISOTOPIC, "electron": chem.ELECTRON, "elements": chem.ELEMENTS,
+              "patterns": [chem._FORMULA_TOKEN.pattern, chem._FORMULA_CHARGE.pattern]}
+    return _digest({"values": values, "code": _source_digest(chem.parse_formula, chem.formula_vector)})
+
+
 def _workers(parts: list[dict]) -> dict:
     """The pool's CPU seconds and largest worker peak RSS (`casmi.usage.Workers`) from the chunks' readings."""
     from casmi.usage import Workers
@@ -74,18 +86,93 @@ def _workers(parts: list[dict]) -> dict:
     return readings.report()
 
 
-def _write_part(path: Path, arrays: dict[str, np.ndarray], manifest: dict) -> None:
-    """Arrays and manifest written whole under a temporary name, then renamed into place."""
-    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
-    for name, a in arrays.items():
-        with open(tmp / f"{name}.npy", "wb") as f:
+class _NpyStream:
+    """An .npy file written by appending chunks along its first axis, so it is never whole in memory; its header (a
+    fixed `HEADER` bytes, format 1.0) is written on close, once the length is known."""
+
+    HEADER = 128
+
+    def __init__(self, path: Path, dtype, tail: tuple = ()):
+        self.f = open(path, "wb")  # noqa: SIM115 (closed by close())
+        self.f.write(bytes(self.HEADER))
+        self.dtype, self.tail, self.n = np.dtype(dtype), tuple(tail), 0
+
+    def append(self, a: np.ndarray) -> None:
+        a = np.ascontiguousarray(a, self.dtype)
+        assert a.shape[1:] == self.tail, f"chunk of shape {a.shape}, rows of {self.tail}"
+        if a.size:
+            self.f.write(memoryview(a.reshape(-1).view(np.uint8)))
+        self.n += len(a)
+
+    def close(self) -> None:
+        header = {"descr": np.lib.format.dtype_to_descr(self.dtype), "fortran_order": False,
+                  "shape": (self.n, *self.tail)}
+        body = repr(header).encode("latin1")
+        pad = self.HEADER - 10 - len(body) - 1
+        assert pad >= 0, "header too long"
+        self.f.flush()
+        self.f.seek(0)
+        self.f.write(b"\x93NUMPY\x01\x00" + struct.pack("<H", self.HEADER - 10) + body + b" " * pad + b"\n")
+        os.fsync(self.f.fileno())
+        self.f.close()
+
+
+class _PartWriter:
+    """A part's arrays written under a temporary name (whole with `save`, or streamed in chunks with `stream`), then
+    `commit`ted with its manifest by renaming the directory into place."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp.mkdir(parents=True)
+        self.streams: list[_NpyStream] = []
+
+    def save(self, name: str, a: np.ndarray) -> None:
+        with open(self.tmp / f"{name}.npy", "wb") as f:
             np.save(f, a)
             os.fsync(f.fileno())
-    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
-    os.replace(tmp, path)
-    _fsync_dir(path.parent)
+
+    def stream(self, name: str, dtype, tail: tuple = ()) -> _NpyStream:
+        out = _NpyStream(self.tmp / f"{name}.npy", dtype, tail)
+        self.streams.append(out)
+        return out
+
+    def commit(self, manifest: dict) -> None:
+        for out in self.streams:
+            out.close()
+        (self.tmp / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
+        os.replace(self.tmp, self.path)
+        _fsync_dir(self.path.parent)
+
+
+class _MemorySink:
+    """`_PartWriter`'s interface collecting the arrays in memory (`arrays`): parts built in tests."""
+
+    def __init__(self):
+        self.arrays: dict[str, np.ndarray] = {}
+        self.chunks: dict[str, tuple[list, np.dtype, tuple]] = {}
+
+    def save(self, name: str, a: np.ndarray) -> None:
+        self.arrays[name] = a
+
+    def stream(self, name: str, dtype, tail: tuple = ()):
+        chunks: list = []
+        self.chunks[name] = (chunks, np.dtype(dtype), tuple(tail))
+        return SimpleNamespace(append=lambda a: chunks.append(np.asarray(a, dtype)))
+
+    def done(self) -> dict[str, np.ndarray]:
+        for name, (chunks, dtype, tail) in self.chunks.items():
+            self.arrays[name] = np.concatenate(chunks) if chunks else np.zeros((0, *tail), dtype)
+        return self.arrays
+
+
+def _write_part(path: Path, arrays: dict[str, np.ndarray], manifest: dict) -> None:
+    """Arrays and manifest written whole under a temporary name, then renamed into place."""
+    writer = _PartWriter(path)
+    for name, a in arrays.items():
+        writer.save(name, a)
+    writer.commit(manifest)
 
 
 def _load_part(path: Path) -> dict[str, np.ndarray]:
@@ -239,13 +326,13 @@ class SpectrumPart(_Part):
 
     @staticmethod
     def key(spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> str:
-        from casmi import chem
         from casmi.inverse import annotate, data
         from casmi.spectra import AdductVocab
 
         files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
         return _digest({"format": FORMAT, "spectra": files, "recipe": recipe.__dict__, "structures": _stat(structures),
-                        "code": _source_digest(chem, AdductVocab, annotate, data.cross_top, data.spectrum_peaks,
+                        "chem": _chem_digest(),
+                        "code": _source_digest(AdductVocab, annotate, data.cross_top, data.spectrum_peaks,
                                                spectrum_arrays, _ann_compact)})
 
     @classmethod
@@ -307,22 +394,50 @@ def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, n
     return out
 
 
-def molecule_part_arrays(rows: np.ndarray, fp, chunks: list[dict], cuts: int) -> dict[str, np.ndarray]:
-    """A part's arrays: rows `rows`, their fingerprints `fp` (a FingerprintStore of those rows, in order) and
-    `molecule_arrays` of consecutive chunks of them."""
-    cat = lambda k, dtype: np.concatenate([c[k] for c in chunks]) if chunks else np.zeros(0, dtype)  # noqa: E731
-    assert len(fp.off) == len(rows) + 1 and (np.asarray(fp.idx) < 2**15).all()
-    arrays = {"rows": np.asarray(rows, np.int64), "fp_off": np.asarray(fp.off, np.int64),
-              "fp_idx": np.asarray(fp.idx, np.int16), "fp_val": np.asarray(fp.val, np.uint8),
-              "g_data": cat("g_data", np.uint8), "g_off": np.r_[0, np.cumsum(cat("g_len", np.int64))].astype(np.int64),
-              "atoms": cat("atoms", np.uint8), "bonds": cat("bonds", np.uint16)}
+def write_molecule_part(sink, rows: np.ndarray, fp, chunks, cuts: int, fp_chunk: int = 1 << 18) -> list[dict]:
+    """A part's arrays written to `sink` (`_PartWriter`, `_MemorySink`) as they come: rows `rows`, their
+    fingerprints read from `fp` (a FingerprintStore of the table) a slice of rows at a time, and `molecule_arrays` of
+    consecutive chunks of them (an iterable, consumed once). Only the per-molecule lengths are held whole. Returns
+    the chunks' "usage" readings."""
+    rows = np.asarray(rows, np.int64)
+    sink.save("rows", rows)
+    fp_idx, fp_val = sink.stream("fp_idx", np.int16), sink.stream("fp_val", np.uint8)
+    fp_len = []
+    for a in range(0, len(rows), fp_chunk):
+        part = fp.take(rows[a : a + fp_chunk])
+        assert (np.asarray(part.idx) < 2**15).all()
+        fp_idx.append(part.idx)
+        fp_val.append(part.val)
+        fp_len.append(np.diff(part.off))
+    sink.save("fp_off", np.r_[0, np.cumsum(np.concatenate(fp_len) if fp_len else [])].astype(np.int64))
+    names = {"g_data": np.uint8, "atoms": np.uint8, "bonds": np.uint16}
+    if cuts:
+        names |= {"f_cuts": np.uint8, "f_lo": np.int64, "f_hi": np.int64}
+    out = {k: sink.stream(k, dtype) for k, dtype in names.items()}
+    lengths: dict[str, list] = {"g_len": [], "f_len": [], "f_wide": []}
+    usage = []
+    for c in chunks:
+        for k in names:
+            out[k].append(c[k])
+        for k in lengths if cuts else ("g_len",):
+            lengths[k].append(c[k])
+        if "usage" in c:
+            usage.append(c["usage"])
+    cat = lambda k, dtype: np.concatenate(lengths[k]).astype(dtype) if lengths[k] else np.zeros(0, dtype)  # noqa: E731
+    sink.save("g_off", np.r_[0, np.cumsum(cat("g_len", np.int64))].astype(np.int64))
     if cuts:
         f_len, wide = cat("f_len", np.int64), cat("f_wide", bool)
         hi_len = np.where(wide, f_len, 0)
-        arrays |= {"f_off": np.r_[0, np.cumsum(f_len)].astype(np.int64), "f_cuts": cat("f_cuts", np.uint8),
-                   "f_lo": cat("f_lo", np.int64), "f_hi": cat("f_hi", np.int64),
-                   "f_hi_off": np.where(wide, np.r_[0, np.cumsum(hi_len)][:-1], -1).astype(np.int64)}
-    return arrays
+        sink.save("f_off", np.r_[0, np.cumsum(f_len)].astype(np.int64))
+        sink.save("f_hi_off", np.where(wide, np.r_[0, np.cumsum(hi_len)][:-1], -1).astype(np.int64))
+    return usage
+
+
+def molecule_part_arrays(rows: np.ndarray, fp, chunks: list[dict], cuts: int) -> dict[str, np.ndarray]:
+    """`write_molecule_part` into memory: rows `rows`, their fingerprints from `fp` and their chunks."""
+    sink = _MemorySink()
+    write_molecule_part(sink, rows, fp, chunks, cuts)
+    return sink.done()
 
 
 _MOLS: dict = {}
@@ -356,7 +471,8 @@ class MoleculePart(_Part):
                         "fp": [_stat(fp / f"{n}.npy") for n in ("idx", "val", "off")],
                         "graphs": [cache.root.name, cache.generation()], "cuts": cuts,
                         "rows": hashlib.sha256(np.ascontiguousarray(rows, np.int64).tobytes()).hexdigest(),
-                        "code": _source_digest(fragments, molecule_arrays, molecule_part_arrays)})
+                        "chem": _chem_digest(),
+                        "code": _source_digest(fragments, molecule_arrays, write_molecule_part)})
 
     @classmethod
     def path_for(cls, source: int, key: str) -> Path:
@@ -375,14 +491,13 @@ class MoleculePart(_Part):
         path = cls.path_for(source, key)
         with locked(STORE_ROOT / f"{path.name}.lock"):
             if not path.exists():
-                fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source]).take(rows)
+                fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source])
                 tasks = [(graph_rows[rows[a : a + chunk]], cuts) for a in range(0, len(rows), chunk)]
-                with _pool(workers) as pool:
-                    parts = list(pool.imap(_mol_chunk, tasks))
-                arrays = molecule_part_arrays(rows, fp, parts, cuts)
-                workers_used = _workers(parts)
-                _write_part(path, arrays, {"key": key, "kind": "molecules", "source": source, "rows": len(rows),
-                                           "cuts": cuts, "workers": workers_used})
+                writer = _PartWriter(path)
+                with _pool(workers) as pool:  # chunks written in order as they come, never all held
+                    usage = write_molecule_part(writer, rows, fp, pool.imap(_mol_chunk, tasks), cuts)
+                writer.commit({"key": key, "kind": "molecules", "source": source, "rows": len(rows), "cuts": cuts,
+                               "workers": _workers([{"usage": u} for u in usage])})
         return cls.open(path)
 
     @classmethod
