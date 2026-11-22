@@ -89,6 +89,16 @@ def emit_targets(data: Path, keys: pl.Series, out: Path) -> dict:
 def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: dict) -> None:
     """Replace negative_masks' in-process keying of the drawings missing from the literal cache (`cached_values`)."""
     import casmi.cache
+    from casmi.eval.candidates import _keys
+
+    original = casmi.cache.cached_values
+
+    def keying_only(replacement):
+        """negative_masks' metric keying alone: the scaffold veto's structure fields keep the shared cache."""
+        def cached_values(cache, values, fn, schema, workers):
+            return replacement(cache, values, fn, schema, workers) if fn is _keys else \
+                original(cache, values, fn, schema, workers)
+        return cached_values
 
     def emitted(cache, missing, fn, schema, workers):
         formulas = pl.concat([pl.scan_parquet(data.parent / TABLES[name]).select("smiles", "formula")
@@ -106,7 +116,7 @@ def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: 
         record.update(gate=receipt.file_digest(directory / "keys.json"), missing=len(missing))
         return answered.select("smiles", pl.col("key").cast(pl.String))
 
-    casmi.cache.cached_values = emitted if phase == "emit" else gated
+    casmi.cache.cached_values = keying_only(emitted if phase == "emit" else gated)
 
 
 def legacy_sources() -> dict:
