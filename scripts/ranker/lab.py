@@ -46,6 +46,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+# Native pools follow cpujob's grant (CASMI_THREADS). The venv's casmi_threads.pth does this too, but an overlay
+# environment (`uv run --with WHEEL`, how every lab job runs) does not process it, so without this polars, numba and
+# OpenMP would start one thread per core.
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS",
+             "RAYON_NUM_THREADS"):
+    os.environ.setdefault(_var, os.environ.get("CASMI_THREADS", "8"))
+
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
 
@@ -168,12 +175,29 @@ def tree(name: str) -> Path:
     return LAB if not name else VARIANTS / name
 
 
+def prep_sha(src: Path) -> str:
+    return hashlib.sha256((src / "prep.json").read_bytes()).hexdigest()
+
+
+def layout(parent: str) -> str:
+    """A stacked variant's layout file: its parent, and the parent's prep record its columns were checked against
+    (the binned sets are keyed by the child's prep.json alone, so a re-prepped parent must not pass silently)."""
+    return json.dumps({"parent": parent, "parent_prep_sha256": prep_sha(tree(parent))}) + "\n"
+
+
 def matrix(src: Path, m: str):
-    """Feature matrix `m` (MATRICES) of a prepared tree, memory-mapped: whole, or stacked on its layout's parent."""
-    own = np.load(src / f"{m}.npy", mmap_mode="r")
-    if not (src / LAYOUT).exists():
-        return own
-    return Stacked(np.load(tree(json.loads((src / LAYOUT).read_text())["parent"]) / f"{m}.npy", mmap_mode="r"), own)
+    """Feature matrix `m` (MATRICES) of a prepared tree, memory-mapped: whole, or stacked on its layout's parent,
+    which must be the one it was built on; either way exactly the tree's named features wide."""
+    x = np.load(src / f"{m}.npy", mmap_mode="r")
+    if (src / LAYOUT).exists():
+        lay = json.loads((src / LAYOUT).read_text())
+        parent = tree(lay["parent"])
+        if lay["parent_prep_sha256"] != prep_sha(parent):
+            raise ValueError(f"{src.name}: its parent {lay['parent'] or 'base'} was re-prepped; re-prep {src.name}")
+        x = Stacked(np.load(parent / f"{m}.npy", mmap_mode="r"), x)
+    width = len(json.loads((src / "prep.json").read_text())["names"])
+    assert x.shape[1] == width, f"{src.name}/{m}: {x.shape[1]} columns for {width} names"
+    return x
 
 
 
@@ -264,6 +288,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
         return
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
+    (out / LAYOUT).unlink(missing_ok=True)  # full matrices: a stacked layout left by an earlier additive prep is stale
     t0 = time.time()
     import lightgbm as lgb
 
@@ -412,7 +437,7 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
         pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
     for m, table in zip(MATRICES, (cands, train, copies), strict=True):
         np.save(out / f"{m}.npy", np.ascontiguousarray(context(table, extra_cols, query_level)))  # rows read whole
-    (out / LAYOUT).write_text(json.dumps({"parent": parent}) + "\n")
+    (out / LAYOUT).write_text(layout(parent))
     q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
     c = (cands.select("qid", "is_true", extra_cols[0]).join(q, on="qid").group_by("pool")
          .agg(rows=pl.col(extra_cols[0]).is_not_null().mean(),
@@ -424,9 +449,9 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
            "extra_columns": extra_cols, "query_level_columns": sorted(query_level),
            "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)},
            "replaced_columns": [],
-           "inputs": {**parent_rec.get("inputs", {}),
-                      **{k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
-                         for k, v in spec.items() if v is not None}},
+           "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
+                      for k, v in spec.items() if v is not None},
+           "parent_inputs": parent_rec.get("inputs", {}),
            "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0}
     (out / "prep.json").write_text(json.dumps(rec, indent=1) + "\n")
     print(json.dumps({k: v for k, v in rec.items() if k != "names"}), flush=True)
@@ -440,12 +465,16 @@ def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
     out, src = VARIANTS / variant, tree(parent)
     if (out / LAYOUT).exists() or (src / LAYOUT).exists():
         raise ValueError(f"{variant} or its parent {parent} is already stacked")
+    if children := [p.parent.name for p in VARIANTS.glob(f"*/{LAYOUT}") if json.loads(p.read_text())["parent"] == variant]:
+        raise ValueError(f"{variant} is the parent of {children}: they read its full columns")
     names = json.loads((out / "prep.json").read_text())["names"]
     k = len(json.loads((src / "prep.json").read_text())["names"])
     assert names[:k] == json.loads((src / "prep.json").read_text())["names"], f"{variant}: not {parent or 'base'} + columns"
     try:
         for m in MATRICES:
             a, b = np.load(src / f"{m}.npy", mmap_mode="r"), np.load(out / f"{m}.npy", mmap_mode="r")
+            if b.shape[1] == len(names) - k:  # converted by an earlier restack that stopped before its layout
+                continue
             assert a.shape == (b.shape[0], k) and b.shape[1] == len(names), m
             own = np.lib.format.open_memmap(out / f"{m}.own.npy", mode="w+", dtype=b.dtype,
                                             shape=(b.shape[0], b.shape[1] - k))
@@ -461,8 +490,9 @@ def restack(variant: str, parent: str = "", chunk: int = 1 << 17) -> None:
             (out / f"{m}.own.npy").unlink(missing_ok=True)
         raise
     for m in MATRICES:
-        (out / f"{m}.own.npy").replace(out / f"{m}.npy")
-    (out / LAYOUT).write_text(json.dumps({"parent": parent}) + "\n")
+        if (out / f"{m}.own.npy").exists():
+            (out / f"{m}.own.npy").replace(out / f"{m}.npy")
+    (out / LAYOUT).write_text(layout(parent))
     print(f"{variant}: stacked on {parent or 'base'}, {len(names) - k} own columns", flush=True)
 
 
@@ -908,7 +938,7 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float) ->
         # A fold computing its gradients holds the GIL (numba nopython code without nogil), so at most one
         # objective runs at a time, while the other folds grow trees on one thread each: THREADS in all.
         import numba
-        numba.set_num_threads(THREADS - FOLDS + 1)
+        numba.set_num_threads(max(1, THREADS - FOLDS + 1))
 
     view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
     prep_sha = hashlib.sha256((t.src / "prep.json").read_bytes()).hexdigest()

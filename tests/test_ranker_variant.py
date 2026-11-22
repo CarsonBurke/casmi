@@ -1,8 +1,8 @@
 """lab.py's release-train variants: an empty spec reproduces the base (`inc`'s) matrices bit for bit.
 
 Needs the lab's base prep (data/tmp/ranker_20261121, `lab.py prep`); about a minute, 3 GB of disk and up to 10 GB of
-memory, so run it under the host's slice:
-    systemd-run --user --scope --slice=agents.slice -p MemoryMax=10G nice -n 10 uv run pytest tests/test_ranker_variant.py
+memory, so run it through the host's admission:
+    scripts/host/cpujob --mem 10G --threads 4 --name ranker-test-variant -- uv run pytest tests/test_ranker_variant.py
 """
 
 import json
@@ -153,3 +153,41 @@ def test_the_column_path_reproduces_a_variants_own_columns(name):
                 assert np.array_equal(x.view(np.uint32), y.view(np.uint32)), m
     finally:
         shutil.rmtree(lab.VARIANTS / out, ignore_errors=True)
+
+
+def test_a_stacked_variant_refuses_a_reprepped_parent_and_a_stale_width(tmp_path, monkeypatch):
+    monkeypatch.setattr(lab, "LAB", tmp_path)
+    monkeypatch.setattr(lab, "VARIANTS", tmp_path / "variants")
+    v = tmp_path / "variants/v"
+    v.mkdir(parents=True)
+    for m in lab.MATRICES:
+        np.save(tmp_path / f"{m}.npy", np.zeros((4, 2), np.float32))
+        np.save(v / f"{m}.npy", np.zeros((4, 3), np.float32))
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"]}))
+    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "v.x"]}))
+    lab.restack("v")
+    assert lab.matrix(v, "X_full").shape == (4, 3)
+    w = tmp_path / "variants/w"
+    w.mkdir()
+    (w / lab.LAYOUT).write_text(lab.layout("v"))
+    with pytest.raises(ValueError, match="parent"):
+        lab.restack("v")  # v is already stacked
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"], "re": 1}))  # the base re-prepped
+    with pytest.raises(ValueError, match="re-prepped"):
+        lab.matrix(v, "X_full")
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a", "b"]}))
+    (v / "prep.json").write_text(json.dumps({"names": ["a", "b", "v.x", "v.y"]}))  # a record that is not the files'
+    with pytest.raises(AssertionError, match="columns for"):
+        lab.matrix(v, "X_full")
+
+
+def test_restack_refuses_the_parent_of_a_stacked_variant(tmp_path, monkeypatch):
+    monkeypatch.setattr(lab, "LAB", tmp_path)
+    monkeypatch.setattr(lab, "VARIANTS", tmp_path / "variants")
+    for name in ("mk", "child"):
+        (tmp_path / "variants" / name).mkdir(parents=True)
+    (tmp_path / "prep.json").write_text(json.dumps({"names": ["a"]}))
+    (tmp_path / "variants/mk/prep.json").write_text(json.dumps({"names": ["a", "mk.x"]}))
+    (tmp_path / "variants/child/layout.json").write_text(json.dumps({"parent": "mk", "parent_prep_sha256": ""}))
+    with pytest.raises(ValueError, match="parent of"):
+        lab.restack("mk")
