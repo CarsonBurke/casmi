@@ -6,6 +6,7 @@ the eager one."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ import pytest
 import torch
 from test_forward import _shape, setup  # noqa: F401  (module fixture)
 
+from casmi.e2s import kpack
 from casmi.e2s.gpumatch import (
     MATCHED,
     EdgeCount,
@@ -34,12 +36,17 @@ from casmi.e2s.kpack import (
     PackedStore,
     RaggedCollator,
     RaggedShape,
+    Records,
+    _grow_npy,
+    append_records,
+    append_store,
     copy_runs,
     first_fit,
     first_unique,
     instances,
     pack_instances,
     pack_store,
+    permute_store,
     ranges,
     runs,
     same_graphs,
@@ -504,7 +511,6 @@ def test_compiled_graphed_step_equals_eager(packed):
 def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_they_are(packed, tmp_path, monkeypatch):
     """`PackedStore.read_ahead` covers every record column, the pair codes included; `PackedSpectra.read_ahead` every
     per-peak column of a loaded pack; each its rows' exact entry ranges, the maps advised random. Then for real."""
-    import casmi.e2s.kpack as kpack
     import casmi.molstore as molstore
     from casmi.molstore import GROUPS
 
@@ -532,6 +538,110 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     ps.read_ahead(specs)
     PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
+
+
+@pytest.mark.parametrize("gather", [{}, {"block": 1, "gap": 1, "request": 1, "threads": 3}, {"block": 600, "gap": 64, "request": 256}])
+def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather):
+    """Packing some records then appending the rest (out of source order, one twice), in place, gives the store
+    packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also gathered
+    a record a block and a range a request, and through small gaps under a small request cap."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0), (store, 1)]
+    pack_store(refs, tmp_path / "whole")
+    pack_store(refs[:3], tmp_path / "grown")
+    tally = []
+    rows = append_store(tmp_path / "grown", store, [m for _, m in refs[3:]], **gather, log=tally.append)
+    assert tally[0]["records"] == len(refs) - 3 and tally[0]["read_bytes"] >= tally[0]["needed_bytes"] > 0
+    assert rows.tolist() == list(range(3, len(refs)))
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
+    assert len(PackedStore(tmp_path / "grown")) == len(refs)
+
+
+def chunks_of(store, rows: list[int], per: int) -> list[tuple[dict, dict]]:
+    """`store`'s records at `rows` as `molstore.featurise` yields them: chunks of `per` records, each (columns,
+    each group's row lengths)."""
+    from casmi.molstore import COLUMNS
+    from casmi.molstore import GROUPS as MOL_GROUPS
+
+    group = {name: g for g, cols in MOL_GROUPS.items() for name in cols}
+    out = []
+    for i in range(0, len(rows), per):
+        part = rows[i : i + per]
+        values = {name: np.concatenate([np.asarray(getattr(store, name))[r : r + 1] if group[name] is None else
+                                        np.asarray(getattr(store, name))[getattr(store, group[name])[r]:getattr(store, group[name])[r + 1]]
+                                        for r in part]).astype(dtype, copy=False).reshape(-1, *shape)
+                  for name, (dtype, shape) in COLUMNS.items()}
+        lengths = {g: np.diff(np.asarray(getattr(store, g)))[part] for g in MOL_GROUPS if g is not None}
+        out.append((values, lengths))
+    return out
+
+
+@pytest.mark.parametrize("cut", [{"per": 1, "batch": 1}, {"per": 2, "batch": 1 << 30}, {"per": 3, "batch": 3000, "block": 1}])
+def test_append_records_equals_packing_everything_at_once(setup, tmp_path, cut):  # noqa: F811
+    """Records made in memory (`molstore.featurise`'s chunks) appended to a packed store give the store packing them
+    all at once, file by file and byte for byte, however they are chunked and committed (a commit a record, all in
+    one, a few); the rows returned are the appended ones."""
+    store, _ = setup
+    order = [m for m in ORDER] + [1, 0]
+    pack_store([(store, i) for i in order], tmp_path / "whole")
+    pack_store([(store, i) for i in order[:3]], tmp_path / "grown")
+    tally = []
+    per = cut.pop("per")
+    rows = append_records(tmp_path / "grown", iter(chunks_of(store, order[3:], per)), **cut, log=tally.append)
+    assert rows.tolist() == list(range(3, len(order))) and tally[0]["records"] == len(order) - 3
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
+    recs = Records.of(chunks_of(store, [2, 0], 1))
+    assert len(recs) == 2 and recs.atom_off.tolist() == [0, *np.cumsum(np.diff(store.atom_off)[[2, 0]]).tolist()]
+
+
+def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp_path):
+    """Columns and offsets grown past the committed rows (status grows last) are cut back before an append, so a
+    retry after a crash gives the store packing everything at once, byte for byte."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))]
+    pack_store(refs, tmp_path / "whole")
+    pack_store(refs[:2], tmp_path / "grown")
+    pack_store(refs[2:3], tmp_path / "dead")  # the dead attempt: some columns and an offset array grown, no status
+    g = tmp_path / "grown"
+    _grow_npy(g / "atom_feat.npy", np.load(tmp_path / "dead/atom_feat.npy"))
+    _grow_npy(g / "bonds.npy", np.load(tmp_path / "dead/bonds.npy"))
+    _grow_npy(g / "atom_off.npy", np.load(tmp_path / "dead/atom_off.npy")[1:] + np.load(g / "atom_off.npy")[-1])
+    with open(g / "frag_lo.npy", "ab") as f:  # bytes written, header not yet rewritten
+        f.write(b"\0" * 24)
+    append_store(g, store, [m for _, m in refs[2:]])
+    for f in sorted((tmp_path / "whole").iterdir()):
+        assert f.read_bytes() == (g / f.name).read_bytes(), f.name
+
+
+@pytest.mark.parametrize("cut", [{}, {"chunk": 1, "window": 1, "request": 1, "threads": 3}, {"chunk": 9000, "window": 20000}])
+def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut):
+    """Permuting a store's rows past `first` gives the store packing its records in the permuted order, file by file
+    and byte for byte (packed.json aside, which gains a new rows id); the source is untouched. Also with every row
+    its own sweep step and window, and with a few rows a step."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))] * 3
+    first = 2
+    order = np.r_[np.arange(first), first + np.random.default_rng(0).permutation(len(refs) - first)]
+    pack_store(refs, tmp_path / "src")
+    pack_store([refs[i] for i in order], tmp_path / "want")
+    before = {f.name: f.read_bytes() for f in (tmp_path / "src").iterdir()}
+    tally = []
+    permute_store(tmp_path / "src", tmp_path / "got", order, first=first, **cut, log=tally.append)
+    assert tally[0]["rows"] == len(refs) - first and tally[0]["written_bytes"] == tally[0]["swept_bytes"] > 0
+    assert {f.name: f.read_bytes() for f in (tmp_path / "src").iterdir()} == before
+    assert sorted(f.name for f in (tmp_path / "got").iterdir()) == sorted(before)
+    for f in sorted((tmp_path / "want").iterdir()):
+        if f.name != "packed.json":
+            assert f.read_bytes() == (tmp_path / "got" / f.name).read_bytes(), f.name
+    info, src_info = (json.loads((tmp_path / d / "packed.json").read_text()) for d in ("got", "src"))
+    assert info.pop("rows_id") != src_info.get("rows_id") and info == src_info
+    assert len(PackedStore(tmp_path / "got")) == len(refs)
+    for bad in (order[::-1], np.r_[order[1:], order[:1]], order[:-1]):
+        with pytest.raises(ValueError):
+            permute_store(tmp_path / "src", tmp_path / "bad", bad, first=first)
+    assert not (tmp_path / "bad").exists()
 
 
 @pytest.mark.parametrize("features", [False, True])

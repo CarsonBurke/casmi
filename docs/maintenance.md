@@ -106,6 +106,41 @@ Failed staging preserves the existing release. Successful replacement retains it
 backup. Publication uses two renames, with a brief absent-root window; an exception rolls back, while
 abrupt interruption can leave the old bundle at its backup path. Backups are not automatically pruned.
 
+### Pre-flight before every bundle
+
+Every staged bundle passes two checks before an upload or a commit run. Both run under the kernel image's packages:
+`kaggle/image-requirements.txt` pins torch 2.10.0+cu128, numpy 2.0.2, scipy 1.16.3, pyarrow 24.0.0 and numba 0.60.0
+on Python 3.12.13, against the project's torch 2.14 and numpy 2.5. `scripts/kaggle/kaggle_env.sh` builds that venv at
+`data/kaggle_env/venv` and syncs it back to its built package set on every call, so each run starts from the bare
+image. Rebuild by editing the requirements: their hash is the venv's stamp. Re-read the image's versions from a T4
+run's `environment.versions` whenever `kernel-metadata.json`'s image changes.
+
+1. CPU, minutes: `python3 scripts/kaggle/preflight.py ASSETS OVERLAY WRITER QUALIFICATION`, with every directory the
+   kernel will mount. It does three things:
+   - verifies each dataset's receipts with the kernel's own `verify`;
+   - imports, in each source tree the kernel runs, the import closure of what it launches there, function-level
+     imports included;
+   - runs the qualification's `--preflight`.
+
+   Importing the entry modules alone is not enough. The writer's F0 load reaches `casmi.optim` only through
+   `fserve`'s deferred `from casmi.one.ftrain import ...`, so it imports clean and then fails mid-run. The closure
+   over-approximates: a module counts if any function in it is reachable. A deferred import read and found off every
+   path the kernel runs goes in the script's `OFF_PATH`, keyed by importer, enclosing function and imported module,
+   and the closure stops there. Each failure prints its import chain, which is what to read.
+2. GPU, about 40 min: `scripts/kaggle/local_e2e.sh SCRATCH TEST_DIR OVERLAY [DATASETS ...]` runs the kernel on a
+   small test set through mlq. Datasets mount read-only, as Kaggle's do, under a 4-CPU quota, and the kernel installs
+   the assets' wheels itself.
+
+The S2o-nbL bundle (v5, 2026-11-22) is why both exist. It passed a local end-to-end run under the project's
+packages, then lost 4 h of T4 on Kaggle, because torch 2.10's `torch.compile` has no `recompile_limit` and
+`casmi.optim` called it at import. Neither check covers sm_75 compilation or full-scale time and memory; only the
+T4 qualification does.
+
+Never import from a staged tree without `PYTHONDONTWRITEBYTECODE=1` and a `NUMBA_CACHE_DIR` outside it. Python writes
+`.pyc` files beside the source, and numba's `cache=True` functions create `__pycache__` there even without bytecode.
+A `.pyc` there fails the kernel's `verify`. The pre-flight and `import_sweep.py` set both, and the pre-flight fails if
+any new `__pycache__` appears.
+
 ## Release and coordination state
 
 MLQ 14786 succeeded: 993.686 seconds wall from attempt timestamps, five fold files (about 12 MiB) and a

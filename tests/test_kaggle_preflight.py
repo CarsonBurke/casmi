@@ -1,0 +1,65 @@
+"""The pre-flight's import closure (scripts/kaggle/preflight.py): what the kernel can reach in a staged tree."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+spec = importlib.util.spec_from_file_location("preflight", Path(__file__).parents[1] / "scripts/kaggle/preflight.py")
+preflight = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(preflight)
+
+
+def tree(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return root
+
+
+@pytest.fixture
+def src(tmp_path):
+    return tree(tmp_path, {
+        "casmi/__init__.py": "",
+        "casmi/serve.py": "import numpy\nfrom casmi import util\n\ndef load():\n    from casmi.heavy import train\n",
+        "casmi/util.py": "from . import base\n",
+        "casmi/base.py": "",
+        "casmi/heavy/__init__.py": "",
+        "casmi/heavy/train.py": "import casmi.optim\n",
+        "casmi/optim.py": "",
+        "casmi/cli.py": "def main():\n    from casmi.studies import table\n",
+    })
+
+
+def test_closure_follows_deferred_and_relative_imports(src):
+    reach = preflight.Tree("t", (src,), ("casmi.serve",))
+    # function-level `from casmi.heavy import train` reaches optim, as fserve's ftrain import does
+    assert reach.closure() == ["casmi", "casmi.base", "casmi.heavy", "casmi.heavy.train", "casmi.optim",
+                               "casmi.serve", "casmi.util"]
+    assert reach.chain("casmi.optim") == "casmi.optim <- casmi.heavy.train <- casmi.serve:load"
+
+
+def test_a_missing_module_stays_in_but_an_attribute_does_not(src):
+    tree(src, {"casmi/serve.py": "from casmi.util import helper\nimport casmi.gone\n"})
+    assert preflight.Tree("t", (src,), ("casmi.serve",)).closure() == ["casmi", "casmi.base", "casmi.gone",
+                                                                       "casmi.serve", "casmi.util"]
+
+
+def test_off_path_cuts_only_the_reviewed_function(src, monkeypatch):
+    monkeypatch.setattr(preflight, "OFF_PATH", {("casmi.serve", "load", "casmi.heavy"): "reviewed",
+                                                ("casmi.serve", "load", "casmi.heavy.train"): "reviewed"})
+    reach = preflight.Tree("t", (src,), ("casmi.serve",))
+    assert "casmi.optim" not in reach.closure()
+    assert reach.cut == {("casmi.serve", "load", "casmi.heavy"), ("casmi.serve", "load", "casmi.heavy.train")}
+    tree(src, {"casmi/serve.py": "def read():\n    from casmi.heavy import train\n"})  # the import moved
+    assert "casmi.optim" in preflight.Tree("t", (src,), ("casmi.serve",)).closure()
+
+
+def test_seed_files_and_further_roots(src, tmp_path_factory):
+    bench = tree(tmp_path_factory.mktemp("bench"), {"scripts/__init__.py": "", "scripts/run.py": "import casmi.cli\n"})
+    entry = tree(tmp_path_factory.mktemp("entry"), {"w1.py": "from scripts import run\n"})
+    reach = preflight.Tree("t", (src, bench), (), (entry / "w1.py",))
+    # casmi.studies is absent, so `table` may be its attribute: the missing package stays, its member doesn't
+    assert reach.closure() == ["casmi.cli", "casmi.studies", "scripts", "scripts.run"]
+    assert reach.chain("casmi.studies") == "casmi.studies <- casmi.cli:main <- scripts.run <- w1.py"

@@ -93,3 +93,17 @@ def test_muon_refuses_a_stack_whose_weights_change():
     a.grad, b.grad = None, torch.randn_like(b)
     with pytest.raises(RuntimeError, match="changed between steps"):
         opt.step()
+
+
+def test_import_compiles_nothing(monkeypatch):
+    """Serving imports casmi.optim through shared training code, on an older torch (the Kaggle image's 2.10) whose
+    `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import."""
+    import importlib
+
+    import casmi.optim
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("torch.compile at import")
+
+    monkeypatch.setattr(torch, "compile", refuse)
+    importlib.reload(casmi.optim)

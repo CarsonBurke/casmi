@@ -419,16 +419,31 @@ def keyed(smiles: list[str], key: Callable[[str], str | None], workers: int, chu
     return pl.DataFrame({"smiles": smiles, "key": keys}, schema={"smiles": pl.String, "key": pl.String})
 
 
+def skeleton_text(smiles: str) -> str | None:
+    """`casmi.structure.skeleton.skeleton_of` the molecule as text, None where RDKit cannot sanitise the SMILES (it
+    has no metric key, so `distinct_rows` drops it): two drawings of one metric key share it (bonds to a metal cut
+    and hydrogens left out, as the key's InChI does), so rows of one query need keying only where they share it.
+    Sanitised, not `skeleton_digest`'s unsanitised read: written rows such as `C(=O)Cl(C)C` (a hypervalent
+    halogen) draw a skeleton but have no key, 0.03% of eval-list rows."""
+    from rdkit import Chem
+
+    from casmi.structure.skeleton import skeleton_of
+
+    mol = Chem.MolFromSmiles(smiles)
+    return None if mol is None else str(skeleton_of(mol))
+
+
 def distinct_rows(raw: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     """`raw` (qid, ik14, smiles, release, ...) as bench v3's lists have it: each query's first row of each
     `casmi.chem.metric_key` in release order, rows without one dropped (the release's issued order,
     `scripts/toys/challenge_safe_placement.py`, which the slot fill's features were fitted on); and the rows dropped
     (qid, ik14). Keys distinct rows apart only where they could meet: the metric key is computed only for rows that
-    share their query's `casmi.chem.skeleton_key` with another row (24% of eval-list rows)."""
-    from casmi.chem import metric_key, skeleton_key
+    share their query's skeleton (`skeleton_text`) with another row (24% of eval-list rows). In memory, with no
+    store: this runs in the kernel."""
+    from casmi.chem import metric_key
 
     tic = time.monotonic()
-    t = raw.join(keyed(raw["smiles"].drop_nulls().to_list(), skeleton_key, workers).rename({"key": "skeleton"}), on="smiles",
+    t = raw.join(keyed(raw["smiles"].drop_nulls().to_list(), skeleton_text, workers).rename({"key": "skeleton"}), on="smiles",
                  how="left", maintain_order="left")
     shared = t.filter(pl.col("skeleton").is_not_null() & (pl.len().over("qid", "skeleton") > 1))
     metric = keyed(shared["smiles"].to_list(), metric_key, workers) if shared.height else pl.DataFrame(

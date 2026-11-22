@@ -434,3 +434,26 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
     assert report["slot_fill"]["f0"]["step"] == 4737 and report["slot_fill"]["coverage"]["f0"] == 1.0
     for qid in (0, 1):  # F0 here is -A′: the hypotheses now run the other way
         assert [k for k in order(out, qid) if k in hyp] == sorted((k for k in order(before, qid) if k in hyp), key=lambda k: a[k])
+
+
+@pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
+                                  ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),  # stereoisomers
+                                  ("[NH3+]CC(=O)[O-]", "NCC(=O)O"),  # a zwitterion: charges and hydrogens ignored
+                                  ("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"),  # a bond to a metal is cut, as InChI does
+                                  ("[2H]C(=O)O", "C(=O)O")])  # a labelled hydrogen is a hydrogen
+def test_drawings_of_one_metric_key_share_a_skeleton(a, b):
+    from casmi.chem import metric_key
+
+    assert metric_key(a) == metric_key(b)
+    assert serve.skeleton_text(a) == serve.skeleton_text(b) is not None
+
+
+def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
+    from casmi.chem import metric_key
+
+    t = serve.skeleton_text
+    assert t("C=CCO") == t("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
+    assert t("CCOC") != t("CCCO") and t("CCN") != t("CCO")
+    assert t("not a smiles") is None
+    # parses unsanitised (a skeleton is drawable) but has no metric key: no skeleton, so distinct_rows drops it
+    assert metric_key("CC(C)Cl=C") is None and t("CC(C)Cl=C") is None

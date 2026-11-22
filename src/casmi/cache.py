@@ -11,10 +11,10 @@ ablations, the test pipeline): a run computes only what no earlier run has.
 Every cache holds RDKit output, so all live under one directory per RDKit version (`CACHE`); a cache
 whose values also depend on our own code carries that code's identity in its name.
 
-All are append-only sets of immutable parquet parts. A part is written under a temporary name and
+All are append-only sets of immutable parts. A part is written under a temporary name, synced and
 renamed into place, so a reader (which takes no lock) sees whole parts only, and a crash leaves at
-most a stray temporary file. `cached_values` writers take no lock (concurrent duplicates resolve to the
-oldest part); index and array writers serialise on a lock file.
+most a stray temporary file. Writers serialise on a lock file per store; a `cached_values` key computed
+by two runs at once keeps the first commit (`ValueStore`).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+import weakref
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -41,7 +42,9 @@ import rdkit
 from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "data/cache" / f"rdkit-{rdkit.__version__}"
+# CASMI_CACHE_ROOT stands in for data/cache (the test suite points it at a private directory before anything imports
+# casmi, so every module's cache paths, and every subprocess's, derive from it). Not resolved: a link stays a link.
+CACHE = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / f"rdkit-{rdkit.__version__}"
 
 
 @contextmanager
@@ -65,6 +68,17 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def write_durable(text: str, path: Path) -> None:
+    """Write `text` to `path` atomically and durably, as `write_part` does a part."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    _fsync_dir(path.parent)
+
+
 def write_part(df: pl.DataFrame, path: Path) -> None:
     """Write `df` to `path` atomically and durably (temporary name outside the parts' glob, then rename)."""
     tmp = path.with_name(f".{path.name}.tmp")
@@ -80,36 +94,12 @@ def _parts(root: Path, schema: dict) -> pl.LazyFrame:
     return pl.scan_parquet(parts) if parts else pl.LazyFrame(schema=schema)
 
 
-def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame:
-    """The parts' rows whose `key` is in `want`, read one record batch at a time, so the peak is one batch plus the
-    found rows (a polars join over the scanned parts held +3.5 GB for 67k of the 20M metric keys). Membership is
-    built once: the wanted keys' sorted 64-bit hashes, binary-searched per batch (a per-batch `is_in` rebuilds its
-    hash set every batch: 359 s for 1M wanted keys over the 71M identities). Hash collisions are removed by one exact
-    `is_in` over the found rows."""
-    hashes = np.unique(want.hash().to_numpy())
-    found = []
-    if not len(hashes):
-        return pl.DataFrame(schema=schema)
-    for path in sorted(root.glob("*.parquet")):
-        for batch in pq.ParquetFile(path).iter_batches(columns=list(schema), batch_size=1 << 18):
-            h = pl.from_arrow(batch.column(key)).hash().to_numpy()
-            at = np.minimum(np.searchsorted(hashes, h), len(hashes) - 1)
-            hit = np.flatnonzero(hashes[at] == h)
-            if len(hit):
-                found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
-    if not found:
-        return pl.DataFrame(schema=schema)
-    # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
-    # oldest part, so callers joining on `key` get one row a key.
-    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
-
-
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
-    if workers == 0:
+    if workers <= 1 or len(tasks) <= 1:  # a pool of one, or for one task, only adds a process start (torch's imports)
         yield from map(fn, tasks)
         return
     with mp.get_context("forkserver").Pool(workers) as pool:
@@ -125,29 +115,6 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
             while pending:
                 yield pending.popleft().get()
                 progress.update()
-
-
-def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
-                  workers: int, chunk: int = 512, key: str = "smiles") -> pl.DataFrame:
-    """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
-
-    Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a record batch at a
-    time (`_lookup`), one row per key."""
-    schema = {key: pl.String, **schema}
-    want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
-    # No lock: parts are renamed into place whole, so lookups see complete parts only, and a key that two
-    # concurrent runs both compute lands in two parts, which `_lookup` resolves to the oldest. A lock held
-    # across `compute` would serialise every run extending this cache behind the slowest one.
-    root.mkdir(parents=True, exist_ok=True)
-    found = _lookup(root, schema, key, want[key])
-    todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
-    if todo:
-        rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
-        new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
-        write_part(new, root / f"{time.time_ns():020d}.parquet")
-        found = pl.concat([found, new])
-    return found
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -189,6 +156,23 @@ def random_access(array: np.ndarray) -> None:
     mapped = getattr(array, "_mmap", None)
     if isinstance(array, np.memmap) and mapped is not None:
         mapped.madvise(mmap.MADV_RANDOM)
+        if array.mode == "r":  # unmapping a private ('c') map's page would drop its writes (`release_random`)
+            _RANDOM.add(mapped)
+
+
+_RANDOM: weakref.WeakSet = weakref.WeakSet()  # this process's read-only maps advised random (`release_random`)
+
+
+def release_random() -> None:
+    """Unmaps from this process every page of its read-only maps read at random (`random_access`), one
+    `madvise(MADV_DONTNEED)` a map: the pages stay in the page cache, a later read of one a minor fault, but the
+    process stops holding them. A reader calls it when done with a batch's records. Otherwise each page it ever
+    read stays mapped (a loader worker over a store larger than memory: gigabytes of resident clean pages a
+    worker, measured 2.9 GB each over seven), and the kernel keeps a page that a process maps and touches longer
+    than unmapped cache, while other processes' memory is reclaimed or swapped instead."""
+    for mapped in list(_RANDOM):
+        if not mapped.closed:
+            mapped.madvise(mmap.MADV_DONTNEED)
 
 
 def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None:
@@ -252,7 +236,6 @@ KEY_ARRAYS = ("hash", "check", "row")  # sorted by hash: digest halves and the k
 
 def _hash_row_group(task: tuple[str, int, int]) -> np.ndarray:
     """`key_hashes` of one row group of an index part, whose rows must start at `first` and follow in order."""
-    import pyarrow.parquet as pq
 
     path, group, first = task
     table = pq.ParquetFile(path).read_row_group(group, columns=["smiles", "row"])
@@ -362,7 +345,6 @@ class KeyIndex:
             if first[i + 1] - first[start] >= batch or i == todo[-1]:
                 groups.append([parts[j] for j in range(start, i + 1)])
                 start = i + 1
-        import pyarrow.parquet as pq
 
         for group in groups:
             tasks = []
@@ -404,25 +386,25 @@ class KeyIndex:
 Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
 
 
-class CSRCache:
-    """Append-only memory-mapped records keyed by SMILES, as CSR column groups.
-
-    Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
-    (int64 row offsets into the group's columns, n + 1 of them) and index/*.parquet (smiles, row), one part per
-    commit named by its first row. Rows are written and synced before the part that indexes them, so the index
-    is the commit record: bytes beyond it (an interrupted append) are truncated by the next append. keys/ holds
-    the index's sorted hash (`KeyIndex`), which lookups read; parts written since are its tail, and an append
-    merges a tail of `KEY_TAIL` rows or more into it. `compute_chunk` (picklable) maps
-    a chunk of SMILES to every column's entries, concatenated in order, and each group's row lengths.
-    """
+class KeyedStore:
+    """Rows keyed by a string (a SMILES, or whatever a caller encodes), numbered in commit order: what a store's
+    lookups and commits share. index/*.parquet holds (smiles, row), one part per commit named by its first row;
+    a store writes and syncs a commit's records before the part that indexes them, so the index is the commit
+    record. keys/ holds the index's sorted hash (`KeyIndex`), which lookups binary-search; parts written since are
+    its tail, and a commit merges a tail of `KEY_TAIL` rows or more into it. Writers serialise on `<root>/lock`."""
 
     INDEX_SCHEMA = {"smiles": pl.String, "row": pl.Int64}
     KEY_TAIL = 1 << 21  # rows past the key index that an append merges into it (bounds what lookups join)
     LOOKUP_CHUNK = 1 << 20  # keys hashed at a time by `found`
 
-    def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
-        self.root, self.compute_chunk = root, compute_chunk
-        self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
+    def __init__(self, root: Path):
+        self.root = root
+
+    def _index_part(self, keys: list[str] | pl.Series, n: int) -> None:
+        """Commits rows `n`... as `keys` (their records already written and synced)."""
+        (self.root / "index").mkdir(parents=True, exist_ok=True)
+        write_part(pl.DataFrame({"smiles": keys, "row": np.arange(n, n + len(keys))}, schema=self.INDEX_SCHEMA),
+                   self.root / "index" / f"{n:012d}.parquet")
 
     def index(self) -> pl.LazyFrame:
         return _parts(self.root / "index", self.INDEX_SCHEMA)
@@ -498,6 +480,21 @@ class CSRCache:
         rows = len(self)
         if rows - covered >= max(min_tail, 1):
             keys.refresh(self.index_parts(), rows, generation, workers)
+
+
+class CSRCache(KeyedStore):
+    """Append-only memory-mapped records keyed by SMILES, as CSR column groups (`KeyedStore`).
+
+    Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
+    (int64 row offsets into the group's columns, n + 1 of them). Bytes beyond the index (an interrupted append) are
+    truncated by the next append. `compute_chunk` (picklable) maps a chunk of SMILES to every column's entries,
+    concatenated in order, and each group's row lengths.
+    """
+
+    def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
+        super().__init__(root)
+        self.compute_chunk = compute_chunk
+        self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
         """Cache row of every entry of `smiles`, computing those not cached yet."""
@@ -601,8 +598,7 @@ class CSRCache:
                 for f in streams.values():
                     f.flush()
                     os.fsync(f.fileno())
-                write_part(pl.DataFrame({"smiles": pending, "row": np.arange(n, n + len(pending))}, schema=self.INDEX_SCHEMA),
-                           self.root / "index" / f"{n:012d}.parquet")
+                self._index_part(pending, n)
                 n += len(pending)
                 pending.clear()
 
@@ -658,14 +654,207 @@ class FingerprintCache(CSRCache):
         return cols["idx"], cols.get("val"), cols["off"]
 
 
+class ValueStore(KeyedStore):
+    """Small values of a fixed schema per string key (`cached_values`' store), looked up in the query's time, not the
+    store's: rows found through the key index (`KeyedStore`), their values read from memory-mapped Arrow IPC parts
+    (values/<first row>.arrow, one per commit, written and synced before the index part that commits it) in
+    zstd-compressed record batches of about `BATCH_BYTES` each, so a lookup decompresses the batches holding its rows
+    and nothing else. The store's parquet scan took 26-35 s and 1.7 GB of reads
+    for any lookup into the 83M identities, 1,000 keys or 50,000 (data/tmp/omni2_20261121/lookup_cost.py).
+
+    Commits take the lock and keep the first commit of a key: two runs may both compute one, and the later one's
+    row is dropped. A store first used where `cached_values`' old layout (<root>/*.parquet parts) is, imports
+    those parts (their key column first, the schema's columns cast), and any written later by older code (`LEGACY`,
+    the parts imported). An imported key held by two parts keeps two rows; `get` reads the first. Migrating a store
+    of the 83M identities took 450 s, 279 CPU-s and 4.1 GB; it then held 3.8 GB (values 1.1, index 0.8, key index
+    1.9) against the old 1.7 GB, and a warm lookup of 1,000 keys took 0.23 s, of 100,000 1.05 s (a cold one 12.5 s:
+    the key index's and the parts' pages read in)."""
+
+    LEGACY = "legacy.json"  # the old-layout parts imported, by name
+    COMMIT_ROWS = 1 << 20  # a values part's rows at most, and its uncompressed bytes about
+    COMMIT_BYTES = 1 << 29
+    BATCH_BYTES = 1 << 16  # a values part's record batches, uncompressed (zstd on disk)
+
+    def __init__(self, root: Path, schema: dict):
+        if not schema:
+            raise ValueError("a value store holds at least one value column")
+        super().__init__(root)
+        self.schema = schema
+
+    def _conform(self, table: pa.Table) -> pl.DataFrame:
+        """A part's values as this store's schema: its columns, cast. A part written under another schema (by
+        older code, or imported under the first legacy part's, `main`) reads as the caller's wherever it casts."""
+        return pl.from_arrow(table).select(list(self.schema)).cast(self.schema)
+
+    def value_parts(self) -> list[Path]:
+        return sorted((self.root / "values").glob("*.arrow"))
+
+    def get(self, keys: pl.Series, key: str = "smiles") -> pl.DataFrame:
+        """(`key`, *schema) of the distinct `keys` held, one row a key, in no particular order (`key` names the key
+        column, which a value column may not; the index's own "smiles" may be a value column's name)."""
+        assert key not in self.schema, f"key column {key!r} is also a value column"
+        self._import_legacy()
+        self._heal_keys()
+        found = self.found(keys).sort("row").unique("smiles", keep="first", maintain_order=True)
+        if found.is_empty():
+            return pl.DataFrame(schema={key: pl.String, **self.schema})
+        rows = found["row"].to_numpy()
+        parts = self.value_parts()
+        first = np.array([int(p.stem) for p in parts], np.int64)
+        which = np.searchsorted(first, rows, side="right") - 1
+        cuts = np.flatnonzero(np.diff(which)) + 1
+        values = []
+        for lo, hi in zip(np.r_[0, cuts], np.r_[cuts, len(rows)], strict=True):
+            part = int(which[lo])
+            with pa.memory_map(str(parts[part])) as source:
+                # One thread: a batch is tens of kB, and Arrow's pool costs ~1 ms a batch to decompress one in parallel
+                # (0.2 ms on the calling thread, data/tmp/omni2_20261121/migtest).
+                reader = pa.ipc.open_file(source, options=pa.ipc.IpcReadOptions(use_threads=False))
+                per = int(reader.schema.metadata[b"rows_per_batch"])
+                local = rows[lo:hi] - first[part]
+                batch = local // per
+                ends = np.r_[np.flatnonzero(np.diff(batch)) + 1, len(local)]
+                taken = []
+                for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True):  # each batch holding a row, decompressed once
+                    i = int(batch[a])
+                    taken.append(reader.get_batch(i).take(pa.array(local[a:b] - i * per)))
+                values.append(self._conform(pa.Table.from_batches(taken, schema=reader.schema)))
+        return found.select(pl.col("smiles").alias(key)).hstack(pl.concat(values))
+
+    def _heal_keys(self) -> None:
+        """Merges a tail of `KEY_TAIL` rows or more into the key index: what a commit does, which a crash between a
+        legacy import's last commit and its merge left undone (every lookup would join the whole tail)."""
+        parts = self.index_parts()
+        if not parts:
+            return
+        rows = int(parts[-1].stem) + pq.ParquetFile(parts[-1]).metadata.num_rows  # parts are named by first row
+        if rows - KeyIndex(self.root).open(self.generation())[0] >= self.KEY_TAIL:
+            self.refresh_keys()
+
+    def put(self, keys: list[str], values: pl.DataFrame) -> int:
+        """Commits `values` (the schema's columns, row i for the distinct `keys[i]`) for the keys not held by the time
+        the lock is taken. Returns the rows added."""
+        assert len(keys) == values.height
+        with locked(self._lock()):
+            n = len(self)
+            held = set(self.found(pl.Series(keys, dtype=pl.String))["smiles"].to_list()) if n else set()
+            keep = pl.Series([k not in held for k in keys], dtype=pl.Boolean)
+            new = [k for k, ok in zip(keys, keep, strict=True) if ok]
+            self._commit(new, values.filter(keep), n)
+        return len(new)
+
+    def _lock(self) -> Path:
+        self.root.mkdir(parents=True, exist_ok=True)
+        return self.root / "lock"
+
+    def _commit(self, keys: list[str] | pl.Series, values: pl.DataFrame, n: int, refresh: bool = True) -> int:
+        """Appends rows `n`... (the caller holds the lock), parts of `COMMIT_ROWS` rows or about `COMMIT_BYTES`.
+        Returns the next row."""
+        (self.root / "values").mkdir(parents=True, exist_ok=True)
+        table = values.select(list(self.schema)).cast(self.schema).to_arrow()
+        step = int(np.clip(self.COMMIT_BYTES * max(table.num_rows, 1) // max(table.nbytes, 1), 1, self.COMMIT_ROWS))
+        for lo in range(0, len(keys), step):
+            chunk = table.slice(lo, step)
+            # Batches of about `BATCH_BYTES` uncompressed, whatever a row weighs (45 B an identity, ~30 kB an
+            # isomer list): a lookup decompresses the batches holding its rows, so about that much a row it asks for.
+            per = int(np.clip(self.BATCH_BYTES * max(chunk.num_rows, 1) // max(chunk.nbytes, 1), 1, 1 << 16))
+            path = self.root / "values" / f"{n:012d}.arrow"
+            tmp = path.with_name(f".{path.name}.tmp")
+            schema = chunk.schema.with_metadata({"rows_per_batch": str(per)})
+            with (pa.OSFile(str(tmp), "wb") as sink,
+                  pa.ipc.new_file(sink, schema, options=pa.ipc.IpcWriteOptions(compression="zstd")) as writer):
+                for at in range(0, chunk.num_rows, per):  # exactly `per` rows a batch (the last fewer), whatever the chunking
+                    columns = [c.combine_chunks() for c in chunk.slice(at, per).columns]
+                    writer.write_batch(pa.record_batch(columns, schema=schema))
+            with open(tmp, "rb") as f:
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            _fsync_dir(path.parent)
+            self._index_part(keys[lo:lo + step], n)
+            n += chunk.num_rows
+        if refresh:
+            self._refresh_keys(8, self.KEY_TAIL)
+        return n
+
+    def _imported(self) -> list[str]:
+        """The legacy parts imported (`LEGACY`); none where the manifest is unreadable (a crash before it was
+        durable, by older code): its parts are imported again, rows held twice, the first read."""
+        try:
+            return json.loads((self.root / self.LEGACY).read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return []
+
+    def _import_legacy(self) -> None:
+        """Imports the old layout's parts not imported yet (see the class docstring), under the lock, conformed to
+        the schema and gathered into commits of up to `COMMIT_ROWS` rows or `COMMIT_BYTES`: a lookup opens few
+        parts, and the import holds about one commit (a part larger than that is read a commit's rows at a time)."""
+        old = sorted(self.root.glob("*.parquet")) if self.root.exists() else []
+        if not old or {p.name for p in old} <= set(self._imported()):
+            return
+        with locked(self._lock()):
+            done = self._imported()
+            n, pending, names = len(self), [], []
+
+            def flush() -> int:  # the gathered rows as one commit, then the parts whole in them in the manifest (a
+                # crash between re-imports them: rows held twice, the first read)
+                if not pending:
+                    return n
+                table = pl.concat(pending)
+                m = self._commit(table["key"], table.drop("key"), n, refresh=False)
+                done.extend(names)
+                write_durable(json.dumps(done), self.root / self.LEGACY)
+                pending.clear()
+                names.clear()
+                return m
+
+            for path in old:
+                if path.name in done:
+                    continue
+                f = pq.ParquetFile(path)
+                key = f.schema_arrow.names[0]
+                for batch in f.iter_batches(batch_size=self.COMMIT_ROWS, columns=[key, *self.schema]):
+                    part = self._conform(pa.Table.from_batches([batch])).insert_column(
+                        0, pl.Series("key", batch.column(0), dtype=pl.String))
+                    if pending and (sum(p.height for p in pending) + part.height > self.COMMIT_ROWS
+                                    or sum(p.estimated_size() for p in pending) + part.estimated_size() > self.COMMIT_BYTES):
+                        n = flush()
+                    pending.append(part)
+                names.append(path.name)
+            flush()
+            self._refresh_keys(8, self.KEY_TAIL)
+
+
+def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
+                  workers: int, chunk: int = 512, key: str = "smiles") -> pl.DataFrame:
+    """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more), one row a key.
+
+    Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per key), outside
+    the lock, and committed to the store at `root` (`ValueStore`); a lookup costs the keys it asks for."""
+    store = ValueStore(root, schema)
+    want = pl.Series(key, keys, dtype=pl.String).unique()
+    if want.null_count():
+        raise ValueError(f"{root.name}: a null key")
+    found = store.get(want, key)
+    todo = sorted(set(want.to_list()) - set(found[key].to_list()))
+    if todo:
+        rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
+        new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema={key: pl.String, **schema},
+                           orient="row")
+        store.put(todo, new.drop(key))
+        found = pl.concat([found, new])
+    return found
+
+
 def main() -> None:
-    """python -m casmi.cache keys ROOT...: build or complete the key index of each `CSRCache` at ROOT."""
+    """python -m casmi.cache keys ROOT...: build or complete the key index of each `CSRCache` at ROOT.
+    python -m casmi.cache values ROOT...: import each `cached_values` store's old-layout parts (`ValueStore`), so
+    no run's first lookup pays for it."""
     import argparse
 
     from casmi.usage import Scope, process
 
     ap = argparse.ArgumentParser(description=main.__doc__)
-    ap.add_argument("cmd", choices=["keys"])
+    ap.add_argument("cmd", choices=["keys", "values"])
     ap.add_argument("roots", nargs="+", type=Path)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--report", type=Path)
@@ -674,8 +863,14 @@ def main() -> None:
     for root in args.roots:
         with Scope() as scope:
             t = time.time()
-            cache = CSRCache(root, None, {})
-            cache.refresh_keys(args.workers, min_tail=0)
+            if args.cmd == "values":
+                old = sorted(root.glob("*.parquet"))
+                schema = dict(list(pl.read_parquet_schema(old[0]).items())[1:]) if old else {}
+                cache = ValueStore(root, schema)
+                cache._import_legacy()
+            else:
+                cache = CSRCache(root, None, {})
+                cache.refresh_keys(args.workers, min_tail=0)
         reports[root.name] = {"rows": len(cache), "wall_s": time.time() - t, "scope": scope.report(), "main": process()}
         print(root.name, json.dumps({k: reports[root.name][k] for k in ("rows", "wall_s")}),
               reports[root.name]["scope"]["anon_peak_gb"], flush=True)
