@@ -61,7 +61,7 @@ REPO = Path(__file__).resolve().parents[2]
 CASMI = Path("/home/marvin/Documents/repositories/casmi")
 OMNI_FULL = CASMI / ".worktrees/omni-full"
 sys.path.insert(0, str(OMNI_FULL / "scripts/omni"))
-import readout as R  # noqa: E402  (inserts omni-full's src: casmi.rank with the anb_* names)
+import readout as R  # noqa: E402  (omni-full's readout; casmi itself is this tree's (main ba1c4ac6), recorded as ranker_sha)
 
 from casmi import rank, usage  # noqa: E402
 from casmi.bench.__main__ import query_rr  # noqa: E402
