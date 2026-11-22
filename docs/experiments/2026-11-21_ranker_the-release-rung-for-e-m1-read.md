@@ -4,7 +4,6 @@ line: ranker
 arm: the-release-rung-for-e-m1-read
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 31242 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the release rung for e-m1 (omni-full's bundle, 75976049) · read
@@ -29,4 +28,16 @@ in e180_looks). `lab.py curve e-m1` gives the full ladder.
   m1's least stable cell.
 - My board estimate for the stack without mk is .518, about .503–.535. It is a chain: .510's stage 2 to S2o-nbL
   +.008 offline, then e-inc to e-m1@300 +.032 shrunk by a third for the winner's curse, then k .23–.5.
+
+**The lead's decision (ed545297): @300, for reasons rather than the guard.**
+- boardw is flat from 300 to 1000, so it does not choose. The choice is which population to trust.
+- C1 credit is the more certain population on the board (rows_library will size it).
+- The extra C3 gain at more rounds comes through the route count, whose transfer depends on test generation matching
+  dev.
+- Fewer rounds is also the more regularised fit.
+
+**An open objective question for the set ranker.** As GBDT rounds grow, C1 is traded against C3: pub/C1 falls after
+200 rounds while np/C3 and pub/C3 rise to about 1000. That is a population trade-off inside one objective. The set
+ranker should state it explicitly rather than let the stopping point set it: per-class loss weights, or a class-aware
+key loss. It should be read on C1 and C3 separately.
 
