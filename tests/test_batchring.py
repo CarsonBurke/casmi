@@ -110,7 +110,6 @@ def test_no_items_start_no_workers():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for page-locked slots")
 def test_pinned_slots_are_reused_only_after_the_device_has_read_them():
     # The device is held busy before each non-blocking copy out of a yielded slot, so the host runs well ahead of
     # it: a slot released before its copy ran would be overwritten by a later item first.

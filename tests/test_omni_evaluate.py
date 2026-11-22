@@ -273,7 +273,6 @@ def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     """S1's own read (read 0) as a table: the table reader scores each cell as the training reads' per-query reader
     (`QueryReader`, set "s1") does, on one network, to bf16's rounding (other batches, other reduction orders)."""

@@ -16,7 +16,7 @@ import torch.nn.functional as F
 from casmi.kernels.frag_mlp import _activation, _table_sum, fragment_mlp
 from casmi.kernels.gather import gather
 
-pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")]
+pytestmark = pytest.mark.gpu
 
 
 def case(d=256, dp=128, dtype=torch.float32, slots=79):

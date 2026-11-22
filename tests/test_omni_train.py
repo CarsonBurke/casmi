@@ -513,7 +513,6 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     """`OmniStep` with every switch off against `KStep`, from the same weights, with the real optimisers (NorMuon,
     AdamW, the prior's AdamW) and averages: captured steps on a combined batch, then on an NLL-only batch (the prior
@@ -581,7 +580,6 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # noqa: F811
     """On the toy stores (`test_e2s_ktrain`'s end-to-end setup): rung 1's prepare, mle and full runs, without the
     library embedding (no omni arm has it: `ForwardConfig.library`); then omni's control-mle and control runs, which
@@ -684,7 +682,6 @@ def _toy_base(kdirs):  # noqa: F811
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic):  # noqa: F811
     """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
     instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
@@ -721,7 +718,6 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
     """The whole model (`LADDER["omni"]`, sized in steps) on the toy stores, under the pair emission and so without R (the toy
     has no kinetics edges, and R reads the kinetics emission's edge table): per-query reads against the base read,
@@ -963,7 +959,6 @@ def test_wsd_schedules():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU (the toy's prepare)")
 def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, monkeypatch, tmp_path):  # noqa: F811
     """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
     spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""

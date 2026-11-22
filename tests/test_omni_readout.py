@@ -599,7 +599,7 @@ def rebuild_likelihood(net, out, q, batch, v):
 
 # ------------------------------------------------------------------------------------------------------- GPU
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+needs_cuda = pytest.mark.gpu
 
 
 def on(c: Case, dev) -> Case:

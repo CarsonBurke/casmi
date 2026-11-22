@@ -14,7 +14,7 @@ import torch
 from casmi.kernels.frag_pool import fragment_pool as packed_pool
 from casmi.kernels.frag_pool import fragment_pool_reference as packed_reference
 
-pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")]
+pytestmark = pytest.mark.gpu
 
 
 def fragment_pool(*args, **kwargs):

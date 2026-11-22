@@ -1,5 +1,4 @@
 """Chemistry checks run normally; generator checks require an mlq CUDA allocation."""
-import os
 
 import pytest
 import torch
@@ -8,8 +7,7 @@ from casmi.denovo.model import Generator, GeneratorConfig
 from casmi.denovo.sample import constrain_logits, validate_candidates
 from casmi.denovo.tokens import HEAVY, Vocab, heavy_counts
 
-GPU = pytest.mark.skipif(os.environ.get('CASMI_QUEUED_GPU_TESTS') != '1',
-                         reason='queue with mlq and CASMI_QUEUED_GPU_TESTS=1')
+GPU = pytest.mark.gpu
 
 
 def test_exact_formula_and_metric_dedup():

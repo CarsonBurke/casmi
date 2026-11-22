@@ -17,6 +17,10 @@ starts (they inherit the environment):
   session fixtures) the link names a session directory; what a module fixture writes there through it is not seen
   by its tests, which each get an empty one.
 
+A test that needs a CUDA device is marked `@pytest.mark.gpu` and declares nothing else: it runs in an mlq job with a
+device and skips anywhere else, and a test not so marked that initialises CUDA fails (`pytest_runtest_call`), so
+`-m gpu` is every GPU test and `-m "not gpu"` touches no GPU.
+
 Per test, the call phase's CPU time (all threads, waited-for subprocesses and forkserver workers) outside imports
 and numba compiles (first-use costs, paid by whichever test runs first) is measured against CASMI_TEST_CPU_BUDGET
 seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1 they fail, unless
@@ -256,16 +260,54 @@ def deterministic():
 
 
 def pytest_runtest_setup(item) -> None:
-    """Every test not marked gpu runs with deterministic algorithms where torch is loaded (every test module that
+    """A test marked gpu runs only in an mlq job with a CUDA device, and skips anywhere else: the mark is the whole
+    of what a GPU test declares (no skipif of its own), so `-m gpu` selects every GPU test and `-m "not gpu"` none.
+
+    Every test not marked gpu runs with deterministic algorithms where torch is loaded (every test module that
     uses torch imports it at collection): CPU float accumulation through `index_put_(accumulate=True)` (the backward
     of an indexed gather, `x[idx]`) otherwise adds in parallel with atomics, and the same backward differed run to
     run by a few ulp (omni2, data/tmp/omni2_20261121/flaky: up to 1.09 of test_omni_loss_is_the_same_in_a_padded_shape's
     tolerance, 1 in 12 runs). A CPU test's comparisons are then of the arithmetic it claims to test, not of thread
     timing. GPU tests choose for themselves (the flag changes Inductor's kernels and refuses some CUDA ops). Torch is
-    never imported for this."""
+    imported for a GPU test only."""
+    gpu = item.get_closest_marker("gpu") is not None
+    if gpu and GPU_HIDDEN:
+        pytest.skip("a GPU test: queue it through mlq")
+    if gpu:
+        import torch
+
+        if not torch.cuda.is_available():
+            pytest.skip("a GPU test: this mlq job has no CUDA device")
     torch = sys.modules.get("torch")
     if torch is not None:
-        torch.use_deterministic_algorithms(item.get_closest_marker("gpu") is None)
+        torch.use_deterministic_algorithms(not gpu)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """A test not marked gpu that initialises CUDA fails: it would use a GPU in a run with no admission for one (a
+    CPU runner inside an mlq job, `-m "not gpu"`). CUDA's first initialisation in a process goes through
+    `torch.cuda._lazy_init`, which refuses for the call; a test that imports torch in its body is caught after it."""
+    if item.get_closest_marker("gpu") is not None:
+        return (yield)
+    torch = sys.modules.get("torch")
+    was = torch is not None and torch.cuda.is_initialized()
+    if torch is not None:
+        lazy_init = torch.cuda._lazy_init
+
+        def refuse():
+            raise AssertionError(f"{item.nodeid} initialises CUDA without the gpu mark: mark it @pytest.mark.gpu")
+
+        torch.cuda._lazy_init = refuse
+    try:
+        result = yield
+    finally:
+        if torch is not None:
+            torch.cuda._lazy_init = lazy_init
+    torch = sys.modules.get("torch")
+    if not was and torch is not None and torch.cuda.is_initialized():
+        raise AssertionError(f"{item.nodeid} initialised CUDA without the gpu mark: mark it @pytest.mark.gpu")
+    return result
 
 
 @pytest.fixture

@@ -134,7 +134,7 @@ def test_collation_packs_each_molecule_slot_and_padding():
                 assert np.array_equal(union, v["x_fatoms"][0, slot, q])
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for model execution")
+@pytest.mark.gpu
 def test_alternative_head_permutations_masks_gradients_and_compile():
     device = "cuda"
     torch.manual_seed(31)
@@ -226,7 +226,7 @@ def test_alternative_head_permutations_masks_gradients_and_compile():
         assert torch.allclose(expected, captured, atol=.004, rtol=.004)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for model execution")
+@pytest.mark.gpu
 @pytest.mark.parametrize("capture", [False, True])
 def test_alternative_scoring_matches_training_and_state_sink(monkeypatch, capture):
     import polars as pl
