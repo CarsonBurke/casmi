@@ -22813,7 +22813,7 @@ Decision:
 Either way the training route stays PF. render+own minus own sizes the physics route on its own, which S1-P/PF
 then test in training.
 
-### S1-T withdrawn; S1-APF, pre-registration (lead 21:3x)
+### S1-T withdrawn; S1-APF, pre-registration (lead, approved 21:40)
 
 S1-T (relabel public high-res spectra as timstof at p=.5, plus domain dropout) is withdrawn before queueing. Every
 timsTOF training spectrum is Enveda-180's, so no relabel can identify an instrument-only timstof token. At p=.5,
