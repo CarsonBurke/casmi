@@ -14,7 +14,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
 PATCH = ROOT / "kaggle/overlay_s2o/src"
-FROZEN = Path("/home/marvin/Documents/repositories/casmi/data/kaggle/casmi-overlay-v10-guided/src")
+FROZEN = ROOT / "data/kaggle/casmi-overlay-v10-guided/src"  # a worktree links data/ to the main checkout's
 
 pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overlay is not staged here")
 

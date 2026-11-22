@@ -491,7 +491,7 @@ def test_fresh_heads_start_uniform():
     assert len(outs) == 3 and all((m.weight == 0).all() and (m.bias == 0).all() for m in outs)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_structure_replays_in_a_cuda_graph(toy):  # noqa: F811
     """S with lattice rows, captured once in a CUDA graph and replayed on a second batch of the same shape: the
     replay equals eager on that batch (static shapes, no host sync in the forward)."""

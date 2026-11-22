@@ -1,0 +1,128 @@
+---
+date: 2026-11-22
+line: kaggle
+arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
+status: unknown
+result: unknown
+parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
+---
+### 2026-11-22 · kaggle: the e-m1:mk@300 release on the lean path, and its token probe · registered before the e2e runs
+
+The lead's decisions (b7278aa6): rerun the mirror e2e on the lean path. If it passes and the T4 probe kernel is clean,
+submit e-m1:mk@300. The token probe comes next.
+
+**What changed since 22848/22920** (65138892):
+- **Overlay `casmi-overlay-s2o-nbl-mk-em1`.** It holds S2o-nbL-mk's e-m1 boosters at 300 rounds
+  (data/models/ranker_s2o_nbl_mk_em1_r300) on the frozen v10-guided W1 copy, with omni at 94d89b8e. It also carries
+  astra's prebuilt signed entropy reference (2.0 GB), so the kernel mounts the analog index instead of building it.
+  - The reference was pinned to the frozen analogs.py. The served file is S2o's patch, which changes only the
+    feature side (`_feature_chunk`, `analog_features` and new helpers).
+  - The binding now checks the served file: `search_equivalent` holds when no search-side definition, import or
+    other top-level statement changed and nothing was rebound. The header records which definitions differ.
+- **Stage predict.** `rank.predict` scores whole-query chunks of 2^19 rows. A 400-query Kaggle pool's stage-1
+  feature frame and float matrix (about 2 × 3.1 GB) become a chunk's.
+  - It is exact: every feature is row-wise or per query/formula. The test checks chunk sizes 1-333 against the
+    whole table, bit for bit.
+  - The test caught a crash that would have been the first one on Kaggle: `Series.rle()` has no `.height`.
+- **sm_75.** All 406 Inductor kernels and 412 configs that a 2.14 omni serve generated compile for sm_75 (no bf16).
+  That includes the three split-scan, no-x-dim cumsums, the class 2.10 failed on (`scripts/kaggle/sm75_compile.py`,
+  52 s, 0.51 GB). What Inductor writes on a 40-SM T4 is still the T4 probe kernel's to show.
+
+**e2e (registered before it runs).**
+- Setup: the mirror venv, 16 molecules, cold caches, 4 workers, under gpuscope at pri 2.
+- Mounts: em1 overlay, assets, writer c2-slotfill, qualification, casmi-torch.
+- Pass criteria, each required:
+  - the submission is written;
+  - the run mounts the reference: no analog-index build line, and `index_ready` passes on the mounted index;
+  - omni serve compiles and joins its channels under 2.14.1+cu130;
+  - the S2o-nbL-mk rerank, the writer's slot_fill and the qualification all run.
+- Predictions:
+  - it passes;
+  - the total is under 25 minutes;
+  - host anon peak under 10 GB (22848 reached 16 GB at 8 workers while building the index);
+  - VRAM under 10 GiB, mean power under 150 W.
+- It can't fill the card: a 16-molecule gate is short CPU stages with GPU bursts, and the scale run is Kaggle's.
+- What it can't show: full-scale memory and time (400 queries), and the T4's own codegen.
+
+**Release (if the e2e passes and the T4 probe is clean).**
+- Kernel `marvintmb/casmi-w1-writer` with the em1 overlay in place of casmi-overlay-s2o-nbl.
+- Board forecast (lead): **.518 [.503, .535]**, written into the submission description. The score is read against it.
+- **T4 probe kernel (`casmi-torch-probe` v1): clean.**
+  - On 2× Tesla T4 (sm_75, driver CUDA 13.0), the runtime installed torch 2.14.1+cu130 with every pin met. It took
+    197 s on Kaggle, against 32 s locally; the import took 9.7 s.
+  - omni's compiled edge count compiles cold in 7.6 s (0.02 s warm) and equals the eager count; the matmul is close.
+  - The only warning is "Not enough SMs to use max_autotune_gemm mode", which is harmless: Inductor falls back to
+    its default GEMMs.
+- **Ranker parity (`nbl_parity.py ranker --release em1_mk`)**: bit-exact on 400 whole dev queries (199,903 rows),
+  and `null_disagree` is 0. It compares the staged em1 overlay's `casmi.rank`, which carries the chunked predict, both
+  with the managed boosters and with the overlay's own copy, against omni-full's `score_served` (parity table
+  d28ea13c, 300-tree em1 boosters). 11 s, 1.05 GB.
+- **Hold (lead, via omni-full).** Submission waits for the lead's explicit go after omni-full's same-code re-check of
+  the RC's +.032.
+  - **The re-check is in (omni-full 6e8db429, `data/tmp/omnifull_20261120/read_rc.json`).** CPU e-m1:mk, deterministic,
+    against e-inc@600, family folds, +2q:
+    - @300: boardw **+.037 [+.022, +.055]**, board14w +.033. The guard passes, though its binding cell is pub/C1
+      −.013 (n=136, CI [−.050, +.020]) against a −.015 limit, only .002 inside it. e180 C2 is +.004.
+    - @1500: boardw +.035, and the guard fails on pub/C1 −.026.
+    - The CUDA read of g-m1:mk@300 had +.032 [+.017, +.048]. boardw agrees within the noise; the binding cell moves
+      from np/C1 to pub/C1.
+    - Today's code reproduces mk's prep bit for bit and e-m1's OOF exactly. mk's own share against e-m1@300 is
+      +.006 [−.005, +.019].
+  - The shipped boosters are the ones read. In the overlay, `data/models/ranker_s2/` fold0–4.txt and contract.json
+    are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`. The fit-side json files aren't shipped.
+  - The forecast stays the lead's .518 [.503, .535]. The CPU read's +.005 over the CUDA one sits well inside the CI,
+    and the go remains the lead's.
+  - **Go (lead, c115874f), conditional on two checks.** When both pass, the submit goes without another ask.
+    - **Ranks match dev.** The local e2e on the shipped bundles (22943, replacing the cancelled 22920) must reproduce
+      the dev ranks exactly. The kernel's own stage-2 rows, rescored with the dev path (`score_served`, the managed
+      r300 boosters), must give identical per-query ranks.
+    - **Wall-time headroom.** The projected private-set wall time needs 30% headroom under the 9 h limit. The
+      projection is the full T4 commit run × 1.12, the top of v4's scoring-to-commit ratio (3.4–3.7 h against
+      3.32 h). Pass means ≤ 6.3 h, i.e. a commit run ≤ 5.6 h.
+    - Predictions before it lands: the lead's .51–.53; mine **.52 [.50, .54]**.
+    - **How the rank check is read (registered before 22943 starts).** The kernel keeps its stage-2 table in memory,
+      so `scripts/kaggle/e2e_dump/casmi_e2e_dump.py` dumps it.
+      - It is loaded from a `.pth` in the mirror venv for this one run and removed after. It acts only under
+        local_e2e, and it changes nothing in the bundles.
+      - It wraps `casmi.submit.predict` on `ranker_s2` and writes the rows plus the returned scores.
+      - `scripts/kaggle/e2e_rank_parity.py` rescores them with main's `casmi.rank` and the managed r300 boosters.
+        omni-full's rank.py is byte-identical to main's.
+      - Pass: bit-equal scores, nulls in the same rows, 0 rank differences, and the run's own pre-writer W1
+        ranking (`tree/writer/work/ranked.parquet`) ordering the shortlist as the dump does.
+      - Self-test on 20 dev queries: the identical copy passes, bit-equal with 0 rank differences; a 1e-9
+        perturbation of one score fails `bit_equal`.
+      - Prediction: it passes, since the overlay's chunked predict was already bit-exact on 199,903 dev rows.
+- **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
+  must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
+  T4 after 2.84 h.
+  - The commit run answers the whole visible test: the writer release sets no `commit_queries`.
+  - That kernel version is the one submitted.
+  - If it runs over 6 h, the dominating stage goes to the lead before any submission.
+
+**Token probe, amended by the lead (b7278aa6): an inverse-only pair instead of the release under qtof.**
+- The pair:
+  - Submission A ranks every query's database and library candidates (`build_candidates`, the list the prior probes
+    rank) by the served inverse's `inv_mean` alone, under the timstof token, the board's own.
+  - Submission B is the same under qtof.
+  - Neither uses a prior, membership, generation, ranker or writer. Both are cut at 25.
+- Why a pair: it is a paired read on the same hidden molecules. If the hidden set is NP-like, the delta should be
+  about .1 or more, which resolves where a stack-level +.015 can't. No ranker fit to one token sits in between.
+- Code:
+  - `casmi.submit --mode inverse` (`inverse_only`) in S2o's served submit.py.
+  - The kernel runs that mode directly when a `casmi-token-probe.json` dataset is attached (`casmi-token-timstof`,
+    `casmi-token-qtof`).
+  - `INVERSE_DOMAIN` hands the inverse a store view with every spectrum under the token.
+- **Dev read first** (`scripts/kaggle/invonly_rescore.py`, mlq, registered before it runs):
+  - v3_frag over the dev pool's 22.0M known rows (the 2,749 queries' build_candidates lists), under timstof and qtof.
+  - Parity: timstof must reproduce the stored stage-1 `inv_mean` on np and e180 (their own token) to float noise:
+    median |Δ| ≤ .005, as the 22716 own-parity read.
+  - Predicted standalone RR@25 deltas (qtof − timstof): np +.08 to +.15, e180 −.07 to −.12, pub +.04 to +.09.
+  - Levels: below 22716's shortlist levels (np own .065, e180 .249, pub-timstof .089), since a full pool has about
+    8,000 rows a query against the shortlist's 500.
+  - Cost: two tokens over 22M rows, sharing the molecule tower, about 15-25 GPU-min from 22716's rate. Host anon
+    under 10 GB in blocks of 200 queries; declared 12G. Mean power under 300 W: the pair head saturates the card
+    on 8,000-row queries.
+- The board predictions for A and B (boardw and board14w mixes under obscurity weights, which reproduce the board's
+  prior-only probe) are registered from this read before either is submitted. Order: the release first, then A and
+  B.
+

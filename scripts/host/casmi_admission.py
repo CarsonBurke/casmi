@@ -6,8 +6,11 @@ A ledger is one JSON file, `{"next": n, "running": {ticket: job}, "waiting": {ti
 under an exclusive flock. Tickets are zero-padded counters, so the smallest waiting ticket is the oldest waiter.
 Admission is oldest first with bounded backfill and a small-job lane (`may_start`); the caller says what fits.
 Every job carries the pid that holds its place; an entry whose pid is gone is dropped on the next read, so a killed
-job releases its share without cleanup (a job that `exec`s keeps its pid, and so its entry, through the exec). The
-file format is the one cpujob has used since 2026-11-21, so processes running older copies share it safely.
+job releases its share without cleanup (a job that `exec`s keeps its pid, and so its entry, through the exec). A job
+whose processes run in a cgroup of their own names it ("cgroup") and holds its place while that cgroup does. The
+file format is the one cpujob has used since 2026-11-21, so processes running older copies share it safely: callers
+may add fields to a job (cpujob adds "unit", "cgroup", "rule" and "peak"; `admit` adds "pool" and "started"), and
+every reader keeps fields it does not know and treats a missing one as its older meaning.
 """
 from __future__ import annotations
 
@@ -41,9 +44,28 @@ def alive(pid: int) -> bool:
     return True
 
 
+def populated(cgroup: str) -> bool:
+    """Whether a cgroup (an absolute path under /sys/fs/cgroup) still holds a process."""
+    try:
+        return "populated 1" in (Path(cgroup) / "cgroup.events").read_text().splitlines()
+    except FileNotFoundError:  # removed: its last process has gone
+        return False
+    except OSError:  # unreadable is not gone: hold
+        return True
+
+
+def held(job: dict) -> bool:
+    """Whether a job still holds its place: its pid lives, or, for a job whose processes run in a cgroup of their
+    own ("cgroup", cpujob's scope), that cgroup still holds one, or the job's own process ("child") lives. These
+    keep the share of a job whose cpujob was killed outright (SIGKILL, no cleanup) for as long as the job runs on,
+    "child" covering the moment before systemd has moved it into its scope."""
+    return (alive(job["pid"]) or ("child" in job and alive(job["child"]))
+            or ("cgroup" in job and populated(job["cgroup"])))
+
+
 class Ledger:
     """Running jobs and waiters (FIFO by ticket), in `run`/ledger.json under an exclusive lock on `run`/ledger.lock.
-    `with ledger as state:` holds the lock, drops entries whose pid is dead, and writes `state` back on exit."""
+    `with ledger as state:` holds the lock, drops the entries no longer `held`, and writes `state` back on exit."""
 
     def __init__(self, run: Path) -> None:
         run.mkdir(mode=0o700, exist_ok=True)
@@ -57,7 +79,7 @@ class Ledger:
         except (FileNotFoundError, json.JSONDecodeError):
             state = {"next": 0, "running": {}, "waiting": {}}
         for k in ("running", "waiting"):
-            state[k] = {t: j for t, j in state[k].items() if alive(j["pid"])}
+            state[k] = {t: j for t, j in state[k].items() if held(j)}
         self.state = state
         return state
 
@@ -90,7 +112,8 @@ def may_start(state: dict, ticket: str, place: Callable[[dict], str | None], now
 def admit(ledger: Ledger, job: dict, assess: Callable[[dict, str], tuple[Callable[[dict], str | None], object]],
           waiting: Callable[[object, float], None], poll: float = 3.0, starve_s: float = STARVE_S) -> str:
     """Queue `job` (which carries "since", its wall-clock enqueue time) and block until `may_start` admits it;
-    returns its ticket, now in `running` with the pool it started in under "pool". `assess(state, ticket)` runs
+    returns its ticket, now in `running` with the pool it started in under "pool" and the wall-clock time it started
+    under "started". `assess(state, ticket)` runs
     under the lock and returns (place, detail): `place` as `may_start` takes it, and detail for `waiting(detail,
     seconds waited)`, which runs outside the lock after each check that does not admit the job."""
     with ledger as s:
@@ -103,7 +126,7 @@ def admit(ledger: Ledger, job: dict, assess: Callable[[dict, str], tuple[Callabl
             s["waiting"].setdefault(ticket, job)
             place, detail = assess(s, ticket)
             if (pool := may_start(s, ticket, place, time.time(), starve_s)) is not None:
-                s["running"][ticket] = {**s["waiting"].pop(ticket), "pool": pool}
+                s["running"][ticket] = {**s["waiting"].pop(ticket), "pool": pool, "started": time.time()}
                 return ticket
         waiting(detail, time.monotonic() - t0)
         time.sleep(poll)

@@ -41,7 +41,6 @@ def test_gather_of_no_rows_has_a_zero_gradient_cpu():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_gather_backward_on_the_gpu_is_exact_deterministic_and_capturable(dtype):
     x, idx, grad = _case("cuda", dtype, m=200_000, rows=8448, f=256)
@@ -79,7 +78,6 @@ def test_gather_backward_on_the_gpu_is_exact_deterministic_and_capturable(dtype)
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
     """Out-of-range indices contribute nothing; (M, K) indices count each grad row once per occurrence; one row
     owning nearly every entry (the padding rows of the model) is summed like any other."""
@@ -101,7 +99,6 @@ def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_segment_sum_presorted_is_the_sorted_sum_bitwise(dtype):
     """A nondecreasing index (the model's instance, table and edge keys) skips the sort: the same sums, bit for bit,

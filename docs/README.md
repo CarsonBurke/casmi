@@ -1,7 +1,7 @@
 # CASMI context
 
 `docs/` is maintained context. Frozen protocols, audits and snapshots go in `history/`;
-measurements go in [ABLATIONS.md](../ABLATIONS.md).
+measurements go in a record of their own under [experiments/](experiments/README.md).
 
 | Read for | File |
 |---|---|

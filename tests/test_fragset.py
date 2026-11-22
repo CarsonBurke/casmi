@@ -13,7 +13,7 @@ from casmi.forward.fragset import (
 )
 from casmi.molstore import MAX_FRAGMENTS
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+needs_cuda = pytest.mark.gpu
 
 
 def random_runs(rng, slots: int, longest: int = 700) -> torch.Tensor:

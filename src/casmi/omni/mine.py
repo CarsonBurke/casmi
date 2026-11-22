@@ -2,14 +2,14 @@
 importance-weighted (`docs/history/omni-model-2026-11-15.md` C4; agent omni-scale, ABLATIONS 2026-11-20
 "omni-scale: phase 2").
 
-    python -m casmi.omni.mine draw --out DIR                         # CPU: per training group, a sample of its pool
-    python -m casmi.omni.mine store --out DIR --store data/e2s/kmine  # CPU: one store holding every sampled record
-    python -m casmi.omni.mine table --out DIR --store data/e2s/kmine --spectra data/e2s/kgroups --name t128 \
+    python -m casmi.omni.mine draw --out DIR                          # CPU: per training group, a sample of its pool
+    python -m casmi.omni.mine store --out DIR --store data/e2s/kmine2  # CPU: one store holding every sampled record
+    python -m casmi.omni.mine table --out DIR --store data/e2s/kmine2 --spectra data/e2s/kgroups --name t128 \
         --edges-base data/e2s/omni/edges_kinetics.npz
     python -m casmi.omni.evaluate score --out DIR/t128 --ckpt <omni ema_*.pt> --name r0          # GPU, each round
-    python -m casmi.omni.mine lists --out DIR --store data/e2s/kmine --table t128 --name r0        # CPU, each round
-    python -m casmi.omni.train prepare ... --groups data/e2s/kmine --mined data/e2s/kmine/universe.parquet ...
-    python -m casmi.omni.train train ... --groups data/e2s/kmine --mined data/e2s/kmine/lists_r0.parquet ...
+    python -m casmi.omni.mine lists --out DIR --store data/e2s/kmine2 --table t128 --name r0        # CPU, each round
+    python -m casmi.omni.train prepare ... --groups data/e2s/kmine2 --mined data/e2s/kmine2/universe.parquet ...
+    python -m casmi.omni.train train ... --groups data/e2s/kmine2 --mined data/e2s/kmine2/lists_r0.parquet ...
 
 (At 128 peaks: omni-p512, trained at 512 from a 128 start, gained nothing on W1 or Enveda; ABLATIONS, omni2.)
 
@@ -17,44 +17,54 @@ Why. Every scorer here was trained on lists unlike the ones it serves. kgroups' 
 most 64 rows (nearest isomers, natural products, generated rows, a uniform share). The served decision ranks the
 truth against its formula's whole pool, a median of thousands of rows. On its own lists omni's train top1 is .87-.90
 at a CE that barely moves: those lists are solved, and their CE is a poor estimate of the loss on the served pool.
-Here each list is the group's truths, then H hard rows at weight 1, then m rows drawn uniformly from the rest of the
-pool. The hard rows are the rivals the previous round's network ranks highest against the members' own truths.
-Each uniform row carries log-weight log(N_rest / m) for its stratum (catalogue or generated), where N_rest is the
-stratum's size less its hard rows and m the rows drawn from it.
-That makes the list CE an importance-sampled estimate of the CE over the whole pool, its generated stratum
-reweighted to serving's share of the negatives (`GEN_SHARE`; each generated row, hard or uniform, stands for that
-share's mass over the stratum's rows): the uniform rows stand for the mass of everything not listed (`objective.matching` adds `q_logw` after donor centring; `data.Lists.mined`). Round
+Here each list is the group's truths, then H hard rows, then m rows drawn uniformly from the rest of the group's
+candidates. The hard rows are the rivals the previous round's network ranks highest against the members' own truths.
+The candidates are three strata: rows enumerated (kgroups' list rows, the nearest isomers), a uniform sample of the
+rest of the catalogue and a uniform sample of the generated stratum. A sampled row of a stratum of N rows sampled s
+stands for b = N / s rows: a hard row keeps log-weight log b, and the m_k uniform rows of a stratum's R_k rows left
+carry log(b |R_k| / m_k) (two-phase sampling; an enumerated row has b = 1).
+That makes the list CE an unbiased importance-sampled estimate of the CE over the group's whole served pool, each
+stratum at its own size, so the rivals' composition is serving's per formula by construction, with no aggregate
+share: the listed rows stand for the mass of everything not listed (`objective.matching` adds `q_logw` after donor
+centring; `data.Lists.mined`). Serving's stage-1 cut (its top 500, spectrum-dependent and in-sample on training bags)
+has no weight here: the hard rows, by the previous round's score across every stratum, are what stand for it. Round
 r's hard rows come from round r-1's network (round 0: a trained omni run), so each round trains on its
 predecessor's mistakes.
 
-The pool (`ServedPool`): the shared served roster (`casmi.roster`, `data/roster/v1`), read rather than copied.
-Its catalogue is a formula's database identities, uncut (no top-500 retrieval): `IsomerStore`'s representative
-rows, the roster's own row ids, less the roster's training exclusion (its sampler's default, so a roster that
-changes what a negative may be changes it here; v1: guard, embargo, the old split's held-out structures, eval's C3
-truths), the split's masks and every blocked skeleton (kgroups' rules). Its generated stratum is the group's
-members' reach rows (`casmi.generate.reach`, serving's budget of edit products per owner, as kgroups reads them:
-main rows, and self rows for a member whose truth its list does not present drawn) that are no database compound,
-off every blocked skeleton, less the unidentified ones a member or another row could be (`kgroups.drop_ambiguous`),
-one per compound. Served c2 writes are never in the pool: they are in-sample for the c2 (it wrote the truth for
-376/400 visible bags) and would teach that looking generated means wrong, which penalises the absent truths
-generation exists for. Origin must carry no label: drawn truths are listed at serving's share (kgroups), and
-generated negatives at the share the full reach output gives (kgroups' quota alone gave about .35, a catalogue-only
-whole-pool sample .13; serving's top-K2 truth-formula negatives are about .43 generated:
-`data/tmp/omniscale_20261120/k2share`).
+The pool (`ServedPool`): a shared served roster (`casmi.roster`), read rather than copied. Its catalogue is a
+formula's database identities, uncut (no top-500 retrieval): `IsomerStore`'s representative rows, the roster's own
+row ids, less the roster roles a negative may not hold, the split's masks and every blocked skeleton (kgroups'
+rules). A draw takes a roster and role mask (default the roster's own and its sampler's default) and records both;
+everything built on the draw (`widen`) runs under the same pair. Round 1 drew on roster v1 under `HELD_EXCLUDE`
+(guard, embargo, the old split's held-out structures, eval's C3 truths). The generated stratum is serving's own
+one-edit generation (`find_seeds`, as the roster replays it: `Roster.edit_routes_many`) for the members' training
+bags: its products in the group's formula that are no database compound and not the bag's truth, keyed, off every
+blocked skeleton, one per compound (every product has a drawing, so none is unidentified as reach rows could be).
+On 300 eval bags those products match the served pool's edit rows (Spearman .98, median count ratio 1.04; ABLATIONS
+2026-11-21, "m2's target"). Round 1's stratum was reach's (`casmi.generate.reach`, another seed world: its size per
+group follows serving's at Spearman .37) at a fixed .43 of the mass; `lists` refuses a store drawn so. Serving's
+guided rows (seeded from the stage-1 top candidates, in-sample on training bags) are not in the pool. Served c2
+writes are never in the pool: they are in-sample for the c2 (it wrote the truth for 376/400 visible bags) and would
+teach that looking generated means wrong, which penalises the absent truths generation exists for. Drawn truths
+are listed at serving's share (kgroups); kgroups' generated-form list negatives (reach's) are dropped, so generated
+negatives are serving's alone, at their own mass (the origin probe in `lists` reads the cue that leaves).
 
 Draw (`draw`). Per training list group, a fixed sample of its pool, plus the sizes of its catalogue and generated
 strata. A training list group
 is one of kgroups' lists less S2's, with two or more training members after the series guard, and not of an
 embargoed formula (the Enveda-180 external panel's). The sample is `near` rows from the members' nearest isomers
 (`Anchors.knn`: exact by Tanimoto over the whole group, highest of any member first) and `uniform` more drawn
-uniformly from the catalogue, and `reach` drawn uniformly from the generated stratum (drawn as kgroups draws them,
-`kdraw.drawings`, then keyed). Excluded is every row whose metric key is:
+uniformly from the catalogue, and `edits` drawn uniformly from the generated stratum (keyed by their SMILES).
+Excluded is every row whose metric key is:
   - a key of the group's list (stored, or its structure's own: `ktrain.list_keys`);
-  - a held structure's (`casmi.data.held_panels`);
-  - an S2 truth's;
-  - a key of S1's lists, of the evaluation shortlists (`kgroups.a3_keys`, W1's) or of the external panel.
-A group's candidates are its guarded kgroups list rows (src "list", their kind kept), the sample (src "near" and
-"uniform") and the generated sample (src "reach", kind REACH_GEN, `drawn`). Queries: up to `members` training
+  - banned (`banned_keys`): a held structure's (`casmi.data.held_panels`), an S2 truth's (stored or its structure's
+    own), that of any row of S1's lists, of the evaluation shortlists (a3's, W1's) or of a panel an omni read
+    reports (truth or rival: `READ_PANELS`), of a prospective panel's truth (`FRESH`) or of the external panel;
+    a set known by stored keys is read as every store identity holding one.
+A group's candidates are its guarded kgroups list rows in their database form (src "list", their kind kept) whose keys, stored and its
+structure's own, are not banned (`unbanned`: `Groups.load` drops S2 rows by stored key or row, not by structure
+key, and never drops S1's), the
+sample (src "near" and "uniform") and the generated sample (src "edit", kind REACH_GEN, kgroups' generated kind; `drawn`). Queries: up to `members` training
 members (a fixed draw), each read through up to `spectra` of its training spectra (the guard's scans are not among
 them), against its truth and every candidate of its group.
 
@@ -80,7 +90,8 @@ lists. Two prows of one SMILES share one row, and both are listed.
 Widen (`widen`, round 2). NP truths lose to ordinary same-formula database structures (common.md 7833c44), and a
 draw's 64 uniform catalogue rows show an NP-like group about 2.6% of its formula's NP-database rows. So for chosen
 groups (NP-like training groups), `wide` more uniform rows of the formula's served catalogue join the group's
-candidates (src "slice"), under the draw's exclusions plus the metric key of every evaluation shortlist SMILES. A
+candidates (src "slice"), under the draw's exclusions: its roster and role mask (read from its draw.json) and
+the banned keys. A
 table of them alone (`table --src slice`), scored by the round's network, adds their margins to the round's
 (`lists --also`): hard rows are then mined from the wider slice, and the rest stay uniform catalogue rows.
 
@@ -88,14 +99,16 @@ Table (`table`). A scoring directory for `evaluate score` over the store's recor
 (one row per query and candidate, the query's truth first), queries.parquet, and links to the store and a spectra
 pack.
 
-Lists (`lists`). Per candidate, its largest margin over a truth across the group's queries under a round's scores.
+Lists (`lists`). The store's candidates less any whose key, stored or (a list row) its structure's own, is banned
+now (`unbanned`; a store drawn before a ban joined is masked here, not redrawn). Per candidate, its largest margin
+over a truth across the group's queries under a round's scores.
 Per group, the negative budget is its kgroups list length less its truths: `hard_share` of it is hard and the rest
 uniform. The uniform rows are split over the strata in proportion to their remaining mass (each stratum with
-mass and rows left gets one or more), so neither origin is dropped from a list. The generated stratum stands for
-`gen_share` of a group's negative mass (default .43, the generated share of truth-formula negatives in the serving
-cascade's top 2k), not its own row count (the union of the members' reach rows, a different budget from serving's). The summary's origin
-probe reads how far the drawn flag alone separates the truths (kgroups' drawn truths) from the listed negatives,
-unweighted and with each row at its weight exp(logw): an AUC of .5 is no origin cue. Rows of kgroups' NEAREST kind
+mass and rows left gets one or more), so no stratum is dropped from a list. The summary's origin probe reads how far
+the drawn flag alone separates the truths (kgroups' drawn truths, at serving's share of truths) from the listed
+negatives, unweighted and with each row at its weight exp(logw): an AUC of .5 is no origin cue. With each stratum at
+its own mass it need not be .5 (the generated share of a formula's uncut pool is not the drawn share of truths);
+the probe says how far it is. Rows of kgroups' NEAREST kind
 keep their first-per-owner `near` mark, which is what kgroups' lists delete
 at `delete_near` 1.
 """
@@ -120,33 +133,48 @@ from casmi.e2s.kgroups import REACH_GEN, member
 from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
 
+# Every panel an omni read reports (W1, its complement and fix tables, the enveda-s1 shortlist, the np and enveda
+# rosters): each table's rows, truths and rivals, are banned as negatives (`banned_keys`; lead, 2026-11-21).
+READ_PANELS = tuple(ROOT / "data/e2s/omni" / name / "table.parquet"
+                    for name in ("w1", "w1-rest", "w1-fix", "enveda-s1", "np-roster", "enveda-roster"))
+# The prospective panels whose truths no negative may be (bench's fresh panels; lead, 2026-11-21).
+FRESH = (ROOT / "data/bench/fresh/v1/fresh-enveda.parquet",)
+# H1 (CASMI 2022, the policy-fresh panel): its keys and drawings.
+H1 = ROOT / "data/splits/panel_policy_fresh.parquet"
+# Every roster: the truths of its non-training queries (eval, the visible test, the np and enveda panels) and every
+# row of a held role (`HELD_ROLES`), whichever regime a draw runs under: anything a line might read is masked.
+ROSTERS = (ROOT / "data/roster/v1", ROOT / "data/roster/v2")
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
-NEAR, UNIFORM_ROWS, REACH_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2, 0.5
+NEAR, UNIFORM_ROWS, EDIT_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2, 0.5
 CATALOGUE_SAMPLES = ("uniform", "slice")  # uniform draws over a formula's catalogue: `round_lists`' catalogue stratum
 SLICE_ROWS = 512  # `widen`: catalogue rows drawn per selected group, beyond its draw's
-# Serving's generated share of truth-formula negatives: the inverse cross head's top 2k on the served eval pool, .41
-# at 1k to .45 at 3k (`data/tmp/omniscale_20261120/k2share`; exposed inverse, selection-biased pool).
-GEN_SHARE = 0.43
+# `round_lists`' strata by candidate source: enumerated rows, the catalogue's uniform sample, the generated one's.
+STRATA = {"certain": ("list", "near"), "catalogue": CATALOGUE_SAMPLES, "generated": ("edit",)}
 
 
 class ServedPool:
     """The served same-formula catalogue, read from the shared roster (module docstring), under the training
     exclusions."""
 
-    def __init__(self, exclude: int | None = None):
-        """`exclude`: the roster roles a training negative may not hold; default the roster sampler's own (its
-        default regime: on roster v1 the guard is excluded, the strict regime a clean incumbent trains under; a
-        roster that admits guard identities as negatives makes it the competition regime). A comparison against a
-        strict incumbent passes the strict mask explicitly."""
+    def __init__(self, exclude: int | None = None, roster: Path | None = None):
+        """`roster`: the roster directory, default `casmi.roster.ROSTER`. `exclude`: the roster roles a training
+        negative may not hold, default the roster sampler's own (`TRAIN_EXCLUDE`, the competition regime: held
+        structures stay drawable, as a hidden test truth is). A run compared against a strict incumbent passes the
+        incumbent's mask (`HELD_EXCLUDE`) and roster explicitly; a widen takes both from its draw."""
         from casmi.e2s.isomers import STORE, IsomerStore
         from casmi.e2s.kgroups import SPLITS
-        from casmi.roster import Roster
+        from casmi.roster import ROSTER, Roster
 
         self.store = IsomerStore.open(STORE, SPLITS)
-        self.roster = Roster.open(store=self.store)
+        self.roster = Roster.open(ROSTER if roster is None else roster, store=self.store)
         self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default if exclude is None else exclude
         self.anchors = self.store.anchors
         self.skels = self.store.blocked_skeletons()  # ascending: `member` tests it without a sort per call
+
+    def regime(self) -> dict:
+        """The negative-eligibility regime, as a draw records it: roster, role mask and its role names."""
+        return {"roster": str(Path(self.roster.path).resolve()), "exclude": self.exclude,
+                "exclude_roles": exclude_roles(self.exclude)}
 
     def allowed(self, rows: np.ndarray) -> np.ndarray:
         """Per row, whether training may list it: no role the roster excludes from training, unmasked, and off
@@ -205,39 +233,92 @@ def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
     return best
 
 
-def banned_keys(groups: Path, held: np.ndarray, exclude, metric: bool = False, workers: int = 4) -> tuple[np.ndarray, set[str]]:
-    """The metric keys no sampled row may hold (module docstring: held structures, S2's truths, S1's lists, the
-    evaluation shortlists, the external panel), sorted; and the embargoed formulas. W1's shortlist holds stored
-    ik14s, 12% of which are not their row's metric key (the blocked-skeleton rule covers those rows); `metric` adds
-    the metric key (`casmi.chem.metric_key`, tautomer-canonical, through the key cache) of every W1 shortlist
-    SMILES, so the exclusion is by metric key itself."""
+def banned_keys(groups: Path, held: np.ndarray, exclude, store=None, workers: int = 4, opened=()
+                ) -> tuple[np.ndarray, set[str]]:
+    """The keys no candidate may hold (module docstring), sorted, and the embargoed formulas. Banned: held
+    structures (`exclude`), S2's truths, S1's lists, every row, truth or rival, of the evaluation shortlists and of
+    every panel an omni read reports (`READ_PANELS`: a rival trained as a negative flatters its read), the
+    prospective panels (`FRESH`), H1, every roster's non-training truths and held-role rows (`ROSTERS`), the clean
+    series guard (`held_panels.CLEAN_SERIES`: series guard v2 and the WFSR/Tübingen whole-source guard) and the
+    external panel. Each in every form a set records, and as identities:
+      - S2's truths by stored key and by their structure's metric key (`ktrain.list_keys`: a drawn row can carry
+        no stored key);
+      - a stored database key (S1's lists, the shortlists' and panels' ik14s; S1 holds no structures) as itself and
+        as the metric key of every isomer-store identity holding it (`IsomerStore.idents_by_key`; `store`, the
+        store open already, else opened here): 12% of W1's shortlist rows and 5,192 of S1's identities have a
+        metric key other than their stored one;
+      - a structure (the shortlist's and the prospective panels' SMILES) as its metric key (`casmi.chem.metric_key`,
+        tautomer-canonical, through the key cache), which holds a generated row the store lacks.
+    `opened`: rosters open already (a pool's), read in place of opening their path a second time."""
+    from casmi.data.held_panels import CLEAN_SERIES
+    from casmi.data.held_panels import exclusion as held_exclusion
     from casmi.e2s import evaluate as e2s_eval
-    from casmi.e2s.kgroups import a3_keys
+    from casmi.e2s.isomers import STORE, IsomerStore, metric_keys_of
+    from casmi.e2s.kgroups import A3_SHORT, SPLITS
+    from casmi.roster import C3_ABSENT, GUARD, LEGACY, PANEL_TRUTH, Roster
 
-    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "kind", "key"])
-    s2 = c.filter(pl.col("group").is_in(pl.Series(held).implode()) & (pl.col("kind") == TRUTH))["key"]
-    s1 = pl.read_parquet(SEL / "lists.parquet", columns=["ik14"])["ik14"]
-    w1 = pl.read_parquet(e2s_eval.W1_SHORT, columns=["ik14"])["ik14"]
+    store = store or IsomerStore.open(STORE, SPLITS)
+    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "kind", "key", "row"])
+    s2 = c.filter(pl.col("group").is_in(pl.Series(held).implode()) & (pl.col("kind") == TRUTH))
+    keys = [s2["key"], s2.select("row").join(structure_keys(groups), on="row")["key"], exclude.keys]
+    stored = [pl.read_parquet(SEL / "lists.parquet", columns=["ik14"])["ik14"],
+              pl.read_parquet(A3_SHORT, columns=["ik14"])["ik14"]]
+    smiles = []
+    for path in (e2s_eval.W1_SHORT, *READ_PANELS):
+        t = pl.read_parquet(path, columns=[c for c in ("ik14", "key", "smiles") if c in pl.read_parquet_schema(path)])
+        stored.append(t["ik14"])
+        keys += [t["key"]] if "key" in t.columns else []
+        smiles += [t["smiles"]] if "smiles" in t.columns else []
+    for path in FRESH:
+        t = pl.read_parquet(path, columns=["key", "inchikey14", "catalogue_ik14", "smiles"])
+        keys.append(t["key"])
+        stored += [t["inchikey14"], t["catalogue_ik14"]]
+        smiles.append(t["smiles"])
+    h1 = pl.read_parquet(H1, columns=["key", "drawing"])
+    keys.append(h1["key"])
+    smiles.append(h1["drawing"])
+    held_rows = []
+    have = {Path(r.path).resolve(): r for r in opened}
+    for path in ROSTERS:
+        roster = have.get(path.resolve()) or Roster.open(path, store=store)
+        keys.append(roster.table.filter(pl.col("pop") != "train")["key"])
+        held_rows.append(np.flatnonzero(np.asarray(roster.roles) & (GUARD | LEGACY | C3_ABSENT | PANEL_TRUTH)))
+    keys.append(held_exclusion(CLEAN_SERIES).keys)
+    keys.append(pl.Series(store.metric_keys(np.unique(np.concatenate(held_rows)), workers).astype(str)))
     ext = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
-    named = pl.concat([s.cast(pl.String) for s in (s2, s1, w1, exclude.keys, ext["key"])]).drop_nulls()
-    a3 = a3_keys()[0].astype(str)
-    parts = [named.filter(named != "").to_numpy().astype(str), a3]
-    if metric:
-        from casmi.e2s.isomers import metric_keys_of
+    keys.append(ext["key"])
+    clean = lambda parts: pl.concat([x.cast(pl.String) for x in parts]).drop_nulls().unique()  # noqa: E731
+    stored, smiles = clean(stored), clean(smiles)
+    keys.append(stored)
+    keys.append(pl.Series(store.metric_keys(store.idents_by_key(stored.to_numpy()), workers).astype(str)))
+    keys.append(pl.Series(metric_keys_of(smiles.to_list(), workers).astype(str)))
+    keys = clean(keys)
+    return np.sort(keys.filter(keys != "").to_numpy().astype(str)), set(ext["formula"])
 
-        smiles = pl.read_parquet(e2s_eval.W1_SHORT, columns=["smiles"])["smiles"].unique().drop_nulls().to_list()
-        keys = metric_keys_of(smiles, workers).astype(str)
-        parts.append(keys[keys != ""])
-    return np.unique(np.concatenate(parts)), set(ext["formula"])
+
+def structure_keys(groups: Path) -> pl.DataFrame:
+    """(row, key): the metric key of every kgroups list row's structure (`ktrain.list_keys`)."""
+    from casmi.e2s.ktrain import list_keys
+
+    return list_keys(groups)
+
+
+def unbanned(cands: pl.DataFrame, banned: np.ndarray, structure: pl.DataFrame) -> pl.DataFrame:
+    """`cands` (with key, and krow: a kgroups list row, else -1) less every row whose key is `banned`, or whose
+    kgroups row's structure key (`structure`: row, key) is: a list row's stored key need not be its structure's.
+    An empty or missing key bans nothing (a row off the lists has no structure key)."""
+    ban = pl.Series(banned, dtype=pl.String)
+    ban = ban.filter(ban != "").implode()
+    s = structure.select(krow=pl.col("row").cast(pl.Int64), skey=pl.col("key").cast(pl.String))
+    hit = lambda c: pl.col(c).is_in(ban).fill_null(False)  # noqa: E731
+    return cands.join(s, on="krow", how="left", maintain_order="left").filter(~hit("key") & ~hit("skey")).drop("skey")
 
 
 def own_keys(groups: Path) -> pl.DataFrame:
     """(group, key): every key a group's list holds, stored or its structure's own (`ktrain.list_keys`), before any
     guard: a group's own rows are never sampled again."""
-    from casmi.e2s.ktrain import list_keys
-
     c = pl.read_parquet(groups / "cands.parquet", columns=["group", "row", "key"])
-    structure = c.select("group", "row").join(list_keys(groups), on="row", how="left").select("group", "key")
+    structure = c.select("group", "row").join(structure_keys(groups), on="row", how="left").select("group", "key")
     return (pl.concat([c.select("group", "key"), structure]).with_columns(pl.col("group").cast(pl.Int64))
             .filter(pl.col("key").is_not_null() & (pl.col("key") != "")).unique())
 
@@ -246,10 +327,11 @@ def widen(out: Path, dest: Path, chosen: np.ndarray, groups: Path = GROUPS, wide
           workers: int = 4, pool: ServedPool | None = None, log=print) -> dict:
     """Round 2's database rivals (module docstring, "Widen"): per group of `chosen` (the store's groups), up to `wide`
     more rows of its formula's served catalogue, uniform over the rows its candidates do not hold, under the draw's
-    exclusions with the evaluation shortlist's metric keys added (`banned_keys(metric=True)`). Their records join
+    exclusions (`banned_keys`). Their records join
     the store (`append`, in group order), and pool.parquet and universe.parquet gain them as src "slice"
     candidates (kind MINED): `lists` reads them as catalogue rows of the uniform stratum, and as hard rows by
-    margin once a table of them is scored (`table --src slice`). Writes `out`/widen.json."""
+    margin once a table of them is scored (`table --src slice`). The catalogue is the draw's: its roster and role
+    mask (`draw_regime`; a `pool` under another is refused). Writes `out`/widen.json, the regime with it."""
     t0 = time.monotonic()
     log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
     rng = np.random.default_rng((seed, 0x77696465))
@@ -257,10 +339,12 @@ def widen(out: Path, dest: Path, chosen: np.ndarray, groups: Path = GROUPS, wide
     assert not (cands["src"] == "slice").any(), "the store is widened already"
     gt = pl.read_parquet(dest / "groups.parquet").filter(pl.col("group").is_in(pl.Series(chosen, dtype=pl.Int64).implode()))
     assert gt.height == len(np.unique(chosen)), "a chosen group is not in the store"
+    regime = draw_regime(dest)
+    pool = pool or ServedPool(regime["exclude"], Path(regime["roster"]))
+    same_regime(pool, regime)
     g, held, exclude = load_groups(groups)
-    banned, embargoed = banned_keys(groups, held, exclude, metric=True, workers=workers)
+    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers, opened=(pool.roster,))
     assert not set(gt["formula"]) & embargoed, "an embargoed formula among the chosen groups"
-    pool = pool or ServedPool()
     log_t(f"loaded; {len(banned)} banned keys; {gt.height} groups")
     taken = cands.filter(pl.col("prow") >= 0).group_by("group").agg("prow")
     taken = dict(zip(taken["group"].to_list(), [np.asarray(x, np.int64) for x in taken["prow"].to_list()], strict=True))
@@ -300,10 +384,29 @@ def widen(out: Path, dest: Path, chosen: np.ndarray, groups: Path = GROUPS, wide
             "unfeaturised": int((~new["featurised"]).sum()), "appended_records": int(rows["appended"].sum()),
             "slice_left_median": float(np.median(sizes)), "per_group_median": float(new.group_by("group").len()["len"].median()),
             "tanimoto_median": new["tanimoto"].median(), "banned_keys": len(banned), "seed": seed,
-            "seconds": time.monotonic() - t0}
+            "regime": pool.regime(), "draw": regime["draw"], "seconds": time.monotonic() - t0}
     (out / "widen.json").write_text(json.dumps(info, indent=1) + "\n")
     log(json.dumps(info))
     return info
+
+
+def draw_regime(dest: Path) -> dict:
+    """The regime (`ServedPool.regime`) the draw of store `dest` ran under, from its draw.json, and that draw's
+    directory (`draw`)."""
+    d = Path(json.loads((dest / "store.json").read_text())["draw"])
+    d = d if d.is_absolute() else ROOT / d
+    cfg = json.loads((d / "draw.json").read_text())["config"]
+    if "exclude" not in cfg:
+        raise ValueError(f"{d}/draw.json records no regime (a draw before regimes were recorded)")
+    return {"roster": cfg["roster"], "exclude": int(cfg["exclude"]), "draw": str(d)}
+
+
+def same_regime(pool: ServedPool, regime: dict) -> None:
+    """Refuse `pool` unless it reads `regime`'s roster under its role mask: rows added to a draw's store are drawn
+    under the draw's rules."""
+    if pool.exclude != regime["exclude"] or Path(pool.roster.path).resolve() != Path(regime["roster"]).resolve():
+        raise ValueError(f"the pool's regime ({pool.roster.path}, exclude {pool.exclude}) is not its draw's "
+                         f"({regime['roster']}, exclude {regime['exclude']})")
 
 
 def load_groups(groups: Path):
@@ -316,9 +419,9 @@ def load_groups(groups: Path):
     return Groups.load(held, groups, exclude), held, exclude
 
 
-def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, reach: int = REACH_ROWS,
+def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, edits: int = EDIT_ROWS,
          members: int = MEMBERS, spectra: int = SPECTRA, seed: int = 0, workers: int = 4, pool: ServedPool | None = None,
-         reach_dir: Path | None = None, log=print) -> dict:
+         log=print) -> dict:
     """The draw (module docstring). Writes:
       - `out`/cands.parquet: cand, group, src, kind, owner, krow (a list candidate's kgroups row, else -1), prow (a
         catalogue candidate's pool row, else -1), key, smiles, tanimoto (to the members; NaN off the catalogue),
@@ -326,7 +429,6 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
       - `out`/groups.parquet: group, formula, pool (its catalogue's size), gen_pool (its generated stratum's);
       - `out`/queries.parquet: qid, mol_id, group, spectra, truth_row (the member's kgroups list row);
       - draw.json: the counts it returns."""
-    from casmi.e2s.ktrain import list_keys
     from casmi.omni.data import list_keys as entry_keys
 
     t0 = time.monotonic()
@@ -334,17 +436,21 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     rng = np.random.default_rng((seed, 0x6D696E65))
     g, held, exclude = load_groups(groups)
     pool = pool or ServedPool()
+    if not (Path(pool.roster.path) / "edits").is_dir():
+        raise FileNotFoundError(f"{pool.roster.path}: no edits/ (serving's one-edit generation): the generated "
+                                "stratum needs a roster built with them (v2)")
     formula = pl.read_parquet(groups / "members.parquet", columns=["mol_id", "formula"]).sort("mol_id")
     assert (formula["mol_id"].to_numpy() == g.mol_id).all()
     formula = formula["formula"].to_numpy()
     smiles = pl.read_parquet(groups / "smiles.parquet")
     assert (smiles["row"].to_numpy() == np.arange(smiles.height)).all(), "smiles.parquet is not in record order"
     smiles = smiles["smiles"].to_numpy()
+    structure = structure_keys(groups)
     structure_key = pl.DataFrame({"row": np.arange(len(smiles))}).join(
-        list_keys(groups), on="row", how="left", maintain_order="left")["key"].fill_null("").to_numpy()
+        structure, on="row", how="left", maintain_order="left")["key"].fill_null("").to_numpy()
     eid, vocab = entry_keys(groups, g)
     entry_key = np.where(eid >= 0, vocab[np.maximum(eid, 0)], structure_key[g.l_row])
-    banned, embargoed = banned_keys(groups, held, exclude)
+    banned, embargoed = banned_keys(groups, held, exclude, pool.store, workers=workers, opened=(pool.roster,))
     own = own_keys(groups)
     log_t(f"loaded; {len(banned)} banned keys, {len(embargoed)} embargoed formulas")
 
@@ -384,21 +490,29 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     p = p.with_columns(key=pl.Series(pool.keys(p["prow"].to_numpy(), workers)))
     counts["proposals"] = p.height
     p = (p.filter((pl.col("key") != "") & ~pl.col("key").is_in(pl.Series(banned).implode()))
-         .join(own, on=["group", "key"], how="anti")
+         .join(own, on=["group", "key"], how="anti", maintain_order="left")
          .sort("group", "order").unique(["group", "key"], keep="first", maintain_order=True))
     p = (p.filter(pl.int_range(pl.len()).over("group", "src")
                   < pl.when(pl.col("src") == "near").then(near).otherwise(uniform))
          .drop("order"))
     p = p.with_columns(smiles=pl.Series(pool.smiles(p["prow"].to_numpy()), dtype=pl.String))
-    gen, gen_pool, gen_counts = reach_sample(g, groups, info, pool, banned, own, p.select("group", "key"), reach, rng, workers,
-                                             log_t, reach_dir)
+    gen, gen_pool, gen_counts = edit_sample(g, info, pool, banned, own, p.select("group", "key"), edits, rng, workers,
+                                            log_t)
     counts |= gen_counts
     # Each group's generated rows after its catalogue sample: one contiguous run per group, which the similarities'
     # partition assumes.
-    p = (pl.concat([p, gen.select("group", prow=pl.lit(-1, pl.Int64), src=pl.lit("reach"), key="key", smiles="smiles",
+    p = (pl.concat([p, gen.select("group", prow=pl.lit(-1, pl.Int64), src=pl.lit("edit"), key="key", smiles="smiles",
                                   owner="owner")], how="diagonal")
          .sort("group", maintain_order=True))
     lt = pl.concat(lists)
+    n_list = lt.height
+    lt = unbanned(lt, banned, structure)
+    counts["banned_list_rows"] = n_list - lt.height
+    # kgroups' list rows in the generated form are reach's, not serving's generator: the served pool's generated rows
+    # are the edit sample's alone.
+    n_list = lt.height
+    lt = lt.filter(~pl.col("drawn"))
+    counts["generated_list_rows"] = n_list - lt.height
     lt = lt.with_columns(smiles=pl.Series(smiles[lt["krow"].to_numpy()].tolist(), dtype=pl.String))
     log_t(f"{p.height} sampled; similarities and queries")
 
@@ -409,9 +523,9 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     cands = pl.concat([
         lt.select("group", src=pl.lit("list"), kind="kind", owner="owner", krow="krow", prow=pl.lit(-1, pl.Int64),
                   key="key", smiles="smiles", tanimoto=pl.lit(None, pl.Float64), drawn="drawn"),
-        p.select("group", "src", kind=pl.when(pl.col("src") == "reach").then(REACH_GEN).otherwise(MINED).cast(pl.Int64),
+        p.select("group", "src", kind=pl.when(pl.col("src") == "edit").then(REACH_GEN).otherwise(MINED).cast(pl.Int64),
                  owner=pl.col("owner").fill_null(-1), krow=pl.lit(-1, pl.Int64), prow="prow", key="key",
-                 smiles="smiles", tanimoto="tanimoto", drawn=pl.col("src") == "reach"),
+                 smiles="smiles", tanimoto="tanimoto", drawn=pl.col("src") == "edit"),
     ]).with_row_index("i").sort("group", "i").drop("i").with_row_index("cand").with_columns(pl.col("cand").cast(pl.Int64))
     queries = []
     for grp, _, _, mem in info:
@@ -437,87 +551,92 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
                "gen_pool_median": float(gt["gen_pool"].median()),
                "generated_mass_share": float(gt["gen_pool"].sum() / (gt["gen_pool"].sum() + gt["pool"].sum())),
                "seconds": time.monotonic() - t0,
-               "config": {"near": near, "uniform": uniform, "reach": reach, "members": members, "spectra": spectra,
-                          "seed": seed, "groups": str(groups), "pool": type(pool).__name__,
-                          "roster": str(pool.roster.path), "exclude": pool.exclude,
-                          "exclude_roles": exclude_roles(pool.exclude)}}
+               "config": {"near": near, "uniform": uniform, "edits": edits, "members": members, "spectra": spectra,
+                          "seed": seed, "groups": str(groups), "pool": type(pool).__name__, **pool.regime()}}
     (out / "draw.json").write_text(json.dumps(counts, indent=1) + "\n")
     log(json.dumps(counts))
     return counts
 
 
-def reach_sample(g, groups: Path, info: list, pool: ServedPool, banned: np.ndarray, own: pl.DataFrame,
-                 taken: pl.DataFrame, k: int, rng: np.random.Generator, workers: int, log=print,
-                 reach_dir: Path | None = None) -> tuple[pl.DataFrame, dict[int, int], dict]:
+def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.DataFrame, taken: pl.DataFrame, k: int,
+                rng: np.random.Generator, workers: int, log=print, chunk: int = 4096
+                ) -> tuple[pl.DataFrame, dict[int, int], dict]:
     """The generated stratum (module docstring, "The pool") of each group of `info` (group, formula, pool size,
-    members), and `k` of its rows drawn uniformly, drawn (`kdraw.drawings`) and keyed: (group, owner, key, smiles),
-    less every row whose key is banned, the group's own (`own`) or of its catalogue sample (`taken`: group, key), one
-    per key. Also each group's stratum size, one row per compound: its rows before drawing times the share of its
-    drawn sample that survived the drawing and the key filters (the sample is uniform, so that share estimates the
-    whole stratum's; a stratum whose sample all went is empty), and the counts. The reach tables are read at the making
-    kgroups' build read them (the same tables, by their row count), so its lists and these rows are one generator's."""
+    members), and `k` of its rows drawn uniformly and keyed: (group, owner, key, smiles), less every row whose key is
+    empty (RDKit gives none) or banned, the group's own (`own`) or of its catalogue sample (`taken`: group, key), or
+    on a blocked skeleton, one per key. The stratum is
+    serving's one-edit generation for the members' training bags (`Roster.edit_routes_many`, one bag a member, under
+    the pool's role mask): their products in the group's formula that are not the bag's truth nor a database row of
+    its window (a catalogue row, or one of a role no negative may hold), one per InChIKey14 as serving's pool. Its size
+    per group is its distinct compounds times the share of its drawn sample that survived the filters (the sample is uniform, so that share
+    estimates the whole stratum's; a stratum whose sample all went is empty). Returns the rows, the sizes and the
+    counts."""
     from casmi.e2s.isomers import metric_keys_of
-    from casmi.e2s.kdraw import drawings
-    from casmi.e2s.kgroups import REACH, SPLITS, Reach, drop_ambiguous, store_inputs, uid
-    from casmi.holdout import STRUCTURES
     from casmi.structure.digests import skeletons
 
-    reach_dir = reach_dir or REACH
-    manifest = json.loads((reach_dir / "manifest.json").read_text())
-    built = json.loads((groups / "build.json").read_text())["reach"]
-    assert manifest.get("rows") == built["manifest_rows"], f"{reach_dir}: not the reach tables {groups} was built from"
-    grp = np.concatenate([np.full(len(mem), gr, np.int64) for gr, _, _, mem in info])
-    mi = np.concatenate([mem for *_, mem in info])
-    pos = g.truth_pos[mi]
-    drawn_truth = np.zeros(len(mi), bool)
-    drawn_truth[pos >= 0] = g.l_drawn[g.g_off[g.group[mi[pos >= 0]]] + pos[pos >= 0]]
-    owners = pl.DataFrame({"mol_id": g.mol_id[mi].astype(np.uint32), "group": grp, "self_ok": ~drawn_truth})
-    r = Reach(reach_dir, g.mol_id[mi], r_version(built, manifest))
-    r.check(store_inputs(pool.store, SPLITS))
-    # A truth listed drawn is no seed: serving would have no self rows for it (kgroups' rule).
-    t = (r.t.join(owners, on="mol_id")
-         .filter(((pl.col("seed") >= 0) | pl.col("self_ok")) & (pl.col("db_row") < 0))
-         .with_columns(pl.col("key").fill_null("")))
-    counts = {"reach_owners": int(t["mol_id"].n_unique()), "reach_rows": t.height}
+    r = pool.roster
+    owners = pl.DataFrame({"mol_id": np.concatenate([g.mol_id[m] for *_, m in info]).astype(np.int64),
+                           "group": np.concatenate([np.full(len(m), gr, np.int64) for gr, _, _, m in info])})
+    formula = pl.DataFrame({"group": [gr for gr, *_ in info], "gformula": [f for _, f, *_ in info]})
+    bags = (r.table.with_row_index("row").filter(pl.col("pop") == "train")
+            .select("row", "qid", "formula", "w_start", "w_stop", mol_id=pl.col("mol_id").cast(pl.Int64),
+                    kgroup=pl.col("kgroup").cast(pl.Int64), tgroup=pl.col("tgroup").cast(pl.Int64))
+            .join(owners, on="mol_id").unique("mol_id", keep="first", maintain_order=True)
+            .join(formula, on="group", how="left", maintain_order="left"))
+    assert (bags["row"] == bags["qid"]).all(), "a roster whose qid is not its row"
+    if ((bags["kgroup"] != bags["group"]) | (bags["formula"] != bags["gformula"]) | (bags["tgroup"] < 0)).any():
+        raise ValueError(f"{r.path}: a member's training bag is of another kgroups group or formula")
+    counts = {"edit_owners": owners.height, "edit_bags": bags.height}
+    # Bags in chunks of about `chunk` that end only at a group's end, so each chunk holds whole groups: they are
+    # deduplicated and sampled within it, and only the samples outlive it (a bag routes ~1,650 products in its formula,
+    # so all of them at once would be ~165M rows).
+    bags = (bags.sort("group", "qid").with_row_index("part")
+            .with_columns((pl.col("part") // chunk).first().over("group")))
+    raws, parts, done = [], [], 0
+    for (_,), b in bags.partition_by("part", as_dict=True, maintain_order=True).items():
+        rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False)
+        # A database product in the bag's window is a catalogue row, or one of a role no negative may hold; one
+        # outside it (its record of another formula) serving shows as generated.
+        listed = pl.col("cat_row").is_between(pl.col("w_start"), pl.col("w_stop"), closed="left")
+        t = (rt.select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
+                       is_truth="is_truth")
+             .join(b.select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop", owner="mol_id"),
+                   on="qid")
+             .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
+             # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from
+             # several members or spellings keeps its least (owner, product).
+             .sort("group", "ik14", "owner", "product")
+             .unique(["group", "ik14"], keep="first", maintain_order=True).drop("ik14").sort("group", "product"))
+        raws.append(t.group_by("group").len())
+        parts.append(t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
+                     .filter(pl.int_range(pl.len()).over("group") < k + k // 4).drop("rk"))
+        done += b.height
+        log(f"generated stratum: {done}/{bags.height} bags routed")
+    if not parts:
+        raise ValueError(f"{r.path}: no member of the groups has a training bag")
+    raw, t = pl.concat(raws), pl.concat(parts)
+    counts["edit_products"] = int(raw["len"].sum())
+    sampled = t.group_by("group").len().rename({"len": "sampled"})
+    t = t.join(r.product_smiles(np.unique(t["product"].to_numpy())), on="product", maintain_order="left")
+    sm = t["smiles"].to_list()
+    t = t.with_columns(key=pl.Series(metric_keys_of(sm, workers).astype(str)),
+                       skel=pl.Series(skeletons(sm, workers, extend=False), dtype=pl.UInt64))
     blocked = member(pool.skels, t["skel"].to_numpy())
     t = t.filter(pl.Series(~blocked))
-    structures = pl.read_parquet(STRUCTURES, columns=["smiles"])["smiles"]
-    mem_skel = skeletons(structures.gather(g.mol_id[mi]).to_list(), workers)
-    n = t.height
-    t = drop_ambiguous(t, pl.DataFrame({"group": grp, "skel": np.asarray(mem_skel, np.uint64)}))
-    counts |= {"reach_blocked": int(blocked.sum()), "reach_ambiguous": n - t.height}
-    t = t.with_columns(uid=uid()).unique(["group", "uid"], keep="first", maintain_order=True)
-    raw = t.group_by("group").len()
-    log(f"generated stratum: {t.height} rows on {raw.height} groups; drawing {k} a group")
-    t = (t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
-         .filter(pl.int_range(pl.len()).over("group") < k + k // 4))
-    sampled = t.group_by("group").len().rename({"len": "sampled"})
-    seeds = t.join(r.seeds.rename({"smiles": "listed"}), on=["mol_id", "seed"], how="left", maintain_order="left")
-    seeds = seeds.select(seed_smiles=pl.when(pl.col("seed") < 0).then(structures.gather(seeds["mol_id"]))
-                         .otherwise(pl.col("listed")), site="site", sub="sub")
-    assert seeds["seed_smiles"].null_count() == 0, "a reach row whose seed reach does not list"
-    t = t.with_columns(smiles=pl.Series(drawings(seeds, reach_dir / "graphs", workers), dtype=pl.String))
-    counts["reach_undrawable"] = int(t["smiles"].null_count())
-    t = t.filter(pl.col("smiles").is_not_null())
-    t = t.with_columns(key=pl.Series(metric_keys_of(t["smiles"].to_list(), workers).astype(str)))
+    counts["edit_blocked"] = int(blocked.sum())
     n = t.height
     t = (t.filter((pl.col("key") != "") & ~pl.col("key").is_in(pl.Series(banned).implode()))
-         .join(own, on=["group", "key"], how="anti").join(taken, on=["group", "key"], how="anti")
+         .join(own, on=["group", "key"], how="anti", maintain_order="left")
+         .join(taken, on=["group", "key"], how="anti", maintain_order="left")
          .unique(["group", "key"], keep="first", maintain_order=True))
     kept = t.group_by("group").len().rename({"len": "kept"})
     est = (raw.join(sampled, on="group").join(kept, on="group", how="left")
            .select("group", n=(pl.col("len") * pl.col("kept").fill_null(0) / pl.col("sampled")).round().cast(pl.Int64)))
     sizes = {grp: n for grp, n in est.iter_rows() if n > 0}
     t = t.filter(pl.int_range(pl.len()).over("group") < k)
-    counts |= {"reach_version": r_version(built, manifest), "reach_keyed_out": n - int(kept["kept"].sum()), "reach_sampled": t.height,
-               "reach_survival": float(kept["kept"].sum() / sampled["sampled"].sum()), "reach_groups": len(sizes)}
-    return t.select("group", owner=pl.col("mol_id").cast(pl.Int64), key="key", smiles="smiles"), sizes, counts
-
-
-def r_version(built: dict, manifest: dict) -> int:
-    """The reach making a kgroups build read: its build.json's, or (a build before it recorded one) that of the tables
-    it read, which are these by their row count."""
-    return built.get("version", manifest["inputs"]["version"])
+    counts |= {"edit_keyed_out": n - int(kept["kept"].sum()), "edit_sampled": t.height,
+               "edit_survival": float(kept["kept"].sum() / sampled["sampled"].sum()), "edit_groups": len(sizes)}
+    return t.select("group", "owner", "key", "smiles"), sizes, counts
 
 
 def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
@@ -954,61 +1073,66 @@ def margins(t: pl.DataFrame, score: pl.Series) -> pl.DataFrame:
 
 
 def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, mg: pl.DataFrame,
-                truths: pl.DataFrame, hard_share: float = HARD_SHARE, gen_share: float = GEN_SHARE,
-                seed: int = 0) -> tuple[pl.DataFrame, dict]:
-    """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool, gen_pool: its strata's
-    sizes), from its featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0 for a
-    catalogue row), then its uniform rows per stratum (log-weight log(N_rest / m) each). The generated stratum stands for `gen_share` of the
-    group's negative mass (serving's mix), M = N_cat gen_share / (1 - gen_share), over its `gen_pool` rows: each of
-    them stands for w = M / gen_pool, a hard one too (log-weight log w, taking w out of the mass), so a generated
-    rival weighs the same listed hard or uniform. `budget`: per kgroups group, its list's non-truth rows.
+                truths: pl.DataFrame, hard_share: float = HARD_SHARE, seed: int = 0) -> tuple[pl.DataFrame, dict]:
+    """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool, gen_pool: its
+    catalogue's and generated stratum's sizes), from its featurised candidates in `pool` with margins `mg`. Three
+    strata (`STRATA`): the certain rows (kgroups' list rows and the nearest isomers, enumerated, so each stands for
+    itself), the catalogue sample (uniform and slice rows, a uniform sample of the catalogue less the certain rows)
+    and the generated sample (a uniform sample of the generated stratum). A sampled row of stratum k stands for
+    b_k = N_k / s_k rows (N_k the stratum's size, s_k its rows here). Its hard rows, by margin across every stratum, keep
+    log-weight log b_k; then m uniform rows of the rest, split over the strata by their mass b_k |R_k| (`allocate`),
+    each log(b_k |R_k| / m_k). That is two-phase sampling: the list CE is an unbiased estimate of the CE over the
+    group's whole served pool, each stratum at its own size. `budget`: per kgroups group, its list's non-truth rows.
     `truths` (group, drawn): the groups' list truths, for the summary's origin probe."""
+    if pool["src"].is_in(["reach"]).any():
+        raise ValueError("a reach-era store (round 1's draw): its generated stratum is not serving's; draw anew")
     rng = np.random.default_rng((seed, 0x6C697374))
     size = {grp: (n, n_gen) for grp, n, n_gen in groups_t.select("group", "pool", "gen_pool").iter_rows()}
-    pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left")
-    # A row of the catalogue stratum: a kgroups row in its database form, or a sampled catalogue row. kgroups' rows in
-    # the generated form, and the generated sample, are of the generated stratum.
-    catalogue = ~pl.col("drawn") & ((pl.col("src") == "list") | (pl.col("prow") >= 0))
-    out, stats = [], {"hard": 0, "uniform": {"catalogue": 0, "generated": 0}, "groups_short_uniform": 0,
-                      "hard_beaters": 0, "generated_weight": []}
+    stratum = pl.col("src").replace_strict({s: k for k, srcs in STRATA.items() for s in srcs}, return_dtype=pl.String)
+    # The certain rows the catalogue sample's frame leaves out: every one drawn, featurised or not.
+    certain = dict(pool.filter(stratum == "certain").group_by("group").len().iter_rows())
+    pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left").with_columns(stratum=stratum)
+    out, stats = [], {"hard": 0, "uniform": dict.fromkeys(STRATA, 0), "groups_short_uniform": 0, "hard_beaters": 0,
+                      "generated_mass": []}
     for part in pool.partition_by("group", maintain_order=True):
         grp = int(part["group"][0])
         b = int(budget[grp])
+        n_cat, n_gen = size[grp]
+        by = {k: part.filter(pl.col("stratum") == k) for k in STRATA}
+        n = {"certain": by["certain"].height, "catalogue": max(n_cat - certain.get(grp, 0), by["catalogue"].height),
+             "generated": max(n_gen, by["generated"].height)}
+        unit = {k: n[k] / by[k].height if by[k].height else 0.0 for k in STRATA}  # b_k
         hard = (part.filter(pl.col("margin").is_not_null()).sort(["margin", "cand"], descending=[True, False])
                 .head(round(hard_share * b)))
-        rest = part.filter(~pl.col("cand").is_in(hard["cand"].implode()))
-        strata = {"catalogue": rest.filter(pl.col("src").is_in(CATALOGUE_SAMPLES)),
-                  "generated": rest.filter(pl.col("src") == "reach")}
-        n_cat, n_gen = size[grp]
-        w = n_cat * gen_share / (1 - gen_share) / n_gen if n_gen else 0.0  # what one generated row stands for
-        rows = {"catalogue": max(n_cat - int(hard.select(catalogue.sum()).item()), 0),
-                "generated": max(n_gen - int(hard["drawn"].sum()), 0)}
-        unit = {"catalogue": 1.0, "generated": w}
-        m = min(b - hard.height, sum(x.height for x in strata.values()))
-        take = allocate(m, {k: rows[k] * unit[k] for k in rows}, {k: x.height for k, x in strata.items()})
+        rest = {k: x.filter(~pl.col("cand").is_in(hard["cand"].implode())) for k, x in by.items()}
+        mass = {k: unit[k] * rest[k].height for k in STRATA}
+        m = min(b - hard.height, sum(x.height for x in rest.values()))
+        take = allocate(m, mass, {k: x.height for k, x in rest.items()})
         stats["groups_short_uniform"] += int(sum(take.values()) < b - hard.height)
-        stats["generated_weight"].append(w)
+        stats["generated_mass"].append(n["generated"] / (n["generated"] + n["catalogue"] + n["certain"]))
         first = (pl.col("kind") == NEAREST) & (pl.int_range(pl.len()).over("owner", "kind") == 0)
         parts = [hard.select("group", "row", "kind", "key", near=pl.when(first).then(pl.col("owner")).otherwise(-1),
-                             logw=pl.when("drawn").then(math.log(w) if w else 0.0).otherwise(0.0).cast(pl.Float32),
+                             logw=pl.col("stratum").replace_strict({k: math.log(u) if u else 0.0 for k, u in unit.items()},
+                                                                   return_dtype=pl.Float32),
                              src="src", margin="margin", drawn="drawn", hard=pl.lit(True))]
-        for k, x in strata.items():
+        for k, x in rest.items():
             if take[k]:
-                logw = math.log(unit[k] * max(rows[k], take[k]) / take[k])
                 parts.append(x[np.sort(rng.choice(x.height, take[k], replace=False))].select(
-                    "group", "row", "kind", "key", near=pl.lit(-1, pl.Int64), logw=pl.lit(logw, pl.Float32), src="src",
-                    margin="margin", drawn="drawn", hard=pl.lit(False)))
+                    "group", "row", "kind", "key", near=pl.lit(-1, pl.Int64),
+                    logw=pl.lit(math.log(mass[k] / take[k]), pl.Float32), src="src", margin="margin", drawn="drawn",
+                    hard=pl.lit(False)))
                 stats["uniform"][k] += take[k]
         out.append(pl.concat(parts))
         stats["hard"] += hard.height
         stats["hard_beaters"] += int((hard["margin"] > 0).sum())
     t = pl.concat(out)
-    uni = t.filter(~pl.col("hard"))
-    gw = np.array([x for x in stats.pop("generated_weight") if x])
-    stats |= {"groups": len(out), "rows": t.height, "gen_share": gen_share,
-              "generated_row_weight": {str(x): float(np.quantile(gw, x)) for x in (0.1, 0.5, 0.9)} if len(gw) else None,
-              "logw": {k: {str(x): uni.filter(pl.col("drawn") == (k == "generated"))["logw"].quantile(x)
-                           for x in (0.1, 0.5, 0.9)} for k in ("catalogue", "generated")},
+    gm = np.array(stats.pop("generated_mass"))
+    w = t["logw"].cast(pl.Float64).exp()
+    stats |= {"groups": len(out), "rows": t.height,
+              "generated_mass": {"group_median": float(np.median(gm)) if len(gm) else None,
+                                 "listed": float((w * t["drawn"]).sum() / w.sum())},
+              "logw": {h: {str(x): t.filter(pl.col("hard") == (h == "hard"))["logw"].quantile(x) for x in (0.1, 0.5, 0.9)}
+                       for h in ("hard", "uniform")},
               "hard_by_src": dict(t.filter("hard").group_by("src").len().iter_rows()),
               "origin": origin_probe(truths.join(groups_t.select("group"), on="group"), t)}
     return t.drop("src", "margin", "drawn", "hard"), stats
@@ -1043,11 +1167,15 @@ def origin_probe(truths: pl.DataFrame, t: pl.DataFrame) -> dict:
 
 
 def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROUPS, hard_share: float = HARD_SHARE,
-          gen_share: float = GEN_SHARE, also: list[tuple[str, str]] = (), out_name: str | None = None, log=print) -> dict:
+          also: list[tuple[str, str]] = (), out_name: str | None = None, log=print) -> dict:
     """`dest`/lists_<out_name or name>.parquet from scores `name` of table `table_name` (`round_lists`), and its
     summary. `also`: more (table, scores) pairs over other candidates of the same queries (`table --src`), their
     margins merged; a candidate scored twice is refused."""
-    g, _, _ = load_groups(groups)
+    g, held, exclude = load_groups(groups)
+    pool = pl.read_parquet(dest / "pool.parquet")
+    banned, _ = banned_keys(groups, held, exclude)
+    n_pool = pool.height
+    pool = unbanned(pool, banned, structure_keys(groups))
     grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
     budget = np.bincount(grp[g.l_kind != TRUTH], minlength=len(g.g_off) - 1)
     is_truth = g.l_kind == TRUTH
@@ -1062,11 +1190,10 @@ def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROU
         used.append(str(d / "scores" / f"{sn}.parquet"))
     mg = pl.concat(mg)
     assert mg.select(pl.struct("group", "cand").is_unique().all()).item(), "a candidate scored in two tables"
-    lt, stats = round_lists(budget, pl.read_parquet(dest / "pool.parquet"), pl.read_parquet(dest / "groups.parquet"),
-                            mg, truths, hard_share, gen_share)
+    lt, stats = round_lists(budget, pool, pl.read_parquet(dest / "groups.parquet"), mg, truths, hard_share)
     out_name = out_name or name
     lt.write_parquet(dest / f"lists_{out_name}.parquet")
-    stats |= {"scores": used, "hard_share": hard_share}
+    stats |= {"scores": used, "hard_share": hard_share, "banned_candidates": n_pool - pool.height}
     (dest / f"lists_{out_name}.json").write_text(json.dumps(stats, indent=1) + "\n")
     log(json.dumps(stats))
     return stats
@@ -1084,22 +1211,26 @@ def main() -> None:
     ap.add_argument("--name", help="table: its name; lists: the scores' name")
     ap.add_argument("--near", type=int, default=NEAR)
     ap.add_argument("--uniform", type=int, default=UNIFORM_ROWS)
-    ap.add_argument("--reach", type=int, default=REACH_ROWS)
+    ap.add_argument("--edits", type=int, default=EDIT_ROWS, help="draw: generated rows sampled per group")
     ap.add_argument("--members", type=int, default=MEMBERS)
     ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
-    ap.add_argument("--gen-share", type=float, default=GEN_SHARE, help="lists: the generated stratum's share of the mass")
     ap.add_argument("--edges-base", type=Path, help="table: a kinetics count over kgroups' rows on --spectra's pack")
     ap.add_argument("--chosen", type=Path, help="widen: a parquet whose group column is the groups to widen")
     ap.add_argument("--wide", type=int, default=SLICE_ROWS, help="widen: catalogue rows per chosen group")
     ap.add_argument("--src", help="table: only this source's candidates (and their groups' queries)")
     ap.add_argument("--also", nargs="*", default=[], help="lists: TABLE:SCORES pairs whose margins are merged in")
     ap.add_argument("--out-name", help="lists: the lists' name (default the scores')")
+    ap.add_argument("--roster", type=Path, help="draw: the roster directory (default casmi.roster.ROSTER)")
+    ap.add_argument("--exclude", type=int, help="draw: the roster roles a negative may not hold (default the "
+                    "roster sampler's; round 1's strict regime is casmi.roster.HELD_EXCLUDE, 51)")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
+    if a.stage != "draw" and (a.roster or a.exclude is not None):
+        ap.error("--roster and --exclude are draw's: a later stage runs under its draw's regime")
     if a.stage == "draw":
-        draw(a.out, a.groups, near=a.near, uniform=a.uniform, reach=a.reach, members=a.members,
-             spectra=a.spectra_per_query, workers=a.workers)
+        draw(a.out, a.groups, near=a.near, uniform=a.uniform, edits=a.edits, members=a.members,
+             spectra=a.spectra_per_query, workers=a.workers, pool=ServedPool(a.exclude, a.roster))
     elif a.stage == "store":
         store(a.out, a.store, a.groups, workers=a.workers)
     elif a.stage == "reorder":
@@ -1110,7 +1241,7 @@ def main() -> None:
     elif a.stage == "table":
         print(table(a.out, a.store, a.spectra, a.name, a.members, a.spectra_per_query, a.edges_base, a.src))
     else:
-        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share, a.gen_share,
+        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share,
               [tuple(x.split(":", 1)) for x in a.also], a.out_name)
 
 

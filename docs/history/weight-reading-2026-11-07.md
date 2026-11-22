@@ -34,7 +34,7 @@ request to overfitting and recursive generalization.
 
 The [protocol](weight-reading-protocol-2026-11-07.md) preserves that order and its
 later scope amendment. Measurements and corrections are also recorded in
-[ABLATIONS](../../ABLATIONS.md#weight-first-checkpoint-reading-2026-11-07).
+[ABLATIONS](../experiments/2026-11-07_legacy_weight-first-checkpoint-reading.md).
 
 ## Audited checkpoints
 

@@ -752,7 +752,6 @@ def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F811
     """`train.count_lattice_edges`: per key the edges over formula and selected lattice rows (and their isotope
     sub-rows), so never fewer than the formula rows' alone (`isotope_rows`, rung 2's count), and more where a
