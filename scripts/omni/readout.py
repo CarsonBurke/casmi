@@ -46,7 +46,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,7 +57,6 @@ import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
 
 M = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(M / "src"))
 
 from casmi import usage  # noqa: E402
 from casmi import rank  # noqa: E402

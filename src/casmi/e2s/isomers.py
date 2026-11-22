@@ -1232,7 +1232,7 @@ def build_masks(out: Path, splits: Path, corpus: Path, lists: list[Path], worker
                 its unlabelled one.
     refused     the part of held_out that is a `train_excluded_mols` structure: what may not anchor a list.
     competitor  what an evaluation ranks a held-out structure against (the `competitor_keys` rule of
-                ABLATIONS.md, stage 3 build, 2026-10-04, as `casmi.forward.v4_data` spells it: every decoy owned
+                ABLATIONS.md, stage 3 build, 2026-10-04, as the retired forward v4 data spelled it: every decoy owned
                 by a held-out structure and every pooled decoy of its formula), by skeleton: every row that
                 shares its heavy-atom skeleton with a listed structure. That is every row that is one under the
                 metric (tautomers share their skeleton) and its skeleton's other rows (1.55M rows against about

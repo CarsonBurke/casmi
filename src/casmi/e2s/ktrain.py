@@ -1554,7 +1554,7 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
 
 
 # TensorBoard (<run>/tb, tags flattened by `casmi.tb.flat_tag`). A read is of the averaged weights; its headline
-# numbers go under the val/ names the older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every
+# numbers go under the val/ names the retired flow trainer (`casmi.e2s.train`) used, so runs compare on one chart, and every
 # other numeric field of the read goes under read/ by its path, less what READ_RESTATED names (the gates and
 # pre-registered comparisons `kread.summarise` copies out of s1: each is already there).
 READ_TAGS = {"sel/sel": "val/sel", "s1/all/own/rr/all": "val/rr", "s1/all/own/rr/e180": "val/rr_e180",

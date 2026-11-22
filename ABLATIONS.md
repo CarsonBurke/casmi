@@ -30622,6 +30622,534 @@ Registered predictions, `g-inc` against `e-inc` (both @600, + 2q best-of), befor
 
 If prediction 1 fails, the CUDA learner is a different model, and the lab stays on the CPU until the cause is found.
 
+### 2026-11-21 · ranker: the CUDA learner at mean 1, the m1 gain without guided features, popularity bins, pub/C1 losers · reads
+
+Scope: bench v3 dev shortlist, e180 in training (family folds balanced per pool), + 2q best-of, 95% family
+bootstrap. Reads: `data/tmp/ranker_20261121/read_{gm1_vs_em1,gunw,guide_x_scale}.json`, `diag/{pop_bins,c1_losers}.py`.
+
+**Two LightGBM bugs (both fixed on ranker, merged to main 2c4023d2).**
+- Stock 4.7.0's CUDA lambdarank ignores the dataset's weights. `data/wheels/lightgbm-4.7.0-cuda-rankw/` is patched:
+  each row's gradient and Hessian are multiplied by its weight, as the CPU objective does.
+- `interaction_constraints` given as feature names are read as feature 0 (LightGBM 4.7 passes them to C++, where atoi
+  reads each name as 0). The first `e-m1-addprior` and `e-m1-addroutes` fits split on log_pc_literature alone; they are
+  void and archived in `diag/constraints_bug/`. `lab.constraints` now passes indices, and a test trains a constrained
+  booster. `casmi.rank.factorized_constraints` and omni-full's readout already used indices; no other line is affected.
+
+**Prediction 1 of the CUDA entry (g-inc within 1.5 seed SDs of e-inc) failed, and the failure is specific to sum-1
+weights.** On the patched build g-inc beat e-inc on non-members (np·non +.056 [+.027, +.089], pub·non +.012). At mean-1
+weights the two learners tie. `g-m1` against `e-m1` at @800:
+
+| population | g-m1 − e-m1 |
+|---|---|
+| np·member | +.001 [−.008, +.010] |
+| np·non | −.010 [−.045, +.025] |
+| pub·member | −.006 [−.014, +.002] |
+| pub·non | +.005 [−.007, +.015] |
+| e180·non | +.000 [−.003, +.003] |
+| pub/C1 | −.029 [−.054, −.004] |
+
+- Every cell ties except pub/C1, the cell that is already unstable across m1's own rungs. The CUDA seeds (g-inc-s1..3,
+  g-m1-s1..3) give the seed SD that decides whether −.029 is noise.
+  - Later the same day: the seed arms were dropped, and one rerun of g-m1 itself (same binned sets, params and
+    weights) moved pub/C1 by +.011, np/C1 by −.025 and boardw by +.009. Every single-run g-* delta under about .01
+    boardw, or about .03 on a C1 cell, is unreadable (entry "the one-fold-at-a-time CUDA fit, and CUDA's run-to-run
+    noise"). `lab.py read` prints this term beside every delta of a read with a CUDA fit.
+- Under sum-1 weights each leaf's Hessian sum is about 1/1,300 of a mean-1 leaf's, far below lambda_l2 = 1. Leaf values
+  then hang on lambda_l2 and min_sum_hessian_in_leaf, and the CUDA learner appears to treat that regime differently.
+  This is a hypothesis: the source wasn't diffed this cycle. It doesn't matter for the lab: sum 1 is the incumbent's
+  scale and m1 replaces it.
+- `g-unw` (patched learner, every weight 1) reproduces the stock weight-ignoring run per population: np·non +.234
+  against e-inc (stock run about +.22), pub·non +.121. Per row it differs (OOF correlation .92, top-1 agreement .82
+  across queries), which is CUDA's run-to-run chaos over 600 rounds. Unweighted ≈ m1: the incumbent's loss is its
+  scale (effective lambda_l2 ≈ 1,500), not its weighting.
+- Consequence: mean-1 arms run on CUDA (1 GPU-min against 15–30 CPU-min), read against g-inc / g-m1 on the same
+  learner. Prediction 2 (the CUDA seed SD) is pending on the seed fits.
+
+**About half of m1's C3 gain needs the guided-route features; its gains on catalogued truths don't.** Held-out-e180
+setup, against fam@600:
+
+| cell | fam-noguide@600 | fam-m1@1500 | m1-noguide@1500 |
+|---|---|---|---|
+| np·member | −.004 | +.044 [+.016, +.074] | +.052 [+.025, +.081] |
+| np/C3 (np·non) | −.074 | +.179 [+.122, +.238] | +.067 [+.004, +.126] |
+| pub·member | +.005 | +.024 | +.021 |
+| pub/C2 | +.005 | +.030 | +.025 |
+| pub/C3 | −.018 | +.103 [+.077, +.131] | +.051 [+.030, +.072] |
+| pub/C1 | +.004 | −.011 | −.005 |
+| boardw | −.008 | +.019 [+.001, +.038] | +.018 [+.001, +.035] |
+
+- Without the guided features, m1 is as good or better on every catalogued cell. The guided × scale interaction is
+  where the C3 gain is largest: the routes are worth −.074 at sum 1 and −.112 at mean 1 on np C3.
+- That interaction is exactly what the lead flagged. Dev's guided candidates are seeded by a stage-1 ranker with query
+  folds (congeners across folds), so route counts partly encode dev's stage-1 accuracy. Part of m1's C3 gain may not
+  transfer. The clean test needs dev's guided generation re-seeded from a family-fold stage 1, which is upstream work
+  (not ranker's). `e-m1-noguide` (CPU) and `g-m1-noguide` (CUDA) are queued as the transfer-safe candidate in the gate's
+  setup.
+- **The leak test, read the same day: the congener path doesn't explain the guided value** (`diag/guide_leak_family.py`).
+  A query whose family has no other dev member (singleton) had no congener in the seeding ranker's training. Guided
+  gain (fam-m1@1500 minus m1-noguide@1500) on C3: np singleton +.117 [+.059, +.184] (n=46) against multi-member +.109
+  [+.031, +.181] (n=51); pub singleton +.048 [+.031, +.066] (n=383) against +.060 [+.015, +.097] (n=202). Same at
+  sum 1 (fam@600 minus fam-noguide@600): np +.087 against +.061, pub +.016 against +.023.
+  - If the value were the leak, it would sit in multi-member families. It doesn't. Hidden queries are novel, as
+    singletons are, so the guided features' C3 value most likely transfers.
+  - What this doesn't test: a leak through stage-1 training data outside dev, and seed quality that differs between
+    dev's stage 1 and the served one for other reasons.
+  - So `e-m1` with the guided features stays the main candidate; `e-m1-noguide` is its control.
+
+**Popularity (lead direction a): the gains are not in popular truths.** e-m1@800 against e-inc@600 by the truth's
+popularity bin (`popularity_bin` of prior_score; bin 0 = prior < 1.5):
+- pub C2: bin 0 +.022 [−.013, +.057] (n=140), bin 1 +.046, bin 2 +.041, bin 3 +.029.
+- C3 truths are all bin 0: np +.225 [+.167, +.281], pub +.158 [+.129, +.184].
+- The one obscure-truth loss is pub/C1 bin 0: −.167 [−.340, −.021], n=12 (4 worse, 0 better). g-unw has the same
+  shape (−.196).
+
+**pub/C1's −.0154 (lead's ask: which C1 queries lose).**
+- 26 queries worse, 17 better: losses sum to −7.7 RR, gains to +5.6.
+- Every losing truth is a library member (C1) with high prior (prior_pct .96). The rivals that now beat it are mostly
+  not in the library (.19), lower in prior (.69), generated (.88) and guided (.81), and they score higher on the
+  analogue channel: anb_t1 .48 against the truth's .35, anb_max .52 against .45.
+- The weaker-regularised fit trusts analogue similarity and generation provenance more, and the truth's own library
+  standing less. That is the librival failure mode (new-lines.md: "a rival's library reference") seen from the
+  ranker's side: a congener rival resembles the truth's library neighbours.
+- Candidate fixes, as arms: C1 at the board's class share (.22 against class_mix .16); the membership-gated analogue
+  view (`m1-anagate`); librival's likelihood-ratio channel once it exists.
+
+### 2026-11-21 · ranker: the set ranker (listwise set transformer, the line's main build) · design, pre-registration
+
+Lead (lead-notes, "the stage-2 learner itself is in question"): build a neural listwise ranker as a lab learner, under
+the same rows, folds, strata, guards and contract as the GBDT arms. Code: `scripts/ranker/setrank.py`, `lab.Arm.learner
+= "set"`, tests `tests/test_setrank.py`.
+
+Design:
+- **Inputs.** The GBDT arms' feature matrices (184 features: the 25 scores × 6 contexts, priors, provenance), training
+  rows, cleared copies (share .22), weights (rescaled to mean 1) and family folds. Each list is padded to 500 (the
+  shortlist cap). Scoring reads the full list; training reads the held-filtered list, as the GBDT arms do.
+- **Encoding.** Each feature's empirical CDF over the fold's training rows (1,024 points, label-free), then a
+  piecewise-linear encoding into 32 bins and a per-feature linear map to 8 dims. A missing value gets a learned vector
+  per feature. The encoding is invariant to monotone transforms of a feature, as the trees' binning is.
+- **Model.** A row MLP (1,472 → 128), then two pre-norm transformer blocks across the query's candidates. Attention
+  carries learned per-head biases for same-formula and same-metric-key pairs, then a scoring head. About 0.6M
+  parameters.
+- **Loss.** The listwise softmax cross-entropy over metric keys, each key at its best drawing: the scorer's own reading
+  of the list, as `objectives.key_softmax`. Weighted by query.
+- **Training.** AdamW (wd .05, lr 1e-3, warmup 5%, cosine), 40 epochs, 16 lists per step, dropout .1, bf16 autocast,
+  one static shape compiled once. OOF scores are kept at epochs 5–40; the registered read is the last epoch (no rung
+  is chosen).
+- **Control.** `n-row` is the same with `layers` 0: each row scored alone by the same encoder, loss and schedule.
+  n-m1 minus n-row is what list context adds. n-row minus e-m1 is the learner and loss difference without context.
+
+Cost: predicted 620 s wall (`lab.py plan`), about 1.5 s per epoch per fold.
+- Analytic minimum: about 7 TFLOP per epoch per fold (forward and backward, 1.35M rows) plus about 140 GB of
+  piecewise-encoding traffic, so about .2 s per epoch per fold and about 40 s for the fit.
+- The gap is step overhead (about 170 steps per epoch), measured in the first fit's per-epoch log.
+
+Registered predictions (+ 2q best-of, before any set-ranker read):
+1. n-m1 against e-m1@800 (the best GBDT recipe): np·member and pub·member within ±.02, np·non and pub·non within ±.04.
+   P(n-m1 dominates e-m1 on np and pub within one seed SD) ≈ .25. Reason: 1,900 training lists is little data for a
+   neural learner, against good hand-made context features.
+2. n-m1 minus n-row: ≥ +.01 on np·non and pub·non (C3, where generated rivals compete within formula groups), about 0
+   on members.
+3. pub/C1: n-m1 at or above e-m1. The loss reads keys at their best drawing, and C1 is where the GBDT's unweighted
+   drawings are most common.
+4. e180·non within ±.01 of e-m1 (guard: e180 C2 ≥ −.010 against e-inc).
+If n-m1 loses by more than these bands, check before believing it: whether the encoder or attention trains at all
+(n-row against e-m1), the loss scale, and whether the model fits training lists. Underfitting and overfitting have
+different fixes.
+
+### 2026-11-21 · ranker: the set ranker, red-team fixes before its first fit · revision, pre-registration
+
+A red-team read of `setrank.py` and `lab.fit_set` before any fit found one bug that confounds the registered control,
+and design risks. The first n-m1 fit was cancelled at its start, and both arms run on the fixed code.
+- **Weight decay missed the transformer (bug).** `decay_groups` exempted names starting with "b", which caught every
+  `blocks.*` weight. So n-m1's ~393k attention and FFN weights were undecayed, while n-row's whole trunk was decayed.
+  n-m1 minus n-row (prediction 2) would then mix list context with regularisation. Decay is now by module type, on
+  every linear layer's weight and nothing else, with a test listing the names.
+- **Scores in bf16.** The head ran under autocast, so scores were rounded to bf16 and close rivals tied. Measured on
+  e-m1's OOF, that is about 5% of queries with a tie at the truth and +.0002 RR, so negligible. The head now runs in
+  fp32.
+- **Weight tail against 16-list steps.** Fold 0 has 2,235 lists but a Kish ESS of 326 at mean-1 weights. The largest
+  weight is 25.8× the mean, and 1% of the lists carry 19% of the weight, so a handful of lists dominated each step's
+  gradient (LightGBM's gradient is full-batch). Lists are now drawn in proportion to their weight, with replacement,
+  and the loss is unweighted. That is the same objective in expectation at far lower gradient variance.
+- **Guided-trace leak.** Attention could pool the guided-route traces across a formula group (the leak test showed
+  that half the m1 C3 gain is those features). The lead then made e-m1 with the guided features the default and
+  noguide its control (the singleton-family test removed the reason to prefer noguide). So n-m1 and n-row keep the
+  guided features and are read against e-m1, and **n-m1-noguide** against e-m1-noguide checks whether attention
+  draws more from the traces than the GBDT does.
+- **Fit diagnostic.** At each ladder epoch the log carries the training lists' weighted RR. It is a diagnostic only,
+  never a read or a rung selection.
+
+The registered predictions 1–4 stand. Added: n-m1 minus n-m1-noguide on C3 within ±.03 of e-m1 minus e-m1-noguide
+(+.088 np/C3, +.037 pub/C3 at +2q). A larger gap means attention amplifies the trace.
+
+Limits of the read, stated before it:
+- One seed per arm. At n=97, np·non's 95% CI between two GBDT arms is about ±.06, so prediction 2's +.01 cannot be
+  resolved at one seed. n-m1 and n-row share the encoder sample and seed, so their difference is paired. A result
+  inside the CI is reported as unresolved, not as a loss or a win.
+- The GBDT's 800-round rung was chosen on dev, while the set ranker is read at its fixed last epoch. That favours the
+  GBDT slightly.
+- The `+2q~1` (one-drawing) read is biased against a loss that trains each key's best drawing only (117 of 248 np
+  queries have truths with several drawings). Only the best-of read, and the raw score beside it, count.
+- CUDA runs are not bit-reproducible (attention backward, atomic scatters).
+
+### 2026-11-21 · ranker: the guided gain under the lead's three checks; RDKit NP-likeness; a C1 query-level feature · pre-registration and reads
+
+**The guided gain (e-m1@800 minus e-m1-noguide@800), against the lead's three leak paths.** Script:
+`data/tmp/ranker_20261121/diag/guide_routes.py`; read `read_guided_vs_noguide.json`.
+
+(3) **With 2q off**, the gain is larger, not smaller:
+
+| | raw | +2q |
+|---|---|---|
+| np/C3 | +.127 [+.074, +.182] | +.088 [+.047, +.131] |
+| pub/C3 | +.059 [+.037, +.081] | +.037 [+.017, +.057] |
+
+The exposed c2 2q compresses the gain; it does not make it.
+
+(2) **By the truth's generation provenance** (eval_v2g/guided.parquet at the truth's rows). Raw guided gain on C3:
+
+| truth's routes | np/C3 | pub/C3 |
+|---|---|---|
+| not reached | −.014 (n=10) | +.002 (n=195) |
+| 1 | n=5 | −.042 [−.081, −.005] (n=88) |
+| 2–3 | +.122 (n=15) | +.051 [+.015, +.084] (n=113) |
+| 4+ | +.163 [+.094, +.231] (n=67) | +.168 [+.129, +.208] (n=189) |
+
+- The gain also sits where the truth's seed shares its Murcko scaffold (pub +.093, np +.172 raw), and where seed similarity is ≥ .5. The few truths with a seed below .5 lose.
+- So the guided features carry one signal: generation reached the truth by many routes from seeds of its own scaffold.
+- That is the generator-route shortcut by another name. It holds wherever test-time generation is seeded the way dev's was. The cost is truths reached once: pub/C3 at 1 route loses −.042. pub/C1's librival losers (generated, guided rivals over library truths) look like the same mechanism from the other side.
+- Whether it is a leak depends on why the seeds sit next to the truth, which check (1) answers.
+
+(1) **Stage-1 training structures against the C3 truths' metric keys.** Running (a delegated check).
+
+**RDKit NP-likeness in place of COCONUT's (`variant npl --replace`; arms g-m1:npl and g-m1-noguide:npl, against g-m1 and g-m1-noguide).**
+- The store's np_likeness is COCONUT's annotation: NaN on 88% of rows, and cleared on the member copies, where it acts as a second in_coconut flag.
+- RDKit's Ertl score (casmi.studies.prior.np_scores, the np_score_rdkit cache) is defined on 99.97% of rows. It is the same on a member and its cleared copy: the variant leaves it uncleared, checked on X_aug, while in_coconut is still cleared.
+- Prediction:
+  - np·non (np/C3) +.00 to +.02 (a structure score where COCONUT's is absent).
+  - Members within ±.01 (in_coconut still carries the flag).
+  - pub within ±.01.
+  - P(any population beyond ±.02) ≈ .25.
+- Cost: two GPU arms of about 10 min each.
+
+**A C1 query-level feature (lead: a per-query interaction for pub/C1; `variant qlib`; arm g-m1:qlib against g-m1).**
+- The pub/C1 losers are library-member truths beaten by generated, analogue-similar rivals.
+- lib_sim_max and lib_frag_max are set on library members only (2% of rows), so a generated rival's row cannot read how strong the query's library evidence is.
+- q_lib_sim and q_lib_frag are the query's best library spectral match, on every row: over the full list for scoring, and over the held-filtered list for training (83,819 rows differ).
+- They are read raw, as query-level columns. The relativisations of a per-query constant are constant, so `lab.context` drops them.
+- They separate the classes: the query mean is .69 on pub/C1 and .78 on np/C1, against .44–.53 on C2 and C3.
+- Prediction:
+  - pub/C1 +.01 to +.03. P(≥ +.015) ≈ .4.
+  - C2 and C3 within ±.01.
+  - e180 within ±.005.
+
+### 2026-11-21 · ranker: the set ranker's first read (n-m1@40 against e-m1@800) · read
+
+The registered read (epoch 40, +2q best-of) is in `read_nm1_vs_em1.json`. n-m1 minus e-m1:
+
+| | Δ | 95% CI |
+|---|---|---|
+| np·member | −.032 | [−.047, −.017] |
+| pub·non | −.013 | [−.033, +.006] |
+| e180·non | −.008 | [−.015, +.000] |
+| np/C1 (n=40) | −.088 | |
+| np/C3 | −.055 | [−.106, −.004] |
+| pub/C1 | −.091 | [−.137, −.045] |
+| pub/C2 | −.022 | [−.037, −.007] |
+| pub/C3 | −.013 | |
+| e180/C2 | −.009 | [−.020, +.002] (the guard holds) |
+| boardw | −.048 | [−.072, −.028] |
+
+Prediction 1 (members within ±.02, non within ±.04) fails on members and on pub/C1. Prediction 4 (e180·non within ±.01) holds.
+
+**Diagnosis: overfitting, at different speeds per class.**
+- Every fold fits its training lists: train RR .94 at epoch 5, 1.000 at epoch 40, loss .006. That is 0.65M parameters on about 2,230 lists, Kish ESS 352.
+- The OOF curve (`lab.py curve n-m1`, a diagnostic, not a read) peaks early on the minority classes and late on the bulk:
+
+| epoch | 5 | 10 | 20 | 40 |
+|---|---|---|---|---|
+| np·non (C3) | .777 | .742 | .691 | .707 |
+| pub/C1 | .743 | .715 | .718 | .662 |
+| np·member | .876 | .875 | .911 | .915 |
+| boardw | .736 | .709 | .727 | .712 |
+
+- At epoch 5, np/C3 (.777) is above e-m1 (.762). So the list learner reads C3 at least as well as the GBDT before it memorises.
+- Even the best rung is −.025 on boardw, and choosing it would be selection on dev.
+- The fix is capacity and regularisation matched to about 350 effective lists, not a stopping rule. n-row (no attention) and n-m1-noguide come next and separate attention from the learner.
+
+**Cost:** 419 s wall against 620 s predicted. Training runs at about .5 s per epoch per fold (analytic minimum about .2 s). The rest is one ~85 s compile and the host-side encoding, which the host's IO pressure slowed.
+
+### 2026-11-21 · ranker: the set ranker with list augmentation (n-aug, n-aug-row) · pre-registration
+
+Each training list is drawn anew every time it is seen (`setrank.augment`):
+- per list, each feature reads as missing with probability .15 (the whole feature: the trees' column sampling,
+  applied per list);
+- per list, a uniform [.5, 1] share of the rivals is kept (true drawings always stay).
+
+Shapes stay static. Everything else is n-m1's, and n-aug-row is the same without attention.
+
+Predictions (+2q, epoch 40, against n-m1):
+- train RR at epoch 40 below .97 (no more memorisation);
+- boardw up by at least +.02, with members closing most of n-m1's −.03 gap to e-m1, and pub/C1 by at least +.04;
+- against e-m1: boardw within ±.02, P(n-aug ≥ e-m1 on boardw) ≈ .25;
+- n-aug minus n-aug-row on C3 is ≥ 0 (list context helps where generated rivals compete).
+
+If augmentation leaves train RR near 1, the capacity is the lever (d 64, one block) rather than the data.
+
+### 2026-11-21 · ranker: set ranker attention against its row control; the guided gain on novel truths; route evidence without the count · reads, pre-registration
+
+**n-m1@40 minus n-row@40 (+2q):**
+
+| | Δ | 95% CI |
+|---|---|---|
+| boardw | −.024 | [−.042, −.009] |
+| np·member | −.031 | [−.057, −.007] |
+| np/C1 | −.067 | |
+| np/C3 | −.017 | [−.064, +.028] |
+| pub/C3 | −.002 | |
+| e180 | ±.003 | |
+
+- Prediction 2 (C3 ≥ +.01) fails.
+- Both arms memorise their training lists (n-row's train RR is also 1.000 at epoch 40). Attention adds capacity that memorises further, and no list context survives it.
+- The loss against e-m1 splits in two: the row learner is −.024 on boardw (n-row .737 against e-m1 .761), and attention another −.024.
+- n-aug and n-aug-row (queued) test whether drawing lists anew removes both parts.
+
+**The guided gain on novel C3 truths (lead a; `diag/guide_novelty.py`).** Novelty comes from
+writer_20261120/reach_v3/truths_novelty.parquet. Series-absent means `halfcore_train` is 0, the novel_z series rule
+on c2's training molecules: pub 109 queries, np 13, e180 3. The nearest-training Tanimoto band is `train_nn`.
+
+Guided gain (e-m1@800 minus e-m1-noguide@800) by stratum:
+
+| stratum | n | not reached | 1 route | 2–3 routes | 4+ routes | raw | +2q |
+|---|---|---|---|---|---|---|---|
+| pub series-absent | 109 | .53 | .17 | .15 | .16 | +.061 [+.017, +.106] | +.025 [−.008, +.057] |
+| pub series-present | 476 | .29 | .15 | .20 | .36 | +.058 [+.035, +.082] | +.040 [+.018, +.063] |
+| np series-absent | 13 | | | | | −.011 | +.020 (wide) |
+| np series-present | 84 | | | | | +.149 [+.094, +.210] | +.098 [+.057, +.142] |
+| pub nn < .4 | 26 | .77 | | | | +.062 [+.004, +.141] | +.028 [+.000, +.082] |
+| pub nn .4–.7 | 215 | | | | | +.051 | +.038 [+.016, +.061] |
+| pub nn ≥ .7 | 344 | | | | | +.063 | +.037 [+.007, +.066] |
+
+The route columns are each stratum's distribution of truth route counts. e180's gain is about 0 in every stratum (its truths are 67–82% not reached).
+
+Within pub series-absent, by route count (+2q):
+
+| routes | n | gain | 95% CI |
+|---|---|---|---|
+| not reached | 58 | −.015 | |
+| 1 | 18 | −.007 | [−.015, −.001] |
+| 2–3 | 16 | −.021 | |
+| 4+ | 17 | +.241 | [+.123, +.380] |
+
+The series-present pattern is the same: −.052 at 1 route, +.124 at 4+.
+
+Reading:
+- Novel truths are reached less often: half of pub's series-absent truths are not reached at all. But the route
+  dependence is the same everywhere, and the 4+ gains are large enough that the net stays positive.
+- On pub series-present +2q, guided breaks even when there are about .42 truths at 4+ routes per truth at 1 route.
+  Series-absent dev has .94.
+- The board's sign turns on that ratio for hidden C3 truths. Dev cannot measure that ratio, but series-absent dev is
+  the nearest proxy, and there it is positive.
+
+**Route evidence without the count (lead b; `e-m1-nocount` / g-m1-nocount, view `nocount`).**
+- The view drops the route counts (guided_routes, n_routes) and keeps guided_sim, the best route's seed similarity
+  to the query's top stage-1 candidates. That is the evidence one route carries.
+- Predictions (+2q, against e-m1 and against noguide):
+  - The pub/C3 1-route cost goes away (nocount minus noguide at 1 route ≥ −.01).
+  - About half of the 4+ gain stays (+.05 to +.09 against noguide).
+  - C3 overall between noguide and e-m1.
+  - Members and e180 within ±.01 of e-m1.
+- If nocount keeps the whole gain, the count was a proxy for guided_sim. If it keeps none, the count is the signal,
+  and the evidence the lead asked for needs a per-route score: the mean or the top-k seed similarity over a
+  product's routes, which guided.parquet does not record (it keeps the best-placed route only).
+
+### 2026-11-21 · ranker: RDKit NP-likeness (npl) and a C1 query-level feature (qlib) · read
+
+Reads are `read_npl.json` and `read_qlib.json`, each against g-m1 at 800 trees, +2q best-of, with a family bootstrap.
+
+| | npl − g-m1 | qlib − g-m1 |
+|---|---|---|
+| np·member | +.005 [+.000, +.013] | −.004 [−.018, +.009] |
+| np·non (np/C3) | +.005 [−.025, +.035] | +.009 [−.023, +.043] |
+| pub·member | +.002 | −.005 [−.016, +.005] |
+| pub·non | −.004 | +.001 |
+| pub/C1 | −.002 [−.029, +.024] | −.010 [−.038, +.015] |
+| e180/C2 | +.001 | −.001 |
+| boardw | −.0005 [−.013, +.010] | +.002 [−.007, +.013] |
+
+**npl is null, as registered.** Every population is inside its predicted band (np·non +.00 to +.02; members and pub
+within ±.01). The RDKit score replaces a column that was NaN on 88% of rows and doubled as an in_coconut flag on the
+member copies, and the replacement costs nothing. I recommend adopting it. Its noguide twin (g-m1-noguide:npl) hit the
+old time limit under load 180 and is re-queued under the 4× limit. Adoption waits for that twin to confirm the null.
+
+**qlib's prediction failed** (pub/C1 −.010 against a predicted +.01 to +.03). The trees do use the feature:
+q_lib_sim ranks 9th by gain (1.5%). The diagnosis is in `diag/qlib_diag.py`.
+
+pub/C1 RR (+2q) by the truth's own library match and whether it is the query's best:
+
+| truth lib match | best? | n | g-inc | g-m1 | g-m1:qlib |
+|---|---|---|---|---|---|
+| ≥ .8 | yes | 44 | .850 | .832 | .842 |
+| .6–.8 | yes | 25 | .933 | .840 | .847 |
+| .6–.8 | no | 7 | .798 | .608 | .498 |
+| < .6 | yes | 8 | .509 | .241 | .129 |
+| < .6 | no | 8 | .567 | .477 | .478 |
+| ≥ .8 | no | 5 | .483 | .433 | .400 |
+| no lib match | – | 39 | .683 | .733 | .728 |
+
+C1 share by the query's best library match (np+pub, every dev query):
+
+| query lib match | n | C1 | C2 | C3 |
+|---|---|---|---|---|
+| ≥ .8 | 284 | .296 | .419 | .285 |
+| .6–.8 | 323 | .149 | .502 | .350 |
+| < .6 | 935 | .041 | .529 | .430 |
+| none | 208 | .029 | .558 | .413 |
+
+Reading:
+- m1's pub/C1 loss against e-inc is concentrated in truths whose library match is weak (< .6) or is not the query's
+  best: 28 truths, about 20% of pub/C1. On strong, best matches m1 is within .02 of e-inc, and qlib does not hurt them.
+- On the weak strata qlib deepens the loss (< .6 best: .241 to .129). That is what a query-level library strength
+  should do. A weak best match means C1 is unlikely (4% of such queries), so the trees learn to discount library
+  members there. The 8 to 16 C1 truths that do sit under a weak match pay for it.
+- So the hypothesis behind qlib was wrong. The pub/C1 losers lack the per-query context they need, but that context
+  is not the query's library strength. Their own library evidence is weak, and what beats them is analogue-similar
+  generated rivals.
+- What could recover them is evidence that compares a member against its rivals beyond library similarity. That is
+  the set ranker's attention form (n-m1; the lead keeps it for that), not another GBDT column.
+- qlib is not adopted.
+
+### 2026-11-21 · ranker: fragment coverage against a size-matched null (covnull) · pre-registration
+
+Lead, from npchem's rearrangement study (0ebc6cbc). On the NP queries the truth's k3 fragments cover the explained
+peaks barely better than as many random subformulas, and the isomers that beat it carry 1.18× more fragment formulas.
+So a feature that rewards raw coverage pays fragment-rich isomers for their basis size.
+
+- **Where the ranker rewards coverage.**
+  - fwd_explained (and its five contexts) is the forward model's posterior share of the explained weight given to
+    fragment items rather than noise. It grows with the item set.
+  - The omni channels are emissions over the same k3 basis.
+  - No native column is scored against a null.
+- **The feature** (`scripts/ranker/covnull.py`, every shortlist row):
+  - cov_k3 is npchem's k3 coverage (H −3..+3, the record's carriers, max(20 ppm, 2 mDa), sqrt-intensity weight
+    over the peaks a subformula of the row's formula explains, the mean over the query's spectra).
+  - cov_null is the coverage expected of as many random admissible subformulas of the row's formula. It is exact, not
+    sampled: a peak that r of the N admissible subformulas reach is missed by n random draws with probability
+    C(N − r, n) / C(N, n). The test checks it against 4,000 draws.
+  - cov_excess = cov_k3 − cov_null.
+- **Check on 6 random queries.**
+  - Truths' excess is .18–.44 against rivals' mean of −.03 to .30, with the same or fewer formulas.
+  - CPU cost is 2.7 ms a row, about 16 min at 4 workers.
+- **Arms.** Variant `covnull` with cov_excess and cov_null as extra columns, each with its six contexts.
+  - cov_null is the basis-richness term on its own. With it, the trees can discount fwd_explained and the omni
+    channels by basis size, not just read the excess.
+  - Arms are g-m1:covnull and g-m1-noguide:covnull, against g-m1 and g-m1-noguide.
+- **Predictions** (+2q):
+  - np/C2 and np/C3 +.000 to +.015 each. P(either ≥ +.01) ≈ .35.
+  - On npchem's shared-loss queries the beaters' excess still exceeds the truth's (.136 against .105), so the null
+    cannot rescue those. The gain, if any, is on the controls-like queries, where the truth's excess is .40 against
+    random rivals' .27, and where the forward channels already carry much of that.
+  - pub within ±.01, e180 within ±.005, members within ±.005.
+- **Reading.** Judged on np/C2 and np/C3 against both controls. If the gain is null, I'll check whether the trees use
+  the columns (gain share) and whether truth-minus-rival excess separates more than fwd_explained does within formula.
+  That tells "already carried" apart from "not carried".
+
+### 2026-11-21 · ranker: route evidence without the count (nocount) · read
+
+`read_nocount.json` (g-m1, g-m1-noguide, g-m1-nocount at 800 trees; CUDA twins of the e- arms), and
+`diag/guide_novelty.py` for each of g-m1 and g-m1-nocount against g-m1-noguide. +2q unless marked.
+
+| | noguide − g-m1 | nocount − g-m1 |
+|---|---|---|
+| np/C3 | −.053 [−.099, −.006] | −.057 [−.107, −.010] |
+| pub/C3 | −.042 [−.060, −.024] | −.036 [−.054, −.018] |
+| pub/C1 | −.018 | −.003 |
+| np/C1 (n=40) | +.025 | −.044 [−.090, −.012] |
+| np·member | +.010 | −.011 [−.027, +.002] |
+| e180/C2 (guard) | +.004 | −.001 [−.008, +.006] |
+| boardw | +.002 [−.012, +.019] | −.007 [−.018, +.004] |
+
+The guided gain over noguide, with and without the counts:
+
+| stratum (n) | g-m1 | nocount |
+|---|---|---|
+| pub series-absent (109) | +.036 [+.007, +.066] | +.002 [−.022, +.027] |
+| pub nn < .4 (26) | +.039 [+.003, +.091] | +.010 [−.001, +.028] |
+| pub series-absent, 4+ routes (17) | +.181 [+.097, +.276] | +.014 [−.079, +.098] |
+| pub series-absent, 1 route (18) | −.035 | −.042 [−.104, −.008] |
+| pub series-present, 4+ routes (172) | +.116 [+.080, +.146] | +.017 [−.007, +.040] |
+| pub series-present, 1 route (70) | −.024 | −.006 |
+| np series-present, 4+ routes (62) | +.101 [+.053, +.156] | +.009 |
+
+Against the predictions:
+- Most of them fail.
+  - nocount keeps about 15% of the C3 gain on pub (.006 of .042) and none on np.
+  - It keeps a tenth of the 4+ gain (+.014 against +.181 on series-absent, +.017 against +.116 on series-present). I
+    predicted +.05 to +.09.
+  - The 1-route cost on series-absent does not go away (−.042, against a bar of ≥ −.01).
+  - Members are not within ±.01: np/C1 is −.044, on n = 40.
+- e180 holds.
+
+Reading:
+- **The route count is the signal.** guided_sim and the other per-product guided columns carry about nothing without
+  it.
+  - A product that several independent seed edits converge on sits where the query's top candidates' analog spaces
+    overlap: a consensus.
+  - How similar the best route's seed is to the query's top candidates says much less. A likely reason, not checked
+    here: the seeds were already chosen by that similarity, so it may be high for every guided product and not
+    separate them.
+- **The 1-route cost belongs to the guided columns, not the count.** It is present without the count, so it comes
+  from guided being set at all. A single route is a weak, noisy hint the trees partly trust.
+- **The per-route score the lead asked about is not worth building.** The best route already carries it, and route
+  multiplicity, not route quality, is what separates. If anything were worth adding it would be how many distinct
+  seeds and edit kinds converge on a product (diversity of routes), and that is a count again.
+- **Decision (lead's rule):** e-m1, with the counts, goes to omni-full. nocount keeps none of the 4+ gain, and it is
+  worse on series-absent (+.002 against +.036) and nn < .4 (+.010 against +.039).
+
+**covnull: built, and a separation check made before the arms read (no change to the predictions).**
+- Coverage is defined on 99.1% of rows (pub 98.4%, every np and e180 truth).
+- Truth means: cov_k3 .753, cov_null .392, cov_excess .360, 317 formulas. Rival means: .601, .378, .223 and 326
+  formulas.
+- The truth's percentile among its own formula's rivals (`diag/covnull_sep.py`, ties half):
+
+| | cov_k3 | cov_excess | fwd_explained | omni_total | fewer formulas |
+|---|---|---|---|---|---|
+| np/C2 | .615 | .720 | .768 | .918 | .665 |
+| np/C3 | .542 | .643 | .661 | .933 | .664 |
+| pub/C2 | .622 | .690 | .737 | .895 | .597 |
+| pub/C3 | .608 | .697 | .744 | .912 | .604 |
+
+- The null lifts raw coverage by 7–10 points, which is npchem's finding at shortlist scale.
+- fwd_explained already separates better than the corrected coverage, though, and omni_total far better. The forward
+  model's normalisation over its items already discounts much of the basis size.
+- The truth having fewer formulas than its rivals separates about as well as raw coverage. No native column carries
+  it, and it is cov_null's main content within a formula.
+- So any gain likely comes from that formula count, or from discounting fwd_explained by it, not from the excess.
+  This leans toward the low end of the registered +.000 to +.015.
+
+### 2026-11-21 · ranker: the release rung for e-m1 (omni-full's bundle, 75976049) · read
+
+`read_release_rung.json`: e-m1 at 200, 300, 800 and 1000 rounds against e-inc@600, +2q, e180 shown for the guard (logged
+in e180_looks). `lab.py curve e-m1` gives the full ladder.
+
+| | @200 | @300 | @800 | @1000 |
+|---|---|---|---|---|
+| guard | PASS | PASS | FAIL (pub/C1 −.0154) | FAIL (pub/C1 −.018) |
+| boardw Δ | +.0317 | +.0317 [+.018, +.048] | +.0289 | +.0304 |
+| np/C3 | +.185 | +.190 | +.222 | +.224 |
+| pub/C3 | +.093 | +.111 | +.121 | +.123 |
+| pub/C1 | +.027 | +.004 | −.015 | −.018 |
+| e180/C2 | −.000 | +.004 | +.001 | −.001 |
+
+- boardw is flat from 150 rounds on: .760–.764 on the curve, a spread smaller than one seed SD.
+- pub/C1 falls steadily after 200 rounds, while np/C3 and pub/C3 rise to about 1000. Every rung from 400 up fails the
+  guard on pub/C1, by a hair at 800.
+- Under the committed rule (boardw among guard passers, 10abf0c0) the release rung is 300. I sent it to omni-full in
+  place of 1500, with the trade spelled out: about .03 of np/C3 and .012 of pub/C3 against .02 of pub/C1. pub/C1 is
+  m1's least stable cell.
+- My board estimate for the stack without mk is .518, about .503–.535. It is a chain: .510's stage 2 to S2o-nbL
+  +.008 offline, then e-inc to e-m1@300 +.032 shrunk by a third for the winner's curse, then k .23–.5.
+
 ### 2026-11-22 · kaggle: v5's failure on Kaggle, the restaged bundle, and a pre-flight over each tree's import closure · CPU only; e2e queued, registered before it runs
 
 - **v5 (S2o-nbL bundle) failed on Kaggle**, ERROR at 01:19 UTC, about 10,600 s into the run, with no submission.
@@ -30873,3 +31401,272 @@ does not occur in that sample. Skeleton CPU is 72 s against `skeleton_key`'s 89.
 unsanitised and gave a skeleton to 133 keyless written rows with a hypervalent halogen (`C(=O)Cl(C)C`), which
 distinct_rows would then have kept. `skeleton_text` now returns None for them, as `skeleton_key` did
 (`data/tmp/maint_20261121/distinct/`). kaggle reruns its serving parity before the next bundle.
+
+**The lead's decision (ed545297): @300, for reasons rather than the guard.**
+- boardw is flat from 300 to 1000, so it does not choose. The choice is which population to trust.
+- C1 credit is the more certain population on the board (rows_library will size it).
+- The extra C3 gain at more rounds comes through the route count, whose transfer depends on test generation matching
+  dev.
+- Fewer rounds is also the more regularised fit.
+
+**An open objective question for the set ranker.** As GBDT rounds grow, C1 is traded against C3: pub/C1 falls after
+200 rounds while np/C3 and pub/C3 rise to about 1000. That is a population trade-off inside one objective. The set
+ranker should state it explicitly rather than let the stopping point set it: per-class loss weights, or a class-aware
+key loss. It should be read on C1 and C3 separately.
+
+### 2026-11-21 · ranker: stage 1's score as a stage-2 feature (lead's lost-25, 872e457a) · audit, ESS, pre-registration
+
+**(a) Audit: bench's stage 1 is not out of fold on the lab's family folds.**
+- STAGE_ONE is `eval_v2g/ranked_v3_frag_hn_nosid.parquet`, W1's guided stage 1 (`data/tmp/guided/chain.sh`). It is
+  `casmi.rank` over the same 2,749 dev queries, trained on np and pub, scored out of fold on random query folds
+  (`rank.query_folds(2749, 5, 0)`: the table carries no fold column).
+- So a query's formula and Tanimoto siblings in other stage-1 folds trained the model that scored it.
+- **The sibling credit is not detectable** (`diag/stage1_audit.py`).
+  - Stage 1 minus served (e-m1@800, +2q both) is split by whether the query's family has a trained member in another
+    stage-1 fold.
+  - Served is family-fold OOF, so its own sibling effect is family ease. The difference of differences is stage 1's
+    sibling credit.
+
+| cell | sibling n, stage 1 − served | none n, stage 1 − served | sibling credit |
+|---|---|---|---|
+| pub/C1 | 35, −.008 [−.080, +.069] | 101, +.035 [−.017, +.089] | −.043 |
+| pub/C2 | 212, −.081 [−.127, −.048] | 567, −.072 [−.094, −.051] | −.009 |
+| np/C2 | 36, −.124 | 77, −.069 | −.055 |
+| pub/C3 | 155, −.237 | 430, −.155 | −.082 |
+
+- Every point is negative: stage 1 gains less from siblings than served does, not more.
+  - Served's own sibling gain on C3 is the guided-route mechanism, already diagnosed: routes are seeded by this same
+    stage 1.
+  - So the .763 on pub/C1 is not visibly inflated. Stage 1's edge there sits in queries without siblings.
+- The precondition still fails as stated, and a fix is cheap. **Stage 1 is refit on e-m1's own folds** (`arm_folds`,
+  family folds stratified by pool): `s1fam/`, the W1 recipe and inputs, current `casmi.rank` with `--fold-map`, CPU,
+  8 threads.
+  - The refit's per-cell MRR against the stored stage 1 is a second audit read. Code drift since October confounds it,
+    so it is read alongside the sibling split above, not alone.
+
+**(c) Effective sample size of the obscurity weights** (`w_obs`, mean 1 per cell; training weights share them up to
+scale):
+
+| cell | n | ESS | max weight | top-3 share |
+|---|---|---|---|---|
+| np/C2 | 113 | 21.1 | 14.2 | .315 |
+| np/C3 | 97 | 26.3 | 7.7 | .238 |
+| pub/C2 | 779 | 99.1 | 18.6 | .072 |
+| pub/C3 | 585 | 201.8 | 4.6 | .023 |
+| np/C1, pub/C1, e180 | | = n (unweighted) | | |
+
+- Weighted pub/C2, served minus stage 1 (raw stage 1, as the lead read it):
+  - e-m1@800+2q: +.001 [−.066, +.061]. e-m1@300+2q: +.010 [−.058, +.066].
+  - Unweighted: +.085 [+.063, +.106].
+- So the weighted tie is a tie inside an interval about ±.06 wide: pub/C2's weighted read has the precision of about
+  100 queries.
+- np/C2's weighted read has the precision of about 21 queries. Three queries carry a third of its weight.
+- Against stage 1 fused with 2q, as served is: weighted pub/C2 +.064 [+.003, +.128].
+- pub/C1 against stage 1: e-m1@300+2q is +.010 [−.045, +.060], so the release rung already sits above stage 1 (.772
+  against .763). The @800 read was −.010.
+
+**(b) Stacking, pre-registration.**
+- **Feature.** Variant `s1` holds the refit's rank_score on the shortlist rows, with its six contexts (raw; gap to
+  the query's best; within-query percentile, i.e. the within-query rank; formula gap; formula-best gap; formula mean).
+  - The cleared member copies read rank_score_non_np, the refit's score with the truths' NP annotations cleared, in
+    its place. Without that, stage 1's in_coconut and np_likeness inputs would hand the copies their membership back.
+  - New in `lab.with_extra`/`prep`: a component column `<c>@non_np`.
+- **Arm.** `e-m1:s1` (CPU, the release learner), read against e-m1 at the release rung @300 and over the ladder, with
+  e-m1-noguide beside it.
+- **Lead's predictions** (registered in the report): pub/C1 +.01 to +.03, ending above .753 and .763. Weighted pub/C2
+  +.01 to +.03. np and e180 unchanged within noise.
+- **Mine:**
+  - pub/C1 +.000 to +.015.
+  - Weighted pub/C2 −.005 to +.010 (its interval is ±.06, so either way it is unreadable alone). Unweighted pub/C2
+    +.000 to +.008.
+  - np within ±.01. e180 within ±.005.
+  - Reason: stage 1's inputs are a subset of stage 2's, and its only extra content is having been fit on the whole
+    pool's hard negatives. The per-query oracle (.851 on pub/C1) bounds what disagreement exists, and stacking
+    usually recovers a minority of it.
+  - P(pub/C1 ≥ +.01) ≈ .35.
+- **Cost:** the refit at about 15 CPU-min and about 19 GB, one variant prep, and one CPU arm.
+
+### 2026-11-21 · ranker: make-fast under the host HOLD (lead, HOLD-2026-11-21) · measured
+
+Peaks are cpujob's line (the scope's memory.peak, which counts page cache) and casmi.usage's anon peak (fit.json).
+
+| job | before | after | analytic minimum |
+|---|---|---|---|
+| additive variant prep (stage1) | 2.9–4.6 GB, ~40 s, 2.2 GB of disk per variant (a full copy of the 184 base columns) | 1.31 GB, 0.9 s, 73 MB | ~.1 GB: six f32 contexts per score column over 1.37M rows (+ imports) |
+| existing additive variants (8) | 28 GB of disk in variants/ | 9.9 GB (`lab.py restack`, 27 s, each checked bit for bit against its parent) | the own columns |
+| stage-1 component table (`stage1_extra.py`) | (planned: a 15–19 GB family-fold refit) | 3.24 GB peak incl. page cache, 4 s | ~.1 GB |
+| GPU fit g-* | 2.7–3.0 GB anon, 4.8–5.2 GB with cache | predicted ~1.2 GB anon: `_g-m1-perfold` measures it | ~.8 GB: one fold's binned set .17, labels .1, OOF ladder .07, a predict chunk .19, CUDA context |
+
+- **Variants.** An additive variant now stores only its context columns, read stacked on the base (or on a neighbour
+  variant such as mk) through `lab.matrix`. The column path reproduces qlib's, covnull's and lrnm's own columns bit for
+  bit (tests/test_ranker_variant.py). restack confirmed mk-lr, mk-lrnm, mk-m1 and mk-tq-both carry mk's columns
+  exactly, so the neighbour prep is deterministic. prep.json is unchanged, so every binned set stays valid.
+- **GPU fits.** All five folds' sets and boosters were resident at once, though CUDA trains folds in turn. Each fold
+  is now built, trained, saved and dropped; OOF comes from the saved models. CUDA is not deterministic run to run, so
+  parity is `_g-m1-perfold` (300 rounds) against g-m1's ladder to 300 within that noise, not bit for bit.
+- **cpujob's peak counts page cache.** A job that mmaps a 2 GB matrix shows its declared cap as its peak (the restack
+  and the column-path tests both did, at 2.00 and 4.00 GB) while its anon peak is far lower. That is reclaimable
+  cache, not a kill, but it makes the peak line a poor guide for declarations.
+- **Stage-1 stacking, amended plan (against the pre-registration above).** No refit. The stored stage 1 is admissible
+  as it is: its query-fold OOF shows no family-sibling inflation in any cell (the audit). Variant `stage1` (s1 =
+  rank_score, s1@non_np = rank_score_non_np on the cleared copies), arms g-m1:stage1 and g-m1-noguide:stage1 on the
+  CUDA learner, read against g-m1 and g-m1-noguide at @300 and over the ladder. Predictions unchanged.
+- **Queue.** The seed arms (g-inc-s1..s7, g-m1-s1..s3, e-*-s2/s3) are dropped (one seed per arm). The CPU arms with a
+  GPU twin are dropped. e-m1-addroutes stays on the CPU: its monotone constraints exist only in the CPU learner.
+- **Lead's decision (a986edc1).** The stacking case is weak now. Its premise was pub/C1, and served @300 already beats
+  stage 1 there (.772 against .763). The weighted reads are uninformative at about ±.06.
+  - One GPU fit, g-m1:stage1, as a read only; no noguide control. Random query folds are acceptable for a read.
+  - The family-fold refit runs only if that read gains on unweighted pub/C1+C2 by more than its interval.
+- **The weighted np fit is in effect a fit to about 21 queries.** ESS np/C2 is 21 of 113 (np/C3 26 of 97; pub/C2 99
+  of 779). The obscurity weights concentrate the fit as much as the read.
+- **Why the family refit took 19 GB** (`casmi.rank.fit_boosters`, read from the code, not profiled):
+  - The whole stage-1 pool (41.5M rows) is materialised as one polars frame, its inputs cast to Float64: about 20 GB.
+  - Each per-row array beside it (qids, labels, random ranks, hard ranks) is 41.5M rows at 4–8 B.
+  - What has to be resident is the sampled training matrix. At most 2000 random plus 500 hard negatives per query
+    is ≤ 6.9M rows × 123 f32 ≈ 3.4 GB, or ~.85 GB once binned (uint8). Scoring can stream.
+  - Fix, if the refit is ever run: read the pool in qid blocks (a streamed scan), keep only the sampled rows, bin
+    them, and score held-out blocks as they stream. Predicted peak 2–4 GB.
+
+### 2026-11-21 · ranker: the one-fold-at-a-time CUDA fit, and CUDA's run-to-run noise in board units · measured, read
+
+`_g-m1-perfold` (mlq 22855, 300 rounds, under gpuscope in mlq-jobs.slice) against g-m1's ladder to 300.
+Reads: `diag/perfold_read.{json,log}`, `diag/perfold_parity.py`, `diag/perfold_byfold.py`.
+
+**Memory, as predicted.**
+
+| metric | g-m1 | _g-m1-perfold |
+|---|---|---|
+| anon peak | 2.83 GB | 1.18 GB |
+| total (with cache) | 4.78 GB | 1.81 GB |
+| CPU-s | 735 | 167 |
+| wall | 326 s (1,500 rounds) | 79 s (300 rounds) |
+
+**The two fits are the same computation.** Both loaded the same five binned sets (one key per fold, the files built
+at 17:28 before either fit). The parameters sections of the saved models are identical, as are kish_ess,
+trained_queries, copies and folds_sha256 (53565bcb…). Only the code SHAs differ, and none of those changes touch the
+dataset, params or weights path.
+
+**They still diverge from the first tree.**
+- Fold 0's tree 0 already differs: leaf values at about 1e-7 relative, one split gain in the 6th digit and one
+  default-left flag.
+- The cause is float-atomic histogram sums. A near-tied split then flips, and the boosting amplifies it.
+- At 50 rounds the per-fold max |d| is 3.4e-5, 3.1e-4, .078, .19 and 1.4. At 300 rounds it is 1.9–8.1, with no row
+  bit-equal and top-1 agreement .886.
+- This is chaos, not a systematic change: a systematic change would move every fold from tree 0 alike.
+- The earlier "1e-5 run to run" (prof/profile_cuda.json) was `weight_swap_50r_maxabs`: one fold, set_weight against
+  binned weights, where nothing happened to flip. It is not a run-to-run measurement, and the lab.py comment that
+  cited it is corrected (02b6fbc7).
+
+**In board units, one CUDA rerun is a noise draw of the size of many arm deltas.**
+
+Rerun − g-m1 @300, +2q:
+
+| cell | Δ [95% family bootstrap] |
+|---|---|
+| np·member | +.001 [−.015, +.018] |
+| np·non | +.008 [−.019, +.038] |
+| pub·member | +.002 [−.005, +.009] |
+| pub·non | −.003 [−.013, +.007] |
+| np/C1 | −.025 [−.063, .000] (raw −.035 [−.081, −.002]) |
+| np/C2 | +.011 [−.007, +.028] |
+| pub/C1 | +.011 [−.010, +.031] |
+| boardw | +.009 [−.002, +.024] |
+
+At 50 rounds the two agree to ≤ .004 in every population.
+
+- The family bootstrap resamples queries, not the learner. Its intervals do not contain this term: np/C1's raw
+  interval excludes 0 between two runs of the same fit.
+- Every single-run g-* delta therefore carries a second, unresampled noise term. On np/C1 and pub/C1 it is
+  .01–.035, and on boardw about .01.
+- In particular, g-m1 − e-m1 on pub/C1 (−.029 [−.054, −.004], entry above) is within about 3× of one rerun's draw.
+  It is not evidence of a CUDA-specific C1 loss.
+- A g-* arm read needs either a CPU twin (e-*, deterministic) or a delta well outside this band. The CUDA seed arms
+  that would have sized it are dropped (one seed per arm). This rerun is the one draw of it there is.
+- Decision for the per-fold change: parity holds within CUDA's own noise, and the memory claim holds. It merges with
+  the column-only variants and the bin stage.
+
+### 2026-11-21 · ranker: why LightGBM wins, by feature family; the evidence bound · read
+
+Lead (bb8aca15; b7278aa6, 9770a861 (1) and (2)). CPU only.
+- Scripts: `diag/{family_contrib,family_shapley,family_class_oracle,evidence_bound,evidence_bound_alloof}.py`.
+- Outputs: `diag/family/{family_contrib.npy,family_shapley.json,class_oracle.json}`, `diag/bound/evidence_bound.json`.
+- Reads: + 2q best-of, unweighted per pool × class. boardw is the lab's obscurity-weighted board mix.
+
+**Decomposition.** e-m1@300's out-of-fold score is split by TreeSHAP (`pred_contrib`) into bias plus 8 family sums,
+and the sum reproduces the stored OOF to within 7.8e-7. A coalition scores rows by bias plus its families'
+contributions. The Shapley value is a family's average marginal read over all 256 coalitions. This explains the
+fitted model's score; it is not a refit without the family.
+
+| Shapley (+2q) | np/C1 | np/C2 | np/C3 | pub/C1 | pub/C2 | pub/C3 | e180/C2 | boardw |
+|---|---|---|---|---|---|---|---|---|
+| catalogue (pc/coconut/lotus/seed counts, memberships, NP-likeness, pathways) | +.360 | +.271 | **−.082** | +.280 | +.193 | **−.080** | +.058 | +.184 |
+| forward | +.189 | +.149 | +.116 | +.163 | +.141 | +.107 | +.167 | +.152 |
+| omni | +.121 | +.112 | +.168 | +.075 | +.102 | +.116 | +.179 | +.122 |
+| generation (routes, guided) | +.148 | +.118 | +.248 | +.084 | +.067 | +.115 | +.067 | +.091 |
+| formula/list | +.062 | +.067 | +.040 | +.065 | +.075 | +.029 | +.111 | +.070 |
+| analogs | −.003 | +.087 | +.153 | −.001 | +.075 | +.090 | +.114 | +.053 |
+| inverse | +.064 | +.072 | +.028 | +.104 | +.082 | +.070 | +.145 | +.052 |
+| library | +.027 | +.056 | +.049 | **−.006** | +.053 | +.036 | +.055 | +.030 |
+
+| coalition (+2q) | np/C1 | np/C2 | np/C3 | pub/C1 | pub/C2 | pub/C3 | e180/C2 | boardw |
+|---|---|---|---|---|---|---|---|---|
+| full (e-m1@300) | .975 | .940 | .729 | .772 | .797 | .489 | .903 | .764 |
+| omni_total alone (the omni model as it stands) | .630 | .699 | .633 | .532 | .567 | .443 | .830 | .578 |
+| the five spectral families | .725 | .812 | .742 | .564 | .688 | .525 | .879 | .634 |
+| the three non-spectral families | .958 | .927 | .550 | .726 | .675 | .235 | .551 | .676 |
+| without catalogue | .814 | .820 | **.826** | .596 | .703 | **.543** | .887 | .661 |
+| without library | .988 | .936 | .722 | .789 | .787 | .486 | .902 | .765 |
+
+- **e-m1's gain over omni (+.186 boardw) is mostly catalogue, then forward.**
+  - The spectral families together reach .634 and the non-spectral ones .676. Each needs the other, since full is .764.
+  - The GBDT's job is the combination, not anything inside the spectral channels. The spectral coalition, read as
+    a sum, already beats omni_total by +.056 boardw.
+- **The catalogue family is negative on C3.** Removing its contributions lifts np/C3 by +.097 and pub/C3 by +.054.
+  - C3 truths are absent from every catalogue, and the fit has learned a membership intercept that a C3 list's
+    catalogued rivals collect.
+  - That is P6's failure mode (in_pubchem −3.36) inside the GBDT: one prior weight across classes.
+  - Class oracle (`class_oracle.json`): catalogue removed on C3 queries only, every other cell untouched, gives
+    boardw .7761 against .7636 (+.0125). The class is known there, so this is the ceiling of class-dependent prior
+    weights over e-m1's own contributions, not a deployable read.
+- **Library is negative on pub/C1** (−.006, and "without library" reads .789 against .772).
+  - 86 of 136 pub C1 queries have rival references from the query's own collection, which the served mask keeps,
+    while the truth's own collection is always withheld (`c1_loco/`).
+  - The rivals get the acquisition match the truth can't. This is C1 plan step 1's subject (`c1_plan.md`).
+
+**The evidence bound.** The fits use the 876 np + e180 queries with a listed truth, full lists, unweighted LambdaRank.
+Evidence-only means the 147 columns of omni, inverse, forward, library, analogs and formula/list, minus
+formula_literature, formula_np and formula_library.
+
+| fit (+2q) | np/C1 | np/C2 | np/C3 | e180/C2 | e180/C3 | np | e180 |
+|---|---|---|---|---|---|---|---|
+| evidence, in sample: A (31 leaves, 300 rounds) | 1.000 | .993 | .962 | .957 | .239 | .982 | .624 |
+| evidence, in sample: B (255 leaves) and C (1,023 leaves, min 1 row) | 1.000 | 1.000 | .979 | .965 | .239 | .992 | .628 |
+| all features, in sample: A | 1.000 | .996 | .974 | .961 | .239 | .988 | .626 |
+| **evidence, out of fold: A** | .774 | .767 | .699 | .833 | .207 | .742 | .542 |
+| **all features, out of fold: A** | .958 | .956 | .750 | .909 | .197 | .876 | .578 |
+| e-m1@300 (all pools, cleared copies, mean-1 weights) | .975 | .940 | .729 | .903 | .199 | .864 | .576 |
+
+- **In sample, every capacity memorises.** Already at e-m1's capacity, every cell reaches its listing ceiling
+  (np/C3 .979, e180/C3 .239: 111 of 464 have a listed truth).
+  - So the shelve test as set ("under about .4 on np") passes trivially, and the in-sample number carries no
+    information about what a combiner can do.
+- **The informative bound is out of fold at fixed capacity: .99 in sample against .74 out of fold.** The limit is
+  generalisation from about 900 lists (or about 2,230 with pub), not capacity.
+  - A more expressive learner over these inputs moves along the axis that already saturates. The neural set ranker's
+    measured memorisation (train RR 1.0, −.048 boardw) is this same fact.
+- **What the priors add out of fold:** np +.134. Most of it is on C1 (+.184) and C2 (+.189); np/C3 gains only
+  +.051, and e180/C2 +.076.
+  - On np/C3 the evidence alone is within .03 of e-m1 (.699 against .729).
+- **Trained on np + e180 only, unweighted and without copies, all features out of fold match e-m1** on np (.876
+  against .864) and e180. That is not a better recipe: it fits dev np's membership distribution without the
+  cleared-copy hedge that e-m1 carries for non-member hidden NP. It suggests pub training adds little that the np
+  and e180 reads can see, but the hedge confounds that: the two fits differ in copies and weights as well as pools.
+
+**Reading.**
+- The binding limit on obscure NP is the evidence and the sample size, not the combiner's capacity.
+- What a better decision layer can still buy is structural: prior weights that depend on class (the C3 catalogue
+  penalty, ceiling +.0125 boardw with the class known, +.10 on np/C3) and on reliability, at low capacity.
+- That is the §5 PoE form (lead, fda96696), not a set transformer.
+- The neural stage 2 is shelved on this reading, not on the .4 rule.
+- The PoE arm needs the class read from the query, not given: P(C3 | list) from the list's own evidence (best
+  catalogued row's spectral margin, list composition). Its value is bounded by how well that is predicted.

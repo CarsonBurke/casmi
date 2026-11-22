@@ -26,7 +26,7 @@ Rows:
 
 Training spectra: high resolution, at least `MIN_PEAKS` peaks, precursor within `MAX_PPM`, outside
 `train_excluded_mols`, `train_excluded_spectra` and `val_spectra`, of a molecule whose metric key is not held out
-(`casmi.e2s.data.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
+(`casmi.holdout.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
 measured spectrum of a query's structure trains, catalogued or not. A molecule
 is usable (as a training row or a teacher-forced target) with at least one spelling inside the vocabulary and
 `MAX_LEN`.
@@ -58,6 +58,7 @@ import numpy as np
 import polars as pl
 from numba import njit, set_num_threads
 
+import casmi.holdout
 from casmi import usage
 from casmi.aligned.annotate import ALTS, annotate_spectra
 from casmi.chem import KEY, keys_sharing
@@ -164,9 +165,7 @@ def vocab():
 
 
 def held_out_keys() -> np.ndarray:
-    from casmi.e2s.data import held_out_keys as keys
-
-    return np.asarray(keys(SPLITS))
+    return casmi.holdout.held_out_keys(SPLITS)  # (the module: `holdout` names a pack's held-out set below)
 
 
 def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
