@@ -27615,6 +27615,21 @@ Scripts and results are in data/tmp/omniscale_20261121/: audit/composition{,_kin
   - Eval's uncut truth-formula pool (eval_v2g) is 35% PubChem catalogue, 46% edits and 19% guided. W1's post-cut table is about 15% PubChem and 75% generated. The stage-1 cut, which is spectrum-dependent, moves the mix.
   - Guided seeds and the cut both depend on in-sample models on training bags. Proposed: per-group strata weighted by their real sizes, with the cut carried by r0-hard rows across strata; guided only after a CPU pilot.
   - Price for edits at 128 per group: ≤1.53M records, about 3.4 CPU-h, about 27 GB and about 3 GPU-min of r0 scoring.
+- **Fragment richness (lead, after npchem 0ebc6cbc; audit/fragrich.{py,json}): omni does not reward it mechanically.**
+  - Method:
+    - Per W1 candidate: U, its unique fragment formulas; coverage, the weight share of the query's peaks within 3σ of any valid omni item of those formulas.
+    - Within-query OLS on log U, bootstrapped over queries.
+    - Queries: np/C2 113, np/C3 95, pub/C2 241, pub/C3 244.
+  - Alone, ll rises with log U in every cell: kin2 +.66 to +1.14, m1 +1.55 to +2.33, all CIs above 0. Total score's slope alone is null for kin2; for m1 it is null except pub/C3, +1.6 [+.4, +2.9].
+  - Holding coverage fixed (coverage and its square), the slope turns negative:
+    - kin2 ll: np/C2 −.51 [−.92, −.10], np/C3 −.68 [−1.06, −.32], pub/C2 −.45 [−.72, −.19], pub/C3 −.11 [−.37, +.12].
+    - m1 ll: −.89, −1.07, −.74, −.21.
+    - Total score: −1.0 to −2.8, every CI below 0.
+  - Matched rival pairs (coverage within .02, U at least 1.1x): the richer candidate scores the higher ll in .45–.49 of pairs.
+  - Reading: richer candidates cover more peaks (coverage on log U +.11 to +.15). At equal fit the emission's softmax over a larger item set costs mass, so the effect is a size penalty, not a reward. Normalising by fragment-set size would push the wrong way, so m2 doesn't.
+  - In np/C3 the rivals are about 1.12x richer (U median 209 vs the truth's 186) and so reach the truth's coverage (.741 vs .746). In pub the truths keep their coverage edge (.75–.77 vs .71–.73).
+  - So NP truths' own fragments explain the peaks barely better than a richer isomer's, which is a fragment-model question, not a likelihood bias.
+  - Caveats: coverage is a proxy for fit (nearest item at the initial measurement model, not the learned shares), and the reading is observational within query.
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
