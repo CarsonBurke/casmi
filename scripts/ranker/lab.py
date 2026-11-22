@@ -307,7 +307,7 @@ class Arm:
     non_np_share: float = 0.22
     # The weights' overall scale: "sum1" (the incumbent's: they sum to 1, so a leaf's Hessian sum is far below
     # lambda_l2 = 1 and every leaf value is shrunk toward a plain gradient step) or "mean1" (mean 1 per trained query).
-    wscale: str = "sum1"
+    wscale: str = "sum1"  # "sum1" (query_weights as they are), "mean1" (rescaled to mean 1), "ones" (unweighted)
     per_row: bool = False  # custom objectives: every row its own key (key_ndcg is then LightGBM's lambdarank)
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
@@ -456,6 +456,10 @@ ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params
 # order, and is not deterministic run to run.
 ARMS |= {"g" + k[1:]: replace(v, device="cuda") for k, v in list(ARMS.items()) if k.startswith("e-") and v.constrain is None}
 ARMS |= {f"g-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}, device="cuda") for s in range(1, 8)}
+# Stock 4.7.0's CUDA lambdarank ignored the weights; that fit (diag/cuda_unweighted/g-inc) beat e-inc by +.22 on np·non.
+# g-unw is it on the patched learner (it must reproduce it), e-unw the same on the CPU (ABLATIONS, CUDA learner).
+ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
+         "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
@@ -506,9 +510,10 @@ def arm_folds(q: pl.DataFrame, arm: Arm) -> np.ndarray:
     return folds
 
 
-# LightGBM 4.7.0 built with its CUDA learner (sm_120, shared system NCCL; ABLATIONS, CUDA learner). Its CPU path is
-# bit-identical to the PyPI wheel's (prof/wheel_parity.py), so every lab job runs under it: `uv run --with CUDA_WHEEL`.
-CUDA_WHEEL = LAB / "wheels/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
+# LightGBM 4.7.0 built with its CUDA learner (sm_120, shared system NCCL), patched so the CUDA rank objectives apply
+# the dataset's weights (stock 4.7.0 ignores them; ABLATIONS, CUDA learner). Its CPU path is bit-identical to the
+# PyPI wheel's (prof/wheel_parity.py), so every lab job runs under it: `uv run --with CUDA_WHEEL`.
+CUDA_WHEEL = DATA / "wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl"
 
 
 def lightgbm_build() -> str | None:
@@ -578,6 +583,8 @@ def fit(name: str) -> None:
         copied_q = q["member"].to_numpy() & trained_q & (arm.non_np_share > 0)
         weight_copy_q = arm.non_np_share * weight_q
         weight_orig_q = np.where(copied_q, (1 - arm.non_np_share) * weight_q, weight_q)
+        if arm.wscale == "ones":  # every training row at weight 1, copies included: what stock CUDA lambdarank trained
+            weight_orig_q = weight_copy_q = trained_q.astype(np.float64)
 
         full_row = rt["full_row"].to_numpy()
         qid_t = rows_full["qid"].to_numpy()[full_row].astype(np.int64)

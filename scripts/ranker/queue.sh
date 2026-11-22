@@ -13,7 +13,7 @@
 set -u
 LAB=/home/marvin/Documents/repositories/casmi/data/tmp/ranker_20261121
 LOGS=$LAB/logs
-WHEEL=$LAB/wheels/lightgbm-4.7.0-py3-none-linux_x86_64.whl
+WHEEL=/home/marvin/Documents/repositories/casmi/data/wheels/lightgbm-4.7.0-cuda-rankw/lightgbm-4.7.0-py3-none-linux_x86_64.whl
 mkdir -p "$LOGS"
 wait_for() {  # $1: the job's cap in GB; $2: the units it must not run beside
   while systemctl --user list-units "$2" --state=active --no-legend | grep -q . ||
