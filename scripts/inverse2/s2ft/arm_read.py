@@ -35,15 +35,15 @@ PRIMARY = ("np113", "joint_mean_own")
 # ---------------------------------------------------------------- scoring (GPU)
 
 class Scorer:
-    def __init__(self, device: str = "cuda", workers: int = 4):
+    def __init__(self, device: str = "cuda", workers: int = 4, scopes: Path = SCOPES):
         import torch
 
         from casmi.queries import read_queries
         from casmi.spectra import SpectrumStore
 
         self.torch, self.device, self.workers = torch, torch.device(device), workers
-        self.rows = pl.read_parquet(SCOPES, columns=["scope", "qid", "ik14", "smiles", "formula"])
-        self.scopes_sha = sha256(SCOPES)
+        self.rows = pl.read_parquet(scopes, columns=["scope", "qid", "ik14", "smiles", "formula"])
+        self.scopes_sha = sha256(scopes)
         qids = self.rows["qid"].unique().implode()
         self.queries = read_queries(D / "splits/queries.parquet").with_columns(pl.col("qid").cast(pl.UInt32)).filter(
             pl.col("qid").is_in(qids)).select("qid", "spectra")
@@ -152,8 +152,8 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def labels() -> pl.DataFrame:
-    return pl.read_parquet(SCOPES, columns=["scope", "qid", "ik14", "is_true", "mkey", "cls", "fold", "cluster"])
+def labels(scopes: Path = SCOPES) -> pl.DataFrame:
+    return pl.read_parquet(scopes, columns=["scope", "qid", "ik14", "is_true", "mkey", "cls", "fold", "cluster"])
 
 
 def per_query(lab: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
@@ -183,24 +183,25 @@ def per_query(lab: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
                                                              maintain_order="left")
 
 
-def boot(d: np.ndarray, cl: np.ndarray, rng) -> list[float]:
+def boot(d: np.ndarray, cl: np.ndarray, rng, q: tuple[float, float] = (.05, .95)) -> list[float]:
     labels_, g = np.unique(cl, return_inverse=True)
     s, c = np.bincount(g, d, len(labels_)), np.bincount(g, minlength=len(labels_))
     pick = rng.integers(len(labels_), size=(BOOT, len(labels_)))
-    return [round(float(v), 4) for v in np.quantile(s[pick].sum(1) / c[pick].sum(1), [.05, .95])]
+    return [round(float(v), 4) for v in np.quantile(s[pick].sum(1) / c[pick].sum(1), q)]
 
 
-def delta(a: pl.DataFrame, b: pl.DataFrame, col: str, rng) -> dict:
-    """Paired mean of a - b over their common (scope, qid), 90% interval over clusters (np) or queries."""
+def delta(a: pl.DataFrame, b: pl.DataFrame, col: str, rng, col_b: str | None = None, ci95: bool = False) -> dict:
+    """Paired mean of a[col] - b[col_b or col] over their common (scope, qid), 90% interval (and 95% if asked) over
+    clusters (np) or queries."""
     j = a.select("scope", "qid", "cluster", pl.col(col).alias("a")).join(
-        b.select("scope", "qid", pl.col(col).alias("b")), on=["scope", "qid"], validate="1:1")
+        b.select("scope", "qid", pl.col(col_b or col).alias("b")), on=["scope", "qid"], validate="1:1")
     if j.is_empty():
         return {"n": 0}
     d = (j["a"] - j["b"]).to_numpy()
     cl = np.where(j["cluster"].is_null().to_numpy(), -1 - j["qid"].to_numpy().astype(np.int64),
                   j["cluster"].fill_null(0).to_numpy())
     return {"n": len(d), "a": round(float(j["a"].mean()), 4), "b": round(float(j["b"].mean()), 4),
-            "mean": round(float(d.mean()), 4), "ci90": boot(d, cl, rng)}
+            "mean": round(float(d.mean()), 4), "ci90": boot(d, cl, rng)} | ({"ci95": boot(d, cl, rng, (.025, .975))} if ci95 else {})
 
 
 def fold_of(arm: str) -> int | None:

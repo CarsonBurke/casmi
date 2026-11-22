@@ -90,3 +90,34 @@ GPU-min of matched reads (np 4, e180 6) per arm and served variant, so about 105
 - Stage-2 use of b_null / b_own: diagnostics only, unless they pass the ranker's popularity rule (no pub gain bought
   at bin-0 or obscure-NP cost).
 
+
+#### S1 read as it will run (inverse5, 2026-11-22 16:40, before S1-P trains)
+
+`records find "token.free|decoupled.domain"`, `"S1-P|S1-APF"`, `"S1-P" "np113"` were run first. They found this record, the red-team's revised design and predictions in 2026-11-22_inverse2_s1-architecture-pair-pre-registration ("Revised predictions"), and invfast's fold-gate read (inbox/lead.md, 2026-11-22). Nothing else bears on it.
+
+State:
+- S1-PF and S1-APF are closed by their registered gate. b0/b1's out-of-fold MRR puts Enveda-180 lowest of all libraries (.144 / .140), so there is no Enveda-specific prior for PF to remove. 23014 was cancelled.
+- S1-PM has no config or trainer change and is not queued.
+- The token-free arm is S1-P alone: job 23088, snapshot b541074be1f3 (invfast-sel 69c18ccc, clean), config `data/tmp/invfast/s1-pf/s1-p.json` (condition "physics"; selection val_mix_mrr over every epoch, raw and EMA). Earlier submits 22975/23013/23040 were cancelled; 23032 hit a CUDA OOM under controlled-mode over-admission.
+- S1-A's reproduction check against f844f216 was never read (`s1parity/` is empty). It is read here.
+
+The read: `scripts/inverse2/s1read/{scopes,run}.py`, with the scorer of `s2ft/arm_read.py`.
+- Each run's best.pt (the weights its selection kept) is scored.
+- Rows: np113 (S2-ft's rows, bench's matched np C2 catalogue rows and truths, 271,600), scored under its own domain and under qtof. e517 (bench's matched e180 roster, catalogue rows and truths, 2,917,483 rows, 517 queries), scored under its own domain.
+- RR is per query as issued (one slot per metric key). Intervals are 90% and 95%, by npchem cluster (np113) or by query (e517).
+- f844f216's np113 must reproduce bench's (S2-ft's parity gate).
+- A CPU self-test on synthetic scores checked the contrasts and the heavy-atom bands (14 / 39 / 60, as in item 1).
+- Not in this job: the counterfactual interventions (a) CE swap and (b) peak truncation, and the 76 bags. They follow only if S1-P passes the standalone guard below.
+
+Predictions in force (the revised ones; joint_mean, catalogue, as issued):
+- S1-P - S1-A, both served own: np113 +.04 [-.02, +.10]; e517 -.03 [-.06, .00].
+- New, before any read: S1-A - f844f216 (reproduction): np113 .00 +- .02, e517 .00 +- .015.
+- New, before any read: S1-P own - S1-A served qtof, np113: -.10 [-.18, -.02]. The qtof swap's +.161 is mostly a population prior that a token-free model doesn't hold. So S1-P should not reach f844f216's qtof serving, which is what the board serves.
+- New, before any read: by heavy-atom band, S1-P - S1-A gains most below 16 heavy atoms, as the token swap did.
+- Gates (registered): e517 standalone -.06 or better, then the stage-2 read (lab.py) against S1-A. For the board, S1-P has to beat f844f216 served qtof at stage 2, not S1-A served own.
+
+Cost and make-fast:
+- 3 checkpoints x 3.19M rows plus 0.27M qtof rows is about 10.4M row-scores. At the scorer's rate measured in 23055 (f844f216, 1.09M rows plus 0.40M qtof in 240 s, about 6.2k/s), that is about 28 GPU-min.
+- The bottleneck of the scorer itself has not been profiled. The job's first checkpoint will be: GPU utilisation, main-process CPU and worker CPU, against the GPU-bound ceiling.
+- Two jobs. f844f216 and S1-A are scored now (the reproduction check, about 19 GPU-min). S1-P is scored after
+  23088 finishes, as the same script with its scorings skipped on provenance, about 9 GPU-min plus the read.
