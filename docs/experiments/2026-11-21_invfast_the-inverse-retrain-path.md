@@ -186,3 +186,18 @@ adjacent windows) normalises for the card's other load.
   .015 from epoch 2).
 - Prediction (S1-P 23013): warm-up and capture at most 90 s (warm cache); first logged line (eval step 955) within
   8 min of admission; total run about 30 min. No memory.high events beyond the start.
+
+## 2026-11-22: portfolio cut; regional compile priced
+- The lead cut W2/W8/NC/MP (23041-23044, about 110 GPU-min for an expected +.002 on the board). S1-P stays as 23040
+  (np113 +.04 bears on the domain-gap hypothesis), and its read splits np113 from e180.
+- GPU tests 23012 failed 1 of 33: main's staging-reuse test read `batch.staging` before the first load, which is
+  where invfast (8e784c93) makes it. Test-only fix 7091a51a; rerun 23045.
+- Regional compile, priced on S1-A's train step (bench step, 200 steps, snapshot b541074be1f3; 8 TransformerBlocks:
+  6 spectrum, 2 cross). Each arm cold (empty private cache) then warm, ABC CBA (data/tmp/invfast/regional_job.sh,
+  regional_bench.py). The arms: full (as now); module (the outer forward eager, each block compiled alone); nested
+  (whole-model compile, blocks as torch.compiler.nested_compile_region).
+- Prediction: full's cold start to its first replayable step is 200 s [100, 420]. module's cold start is 0.6x full's
+  [0.35, 0.9] and nested's 0.75x [0.45, 1.05]; nested fails outright with p = .25. Warm starts take 20-60 s each.
+  Step time (copy + replay, pairs normalised): module +4% [0, +10], nested +1% [-2, +4].
+- Decision rule: adopt a variant only if its cold saving times the share of jobs that start cold (about half) is more
+  than its step cost over a 6,685-step run. Each 1% of step time is about 15 s a run.
