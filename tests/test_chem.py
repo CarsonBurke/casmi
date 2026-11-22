@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.chem import adduct_carrier, metric_key, parse_adduct, parse_formula, skeleton_key
+from casmi.chem import adduct_carrier, parse_adduct, parse_formula
 
 
 @pytest.mark.parametrize(
@@ -36,18 +36,6 @@ def test_adducts():
     assert adduct_carrier("[M+CH2O2-H]-") == (0, {"C": 1, "H": 1, "O": 2})
 
 
-@pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
-                                  ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),  # stereoisomers
-                                  ("[NH3+]CC(=O)[O-]", "NCC(=O)O")])  # a zwitterion: charges and hydrogens ignored
-def test_drawings_of_one_metric_key_share_a_skeleton(a, b):
-    assert skeleton_key(a) == skeleton_key(b)
-
-
-def test_a_skeleton_keeps_elements_and_neighbours_but_not_bond_orders():
-    assert skeleton_key("C=CCO") == skeleton_key("CCCO") and metric_key("C=CCO") != metric_key("CCCO")
-    assert skeleton_key("CCOC") != skeleton_key("CCCO") and skeleton_key("CCN") != skeleton_key("CCO")
-    assert skeleton_key("not a smiles") is None
-
 SMILES = ["CC(=O)C", "CC(C)=O", "OC1=CC=CC=N1", "O=c1cccc[nH]1", "C[C@H](N)C(=O)O", "not a smiles", "",
           "[NH3+]CC(=O)[O-]", "CC(=O)NC(C)C(=O)NC(C)C(=O)O"]
 
@@ -66,9 +54,89 @@ def test_metric_keys_equal_metric_key_computed_or_read(tmp_path, monkeypatch):
     def unreachable(smiles):
         raise AssertionError(f"recomputed {smiles}")
 
-    monkeypatch.setattr(chem, "_key_column", unreachable)
+    monkeypatch.setattr(chem.MetricKeys, "column", staticmethod(unreachable))
     assert (store.keys(query[::-1], workers=2) == want[::-1]).all()  # read from the store
     assert store.keys([], workers=1).shape == (0,)
+
+
+# Drawings around a few compounds: tautomers, stereoisomers, charge states, an isotope label, a metal bonded and as a
+# salt, isomers of one formula on other skeletons, and rows RDKit cannot key.
+SHARING = ["OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1", "Oc1ccncc1", "O=c1cc[nH]cc1", "C[C@H](N)C(=O)O",
+           "C[C@@H](N)C(=O)O", "CC(N)C(=O)O", "[NH3+]C(C)C(=O)[O-]", "NCCC(=O)O", "CC(=O)O[Na]", "CC(=O)[O-].[Na+]",
+           "CC(=O)O", "[13CH3]C(=O)O", "OCC=O", "CC(C)=O", "CC(O)=C", "CCC=O", "[H]OC(=O)C", "[2H]OC(C)=O",
+           "C1.C1", "CC", "C%(10)CC%10", "C1CC1", "not a smiles", "", None]
+
+
+def _full(smiles):
+    from casmi.chem import metric_key
+
+    return [(metric_key(s) or "").encode() if s is not None else b"" for s in smiles]
+
+
+def test_keys_sharing_compares_with_targets_as_every_key_does():
+    from casmi import chem
+
+    full = _full(SHARING)
+    for targets in (["Oc1ccccn1", "CC(N)C(=O)O"], ["CC(=O)[O-].[K+]", "CC(=O)[O-].[Na+]", "C=C(C)O"], SHARING):
+        want = {k for k in _full(targets) if k}
+        got = chem.keys_sharing(SHARING, targets, workers=1)
+        for s, g, f in zip(SHARING, got, full, strict=True):
+            assert (g in want) == (f in want), s
+            assert g in (f, b""), s  # a key given is the key
+    # within groups: a row matches only its own group's targets
+    groups = np.arange(len(SHARING)) % 2
+    targets = ["O=c1cccc[nH]1", "O=c1cccc[nH]1"]
+    got = chem.keys_sharing(SHARING, targets, groups=groups, target_groups=[0, 1])
+    assert [s for s, g in zip(SHARING, got, strict=True) if g == full[1]] == SHARING[:3]
+    with pytest.raises(ValueError):
+        chem.keys_sharing(SHARING, targets, groups=groups)
+
+
+def test_keys_sharing_reads_stored_keys_and_keys_only_what_can_match(monkeypatch):
+    from casmi import chem
+
+    chem.metric_keys(["NCCC(=O)O"])  # stored: read back although nothing can match it
+    asked = []
+    real = chem.MetricKeys.column
+    monkeypatch.setattr(chem.MetricKeys, "column", staticmethod(lambda s: asked.extend(s) or real(s)))
+    got = chem.keys_sharing(SHARING, ["Oc1ccccn1"])
+    assert sorted(asked) == sorted({"OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1"})  # the rows on the target's skeleton
+    assert got[SHARING.index("NCCC(=O)O")] == _full(["NCCC(=O)O"])[0]
+    assert got[SHARING.index("Oc1ccncc1")] == b""
+
+
+def test_keys_sharing_draws_skeletons_only_where_the_text_can_match(monkeypatch):
+    from casmi import chem
+
+    drawn = []
+    real = chem.Skeletons.column
+    monkeypatch.setattr(chem.Skeletons, "column", staticmethod(lambda s: drawn.extend(s) or real(s)))
+    chem.keys_sharing(["CCO", "OCC", "c1ccccc1", "CC(=O)O", "C1.C1", "C~C"], ["C(O)C", "[H]C", "CC"])
+    # benzene and acetic acid differ in composition; ethane spelled across a dot and unread text pass to the skeleton
+    assert "c1ccccc1" not in drawn and "CC(=O)O" not in drawn
+    assert {"C1.C1", "C~C", "CCO", "OCC"} <= set(drawn)
+
+
+def test_a_ring_closure_across_a_dot_is_a_bond():
+    """`C1.C1` is ethane (a ring-closure label joins the two dot-separated parts): the text stage must not read it as
+    two ring-free carbons apart from ethane, or the gate would miss the key it shares with `CC`."""
+    from casmi import chem
+
+    assert chem.metric_key("C1.C1") == chem.metric_key("CC")
+    assert chem.keys_sharing(["C1.C1", "C.C"], ["CC"]).tolist() == [_full(["CC"])[0], b""]
+    assert chem.key_duplicates(["CC", "C1.C1"], [0, 0]).tolist() == [False, True]
+
+
+def test_key_duplicates_deduplicates_as_every_key_does():
+    from casmi import chem
+
+    full = _full(SHARING)
+    for groups in (np.zeros(len(SHARING), int), np.arange(len(SHARING)) % 3):
+        seen, want = set(), []
+        for g, k in zip(groups, full, strict=True):
+            want.append(bool(k) and (g, k) in seen)
+            seen.add((g, k))
+        assert chem.key_duplicates(SHARING, groups).tolist() == want
 
 
 def test_a_drawing_is_of_the_structure_whatever_its_spelling():

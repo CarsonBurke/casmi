@@ -46,14 +46,7 @@ from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
 from casmi.cache import FingerprintCache, locked
-from casmi.chem import (
-    heavy_composition,
-    heavy_skeleton,
-    morgan_cache,
-    morgan_fingerprints,
-    pack_morgan,
-    tanimoto,
-)
+from casmi.chem import keys_sharing, morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
 from casmi.data.library import reference_store, reference_structures
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
@@ -103,43 +96,15 @@ def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.nd
     return out
 
 
-def _composition_chunk(smiles: list[str]) -> list[str | None]:
-    return [heavy_composition(s) for s in smiles]
-
-
-def _skeleton_chunk(smiles: list[str]) -> list[str | None]:
-    return [heavy_skeleton(s) for s in smiles]
-
-
 def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
-    """Per row (`qid`, `smiles`): its metric key wherever withholding by key needs it, None elsewhere. A key the
-    project's store holds (`casmi.chem.MetricKeys`) is read from it; of the rest, only a row with the heavy-atom
-    skeleton (`casmi.chem.heavy_skeleton`) of some analog structure of its query (`a_qid`, `a_smiles`) can share a
-    metric key with one of them, so those alone are keyed (narrowed by heavy-atom composition first, then by
-    skeleton) and every other row is None. Either way, withholding by these keys is withholding by every row's key.
-    On bench v3 dev's shortlist the store holds all 1.25M unique structures (about 3 CPU-s to read); against an
-    empty store, the filter keys 20k of them, about 415 CPU-s against about 14,600 to key them all (the key's
+    """Per row (`qid`, `smiles`): its metric key wherever withholding by key needs it, None elsewhere: keys the
+    project's store holds, and of the rest only those that could equal the key of some analog structure of the row's
+    query (`a_qid`, `a_smiles`), by skeleton (`casmi.chem.keys_sharing`). Withholding by these keys is withholding by
+    every row's key. On bench v3 dev's shortlist the store holds all 1.25M unique structures (about 3 CPU-s to read);
+    against an empty store, about 20k of them need a key, against about 14,600 CPU-s to key them all (the key's
     tautomer canonicalisation is about 12 ms a structure)."""
-    from casmi.chem import MetricKeys
-    from casmi.eval.candidates import metric_keys
-
-    rows = pl.DataFrame({"qid": qid, "smiles": smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
-    held = (MetricKeys().held(rows["smiles"].drop_nulls().unique())
-            .select("smiles", key=pl.when(pl.col("key") != b"").then(pl.col("key").cast(pl.String))))
-    rows = rows.join(held, on="smiles", how="anti")
-    if rows.height:
-        analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
-        with _pool(workers) as ex:
-            for name, fn in (("comp", _composition_chunk), ("skel", _skeleton_chunk)):
-                uniq = pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list()
-                chunks = [uniq[i:i + 10_000] for i in range(0, len(uniq), 10_000)]
-                tag = pl.DataFrame({"smiles": uniq, name: [v for part in ex.map(fn, chunks) for v in part]},
-                                   schema={"smiles": pl.String, name: pl.String})
-                match = analogs.join(tag, on="smiles").select("qid", name).drop_nulls().unique()
-                rows = rows.join(tag, on="smiles").join(match, on=["qid", name], how="semi").select("qid", "smiles")
-    need = rows["smiles"].unique().to_list()
-    keyed = pl.concat([held, metric_keys(need, workers)]) if need else held
-    return smiles.to_frame("smiles").join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
+    keys = keys_sharing(smiles, a_smiles, workers, groups=qid.to_numpy(), target_groups=a_qid.to_numpy())
+    return pl.Series(keys, dtype=pl.Binary).cast(pl.String).replace("", None).to_numpy()
 
 
 def mask_digest(usable: np.ndarray) -> str:
