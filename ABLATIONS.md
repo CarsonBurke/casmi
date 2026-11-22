@@ -22780,3 +22780,35 @@ means trained as recorded, then applied to the re-rendered data.
   incentive to use the identification and doesn't need the inputs to be unidentifiable. The frozen result does
   bear on serving: a test-time re-render (the top30-floor and ce-30 reads already planned) can partly strip a prior
   an S1 checkpoint has learned, and those reads measure how much.
+
+### Serve-time acquisition render on the board condition, pre-registration (lead 21:55; `render_rescore.py`, `render_read.py`)
+
+Question: does rendering a dense query spectrum down to a public QTOF acquisition, then reading it under qtof or
+unknown, put board-condition spectra where the served inverse saw NP chemistry? This needs no training.
+Model and harness are kaggle 22716's: v3_frag best.pt, S2o-nbL's shortlist roster over bench v3 dev, score_joint
+under the d1c229d2 snapshot, and token_read's RR@25 with family-cluster 90% bootstrap.
+
+Render, applied to every query spectrum: one public QTOF acquisition, drawn per spectrum from 200,000 high-res,
+non-Enveda, domain-qtof spectra (floor q10/50/90 .0014/.015/.75, peak count 2/14/146). The spectrum keeps its peaks
+at or above that floor, then the strongest up to that count, and takes that acquisition's CE row.
+
+Arms: 22716's own, qtof and unknown, against render+own, render+qtof and render+unknown.
+
+Predictions, RR@25 (22716: np own .065, qtof .203, unknown .143; e180 own .249, qtof .134; pub own .171, qtof .161):
+
+| arm | np | e180 | pub |
+|---|---|---|---|
+| render+qtof | qtof + .00 [-.04, +.04] | qtof - .03 [-.06, .00] | qtof +- .01 |
+| render+own | own + .05 [.00, +.10] | own - .04 | own +- .01 |
+| render+unknown | unknown + .02 | | |
+
+The lead's prediction differs: render+qtof np at +.03 [-.02, +.08] over qtof. My reasoning: the qtof gain is mostly
+the token's prior. The render strips the remaining physics route to e180 identity (the frozen probe falls from .9999
+to .68 under it). But it also removes peaks the model reads: at the median it cuts 210 peaks to 14.
+
+Decision:
+- render+qtof >= qtof + .02 on np: a rendered inverse column goes to the ranker (kaggle line), and the ranker routes
+  the e180 cost.
+- Otherwise the qtof gain is the token's alone, and serving keeps the plain qtof column.
+Either way the training route stays PF. render+own minus own sizes the physics route on its own, which S1-P/PF
+then test in training.
