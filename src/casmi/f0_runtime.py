@@ -46,16 +46,14 @@ def load_ema(run, device):
     from casmi.one.forward import ForwardConfig
     from casmi.one.ftrain import FModel
     from casmi.one.trunk import TrunkConfig
+    from casmi.training import ema_weights
 
     saved = torch.load(run / "last.pt", mmap=True, map_location="cpu", weights_only=True)
     if saved["step"] != F0_STEP:
         raise ValueError(f"expected f0 step {F0_STEP}, got {saved['step']}")
     recipe = saved["recipe"]
     model = FModel(TrunkConfig(**recipe["model"]), ForwardConfig(**recipe["forward"]))
-    names_by_id = {id(param): name for name, param in model.named_parameters()}
-    names = [names_by_id[id(param)] for param in model.trained()]
-    values = saved["model"] | dict(zip(names, saved["ema"]["avg"], strict=True))
-    model.load_state_dict(values, assign=True)
+    model.load_state_dict(ema_weights(model, saved), assign=True)
     return model.requires_grad_(False).eval().to(device)
 
 
