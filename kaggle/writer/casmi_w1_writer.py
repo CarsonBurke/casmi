@@ -30,7 +30,8 @@ omni's compiled edge count), so the release serves under the torch dev measured,
 
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
-CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
+CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs, and CASMI_WORKERS the worker count (Kaggle's
+4 CPUs give 4).
 An optional casmi-writer-compiler.json dataset restores a matching archive.
 A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
@@ -294,7 +295,7 @@ def main() -> None:
     source = TREE / "src-writer"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
-    workers = min(len(os.sched_getaffinity(0)), 8)
+    workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
     work, keep = TREE / "writer/work", WORK / "writer"
     writer_env = {}

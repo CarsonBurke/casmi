@@ -5,12 +5,12 @@
 # - the Kaggle image's packages: a venv built from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), into
 #   which the kernel pip-installs the assets' wheels itself, and an attached runtime dataset's torch. Serving under the project's newer torch and numpy is how
 #   the S2o-nbL bundle's omni import failure (torch 2.10 has no torch.compile(recompile_limit=...)) passed locally;
-# - 4 native threads per pool, under the project's CPU admission (scripts/host/cpujob).
+# - 4 workers, as on Kaggle's 4 CPUs, under the GPU jobs' admission and cap (scripts/host/gpuscope).
 #
 # Usage: local_e2e.sh SCRATCH TEST_DIR OVERLAY_DIR [DATASET_DIR ...]
 #   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
 #   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
-#   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (cpujob's cap, default 14G), VENV.
+#   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV.
 set -euo pipefail
 D=$(realpath -m "$1"); TEST=$(realpath "$2"); OVERLAY=$(realpath "$3"); shift 3
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,7 +19,7 @@ K=$R/data/kaggle
 DATASETS=("$OVERLAY" "${@:-}")
 [ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill" "$K/casmi-t4-qualification")
 KERNEL=${KERNEL:-$HERE/kaggle/writer/casmi_w1_writer.py}
-# cpujob's systemd-run --user needs the user bus, which a queued job's environment may lack.
+# gpuscope's systemd-run --user needs the user bus, which a queued job's environment may lack.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}
 VENV=${VENV:-$R/data/kaggle_env/venv}
@@ -43,10 +43,11 @@ trap restore EXIT
 for ds in "$TEST" "${DATASETS[@]}"; do chmod -R a-w "$(realpath "$ds")"; done
 cp "$KERNEL" "$D/kernel.py"
 cd "$D"
-# Admitted and capped by the project's CPU budget (scripts/host/cpujob: its own scope in agents-casmi.slice, no swap,
-# nice 19, idle IO), which prints the run's peak anon memory against MEM at exit. cpujob caps the native thread pools
-# at 4, as Kaggle's 4 CPUs do, but the kernel's own worker count still follows this host's affinity (8, not 4).
-"$R/scripts/host/cpujob" --mem "${MEM:-14G}" --threads 4 --name kaggle-e2e -- \
-  env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" PYTHONDONTWRITEBYTECODE=1 \
+# A GPU job's host memory belongs to mlq-jobs.slice: scripts/host/gpuscope admits the run against the GPU jobs' host
+# and VRAM budgets and caps it (MemoryMax=MEM, MemoryHigh 80% of it, no swap); scripts/chain_sf/rss.py prints its peak
+# anon and VRAM against those declarations at exit, and appends them to $D/rss.jsonl.
+# Workers as on Kaggle's 4 CPUs (CASMI_WORKERS; the kernel otherwise takes min(affinity, 8)).
+"$R/.venv/bin/python" "$R/scripts/chain_sf/rss.py" kaggle-e2e "$D/rss.jsonl" -- "$R/scripts/host/gpuscope" --mem "${MEM:-14G}" --vram "${VRAM:-14}" -- \
+  env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
   TORCHINDUCTOR_CACHE_DIR="$D/inductor" TRITON_CACHE_DIR="$D/triton" PATH="$(dirname "$PY"):/usr/bin:/bin" \
   HOME="$HOME" "$PY" "$D/kernel.py"
