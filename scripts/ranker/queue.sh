@@ -43,15 +43,15 @@ run() {
       echo "$name exit $? $(date +%H:%M)"
       return
     fi
-    # The fit gets a scope of its own, so its casmi.usage record is its alone, in mlq-jobs.slice, which caps every GPU
-    # job's host side together (a scope naming no slice leaves mlqd.service for the uncapped app.slice). MemoryHigh at
-    # 80% of the cap reclaims the matrices' page cache first. The cap: the set ranker's 3.5 GB anon plus margin.
+    # The fit runs in its own capped scope in mlq-jobs.slice (scripts/host/gpuscope; a bare systemd-run scope lands in
+    # agents.slice whatever its --slice), so its casmi.usage record is its alone. --mem is the measured peak plus
+    # margin: a GBDT fit 2.8 GB anon (all folds resident; per fold ~1.2 predicted), the set ranker 3.5 GB.
     # The CPU work goes outside the lease: the arm's binned sets are built under cpujob first (the set ranker has none).
     [[ $1 == n-* ]] || cpu "bin-$1" 4G 4 bin "$1" > "$LOGS/$1.bin.log" 2>&1 || { echo "$1: bin failed"; return; }
-    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 6 --time-limit "$((4 * wall))s" \
-      --env "XDG_RUNTIME_DIR=/run/user/$(id -u)" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" -- \
-      systemd-run --user --scope --quiet --slice=mlq-jobs.slice -p MemoryMax=5G -p MemoryHigh=4096M \
-      -p MemorySwapMax=0 -- \
+    local mem=4G
+    [[ $1 == n-* ]] && mem=5G
+    job=$(mlq submit --name "ranker-fit-$1" --priority 2 --max-parallel-runs 6 --time-limit "$((4 * wall))s" -- \
+      "$PWD/scripts/host/gpuscope" --mem "$mem" -- \
       bash -c "nice -n 19 uv run --with $WHEEL python scripts/ranker/lab.py fit $1 > $LOGS/$1.log 2>&1" |
       awk '/^submitted job/ {print $3}')
     mlq follow "$job" > /dev/null 2>&1
