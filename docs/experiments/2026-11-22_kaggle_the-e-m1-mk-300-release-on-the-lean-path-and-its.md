@@ -200,3 +200,40 @@ The checks instead, with their tolerances fixed now:
     passes.
   - The other four sources' `casmi-release.json` on Kaggle are byte-identical to the e2e's copies: writer 301acf33,
     qualification 127b7d26, overlay b4dd2467, torch 8ed3ad6a.
+
+### 2026-11-22 · state at the night's wrap-up (lead b7278aa6), about 09:00 UTC
+
+**Running, and left to run overnight (all already approved):**
+- **The Kaggle T4 commit run**, `marvintmb/casmi-w1-writer` version 6, pushed at 08:51 UTC and queued at the last check.
+  It runs on the em1 overlay and the new casmi-assets version (`casmi-release.json` sha 185c70f5…, verified after
+  download).
+  - It decides the submit: total time under 5.6 h, outputs valid, and checks (a) and (b) on whichever dump lands
+    first.
+  - Prediction: it passes, with a commit time of 3.0–4.5 h.
+- **Local e2e 22956**: em1, pinned to 4 CPUs, 16 GiB host, 12 GiB VRAM. It was still in gpuscope admission after
+  45 min.
+  - It decides parity checks (a) and (b), and the stage-2 rank parity (`scripts/kaggle/e2e_rank_parity.py`). If it
+    shows a problem, the commit run is cancelled.
+  - Predictions as registered above: it passes; anon peak 8–14 GiB; under 25 min of running; VRAM under 10 GiB.
+  - The dump hook (`casmi_e2e_dump.py` and `zz_casmi_e2e_dump.pth` in `data/kaggle_env/venv` site-packages) stays
+    installed until 22956 ends. It acts only when CASMI_TREE and CASMI_WORK are set. Remove both afterwards.
+- **Rescore 22944** (inverse-only, `data/tmp/kaggle_20261122/invonly`): 11 of 14 blocks were done.
+  - It decides the token-probe board predictions (A = timstof, B = qtof, ranked by inv_mean alone, cut at 25). Both
+    are registered from its dev read (`invonly_read.py` under cpujob) before either submission.
+
+**Next steps, in order:**
+1. When 22956 ends: remove the hook, run `e2e_rank_parity.py` on the e2e dir, and run check (a) (ranked.parquet
+   (qid, ik14) sets and work/analogs.parquet against `data/tmp/kaggle_20261121/e2e/tree`).
+2. Queue (b), `omni_hook_parity` on the em1 tree. Record the measured anon peak, VRAM and mean W.
+3. When the commit run completes inside its gates: `kaggle competitions submit -c
+   enveda-CASMI26-molecule-id-mass-spectra -k marvintmb/casmi-w1-writer -v 6 -f submission.csv`.
+   - The description gives the forecast .518 [.503, .535] and the stage-1 caveat above.
+   - Send the lead one line, then report the public score against .51–.53 (lead) and .52 [.50, .54] (mine).
+4. Then: the 22944 read and the token-probe registrations; the inverse-only score_joint path (awaiting the lead's
+   answer on whether it goes into the probes); landing perf-serve, then telling maint; LightGBM num_threads in the
+   next RC.
+
+**Notes:**
+- The Kaggle CLI's stored access token doesn't auto-refresh. Prefix each command with
+  `KAGGLE_API_TOKEN=$(kaggle auth print-access-token | tail -1)`.
+- Held: 22921 (servecut control) until the bundle is out; 58699964 resubmits only if Kaggle shows it failed.
