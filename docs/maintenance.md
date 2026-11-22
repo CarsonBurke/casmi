@@ -1,5 +1,15 @@
 # Engineering maintenance
 
+## Retired code, November 21
+
+Code for concluded studies is deleted from main rather than kept passing. Its results stay in ABLATIONS.md, this
+directory and docs/history. Main at the commit named below still has the code; restore any of it with
+`git checkout <commit> -- <path>`.
+
+| retired | last on main | paths | why |
+|---|---|---|---|
+| action evidence | `ed49f405` | `src/casmi/action_evidence/`, `configs/action_evidence/`, `configs/experiments/intensity_views.json`, eleven `scripts/experiments/` scripts (action, rival normalization, intensity views, residual scores), 20 test files | The October 16-17 residual and mechanism results failed broadly ([research](research.md), priority 2). Nothing live imports it. The lineage test moved to `tests/test_data_lineage.py`. |
+
 ## Current lead recovery, October 28
 
 Replacement lead session `820159bf` recovered the prior Claude research and Codex lead/maintenance
