@@ -162,3 +162,23 @@ The checks instead, with their tolerances fixed now:
 - **The caveat, which goes in the submission description:** the +.037 was measured on eval stage-1 frames. A public
   score below the forecast band (.503) would point first at served-vs-eval stage-1 divergence. Then (c), run with
   `--exclusions` in a rehearsal copy and never in the shipped tree, is the first diagnostic.
+
+### 2026-11-22 · e2e 22943: OOM at its 12 GiB cap in stage 1; requeued pinned to 4 CPUs at 16 GiB
+
+- **Result: failed, as the registration didn't predict.**
+  - Admitted after 1,605 s. The kernel OOM killer stopped it after 18 min of running (2 h 37 min of CPU, about 8.6
+    cores), during stage 1's fingerprint featurisation (`fp_morgan3-4096`, 0 of 59 chunks).
+  - Anon peak 11.8 GiB, 98% of the 12 GiB declared. VRAM peak 1.1 GiB.
+  - The registered "host anon peak under 10 GB" is falsified: the peak is at least 12 GiB.
+  - Earlier e2e runs on these 16 molecules passed this stage in about 2 min under the old wrapper (`CPUQuota=400%`,
+    16G cap).
+- **Fix (e25ab66f).** local_e2e.sh pins the kernel to 4 CPUs (`taskset`, the last 4 of its affinity), as Kaggle's 4
+  vCPUs are, so every pool that sizes itself from the affinity sees 4.
+- **Rerun:** 16 GiB host, 12 GiB VRAM, max-parallel 8, pri 2, with the stage-2 dump hook still installed.
+- **Predictions:**
+  - it passes;
+  - anon peak 8–14 GiB;
+  - total under 25 min of running;
+  - VRAM under 10 GiB.
+- Kaggle's T4 machine has about 29 GB of RAM, so a 12–16 GiB stage 1 is not a Kaggle risk at 16 molecules. The full
+  T4 commit run on 400 molecules times it at scale.
