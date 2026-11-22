@@ -42,7 +42,7 @@ from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySear
 
 from casmi.cache import FingerprintCache
 from casmi.chem import (
-    heavy_composition,
+    heavy_composition_rings,
     heavy_skeleton,
     morgan_cache,
     morgan_fingerprints,
@@ -99,8 +99,8 @@ def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.nd
 
 
 
-def _composition_chunk(smiles: list[str]) -> list[str | None]:
-    return [heavy_composition(s) for s in smiles]
+def _composition_chunk(smiles: list[str]) -> list[tuple[str | None, int | None]]:
+    return [heavy_composition_rings(s) for s in smiles]
 
 
 def _skeleton_chunk(smiles: list[str]) -> list[str | None]:
@@ -111,26 +111,38 @@ def _key_chunk(smiles: list[str]) -> list[str | None]:
     return [own_key(s) for s in smiles]
 
 
+def _map(ex: ProcessPoolExecutor, fn, smiles: list[str]) -> list:
+    return [v for part in ex.map(fn, [smiles[i:i + 10_000] for i in range(0, len(smiles), 10_000)]) for v in part]
+
+
 def _tag(ex: ProcessPoolExecutor, fn, smiles: list[str], name: str) -> pl.DataFrame:
-    chunks = [smiles[i:i + 10_000] for i in range(0, len(smiles), 10_000)]
-    return pl.DataFrame({"smiles": smiles, name: [v for part in ex.map(fn, chunks) for v in part]},
-                        schema={"smiles": pl.String, name: pl.String})
+    return pl.DataFrame({"smiles": smiles, name: _map(ex, fn, smiles)}, schema={"smiles": pl.String, name: pl.String})
 
 
 def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
     """Per row (`qid`, `smiles`): its metric key (`casmi.chem.own_key`) where some analog structure of its query
     (`a_qid`, `a_smiles`) has its heavy-atom skeleton (`casmi.chem.heavy_skeleton`), None elsewhere. Only such a row
     can share a metric key with one of its query's analogs, so withholding by these keys is withholding by every row's
-    key (omni-full d343f66, where this reproduces the fully keyed table exactly). Rows are narrowed by heavy-atom
-    composition first, then by skeleton, and only the survivors are keyed: on bench v3 dev's shortlist, 20k of 1.25M
-    unique structures (the key's tautomer canonicalisation is about 12 ms a structure)."""
+    key (omni-full d343f66, where this reproduces the fully keyed table exactly). Rows are narrowed first by heavy-atom
+    composition and skeleton ring count, read from the SMILES text (`casmi.chem.heavy_composition_rings`; a ring count
+    the text leaves unknown matches any), then by skeleton, and only the survivors are keyed: on 400 dev queries' full
+    pools (6.4M rows), 0.84M of 6.0M unique structures reach the skeleton and 10k the key (the key's tautomer
+    canonicalisation is about 25 ms a structure). The cheap first stage is what makes the narrowing affordable at the
+    kernel's pool size: an RDKit parse for composition alone cost about as much as the skeletons."""
     rows = pl.DataFrame({"qid": qid, "smiles": smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
     analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
     with _pool(workers) as ex:
-        for name, fn in (("comp", _composition_chunk), ("skel", _skeleton_chunk)):
-            tag = _tag(ex, fn, pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list(), name)
-            match = analogs.join(tag, on="smiles").select("qid", name).drop_nulls().unique()
-            rows = rows.join(tag, on="smiles").join(match, on=["qid", name], how="semi").select("qid", "smiles")
+        u = pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list()
+        tag = pl.DataFrame(_map(ex, _composition_chunk, u), schema={"comp": pl.String, "rings": pl.Int32},
+                           orient="row").with_columns(smiles=pl.Series(u, dtype=pl.String))
+        match = analogs.join(tag, on="smiles").select("qid", "comp", a_rings="rings").drop_nulls("comp").unique()
+        rows = (rows.join(tag, on="smiles").join(match, on=["qid", "comp"])
+                .filter(pl.col("rings").is_null() | pl.col("a_rings").is_null() | (pl.col("rings") == pl.col("a_rings")))
+                .select("qid", "smiles").unique())
+        skel = _tag(ex, _skeleton_chunk, pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list(),
+                    "skel")
+        match = analogs.join(skel, on="smiles").select("qid", "skel").drop_nulls().unique()
+        rows = rows.join(skel, on="smiles").join(match, on=["qid", "skel"], how="semi").select("qid", "smiles")
         keyed = _tag(ex, _key_chunk, rows["smiles"].unique().to_list(), "key")
     return smiles.to_frame("smiles").join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
 
