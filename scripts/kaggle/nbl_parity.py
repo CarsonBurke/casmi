@@ -104,7 +104,7 @@ def analogs() -> None:
     print(json.dumps(report, indent=1))
 
 
-def analogs_mk(workers: int = 6) -> None:
+def analogs_mk(workers: int = 4) -> None:
     import shutil
     import subprocess
     import sys
@@ -173,11 +173,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("check", choices=["analogs", "analogs_mk", "ranker"])
     ap.add_argument("--release", choices=sorted(RELEASES), default="nbl", help="the release `ranker` reads")
+    ap.add_argument("--workers", type=int, default=4, help="analogs_mk's processes")
     args = ap.parse_args()
     if args.check == "ranker":
         ranker(args.release)
+    elif args.check == "analogs_mk":
+        analogs_mk(args.workers)
     else:
-        {"analogs": analogs, "analogs_mk": analogs_mk}[args.check]()
+        analogs()
 
 
 if __name__ == "__main__":
