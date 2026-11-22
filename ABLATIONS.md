@@ -29286,3 +29286,43 @@ Kill (family-bootstrap 90% intervals, not per-cell points). Any one of these end
 
 Price: about 80 GPU-min (X about 16, C about 10, edge count 3, reads about 30, compiles and final reads), under the
 2 GPU-h pre-approval. A 3-epoch step pack costs about 110 GB of disk (deleted after) and about 35 CPU-min.
+## 2026-11-21: invfast, the inverse retrain path (agent invfast; code `src/casmi/inverse/{store,collate}.py`, `src/casmi/kernels/fragment_match.py`; scratch `data/tmp/invfast/`)
+
+Status: phase A (data path) implemented and measured once (mlq 22682); not merged. Baseline (lead, common.md "A price is a performance
+claim"): about 30 GPU-min (2,653 GPU-s) per arm, plus 4k CPU-s and a 37.5 GB spool per arm. Main's trainer had no
+staged path.
+
+Phase A replaces the DataLoader's host collation with content-keyed batch stores, built once on the CPU and shared
+by every arm whose batches have the same contents. The device collator assembles each batch on the GPU, byte for
+byte the batch of `InverseShape.collate` (the CPU parity tests in `tests/test_inverse_collate.py`; the Triton fragment
+matcher is bit-exact against numba, ties included). Phase B (step kernels) is separate.
+
+**Predictions, written before the measurement** (S0 of inverse2: inverse-prepared-v2 config, 1,027 steps/epoch):
+- Store build: one-time, about 25-40 CPU-min at 4 workers for S0. S1 reads the same parts (it differs only in
+  domain dropout and the served domain), as do other arms with the same split and sampled kinds. Size about 13 GB:
+  spectra 4.2 GB, formula decoys 7.5 GB (4.4 GB of it fragment masks), the rest small.
+- Per arm: no spool and no per-arm CPU staging.
+- Pipeline wall per step within 5% of the step on resident batches: collation runs on a side stream, two batches
+  in flight, at about 10-20 ms of GPU work against a step of about 300+ ms.
+- Host CPU per step at most about 20 ms: planning, plus host annotation of slots whose formula is not the spectrum's.
+- GPU-s per 1k steps is therefore set by the step itself, about 330-380. Phase A is not expected to cut an arm's
+  GPU-s much below 2,653 if that figure was mostly step time. Its gain is removing the 4k CPU-s and 37.5 GB per arm,
+  and the GPU stalls when the host is loaded. Cutting GPU-s is phase B.
+- Peak GPU memory: the step's peak plus about 13 GB of resident stores. If that exceeds the card,
+  `spectra_on_host` moves 4.2 GB to pinned host memory, the only switch kept by design.
+
+**Measured** (mlq 22682, `python -m casmi.inverse.bench pipeline --set spectra_on_host=true --batches 200`, S0 config,
+log `data/tmp/invfast/bench-s0-pipeline-hostspec.log`; one run, no repeat):
+- Store build: 898 CPU-s scoped (prediction 25-40 CPU-min: under it), 11.7 min wall at 4 workers, 9.8 GB host peak.
+  Size 13.4 GB (prediction about 13: hit): spectra 4.45 GB, mols1 8.0 GB (f_lo 4.36 GB), the rest under 1 GB.
+- Memory: with spectra on the device the run OOMed at CUDA-graph capture (mlq 22676: 14.18 GiB at rest, a train call
+  peaks at 26.2 GiB allocated, 27.2 reserved on a 31.4 GiB card). With `spectra_on_host=true` it fits: peak 22.33 GiB
+  allocated, 23.80 reserved, evaluation capture included. The prediction (step peak plus about 13 GB) was right in
+  kind; it does not fit with device spectra, so `spectra_on_host` must become the default or fragments must move.
+- Step: 183.7 ms replay alone, 184.5 ms with the batch copy (prediction 300+: the step is faster than assumed).
+- Pipeline: 203.9 ms/step wall, 11% over replay (prediction within 5%: miss). 204 GPU-s per 1k steps (prediction
+  330-380: lower, because the step is). An arm of 7 epochs x 1,026 steps is about 1,470 GPU-s of steps, plus
+  evaluation and 44 s of warm-up and capture, against the 2,653 baseline; the arm total is not measured.
+- Host CPU: 147.7 ms/step summed over all threads (prediction at most about 20: large miss, unexplained). Not yet
+  split between planning, host annotation, and driver/sync threads; it is the likely cause of the 20 ms wall gap.
+
