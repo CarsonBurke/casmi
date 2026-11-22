@@ -1,10 +1,69 @@
-import os
+"""The suite runs on a shared machine, so every test must be near-free, and tests the code of the tree they sit in.
 
-# Tests must be near-free on a shared machine: native thread pools default to every core, so a single test process
-# (or several in parallel) would otherwise run dozens of threads. Set before numpy, torch, polars or numba load.
-for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS",
-             "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS"):
-    os.environ.setdefault(_var, "2")
+Set here, before anything imports numpy, torch, polars, numba or casmi, for this process and every subprocess a test
+starts (they inherit the environment):
+- Native thread pools: CASMI_TEST_THREADS each (default 1), set outright. The venv's casmi_threads.pth has already
+  set them to its own default at interpreter start, so a default here would never apply.
+- This tree's code: pyproject's `pythonpath = ["src"]` puts its src first in this process however pytest is started
+  (and this sets the venv hook's `SRC` to it); PYTHONPATH and CASMI_PARENT_SRC name it for subprocesses, so one run
+  with `python -I` imports this tree's casmi too, not the venv's (scripts/host/casmi_tree.py). A subprocess running
+  another tree's script runs that tree's; one meant to run another tree's code by its cwd alone sets PYTHONPATH.
+- Caches: CASMI_CACHE_ROOT is a private link that each test repoints to an empty directory of its own
+  (`_private_caches`), so no test reads or extends the repository's cross-run caches (`casmi.cache`), and no test
+  sees another's rows: every cache path any module derives (constants, defaults, subprocesses') goes through it.
+  The path is the same in every test, so after each test the memoised readers keyed by it are dropped (functions
+  under `functools.cache` taking a `Path`; entries of module-level dicts keyed by a path under it), and a subprocess
+  still running after its test is listed: it would write into the session directory. Outside tests (module and
+  session fixtures) the link names a session directory; what a module fixture writes there through it is not seen
+  by its tests, which each get an empty one.
+
+Per test, the call phase's CPU time (all threads, waited-for subprocesses and forkserver workers) outside imports
+and numba compiles (first-use costs, paid by whichever test runs first) is measured against CASMI_TEST_CPU_BUDGET
+seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1 they fail, unless
+marked `@pytest.mark.slow(reason=...)`. CPU, not wall time: wall time on a loaded host measures the host.
+"""
+
+import contextlib
+import inspect
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TREE = Path(__file__).resolve().parents[1]
+THREADS = os.environ.get("CASMI_TEST_THREADS", "1")
+for _var in ("CASMI_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+             "NUMEXPR_MAX_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS",
+             "TORCHINDUCTOR_COMPILE_THREADS"):
+    os.environ[_var] = THREADS
+os.environ.pop("CASMI_SRC", None)  # it would override the script rule in every subprocess
+os.environ["CASMI_PARENT_SRC"] = str(TREE / "src")
+os.environ["PYTHONPATH"] = os.pathsep.join([str(TREE / "src"), *filter(None, [os.environ.get("PYTHONPATH")])])
+if (_hook := sys.modules.get("casmi_tree")) is not None:
+    _hook.SRC, _hook.WHY = str(TREE / "src"), "tests/conftest.py"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+for _old in Path(tempfile.gettempdir()).glob("casmi-test-caches-*-*"):  # left by an interrupted session
+    with contextlib.suppress(ValueError):
+        if not _alive(int(_old.name.split("-")[3])):
+            shutil.rmtree(_old, ignore_errors=True)
+_CACHES = Path(tempfile.mkdtemp(prefix=f"casmi-test-caches-{os.getpid()}-"))
+_CACHE_LINK = _CACHES / "cache"
+(_CACHES / "session").mkdir()
+_CACHE_LINK.symlink_to(_CACHES / "session")
+os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 
 # GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
 # skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
@@ -12,14 +71,142 @@ GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCA
 if GPU_HIDDEN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-import pytest  # noqa: E402
-
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
+import importlib._bootstrap as _bootstrap  # noqa: E402
 
-def pytest_report_header(config) -> str | None:
-    return "GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip" if GPU_HIDDEN else None
+import pytest  # noqa: E402
+
+CPU_BUDGET = float(os.environ.get("CASMI_TEST_CPU_BUDGET", "2"))
+CPU_STRICT = os.environ.get("CASMI_TEST_CPU_STRICT") == "1"
+_OVER: list[tuple[str, float]] = []  # (test, CPU-s) over the budget and not marked slow
+_STRAYS: list[tuple[str, list[int]]] = []  # (test, pids of its subprocesses still running after it)
+
+
+def pytest_configure(config) -> None:
+    config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
+
+
+def pytest_report_header(config) -> list[str]:
+    lines = [f"casmi from {TREE / 'src'}; {THREADS} thread(s) per native pool; CPU budget {CPU_BUDGET:g} s a test"
+             f" ({'enforced' if CPU_STRICT else 'reported'})"]
+    if GPU_HIDDEN:
+        lines.append("GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip")
+    return lines
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    shutil.rmtree(_CACHES, ignore_errors=True)
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    if _OVER:
+        terminalreporter.section(f"over the {CPU_BUDGET:g} CPU-s budget, not marked slow ({len(_OVER)})")
+        for nodeid, spent in sorted(_OVER, key=lambda t: -t[1]):
+            terminalreporter.line(f"{spent:8.2f}  {nodeid}")
+    if _STRAYS:
+        terminalreporter.section(f"subprocesses left running after their test ({len(_STRAYS)})")
+        for nodeid, pids in _STRAYS:
+            terminalreporter.line(f"{nodeid}: {pids}")
+
+
+def _forkserver() -> int | None:
+    server = getattr(sys.modules.get("multiprocessing.forkserver"), "_forkserver", None)
+    return getattr(server, "_forkserver_pid", None)
+
+
+# The hooks below read /proc with os-level calls, not pathlib: a test may patch Path's methods (`Path.open`) for the
+# duration of its call, which these run within.
+
+
+def _read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def _children(pid: int | str = "self") -> set[int]:
+    """The live (not zombie) child processes of `pid`."""
+    pids = set()
+    with contextlib.suppress(OSError):  # gone
+        for task in os.listdir(f"/proc/{pid}/task"):
+            with contextlib.suppress(OSError):  # a thread that ended
+                pids.update(int(p) for p in _read(f"/proc/{pid}/task/{task}/children").split())
+    return {p for p in pids if _state(p) not in ("Z", None)}
+
+
+def _stat(pid: int) -> list[str] | None:
+    """/proc/`pid`/stat's fields after the command name (field 3 on), or None if it is gone."""
+    try:
+        return _read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+
+
+def _state(pid: int) -> str | None:
+    fields = _stat(pid)
+    return fields[0] if fields else None
+
+
+def _strays() -> set[int]:
+    """Processes that may outlive a test: this process's children, but multiprocessing's forkserver and resource
+    tracker (they serve every test), and the forkserver's workers."""
+    server = _forkserver()
+    tracker = getattr(getattr(sys.modules.get("multiprocessing.resource_tracker"), "_resource_tracker", None), "_pid",
+                      None)
+    return (_children() - {server, tracker}) | (_children(server) if server else set())
+
+
+_PATH_MEMOS: dict[str, list] = {}  # module -> its functools-cached functions taking a Path
+
+
+def _clear_path_memos() -> None:
+    """Drop what casmi's modules memoised by a path: functools caches of functions taking a Path (all their
+    entries), and the entries of module-level dicts keyed by a path under the cache link (`molstore._GRAPHS`)."""
+    roots = (str(_CACHE_LINK), str(_CACHES))
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("casmi") or module is None:
+            continue
+        if name not in _PATH_MEMOS:
+            _PATH_MEMOS[name] = [f for f in vars(module).values() if callable(getattr(f, "cache_clear", None))
+                                 and getattr(f, "__module__", None) == name and _takes_path(f)]
+        for f in _PATH_MEMOS[name]:
+            f.cache_clear()
+        for value in list(vars(module).values()):
+            if type(value) is dict and value:
+                for key in [k for k in value if isinstance(k, (str, Path)) and str(k).startswith(roots)]:
+                    del value[key]
+
+
+def _takes_path(f) -> bool:
+    try:
+        return any("Path" in str(p.annotation) for p in inspect.signature(f).parameters.values())
+    except (TypeError, ValueError):
+        return False
+
+
+def _point_cache_link(target: Path) -> None:
+    """Repoint the cache link at `target` in one step (a link renamed over it)."""
+    link = _CACHES / f".link-{target.name}"
+    os.symlink(target, link)
+    if os.path.isdir(_CACHE_LINK) and not os.path.islink(_CACHE_LINK):  # something replaced the link with a directory
+        shutil.rmtree(_CACHE_LINK)
+    os.replace(link, _CACHE_LINK)
+
+
+@pytest.fixture(autouse=True)
+def _private_caches(request):
+    """Point the cache link at a fresh directory for this test, and back at the session directory after it (module
+    and session fixtures set up between tests write there), then remove the test's (module docstring)."""
+    target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
+    _point_cache_link(target)
+    before = _strays()
+    yield
+    _point_cache_link(_CACHES / "session")
+    _clear_path_memos()
+    if strays := sorted(_strays() - before):
+        _STRAYS.append((request.node.nodeid, strays))
+    shutil.rmtree(target, ignore_errors=True)
 
 
 @pytest.fixture
@@ -32,28 +219,17 @@ def deterministic():
     torch.use_deterministic_algorithms(False)
 
 
-@pytest.fixture(autouse=True)
-def _private_caches(tmp_path, monkeypatch):
-    """Tests never read or extend the repository's cross-run caches (`casmi.cache`)."""
-    import casmi.chem as chem
-    import casmi.data.corpus as corpus
-    import casmi.data.gnps as gnps
-    import casmi.generate.pipeline as pipeline
-    import casmi.inverse.data as inverse_data
-    import casmi.molgraph as molgraph
-    import casmi.molstore as molstore
-    import casmi.structure.graph as structure_graph
-
-    cache = tmp_path / "cache"
-    monkeypatch.setattr(corpus, "INFO_CACHE", cache / "structure_info")
-    monkeypatch.setattr(gnps, "INCHI_CACHE", cache / "smiles_of_inchi")
-    monkeypatch.setattr(pipeline, "IDENTITY_CACHE", cache / "identities")
-    monkeypatch.setattr(pipeline, "EDIT_CACHE", cache / "edit_products")
-    monkeypatch.setattr(inverse_data, "CACHE", cache)
-    monkeypatch.setattr(chem, "CACHE", cache)
-    monkeypatch.setattr(molgraph, "CACHE", cache)
-    monkeypatch.setattr(molstore, "CACHE", cache)
-    monkeypatch.setattr(structure_graph, "CACHE", cache)
+def pytest_runtest_setup(item) -> None:
+    """Every test not marked gpu runs with deterministic algorithms where torch is loaded (every test module that
+    uses torch imports it at collection): CPU float accumulation through `index_put_(accumulate=True)` (the backward
+    of an indexed gather, `x[idx]`) otherwise adds in parallel with atomics, and the same backward differed run to
+    run by a few ulp (omni2, data/tmp/omni2_20261121/flaky: up to 1.09 of test_omni_loss_is_the_same_in_a_padded_shape's
+    tolerance, 1 in 12 runs). A CPU test's comparisons are then of the arithmetic it claims to test, not of thread
+    timing. GPU tests choose for themselves (the flag changes Inductor's kernels and refuses some CUDA ops). Torch is
+    never imported for this."""
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        torch.use_deterministic_algorithms(item.get_closest_marker("gpu") is None)
 
 
 @pytest.fixture
@@ -77,7 +253,86 @@ def _fresh_dynamo():
     """Compiled code objects and their recompile counts are process-global: without a reset, one test's compiles
     count against another's `recompile_limit` (a hard failure under fullgraph)."""
     yield
-    import sys
+    torch = sys.modules.get("torch")
+    if torch is not None and "torch._dynamo" in sys.modules:
+        torch._dynamo.reset()
 
-    if "torch" in sys.modules:
-        sys.modules["torch"]._dynamo.reset()
+
+class _FirstUse:
+    """CPU time spent loading modules and compiling numba functions (the outermost only): first-use costs, paid by
+    whichever test happens to run first, so the budget leaves them out."""
+
+    def __init__(self):
+        self.cpu, self._depth, self._numba = 0.0, 0, False
+        _bootstrap._find_and_load = self.timed(_bootstrap._find_and_load)
+
+    def timed(self, f):
+        def timed(*args, **kwargs):
+            if self._depth:
+                return f(*args, **kwargs)
+            self._depth, start = 1, time.process_time()
+            try:
+                return f(*args, **kwargs)
+            finally:
+                self._depth = 0
+                self.cpu += time.process_time() - start
+        return timed
+
+    def watch_numba(self) -> None:
+        dispatcher = sys.modules.get("numba.core.dispatcher")
+        if dispatcher is not None and not self._numba:
+            self._numba = True
+            dispatcher.Dispatcher.compile = self.timed(dispatcher.Dispatcher.compile)
+
+
+_FIRST_USE = _FirstUse()
+_TICK = os.sysconf("SC_CLK_TCK")
+
+
+def _waited_cpu(pid: int) -> float:
+    """CPU of the children `pid` has waited for (/proc stat cutime + cstime)."""
+    fields = _stat(pid)
+    return (int(fields[13]) + int(fields[14])) / _TICK if fields else 0.0
+
+
+def _cpu() -> float:
+    """This process's CPU, its waited-for children's and the forkserver's reaped workers', less first uses."""
+    t, server = os.times(), _forkserver()
+    workers = _waited_cpu(server) if server else 0.0
+    return time.process_time() + t.children_user + t.children_system + workers - _FIRST_USE.cpu
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    _FIRST_USE.watch_numba()
+    item.stash[_START] = _cpu()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Measure a test's call phase against the CPU budget (outside imports): listed after the run, failed under
+    CASMI_TEST_CPU_STRICT=1, unless marked slow."""
+    report = yield
+    if call.when == "teardown":  # the whole test, fixtures included; on the report, where the junit xml reads it
+        report.user_properties.append(("cpu_s", round(_cpu() - item.stash[_START], 3)))
+    elif call.when == "setup":
+        item.stash[_SETUP] = _cpu()
+    elif call.when == "call" and report.passed and CPU_BUDGET > 0:
+        spent = _cpu() - item.stash.get(_SETUP, _cpu())
+        slow = item.get_closest_marker("slow")
+        if slow is None and spent > CPU_BUDGET:
+            _OVER.append((item.nodeid, spent))
+        if slow is None and spent > CPU_BUDGET and CPU_STRICT:
+            report.outcome = "failed"
+            report.longrepr = (f"{item.nodeid} used {spent:.2f} CPU-s outside imports, over the {CPU_BUDGET:g} s "
+                               f"budget: make it cheaper (smaller fixture, no compile, no subprocess) or mark it "
+                               f"@pytest.mark.slow(reason=...)")
+        elif slow is not None and not (slow.kwargs.get("reason") or slow.args):
+            report.outcome = "failed"
+            report.longrepr = f"{item.nodeid}: @pytest.mark.slow needs a reason"
+    return report
+
+
+_SETUP = pytest.StashKey[float]()
+_START = pytest.StashKey[float]()
