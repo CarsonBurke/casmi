@@ -30695,6 +30695,42 @@ If prediction 1 fails, the CUDA learner is a different model, and the lab stays 
   so its stage times are within 1.5× of the `t214` repro (graphs 230 s), and the install adds under 2 minutes. The
   T4's sm_75 compile is still unseen here: the 5090 runs this build's sm_120 kernels.
 
+  Result: **cancelled under the HOLD at 139 s, before omni serve, so the question is still open.** It ran as an
+  ad-hoc `systemd-run` scope in agents.slice at 8 workers, outside the new caps, so it was stopped. It read to
+  there:
+  - the runtime installed in 32 s, and every pin is met: torch 2.14.1+cu130, triton 3.8.0, arch sm_75..sm_120,
+    driver 13050, import 2.04 s;
+  - W1's pool, 241,212 rows, and the inverse scores (130 s).
+- **e2e (rerun of 22848 on 000a04e4, the GPU rules of 2026-11-21).** Same mounts, test set and pass criteria as
+  22848. What changed:
+  - 4 workers, as Kaggle runs (`CASMI_WORKERS`), where 22848 used min(affinity, 8);
+  - run under `gpuscope` in mlq-jobs.slice (`--mem 16G --vram 14`), not agents.slice;
+  - priority 2, max-parallel 6 (gpuscope admits by memory).
+
+  Prediction:
+  - it passes;
+  - omni's cold 2.14 compile is within 1.5× of the `t214` repro (graphs 230 s);
+  - the total is under 25 minutes.
+
+  It is a 16-molecule run with mostly CPU stages and short GPU bursts, so it can't fill the card. Predicted:
+  - mean power under 150 W, peak VRAM under 10 GiB;
+  - host anon peak under 12 GB at 4 workers, from 22848's 16 GB at 8;
+  - the declaration is 16G because a kill on an under-declaration wastes the run. It holds that for about 25 minutes.
+
+  It is not a make-fast target: the run is the gate, Kaggle times the real scale, and a bigger batch would not be
+  the run that ships. Decision: if it passes, the fixed bundle and `casmi-torch` go to Kaggle (pending `kaggle auth`
+  login) for the commit run, with the T4 probe first. If omni fails under 2.14, read the log before deciding
+  anything.
+- **servecut parity 22883 (resubmits 22747 under gpuscope).** Serve at the branch point 7d6de16d against servecut
+  732c8b6c, on the parity table (2,500 rows), fp16, with the same checkpoint (`ema_2822.pt`). Decision: merge
+  servecut ("serve imports none of the training stack") to main for the next release's bundle if it holds.
+  Prediction:
+  - the channels are bit-identical: the refactor moves definitions and changes no op;
+  - each side takes under 5 minutes, mostly cold compile;
+  - host anon under 6 GB, VRAM under 6 GiB, so the job declares 8G and 8;
+  - mean power under 100 W. Each side is one short serve, and compiling the code at both commits is what the
+    test needs.
+
 ## 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 
 Status: completed. This is one gate for every comparison of metric keys (`casmi.chem.keys_sharing`, `key_duplicates`).
