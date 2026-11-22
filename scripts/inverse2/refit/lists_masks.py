@@ -39,6 +39,11 @@ The scaffold and confirmation-formula vetoes and the mask and manifest writing a
 `--population` picks the protected keys: bench's guarded population, or novel-z's superset
 (prepare_arm.novel_z_population, the S1 splits).
 
+`--extend BUILT --arm ...` writes more arms from a finished build (BUILT, an `--out` of `--keys`) without rerunning the
+veto: its masks are checked against BUILT's manifest and unioned into each arm as above. The vetoes have no owner
+scope, so they hold for any arm whose protected population is BUILT's or a subset of it (bench's guarded population
+is a subset of novel-z's by construction, `prepare_arm.novel_z_population`); `--population` must be BUILT's.
+
 Run with PYTHONPATH=<paths.TOOL_SRC>:<this worktree>.
 """
 
@@ -208,6 +213,7 @@ def main() -> None:
     phase = p.add_mutually_exclusive_group(required=True)
     phase.add_argument("--emit", type=Path, metavar="DIR", help="write the missing drawings and targets, then stop")
     phase.add_argument("--keys", type=Path, metavar="DIR", help="build the masks with list_keys.py's answers in DIR")
+    phase.add_argument("--extend", type=Path, metavar="BUILT", help="write --arm manifests from BUILT's masks")
     p.add_argument("--out", type=Path)
     p.add_argument("--arm", action="append", default=[], metavar="NAME=PREPARED=DEST")
     p.add_argument("--workers", type=int, default=4, choices=range(1, 9))
@@ -217,10 +223,15 @@ def main() -> None:
 
     if Path(casmi.__file__).resolve().parents[1] != TOOL_SRC:
         raise ValueError(f"run with PYTHONPATH={TOOL_SRC} first")
-    if a.emit is None and (a.out is None or not a.arm):
+    if a.keys is not None and (a.out is None or not a.arm):
         p.error("--keys builds masks: give --out and at least one --arm")
     if a.emit is not None:
         emit(a)
+        return
+    if a.extend is not None:
+        if not a.arm or a.out is not None:
+            p.error("--extend writes --arm manifests beside BUILT; give no --out")
+        extend(a)
         return
     arms = {name: (Path(prepared).resolve(), Path(dest).resolve())
             for name, prepared, dest in (item.split("=", 2) for item in a.arm)}
@@ -262,6 +273,41 @@ def main() -> None:
         for name, (_, dest) in arms.items():
             (Path(scratch) / name).rename(dest)
     print(json.dumps(record, indent=2))
+
+
+def extend(a) -> None:
+    """Write `a.arm`'s manifests from the masks of the finished build `a.extend` (module docstring)."""
+    built = a.extend.resolve()
+    record = base.read_json(built / "manifest.json")
+    if record["population"] != a.population:
+        raise ValueError(f"{built} vetoes the {record['population']} population, not {a.population}")
+    if record["owner_scope"] != "all rows":
+        raise ValueError(f"{built}'s vetoes are scoped ({record['owner_scope']}); they hold only for its own arms")
+    masks = built / "masks"
+    for name, signed in record["files"].items():
+        if name.startswith("masks/"):
+            base.bound(built / name, signed["sha256"])
+    legacy = legacy_sources()
+    lists = {"sources": {source: {"rows": record["sources"][source]["rows"],
+                                  "table": legacy["sources"][source]["table"]} for source in ALL}}
+    arms = {name: (Path(prepared).resolve(), Path(dest).resolve())
+            for name, prepared, dest in (item.split("=", 2) for item in a.arm)}
+    for name, (_, dest) in arms.items():
+        if name in record["arms"]:
+            raise ValueError(f"{built} already has an arm {name}")
+        if dest.exists():
+            raise FileExistsError(dest)
+        if dest.parent != built.parent:
+            raise ValueError(f"{dest} must sit beside {built}, where the outputs are staged")
+    shared = {k: v for k, v in record.items() if k not in ("arms", "files")} | {
+        "extended_by": receipt.file_digest(Path(__file__)), "extends": receipt.file_digest(built / "manifest.json"),
+        "extends_path": str(built)}
+    with tempfile.TemporaryDirectory(prefix=f".{built.name}-extend-", dir=built.parent) as scratch:
+        written = {name: write_arm(name, prepared, Path(scratch) / name, dest, masks, lists, shared)
+                   for name, (prepared, dest) in arms.items()}
+        for name, (_, dest) in arms.items():
+            (Path(scratch) / name).rename(dest)
+    print(json.dumps(written, indent=2))
 
 
 def emit(a) -> None:
