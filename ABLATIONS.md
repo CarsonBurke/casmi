@@ -27598,6 +27598,23 @@ Scripts and results are in data/tmp/omniscale_20261121/: audit/composition{,_kin
   - Round 1's store loses 41,041 of 3,865,296 candidates.
   - 8,686 of m1's 1,016,863 negatives would be banned: enveda-roster 6,086, np-roster 1,728, S1 828, S2 5, fresh-enveda 4.
   - So m1's enveda-roster panel read (+.003) was against rivals it partly trained on. No m1 retrain (lead).
+- **Correction to (b).** The loss is not established as concentrated in trained formulas. In np/C3, trained minus untrained is top1 −.14 [−.31, +.01] and SD-unit margin +.10 [−.14, +.37]. The −.17 is one class's mean, not a difference between classes.
+- **Analogue check (audit/analog.{py,json}): null.** For W1 queries whose formula has training lists, I took the Morgan-2 Tanimoto of the truth (best spelling) to its formula's listed negatives: kin2's unweighted, m1's by exp(logw).
+  - np/C3 mean max similarity: m1 .356 vs kin2 .361, m1 minus kin2 −.005 [−.025, +.015].
+  - Negative mass at Tanimoto ≥ .5: .005 vs .009.
+  - Spearman of the per-query change with the top1 change: .01.
+  - m1 did not train against closer analogues of the eval truths, and closeness does not track the loss. With domain_npl, proximity and near_truth also null, I have no mechanism for np/C3: 95 queries and about 9 flips.
+- **Masks, round 2 (commit a093ae60).**
+  - Added to the bans: H1 (panel_policy_fresh: key and drawing); each roster's (v1, v2) non-training query keys; the metric keys of rows whose roles include GUARD, LEGACY, C3_ABSENT or PANEL_TRUTH; and the clean series guard.
+  - Banned keys: 2,175,728. Round 1's store loses 41,125 candidates in 4,754 of 18,418 groups. 8,697 of m1's negatives would be banned.
+  - Every red-team panel's still-kept count is 0: before this commit, H1 had 7 and the v2 guard and roster test about 38 each (maskfix/check_all.json).
+- **m2's target (lead: draw negatives from the served pool per group). Measured, not built.** Scripts are audit/strata.py, pools.py, pools2.py and pools_check.py.
+  - Roster v2 reproduces serving's spectrum-free generation. On 300 sampled eval bags, the per-bag truth-formula edit products (`Roster.edit_routes_many`) match eval_v2g's served edit rows: Spearman .98, median count ratio 1.04.
+  - Per kmine group, the served uncut truth-formula pool is a median of 2,832 catalogue identities plus 208 new edit products (3,584 groups have none). That is 115M rows in all, 21% generated in aggregate, with a per-group median of 5%.
+  - m1's generated stratum is not serving's: kmine's reach rows' per-group size correlates with the served edit count at Spearman .37. GEN_SHARE then lifts that stratum to .43 of every group's mass.
+  - Eval's uncut truth-formula pool (eval_v2g) is 35% PubChem catalogue, 46% edits and 19% guided. W1's post-cut table is about 15% PubChem and 75% generated. The stage-1 cut, which is spectrum-dependent, moves the mix.
+  - Guided seeds and the cut both depend on in-sample models on training bags. Proposed: per-group strata weighted by their real sizes, with the cut carried by r0-hard rows across strata; guided only after a CPU pilot.
+  - Price for edits at 128 per group: ≤1.53M records, about 3.4 CPU-h, about 27 GB and about 3 GPU-min of r0 scoring.
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
