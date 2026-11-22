@@ -6,7 +6,10 @@ steps: its epochs are STEPS over its batches per epoch, from the arm's training 
 `train_structures`, LEAK_JSON). Without LEAK_JSON the count is f844f216's (6,727 steps over 7 epochs of 256), for
 the leak check to read the configs; with it, only `epochs` and `eval_every_epochs` change, and every other field
 must equal what the leak check recorded.
-usage: ft_configs.py OUT_DIR MANIFEST [LEAK_JSON]"""
+RECIPE (2026-11-22, the recipe fix): "x4" (the first submission: 4x the final rates, no EMA, run dirs
+inverse2-s2ft-ARM), or "ema-x1" / "ema-x4" (EMA at f844f216's ema_epochs .5, 1x or 4x its final rates, run dirs
+inverse2-s2ft-RECIPE-ARM, so no run of another recipe is ever resumed or read).
+usage: ft_configs.py OUT_DIR MANIFEST [LEAK_JSON] [--recipe RECIPE]"""
 import json
 import sys
 from pathlib import Path
@@ -14,8 +17,16 @@ from pathlib import Path
 import polars as pl
 
 R = Path("/home/marvin/Documents/repositories/casmi")
-out, manifest = Path(sys.argv[1]), Path(sys.argv[2])
-leak = json.loads(Path(sys.argv[3]).read_text()) if len(sys.argv) > 3 else None
+args = sys.argv[1:]
+recipe = "x4"
+if "--recipe" in args:
+    i = args.index("--recipe")
+    recipe = args[i + 1]
+    del args[i:i + 2]
+RECIPES = {"x4": (4, 0.0), "ema-x1": (1, 0.5), "ema-x4": (4, 0.5)}  # rate multiple of the final rates, ema_epochs
+rate, ema_epochs = RECIPES[recipe]
+out, manifest = Path(args[0]), Path(args[1])
+leak = json.loads(Path(args[2]).read_text()) if len(args) > 2 else None
 APPROX = round(6727 / 7 * 256)
 STEP_FIELDS = ("epochs", "eval_every_epochs")
 STEPS = 1000
@@ -40,9 +51,10 @@ for arm in ("control", *(f"f{k}" for k in range(5)), *(f"r1-f{k}" for k in range
     epochs = (STEPS + 0.5) / per_epoch  # rounding below cannot lose the last step
     cfg |= {"objective": "contrastive", "splits": f844["splits"], "negative_exclusions": str(manifest),
             "release_per_batch": per_batch, "epochs": round(epochs, 6), "eval_every_epochs": round(epochs, 6),
-            "lr": f844["lr"] * f844["min_lr_frac"] * 4, "muon_lr": f844["muon_lr"] * f844["min_lr_frac"] * 4,
-            "min_lr_frac": 1.0, "warmup_epochs": 0.03, "ema_epochs": 0.0, "select": "val_mrr", "fit_structures": 0,
-            "run_dir": str(R / f"runs/inverse/inverse2-s2ft-{arm}")}
+            "lr": f844["lr"] * f844["min_lr_frac"] * rate, "muon_lr": f844["muon_lr"] * f844["min_lr_frac"] * rate,
+            "min_lr_frac": 1.0, "warmup_epochs": 0.03, "ema_epochs": ema_epochs, "select": "val_mrr",
+            "fit_structures": 0,
+            "run_dir": str(R / ("runs/inverse/inverse2-s2ft-" + ("" if recipe == "x4" else f"{recipe}-") + arm))}
     if leak:
         assert leak[arm]["config"] == {k: v for k, v in cfg.items() if k not in STEP_FIELDS}, f"{arm} changed"
     out.mkdir(parents=True, exist_ok=True)

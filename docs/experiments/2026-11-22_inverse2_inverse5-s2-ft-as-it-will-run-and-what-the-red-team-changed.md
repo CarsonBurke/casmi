@@ -188,3 +188,45 @@ Predicted run time: 11 min (5.5 per arm), limit 25 min.
 Decision: the folds run on the first recipe whose EMA is within .003 of .7854, x4 if both are (more movement per
 step), otherwise x1. If neither is, the damage is in the restart itself (fresh optimiser state), and the next probe is
 a longer warmup. If the release's gain later shows only at 4x without EMA, that is reported as a finding.
+
+#### 2026-11-22 · one job again, each arm read as it finishes, with an autocull (casmi-ce, for the lead), registered before the run
+
+casmi-ce corrected the iteration target: what matters is no wasted compute and the earliest decision, not a 15-min
+wall per job. The per-fold split paid setup (stores, compile, the step-0 evaluation) once per fold. So S2-ft runs
+again as one sequential job, on whichever recipe the probe (23002) picks, and each arm is read downstream inside the
+job as soon as it finishes. Code: `scripts/inverse2/s2ft/{read_scopes,arm_read,run_arms}.py` (run_arms.py replaces
+run_arms.sh).
+- Order: control, f0-f4, then r1-f0..r1-f4. The r8 arms answer the decision; r1 only prices the boost.
+- Read weights: the step-1,000 EMA when the recipe has one (the raw step-1,000 weights read beside it on np113),
+  else the raw weights. These are last.pt's, by the decision rule above.
+- Scopes, built once on CPU (`read/scopes.parquet`, 7 s):
+  - np113: bench's matched catalogue rows plus truths (271,600), the registered primary;
+  - np250: the shortlist rows of the 248 np queries whose truth is listed;
+  - e180: the shortlist rows of 628 of 1,000 queries;
+  - pub C2: 769 of 778 queries.
+  A shortlist query without a listed truth scores 0 under every arm, so dropping it changes no paired delta.
+  The registered "e180 517" read is the matched catalogue roster, 2.9M rows (about 4 GPU-min an arm). In the job,
+  forgetting is read on the e180 shortlist instead; the 517 read is for the final arm only.
+- np scopes are scored under own and qtof in one pass, e180 and pub under own. RR is `grouped_rr` as issued (one
+  slot per metric key). Intervals are 90%, resampling npchem's clusters (np) or queries.
+- One scorer for the whole job: one model object, weights loaded in place, conditioning reapplied, and checked equal
+  to a fresh `load_inverse` (parameters and buffers) before each read. f844f216 is scored first, and its np113 read
+  must reproduce bench's own read of the same rows (mean RR within .005), or the job stops.
+- Autocull (`arm_read.cull`), checked after every read:
+  1. After control: control - f844f216 below -.03 on np113 own or on e180 stops the job. The recipe still damages.
+  2. Once two r8 arms are read: stitched r8 - control on e180 below -.05 stops it (forgetting fails the decision).
+  3. After f0-f2 (about 72 held np113 queries): if the stitched r8 - control upper 90% bound on np113 own is under
+     +.02, the rest is culled, because the lever (+.05) is out of reach.
+  4. After f0-f4: if r8 - f844f216 on np113 own is under +.02, the r1 arms are skipped (no dose question).
+  A file `OUT/STOP` stops the job before its next arm.
+- Predictions:
+  - f844f216 parity: equal to bench's np113 read within .002 (bf16 scoring with another batch composition). At most 5 of
+    113 queries change RR.
+  - With the x1 EMA recipe, control - f844f216: np113 own .00 [-.02, +.02], e180 .00 [-.01, +.01]. With x4, the
+    same within -.01. No cull at step 1.
+  - The fold-arm reads as registered above, now against the fixed recipe's control.
+- Cost: 4.8 min an arm to train (both evaluations included, as 22981's control). The read is about 1.1M rows, the
+  np rows under two domains, so about 2 GPU-min an arm, plus 0.5 for the raw np113 read. f844f216 and the first
+  compile take about 3. Without a cull: 11 x 7.3 + 3 = about 83 GPU-min. Time limit 170 min (2x), and I look at
+  it if it passes 2x. Analytic minimum: 11 x 3.2 min of steps plus about 1 min of scoring an arm. What is left over
+  is the step-0 evaluation (24 s an arm, the same model and val set every time) and about 25 s of setup an arm.
