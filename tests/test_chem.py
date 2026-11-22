@@ -116,6 +116,16 @@ def test_keys_sharing_draws_skeletons_only_where_the_text_can_match(monkeypatch)
     assert {"C1.C1", "C~C", "CCO", "OCC"} <= set(drawn)
 
 
+def test_a_ring_closure_across_a_dot_is_a_bond():
+    """`C1.C1` is ethane (a ring-closure label joins the two dot-separated parts): the text stage must not read it as
+    two ring-free carbons apart from ethane, or the gate would miss the key it shares with `CC`."""
+    from casmi import chem
+
+    assert chem.metric_key("C1.C1") == chem.metric_key("CC")
+    assert chem.keys_sharing(["C1.C1", "C.C"], ["CC"]).tolist() == [_full(["CC"])[0], b""]
+    assert chem.key_duplicates(["CC", "C1.C1"], [0, 0]).tolist() == [False, True]
+
+
 def test_key_duplicates_deduplicates_as_every_key_does():
     from casmi import chem
 

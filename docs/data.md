@@ -298,7 +298,13 @@ uses these artifacts.
 | `external/ms-pred/` | 122M | git clone of github.com/coleygroup/ms-pred at e2fc3a95022b (2026-11-02); untrusted code, read only, never imported or run; no checkpoints or NIST data | [ms-pred-code-2026-11](papers/ms-pred-code-2026-11.md) | reference copy (2026-11-19) |
 | `kaggle/casmi-writer-c2` | 208M | a writer release (`kaggle/build_assets.py --writer casmi-writer-c2 --run runs/aligned/c2 --weight 2`): `run/best.pt` (c2, step 3,000), `src` (the committed source that reads it), `w1.py`, `casmi-writer.json` (checkpoint sha256, the stage's arguments), `casmi-release.json` (sha256 and size of each file). Uploaded as the private Kaggle dataset `marvintmb/casmi-writer-c2` (version 2: the release the fused submission ran from; later policies are staged under other slugs so this one stays what was scored) | kernel `marvintmb/casmi-w1-writer` (`kaggle/writer/`), beside W1's own `casmi-assets` and `casmi-overlay-v10-guided` | release provenance |
 | `kaggle/casmi-writer-c2-tail` | 208M | the tail probe's writer release (`--writer casmi-writer-c2-tail --run runs/aligned/c2 --weight 1 --stage policy=tail`, head 4f9762d/0082e32: rows W1 answers with by the scorer's key left out); private Kaggle dataset `marvintmb/casmi-writer-c2-tail` v1, kernel `casmi-w1-writer` v2. The pre-fix staging (never uploaded) is kept beside it as `casmi-writer-c2-tail.previous-*` | kernel `marvintmb/casmi-w1-writer` | release provenance |
-| `kaggle/casmi-writer-c2-insert` | 208M | the interleave policy's writer release (staged by submit-fused, never uploaded or scored) | none yet | staged |
+| `kaggle/casmi-writer-c2-insert` | 208M | the interleave policy's writer release (insert 50, bias -0.5, head bae393f): private Kaggle dataset `marvintmb/casmi-writer-c2-insert` v2, kernel `casmi-w1-writer` v4 (insert branch f13f5d1), submission 58583159 (public .510) | kernel `marvintmb/casmi-w1-writer` | release provenance |
+| `kaggle/casmi-writer-c2-insert-probe-nphead` | 208M | leaderboard probe staged from the .510 release (`--writer casmi-writer-c2-insert-probe-nphead --frozen-writer data/kaggle/casmi-writer-c2-insert --probe np_head`): identical `src` and checkpoint; header `probe: np_head` makes `w1.py` keep the .510 answers only where the issued head is a COCONUT/LOTUS candidate row. Kernel directory `tmp/kaggle_20261120/kernel-probe-nphead` (the v4 kernel script). Uploaded privately; kernel `casmi-w1-writer-probe` v1 pushed 2026-11-20 22:29 UTC, submitted as 58645536; its output is in `tmp/kaggle_20261120/probe_out/` | ABLATIONS.md 2026-11-20 (the public board as an instrument) | current |
+| `kaggle/casmi-writer-c2-insert-probes` | 208M | the .510 release cloned for probes and seam variants (`--writer casmi-writer-c2-insert-probes --frozen-writer data/kaggle/casmi-writer-c2-insert --commit-queries 40`): identical `src` and checkpoint; current `w1.py` (`--probe`: query masks, placeholder row masks, truncation); header `commit_queries` cuts the kernel's commit run to the first 40 visible molecules, pinned to the visible test's sha256 (the scoring rerun answers all). Uploaded 2026-11-21 | ABLATIONS.md 2026-11-20 (board probes for the hidden population) | current |
+| `kaggle/casmi-probe-top1`, `kaggle/casmi-probe-rows-not-pubchem` | <1K | probe datasets (`--probe-release SLUG --probe NAME`): `casmi-probe.json` naming the probe the kernel passes to `w1.py`. Kernel directories `tmp/kaggle_20261120/kernel-probe-{top1,rows-not-pubchem}` (main's kernel script with the probe and reduced-commit paths). `casmi-probe-rows-not-pubchem` uploaded and submitted (58641629); `casmi-probe-top1` not uploaded | ABLATIONS.md 2026-11-20 (board probes for the hidden population) | current |
+| `tmp/kaggle_20261120` | <10M | kaggle agent: `power/` (`scripts/kaggle/lb_power.py`: paired power of the 133-molecule board, transfer fit of 23 public arms, candidate and probe forecasts); `rehearsal/` (`scripts/kaggle/rehearsal_score.py`: the 400 visible molecules' truths recovered from Enveda-180 records, every archived T4 commit output scored per molecule); `population/` (`scripts/kaggle/population_probes.py`: probe predictions under a zero stratum and a ranking deficit, top1-to-absent-share map; `floor_probe.{json,parquet}` from `scripts/kaggle/floor_probe.py`: per-query scan-minimum masks and the floor probe's sizing; `posterior.json` from `scripts/kaggle/population_posterior.py --np-head 0.390`: the joint (a, RR_a, RR_p, w) posterior from the .510, rows_not_pubchem and np_head reads, untied, tied, gap profile, NP-head sensitivity and the floor probe's posterior predictive); `probe_checks/` (`scripts/kaggle/probe_checks.py`: the masks on the exact .510 eval lists and the visible test); `kernel-probe-*/`; `probe_out_rows_not_pubchem/` (that kernel's commit output: log, the 40-molecule submission, the stage's kept tables; checked by `scripts/kaggle/probe_parity.py`) | ABLATIONS.md 2026-11-20 (the public board as an instrument) | current |
+| `kaggle/casmi-t4-qualification` | 5.2G | gpufast's T4 serving qualification (`kaggle/build_assets.py --qualification casmi-t4-qualification --spec data/tmp/gpufast_20261120/t4-serving/sm75-preflight/spec-rehearsal-pinned.json --runner 8188e0d --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390`): the runner and its neighbours, `bench/scripts/bench`, each arm's source (`sources/`), pack, checkpoint, reference and spectra (`arms/`), under `casmi-t4-qualification.json` relative to itself; provenance in `casmi-t4-provenance.json`. The two Omni panels each carry the same 1.59 GB `packed` store. Not uploaded | ABLATIONS.md 2026-11-21 (np_head read and posterior) | staged |
+| `tmp/kaggle_20261121` | <10M | kaggle agent: `omni_audit/` (a kernel-like tree for the S2o omni hook and its traced runs: `strace-2c227bf.txt` for the pack-and-score hook, `strace.txt` for the serve hook); `omni_hook/` (`scripts/kaggle/omni_hook_parity.py`: the hook's channels on 120 eval queries against omni-full's archived read, `compare*.json`); `qual_isolated/` (each qualification arm run alone from the staged copy on the local GPU with FP16 forced: `local_arm.py`, `run.sh`, traces and receipts) | ABLATIONS.md 2026-11-21 (np_head read and posterior) | current |
 | `tmp/aligned_20261116/submit` | 0.4G | the fused submission's scratch: `local_eval.py` (the served fusion, the written lists and the insert on the evaluation queries), `check_sub.py`, `dry.sh`; `eval_bf16`, `eval_fp16` (c2's likelihood of every contested shortlist row through `casmi.aligned.serve`, jobs 21065/21068); `w_*` (written lists, jobs 21085-21088); `i_*` (insert gate, jobs 21095-21107: `rows.parquet`, `written.parquet`, `answers.parquet`); `check/` (the visible test's served shortlist, 200k rows: private Kaggle dataset `marvintmb/casmi-writer-check`, which makes a kernel run a check of the stage alone); `t4_check/`, `t4_full/` (kernel outputs) | ABLATIONS.md 2026-11-17 (the fused submission; the insert gate) | scratch; `check/` is the source of a Kaggle dataset |
 | `tmp/aligned_20261116/agents/submit2` | ~0.1G | submit2's checks of the writer kernel: `kout_latest/` (v1 kernel output), `verify_kernel.py` (frozen W1 re-derives the kernel's files; drawings; scorer vs stereo-free key; tail clashes), `stage_replay.py` + `compare_replay.py` (`replay_fp16`, `replay_bf16`: the c2 stage replayed locally on v1's ranking, job 21201), `tail_replay/` (the fixed tail stage on v1's ranking, job 21195), `tail_local.py` (+ .parquet: the tail probe's local RR per cell), `tree/`, `stage_src_c2/` (writable copies of the frozen W1 and c2 release sources), `kout_tail/` (v2 kernel output) | ABLATIONS.md 2026-11-18 (the fused LB score; the tail probe) | scratch |
 
@@ -1801,6 +1807,86 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/gate_20261120/` (about 104 MB) holds the write-gate study (`casmi.gate`, ABLATIONS 2026-11-20 "Write
+gate"). `run2/` and `run3/` hold held-out log P per bench v3 dev row for each variant (`scores_*.npy`, row-aligned
+to the pack, NaN outside the release's ordered rows), per-query RR/gate/NLL (`per_query.parquet`), contrasts,
+coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/adapt.json`) and official
+`casmi.bench` reads (`run2/bench_*`). Built by `python -m casmi.gate.run` and `python -m casmi.gate.adapt` from
+`data/bench/v3` and `data/eval_lists/v1/rows.parquet`. The consumer is `casmi.gate.scorer:load`.
+[Result](../data/tmp/gate_20261120/RESULT.md)
+
+`data/tmp/writer_20261120/` (about 150 MB) holds the absent-truth study (`casmi.absent`, ABLATIONS 2026-11-20
+"writer, absent-truth system"):
+- `reach_v3/`: the v3 dev C3 reach ceiling, built by `python -m casmi.absent.v3`.
+  - `reach.parquet`: per (qid, source), the best direct, one-edit and two-edit rank, the one-edit hit's seed,
+    product and edit, and the metric-key and derivative flags. Written by the pre-rename code, so the one-edit
+    edit name is in `edit_name`; the current code calls it `edit1_name`.
+  - `summary.json`: reach@k by pool and by pool × nn_lib band, and the unions.
+  - `truths_novelty.parquet`: per C3 truth, `train_nn`/`prior_nn` from `aligned/novelty.parquet`, the Murcko and
+    generic scaffold counts among wpack2 training molecules, and the BRICS fragment exposure (`n_frags`,
+    `frags_seen`, `min_frag_train`).
+  - `train_scaffolds.parquet` and `train_brics_counts.parquet`: the training molecules' scaffolds and BRICS
+    fragment counts. Built by `scaffold_exposure.py` and `fragment_exposure.py` in the directory.
+- `reach_np/`: the np-series reach with the truth deleted and with the whole series deleted (`seeds.parquet`,
+  `reach.parquet`, `summary.json`), built by `python -m casmi.absent.npseries`.
+- `place/`: the placement study, built by `python -m casmi.absent.place` (`--hybrid-only` re-reads `slot_fill`).
+  - `scores_*.npy`: held-out log P per bench v3 dev row for each variant, row-aligned to the pack, NaN outside the
+    release's ordered rows.
+  - `scores_hybrid_*.npy`: the release's values refilled in each model's hypothesis order.
+  - `per_query.parquet`, `result.json` and `hybrid.json`: the per-query reads and the contrasts.
+- `decomp.py` and `decomp.parquet`: single-score and z-fusion RR on hypothesis-only lists.
+- `reach_np/seeds_{truth,series}.parquet`: each regime's analogue seeds, persisted before the edit stage and reused
+  on a rerun.
+- `place/shift.json`: the uniform channel shift read in whole slots (`shift.py`).
+- `reach_novel/`: the series-absent reach on the novel_z hold-out (1,424 queries), built by
+  `python -m casmi.absent.novel`.
+  - `truths.parquet`: per query, the held structure, pool, clean flag, lib, np_like, nn_train and ik14.
+  - `seeds.parquet`: A's archived 512 draws (`az`), plus `seeds_lib.parquet`, the library analogues with every held
+    structure and twin withheld from the index (`lib`).
+  - `reach.parquet` and `summary.json`: reach by source, pool and clean, and the unions.
+  - `distance.parquet`, `fragments.parquet` (each truth's unseen BRICS fragments) and `recombine.parquet`, by
+    `novel_distance.py`, `novel_fragments.py` and `novel_recombine.py`.
+  - `crossover.parquet`: per query, x1@{10,64,512} (truth = a join of single-cut pieces of A's draws),
+    `pairs512` (formula-matched pairs) and `n_pieces`, with A's direct and two-edit flags. Built by
+    `novel_crossover.py`.
+- `xover/`: the crossover proposer read on clean z (`casmi.absent.crossover`).
+  - `proposals.parquet` and `build.json`: A's distinct draws plus up to 20,000 crossover products per query in
+    donor order (qid, ik14, smiles, source, rank, key_hi, key_lo, is_true).
+  - `proposals_<N>.parquet`: the scored cap, less the bucket's members.
+  - `cands_<N>/`: its candidate store (`aligned.score cands --lists proposals`).
+  - `a_<N>/` and `f_<N>/`: A's and F's scores.
+  - `read_<N>.{parquet,json}`: the read.
+  - `f_queries.parquet`: the hold-out F read's (qid, spec_id), from `runs/one/forward/f0/holdout_bucket/rows.parquet`.
+- `place_v2/`: the slot-fill placement read after the s_gap and coverage fixes, built by
+  `python -m casmi.absent.place` (variants `indep`, `indep_noa`, `indep_nof0`). It holds the same file kinds as
+  `place/`.
+  - `weights_<variant>.json`: the serving scorer (`casmi.absent.slotfill.Weights`), fitted on every dev query by
+    `python -m casmi.absent.place --fit <variant>`. `weights_indep.json` is the ship candidate and reads F0 and A′.
+  - `fit_<variant>.json`: that fit's l2, coefficients and model-against-serve parity.
+- `place_v3/`: `place_v2` refitted with the serve path's A′ and prior filling the archived gaps (`--gaps
+  serve_parity/gaps.parquet`), all five variants under both splits, plus `weights_<variant>.json` and
+  `fit_<variant>.json` for `indep`, `indep_noa` and `indep_nof0`. `weights_indep.json` replaces `place_v2`'s as
+  the ship candidate.
+- `f0_step4737.pt` (258 MB): F0's EMA weights alone, from `runs/one/forward/f0/step4737/last.pt` (sha256 `ade3f2e6…`),
+  written by `python -m casmi.one.fserve export`. They are what a slot-fill release ships as `f0/f0.pt`.
+- `serve_parity/`: the slot fill's inputs read through the serve path, to compare with the archived offline
+  evidence.
+  - `parity.py`: A′ and c2's prior through `casmi.aligned.serve.likelihoods`. It writes
+    `{aprime,c2}_{bf16,fp16}.parquet` (qid, drawing_id, writer[, prior]), `rows.parquet` (the pairs and their
+    canonical spellings) and `spell/`. `compare.py` writes `compare.json`.
+  - `f0.py`: F0 through `casmi.one.fserve` for the dev queries with qid % 6 == 0. `f0_work/` holds the packed
+    spectra and `instances.npz` (molecule-cache row, spectrum). `f0_table.parquet` is the per-row table (cache row,
+    supported, spec_id, archived score, n_views). `f0_ll_{bf16,fp16}.npy` hold the instance log-likelihoods,
+    `f0_filled_*.npy` the dev slot fills, and `f0_{prepare,gpu,margins,compare}.json` the reports.
+  - `f0_tree/` (about 10 GB, disposable): the notebook's layout. `src-writer/` is a copy of the worktree's `src/`
+    (`f0.py` re-syncs it on every run), so `casmi.cache.ROOT` is `f0_tree/`. `data/cache/…/molstore_*` is the fresh
+    molecule cache holding the 304,179 structures' records, featurised there.
+  - `fit_coverage.py`: the fit evidence's A′, prior and F0 gaps against serving coverage (`coverage.json`,
+    `missing.parquet`; with the gaps file, `coverage_filled.json`).
+  - `gaps.parquet`: the serve path's bf16 A′ and c2 prior (qid, drawing_id, a, prior) on the rows the archived
+    tables lack, written by `compare.py`. `python -m casmi.absent.place --gaps` reads it.
+  - `diag_steps.py`, `diag_steps.log`, `diag_mem.log`: the replay that found the prepare's OOM (ABLATIONS).
 
 `data/tmp/librival_20261121/frozen/` holds the frozen libmatch GBM diagnostic on
 omni-full's bench-v3 S2o-nbL shortlist. `per_query.parquet` has 11,000 rows, one per

@@ -22322,6 +22322,1510 @@ Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donor
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
 
+### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only
+
+No Kaggle action was taken. Scripts: `scripts/kaggle/lb_power.py` (power, transfer, candidates, probes) and
+`scripts/kaggle/rehearsal_score.py` (scores archived T4 commit outputs on the 400 visible molecules, whose truths are
+recovered by exact spectrum match to Enveda-180 records). Outputs: `data/tmp/kaggle_20261120/{power,rehearsal}/`.
+One independent red-team review was run. It corrected the transfer fit (below) and a probe-matching defect, both
+fixed before this record.
+
+**1. Submission path today.**
+- A full run of the served .510 kernel (`casmi-w1-writer` v4, the script at insert f13f5d1) takes 11,969 s
+  (3.32 h) on T4 against the 9 h limit. Every submission is a full rerun on the hidden set: a commit run on the
+  visible 400 (about 3.3 h) and then the scoring rerun (about 3.4-3.7 h).
+- There is no rerank-only path; the `casmi-ranked.json` check mode writes no submission.
+- A variant at the writer seam (policy, insert gate, probe) is one new writer-release dataset (208 MB,
+  `build_assets.py --writer SLUG --frozen-writer data/kaggle/casmi-writer-c2-insert ...`) plus a kernel push. It
+  needs no new W1 datasets.
+- Main's `kaggle/writer/kernel-metadata.json` still attaches the tail release, and main's kernel script carries the
+  pipefast hooks, so pushing from main does not reproduce v4.
+- Pipefast's faster runtime (projected 36-98 min on T4, never measured there) is blocked. It needs an 85-121 GB
+  upload, and its full-catalogue issued-list gate 22086 failed strict parity (2 of 40 lists).
+- Determinism, measured on Kaggle's own outputs:
+  - Two T4 commit runs of the .498 kernel are byte-identical. Four local replays of W1 are byte-identical.
+  - Plain W1 lists from T4 runs on different days differ on 0, 9 and 16 of 400 molecules. In every case the first
+    difference is at rank 5 or deeper (median 16), and no rehearsal RR changes.
+  - Public jitter from rerunning identical code is therefore below about .001. Pipefast found no 3-repeat
+    byte-identical gate on record.
+
+**2. Paired power of the 133-molecule board.**
+- Model: D = mean over the board of d_i = RR_B − RR_A, so the SD of D is sqrt(f·m2 − Δ²)/sqrt(133). Here f is the
+  share of queries a change touches and m2 = E[d² | touched].
+- With ρ = E[d | touched]/sqrt(m2), the minimum touched share for one-sided α .05 and power .8 is k/(ρ²(1+k)),
+  where k = (z_α + z_β)²/133. That gives 6 board molecules at ρ = 1, 16 at ρ = .6, 66 at ρ = .3, and none
+  possible at ρ = .15.
+- Historical steps touched 15-36% of queries at ρ .4-.7 (eval mix), giving a one-sided MDE of .03-.07 on the board.
+  The observed steps were +.014 and +.012.
+- Transfer from offline to the board, fitted by GLS through the origin with the full covariance of arm errors:
+  - Every public delta shares the reference's 133 draws; the mean error correlation is .29 against W1 and .59
+    against .510. The first, independent-error fit (k ≈ .35-.38 against .510) was wrong for that reason.
+  - Near-incumbent family (10 arms, eval-uniform mix): **k = .23 ± .16**, chi²/dof 1.9, the same for either
+    reference. Per source it is unstable: pub −.11, np −.14, e180 .11.
+  - All 23 arms: k ≈ .72 ± .10, chi²/dof about 5. Large differences transfer; small ones barely do.
+  - So an offline gain must be ≳ .1 before the board can see it. The `sd_public` reported is for the population
+    effect. For public against private with N hidden molecules it scales by sqrt(1 + 133/(N − 133)).
+- Prediction check:
+  - .498 → .510 was +.012 public. Offline it is +.012 pub-only, +.0006 np, +.135 e180, +.056 eval-uniform.
+  - The board matches pub-like and is about 5 SD from e180-like, agreeing with Astra's public_insert read.
+
+**3. Candidates (against .510; offline Δ eval-uniform [pub / np / e180]; board Δ = .23 × offline ± board SD).**
+
+| candidate (branch `gate`) | offline Δ | predicted public | board SD | verdict |
+|---|---|---|---|---|
+| `nomem_lopo` (membership-free gate, panel held out) | +.0016 [−.0037 / −.0048 / +.0111] | +.0004 | .008 | don't submit: invisible and negative on pub/np |
+| `nomem` (formula folds, in-distribution) | +.0080 | +.0019 | .008 | not a transfer read |
+| `full_lopo` (membership-aware gate) | −.0080 | −.0019 | .010 | closed |
+| `full` (in-distribution) | +.0107 | +.0025 | .009 | not a transfer read |
+| oracle per-query shift (ceiling) | +.0386 | +.009 | .012 | even the ceiling is barely visible |
+
+Astra's saved-output policies (public_insert RESULT) and denovo's rank-25 reserve (+.0003) are all within
+±.005 of .510. No ready candidate has an expected public or private gain above noise, so none is worth a slot for
+score.
+
+**4. A probe that is worth a slot: NP-head mask.**
+- What it does: the .510 run, with answers kept only where the issued head is a COCONUT/LOTUS candidate row. Every
+  other query is left unanswered (fallback `CCO`).
+- What it measures: the share F of the board's .510 credit on NP-headed queries. probe(S) + probe(not S) = .510 up
+  to the ≤.001 jitter and 3-decimal rounding.
+- Offline F by mix (from the eval fused-head flags, which differ from the issued head on 4 of 2,749 queries): pub
+  .78, np .80, native judge .80, eval-uniform .49, e180 .00. On the visible rehearsal 0 of 400 heads are NP
+  members. The board SD of the probe score is about .04, so the SD of F is about .08.
+- **Pre-registered:** probe score .40 [.32, .48] if the hidden set is NP/pub-like (working assumption from H1 and
+  the .498 → .510 step); ≤ .02 if Enveda-like; .25 at the eval mix. The Enveda-like share of hidden credit is then
+  e ≈ 1 − F/.79 ± .1.
+  - Read F ≥ .65 as: board credit sits on catalogue-NP queries, so weight the np-series panels and NP/catalogue
+    features.
+  - Read F ≤ .30 as: Enveda-like synthetic chemistry dominates, so weight enveda-series.
+- Implementation:
+  - `kaggle/writer/w1.py` reads `probe` from the release header (`PROBES`) and matches the head by (qid, ik14)
+    through the stage's table, so a written spelling of a ranking row counts as that row.
+  - `build_assets.py --probe` writes the header field. Tests are in `tests/test_kaggle_writer.py`.
+  - On the archived eval lists the probe answers exactly the 1,315 of 2,749 queries whose fused head is an NP
+    member (1,315/1,315 agree, 0 extra).
+  - Staged release: `data/kaggle/casmi-writer-c2-insert-probe-nphead`. Its `src` and checkpoint are byte-identical
+    to the .510 release; only the header, `w1.py` and `compile_cache.py` differ. Kernel directory:
+    `data/tmp/kaggle_20261120/kernel-probe-nphead`.
+- Submitted 2026-11-21 02:00 UTC as 58645536, with the pre-registered message. Score pending.
+  - Full T4 commit: "probe np_head: 0 of 400 queries answered", as predicted for the visible rehearsal. Submission
+    written at 12,596 s.
+  - Its W1 lists before the writer (`writer/plain.csv`) match v4's on 304 of 400 molecules. The other 96 differ from
+    rank 2 at the earliest, and no rank-1 answer differs. This run had the same 400-molecule composition as v4. So T4
+    gives different lists from run to run with no change of batch composition, which settles the parity cause in the
+    `rows_not_pubchem` entry below.
+  - The bound for this probe is the same as there: the head (rank 1) never moved, and the mask keys on the head.
+    Answered queries carry only the rank ≥ 2 jitter.
+
+**What would make the board sharper.** Variants with high ρ (changes confined to queries where the evidence says
+they help) need far fewer touched molecules. Subset probes, which split .510's credit along a runtime-observable
+property, give about .04-SD reads of quantities no offline panel identifies. The cheapest speed-up per variant is a
+commit run on a few visible queries, with the full set only on the scoring rerun. It gives up the full-scale T4
+rehearsal, which is acceptable only for seam-level variants of the proven .510 path. The lead approved building it
+(below).
+
+**5. Reduced commit run (built, not yet run on Kaggle).**
+- Mechanism:
+  - `build_assets.py --writer SLUG --commit-queries N` writes `commit_queries = {molecules: N, test_sha256}` into
+    the writer header. The digest is of the local visible `test.parquet`.
+  - The kernel (`kaggle/writer/casmi_w1_writer.py`, `commit_subset`) converts only the first N molecule_ids' spectra,
+    and only when three things hold: the run is not the scoring rerun, it is not a stage check, and the attached
+    test set has the pinned digest.
+  - The full `sample_submission.csv` is still passed, so the commit output has 400 rows and the rest get `CCO`.
+  - The hidden set can never be cut: it fails both the rerun flag and the digest. If the Kaggle mount differs from
+    the local bytes, the run fails safe to a full commit and logs it.
+  - A frozen clone drops the key unless it is set again.
+  - Tests cover the commit, rerun and other-test-set cases in the kernel, and the header pin and clone drop in the
+    builder.
+- Expected saving:
+  - v4's log shows a commit run that is almost entirely per-query: candidates and features (≈ 7,000 s), guided
+    seeds and pool (≈ 3,500 s) and the writer (794 s) all scale with the number of queries.
+  - Fixed costs are a few hundred seconds: the analog index (~340 s), the conversion and the compile warm-up.
+  - So N = 40 should commit in about 25-40 min instead of 3.3 h. This is a projection, not a measurement.
+- Validation plan, on the probe's successor:
+  - The commit log must say `commit run answers 40 of 400`.
+  - `writer/plain.csv` on those 40 must match v4's plain lists within the measured jitter. If not, W1 has a
+    cross-query dependence, which does not affect the scored rerun but would make the subset a poor rehearsal.
+  - The scored rerun must post a score consistent with the variant's prediction.
+- The kernel script to push for it is main's `casmi_w1_writer.py` plus this change, not f13f5d1's.
+  - With no pins and no archive attached, its pipefast hooks are inert.
+  - Its only remaining difference from v4 is that it passes the worker count explicitly:
+    `min(affinity, 8)`. The old default was `os.cpu_count()` (capped at 8 in `w1.py`). The two agree unless the
+    container's affinity is narrower than its CPU count, which is unverified on T4. Worker count should change only
+    parallelism; that is also unverified, and the 40-list parity check would catch it.
+
+### 2026-11-20 · kaggle: board probes for the hidden population (design, no submission) · CPU only
+
+The lead asked for subset probes that estimate population parameters rather than rank variants:
+- the zero share and its failure modes, which the critic's mixture fit could not separate from a uniform ranking
+  deficit;
+- the C1 share under current conventions;
+- the adduct mix;
+- the absent ('not in PubChem') share.
+
+Sized on the 2,750 archived eval queries (the .510 replay per query, the frozen eval lists' fused ranks and truth
+flags, bench v3 adducts) by `scripts/kaggle/population_probes.py`. Outputs are in `data/tmp/kaggle_20261120/population/`
+(`probes.csv`, `deficit.json`, `absent_map.csv`). Predictions are per mix. "Z" scales eval by the board's deficit
+(.510/eval) as a zero stratum. "U" puts the same deficit into random demotion of listed truths, with geometric and
+multiplicative shapes, fitted so that the top-25 RR falls by the same factor. Board SD is per-query SD/sqrt(133). Not
+red-teamed yet.
+
+Probe kinds:
+- **Query mask:** .510 lists on a runtime-observable subset of queries.
+- **Row mask:** .510 lists at their positions, with rows lacking a property replaced by never-true placeholders. Then
+  probe(P) + probe(not P) = .510 exactly, and the score is the credit carried by truths with P.
+- **Truncation:** the .510 list cut to its first answer.
+
+| probe | kind | reads | prediction (board) | SD |
+|---|---|---|---|---|
+| `top1` | truncation | hit@1, so the rank shape of the board's credit | Z: .420-.433 at every mix; U: .29-.38 | .043 |
+| `rows_not_pubchem` | row mask | credit of not-in-PubChem truths, a·RR_a, exactly | eval-like .12-.17; the macro's a·k_a ≈ .1-.2 implies .035-.07 | .026-.032 |
+| `rows_library` | row mask | C1 credit under .510 conventions | eval-like .04-.12; the critic's 24-25% C1 implies about .20-.23 | .019-.030 |
+| `queries_protonated` | query mask | the protonated-bag share (and adduct failures) | eval mix (85-98% protonated): .44-.51; an adduct-heavy board (60%) leaves .17-.20 to the complement | .035-.039 |
+| `queries_formula_confident` | query mask | whether failures sit in formula-ambiguous queries | uniform: .24-.34 (mix-dependent); concentrated: .32-.50 | .039 |
+| `depth_26_50`, `depth_51_75` | rank band | near misses past the boundary | ≤ .02 under both Z and U; \|z\| < 1 | .003-.011 |
+
+- **The depth probes have no power** and are dropped. A deficit that cuts top-25 RR by a quarter mostly moves truths
+  from rank 1 to ranks 2-5, not past 25. I had expected the opposite; the within-25 rank shape is where Z and U
+  differ, which is what `top1` reads.
+- **`top1` with `rows_not_pubchem` pins the absent share.**
+  - The row mask gives a·RR_a exactly, and .510 minus it is (1 − a)·RR_p.
+  - Each a then fixes the present-truth RR. A present RR below eval's is a ranking deficit, which lowers hit@1.
+  - At absent credit .05, `top1` reads .29 at a = 0, .33 at .15, .39 at .30 and .42-.43 at .35-.40 (`absent_map.csv`;
+    pub and native-judge mixes agree within .016).
+  - That resolves a to about ±.08 near .35 and about ±.15 near .1. It separates the macro fork: a ≈ .15 with degraded
+    catalogue ranking, against a ≈ .38 with eval-like ranking, at about 2 SD.
+  - `rows_not_pubchem` alone also bounds a ≥ credit/RR_a,max (≈ credit/.34-.45 if hidden absent truths are no easier
+    than eval's simulated deletions).
+- Confounds:
+  - `top1` pins the total hard-failure share: absent truths, plus wrong formula, unreadable input and present truths
+    ranked far past 25. The formula and adduct masks split the remainder. Eval's formula failure is 2%.
+  - The demotion shape is assumed. The geometric and multiplicative shapes agree within .02 on `top1`.
+  - 'Not in PubChem' is relative to our PubChem table, which is not the host's; a truth missing only from ours counts as
+    absent.
+  - Writes and generated rows need a runtime PubChem lookup by ik14, because their provenance is null. This must be
+    verified on the eval lists before use, as the NP-head mask was (1,315/1,315).
+  - `rows_library` converts to a share through RR_C1, which is .79 (pub) or .92 (np) by eval. The NP-head result picks
+    between them.
+- The lead's two absent-probe suggestions are both weaker than the row mask:
+  - "Keep only queries whose top-1 is a non-PubChem write" mixes in catalogue credit from those lists and sees only
+    absent truths the writer heads.
+  - "Zero all catalogue answers" without placeholders compacts the lists. That inflates the absent RR and loses the
+    exact complement.
+- Cost: one submission each. Writer releases are 208 MB each unless the probe name moves into a small dataset of its
+  own. With the reduced commit, each probe is about 40 min of commit plus the ~3.5 h scoring rerun. Recommended
+  order: `top1` and `rows_not_pubchem` (the fork), then `rows_library`, then `queries_protonated`;
+  `queries_formula_confident` is optional.
+- Implementation (not built): extend `w1.py` PROBES with truncation and placeholder row masks, and add the runtime
+  ik14 lookups. Check each mask on the eval lists against `rr510·flag`, and check the placeholders against the local
+  scorer and `check_submission`.
+
+**Build, checks and red-team (later the same day).** The lead approved the CPU build, and submitting `top1` and
+`rows_not_pubchem` as a pair if the red-team and the eval-list checks passed.
+- Built in 1f5e4e2:
+  - `w1.py` PROBES gained truncation and placeholder row masks.
+  - The probe name moved into a small dataset (`casmi-probe-<name>`, `casmi-probe.json`), so one frozen writer release,
+    `casmi-writer-c2-insert-probes` (a clone of the .510 release with the probe code and the 40-molecule reduced commit),
+    serves every probe.
+  - Correction to that commit's message: older releases reject `--probe`. Only the probes release carries it.
+- Catalogue flags come from the frozen ranking's rows, matched by (qid, ik14). The ranking holds every DB and library
+  structure in the query's mass window: 0 of 103,336 written structures outside it are in the 91M DB.
+- Checks (`scripts/kaggle/probe_checks.py`, `data/tmp/kaggle_20261120/probe_checks/result.json`):
+  - Eval (the exact .510 lists from the replay, 2,749 queries): the base reproduces rr510 with 0 mismatches.
+  - Each mask and its complement sum to the base with 0 mismatches.
+  - Credits: `rows_pubchem` .4686, `rows_not_pubchem` .1952, `rows_library` .0527 (0 mismatches against the truth
+    flag), `top1` .5537 (0 mismatches against hit@1).
+  - `rows_not_pubchem` has 7 mismatches against the truth flag (qids 507, 991, 1289, 1296, 1298, 1486, 1584). Each is a
+    tautomer alias of a PubChem row, and all lean to `not_pubchem`, worth .0022 of credit.
+  - Visible set (local dry run of the .510 release): every identity holds with 0 mismatches.
+  - Placeholders: all 25 pass the frozen `check_submission`, and give 25 distinct metric and scorer keys. The host
+    scorer ranks by position and never dedupes.
+- Red-team verdict: **no-go on the pair, go on `rows_not_pubchem` alone.** The code and kernel paths were cleared. The
+  inference was not:
+  - **`top1` cannot pin a.** Present truths that score zero (wrong formula or adduct, unreadable input, ranked past
+    every list) give the same reads as absent ones. The corrected map below shows it.
+  - **P-A (58262076) already measured the rank shape.** W1 top-1 only scored .417 against W1's .484, a board
+    hit@1/MRR ratio of .862, above eval's .807-.84 at every mix. Every random-demotion shape predicts a ratio below
+    eval's. Carried to .510, the ratio predicts `top1` ≈ .44-.46.
+  - **The Z/U split depends on the shape.** Alternative shapes fitted to the same top-25 loss give `top1` from .28-.35
+    (one confusable rival) to .50-.51 (the deficit on the hardest queries). The geometric and multiplicative shapes
+    sit at the low end. The P-A ratio lies between Z and hardest-first.
+  - **The map's SD was the wrong one.** The .043 quoted above is unconditional. Given .510 and the absent credit, it
+    is .013-.014.
+- Corrected `absent_map.csv`:
+  - The map now adds a zero share z of present truths and drops a below the absent credit (RR_a > 1).
+  - At absent credit .05 (pub mix), `top1` reads .433 for each of (a, z) = (.40, 0), (.25, .2) and (.15, .3) ≈ .437.
+    The probe reads a + z roughly, not a.
+  - Over every mix, credit and z, the feasible maximum is .44-.45, at or below the P-A-based .44-.46.
+- So `top1` is not submitted to estimate a. `rows_not_pubchem` reads a·RR_a, the absent truths' credit, directly. It
+  gives a ≥ credit when RR_a ≤ 1, and a ≈ credit/.42 if hidden absent truths rank like eval's simulated deletions.
+- Caveats:
+  - Our PubChem snapshot (Oct 1 2026) and ik14-level matching make the probe read low against the host's 'not in
+    PubChem' label, though not against 'absent from our catalogue'.
+  - 20,072 COCONUT/LOTUS-only rows count as absent.
+  - Probe runs keep only the cut lists, and the probes release uses the compile cache, whose T4 parity has not been
+    verified. Before any probe score is read, its 40-molecule commit output is checked against .510's
+    `v4_out/submission.csv` at the kept positions.
+
+**`rows_not_pubchem` submitted (58641629, 2026-11-21 00:15 UTC), with the lead's approval for it alone.**
+- Commit log: "commit run answers 40 of 400 visible molecules", and "probe rows_not_pubchem: 815 of 1000 answers
+  kept, in 40 of 40 queries".
+- Parity (`scripts/kaggle/probe_parity.py`, against `w1.probed` applied to the T4 .510 lists):
+  - The probe's kept answers equal its own stage table's top 25 exactly (815 of 815).
+  - That table's order differs from .510's T4 run. Ranks 1-7 are identical in all 40 molecules. 55 of 1,000 answers
+    moved by 1-2 positions (all at rank 8 or below), and 2 crossed the 25 cut. 21 of 40 lists are affected.
+  - Cause, found the same night (CPU only): W1's own run-to-run nondeterminism. Neither the compile cache nor the
+    writer explains it.
+    - `compile_cache.py` only restores a compiler archive when the kernel attaches one. This kernel attaches none, so
+      the wrapper just calls `serve.main()`.
+    - Locally, with the same inputs on the same GPU, the writer's tables are exact cold against restored
+      (`data/tmp/pipefast_20261120/writer-cache/parity.json`).
+    - W1's frozen lists before the writer (`writer/plain.csv`) already differ between the two T4 runs. 12 of 40
+      molecules are affected, with 32 positions moved, earliest at rank 5, and 3 answers crossing the 25 cut.
+    - W1's `score_joint` neural stage, replayed on the same saved inputs on one local GPU, is not exact
+      (`data/tmp/pipefast_20261120/baseline/gpu-activity/stages.jsonl`: `inverse_replay_parity`, `"exact": false`, 3
+      of 3). This matches the BF16 atomic-add reductions diagnosed in the FCP export entry (2026-10-14).
+    - The commit's different batch composition (40 queries against 400) is not needed to explain it. The np_head
+      probe's full 400-molecule T4 run also differs from v4's (96 of 400 W1 lists, never at rank 1).
+  - So probe parity with the frozen release cannot be exact: every run of it, .510's scoring included, is one draw.
+    Exact parity would need deterministic kernels in W1, which would change the scored release. Probe reads carry a
+    run-to-run term instead, bounded as below. The same term applies to any resubmission of .510.
+  - Effect on a read: a truth at a moved position changes RR by .004 on average, so ≲ .002 on the board, against a
+    read SD of about .03. probe + complement = .510 holds to that tolerance, not exactly.
+  - The local dry run in `probe_checks.DRY` (2026-11-17) predates the scored release, and its lists share nothing with
+    v4's. Its visible-set checks stand as checks of the mask arithmetic only.
+- Pre-registered prediction: eval-like .12-.17; a ≈ .1-.2 with eval-like RR_a implies .035-.07.
+- **Read (2026-11-21 05:35 UTC): .063.** Board SD about .03 (.026-.032 by mix), plus the ≲ .002 run-to-run term.
+  - Inside the macro range (.035-.07), and 2-3.5 SD below eval-like (.12-.17). The board carries about half the absent
+    credit eval would at any of its mixes.
+  - Absent credit a·RR_a = .063, 90% interval about [.015, .11]. So a ≥ .063 whenever RR_a ≤ 1, and a ≈ .15
+    [.04, .26] if hidden absent truths rank like eval's simulated deletions (RR_a ≈ .42).
+  - Present credit .510 − .063 = .447 = (1 − a)·RR_p, so RR_p ≈ .53 at a = .15. That is below eval's present-truth RR
+    at the pub and native mixes, so the present truths carry a ranking or zero-share deficit. This is the macro
+    fork's "a ≈ .15 with degraded catalogue ranking" branch. The other branch (a ≈ .38, eval-like ranking) needs
+    RR_a ≈ .17, i.e. hidden absent truths 2.5x harder than eval's deletions. That is not excluded, but it needs a
+    reason eval lacks. The np_head read (pending) bears on it: an Enveda-like board makes harder absent truths
+    plausible.
+  - For the ship track, the absent stratum the writer and slot_fill target is worth about .06 of the board under .510.
+    Gains there are bounded by how much of the remaining (a − .063) absent mass can be moved into the top 25.
+
+**`rows_library` pre-registered (design only, not submitted; it needs the lead's approval after the two pending
+reads).** Sized by `scripts/kaggle/library_probe.py` (`data/tmp/kaggle_20261120/population/library_probe.json`).
+- Probe: the built row mask. .510's lists stay at their positions, and every answer without a library reference
+  becomes a placeholder. On eval it reads C1 credit exactly: a truth has a library reference exactly when it is C1
+  (176 of 176), with 0 mismatches against the truth flag (`probe_checks`).
+- Where the hidden C1 range of .16-.25 comes from. The old libonly submission scored .151 on the board. libonly's
+  eval C1 RR is .600 (pub) and .922 (np), so that one number gives c = .25 if hidden C1 is pub-like and .16 if it
+  is np-like. The share and the difficulty are confounded.
+- .510 separates the two types much less (C1 RR .794 pub, .923 np). So `rows_library` read beside libonly identifies
+  both c and the pub-like share m of hidden C1:
+  - libonly = c·(m·.600 + (1 − m)·.922) + .001
+  - rows_library = c·(m·.794 + (1 − m)·.923)
+  The two reads cover the same 133 molecules, and their per-query correlation within C1 is .79-.96.
+
+| hidden C1 | m from the libonly anchor | rows_library | SD alone | SD given libonly |
+|---|---|---|---|---|
+| .16 | 0 (np-like; the anchor needs c ≥ .164) | .148 | .030 | .008 |
+| .20 | .53 | .171 | .032 | .015 |
+| .25 | 1.0 (pub-like) | .199 | .033 | .021 |
+
+- Separation:
+  - Alone, z is .5-1.1. Without libonly it is not worth a slot.
+  - Given libonly, .16 against .25 is 2.3σ, and adjacent levels are 1.1-1.4σ. Read as roughly one bit: np-like small
+    C1 against pub-like large C1. Add the ≲ .002 run-to-run term.
+- The lead's query mask (answer only where .510's head has a library reference) is worse.
+  - It keeps 97% of C1 credit on eval.
+  - It also admits non-C1 queries with a library head: .126 of pub C2 and .203 of pub C3. These leak about .04 of
+    credit per unit of non-C1 share, which depends on the unknown rest of the mix.
+  - The row mask has no leak and is already built and checked.
+- Assumptions and confounds:
+  - Hidden C1 is modelled as a mix of eval's two C1 types for both arms jointly. A hidden C1 with weaker library
+    matches would lower both reads, and read as a smaller c with a higher m.
+  - 16 of eval's 136 pub C1 queries have only copies of the query as references. The board's copy rate is unknown.
+  - The libonly lists are the old submission's, replayed on eval by the critic's responses table.
+
+**Novelty probes for judge's regime (design only, not submitted).** Sized by `scripts/kaggle/novelty_probe.py`
+(`data/tmp/kaggle_20261120/population/novelty_probe.{json,parquet}`), on the exact .510 eval lists with eval's pub mix
+reweighted between far (truth nn_lib < .4) and near truths.
+- Judge's gate g is the median nearest-training-owner Tanimoto of the top-10 rows by kin2 + 2·inverse. Its notebook
+  form needs no new models. The frozen overlay ships `casmi.eval.coverage.library_coverage`, identical to main's: Morgan
+  Tanimoto to the nearest corpus structure with a different key, the function behind nn_lib. The assets ship the
+  same corpus (274,194 structures, same sha256), linked where the function looks in the kernel. kin2 is not in the
+  notebook, so .510's own top 10 issued answers stand in.
+- The substitute tracks the band as judge's does: Spearman with nn_lib is .65 overall, .71 pub, .68 np, .46 e180
+  (judge: .66).
+- Query mask (.510's lists only where g < t) is weak. g < .4 gates 17% of far truths, and g < .5 gates 53% of far
+  truths and 8% of near ones. Eval-like (far share .039) against .30 separates at 1.6σ (t = .4) or 1.8σ (t = .5).
+  Adjacent levels separate at ≤ .7σ.
+- Row mask on each answer's own coverage (answers at or above t become placeholders) is better. A matching answer is
+  the truth, so it reads the far-truth credit f·RR_far exactly, with no near leak at t = .4. The same `w1.py`
+  row-mask machinery applies, plus one coverage call over the 25 issued answers per query.
+
+| far share f | row mask t = .4 | SD | query mask g < .4 | SD |
+|---|---|---|---|---|
+| .039 (eval pub) | .021 | .012 | .014 | .010 |
+| .10 | .053 | .019 | .021 | .012 |
+| .20 | .106 | .025 | .033 | .015 |
+| .30 | .159 | .030 | .045 | .017 |
+
+  - Row-mask separations: .04 against .10 at 1.5σ, .10 against .20 at 1.7σ, .20 against .30 at 1.3σ, .04 against
+    .20 at 3.0σ.
+  - t = .5 is weaker (1.0-1.4σ adjacent), because near truths within .4-.5 dilute it.
+- What each reads:
+  - The row mask reads the population parameter: the far share times .510's RR on far truths (eval .537).
+  - The query mask reads the credit in the regime where a g-gated judge would act. That is the operational quantity,
+    but it is too small to read on this board.
+  - Judge's value in the regime is about (gated share) × .07.
+- Confounds:
+  - f and RR_far are confounded, as a and RR_a are. A board deficit concentrated on far truths reads as a smaller f.
+  - Far truths overlap absent ones. Read it beside `rows_not_pubchem`, which shares the same molecules.
+  - The run-to-run term is ≲ .002.
+- Build cost if approved: a coverage row-mask kind in `w1.py` PROBES (corpus fingerprints in the kernel take about a
+  minute of CPU), its eval identity check in `probe_checks`, and a 1 KB probe dataset. The probes release would need a
+  new version, because `w1.py` lives in it.
+
+### 2026-11-21 · kaggle: the np_head read and the hidden population's joint posterior · CPU only
+
+**`np_head` read (58645536, submitted 2026-11-21 02:00 UTC): .390.** Pre-registered: .40 [.32, .48] if the board is
+NP/pub-like, ≤ .02 if Enveda-like, .25 at eval's mix. The board is NP/pub-like.
+- F = N/T = .390/.510 = .765.
+- **The pre-registered conversion e ≈ 1 − F/.79 = .03 was wrong.** .79 is eval's pooled F, which carries eval's
+  absent share of the credit (about a quarter).
+  - The NP-head share of the credit depends on truth status: .98 (pub) and .99 (np) for present truths, but .23 and
+    .31 for absent ones. An absent truth's credit mostly comes from heads that are not NP rows.
+  - The board's absent credit is A = .063 of T = .510, about 12%. So its non-e180 part has
+    F ≈ (.447 × .98 + .063 × .25)/.510 ≈ .89.
+  - Reaching .765 then needs an e180-like share e ≈ .14. This corrects the kaggle message sent to the lead after the
+    read ("essentially no e180-like share").
+
+**Joint posterior of (a, RR_a, RR_p) from T, A and N** (`scripts/kaggle/population_posterior.py --np-head 0.390`;
+`data/tmp/kaggle_20261120/population/posterior.json`; 28 CPU-min, peak 2.5 GB).
+- Model, as in the script's docstring:
+  - The board is a mixture of eval's pools (pub, np, e180) with weights w ~ Dirichlet(1, 1, 1).
+  - A board-wide absent share a ~ U(0, 1).
+  - A zero stratum per truth status, z_a and z_p ~ U(0, 1), carries the board's deficit against eval.
+  - The likelihood is Gaussian in the reads, with the cell-mixture covariance / 133 plus .002 run-to-run.
+- Computation: importance sampling, pooled over 32 within-cell bootstrap resamples of eval × 150k draws. ESS is
+  42-48k, and the spread of posterior medians across resamples is ≤ .015.
+- Predicted reads: T .506-.508, A .064-.066, N .383. Observed: .510, .063, .390.
+
+| | untied (z_a, z_p independent) | tied (z_a = z_p) |
+|---|---|---|
+| a | .273 [.122, .469] | .202 [.128, .302] |
+| RR_a | .240 [.118, .448] | .319 [.273, .370] |
+| RR_p | .615 [.483, .808] | .558 [.484, .632] |
+| e (w_e180) | .140 [.078, .228] | .141 [.078, .228] |
+| w_pub / w_np | .43 [.04, .83] / .43 [.05, .81] | .44 [.05, .83] / .41 [.04, .80] |
+| z_a / z_p | .50 [.07, .76] / .27 [.04, .43] | .34 [.24, .43] |
+| absent headroom a − A | ≈ .21 [.06, .41] | ≈ .14 [.07, .24] |
+| log marginal | 2.70 | 2.55 |
+
+Medians with 90% intervals. Eval's cell RR (absent / present): pub .420 / .778, np .547 / .892, e180 .468 / .884.
+
+**What does not depend on the tying:**
+- e ≈ .14 [.08, .23].
+- The absent credit a·RR_a = .063 (it is the read).
+- The present credit (1 − a)·RR_p ≈ .447.
+- The present-truth deficit: RR_p is .56-.62 against eval's .78-.89 for present truths, 25-35% lower either way. The
+  board's present truths rank worse than eval's, or a share of them is unreachable.
+- The pub/np split is unidentified in both variants: its posterior is its prior.
+
+**What does depend on the tying:**
+- a, RR_a and RR_p separately, and how the deficit splits between absent and present truths.
+- So does the absent headroom a − A: the absent mass the writer and slot_fill could still move into the top 25. It is
+  about .14 of the board if absent truths are as much harder than eval's as present ones (tied). It is about .21,
+  with an interval up to .41, if they may be harder still (untied).
+- No read separates the two. Profiling the gap z_a − z_p:
+
+| gap | a | RR_a | RR_p | log marginal |
+|---|---|---|---|---|
+| −.2 | .162 [.101, .250] | .399 [.351, .457] | .531 [.460, .601] | 2.59 |
+| 0 | .201 [.128, .302] | .320 [.274, .370] | .558 [.484, .632] | 2.56 |
+| +.2 | .258 [.170, .367] | .248 [.203, .296] | .600 [.525, .680] | 2.93 |
+| +.4 | .332 [.235, .441] | .190 [.146, .240] | .668 [.590, .754] | 3.28 |
+| +.5 | .373 [.276, .477] | .167 [.124, .214] | .712 [.636, .795] | 3.44 |
+
+  - The marginal rises .9 nats from gap 0 to +.5, a factor of 2.4. That is weak, and partly prior volume: at a fixed
+    gap, z_p is uniform on a narrower range.
+  - The macro fork of the `rows_not_pubchem` entry is this ridge. a ≈ .15-.20 with degraded catalogue ranking sits
+    at gap ≤ 0; a ≈ .38 with absent truths 2.5× harder than eval's sits at gap ≈ +.5. Both remain open.
+
+**Sensitivities:**
+- e follows eval's NP-head rate for present truths. With the pub and np cells' NP-head flags thinned to .85 of
+  eval's, e = .04 [.00, .13]; raised to 1.15×, e = .17 [.10, .26]. a, RR_a and RR_p do not move.
+- The .498 → .510 step S adds nothing: predicted .006 against .012 observed, within its SD. Every posterior moves by
+  ≤ .02.
+
+**For omni-full's regime readout and the guard-clean panels:**
+- Use the untied posterior as the population prior, and the tied one as its sensitivity. Draws can be regenerated
+  from the script (fixed seed).
+- A panel claiming to represent the board must reproduce T .510, A .063 and N .390, each within the board SD of about
+  .03.
+- It must also carry present truths about 30% harder than eval's.
+
+**The floor probe under this posterior** (lead's question; `floored` in `w1.py` PROBES, the .5% mask). Predicted read
+per floored share phi (median and 90% predictive: posterior spread, board noise and run-to-run):
+
+| mask | phi 0 | .1 | .25 | .5 | 1 |
+|---|---|---|---|---|---|
+| every scan's min ≥ .5% (built) | .097 [.028, .189] | .137 [.066, .226] | .197 [.124, .282] | .297 [.219, .378] | .494 [.403, .583] |
+| every scan's min ≥ 1% | .064 [.013, .136] | .107 [.051, .179] | .172 [.109, .245] | .280 [.207, .356] | .494 [.403, .583] |
+| every scan's min ≥ .1% | .193 [.084, .332] | .224 [.119, .353] | .269 [.170, .385] | .345 [.254, .443] | .494 [.403, .583] |
+
+- The ".22 no-floor reading" is the .1% mask. Under the built .5% mask, the no-floor reading is about .10.
+- Most of each interval's width is the open pub/np split: the natural pass rate is .44 in pub and .07 in np at .5%.
+- So the probe reads phi jointly with that split. Below about .12 means phi ≲ .1; above about .30 means phi ≳ .4;
+  between is ambiguous.
+- 1% separates phi = 0 from .25 slightly better than .5% (.108 against .100 apart, at similar widths). That does not
+  justify a new probes release.
+
+**Caveats:**
+- The model cannot represent hidden truths easier than eval's within a cell, or chemistry outside eval's three pools.
+- The zero stratum stands in for every kind of deficit.
+- N's mask is read with the fused head's flags, which differ from the issued head's on 4 of 2,749 queries.
+
+## 2026-11-20: writer, absent-truth system: reach ceiling, independent verification, placement (agent writer; brief in the lead's message; code `src/casmi/absent/`; scratch `data/tmp/writer_20261120/`)
+
+**Archived facts that set the frame (CPU, read before any prediction).** v3 dev C3 (e180 464, pub 585, np 97):
+- Served c2's 512 draws at W1's first formula emit the truth for e180 .894 / pub .667 / np .794 of C3 queries
+  (eval_lists v1 `written`); at the truth formula `runs/aligned/c2/reach` gives reach@1 .478/.284/.361,
+  @10 .810/.569/.722, @128 .912/.674/.794. e180 reach stays .82 at nn_lib < .6, so e180 C3 truths are not
+  just near library analogues. C3 truths are outside c2's prior, synthetic and measured sets (A′ exposure audit).
+- The W1 roster (NP-seed and guided edits) holds the truth for .239/.744/.979; listed or written .907/.860/.990.
+- Release C3 RR .474/.425/.547; c2 q alone .544/.347/.476 (bench `all` roster).
+- On listed + written rows at W1's formula (no W1 scores on writes): z(F0) + z(q) + z(A′) reads C3 .636/.468/.531
+  and C2 .618/.529/.688 (release C2 .863/.766/.881). Same-evidence scorers do not separate present from absent;
+  W1's catalogue-row evidence is what C2 rides on, so the decision is placement.
+- The opposite regime is series-absent chemistry: the archived series-held-out writer reaches .099 on clean z
+  (docs/history/denovo-decision-2026-11-19.md). Proposal matters there.
+
+**Ceiling read (planned, CPU).** Per C3 query and proposal source, is the truth (ik14, metric key checked on hits)
+reached directly within top-k, within one edit (`casmi.generate.edits.EDITS`, both directions) of a top-k seed, or
+within two (N1(seed) ∩ N1(truth))? Sources: c2 writes at W1's formula (top 1..512 by sampled score), c2 at the truth
+formula, W1 roster by release rank (top 10 as edit seeds), library spectral analogues (eval analogue index with eval
+molecules removed, top 8 per query, `data/tmp/judge_analog_20261119/eval/donors.parquet`). Detach hits from seeds
+that contain the truth are reported apart (a novel compound has no measured derivative). Stratified by nn_lib band.
+np-series repeats it with the truth deleted from the catalogue (analogue index with the guard's held scans removed).
+
+**Predictions (before running).**
+- P1. One edit of c2's top-10 writes adds truths outside listed ∪ written-512: e180 +.01 to +.03, pub +.02 to +.05.
+- P2. Library analogues (top 8): direct hit ~0 (eval molecules excluded); one-edit reach e180 .05-.15 (Enveda-180's
+  combinatorial series differ by building blocks, not by the NP edit set), pub .15-.30, np .25-.45; two edits add
+  +.05 to +.15 each.
+- P3. One edit of the W1 top 10 adds +.02 to +.06 on pub beyond the roster (the guided edits already took most).
+- P4. Union of every source within two edits: e180 .93-.96, pub .90-.94, np ~1.0. So on v3 C3 the ceiling from
+  better proposal is small (≤ .08 of queries) next to the reached-but-misranked share (e180 ~.45, pub ~.45).
+- P5. np-series, truth deleted: analogue one-edit reach .10-.25; two-edit .25-.45.
+
+**Ceiling result (v3 dev C3, CPU).** `python -m casmi.absent.v3`. Took 3,050 CPU-s, peak 3.4 GB. Every one-edit hit
+passed the metric-key check (1,217/1,217). 32% of the library hits are detaches from a derivative; the "edit1" rows
+below exclude them. Each cell is the share of C3 truths reached (e180 / pub / np):
+
+| Source | direct@1 | direct@10 | direct@512 | edit1 of top 10 (8 lib) | edit2 of top 10 |
+|---|---|---|---|---|---|
+| c2 writes at W1's formula | .463 / .275 / .361 | .784 / .552 / .701 | .894 / .662 / .784 | .407 / .391 / .546 | .830 / .641 / .794 |
+| c2 at the truth formula (oracle) | .478 / .284 / .361 | .810 / .568 / .711 | .918 / .672 / .784 | | |
+| W1 roster | .142 / .251 / .340 | .233 / .624 / .845 | .239 / .732 / .959 | .248 / .561 / .773 | .289 / .720 / .959 |
+| library analogues | 0 / 0 / 0 | | | .086 / .145 / .320 | .159 / .316 / .536 |
+
+The truth is reached by the union of every source, added cumulatively:
+
+| Union | e180 | pub | np |
+|---|---|---|---|
+| now: W1 roster ∪ c2 writes (512) | .907 | .851 | .979 |
+| + one edit of the c2 top 10 | .912 | .853 | .979 |
+| + one edit of the W1 top 10 | .912 | .862 | .979 |
+| + one edit of the library top 8 | .912 | .862 | .979 |
+| + two edits of all three | .914 | .875 | .990 |
+| + c2 512 at the truth formula | .942 | .889 | .990 |
+
+- **Predictions.**
+  - P1 wrong, too high: +.005 / +.002 against +.01–.03 / +.02–.05.
+  - P2 held for e180 (.086) and np (.320). pub was just under its band (.145). Two edits added +.07 / +.17 / +.22,
+    so pub and np went over the predicted +.05–.15.
+  - P3 wrong, too high: +.009 against +.02–.06.
+  - P4 under the band for e180 (.914) and pub (.875), held for np (.990).
+  - The conclusion P4 was meant to support holds more strongly than predicted. Better proposal can add at most
+    about .03 of v3 C3 queries. The reached-but-misranked share is the lever: release C3 RR is .474 / .425 / .547,
+    against .91 / .86 / .98 reached.
+- **Why the edit sources add nothing.** One edit of c2's top writes reaches 41% of e180 truths, but those truths are
+  already among c2's 512 draws: the sampler covers its own one-edit neighbourhood. One edit of the W1 top 10 likewise
+  repeats the guided edits W1 already applied. The truths no source reaches are far from every seed, and they
+  cluster:
+  - pub at nn_lib < .6: 130 queries, 34% unreached, about 44 of pub's 87 misses;
+  - e180 at nn_lib < .7: about 11% unreached.
+  - Formula choice explains part of it: c2 at the truth formula adds +.028 e180 and +.014 pub.
+- **Consequence for the build.** Spend nothing on edit proposal for v3 C3. If proposal gets compute, it goes to
+  formula breadth (c2 at the formulas ranked second and below), which is worth up to .028 on e180. The main work is
+  verification and placement of rows that already exist.
+
+[Summary](data/tmp/writer_20261120/reach_v3/summary.json) · [Rows](data/tmp/writer_20261120/reach_v3/reach.parquet)
+
+**Placement with independent verification (planned, CPU; written while the fit ran, before any of its output).**
+`python -m casmi.absent.place` (`casmi.absent.place`) uses the gate's conditional logit with two changes:
+- **Catalogue channel.** It holds database members only, kept in release order.
+- **Hypotheses.** Listed non-members (edit products) and admitted writes are hypotheses, scored on one scale. 647
+  listed non-member truths and 381 write truths fall here, against 1,571 member truths.
+
+There are three variants, each read under truth-formula folds and leave-one-panel-out, with no membership inputs:
+- `writer_only`: kind, c2 q/sampled/rank, and W1 score/rank.
+- `indep`: adds F0 and A′ gaps and ranks, c2 PMI, and query margins from the independent scores.
+- `indep_noc2`: drops c2's q, sampled score, rank and PMI, so no self-preference is possible.
+
+Predictions:
+- P6. `writer_only` − release: formula folds +.005 to +.015; panel held out −.005 to +.005. It is the gate's
+  `nomem` with edit products moved to the hypothesis side.
+- P7. `indep` − `writer_only`: formula +.005 to +.02 over all 2,750 queries (C3 +.02 to +.05); panel held out
+  +.003 to +.015. On listed and written rows, z(F0)+z(q)+z(A′) beat the release order by +.16 on e180 C3, but it
+  also loses on C2, and the fit has to trade the two.
+- P8. `indep_noc2` − `indep`: −.01 to 0. c2's q stays informative despite self-preference. If `indep_noc2` ≥
+  `indep`, self-preference dominates c2's evidence on its own writes.
+- P9. Held-out AUC for "truth not a member": `indep` .90-.94.
+
+**Placement result (bench v3 dev, 2,750 queries; 4,294 CPU-s, peak 3.6 GB; `data/tmp/writer_20261120/place`).**
+Δ RR against the release, with 95% paired query bootstraps:
+
+| Read | all | C2 | C3 | e180 C3 | pub C3 | np C3 |
+|---|---|---|---|---|---|---|
+| `writer_only`, formula folds | +.015 [+.008, +.022] | −.025 | +.074 | +.027 | +.096 | +.164 |
+| `indep`, formula folds | **+.043 [+.035, +.052]** | −.024 | +.141 | +.134 | +.139 | +.181 |
+| `indep_noc2`, formula folds | +.029 [+.020, +.037] | −.022 | +.104 | +.083 | +.118 | +.127 |
+| `writer_only`, panel held out | −.023 [−.032, −.015] | −.072 | +.043 | −.051 | +.099 | +.158 |
+| `indep`, panel held out | +.006 [−.003, +.015] | −.071 | +.114 | +.085 | +.130 | +.160 |
+| `indep_noc2`, panel held out | −.018 [−.028, −.009] | −.073 | +.059 | −.018 | +.109 | +.119 |
+
+Two paired contrasts between the variants:
+- Independent evidence: `indep` − `writer_only` is +.028 [+.021, +.035] with formula folds and +.030 [+.022, +.037]
+  with the panel held out. On e180 C3 it is +.107 and +.136. It is C2-neutral (+.001 both ways).
+- Self-preference: `indep` − `indep_noc2` is +.014 / +.024. c2's evidence still adds once independent evidence sits
+  beside it.
+
+Held-out NLL is 1.48 for `indep` against 1.69 for `writer_only` (formula folds); with the panel held out it is 1.79
+against 1.95. The absent AUC is .877 / .824 (formula folds / panel held out), against `writer_only` .842 / .810.
+
+**Hybrid (`slot_fill`, `--hybrid-only`).** The release keeps its slots: which positions hold a member and which a
+hypothesis. The fitted model only reorders the hypotheses inside their slots:
+
+| Read | all | C2 | C3 | e180 C3 | pub C3 | np C3 |
+|---|---|---|---|---|---|---|
+| hybrid `indep`, formula folds | +.019 [+.014, +.023] | +.001 | +.044 | +.099 | +.007 | +.003 |
+| **hybrid `indep`, panel held out** | **+.0085 [+.0042, +.0127]** | +.0005 | +.020 | +.048 [+.029, +.067] | +.001 | −.001 |
+| hybrid `indep_noc2`, panel held out | −.006 [−.011, −.000] | −.000 | −.013 | −.024 | −.006 | −.007 |
+| hybrid `writer_only`, panel held out | −.014 [−.018, −.010] | −.001 | −.032 | −.059 | −.014 | −.009 |
+
+- **Diagnosis.** The `indep` gain has two parts that behave differently.
+  - **Within-hypothesis order.** F0 and A′ beside c2's q order the hypotheses better than the release does on e180
+    (+.048 C3 with e180 held out). It costs nothing on C2 and transfers.
+  - **Channel split.** Moving rank mass from members to hypotheses is +.094 C3 against −.071 C2 with the panel held
+    out, net about zero. That is the gate's failure mode again: the member/hypothesis offset learned on two labs
+    misplaces the third. e180 C2 falls −.098 when e180 is held out, and pub C2 falls −.063.
+  - Without c2 (`indep_noc2`), the within-hypothesis order loses to the release. F0 and A′ are not enough without q;
+    q's information outweighs its self-preference. On pub and np the release's order among hypotheses (W1's
+    stage 2 on edit products) is already as good as any fusion here. The decomposition gives release .764 / .872
+    against z(F0+A′+q) .667 / .663 on hypothesis-only lists.
+- **Predictions.**
+  - P6: formula folds held (+.015). Panel held out came in under the band (−.023).
+  - P7: wrong, too low. It was +.028 / +.030 against +.005–.02 / +.003–.015, and C3 +.067 / +.071 against +.02–.05.
+  - P8: wrong in sign. c2 adds +.014 / +.024; self-preference does not dominate.
+  - P9: wrong, too high (.877 against .90–.94).
+- **The release's split is at a uniform optimum** (`data/tmp/writer_20261120/shift.py`, `place/shift.json`). Every
+  hypothesis row of the release, or of the hybrid, was shifted by a whole number of slots (the release is stored
+  as −rank). The best shift is 0 on each panel separately. One slot either way costs .02-.06 on pub, .02-.06 on
+  np and .02-.12 on e180. The 25-slot split needs no constant correction per lab. What `indep` gains in-domain
+  from the split is per-query adaptivity, and that adaptivity is what fails across labs.
+- **Ship candidate.** Hybrid `indep` read with the panel held out: +.0085, C2-safe. It needs F0 and A′ on every
+  hypothesis row at serve time. A′ currently covers admitted writes and listed rows of the chosen formula.
+- **Which independent scorer serving needs (planned, CPU; predictions before the run).** F0 is the costly input at
+  serve time. It has to score every listed row (gaps and ranks are taken against the query's best row of any kind),
+  and it needs drawn graphs and fragment tables built on the notebook's CPU and an fp16 port for the T4. A′ uses c2's
+  own reader on rows c2 already reads. Two variants run under the same machinery and both splits: `indep_noa` (F0,
+  no A′) and `indep_nof0` (A′, no F0), out `place_v2/` beside the re-read `indep` (planned as `place_ablate/`).
+  - P17: hybrid `indep_nof0`, panel held out, +.003 to +.008, keeping at least half of `indep`'s +.0085.
+  - P18: hybrid `indep_noa`, panel held out, +.000 to +.006. A′ is c2's architecture under a series hold-out, so it
+    shares more with c2's q than F0 does, but on the chosen formula it is the sharper reader.
+  - Ship rule: when `indep_nof0` keeps at least .006 with the panel held out, ship it and drop F0 from the
+    notebook. Otherwise ship `indep` and price F0.
+  - A feature defect, fixed before these runs. The bench stores W1's fused score `s` as NaN on writes. `s_gap`
+    was taken against the release's first row, so in the 178 dev queries (6.5%) whose first row is a write, every
+    listed row's `s_gap` became 0. It is now taken against the best listed row (`casmi.absent.slotfill.features`,
+    shared by the fit and serving). `indep` is re-read under both splits beside the two ablations (`place_v2/`).
+- **Serve-path parity (planned, GPU, ≤ 15 min).** The offline A′ and c2-prior features came from research readers
+  (`challenge_cross_q_score.py`, c2tables `TokenReader`). The notebook would read them through
+  `casmi.aligned.serve.likelihoods`, the reader that already gives the release its q. `serve_parity/parity.py`
+  reads every dev pair the evidence has A′ (1,098,864) or a prior for through that function: A′, and c2 with
+  `prior=True`. It runs once in bf16 and once in fp16 forced, the T4's precision.
+  - Price: the analytic minimum is about 4.5 GPU-min (A′'s own scorer read 1.03M pairs in 41 GPU-s here; c2 reads
+    twice, conditional and prior; two precisions). Predicted 8-12 GPU-min with `ListReader` overheads and compiles,
+    in one slice with a 15 min limit.
+  - P19: bf16 serve-path A′ against the archived A′: median |Δ| ≤ .01 nat, p99 ≤ .1. The checkpoint and drawings
+    are the same; batch shapes and source version differ.
+  - P20: fp16 against bf16: median |Δ| .05-.15 nat, p99 about 1 nat (D0's bf16-vs-fp32 read: median .14, p99 .99).
+  - P21: slot fill with every c2-family input replaced by its fp16 serve-path value moves dev RR by at most .002.
+  - **Result (jobs 22492-22493, about 594 GPU-s: A′ bf16 92 s, c2 bf16 152 s, A′ fp16 141 s, c2 fp16 209 s;
+    `serve_parity/compare.json`).**
+    - P19 holds. A′ bf16 against the archive: median |Δ| 0, p99 1.9e-6, max 2.77 nat (1,054,625 pairs). c2's q is
+      exact against the release's (p99 0). The c2 prior against c2tables: median .00085, p99 .0045.
+    - P20 holds at the p99 (A′ .94, q 1.03, prior .90) but not quite at the median: A′ .18, q .18, prior .15 against
+      .05-.15. D0's .14 was bf16 against fp32. Here both sides are 16-bit, so bf16's own 8-bit-mantissa error adds
+      to fp16's.
+    - P21 holds. Slot fill with every input at its fp16 value: `indep` +.00045 [−.0003, +.0013] (19 queries up,
+      27 down), `indep_noa` +.00037, `indep_nof0` +.00038. In bf16 the RR is identical for all three (16 rows
+      move within the best 25 for `indep`). Serving coverage in bf16 (the gaps filled): `indep` +.00002.
+- **A second leak, fixed before the result.** c2tables also holds the truth formula's rows in the 50 dev queries
+  where it is not W1's formula. There, `pmi_missing` = 0 marked the truth's formula, a coverage serving cannot have.
+  c2's prior and A′ are now kept only on rows of W1's formula and on writes (`place.evidence`, `served_formula`),
+  as serving reads them. Every earlier `place_v2` output was deleted and re-run.
+- **Result (`place_v2/`, all 2,750 dev queries, against the release).**
+
+  | read | formula folds | panel held out |
+  |---|---|---|
+  | hybrid `indep` | +.0189 [+.0145, +.0233] | **+.0093 [+.0051, +.0133]**; C2 +.0005, C3 +.0217, e180 C3 +.0507 |
+  | hybrid `indep_nof0` | +.0080 | −.0058 [−.0098, −.0021] (pub C3 −.013, e180 C3 −.018) |
+  | hybrid `indep_noa` | +.0129 | −.0044 [−.0078, −.0011] |
+
+  P17 and P18 were wrong. Each independent scorer alone loses to the release once the panel is held out. Diagnosis:
+  with one independent scorer, the fit leans on c2's own q and pmi features for the hypotheses. Those are what the
+  release already orders by, and that weighting fits the training labs' series, not the panel's. With F0 and A′
+  together, the hypothesis order rests on the two readers that did not propose the row. By the ship rule, ship
+  `indep` and price F0. The non-hybrid model still fails C2 (−.071), so slot fill stays the form.
+- **Serving now matches the fit's lists (`casmi.aligned.serve.distinct_rows`).** Bench v3's issued list holds each
+  metric key once, at its first row in release order (`challenge_safe_placement.release_order`). That drops about
+  20 twins a query. Serving had kept them, so ranks and gaps would have counted rows the fit never saw, and a twin
+  would have taken a hypothesis slot. Serving now drops them the same way, and drops them from the answers table
+  too. The 13.6 ms metric key is computed only for rows that share a heavy-atom skeleton (`casmi.chem.skeleton_key`,
+  0.25 ms) with another row of their query. On 306 eval-list queries (166,687 rows), all 3,947 twin groups stay
+  within one skeleton group. The rows needing the full key are 23.6% of the total. Rows without a skeleton are
+  exactly the 62 rows without a metric key, which the bench also drops.
+- **F0 at serve time (`casmi.one.fserve`; parity planned, GPU ≤ 15 min).** No serving code read F0. The offline
+  scores came from `challenge_f0_score.py`, which needs registered fragment stores, reused archive likelihoods and
+  bf16 AOT graphs, none of which a notebook has. `fserve` reads each structure's record from the shared molecule
+  cache (`kgroups.records`, the records omni's serve path packs, so a notebook featurises a candidate once for both,
+  per the lead), in `SortedRecords` order. It reads with fread's plain path compiled per bucket, under autocast at
+  the device's precision (fp16 on a T4). `serve_parity/f0.py` reads every archived (query, drawing) of the dev
+  queries with qid % 6 == 0 through it: 459 queries, 308,933 rows, 738,731 instances. Prepare took 161 s on 4
+  CPUs, almost every record already cached. Each query's views match the archive's `n_views`. Reads in bf16, then
+  in fp16 forced.
+  - Price: the analytic minimum is about 3.3 GPU-min (the offline path's 0.13 ms an instance, twice). Predicted
+    8-12 GPU-min, since the plain path does not reuse acquisition encodings and compiles each bucket twice. One
+    slice, limit 15 min.
+  - P22: bf16 served F0 against the archive: median |Δ| ≤ .005 nat a bag, p99 ≤ .05. Same checkpoint, records and
+    precision, different kernels (plain compiled against AOT wire graphs) (F's bf16-vs-fp32 envelope: median .002, p99 .017).
+  - P23: fp16 against bf16: median ≤ .01, p99 ≤ .1, with no extra nulls (no overflow).
+  - P24: slot fill (`weights_indep`) with fp16 served F0 in place of the archive's moves the sample's mean RR by at
+    most .001.
+  - **Path settled before the read: F0 reads the shared cache in place.** In between, F0 read its own `pack_store`
+    copy (omni's layout), then featurised from SMILES with `build_store`, because the kernel lacks the local 538 GB
+    cache. Both were dropped once kaggle fixed the kernel layout: every stage now resolves one `casmi.cache.ROOT`,
+    so there is one cache. The shortlist omni scored is already in it, only the writes are featurised, and F0
+    copies nothing. A pack would have re-featurised about 200k structures and added about 7.5 GB beside omni's
+    cache and pack, about 22 GB in all against the 20 GB disk. `build_store` from SMILES measured 0.70 ms a
+    structure on 4 workers (179k in 126 s, machine loaded). That is the cost wherever the cache lacks a structure.
+    P22-P24 stand. They also require the null sets to match exactly: `f0_missing` carries −6.16.
+  - **Result (job 22484, attempt 1: about 785 s in the slot; `serve_parity/f0_gpu.json`, `f0_compare.json`).**
+    - P22 holds. bf16 served F0 against the archive: median |Δ| .0006 nat a bag, p99 .0135, max .083 (308,834
+      rows). The null sets match exactly (no row scored on one side only); the 99 rows null on both are the 98
+      structures the trunk cannot read and one more.
+    - P23 holds. fp16 against bf16: median .0028, p99 .024, max .10, no extra nulls (no overflow in the read).
+    - P24 sits at its edge. One sample query moves up and none down: +.0011 mean over the 459 sample queries,
+      under `place_v3`'s weights in both precisions and under `place_v2`'s in bf16. Under `place_v2`'s in fp16 it is
+      two queries up and none down: +.0014, past the .001. RR moves in whole places, so one query on 459 is
+      .001; the prediction allowed at most one place flipped. Rows moved within the best 25: 162 (bf16) and 452
+      (fp16) of the 459 queries' lists.
+    - The price was 785 s against a predicted 8-12 GPU-min and an analytic 3.3 GPU-min. The batches themselves
+      took 64 s (bf16) and 68 s (fp16). Compiles took 70 s (bf16, partly warm) and 278 s (fp16, cold), and the
+      GPU waited on collation for 177 s and 123 s, on a loaded host.
+    - The fp16 headroom pass (`margins`, kaggle's check) failed at first: the fp16 read left
+      `torch.cuda.is_bf16_supported` patched to False, so bf16 autocast refused. After the fix it ran alone (22484
+      attempt 2, about 21 s, 1.7 GB anon). Over 17 eager bf16 batches in all four buckets, the largest ReLU² input
+      is 27.25 against fp16's 255.9 (about 9x headroom), the largest module output is 742.6
+      (`trunk.blocks.1.ffn.2`, about 88x under 65,504), and no module reaches fp16's maximum. Together with P23's
+      exact null sets, F0 needs no fp16 guard on a T4.
+    - An earlier count said 58-63k rows moved in every query. It counted the release's unordered rows, which are
+      NaN on both sides, as moved (NaN ≠ NaN). Fixed in `compare.py` and `f0.py`. The A′ decision counts above in
+      this section were inflated the same way: `indep` bf16 moves 1,715 rows (16 within the best 25), fp16 438,315
+      (11,244), serving coverage 75,344 (669). The RR deltas were never affected.
+  - **P25 holds on the read but not on the mechanism (`place_v3/`).** The panel-held-out hybrid `indep` read is
+    +.0091 [+.0050, +.0132] against v2's +.0093. C2 +.0005, C3 +.0213, e180 C3 +.0496. Formula folds +.0190.
+    `indep_noa` panel held out reads −.0046, `indep_nof0` −.0058, so there is still no positive fallback.
+    `pmi_missing` did not shrink toward 0: it went from +1.14 to −.99, and `a_missing` from −2.92 to −.99, the
+    same value (`indep_nof0`: both −1.23). After filling, the 2,665 rows still missing A′ are, by count, the 2,665
+    still missing the prior: the rows neither tokeniser can spell. The indicators are then one column, and the
+    l2 fit splits a single penalty between them (−1.98 on such a row, against −1.78 before). Every other
+    coefficient moved by at most .13 (`f0_missing` −6.16 → −6.03). Cost: about 13,600 CPU-s for all five
+    variants (both splits) and the three fits, 31.8 min wall, 3.5 GB peak.
+  - **A served query with some spectra of unknown adduct gets F0 over the rest (decided, not tested on dev).** No
+    dev query has one (0 of 6,759 spectra), so the fit never saw a partial bag (review of b8c1ef2). The
+    alternatives were to null F0 for such a query or to sum over the spectra F reads. Every row of a query is
+    summed over the same bag, and slot fill only permutes a query's rows. So the gap and rank features still compare
+    rows on equal terms, and dev already spans many bag sizes. Nulling would set `f0_missing` on every row of the
+    query: a constant that cancels within it, leaving the order to the other features, in effect `indep_nof0`
+    (−.0058 panel held out). So the partial sum stays. A query whose spectra are all of unknown adduct gets null F0.
+  - **The prepare OOM was a polars literal, not the cache.** On the cache path the prepare was killed at 6 GB
+    twice. The step-by-step replay (`serve_parity/diag_steps.py`) shows anon under 1 GB through `records` and
+    `supported`. It then grows about 1.7 GB/s at the known-adduct filter: `list.eval(pl.element().is_in(known))`
+    with `known` the store's 2.18M known spectrum ids, which polars evaluates once per query's list (about 8 GB at
+    459 queries). The kernel would have hit this too, scaled by its query count. The filter is now a lookup in a
+    per-spectrum mask over the exploded ids (`fserve.prepare`). The prepare then took 17 s at 1.2 GB anon.
+  - **This host reads a fresh cache in the kernel's layout.** In place, the 538 GB shared cache is zstd-compressed
+    btrfs, and this job read it as small serial page faults at IOWeight=1. Each fault decompresses a whole 128 KB
+    extent to keep one page. It got about 3 MB/s: `supported` alone faulted for over 4 minutes, and the read would
+    fetch about 30 KB of records a structure at that rate, stalling a GPU slot. The device was not saturated. The
+    lead measured this cache at 2.9-3.0 GiB/s with 16-24 threads of coalesced 8 MB preads, and 0.38 GiB/s
+    single-threaded (common.md "I/O baseline"). A read of the cache that matters should use that coalesced
+    parallel gather (omni-scale's `kpack.append_store`). One measurement here is not explained by the access
+    pattern alone: a single-threaded sequential `dd` (4 MB blocks) of a cold offsets file got 3 MB/s at IOWeight=1
+    while other jobs were reading. So the I/O weight under contention also throttled it, by an amount not
+    separated from the pattern. `serve_parity/f0.py` therefore runs a copy of the source at `f0_tree/src-writer`, the
+    notebook's layout, so every stage resolves an empty cache under `f0_tree/`, as the kernel's starts. Featurising
+    all 304,179 structures there took about 167 s on 4 workers (0.55 ms a structure, about 2.9 GB anon: 4 workers
+    of about 780 MB and the parent). They take 10.1 GB on disk, about 33 KB a structure. A read-ahead of the rows'
+    offsets was tried in between and did not help (the I/O itself was starved), so it was dropped.
+- **Coverage skew in the fit's evidence (review, `serve_parity/fit_coverage.py`, `coverage.json`).** Serving reads
+  c2's prior and A′ on every served-formula row and on the writes. The fit's evidence lacks them on some of those
+  rows:
+  - prior: 12,520 rows (11,196 hypotheses, 355 writes; 1,750 queries). c2tables `pairs` holds only key-rep
+    drawings, and none of these rows' drawings is one. Offline they get `pmi_missing` = 1, coefficient +1.14 in
+    `weights_indep`; serving gives them a prior.
+  - A′: 4,460 rows (2,983 hypotheses, 333 writes; 285 queries), 1,629 of them in `pairs`. Cause not yet split
+    (unspellable vs not read).
+  - F0: 860 rows in 19 queries (`n_scored < n_views`). Serving nulls the same rows if the same instances fail; the
+    F0 parity read checks this on its sixth.
+  - Fix: `serve_parity/parity.py` now also reads these rows through the serve path (A′ for the A′ gaps, c2 with
+    the prior for the prior gaps). Fill the fit's evidence from those reads and refit `indep`. The weights now
+    record the release stage they were fitted under (`place.release_stage`, bound by eval_lists' build.json), and
+    `build_assets` refuses a slot-fill release whose weight, top, draws, insert or bias differs
+    (`slotfill.check_stage`).
+  - P25: the refit's panel-held-out hybrid read stays within ±.003 of +.0093. About 1.5% of served-formula
+    hypotheses change `pmi_missing`, and the truth rate there matches the rest (.0012 vs .0011), so it is no leak.
+    The `pmi_missing` coefficient shrinks toward 0 (from +1.14 to below +.6).
+  - P26: no more than 300 of the 4,460 A′ gaps get a served A′. Those rows were unspellable or unreadable offline,
+    and the serve path's own spelling fails on them the same way.
+  - **P26 was wrong: 1,795 of the 4,460 A′ gaps got a served A′ (`compare.json` gaps).** The 2,665 left match the
+    2,694 rows A′'s tokeniser cannot spell. So the 1,795 were not unspellable. The archived scorer never read them
+    (its pairs were not drawn from these rows), and I took "absent" to mean "unreadable" without splitting the two.
+    Of the 12,520 prior gaps, 9,855 were filled. The bf16 read also gives a prior on 16,815 rows c2tables lacks.
+    9,855 of these are the fit's gaps; the rest lie outside the fit's rows (not split further). The filled values
+    are in `serve_parity/gaps.parquet` (qid, drawing_id, a, prior, from the bf16 read), which the refit
+    (`place_v3`, `--gaps`) takes.
+
+**Is v3 C3 reach memorised? (lead's question; `reach_v3/truths_novelty.parquet`, `scaffold_exposure.py`,
+`fragment_exposure.py`, all CPU.)**
+- **Exact.** 0 / 1,146 C3 truths are among c2's training molecules (wpack2 `train`, 262,895) or its prior/synth
+  rows (8.38M), by metric key or by ik14.
+- **Tanimoto** to a training molecule (`aligned/novelty.parquet` `train_nn`). The median is e180 .667, pub .735,
+  np .767. e180 reach@512 is flat across it: .85 / .89 / .94 / .90 from the .5 band to the .8 band.
+- **Murcko scaffold** seen in training: e180 68%, pub 77%, np 85%. Reach@512 by scaffold:
+  - e180: seen .902, framework only .869, unseen .898.
+  - pub: seen .737, framework only .471, unseen .328. By training count 0 / 1–2 / 3–10 / >10: .40 / .53 / .65 /
+    .85.
+- **BRICS fragments** (at least 3 heavy atoms) all present in some training molecule: e180 99.1%, pub 68%, np 61%.
+  pub reach@512 is .738 when all fragments were seen, .358 when half or more, .579 when fewer than half.
+- **Reading.** Nothing is memorised. e180's reach comes from recombining Enveda building blocks that c2 trained on:
+  every e180 C3 truth is made of seen fragments, and its reach does not depend on scaffold or Tanimoto distance.
+  pub's reach rides on series familiarity. The archived series-absent hold-out (novel_z: clean z .099) withholds
+  half-core mates as well. So it measures the regime where fragments are not known, which v3 C3 contains almost
+  none of (e180) or a minority of (pub, about 30%).
+
+**np-series reach result (P5; `reach_np/`, 8,655 CPU-s on 2 workers, peak 4.0 GB).** These are 2,000 NP
+queries with library analogues (top 8) edited. The served writer and W1 trained on these spectra, so they are not
+read here.
+
+| Regime | edit1@1 | edit1@8 | edit1@8 incl. derivatives | edit2@8 | within 2 |
+|---|---|---|---|---|---|
+| truth deleted (its own structure and listed scans) | .048 | .091 | .138 | .173 | .190 |
+| series deleted (the guard's whole held set) | .009 | .016 | .019 | .032 | .040 |
+
+- **By acquisition.** With the truth deleted, qtof queries reach .210 within two edits and timsTOF .054. With
+  the series deleted, timsTOF is 0.
+- **Predictions.** P5 was too high for the truth-deleted regime: one edit came in at .091 against .10-.25, and
+  two edits at .19 against .25-.45. P5 did not cover the series-deleted regime.
+- **Reading.** Editing analogues works only while the series is in the library. Once the series is withheld it
+  falls to .04, which matches novel_z, where library edits reach .009 on clean z. In both independent
+  series-absent reads, analogue editing is not a proposal source for new chemistry.
+
+**Half-core exposure (lead's check; `halfcore_exposure.py`, CPU, about 40 min on 2 workers).** This uses
+novel-eval's series rule: a training molecule is a series member of a truth if it carries one of the truth's
+single-cut cores of at least half the truth's heavy atoms (`casmi.generate.products.cuts`). Every C3 truth has such
+a core. The share of truths with at least one series member among c2's training molecules is e180 99.4% (median 31
+members), np 86.6% (6) and pub 81.4% (5).
+
+c2 reach by series-member count (0 / 1-2 / 3-10 / >10):
+- e180: n 3/13/74/374; @1 .33/.23/.35/.50, @512 .67/.85/.88/.90.
+- pub: n 109/123/117/236; @1 .05/.10/.27/.48, @10 .19/.36/.62/.79, @512 .32/.46/.75/.88.
+- np: n 13/24/20/40; @512 .62/.63/.85/.90.
+
+This corrects the BRICS reading. e180's flat dependence on scaffold and Tanimoto distance is series familiarity
+that those axes miss: nearly every e180 C3 truth has a training series (median 31 members), and reach@1 still
+doubles with member count. v3 e180 C3 is not the series-absent regime: 3 of 464 queries are. pub's series-absent
+share is 19% (109 queries); there c2 reaches .32@512 and .05@1, close to novel_z clean z (.18 written). Every v3 C3
+reach number above is a read on a familiar series, except pub's series-absent fifth.
+
+**Series-absent reach (novel_z; planned, CPU; `python -m casmi.absent.novel`).** These are the 1,424 hold-out
+queries (z_np, z_other, z_mate, ...). Sources:
+- writer A (`runs/aligned/ab/novel-z` step 15000, trained under the hold-out): its archived 512 draws at the truth
+  formula, edited up to rank 10;
+- library analogues (top 8) with every held structure and twin withheld from the index.
+
+Read on clean z (a rival exists and `db_skel` is 0) against the mates.
+
+Predictions:
+- P10. A direct@512 on clean z reproduces the archived written rate, .18. One edit of A's top 10 adds +.03 to +.08
+  on clean z. Two edits add +.08 to +.15 in total. The archived witness analysis puts 37 of 100 misses within six
+  edited bond entries, but the 36-edit set covers only group moves. On mates, edits add +.02 to +.05 over .68.
+- P11. Library analogues on clean z: one edit .01-.04, two edits .03-.08. With every half-core sharer withheld,
+  analogues are scaffold-distant.
+
+**Series-absent result (CPU; `reach_novel/`, 3,716 CPU-s, peak 2.3 GB; then `novel_distance.py`,
+`novel_fragments.py`, `novel_recombine.py`).** Clean z (z_np 171 + z_other 517 = 688 queries):
+
+| Read | z_np | z_other | clean z |
+|---|---|---|---|
+| A direct@512 (archived .18) | .082 | .213 | .180 |
+| A within 2 edits (top 10) | .135 | .226 | .203 |
+| + library analogues within 2 edits | .146 | .226 | .206 |
+| Library alone, within 2 edits | .035 | 0 | .009 |
+| Truth fragments (BRICS) all seen in A's training | .491 | .854 | .76 |
+| Truth fragments all present among A's 512 draws' fragments | .257 | .637 | .54 |
+| ... among A's top 10 / top 64 | .111 / .152 | .323 / .483 | |
+| ... among A's 512 draws plus the analogues | .275 | .647 | .555 |
+
+- **Predictions.**
+  - P10 held for the direct rate (.180 against .18) and was wrong for edits: +.026 against +.08–.15.
+  - P11 was wrong, too high: library one-edit reach is .003, two-edit .009.
+  - Mates (z_mate, clean): direct .675, within two edits .698, so edits add +.023, inside the band.
+- **Distance.** For clean z truths that A misses, the median best Tanimoto to any of the 512 draws is .44 (z_np)
+  and .47 (z_other), and .35 / .33 within the top 10. Only 16% / 12% have a draw at .7 or above. The analogues are
+  further still (median .29 / .26), although 10% of z_other misses have a library structure at .85 or above that
+  is not within two group edits. The edit set (group attach/detach, redox, moves) cannot bridge these distances.
+- **What was withheld** (`reach_novel/fragments.parquet` lists each truth's unseen fragments). By construction
+  the hold-out withholds every half-core: no training molecule carries a single-cut core of at least half a z
+  truth's heavy atoms. It does not withhold BRICS fragments: 85% of clean z_other truths and 49% of clean z_np
+  truths consist only of fragments in A's training (the hold-out's 1,539 training-flag structures were removed
+  from the count). A's reach does not depend on that: z_other .217 with all fragments seen, .219 with half or more.
+- **Diagnosis.** In the series-absent regime A knows the pieces but not their arrangement. Its own draws hold all
+  of the truth's fragments for 64% of z_other queries and 26% of z_np. A proposer that reassembles the pieces of
+  A's draws (re-forming BRICS bonds under the formula) has a ceiling of about .55 on clean z, three times A's
+  direct .18. Edits and analogue edits cannot reach these truths. Coverage is necessary, not sufficient. The next
+  read enumerates formula-matched BRICS recombinations of the draws' fragments and asks whether the truth is among
+  them and how many candidates there are.
+
+**Crossover ceiling (CPU; `novel_crossover.py`, `reach_novel/crossover.parquet`, all 1,424 queries).** The read
+used single cuts (`casmi.generate.products.cuts`, the hold-out's own cut rule) rather than BRICS bonds. x1 means
+the truth is one side of a single cut of one of A's draws joined at its attachment to the complementary side of a
+single cut of another draw (or the same one). Both sides of every cut are taken; the other side is the whole draw
+less the core. "Pairs" counts unordered formula-complementary piece pairs from all 512 draws, i.e. the candidates
+before deduplication.
+
+| Pool (clean) | n | A direct@512 | within 2 edits | x1@10 | x1@64 | x1@512 | pairs median / q90 |
+|---|---|---|---|---|---|---|---|
+| z_np | 171 | .082 | .135 | .070 | .129 | .164 | 15,413 / 28,594 |
+| z_other | 517 | .213 | .226 | .112 | .240 | .315 | 14,149 / 26,473 |
+| clean z | 688 | .180 | .203 | .102 | .212 | .278 | 14,415 / 27,803 |
+| z_mate | | .675 | .698 | | | .734 | 7,339 / |
+
+- x1@512 contains every direct hit, so crossover covers all of A's writes and adds +.098 on clean z (+.082 z_np,
+  +.102 z_other). Adding two-edit reach changes it by .011.
+- Single-cut crossover recovers half of the fragment-coverage ceiling (.278 of .54). The other half needs two or
+  more joins, or fragments split across three or more draws.
+- **Diagnosis.** The pieces A writes combine into the truth far more often than A writes it: on clean z, crossover
+  reaches 1.55 times A's direct rate. The cost is candidate count: about 14,000 formula-matched joins per query,
+  against 512 draws. Crossover is a proposal source only if a scorer that did not produce the joins can rank the
+  truth among them and among the database's isomers. Two facts bear on that:
+  - K1 (`agents/objective/k1_out.txt`): with the truth inserted among the database bucket, F reads RR .659 on clean
+    z and F + .1 x A_pmi reads .742; A's structure prior reads .075.
+  - The assembly attachment test (above, 2026-11-19): A teacher-forced reads RR .74 among the rejoins of the two
+    true pieces, against .385 for the site prior and .431 for a learned spectrum-conditioned fragment head.
+  Neither measures a truth among thousands of near-isomers built from the same draws, and that is the question.
+
+**Crossover proposer read (planned; `casmi.absent.crossover`, `casmi.aligned.score --lists proposals`,
+`casmi.one.fread`).** Clean z, 688 queries.
+- Proposals: A's distinct draws, plus up to N distinct crossover products that are none of the draws, in donor
+  order. A join's key is the worse of its two pieces' best draw ranks, then the better. Products are coupled by
+  `casmi.generate.cuts.couple`, sanitised, formula-checked and keyed by InChIKey14.
+- Withheld: A trained under novel_z (no training structure carries a half-core of a z truth or of its series).
+  The proposer sees only A's draws and the query formula. F (f0 step 4737) trained under the same hold-out.
+- Scored, through the hold-out read's own spectra, so on one scale with the bucket's archived scores:
+  - A teacher-forced: canon, prior and pmi.
+  - F: the sum over the query's spectra.
+- Ranked among the database bucket (`cands_holdout` less its inserted truth; already scored by both models) plus
+  the proposals. RR@25 with expected ties; a truth not proposed scores 0.
+- Arms, all with the same scorer:
+  - D: bucket + draws;
+  - X: bucket + draws + crossover top N.
+- Scorers:
+  - S1 = F + .1 x A_pmi. This is K1's clean-z pick, fixed and not refitted. It is the primary scorer.
+  - S2 = F alone (independent of the proposer).
+  - S3 = A canon (the proposer family's own likelihood).
+  S2 against S3 on the crossover truths measures self-preference: A ranks joins of its own pieces.
+- Not built: a separately trained spectrum-conditioned assembler. The attachment test's learned head lifted the
+  site prior by +.042 on z and +.014 on z_np given the true pieces, while A teacher-forced lifted it by +.35. In
+  this design the learned spectrum-conditioned join chooser is A's teacher-forced pmi, and F is the independent
+  judge. A dedicated assembler is worth training only if X shows ranking, not coverage, is the binding factor:
+  crossover truths present at N but scored below 25 under S1.
+- N is fixed from the build's truth-rank distribution: the smallest N that keeps 90% of crossover-reachable truths,
+  chosen before any scoring.
+
+Predictions:
+- P12 (build, uncapped at 20,000):
+  - Truth among draws or crossover products on clean z: .27-.28 (the ceiling, less sanitisation losses).
+  - Distinct crossover products per query: median 6,000-10,000.
+  - The donor-order rank of crossover-only truths: median about 2,000, 80% within 8,000.
+- P13 (scored, S1, clean z):
+  - D MRR@25 .08-.10.
+  - X - D: +.01 to +.03.
+  - RR given present for crossover-only truths .15-.30.
+  - Draw truths lose at most .03 RR to the added near-isomer decoys.
+  - S2 beats S3 on crossover-only truths by at least .05.
+  - Kill crossover as a proposer if X - D < +.005 or its 95% CI includes 0.
+
+Price:
+- Build: about 10M couple and InChIKey calls at about 1 ms each, so about 2.8 CPU-h (minimum about 1.4 at
+  0.5 ms), on 4 workers at idle weight. Peak about 1.5 GB.
+- Spelling (`score cands --lists proposals`, drawing): about 1.7 CPU-h per 3M structures, as `cands_holdout`.
+  Graph-store rows for F: about 0.2 CPU-h.
+- GPU, with R = 688 x (about 250 distinct draws + N) rows, about 4.3M at N = 6,000:
+  - A, two passes: 2.53M rows took 221 GPU-s, so about 380 GPU-s.
+  - F: about 2.4 spectra per query, so about 10M instances. At the measured 9.8k/s that is about 1,050 GPU-s;
+    the AOT reader's analytic minimum is about 30k/s, about 350 GPU-s.
+  - Total about 24 GPU-min, minimum about 12. Slices: A in one job, F in two shards, each under 15 min.
+
+- **Build cost, measured mid-run (the panel's 964 queries; `xover_probe/probe.py`).** `propose` costs 28 CPU-s
+  a query on average over 6 seeded queries: 9-15 s below the cap, 56-62 s for the two that reach 20,000
+  products. That comes to about 27,000 CPU-s (7.5 CPU-h) against the priced 2.8 CPU-h for 688 (3.9 at 964). The
+  price assumed about 1 ms a product; the capped queries take about 3 ms. Memory was mispriced too: proposals are
+  about 1 MB a query, held in the parent until one concatenation that copied them, so the end needed about
+  4.2 GB against 1.5 predicted. The running build's cap was raised to 5 GB before it got there (its 2.5 GB would
+  have OOM-killed 13 h of work at the last step). `build` now writes each query's proposals to `parts/` as it
+  finishes and assembles them with a streaming sort, so memory is one query's, a stopped build resumes, and it
+  logs progress.
+
+**Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
+in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
+on a hold-out structure.
+- Each query is read in two modes on the same scored rows:
+  - C3: the hold-out as it is; the truth is a row only if proposed.
+  - C2: the bucket's inserted truth is listed, and a proposal of its key is dropped.
+- At absent share P the mixture reads P x C3 + (1 - P) x C2.
+- Placement uses one evidence score for every row, catalogue or written: S1, or S2 = F, which has no
+  self-preference at all. The prior term for P(absent) is one offset on proposal rows' S1, chosen per P on the
+  queries of one qid parity and read on the other, both ways.
+
+Predictions (P14):
+- C2 mode, offset 0: X loses at most .02 against D (crossover decoys crowd listed truths).
+- The chosen offset rises with P: proposals last (or about -16 nats or lower) at P = 0, and at least 0 at P = 1.
+  Offset 0 beats proposals last from P of about .3-.5.
+- At P = .5 the held mixture under X beats D by at least +.005.
+
+**Two GPU steps (lead, ideation triage (a)4: score the recombinations with A and read reach@128/@512 against
+direct .180).**
+- Step 1, A only, about 6-7 GPU-min. `crossover reach` ranks each query's draws and crossover products together
+  by A canon and by A pmi, and reads reach@{1,10,25,128,512} against the draws ranked alone and against A's direct
+  rate.
+  - Only each query's best 32 proposals per score are keyed by metric key. Below rank 32 a tautomer duplicate
+    can add a place.
+- Step 2, F, about 12-18 GPU-min. Run after step 1's numbers: it is the placement read above.
+- Predictions (P15):
+  - Reach@512 by A canon .22-.25 (ceiling .278).
+  - Reach@128 .18-.21.
+  - The .74 was among a median 56 rejoins of the true pieces; here the truth competes with thousands of joins
+    of all pieces.
+  - A pmi beats A canon on crossover-only truths (A's structure prior reads RR .075 on clean-z truths in K1).
+
+**Panel extension (lead: split crossover-only truths by whether the truth's series has training members).**
+- Clean z is series-absent by construction, so the read adds familiar-series contrasts:
+  - clean z_series (26; a training series member exists);
+  - a seeded sample of 250 clean z_mate (a held z structure shares a half-core).
+- Per truth, `series_members.py` counts A's measured training molecules that carry one of its half-cores (wpack2
+  train less every novel_z structure and twin). Both reads split crossover-only truths by members > 0.
+- The P(absent) split stays on clean z.
+- 964 queries instead of 688: GPU about 34 GPU-min (A about 9, F about 17-25), still inside the 45 GPU-min
+  envelope.
+- Prediction (P16): crossover-only truths with a training series member read RR (S1, C3) at least .10 above
+  series-absent ones, as A's direct rate does (mates .675 against clean z .18).
+
+What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
+against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
+
+## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
+
+**Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
+per-query split of rank mass between the catalogue and the writer, read from serving-time evidence, beat it on
+identical rows? How much does such a gate rest on catalogue membership, which the internal panels' selection rewards?
+
+**Design.** `casmi.gate` (branch `gate`). Per query, one conditional logit over every ordered catalogue row (logit
+monotone in the fused score gap to the head and in log release rank, so the catalogue keeps its order), every
+admitted write (writer evidence: q gap to the best write, sampled gap, log sample rank, q − prior) and a null outcome
+(truth in neither). Query evidence (catalogue margins and mass, formula spread, writer-vs-catalogue q, whether the
+writer's own top samples are listed, scans/mass/size, and in `full` only membership/popularity of the head) sets the
+write and null offsets relative to the catalogue. Listwise NLL of the truth's key, aliases summed. Items are ranked
+by P, which maximises expected RR if P is calibrated. Cross-fit over five truth-formula folds; L2 by inner formula
+CV. Variants: `const` (no query evidence), `full`, `nomem` (no membership), `member` (membership only). Read on
+`data/bench/v3` dev, roster `all`, against the archived .510 order on its exact ordered rows.
+
+**Predictions (before running).**
+- Absent-from-catalogue truths: about 530/2,750 under the release's ordered rows (from the manifest rates; e180 C3 about 350 of them).
+- `full` − release, all 2,750: +.003 to +.015; C2 between −.002 and +.003 (less write displacement), C3 +.005 to
+  +.03. np within ±.003.
+- `nomem` within .004 of `full` overall; membership importance concentrated in pub.
+- `const` − release within ±.005 (the release's placement rule is already fitted, in sample, on these queries).
+- Per-query scalar-shift oracle − release: +.03 to +.06.
+- Held-out gate AUC for "truth not among catalogue rows": .85-.93 (`full`).
+- Cost: 4 variants x 85 L-BFGS fits at about 8 s each, about 45 CPU-min on 8 threads; peak RSS below 3 GB. No GPU.
+
+**Result (completed).** Read on `data/bench/v3` dev, roster `all`, against the archived .510 order on its exact
+ordered rows. 532/2,750 truths are absent from the catalogue rows. Δ RR vs release [95% paired query bootstrap]:
+
+| Read | all | pub | np | e180 |
+|---|---|---|---|---|
+| `full`, formula folds | +.0107 [+.0069, +.0145] | +.0015 | −.0064 | +.0287 |
+| `nomem`, formula folds | +.0080 [+.0044, +.0116] | +.0020 | −.0067 | +.0207 |
+| `full`, panel held out | −.0080 [−.0121, −.0035] | −.0039 | −.0070 | −.0143 |
+| `nomem`, panel held out | +.0016 [−.0022, +.0054] | −.0037 | −.0048 | +.0111 [+.0029, +.0196] |
+| `relative`, panel held out | −.0192 [−.0236, −.0149] | −.0154 | −.0095 | −.0273 |
+
+- **Where the gain is.** Gates gain on absent truths (C3), mostly e180, and lose on displaced catalogue-present
+  truths (C2) and on np. On labs they were fitted on, the C3 gain dominates. Across labs, the two roughly cancel.
+- **Membership.** It helps in-distribution (+.0027) and hurts across labs (−.0095, e180 −.0255). On held-out e180,
+  "head is not an NP-database member" reads as absent, and e180 C2 falls −.038. Shuffling membership columns in the
+  fitted `full` model costs .015 RR.
+- **Prevalence.** Reweighted to a 2–10% absent share, `nomem` (panel held out) costs .003–.007; at 30–50% it gains
+  .007–.016. A known prior removes the loss.
+- **EM prior adaptation (Saerens) fails across labs.** On held-out e180 it estimates a .79 absent share against a
+  true .37, giving −.114 RR. Even the true-share correction there (+.0026) is below no correction (+.0111): the
+  evidence's distribution moves between labs, not only the prior.
+- **Predictions.**
+  - `full` +.003 to +.015: held (+.0107).
+  - `nomem` within .004 of `full`: held (.0027).
+  - Oracle +.03 to +.06: held (+.039).
+  - AUC .85–.93: held (.913).
+  - `const` within ±.005: wrong (−.023). The release's insert rule is query-adaptive and was fitted, in sample, on
+    these queries.
+  - The `relative` variant (within-query contrasts only), pre-registered to transfer better: falsified.
+  - The absent count was predicted at about 530: observed 532.
+- **Cost.** 3,134 + 1,718 CPU-s, peak 1.39 GB, no GPU.
+- **Decision.** Do not ship a gate on dev evidence. Read `nomem` on the prospective panels once incumbent W1/c2
+  predictions exist there. Closed: membership-aware gates, contrast-only gates, and EM over the channel prior.
+
+[RESULT](data/tmp/gate_20261120/RESULT.md) · [Run 2](data/tmp/gate_20261120/run2/result.json) ·
+[Adaptation](data/tmp/gate_20261120/run2/adapt.json) · [Run 3](data/tmp/gate_20261120/run3/result.json)
+
+### 2026-11-21 · kaggle: S2o-nbL bundle parity, slot_fill on S2o-nbL, local end-to-end runs · CPU + 4 short GPU slices
+
+**S2o-nbL serve parity.** The overlay `casmi-overlay-s2o-nbl` (built from 1b2afba's patch: `build_assets --overlay
+casmi-overlay-s2o-nbl --base data/kaggle/assets --frozen-w1 data/kaggle/casmi-overlay-v10-guided --s2o
+data/models/ranker_s2o_nbl_omnikin2 --omni 982efda`, 240 MB) serves omni-full's S2o-nbL (04e57c4).
+- Analog features (`scripts/kaggle/nbl_parity.py analogs`, 1b2afba): bit-exact against the served ana_* and omni-full's
+  anb_* on all 1,371,319 readout rows.
+- Ranker (`nbl_parity.py ranker`, `data/tmp/kaggle_20261121/nbl_parity/ranker.json`): the staged overlay's `casmi.rank`
+  scores 400 whole dev queries (199,903 rows) bit-exactly against omni-full's `score_served`, both from the managed
+  boosters and from the overlay's own `data/models/ranker_s2` (fold files byte-identical). 15 s CPU.
+- Red-team of the serve path (subagent, read-only): no train/serve divergence. The kernel corpus `structures.parquet`
+  (sha 48773320…, verified by the assets receipt) is the first 274,194 rows of the library file the training table used,
+  and no analog can reach the 146 appended rows. Both passes of `stage1_evidence` (base and guided pools) call
+  `withhold_own=True`; ana_* and stage 1 are unchanged.
+- Shared semantic gap (identical in training and serving, so not a parity defect): withholding compares the
+  candidate's standard ik14 with the corpus `key`, which is the metric key. 57 of 1,117 self-analog rows (5.1%, 8 of
+  them truths) keep their self-match. Closing it needs a refit; sent to omni-full. The docstring at
+  `kaggle/overlay_s2o/src/casmi/analogs.py:247` calls the key "its ik14"; fix at the next restage.
+
+**slot_fill on S2o-nbL (writer's read, writer ABLATIONS b637844, P27-P30).** place_v3 (`weights_indep.json`
+89f1e233…) as shipped, fed S2o-nbL's served score and release rank: +.0098 [+.0055, +.0142] panel held out. A refit on
+S2o-nbL OOF gives −.0006 [−.0015, +.0002] against as-is. Carrying W1's frozen s and rank (option b) gives .0023 less
+than as-is. Decision: ship place_v3 unchanged; no new writer release.
+
+**Local end-to-end runs** (`data/tmp/kaggle_20261121/e2e/run.sh`: the real `casmi_w1_writer.py` against the staged
+datasets mounted as Kaggle mounts them, fresh tree, `taskset` 4 CPUs, 16 GB cap, a throwaway venv).
+- 22524, S2o overlay, 25 visible molecules (94 spectra): succeeded, 783 s; cgroup memory.peak 11.2 GiB (including page
+  cache); 25 rows, none empty. RR on the 25: .877, equal to the 2026-11-16 T4 commit run's W1 plain (`rr_w1_plain_t4full`) on them (visible
+  molecules are training data, so this checks wiring, not quality). Only wiring defect: the T4 qualification was
+  skipped because 181 `__pycache__` files, written into the staged `casmi-t4-qualification` by a local test at 10:52,
+  failed its release check. They would have shipped and made the qualification skip on Kaggle too. Removed; all four
+  datasets now verify; the harness sets `PYTHONDONTWRITEBYTECODE=1`.
+- 22529: never started (mlq passed no user-bus env to `systemd-run`). 22531 and 22535 (S2o-nbL, 25 molecules): killed at
+  the 15-min limit under host load 120-180 from other projects. The harness also ran the GPU lease at `CPUWeight=idle`,
+  against the brief; fixed for later runs. 22535 got through W1, omni and S2o-nbL's stage 2 (`rank.predict` asserts all
+  184 features present) and died in the writer stage, whose `metric_keys` took 61 s against 4 s in 22524.
+- 22540 (S2o-nbL, 16 molecules covering every path once: `select.py`, 63 spectra): killed at 15 min (W1 stage 1 alone
+  548 s). Pinning the kernel to cores 0-3 with `taskset` starves it when those cores are contested.
+- **22546 (deciding run; S2o-nbL bundle, 16 molecules): succeeded, 614 s.** cgroup memory.peak 13 GiB (including page
+  cache). The harness now caps CPU with `CPUQuota=400%` instead of `taskset`, so the kernel sees 24 CPUs and uses 8
+  workers, not Kaggle's 4, and the peak reads high. Stages: W1 stage 1 326 s; F0 forward/readout 19 s; omni read 85 s
+  (8 of 8,000 rows unscored); S2o-nbL stage 2 done at 122 s of the rerank step; writer stage 139 s (slot_fill: 4,132
+  hypotheses, rows moved in all 16 queries, F0 coverage 1.0, A' .934); 16 rows, none empty; unknown-adduct spectra 0.
+  - RR on the 16 (visible = training data, exact library copies): S2o-nbL final .827, plain .788. S2o (22524) on the
+    12 molecules shared with its 25: final .922, plain .888. The differences come from 5 molecules (m_517c87 1.0 -> .2).
+    Candidate mechanism, not established: every visible spectrum copies a library record, so each truth's own reference
+    is its query's top analog, and S2o-nbL withholds exactly that. Dev C1 has no exact copies (pub C1 −.009). Expect the
+    commit run's visible score to fall below S2o's for this reason; it is not a parity signal.
+  - Qualification skipped again: `arms/omni{128,512}/pack/count.json` no longer matched the receipt. Cause, from the
+    isolated arm runs' strace: the runner (8188e0d) links the pack's files into its panel. The staged count.json
+    predates `evaluate.count`'s basis field (982efda), so the arm recounts and writes count.json and edges.npz
+    (`O_TRUNC`) through the links into the mounted dataset. On Kaggle's read-only input both omni arms would fail.
+    Fix: `kaggle-qualfix` 76d7475 copies those two files into the panel. casmi-t4-qualification is restaged from it
+    (old staging kept as `casmi-t4-qualification.previous-8188e0d`); it verifies, and its only change is the runner.
+    No other arm writes through a link; direct writes into the bundle are only `__pycache__`.
+- 22555 (omni128 arm of the restaged bundle, runner 76d7475, bundle bind-mounted read-only via `unshare -rm`,
+  strace): ran to completion, 76.6 s wall, 4.6 GB memory peak, 3.1 GB reserved VRAM. The only EROFS is `__pycache__`.
+  The recount lands in the panel's own copies: edges.npz is byte-identical to the staged one, and count.json differs
+  only in the added `basis` and in `seconds`. So the fix holds on a read-only mount.
+  - Its gate fails on `mrr25_loss_le_0_005`. fp16 read on the 5090 against the arm's reference
+    (`data/e2s/omni/enveda-s1/scores/omni-kin2_channels.parquet`): labelled mrr25 .7854 vs .7947, delta −.0093
+    (paired se .0056; 6 worse, 0 improved); top1 −.0156; 3 winner changes; score max_abs .24.
+  - gpufast's `parity-preflight.json` shows delta 0 for this arm, but it compares the reference with itself (2 CPU-s,
+    no GPU read), so this is the first real fp16 read checked against this reference.
+  - On 2,215 queries, gpufast's fp16-vs-bf16 gate (`omni-w1-labelled-loss-gate.json`) reads +.0011, so fp16 does not
+    cost RR in general. The 128-query panel's 6-0 split is the open question: reference made at another omni commit,
+    or a real fp16 effect on this panel. Not established; handed to gpufast.
+  - The qualification is a report and non-fatal to the submission, and its gates are meant for a T4.
+- omni-full's answer on the ik14 vs metric-key gap: ship S2o-nbL as fit. 49 rival rows plus 8 truths keep their
+  self-match, out of 1.37M rows, and for the truths that helps C1. The docstring and the serve-spec wording are fixed
+  upstream, in the commit after dda7696; behaviour is unchanged. The semantic fix (metric_key(candidate) vs key) comes
+  with the next refit, S2o-nbL + C2Q if it passes its decision rule, together with a fresh hand-off and new parity.
+  Our overlay's copy of the docstring picks up the new wording at the next restage.
+- Serving check for writer's read A, on the staged bundles:
+  - The overlay's `casmi.submit` hands `top_answers` the score above_shortlist(stage 1, top, S2o-nbL booster mean).
+    It applies no critic fusion, since the overlay has no `data/models/critic.pt`, and no 2q.
+  - `w1.py` passes that score to the stage as `--ranked`, together with the four FLAGS columns, and the stage fuses 2q
+    itself.
+  - 22546's ranked.parquet has all four FLAGS columns (253,660 rows).
+  - So the kernel serves read A as writer specified, with no code change.
+
+### 2026-11-21 · kaggle: the floor probe, registered before submission · one Kaggle submission (lead-approved)
+
+**Built.** A new version of `casmi-writer-c2-insert-probes`, staged from `.worktrees/kaggle-floor` at 8dae0ac with
+`build_assets --writer ... --frozen-writer data/kaggle/casmi-writer-c2-insert --commit-queries 40`. Only `w1.py`
+(with `floored`) and the receipt differ from the version the earlier probes used. The probe dataset is
+`casmi-probe-floored`. The kernel, `data/tmp/kaggle_20261121/kernel-probe-floored` (marvintmb/casmi-w1-writer-probe-floored),
+has the same code as the rows_not_pubchem probe kernel. Probe tests pass (12).
+- Locally, on the converted visible test, the mask keeps 14 of 400 queries (.1%: 19; 1%: 9) and 1 of the commit run's
+  40 molecules. Expected commit log: "probe floored: 1 of 40 queries answered".
+
+**Registered prediction** (the posterior from the two reads, table above): .097 [.028, .189] at phi_floor 0, .197
+[.124, .282] at .25, .494 at 1. Point prediction .10, i.e. no added floor. Below .12 means phi_floor ≲ .1; above .30
+means phi_floor ≳ .4.
+
+**Map to omni-scale's m1-aug mixture.** Assume a board of W1-pub and W1-np in proportion w : 1−w, with no added
+floor. Then score ≈ d × (.0497 + .2121w), with d ≈ .77 for board difficulty, so w ≈ (score − .038)/.163. omni-scale's
+phi is .417w + .073(1−w). For example, a score of .10 gives w .38 and phi .20; .15 gives .68 and .31; .20 gives 1.0
+and .41. With an e180 share e, scale the score by 1/(1−e) first. A score above about .21 needs a floor beyond W1-pub's.
+- Uploaded 2026-11-21 ~21:10 UTC: a new version of casmi-writer-c2-insert-probes and a new dataset,
+  casmi-probe-floored. The first version also carried a stray `__pycache__/w1.cpython-312.pyc`, written by my local
+  import of the staged `w1.py`, and would have failed the kernel's `verify`. It was replaced at once by a clean version
+  (247 files on Kaggle, equal to the staged set). Kernel marvintmb/casmi-w1-writer-probe-floored v1 pushed; commit run
+  queued.
+
+### 2026-11-21 · kaggle: channel-transfer probes, design and power (lead's request) · CPU only, nothing submitted
+
+`scripts/kaggle/ablation_power.py` pairs rival-ranker's stage-2 refits without one feature group (`w1_drop`, per-query
+on the 2,750 eval queries) against the served boosters, using `lb_power`'s paired model. Outputs are in
+`data/tmp/kaggle_20261121/ablation_power/`.
+
+| arm (vs .510 stage 2) | pub Δ | np Δ | native-judge Δ | board SD (pub/np) | registered board D |
+|---|---|---|---|---|---|
+| no_lit (popularity, membership kept) | −.013 | −.025 | −.003 | .013/.014 | −.006 [−.033, +.019] |
+| no_ana (analog features; library kept) | −.002 | −.032 | +.016 | .017/.020 | −.004 [−.040, +.030] |
+| no_ana gated by library sim < .6 | −.004 | −.014 | +.020 | .013/.015 | (not proposed) |
+| no_member (control) | +.001 | +.007 | +.005 | .006/.008 | (not proposed) |
+| no c2 + inserts (= W1) | −.053 | −.065 | −.037 | .018/.016 | board already read: −.026 |
+| no inserts (= .498) | −.012 | −.001 | −.006 | .009/.003 | board already read: −.012 |
+
+- The runtime C1 rule (best candidate library similarity ≥ τ) is weak: at τ .6, recall .75, precision .13, firing on
+  37% of queries.
+- Decision rule: removing the channel at D ≥ +.02 drops it; |D| < .02 is inconclusive; D ≤ −.02 means it transfers.
+  One-sided MDE80 is .03-.05, so only a strong disagreement with offline is decisive.
+
+**By stratum (lead's rule d119b47; `strata.csv`).** Eval Δ against .510's stage 2, 90% interval. The truth's NP
+membership comes from its row in the frozen eval lists: not_member n = 1,553, np_member n = 1,058, and 139 truths on
+no list. The reads are rival-ranker's per-ik14-row expected RR, neither best-of-spellings nor one-representative. No
+NP-series QTOF read exists for these refits.
+
+| arm | pub member | pub non-member | np member | np non-member | e180 (non-member) |
+|---|---|---|---|---|---|
+| no_lit | −.025 [−.034, −.016] | +.005 [−.005, +.014] | −.041 [−.060, −.023] | +.002 [−.028, +.032] | −.018 [−.025, −.010] |
+| no_ana | +.013 [+.002, +.023] | −.028 [−.043, −.013] | +.014 [−.010, +.039] | −.105 [−.153, −.058] | −.005 [−.013, +.004] |
+| no_member | +.001 [−.003, +.005] | +.001 [−.004, +.006] | −.000 [−.012, +.012] | +.018 [+.002, +.033] | +.000 |
+| no c2 + inserts | −.019 | −.123 | −.044 | −.098 | −.163 |
+| no inserts | +.002 | −.040 | .000 | −.002 | −.142 |
+
+- Analog features help non-member truths and cost NP-member truths. Popularity helps member truths and does nothing
+  for non-members. So each of the two board reads (a) and (b) nets two opposite strata, weighted by the board's
+  member share, which np_head .390 puts high.
+- On a member-heavy board, (a) is expected to read near zero or positive, and (b) negative.
+
+### 2026-11-21 · kaggle: the S2o-nbL bundle on Kaggle (lead's approval 1), and the self-analog precondition · uploads + one commit run
+
+- Uploaded private, as staged and verified: casmi-overlay-s2o-nbl (506 files, 1 parquet), casmi-writer-c2-slotfill
+  (316), casmi-t4-qualification (1,343, 13 parquet), with `--keep-tabular`. All three are ready. The Kaggle listing
+  counts match the staged trees, with no `__pycache__`. casmi-assets is still present (v2 of 2026-10-02, the copy .510
+  ran on; its DB differs in bytes, not rows, from the local snapshot the end-to-end runs used; see above).
+- casmi-w1-writer v5 pushed 21:29 UTC from f554baf `kaggle/writer` (four datasets plus the competition, T4, internet
+  off, private). The commit run answers all 400 visible molecules and runs qualification.
+- Self-analog precondition (`scripts/kaggle/self_analog.py`; `search_analogs` with no exclusion on the local run's
+  corpus analog index, over the converted visible 400): every molecule's own reference is among its analogs at
+  similarity 1.0. It is the strict top for 394 of 400. The other 6 tie at 1.0 with another structure (own rank 2–4
+  by ordinal tie-break). m_517c87: own reference top, 1.0. So S2o-nbL's withholding removes a perfect self-match
+  from every visible query. That is the precondition for the drop the end-to-end run saw, not yet the explanation
+  for any score: that needs the commit run's per-molecule RR against S2o's.
+
+### 2026-11-21 · kaggle: pre-registered public-board prediction for casmi-w1-writer v5 (S2o-nbL bundle), against .510 · CPU only, written before the commit run's score is visible
+
+`scripts/kaggle/prereg_bundle.py`; outputs `data/tmp/kaggle_20261121/prereg_bundle/` (`prereg.json`, `parts.csv`,
+`cells.csv`). Written 21:35 UTC on 2026-11-21. The v5 commit run was still queued; nothing scored.
+
+**Prediction: public .516, 90% interval .49–.55** (Δ against .510: +.006 [−.02, +.04]). The board's paired SD
+for this change is .017 (30% of queries touched), so one submission resolves about ±.027. The expected gain sits
+inside that noise, as with e180n_fac. Falsifiers: below .49 (the change hurts on the hidden population) or above .55.
+Inside the interval, one submission does not discriminate.
+
+**Method** (as in PREREG_e180n_fac, with the current calibration). Offline paired per-query deltas against the exact
+.510 replay, read per pool and at the hidden population's posterior mix (e180 .14, pub .43, np .43; np_head
+posterior, pub/np split is its prior). These are anchored on the observed .510 through `lb_power`'s transfer fit:
+public = k × offline, with k = .23 ± .16 for near-incumbent arms and .72 ± .10 over all 23 arms. That fit replaced
+the judge bases, which mis-ranked A3 against W1. The interval draws the offline query SE, the guard correction's
+uncertainty, k, the board's paired noise over 133 draws, and .002 run-to-run jitter. The point is the median of the
+four bases below.
+
+**Components** (bench v3 dev, 2,750 queries; writer's rebuild `s2o_slotfill/per_query.parquet`). Its W1 release is
+identical to the .510 replay on every query.
+1. S2o-nbL against stage 2 + 2q (the stage-2 swap, in released lists with .510's INSERT rule):
+   - pools: pub +.012, np +.038, e180 +.019;
+   - eval-uniform +.017, posterior mix +.024.
+   - omni-full's model-level reads at their board mix (stand-in, C3 .198) are smaller: S2o-lm − stage2_q +.007
+     [−.001, +.015], S2o-nbL − S2o-lm +.003 [−.003, +.008]. Their sum, about +.010, was never paired directly.
+   - The gap between the two (+.007 to +.014) is not explained. Candidates: stage2_q is omni-full's refit, not W1's
+     frozen boosters; shortlist RR against released top 25; inserts and metric-key dedup. Both are carried as bases.
+2. slot_fill place_v3 on S2o-nbL (read A, panel held out) against the S2o-nbL release:
+   - pools: pub +.001, np −.000, e180 +.026;
+   - eval-uniform +.0098 (writer's number), posterior mix +.004.
+   - It acts almost only on e180 C3 (+.055) and pub C3 (+.002).
+3. Unguarded-overstatement correction: −.0047 [−.0093, −.0009] (omni-full, guarded minus shipped S2o-nbL, board mix),
+   added as a shift.
+- Total offline: posterior mix +.028, then +.023 after the guard (query SE .0055).
+
+| basis | offline Δ | k | public Δ | predicted public |
+|---|---|---|---|---|
+| release harness, near-incumbent k | +.023 | .23 | +.005 [−.023, +.034] | .515 [.487, .544] |
+| release harness, all-arm k | +.023 | .72 | +.017 [−.012, +.045] | .527 [.498, .555] |
+| omni-full components (+.010 + .004 − .005) | +.009 | .23 | +.002 | .512 |
+| omni-full components | +.009 | .72 | +.007 | .517 |
+
+Median of the four: .516. The pooled draws over the release-harness bases give .521 [.491, .551]. The interval
+.49–.55 covers both.
+
+**By stratum** (total Δ, 90% query intervals; truth NP-database membership from the frozen eval lists; release RR,
+neither best-of-spellings nor one-representative):
+
+| pool | member | non-member |
+|---|---|---|
+| pub | +.004 [−.006, +.014] (905) | +.031 [+.013, +.048] (505) |
+| np | +.031 [+.006, +.055] (153) | +.048 [+.016, +.080] (96) |
+| e180 | — | +.047 [+.036, +.058] (952; swap +.020, slot_fill +.027) |
+
+- Cells: pub C1 −.033 (the stage-2 swap: withholding costs library C1), pub C2 +.010, pub C3 +.027; np C1 +.031,
+  np C2 +.030, np C3 +.048; e180 C2 +.030, e180 C3 +.062.
+- Reading: the gain is on non-member and NP truths and on e180-like absent truths. Pub member truths, which a
+  member-heavy board weights most (np_head .390), move only +.004. That is why the near-incumbent transfer is the
+  more likely of the two, and why the point sits low in the interval.
+- The visible rehearsal score of the commit run says nothing here: every visible molecule's own reference is its
+  top analog (above), and S2o-nbL withholds it.
+
+### 2026-11-21 · kaggle: c2 transfers on this board (the incumbent chain read as a paired ablation) · no Kaggle action
+
+The lead declined the no_lit and no_ana probes (both expected |D| ≤ .006 with 90% intervals near ±.035, each costing
+a slot and about 7 T4-hours). The only revisit condition is the bundle landing below .510; the probe then would be one
+no_ana run on the new stack. The (c) arm needs no submission because the board already holds it. The incumbent
+chain W1 → +c2 fusion (weight 2) → +c2 inserts was submitted as 56972319 .484 → 58492694 .498 → 58583159 .510. Offline
+reads come from `ablation_power.py` (`arms.csv`), as .510 minus the arm, against the exact .510 replay.
+
+| step | board Δ | offline Δ: pub / np / e180 | eval-uniform | posterior mix (e180 .14, pub .43, np .43) | k at pub / posterior / eval-uniform | board SD of the step |
+|---|---|---|---|---|---|---|
+| c2 fusion + inserts (W1 → .510) | +.026 | +.053 / +.065 / +.156 | +.091 | +.072 | .49 / .36 / .28 | .018 (pub) – .023 |
+| inserts alone (.498 → .510) | +.012 | +.012 / +.001 / +.135 | +.056 | +.024 | 1.0 / .49 / .21 | .009 (pub) – .018 |
+| fusion alone (.484 → .498) | +.014 | +.041 / +.064 / +.020 | +.035 | +.048 | .34 / .29 / .40 | — |
+
+- **Result: c2 transfers on this board.** Both steps moved the public score in the offline direction, and together
+  they move +.026. As a transfer factor this is k ≈ .3–.5 depending on the mix the offline read is weighted to (k ≈ .5
+  at pub). That sits between `lb_power`'s near-incumbent k (.23 ± .16) and its all-arm k (.72).
+- Each step is one board draw, with paired SD .009–.023, so k's own uncertainty is wide (about ±.25 on the combined
+  step). What is settled is the sign and rough size: c2 is not a dev-only gain. Lines should stop treating its
+  transfer as open.
+- The insert step reads k ≈ 1 against pub but ≈ .2 against eval-uniform: its offline gain is almost all e180 C3, which
+  the board carries at about .14. So the board's response to inserts is consistent with a small e180-like share, not
+  with inserts helping pub truths.
+- Use in predictions: c2-family changes at k ≈ .3–.5; other near-incumbent changes at k = .23 ± .16.
+
+**Addendum to the v5 pre-registration** (added 21:37 UTC, before any v5 score exists; the registered point and interval
+are unchanged). Through c2's k (.36 posterior, .49 pub), the release-harness offline +.023 gives +.008 to +.011,
+public .518–.521. With those two bases added, the median of six is .5175. It is inside the registered .49–.55 and
+does not move the registered point of .516.
+
+### 2026-11-21 · kaggle: the omni128 fp16 gate miss is a stale bf16 reference (omni2's arbiter); qualification restaged with an fp32 reference · CPU only, nothing uploaded
+
+- omni2 (mlq 22577): the omni128 reference in casmi-t4-qualification is byte-identical to
+  `data/e2s/omni/enveda-s1/scores/omni-kin2_channels.parquet` (sha 0c834f15…). That is an 11-20 17:41 read from
+  before b598b23, when table reads were hard-coded bf16.
+- MRR@25 on the 128 queries:
+
+  | read | MRR@25 |
+  |---|---|
+  | current-code fp32 | .7854 |
+  | 982efda fp16 T4 read | .7854 (identical RR on all 128 queries) |
+  | omni2's fp16 | .7854–.7858 |
+  | bf16 today | .7881 |
+  | bf16 reference | .7947 |
+
+  - Two bf16 reads differ by .0066 between themselves. bf16 is about 9× further from fp32 than fp16.
+  - So the −.0093 in 22555 is bf16 rounding on near-ties (q85, q111). It is not a serving regression, and a .005 gate
+    can only pass against an fp16 or fp32 reference.
+- Restaged locally (`build_assets.py --qualification`, runner 76d7475, bench 2d4fa1f, same pins). The spec is
+  `data/tmp/kaggle_20261121/qual-fp32/spec.json`, with one line changed: omni128's reference is omni2's
+  `omni-kin2-fp32now_channels.parquet` (sha b9e0dcb9…; same rows, columns and schema).
+  - The uploaded staging is preserved as `casmi-t4-qualification.previous-a36d808e…`. The diff against it is the
+    reference, the receipts, and omni128's `pack/count.json`.
+  - That count.json is a link source omni2's arbiter recounted at 20:38 UTC. It gained the count basis field;
+    `edges.npz` is byte-identical.
+  - The restage passed the runner's preflight. It has no `__pycache__`, and 1,343 files plus its metadata.
+- Not uploaded. The v5 commit run uses the uploaded copy, so its omni128 gate is expected to miss the same way. It
+  will be rescored offline against the fp32 reference from the run's T4 scores. The next approved upload carries the
+  fixed reference.
+- Follow-up (omni2, lead-accepted): the restage now points at the canonical
+  `data/e2s/omni/enveda-s1/scores/omni-kin2-fp32now_channels.parquet` (same sha b9e0dcb9…; only the provenance
+  changed).
+- `stage_qualification` refuses the fault that let this gate go unexercised:
+  - an omni arm's reference must declare its precision (float32/fp32/float16/fp16) in the read receipt beside it;
+  - no two arms may share one reference read.
+  - Checked: the old reference (no precision field) is refused; the fp32 read and omni512's fp16 reference pass.
+  - f0's and inverse's gates are absolute-error envelopes built from bf16 replays, so their references are exempt.
+
+### 2026-11-21 · kaggle: the stage-2 swap's two reads paired directly (lead's request) · CPU only
+
+The question: why kaggle's release-harness read (S2o-nbL − W1 stage 2, posterior mix +.024) is larger than
+omni-full's model-level read (about +.010).
+- Method: `scripts/kaggle/swap_split.py`, run from the omni-full worktree against its `readout`/`regime` and `casmi.bench
+  query_rr`. Same 2,749 bench v3 dev queries; qid 910 is dropped because Astra's matrix lacks its issued weight-2 list.
+  Outputs: `data/tmp/kaggle_20261121/swap_split/` (`split.csv`, `cells.csv`, `per_query.parquet`, `checks.json`).
+- Factors, one at a time:
+
+| factor | omni-full class mix (C1 .22 / C2 .55 / C3 .19) | eval-uniform | posterior pool mix | pub / np / e180 |
+|---|---|---|---|---|
+| omni-full's read: shortlist, readout OOF | +.0080 | +.0149 | +.0179 | +.011 / +.025 / +.018 |
+| 1. model: W1's boosters against stage2_q | 0 by identity | | | |
+| 2. mix: class mix to posterior | | | +.0099 | |
+| 3. fit: shipped-recipe OOF against readout OOF | +.0014 | +.0014 | +.0055 | .000 / +.013 / +.001 |
+| 4. measure: shortlist against released top 25 (no inserts) | .0000 | .0000 | .0000 | exactly 0 on every query |
+| 5. inserts: interaction with the swap | +.0011 | +.0004 | +.0005 | |
+| kaggle's read: released with inserts, shipped OOF | +.0105 | +.0167 | +.0239 | +.012 / +.038 / +.019 |
+
+- Model factor: bench's `stage2_q` is `weight2_score` from the same eval lists that .510 issues from, and bench's
+  `release` RR equals the .510 replay on every query. omni-full's stage2_q is W1's stage 2 + 2q, not a refit.
+- Measure factor: on the same score, writer's released list without inserts gives exactly the shortlist RR, for W1
+  and for S2o-nbL alike.
+- Fit factor: two OOF fits of the same S2o-nbL recipe. omni-full's readout arm (`readout.oof_scores`) and the shipped
+  recipe's (`ship/parity_nbl_dev.parquet`, which writer reads) correlate .996 per row, max |Δ| 1.13. They rank the
+  truth differently in 211 queries. The net is almost all np (26 queries, np C2/C3) and is fit noise: column order
+  and bagging fractions of .8, omni-full's red-team caveat.
+- Chain against direct: S2o-lm − stage2_q (+.0065) plus S2o-nbL − S2o-lm (+.0015) equals the direct +.0080 at class
+  mix (additive per query). omni-full's quoted +.007 and +.003 were reads at the stand-in mix.
+
+**Which base is right.** Neither has a measurement bias. Both are the same quantity under different population
+weights and different fits.
+- The mix difference is a population assumption: the posterior's pub/np split is its prior. On pub alone the swap is
+  +.011 under both fits; on np it is +.025 to +.037.
+- The fit difference is noise between two OOF fits. Their average at the posterior mix is +.021 (+.0005 for inserts),
+  and about +.009 at class mix.
+- For the registration: with the guard (−.005) the posterior offline is about +.016, and through k = .23–.49 that is
+  +.004 to +.008, public .514–.518. The registered .516 [.49, .55] stands. The release-harness base (+.023 after the
+  guard) carries about +.0025 of np fit noise on top of that.
+
+### 2026-11-21 · kaggle: the metric-key self-match fix ported into the S2o-nbL overlay; staged parity and serve cost (lead 80b7508d via omni-full) · CPU only, nothing uploaded
+
+**Port.** omni-full 17e8d11 + d1242f5 + d343f66 in `kaggle/overlay_s2o`. The overlay's `casmi/chem.py` is new: the
+frozen v10-guided chem.py (pinned in `base.json`), plus `own_key` (stereo removed, tautomer-canonicalised, InChIKey
+first block: training's metric key) and omni-full's `heavy_composition` / `heavy_skeleton`, verbatim. In
+`casmi/analogs.py`, `own_keys` narrows each query's rows to those that share a heavy-atom composition, then a
+skeleton, with one of the query's analogs, and keys only the survivors. Withholding compares those keys with the
+corpus `key`. The frozen `metric_key`, which keeps stereo, is untouched, so release keys do not change. The corpus
+and library `key` columns equal `own_key` on 3,000 of 3,000 sampled structures each, and corpus SMILES carry no stereo.
+- Staged locally as `data/kaggle/casmi-overlay-s2o-nbl-mk`: `build_assets --overlay ... --s2o
+  data/models/ranker_s2o_nbl_mk_omnikin2 --omni 982efda`. These are omni-full's release-fit boosters of S2o-nbL-mk
+  (6c77cb7). The only differences from `casmi-overlay-s2o-nbl` are the two patched files, the boosters and the
+  receipts. 240 MB.
+
+**Expected:** bit-exact, since this is a port and the check is on the same rows.
+
+**Staged parity** (`scripts/kaggle/nbl_parity.py`, `data/tmp/kaggle_20261121/nbl_parity/`):
+- `analogs_mk` runs the staged overlay's source, copied out, in a child process with fresh caches, on all 1,371,319
+  rows of W1's guided dev shortlist (`data/eval_v2g/...`; the first try read `eval_v2`'s unguided shortlist and
+  failed the alignment assert).
+  - anb_* equal omni-full's `anb_mk.parquet` on every row: 0 rows differ, with no null disagreements.
+  - ana_* equal the frozen served values on every row.
+  - 1,341 rows change ana_max under withholding, against 1,031 for the ik14 version.
+- `ranker --release nbl_mk`: 400 whole dev queries (199,903 rows) give bit-exact `score_served`
+  (`parity_nbl_mk_dev.parquet`). That holds for both the managed boosters and the overlay's own `ranker_s2`.
+
+**Serve cost** of `own_keys`, the only new work. The ik14 version compared keys that were already in the table.
+4 local workers:
+
+| rows | composition (unique SMILES, s) | skeleton (unique, s) | keys (structures, s) | wall | parent RSS |
+|---|---|---|---|---|---|
+| dev shortlist, 2,749 queries, 1.37M rows | 1.30M, 19.6 | 414k, 28.9 | 19,982, 127.5 | 187 s | .82 GiB |
+| full dev pool, 400 random queries (kernel scale), 6.38M rows | 6.03M, 92.4 | 1.56M, 121.5 | 9,970, 66.7 | 287 s | 3.95 GiB |
+
+- The kernel withholds over the whole stage-1 pool (about 15k rows per query). The guided pass covers only the new
+  rows (`ranker_scores`: `stage1_evidence(new, ...)`, about 5% more). So the 400-query hidden rerun costs about
+  300 s on 4 local cores.
+- On Kaggle's 4 vCPUs, assuming they are 1.5–2.5× slower (not measured), that is about 7–12 min.
+- Parent RSS is the harness's whole process, including the 6.4M-row frame the kernel already holds. The increment of
+  `own_keys` was not isolated.
+- On the dev pool the key step costs about 25 CPU-ms a structure. Composition and skeleton are RDKit parses of every
+  pool SMILES, the same parse that `fps.rows` already does. Folding them into that pass, or prefiltering on the
+  pool's `formula` column, would cut most of the 214 s. The formula prefilter is not exact unless formula and SMILES
+  agree on every row, so neither was done.
+- The S2o-nbL-mk boosters cost the same as S2o-nbL's (184 features, 5 folds).
+
+### 2026-11-21 · kaggle: own_keys made cheaper (lead's make-fast request); overlay restaged, still not uploaded · CPU only
+
+**Lead's decision (67e3614c).** Don't upload S2o-nbL-mk on its own: it is score-neutral and costs serve time. Keep
+the overlay staged. It ships with ranker's winning stage-2 recipe, refit on the mk analog features, in one upload.
+First, cut the filters' cost.
+
+**Why the literal fold doesn't fit.** `fps.rows` parses only fingerprint-cache misses, in the cache's workers, which
+return CSR bit arrays. It has no channel for a composition string. Microbenchmark on 20k pool SMILES:
+- unsanitised parse 38 µs; composition 57 µs;
+- skeleton 303–336 µs: rebuild 164 µs, of which about 125 µs is per-atom Python, plus canonical SMILES 58 µs.
+Rebuilding the skeleton graph from scratch saves 7%. RDKit's C++ `MolHash` ElementGraph (H removed, metals routed to
+`heavy_skeleton`) is 1.7× faster but splits 34 of 19,938 skeleton groups, so it is not a valid filter.
+
+**Change.** In `casmi.chem.heavy_composition_rings`, the composition is read from the SMILES text by a tokenizer.
+- Any text outside the subset it reads goes to `heavy_composition`.
+- With it comes the skeleton's ring count. The chain and branch bonds of a SMILES span its components, so ring-closure
+  labels / 2 = E − V + C of the heavy graph, a property of the graph, not the spelling.
+- The ring count is unknown, and matches anything, when the text holds an explicit H, a metal or a dummy. The skeleton
+  removes or cuts those.
+- `own_keys` narrows rows by (query, composition, ring count where both are known), then by skeleton, then keys.
+  This is a necessary condition only, so keys are unchanged.
+
+**Expected.** Byte-identical keys, and about 45% less time (projected from a 1-core tokenizer run: 1.55M → 0.84M
+skeleton inputs, composition 92 s → about 24 s).
+
+**Results** (`scripts/kaggle/own_keys_check.py`; full dev pools of 400 random queries, 6,383,809 rows, 4 workers):
+- Keys are byte-identical to 1c43269's on every row (10,090 keyed).
+- Wall time, back to back on the same host: 304.5 s → 210.6 s (−31%). The host's load average was 120–137 on 24
+  cores, so the absolute figures are inflated: the old version took 287 s earlier.
+  - New stages: tokenize 37 s, skeleton 85 s (851k structures), keys about 80 s (10k structures), joins and
+    frames about 8 s.
+  - The cut is smaller than projected because the key step does not shrink. It is now the largest part.
+- Tokenizer composition equals RDKit's on all 6,291,468 unique pool and corpus structures.
+  - It never gives a composition where RDKit cannot parse.
+  - 13 structures have an unknown ring count.
+- Ring count is a single value within each of 9,022 multi-member skeleton groups (500k-structure sample).
+- Restaged `casmi-overlay-s2o-nbl-mk`: `analogs_mk` gives 0 rows differing from `anb_mk.parquet` and frozen ana_* equal
+  on all 1,371,319 rows. `ranker --release nbl_mk` is bit-exact on 199,903 rows.
+
+**Serve cost now.** About 210 s on 4 loaded local cores, likely less on a quiet host. That is roughly 5–9 min on
+Kaggle under the same unmeasured 1.5–2.5× vCPU assumption, against 7–12 min before. The key step (about 25 ms a
+structure, tautomer canonicalisation) is the floor of this design. Only a stronger exact prefilter before the
+skeleton, or a cheaper skeleton, would go further.
+
 ## 2026-11-20: libmatch, a listwise reference reader for C1 and its controls (agent libmatch; branch `libmatch`; code `src/casmi/libmatch/`; design `data/tmp/libmatch_20261120/DESIGN.md`; scratch `data/tmp/libmatch_20261120/`)
 
 Status: completed (reader v1, one seed). Predictions below were written before any reader or control read.
@@ -27708,6 +29212,35 @@ All published tables passed signature verification. The prior2
 unit suite passed 10 tests.
 [Builder](scripts/prior2/fuse.py) ·
 [Fit and per-stratum receipt](data/tmp/prior2_20261121/fusion-v2/result.json).
+
+### 2026-11-21 · kaggle: own_keys spreads its keys over every worker (speed is every line's job, AGENTS.md 86d65d55) · CPU only
+
+**Profile** (the parity gate `nbl_parity.py analogs_mk`, 1.37M dev rows, 6 workers, fresh caches): 231 s in all.
+`own_keys` took 173 s, `fps.rows` 39 s, the analog fingerprints 10 s and the features 8.5 s.
+
+**The gap:** `_tag` cut every stage into fixed 10,000-structure chunks.
+- At about 25 ms a structure, the dev shortlist's 20k structures to key made 2 tasks, so 2 of 6 workers ran.
+- The kernel's 400-query pool has 10,090 keyed structures, also 2 tasks: one ran 10,000 and the other 90. So one
+  worker did essentially all the tautomer canonicalisation, about 250 s, against an analytic 63 s on 4 cores.
+
+**Fix:** `_map` sizes chunks at min(10,000, ⌈n / (8 · workers)⌉), with at least eight per worker. The
+short, costly key list now spreads over every worker. The cheap stages keep 10k chunks.
+
+**Result** (back to back, same host, load 93–136 on 24 cores):
+- Kernel scale, 400 queries, 6.38M rows, 4 workers: 220.0 s → 150.0 s. Keys are byte-identical on every row.
+- Against the port as first committed (1c43269, 304.5 s), that is −51%.
+- The gate (`analogs_mk`, 6 workers): 240.8 s → 147.0 s. anb_* are still 0 rows off `anb_mk.parquet`, and the ranker is
+  still bit-exact.
+- The kernel-scale minimum for this design is about 150 s on 4 cores: keys about 63 s, skeletons about 64 s,
+  tokenizing about 24 s. The next lever is a stronger exact prefilter before the skeleton, for example a heavy-degree
+  multiset read from the SMILES text.
+
+**Also merged main into kaggle** (904161e7):
+- `src/casmi/chem.py` keeps writer's `skeleton_key` and main's `heavy_*` / `MetricKeys`; `ABLATIONS.md` keeps both
+  sides.
+- `tests/test_kaggle_assets.py`: 9cadebe's precision guard had broken the qualification fixture, which has no receipt.
+  The fixture now carries fp32 receipts, and the test checks the guard's three refusals (fd979269).
+- 215 chem, kaggle, analogs and serve tests pass.
 
 ## 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 
