@@ -5,19 +5,23 @@
 
 Why: about fifteen lines share this host, and each judging the load for itself oversubscribed its memory until the
 desktop froze (2026-11-21: agents.slice fully stalled on memory for 60% of five minutes, with swap in use). So a job declares its
-peak memory and threads, and waits until the casmi budget has room for both, oldest waiter first. Then it runs
+peak memory and threads, and waits until the casmi budget has room for both. The oldest waiter starts first; a
+younger one that fits starts beside it (backfill) while the oldest doesn't fit, until the oldest has waited 20
+minutes (`casmi_admission.STARVE_S`), after which nothing overtakes it. A job declaring at most 2 threads, 4 GB and
+`--minutes 5` may start at once in the small-job lane, 2 threads and 4 GB of the budget held for tests and short
+builds that unblock other work; an overrun of its minutes is reported, not killed. Then it runs
 in `agents-casmi.slice` (`~/.config/systemd/user/agents-casmi.slice`, a kernel cap on the project as a whole) as
 its own scope, capped at the declared memory with no swap, at nice 19 and idle IO. At exit it prints its peak anon
 memory (the job's own) and its peak with page cache (what the cap counts; cache is reclaimed before a kill) beside
 the declaration. A declaration far above the peak wastes the budget; a peak at the cap is a kill.
 
-Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 24; the slice's 16-core quota is what bounds CPU, so threads only guard against oversubscribing it badly), shared through a ledger in
-$XDG_RUNTIME_DIR. A job is also held while MemAvailable would drop below CASMI_DESKTOP_RESERVE (GB, default 10) after
-its admission. GPU work goes through mlq, not this. Stdlib only, so it starts in milliseconds.
+Budget: CASMI_CPU_MEM_BUDGET (GB, default 18) and CASMI_CPU_THREAD_BUDGET (default 24; the slice's 16-core quota is
+what bounds CPU, so threads only guard against oversubscribing it badly), shared through a ledger in $XDG_RUNTIME_DIR
+(`casmi_admission`, the one gpuscope uses for GPU jobs). A job is also held while MemAvailable would drop below
+CASMI_DESKTOP_RESERVE (GB, default 10) after its admission. GPU work goes through mlq, not this. Stdlib only, so it
+starts in milliseconds.
 """
 import argparse
-import fcntl
-import json
 import os
 import re
 import secrets
@@ -27,8 +31,11 @@ import threading
 import time
 from pathlib import Path
 
-RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "casmi-cpujob"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
+import casmi_admission as admission  # noqa: E402
+
 SLICE = "agents-casmi.slice"
+LANE_THREADS, LANE_MEM, LANE_MINUTES = 2, 4.0, 5.0  # the small-job lane: a reserve of the budget, and who may use it
 POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
              "POLARS_MAX_THREADS", "RAYON_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS")
 
@@ -40,16 +47,6 @@ def gib(text: str) -> float:
     return float(m[1]) / (1024 if m[2] in "Mm" and m[2] else 1)
 
 
-def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
 def available_gib() -> float:
     for line in open("/proc/meminfo"):
         if line.startswith("MemAvailable:"):
@@ -57,62 +54,47 @@ def available_gib() -> float:
     return 0.0
 
 
-class Ledger:
-    """Running jobs and waiters (FIFO by ticket), in one JSON file under an exclusive lock."""
-
-    def __init__(self) -> None:
-        RUN.mkdir(mode=0o700, exist_ok=True)
-        self.path = RUN / "ledger.json"
-        self.lock = open(RUN / "ledger.lock", "a")
-
-    def __enter__(self) -> dict:
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
-        try:
-            state = json.loads(self.path.read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            state = {"next": 0, "running": {}, "waiting": {}}
-        for k in ("running", "waiting"):
-            state[k] = {t: j for t, j in state[k].items() if alive(j["pid"])}
-        self.state = state
-        return state
-
-    def __exit__(self, *exc) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state))
-        tmp.replace(self.path)
-        fcntl.flock(self.lock, fcntl.LOCK_UN)
+def lane_eligible(job: dict) -> bool:
+    return (job.get("minutes") is not None and job["minutes"] <= LANE_MINUTES and job["threads"] <= LANE_THREADS
+            and job["mem"] <= LANE_MEM)
 
 
-def admit(job: dict, mem_budget: float, thread_budget: int, reserve: float) -> str:
-    ledger = Ledger()
-    with ledger as s:
-        ticket = f"{s['next']:09d}"
-        s["next"] += 1
-        s["waiting"][ticket] = job
-    said = False
-    while True:
-        with ledger as s:
-            head = min(s["waiting"]) if s["waiting"] else ticket
-            mem = sum(j["mem"] for j in s["running"].values())
-            threads = sum(j["threads"] for j in s["running"].values())
-            fits = (mem + job["mem"] <= mem_budget and threads + job["threads"] <= thread_budget
-                    and available_gib() - job["mem"] >= reserve)
-            alone = not s["running"]  # a job bigger than the budget still runs, alone
-            if head == ticket and (fits or (alone and available_gib() - job["mem"] >= reserve)):
-                s["running"][ticket] = s["waiting"].pop(ticket)
-                return ticket
-            if not said:
-                print(f"cpujob: {job['name']} waits (casmi running {mem:.1f}/{mem_budget:g} GB, {threads}/{thread_budget} "
-                      f"threads, {len(s['waiting']) - 1} ahead or beside, MemAvailable {available_gib():.1f} GB)",
-                      file=sys.stderr, flush=True)
-                said = True
-        time.sleep(3)
+def place(job: dict, running: list[dict], mem_budget: float, thread_budget: int, headroom: float) -> str | None:
+    """The pool `job` fits in now beside `running`, or None. `headroom` is MemAvailable less the desktop reserve. The
+    lane holds LANE_THREADS and LANE_MEM of the budget for small short jobs; the main pool has the rest, and a job
+    bigger than it still runs, alone in it."""
+    if job["mem"] > headroom:
+        return None
+    lane = [j for j in running if j.get("pool") == admission.LANE]
+    if (lane_eligible(job) and sum(j["mem"] for j in lane) + job["mem"] <= LANE_MEM
+            and sum(j["threads"] for j in lane) + job["threads"] <= LANE_THREADS):
+        return admission.LANE
+    main = [j for j in running if j.get("pool") != admission.LANE]
+    if not main or (sum(j["mem"] for j in main) + job["mem"] <= mem_budget - LANE_MEM
+                    and sum(j["threads"] for j in main) + job["threads"] <= thread_budget - LANE_THREADS):
+        return "main"
+    return None
 
 
-def release(ticket: str) -> None:
-    with Ledger() as s:
-        s["running"].pop(ticket, None)
-        s["waiting"].pop(ticket, None)
+def admit(book: admission.Ledger, job: dict, mem_budget: float, thread_budget: int, reserve: float) -> str:
+    said = []
+
+    def assess(s: dict, _ticket: str):
+        running = list(s["running"].values())
+        available = available_gib()
+        main = [j for j in running if j.get("pool") != admission.LANE]
+        mem, threads = sum(j["mem"] for j in main), sum(j["threads"] for j in main)
+        return (lambda j: place(j, running, mem_budget, thread_budget, available - reserve)), (
+            f"cpujob: {job['name']} waits (casmi running {mem:.1f}/{mem_budget - LANE_MEM:g} GB, "
+            f"{threads}/{thread_budget - LANE_THREADS} threads outside the small-job lane, "
+            f"{len(s['waiting']) - 1} ahead or beside, MemAvailable {available:.1f} GB)")
+
+    def waiting(message: str, _waited: float) -> None:
+        if not said:
+            print(message, file=sys.stderr, flush=True)
+            said.append(True)
+
+    return admission.admit(book, job, assess, waiting)
 
 
 def watch_peak(unit: str, stop: threading.Event, out: list) -> None:
@@ -134,6 +116,9 @@ def main() -> int:
     p.add_argument("--mem", type=gib, required=True, help="predicted peak memory plus margin, e.g. 6G; the hard cap")
     p.add_argument("--threads", type=int, default=4, help="worker processes x threads each; sets CASMI_THREADS")
     p.add_argument("--name", default=None, help="label for the ledger and the scope unit")
+    p.add_argument("--minutes", type=float, default=None,
+                   help=f"predicted wall minutes; at most {LANE_MINUTES:g}, with --threads {LANE_THREADS} or fewer and "
+                        f"--mem {LANE_MEM:g}G or less, the job may start in the small-job lane ahead of the queue")
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     a = p.parse_args()
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
@@ -141,8 +126,9 @@ def main() -> int:
         p.error("no command after --")
     name = re.sub(r"[^A-Za-z0-9_.-]", "-", a.name or Path(cmd[0]).name)[:40]
     job = {"pid": os.getpid(), "mem": a.mem, "threads": a.threads, "name": name, "cwd": os.getcwd(),
-           "since": time.time()}
-    ticket = admit(job, float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
+           "since": time.time(), "minutes": a.minutes}
+    book = admission.Ledger(admission.runtime_dir() / "casmi-cpujob")
+    ticket = admit(book, job, float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
                    int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24)), float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)))
     unit = f"cpujob-{name}-{secrets.token_hex(3)}"
     peak, stop = [0, 0], threading.Event()
@@ -154,15 +140,28 @@ def main() -> int:
     for var in POOL_VARS:
         given = env.get(var, "")
         env[var] = given if given.isdigit() and 0 < int(given) <= a.threads else str(a.threads)
+    with book as s:
+        pool = s["running"].get(ticket, {}).get("pool")
+    overrun = threading.Timer((a.minutes or 0) * 60, lambda: print(
+        f"cpujob: WARNING: {name} started in the small-job lane on a {a.minutes:g}-minute declaration and is still "
+        f"running; declare its real time (the lane is for jobs that finish in {LANE_MINUTES:g})",
+        file=sys.stderr, flush=True))
+    overrun.daemon = True
     t0 = time.monotonic()
     try:
         watcher.start()
+        if pool == admission.LANE:
+            overrun.start()
         rc = subprocess.call(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
                               "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
                               "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
     finally:
         stop.set()
-        release(ticket)
+        overrun.cancel()
+        admission.release(book, ticket)
+    if pool == admission.LANE and time.monotonic() - t0 > a.minutes * 60:
+        print(f"cpujob: WARNING: {name} ran {(time.monotonic() - t0) / 60:.1f} min in the small-job lane, over its "
+              f"{a.minutes:g}-minute declaration", file=sys.stderr, flush=True)
     print(f"cpujob: {name} exit {rc}, {time.monotonic() - t0:.0f} s wall, peak anon {peak[1] / 2**30:.2f} GB, "
           f"with page cache {peak[0] / 2**30:.2f} GB, of {a.mem:g} declared (1 s sampling)",
           file=sys.stderr, flush=True)

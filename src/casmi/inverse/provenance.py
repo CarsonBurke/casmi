@@ -80,8 +80,9 @@ def exclusion_shortfall(root: Path, run_manifest: Path, initialiser_manifest: Pa
 
     Empty when the run's manifest provably contains the initialiser's: the same corrected splits and, for every
     source the initialiser masks, the same table, and each of its masks (training and selection) a superset of
-    the initialiser's. Then the run's own negatives are a subset of those the initialiser trained on. Every mask
-    is verified against the digest its manifest records."""
+    the initialiser's. Then the run's negatives from those tables pass the initialiser's exclusions too; tables
+    only the run masks are covered by the run's own masks alone. Every mask is verified against the digest its
+    manifest records."""
     import json
 
     import numpy as np

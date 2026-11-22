@@ -155,8 +155,11 @@ def initialised_binding(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, 
     MoleculeData's held-out-key masks alone), that starts from the whole model `state` (loaded from `ckpt`), after
     `require_kept_from`.
 
-    A run whose own negatives are provably a subset of those the initialiser trained on passes, and records the
-    initialiser's `negatives` as its own: the weaker exclusion its weights were exposed to. That holds
+    A run whose exclusions provably cover the initialiser's passes, and records the initialiser's `negatives` as
+    its own: the weaker exclusion its weights were exposed to. Every negative the run draws from a table the
+    initialiser also drew from passes the initialiser's exclusions, and a table the run adds (mined or generated
+    rivals) passes the run's own audited masks, so nothing held out reaches it beyond what the initialiser carries.
+    That holds
 
     - for an initialiser trained under the held-out-key masks alone (""): a run's negatives always pass those
       masks, and an audited manifest only narrows them;

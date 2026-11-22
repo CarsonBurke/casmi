@@ -174,7 +174,7 @@ def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa:
     ll = np.arange(len(rs.i_cell), dtype=np.float32)
     r = {"score": np.array([10.0, 20.0, 30.0]), "r_cell": np.array([1.0, 2.0, 3.0]), "r_list": np.array([0.5, 0.0, -1.0]),
          "ll": ll, "prior": {0: -1.0, 1: -2.0, 2: -3.0}}
-    out = ev.channels(t, rs, r)
+    out = ev.channels(t, rs.i_cell, r)
     assert out["score"].to_list()[:3] == [10.0, 20.0, 30.0] and out["score"][3] is None
     assert out["ll"].to_list()[:3] == [8.5, 18.0, 28.0]
     assert out["prior"].to_list() == [-1.0, -2.0, -3.0, None]
@@ -270,6 +270,77 @@ def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
     assert record == {"ckpt": str(tmp_path / "ema_7.pt"), "step": 7, "ladder": "omni"}
     for (k, a), (k2, b) in zip(net.state_dict().items(), got.state_dict().items(), strict=True):
         assert k == k2 and torch.equal(a, b)
+
+
+def omni_checkpoint(path: Path) -> Path:
+    """A small omni network's averaged weights at `path` (`train`'s ema_<step>.pt), readable from itself alone."""
+    from test_omni import KIN
+
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import _omni_record
+
+    net = OmniModel(OmniConfig(KIN, emission="kinetics", adducts=("[M+H]+", "[M-H]-"), query=True, readout=True))
+    cfg = dataclasses.replace(OConfig(**LADDER["omni"]), ladder="omni", fwd=str(path.parent / "gone/best.pt"))
+    torch.save({"model": net.state_dict(), "weights": "ema", "step": 7, "config": dataclasses.asdict(cfg),
+                "model_config": dataclasses.asdict(KIN), "omni": _omni_record(net.cfg)}, path)
+    return path
+
+
+def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
+    """A table with no ok row, and one whose ok rows' queries have no spectrum, have no cell to read (2026-11-21:
+    the recond w1-fix cut's crashed the reader's shape fit): neither reaches a reader, each warns, and each read
+    writes every row's score and channels null (the channels' schema a read's) and a record of no cell. Neither
+    table's store nor spectra is opened: they are absent here."""
+    def fail(*a, **k):
+        raise AssertionError("a table without a cell to read reached the reader")
+
+    monkeypatch.setattr(ev, "TableReader", fail)
+    monkeypatch.setattr(ev, "count", fail)
+    ckpt = omni_checkpoint(tmp_path / "ema_7.pt")
+    outs = []
+    for name, ok, spectra in (("none-ok", [False, False, False], [[0], [1]]), ("no-spectra", [True, True, False], [[], []])):
+        out = tmp_path / name
+        (out / "packed").mkdir(parents=True)
+        (out / "packed" / "packed.json").write_text(json.dumps({"rows_id": "r1"}))
+        (out / "build.json").write_text(json.dumps({"rows_id": "r1", "inputs": {"table": "t"}}))
+        t = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"], "row": [0, 1, 2], "ok": ok},
+                         schema_overrides={"qid": pl.UInt32})
+        t.write_parquet(out / "table.parquet")
+        pl.DataFrame({"qid": [0, 1], "spectra": spectra},
+                     schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)}).write_parquet(out / "queries.parquet")
+        outs.append(out)
+    ev.score(outs, [ev.Read("omni", ckpt), ev.Read("bf", ckpt, amp=torch.bfloat16)])
+    printed = capsys.readouterr().out
+    schema = {"qid": pl.UInt32, "ik14": pl.String, **dict.fromkeys(
+        ("score", "ll", "r_cell", "r_list", "prior", "spec_max", "spec_mean", "spec_min"), pl.Float64),
+        "n_spec": pl.UInt32}
+    for out in outs:
+        assert f"warning: {out} has no cell to read" in printed
+        t = pl.read_parquet(out / "table.parquet")
+        for name, precision in (("omni", "float16"), ("bf", "bfloat16")):
+            s = pl.read_parquet(out / "scores" / f"{name}.parquet")
+            assert s.select(KEYS).equals(t.select(KEYS)) and s["score"].null_count() == t.height
+            c = pl.read_parquet(out / "scores" / f"{name}_channels.parquet")
+            assert dict(c.schema) == schema and c.select(KEYS).equals(t.select(KEYS))
+            assert all(c[k].null_count() == t.height for k in schema if k not in KEYS)
+            rec = json.loads((out / "scores" / f"{name}.json").read_text())
+            assert rec["cells"] == rec["scored"] == rec["batches"] == 0 and rec["precision"] == precision
+            assert rec["network"]["step"] == 7 and rec["tables_read_together"] == [str(o) for o in outs]
+            assert "unread" in rec and set(rec["seconds"]) == {"setup", "graphs", "read", "loader_wait"}
+
+
+def test_an_unscored_tables_channels_have_a_reads_schema(toy):  # noqa: F811
+    """The empty read `write_unscored` records (`nothing_read`) gives the channels a read gives (`channels` on a
+    real read set), all null."""
+    store, ps, _, _ = toy
+    t = pl.DataFrame({"qid": [0, 1], "ik14": ["a", "b"], "row": [0, 1], "ok": [True, True]},
+                     schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [0, 1], "spectra": [[0], [1]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    rs = odata.QueryReadSet("table", store, ps, ev.read_cells(t, q), 4)
+    read = ev.channels(t, rs.i_cell, {"score": np.ones(2), "r_cell": np.zeros(2), "r_list": np.zeros(2),
+                                      "ll": np.zeros(len(rs.i_cell), np.float32), "prior": {0: -1.0, 1: -1.0}})
+    unread = ev.channels(t, np.zeros(0, np.int64), ev.nothing_read())
+    assert unread.schema == read.schema and unread.null_count().row(0)[2:] == (2,) * (unread.width - 2)
 
 
 @pytest.mark.gpu
