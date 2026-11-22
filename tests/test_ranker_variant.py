@@ -119,25 +119,31 @@ def test_restack_refuses_a_variant_whose_leading_columns_are_not_the_parents(tmp
     assert np.load(v / "X_full.npy").shape == (4, 3) and not list(v.glob("*.own.npy")) and not (v / lab.LAYOUT).exists()
 
 
-# Existing additive variants written by the full-matrix path (`prep`): the column path must give their trailing columns.
-FULL_ADDITIVE = ["qlib", "covnull", "lrnm"]  # extra and extra_train; extra with an exact null; a member-cleared score
+# Additive variants first written by the full-matrix path (`prep`), since restacked to their own columns after a bitwise
+# check against their parents: the column path must give those columns. Extra and extra_train; extra with an exact null;
+# a component on a neighbour variant (mk).
+FULL_ADDITIVE = ["qlib", "covnull", "mk-lr"]
 
 
-@pytest.mark.slow(reason="reads a full variant's 2 GB matrices; run under cpujob")
+@pytest.mark.slow(reason="computes a variant's contexts over the 1.37M shortlist rows; run under cpujob")
 @pytest.mark.parametrize("name", FULL_ADDITIVE)
-def test_the_column_path_reproduces_a_full_variants_own_columns(name, tmp_path):
+def test_the_column_path_reproduces_a_variants_own_columns(name):
     src = lab.VARIANTS / name
-    if not (src / "prep.json").exists() or (src / lab.LAYOUT).exists():
-        pytest.skip(f"{name}: absent or already stacked")
+    if not (src / "prep.json").exists():
+        pytest.skip(f"{name}: absent")
     rec = json.loads((src / "prep.json").read_text())
-    k = len(json.loads((lab.LAB / "prep.json").read_text())["names"])
+    stacked = (src / lab.LAYOUT).exists()
+    parent = json.loads((src / lab.LAYOUT).read_text())["parent"] if stacked else ("mk" if name.startswith("mk-") else "")
+    k = 0 if stacked else len(json.loads((lab.tree(parent) / "prep.json").read_text())["names"])
     inputs = rec["inputs"]
     out = f"_test_cols_{name}"
     try:
         got = lab.prep_columns(out, Path(inputs["extra"]["path"]),
                                Path(inputs["extra_train"]["path"]) if "extra_train" in inputs else None,
-                               [c.removeprefix(f"{name}.") for c in rec["extra_columns"]])
-        assert got["names"][k:] == [n.replace(f"{name}.", f"{out}.", 1) for n in rec["names"][k:]]
+                               [c.removeprefix(f"{name}.") for c in rec["extra_columns"]], parent)
+        n_own = len(rec["names"]) - len(json.loads((lab.tree(parent) / "prep.json").read_text())["names"])
+        assert len(got["names"]) == len(rec["names"])
+        assert got["names"][-n_own:] == [n.replace(f"{name}.", f"{out}.", 1) for n in rec["names"][-n_own:]]
         for m in lab.MATRICES:
             a = np.load(src / f"{m}.npy", mmap_mode="r")
             b = np.load(lab.VARIANTS / out / f"{m}.npy", mmap_mode="r")
