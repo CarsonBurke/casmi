@@ -2,8 +2,9 @@
 date: 2026-11-22
 line: kaggle
 arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
-status: unknown
-result: unknown
+status: running
+result: v7 (e-m1:mk@300) pushed and passed every local gate (tier b 10.5 min, rank parity bit-equal); board read pending, forecast .518 [.503,.535]; inverse-only token dev read B-A boardw +.128 [+.108,+.149]; probes B (inverse+omni qtof) and C (omni npft ema_1500) staged
+topics: release, kaggle-serving, board-probes, domain-token, speed
 parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 ---
 ### 2026-11-22 · kaggle: the e-m1:mk@300 release on the lean path, and its token probe · registered before the e2e runs

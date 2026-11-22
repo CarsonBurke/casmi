@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: kaggle
 arm: which-domain-token-the-served-inverse-should-read
-status: legacy
-result: pre-registration only: rescore v3_frag shortlist under own/qtof/orbitrap/timstof/unknown tokens (np qtof-own predicted +.06, e180 qtof-own -.08); no read found in docs/experiments
+status: completed
+result: 22716 inv-alone shortlist RR@25 (family-bootstrap ci90): np qtof-own +.138 [+.107,+.169] (.065->.203), e180 qtof-own -.115 [-.129,-.100], pub timstof-own -.082; unknown recovers ~55% of qtof's np gain at half its e180 cost; parity max-abs .05-.08 (float noise, Spearman >= .9997)
 topics: domain-token, inverse, instrument-shift
 moved_from: ABLATIONS.md line 30588 at b2b89c7b
 ---
