@@ -529,6 +529,8 @@ much of it was reflinked extents shared with kept files (`poe_release_20261107` 
 - Kept whole: `data_survey_20261108`, whose parquets the toys line reads, and 17 strip candidates read by code in
   directories touched in the last 3 days. Among the 17 are anatomy_20261120 (omni-full, writer, ranker),
   insert_20261119 and mirror_20261120 (toys), and kaggle_dry (aligned).
+- runs/forward/fcp_ctl and fcp_query: the 100 intermediate `eval_*_{ema,raw}.pt` (2.7 GB). Kept: best.pt, last.pt, and
+  step 2960's pair, which the 2026-11-06 P4 entry in ABLATIONS.md compares against.
 
 ## Removed 2026-11-18
 
