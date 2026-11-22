@@ -27567,6 +27567,38 @@ existing logs.
    code. If it shows spikes, trace them to their batches first.
 3. The scalar-LR group (above) stays worth reading.
 
+### 2026-11-21 · omni-scale m1 diagnosis: rival composition, NP-likeness and the npdb removal · CPU only, and the round-2 masks
+Scripts and results are in data/tmp/omniscale_20261121/: audit/composition{,_kin2}.py and .json, audit/ab.{py,json}, and maskfix/{check,attrib}.{py,json}. Classes come from data/db/structures.parquet by ik14: npdb is COCONUT or LOTUS; pubchem is PubChem and not npdb; nodb is neither.
+
+- **The lead's hypothesis.** m1's mined negatives are DB members, while the served lists of non-member and C3 truths are generated rivals. **It doesn't fit.**
+  - m1 trains against more generated and nodb rivals than kin2: 45–50% vs 39%.
+  - m1's np/C3 new overtakers are no more generated than the ones it stopped ranking above (57% vs 64%), and no more npdb (11.6% vs 13.5%).
+- **Composition, NP-like groups, as negative mass:**
+  - kin2's kgroups lists: npdb 6.2%, pubchem 55%, nodb 39%.
+  - m1, by importance weight: npdb **0.2%**, pubchem 55%, nodb 45%.
+  - Served: all W1 rivals (non-e180) are npdb 11–14%, pubchem 18%, nodb 68–71%; kin2's top 10 are npdb 6–10%, pubchem 15%, nodb 75–78%.
+  - Both regimes train against the wrong mix. The weights make the list CE an estimate over the whole uncut catalogue, which is mostly PubChem, not over the table serving ranks.
+- **Margins: not ties.**
+  - np/C3 |margin| < .1 for 3% (m1) and 4% (kin2).
+  - Median margin −1.70 (m1) vs −0.99 (kin2); 40 vs 20 queries below −2.
+  - m1's rival SD is 2.56 vs 1.85, which puts the margin at −.66 vs −.54 in SD units.
+- **(a) NP-likeness: no signature.**
+  - np/C3 NP_Score medians: truth 1.38, new overtakers 1.88, removed 2.05.
+  - Per query, new minus removed relative to the truth: −.02 [−.14, +.09]. Every cell is null in the same way.
+  - The whole-list rank shift is uncorrelated with NP_Score (domain_npl.json: r −.01 to −.02 in every cell × domain).
+- **(b) npdb removal, by query formula.**
+  - Only 4 of 95 np/C3 formulas had npdb negatives in kin2's lists.
+  - Top1 loss: −.17 [−.31, −.06] where neither regime listed npdb (n=35), and −.04 [−.13, +.05] where no list group has the formula (n=56).
+  - The npdb removal is not the cause.
+  - The loss's concentration in trained formulas rests on top1 alone: the SD-unit margin moves alike (−.14 vs −.20).
+  - Open check: whether m1's hard negatives in those formulas are close analogues of the eval truths.
+- **Masks (commit 2d102b16).**
+  - Fixed V1–V3 of the red-team (redteam/REDTEAM.md).
+  - Per the lead, every row (truth or rival) of every read panel is banned (w1, w1-rest, w1-fix, enveda-s1, np-roster, enveda-roster), plus fresh-enveda's truths.
+  - Round 1's store loses 41,041 of 3,865,296 candidates.
+  - 8,686 of m1's 1,016,863 negatives would be banned: enveda-roster 6,086, np-roster 1,728, S1 828, S2 5, fresh-enveda 4.
+  - So m1's enveda-roster panel read (+.003) was against rivals it partly trained on. No m1 retrain (lead).
+
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
