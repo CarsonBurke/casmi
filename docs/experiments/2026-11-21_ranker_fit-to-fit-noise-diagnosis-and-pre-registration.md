@@ -4,7 +4,6 @@ line: ranker
 arm: fit-to-fit-noise-diagnosis-and-pre-registration
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28833 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: fit-to-fit noise (lead) · diagnosis and pre-registration

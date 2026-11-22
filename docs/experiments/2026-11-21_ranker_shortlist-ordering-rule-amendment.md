@@ -4,7 +4,6 @@ line: ranker
 arm: shortlist-ordering-rule-amendment
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 29327 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: shortlist ordering rule · amendment (lead, 97482475; committed before any gate read)

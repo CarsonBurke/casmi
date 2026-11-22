@@ -4,7 +4,6 @@ line: kaggle
 arm: metric-key-against-the-scorer-s-key-on-s2o-nbl-s
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 30628 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only
