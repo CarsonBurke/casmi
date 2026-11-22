@@ -28496,6 +28496,10 @@ Item 2 beats f844f216 standalone when all hold:
 2. np113 qtof: delta >= 0.
 3. e180 517 own: delta >= -.02.
 P(all three) about .45 (from the registered +.06 [+.01, +.11] and e180 -.01 [-.03, +.01]).
+Side prediction (diagnostic, not a bar): the np113 qtof - own gap shrinks from f844f216's +.161 to about +.11
+[+.05, +.17]. List rivals are database, mined and generated structures, not random isomers, so the population
+prior the token carries earns less under the list loss than under the contrastive one. A gap that does not shrink
+says the token prior survives a rival distribution close to serving's, which strengthens the case for S1's fix.
 
 Decision:
 - All pass: item 2's checkpoint goes to the integration read (lab.py, f844f216's columns replaced), and the lists
