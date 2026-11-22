@@ -27750,6 +27750,35 @@ calibration-only token (arm c) does not close the route by itself.
   - If the DiD is ≥ +.02 with the token swap's sign, m2's domain arm must also neutralise dr's domain direction (for example a density-matched adversary on dr, or a projection in training), not only re-route the token.
   - If it's within ±.01, arm (c) as designed, with this probe kept as a monitor on m2.
 
+### 2026-11-22 · omni-scale: the red team's cheap checks, multi-domain units and R's share of the ranking · CPU only
+Script: data/tmp/omniscale_20261121/audit/routes.py; output routes.json.
+
+- **Units with more than one domain (kmine).** A member's modal domain is the most common domain of its spectra; 5.4% of members' spectra span two domains.
+  - Of 51,152 groups with two or more members, 51.6% have members of two or more modal domains. They hold 54.1% of members.
+  - m1's units draw 6 members, and the unit share equals the group share to four decimals. So nearly every multi-domain group has six or fewer members and is drawn whole.
+  - So about half of training units carry a domain contrast inside the unit. There, donor centring does not cancel a domain × candidate interaction, and the shortcut is trainable.
+- **R's contribution (W1, fp16; top1 by score against score − r_cell, 90% paired query bootstrap).**
+
+  | cell | n | m1 top1 / without R | m1 R gain | kin2 top1 / without R | kin2 R gain |
+  |---|---|---|---|---|---|
+  | e180/C2 | 517 | .652 / .592 | +.060 [+.029, +.091] | .665 / .604 | +.062 [+.033, +.089] |
+  | e180/C3 | 111 | .604 / .531 | +.072 [+.009, +.144] | .622 / .549 | +.072 [−.009, +.153] |
+  | np/C2 | 113 | .159 / .159 | +.000 [−.044, +.053] | .186 / .159 | +.026 [−.035, +.089] |
+  | np/C3 | 95 | .084 / .074 | +.011 [−.042, +.053] | .179 / .095 | **+.084 [+.021, +.147]** |
+  | pub/C2/orbitrap | 403 | .233 / .199 | +.035 [+.005, +.065] | .211 / .191 | +.020 [−.010, +.047] |
+  | pub/C2/qtof | 332 | .184 / .145 | +.039 [+.009, +.069] | .145 / .127 | +.018 [−.012, +.048] |
+  | pub/C3/orbitrap | 216 | .232 / .204 | +.028 [−.009, +.065] | .227 / .222 | +.005 [−.042, +.046] |
+  | pub/C3/qtof | 192 | .214 / .146 | +.068 [+.021, +.115] | .219 / .130 | +.088 [+.047, +.125] |
+
+  (48 queries have no cell label and are left out.)
+  - **m1's np/C3 loss is mostly in R.** m1 trails kin2 by −.095 top1 on np/C3. Without R the gap is −.021, so about −.07 of it is R's term: kin2's R adds +.084 there and m1's +.011. On pub, m1's R adds as much as kin2's or more.
+  - This is observational: score − r_cell is not what a network trained without R would score.
+- **R's candidate-only part** (c's mean r_cell under other W1 queries listing it, queries where c is the truth left out). Truth-vs-decoy AUC is .57–.62 on np for both models, .18–.27 on e180 and .30–.56 on pub.
+  - Only 4–83 queries per cell have a value, and only 6–19% of decoys. So it is not measured well.
+  - Where it is, it does not separate m1 from kin2. The own-query r_cell AUC is .85–.99 everywhere.
+  - The gauge's 1.79 nat² spread is not shown to be a candidate-only reordering on W1. Its truth-favouring part in training includes each member's own r(i, c_i).
+- **Next.** Does m1's R lose np/C3 through the domain? Step 0's route read gives R's channel under each token route (the route tables' channel scores hold r_cell). Splitting the route effects into ll and r_cell says which term carries the token's np effect.
+
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
