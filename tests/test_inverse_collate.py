@@ -192,9 +192,15 @@ def test_molecule_part_streamed_to_disk_equals_the_part_in_memory(graphs, fps, t
     rows = np.array([0, 2, 3, 5])
     chunks = [molecule_arrays(*graphs.gather(rows[a : a + 3]), 2) for a in range(0, len(rows), 3)]
     whole = molecule_part_arrays(rows, fps, chunks, 2)
-    writer = _PartWriter(tmp_path / "part")
-    write_molecule_part(writer, rows, fps, iter(chunks), 2, fp_chunk=3)
-    writer.commit({})
+    stale = tmp_path / ".part.tmp1"  # a killed build's
+    stale.mkdir()
+    with pytest.raises(RuntimeError), _PartWriter(tmp_path / "part") as writer:
+        write_molecule_part(writer, rows, fps, iter(chunks), 2, fp_chunk=3)
+        raise RuntimeError("the build fails before its commit")
+    assert not list(tmp_path.iterdir()), "the failed and the stale builds' directories are removed"
+    with _PartWriter(tmp_path / "part") as writer:
+        write_molecule_part(writer, rows, fps, iter(chunks), 2, fp_chunk=3)
+        writer.commit({})
     disk = _load_part(tmp_path / "part")
     assert sorted(disk) == sorted(whole)
     for k, a in whole.items():

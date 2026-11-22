@@ -119,14 +119,26 @@ class _NpyStream:
 
 class _PartWriter:
     """A part's arrays written under a temporary name (whole with `save`, or streamed in chunks with `stream`), then
-    `commit`ted with its manifest by renaming the directory into place."""
+    `commit`ted with its manifest by renaming the directory into place. Used as a context manager under the part's
+    lock: the temporary directories of earlier builds of the part (killed ones) are removed first, and this one's
+    if the build raises before its commit."""
 
     def __init__(self, path: Path):
         self.path = path
         self.tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
-        shutil.rmtree(self.tmp, ignore_errors=True)
-        self.tmp.mkdir(parents=True)
         self.streams: list[_NpyStream] = []
+
+    def __enter__(self) -> _PartWriter:
+        for stale in self.path.parent.glob(f".{self.path.name}.tmp*"):
+            shutil.rmtree(stale, ignore_errors=True)
+        self.tmp.mkdir(parents=True)
+        return self
+
+    def __exit__(self, kind, *_) -> None:
+        if kind is not None:
+            for out in self.streams:
+                out.f.close()
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
     def save(self, name: str, a: np.ndarray) -> None:
         with open(self.tmp / f"{name}.npy", "wb") as f:
@@ -169,10 +181,10 @@ class _MemorySink:
 
 def _write_part(path: Path, arrays: dict[str, np.ndarray], manifest: dict) -> None:
     """Arrays and manifest written whole under a temporary name, then renamed into place."""
-    writer = _PartWriter(path)
-    for name, a in arrays.items():
-        writer.save(name, a)
-    writer.commit(manifest)
+    with _PartWriter(path) as writer:
+        for name, a in arrays.items():
+            writer.save(name, a)
+        writer.commit(manifest)
 
 
 def _load_part(path: Path) -> dict[str, np.ndarray]:
@@ -330,10 +342,14 @@ class SpectrumPart(_Part):
         from casmi.spectra import AdductVocab
 
         files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
+        # The annotations' ion deltas are computed from each adduct's charge and carrier mass, as parsed at load:
+        # digested as values, which covers every function the parse calls.
+        adducts = AdductVocab((Path(spectra_path) / "adducts.txt").read_text().split("\n"))
+        ions = {"charge": adducts.charge.tolist(), "carrier_mass": adducts.carrier_mass.tolist()}
         return _digest({"format": FORMAT, "spectra": files, "recipe": recipe.__dict__, "structures": _stat(structures),
-                        "chem": _chem_digest(),
-                        "code": _source_digest(AdductVocab, annotate, data.cross_top, data.spectrum_peaks,
-                                               spectrum_arrays, _ann_compact)})
+                        "chem": _chem_digest(), "adducts": ions,
+                        "code": _source_digest(annotate, data.cross_top, data.spectrum_peaks, spectrum_arrays,
+                                               _ann_compact)})
 
     @classmethod
     def path_for(cls, key: str) -> Path:
@@ -493,11 +509,10 @@ class MoleculePart(_Part):
             if not path.exists():
                 fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source])
                 tasks = [(graph_rows[rows[a : a + chunk]], cuts) for a in range(0, len(rows), chunk)]
-                writer = _PartWriter(path)
-                with _pool(workers) as pool:  # chunks written in order as they come, never all held
+                with _PartWriter(path) as writer, _pool(workers) as pool:  # chunks written as they come, never all held
                     usage = write_molecule_part(writer, rows, fp, pool.imap(_mol_chunk, tasks), cuts)
-                writer.commit({"key": key, "kind": "molecules", "source": source, "rows": len(rows), "cuts": cuts,
-                               "workers": _workers([{"usage": u} for u in usage])})
+                    writer.commit({"key": key, "kind": "molecules", "source": source, "rows": len(rows), "cuts": cuts,
+                                   "workers": _workers([{"usage": u} for u in usage])})
         return cls.open(path)
 
     @classmethod
