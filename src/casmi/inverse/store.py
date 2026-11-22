@@ -179,14 +179,6 @@ class _MemorySink:
         return self.arrays
 
 
-def _write_part(path: Path, arrays: dict[str, np.ndarray], manifest: dict) -> None:
-    """Arrays and manifest written whole under a temporary name, then renamed into place."""
-    with _PartWriter(path) as writer:
-        for name, a in arrays.items():
-            writer.save(name, a)
-        writer.commit(manifest)
-
-
 def _load_part(path: Path) -> dict[str, np.ndarray]:
     return {p.stem: np.load(p, mmap_mode="r") for p in sorted(path.glob("*.npy"))}
 
@@ -294,13 +286,34 @@ def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: i
             "ann": cat(ann_parts, np.uint8, (ANN_BYTES,)), "ann_prec": prec}
 
 
+def write_spectrum_part(sink, chunks, ids: np.ndarray, formulas: np.ndarray) -> list[dict]:
+    """A part's arrays written to `sink` (`_PartWriter`, `_MemorySink`) as they come: spectra `ids`, the formulas
+    annotated against, and `spectrum_arrays` of consecutive chunks of them (an iterable, consumed once). Only the
+    per-spectrum lengths are held whole. Returns the chunks' "usage" readings."""
+    sink.save("spec", np.asarray(ids, np.int64))
+    sink.save("formula", np.asarray(formulas, np.int16))
+    names = {"mz": (np.float64, ()), "inten": (np.float32, ()), "base": (np.uint8, ()), "q_idx": (np.uint8, ()),
+             "ann": (np.uint8, (ANN_BYTES,)), "ann_prec": (np.uint8, (ANN_BYTES,))}
+    out = {k: sink.stream(k, dtype, tail) for k, (dtype, tail) in names.items()}
+    n_peaks, q_len, usage = [], [], []
+    for c in chunks:
+        for k in names:
+            out[k].append(c[k])
+        n_peaks.append(c["n_peaks"])
+        q_len.append(c["q_len"])
+        if "usage" in c:
+            usage.append(c["usage"])
+    offsets = lambda lengths: np.r_[0, np.cumsum(np.concatenate(lengths) if lengths else [])].astype(np.int64)  # noqa: E731
+    sink.save("peak_off", offsets(n_peaks))
+    sink.save("q_off", offsets(q_len))
+    return usage
+
+
 def spectrum_part_arrays(chunks: list[dict], ids: np.ndarray, formulas: np.ndarray) -> dict[str, np.ndarray]:
-    """A part's arrays from `spectrum_arrays` of consecutive chunks of `ids`."""
-    cat = lambda k: np.concatenate([c[k] for c in chunks])  # noqa: E731
-    return {"spec": np.asarray(ids, np.int64), "peak_off": np.r_[0, np.cumsum(cat("n_peaks"))].astype(np.int64),
-            "mz": cat("mz"), "inten": cat("inten"), "base": cat("base"),
-            "q_off": np.r_[0, np.cumsum(cat("q_len"))].astype(np.int64), "q_idx": cat("q_idx"), "ann": cat("ann"),
-            "ann_prec": cat("ann_prec"), "formula": np.asarray(formulas, np.int16)}
+    """`write_spectrum_part` into memory: spectra `ids`, their formulas and their chunks."""
+    sink = _MemorySink()
+    write_spectrum_part(sink, chunks, ids, formulas)
+    return sink.done()
 
 
 _SPECTRA: dict = {}
@@ -369,12 +382,11 @@ class SpectrumPart(_Part):
                 ids = np.flatnonzero(eligible_spectra(spectra, None, recipe))
                 tasks = [(ids[a : a + chunk], formula[spectra.mol_id[ids[a : a + chunk]]], recipe.max_peaks,
                           recipe.cross_peaks, str(spectra.path)) for a in range(0, len(ids), chunk)]
-                with _pool(workers) as pool:
-                    parts = list(pool.imap(_spectra_chunk, tasks))
-                arrays = spectrum_part_arrays(parts, ids, formula[spectra.mol_id[ids]])
-                workers_used = _workers(parts)
-                _write_part(path, arrays, {"key": key, "kind": "spectra", "recipe": recipe.__dict__,
-                                           "spectra": str(spectra.path), "rows": len(ids), "workers": workers_used})
+                with _PartWriter(path) as writer, _pool(workers) as pool:  # chunks written as they come, never all held
+                    usage = write_spectrum_part(writer, pool.imap(_spectra_chunk, tasks), ids,
+                                                formula[spectra.mol_id[ids]])
+                    writer.commit({"key": key, "kind": "spectra", "recipe": recipe.__dict__, "spectra": str(spectra.path),
+                                   "rows": len(ids), "workers": _workers([{"usage": u} for u in usage])})
         return cls.open(path)
 
     @classmethod

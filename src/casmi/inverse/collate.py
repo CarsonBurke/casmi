@@ -36,17 +36,23 @@ TORCH_DTYPE = {np.dtype(n): t for n, t in (("bool", torch.bool), ("uint8", torch
                                           ("float64", torch.float64))}
 
 
-def _to_device(a: np.ndarray, device) -> torch.Tensor:
-    """A (memory-mapped) host array on `device`, copied in chunks so no whole-array host copy is ever made."""
-    a = np.asarray(a)
-    out = torch.empty(a.shape, dtype=TORCH_DTYPE[a.dtype], device=device)
+def _to_device(parts: np.ndarray | list[np.ndarray], device) -> torch.Tensor:
+    """A (memory-mapped) host array, or several concatenated along their first axis, on `device`: each copied into
+    its slice in chunks, so no whole-array host copy is ever made."""
+    parts = [np.asarray(a) for a in (parts if isinstance(parts, list) else [parts])]
+    first = parts[0]
+    assert all(a.dtype == first.dtype and a.shape[1:] == first.shape[1:] for a in parts), "parts of one array"
+    out = torch.empty((sum(len(a) for a in parts), *first.shape[1:]), dtype=TORCH_DTYPE[first.dtype], device=device)
     if out.device.type == "meta":  # a collator that only plans (profiles): nothing is read
         return out
-    flat, n = out.view(-1), a.size
-    step = max(1, UPLOAD_CHUNK // max(a.itemsize, 1))
-    src = a.reshape(-1)
-    for i in range(0, n, step):
-        flat[i : i + step].copy_(torch.from_numpy(np.ascontiguousarray(src[i : i + step])))
+    flat, at = out.view(-1), 0
+    step = max(1, UPLOAD_CHUNK // max(first.itemsize, 1))
+    for a in parts:
+        src = a.reshape(-1)
+        for i in range(0, src.size, step):
+            chunk = np.ascontiguousarray(src[i : i + step])
+            flat[at + i : at + i + len(chunk)].copy_(torch.from_numpy(chunk))
+        at += src.size
     return out
 
 
@@ -107,7 +113,7 @@ class MoleculeStore:
             assert len(f_off) == len(self.sources), "every molecule part has fragments, or none"
             self.f_off = np.r_[np.concatenate(f_off), f].astype(np.int64)
             self.f_hi_off = np.concatenate(f_hi_off).astype(np.int64)
-        self.dev = {k: _to_device(np.concatenate(v) if len(v) > 1 else v[0], device) if v else None
+        self.dev = {k: _to_device(v, device) if v else None
                     for k, v in dev.items()}
         if self.dev["f_hi"] is not None and not len(self.dev["f_hi"]):
             self.dev["f_hi"] = torch.zeros(1, dtype=torch.int64, device=device)  # a valid pointer for the kernels
@@ -156,11 +162,9 @@ class SpectrumSide:
             for a in (part.mz, part.inten, part.ann, part.ann_prec):
                 random_access(a)
             return
-        ann = np.concatenate([np.asarray(part.ann), np.asarray(part.ann_prec), np.zeros((1, ANN_BYTES), np.uint8)])
         self.mz = _to_device(part.mz, device)
         self.inten = _to_device(part.inten, device)
-        self.ann = _to_device(ann, device)
-        del ann
+        self.ann = _to_device([part.ann, part.ann_prec, np.zeros((1, ANN_BYTES), np.uint8)], device)
 
     def read_ahead(self, spec_ids) -> None:
         """Starts reading these spectra's values (peaks, annotations) from the part's maps into the page cache
