@@ -416,12 +416,14 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
 
 
 def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, columns: list[str] | None = None,
-                 parent: str = "") -> dict:
+                 parent: str = "", raw: bool = False) -> dict:
     """An additive variant (`prep`'s `extra` without `replace_native`) stored as its own columns only (LAYOUT): the six
     `context` features of each of the component's score columns (a query-level column: its raw value alone), over
     the rows of the base's row tables. These are `prep`'s values bit for bit (a context reads only a query's rows,
     their formulas and the scores), without rebuilding the parent's native features. The parent is the base or a
-    full-matrix variant (a neighbour variant: the same rows, other native features)."""
+    full-matrix variant (a neighbour variant: the same rows, other native features). With `raw` every column enters
+    as it is, as a query-level column does: for columns already relativised as the component means them (c2_q within
+    its formula: the contexts' cross-formula terms compare a within-formula likelihood across formulas)."""
     src = tree(parent)
     if (src / LAYOUT).exists():
         raise ValueError(f"parent {parent} is itself stacked; give its own parent")
@@ -433,7 +435,8 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
     member = pl.read_parquet(LAB / "rows_train.parquet", columns=["aug"])["aug"].to_numpy()
     cands, extra_cols = with_extra(rows, extra, variant, columns)
     train = (cands if extra_train is None else with_extra(rows, extra_train, variant, columns)[0]).filter(~pl.Series(held))
-    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
+    query_level = frozenset(extra_cols) if raw else frozenset(
+        c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
     copies = train.filter(pl.Series(member)).with_columns(
         pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
     for m, table in zip(MATRICES, (cands, train, copies), strict=True):
@@ -447,7 +450,7 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
     spec = {"extra": extra, "extra_train": extra_train}
     rec = {"variant": variant, "parent": parent,
            "names": parent_rec["names"] + [f"{c}{x}" for c in extra_cols for x in ([""] if c in query_level else CONTEXT)],
-           "extra_columns": extra_cols, "query_level_columns": sorted(query_level),
+           "extra_columns": extra_cols, "query_level_columns": sorted(query_level), "raw": raw,
            "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)},
            "replaced_columns": [],
            "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
@@ -1483,6 +1486,8 @@ def main() -> None:
     ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
     ap.add_argument("--parent", default="", help="variant, restack: the full-matrix variant an additive one stacks on "
                     "(default: the base)")
+    ap.add_argument("--raw", action="store_true", help="variant, with --parent: the component's columns enter as they "
+                    "are, without stage 2's six relativisations")
     ap.add_argument("--replace", action="store_true",
                     help="variant: the component's columns overwrite stage 2's same-named native scores")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
@@ -1496,7 +1501,7 @@ def main() -> None:
         if args.parent:
             if args.extra is None or args.replace or args.neighbour:
                 ap.error("--parent takes an additive --extra (no --replace, no --neighbour)")
-            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent)
+            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent, args.raw)
         else:
             prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
     elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
