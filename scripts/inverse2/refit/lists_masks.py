@@ -65,6 +65,9 @@ TABLES = {"mined": "data/decoys/mined.parquet", "generated": "data/decoys/genera
 BASE_SOURCES = base.SOURCES  # bench's sources; negative_masks is pointed at ALL below
 ALL = (*BASE_SOURCES, *LISTS)
 POPULATIONS = {"bench": prepare_arm.guarded_population, "novel-z": prepare_arm.novel_z_population}
+# DuckDB's budget for the veto. Bench's 768 MB holds its scoped tables, but scaffold_veto's in-memory TEMP union of
+# the reachable drawings over all five unscoped tables (~32M rows) does not fit it.
+DUCKDB_MEMORY = "4GB"
 
 
 class Emitted(Exception):
@@ -122,6 +125,20 @@ def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, tables: 
         return answered.select("smiles", pl.col("key").cast(pl.String))
 
     casmi.cache.cached_values = keying_only(emitted if phase == "emit" else gated)
+
+
+def roomier_db() -> None:
+    """Give negative_masks' DuckDB connection DUCKDB_MEMORY in place of key_fill's limit."""
+    from scripts.inverse2.refit import key_fill
+
+    original = key_fill._db
+
+    def _db(path, scratch, **kwargs):
+        con = original(path, scratch, **kwargs)
+        con.execute(f"SET memory_limit = '{DUCKDB_MEMORY}'")
+        return con
+
+    key_fill._db = _db
 
 
 def legacy_sources() -> dict:
@@ -225,6 +242,7 @@ def main() -> None:
             gate, legacy = {}, legacy_sources()
             gate_keys("keys", a.keys.resolve(), DATA, keys, tables(legacy), gate)
             base.SOURCES = ALL  # negative_masks and scaffold_veto iterate the module's source names
+            roomier_db()
             # No ordinary_formulas or selection_owners: every row of every table is in scope.
             lists = base.negative_masks(DATA, masks, out / "masks", legacy, keys, heavy, external,
                                         a.workers, scaffold_guard=CandidateGuard.read(DATA))
