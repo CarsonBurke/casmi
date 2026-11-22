@@ -149,3 +149,21 @@ predicted 11 min each, limit 25 min: mlq 22994-22998 (f0..f4), same snapshot 737
 arms land within 15 min of the fold job starting.
 Control's best.pt is the initialiser. val_mrr was .7854 at step 0 against .7654 at step 1,000 (val_mix .7948
 against .7834). One epoch at 4x rates lowered the internal validation, which says nothing yet about the np reads.
+
+#### 2026-11-22 · decision rule amended (casmi-ce, for the lead): decide on the downstream read of last.pt
+
+- Each arm is decided on its downstream read (boardw, and np C2 / C3) of **last.pt**. The registered best.pt
+  selection picks on internal val, which is not the objective. Only two checkpoints are evaluated per arm (the
+  initialiser and step 1,000), so the best checkpoint by the target read is last.pt or f844f216 itself, and the
+  decision does not default to the init. best.pt is read beside it.
+- The arms' paired baseline is **control's last.pt**: the same 1,000 steps from f844f216's EMA weights at 4x rates,
+  no EMA, nothing released. f844f216 is the secondary comparison. fk - control isolates the release. control -
+  f844f216 is the recipe's own cost.
+- Why internal val falls in control (.7854 -> .7654 val_mrr; isomer CE 1.293 -> 1.442). It is not the pool mix:
+  every library falls. enveda-180 .907 -> .898, pluskal .747 -> .688, riken .520 -> .500, gnps .757 -> .744,
+  massbank .726 -> .699, mona .571 -> .556, spectraverse .731 -> .721, msdial .604 -> .514. Control releases nothing
+  and trains on f844f216's own data, so the fall is the recipe: it starts from f844f216's EMA weights (best.pt,
+  weights "ema", step 4805) and reads raw weights after 1,000 steps at 4x rates without EMA. The val split has no
+  np-examples spectra (unseen library), so it is not target-like either. For S2-ft, though, the uniform fall says the
+  selector is blind to the release, not misled by a pool shift. S2-full and bet 1 select on a target-like val split
+  (held np-like families) beside internal val, under the every-epoch rule.
