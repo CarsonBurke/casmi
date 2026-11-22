@@ -89,7 +89,15 @@ from casmi.e2s.kpack import (
     size_class,
     within,
 )
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
+from casmi.forward.model import (
+    INDEX_FIELDS,
+    LOGIT_CAP,
+    ForwardConfig,
+    ForwardModel,
+    PairHeading,
+    recorded_model,
+    scatter_lse,
+)
 from casmi.forward.train import hidden_matrices
 from casmi.kernels.match_lik import match_likelihood
 from casmi.kernels.pair_lse import pair_lse
@@ -136,8 +144,8 @@ class KConfig:
     n_heads: int = 0
     d_pair: int = 0
     attn_pool_heads: int = 0
-    # Attention residuals over the molecule encoder (`ForwardConfig.attn_res`); a base without them loads with
-    # their pseudo-queries at zero, its own function exactly. False keeps the base's.
+    # Attention residuals over the molecule encoder (`ForwardConfig.attn_res`), on top of the base config's (a run
+    # trains from scratch: the base's weights are read only by `prepare`). False keeps the base's.
     attn_res: bool = False
     read_every: int = 1500
     # S2, memorisation, probes and the fp32 agreement (diagnostics: they gate nothing) at the multiples of
@@ -1693,7 +1701,8 @@ def train(cfg: KConfig) -> None:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the mle arm saw another NLL stream"
         mle_model = json.loads((mle_dir / "config.json").read_text())["model"]
-        assert mle_model == asdict(model_cfg), "the mle arm is another model: the reference must be this arm's size"
+        assert recorded_model(mle_model, type(model_cfg)) == asdict(model_cfg), \
+            "the mle arm is another model: the reference must be this arm's size"
         mle_reads = [json.loads(r) for r in (mle_dir / "reads.jsonl").read_text().splitlines()]
         assert set(cfg.read_steps()) <= {r["step"] for r in mle_reads}, "the mle arm has not read at every step this arm reads"
         # A full read compares S2 against the mle arm's S2 read at the same step.
@@ -1707,7 +1716,7 @@ def train(cfg: KConfig) -> None:
         schedule = ("steps", "phase_b", "read_every", "full_read_every")
         run_cfg = json.loads((out / "config.json").read_text())
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
-        assert run_cfg["model"] == asdict(model_cfg), "a resumed run keeps its model"
+        assert recorded_model(run_cfg["model"], type(model_cfg)) == asdict(model_cfg), "a resumed run keeps its model"
     else:
         (out / "reads").mkdir(parents=True)
         (out / "config.json").write_text(json.dumps(asdict(cfg) | {"train": {k: getattr(tcfg, k) for k in (

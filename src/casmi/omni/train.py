@@ -128,7 +128,7 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
-from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
+from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_model
 from casmi.omni import data as odata
 from casmi.omni import startup
 from casmi.omni.acquire import Acquire
@@ -636,14 +636,14 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     a part's key the checkpoint lacks, or a checkpoint of another trunk, head or adduct vocabulary is an error. Q,
     R and the prior keep their draws. Returns the record: what loaded into which part, what was dropped."""
     ck = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
-    theirs, mine = ck["model_config"], asdict(net.cfg.model)
+    theirs, mine = recorded_model(ck["model_config"], type(net.cfg.model)), asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
         raise ValueError(f"{path}: not a kinetics network over this run's adducts")
     # A sum-residual trunk loads into an attention-residual one (`ForwardConfig.attn_res`) with the pseudo-queries
     # left at their zeros, the same function exactly; the reverse would drop learned weights.
-    grown = not theirs.get("attn_res", False) and mine["attn_res"]
+    grown = not theirs["attn_res"] and mine["attn_res"]
     if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS - ({"attn_res"} if grown else set())
-                      if theirs.get(k, False if k == "attn_res" else None) != mine.get(k)):
+                      if theirs.get(k) != mine.get(k)):
         raise ValueError(f"{path}: another trunk (fields {diff})")
     if stray := [k for k in ck["model"] if not k.startswith("f.")]:
         raise ValueError(f"{path}: keys outside the forward model: {stray[:5]}")
@@ -662,9 +662,8 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
         if unfilled := sorted(fresh & owned[name] & set(state)):
             raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
+        # Non-strict for the fresh keys alone: every other key of the part is in the state (`missing` above).
         m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
-        if left := [k for k in m.state_dict() if pre + k not in owned[name] - fresh and pre + k not in fresh]:
-            raise AssertionError(f"{name}: keys neither loaded nor fresh {left[:5]}")
     names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
             "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
@@ -2051,7 +2050,8 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"
-        assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
+        assert (recorded_model(run_cfg["model"], type(inp.model_cfg)) == asdict(inp.model_cfg)
+                and run_cfg["omni"] == _omni_record(inp.omni_cfg)), \
             "a resumed run keeps its network"
     else:
         (out / "reads").mkdir(parents=True)

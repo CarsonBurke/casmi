@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 
 import torch
 import torch.nn.functional as F
@@ -93,6 +93,13 @@ class ForwardConfig:
         if self.noise_gate not in NOISE_GATES:
             raise ValueError(f"noise_gate must be one of {sorted(NOISE_GATES)}")
 
+
+
+def recorded_model(rec: dict, cls: type = ForwardConfig) -> dict:
+    """A recorded model config (`asdict` of a `cls`, JSON form) with the fields newer than its record at their
+    defaults, as the record's run built them: what compares equal to `asdict` of today's config of that run. Keys
+    outside `cls` stay, so a field since removed still compares unequal."""
+    return {f.name: f.default for f in fields(cls) if f.default is not MISSING} | rec
 
 # Integer batch fields used as indices (sent as narrow integers, widened on the GPU).
 INDEX_FIELDS = frozenset({

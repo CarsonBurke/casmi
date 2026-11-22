@@ -85,11 +85,15 @@ class AttnRes(nn.Module):
 
         h_l = n_l * sum_i a_li v_i,   a_l = softmax_i(w_l . v_i / rms(v_i))
 
-    At w = 0 the weights are uniform, so h_l is the sum residual exactly (in real arithmetic; the summation order
-    differs from the running sum's): a network of sum-residual blocks loads unchanged with `query` at zero, and its
-    every reader (each block's LayerNorms, the final one) reads the same input. The mixture is a loop of
-    multiply-adds over the sources, not a stacked tensor, so autograd keeps no copy of the sources, only one
-    weight per token and source. Softmax and weights are float32 under any autocast.
+    At w = 0 the weights are uniform, so h_l is the sum residual: exactly in real arithmetic, to float32 rounding
+    here (the weights and the mixture are float32 under any autocast, as the summed stream is; the summation order
+    differs from the running sum's). So a network of sum-residual blocks loads unchanged with `query` at zero, and
+    its every reader (each block's LayerNorms, the final one) reads the same input.
+
+    Cost: a source's logits for every reader are one float32 GEMM against all the queries, when the source is made
+    (O(depth) reads of the sources); each reader's mixture reads its n_l sources (O(depth^2) in all, the method's
+    own). The mixture is a loop of multiply-adds, not a stacked tensor: autograd keeps the sources themselves (every
+    branch output, which a running sum frees) and a float32 weight per token and source, no copy per reader.
 
     `trace`: a list to append each reader's mean normalised weight entropy H(a_l) / log(n_l) to (detached; eager
     diagnostics, `depth_entropy`), None in training."""
@@ -104,32 +108,33 @@ class AttnRes(nn.Module):
         """The stack's output stream under attention residuals: what the final reader reads (B, N, d), from the
         embedding `x` through `blocks` (each `attn_branch` then `mlp_branch`)."""
         assert len(self.query) == 2 * len(blocks) + 1, "one pseudo-query per sublayer and the final reader"
-        values, inv = [x], [self._inv_rms(x)]
+        values, logits = [x], [self.logits(x)]
         for i, block in enumerate(blocks):
             for j, branch in enumerate((block.attn_branch, block.mlp_branch)):
-                h = self.mix(2 * i + j, values, inv)
+                h = self.mix(2 * i + j, values, logits)
                 v = branch(h, mask) if j == 0 else branch(h)
                 values.append(v)
-                inv.append(self._inv_rms(v))
-        return self.mix(len(self.query) - 1, values, inv)
+                logits.append(self.logits(v))
+        return self.mix(len(self.query) - 1, values, logits)
 
-    def _inv_rms(self, v: torch.Tensor) -> torch.Tensor:
-        # The norm accumulates in float32 without a float32 copy of v for autograd to keep.
+    def logits(self, v: torch.Tensor) -> torch.Tensor:
+        """Source `v`'s logit for every reader, (..., readers) float32 (float64 for a float64 `v`): w . v / rms(v)."""
         acc = torch.promote_types(v.dtype, torch.float32)
-        return torch.rsqrt(torch.linalg.vector_norm(v, dim=-1, dtype=acc).square() / v.shape[-1] + self.eps)
+        with torch.autocast(v.device.type, enabled=False):
+            v = v.to(acc)
+            inv = torch.rsqrt(v.square().mean(-1, keepdim=True) + self.eps)
+            return (v @ self.query.to(acc).T) * inv
 
-    def mix(self, reader: int, values: list[torch.Tensor], inv: list[torch.Tensor]) -> torch.Tensor:
-        # v . w in v's dtype (a float32-accumulated GEMV), so autograd keeps v itself, not a float32 copy per reader.
-        w = self.query[reader]
-        logits = torch.stack([(v @ w.to(v.dtype)).to(r.dtype) * r for v, r in zip(values, inv, strict=True)])  # (n, B, N)
-        a = torch.softmax(logits, 0)
+    def mix(self, reader: int, values: list[torch.Tensor], logits: list[torch.Tensor]) -> torch.Tensor:
+        """Reader `reader`'s input: the weighted sum of its sources `values` (logits by source, `logits`)."""
+        a = torch.softmax(torch.stack([g[..., reader] for g in logits]), 0)  # (n, ...)
         if self.trace is not None:
             n = len(values)
             ent = -(a * torch.log(a.clamp_min(1e-30))).sum(0) / math.log(n) if n > 1 else torch.ones_like(a[0])
             self.trace.append(ent.mean().item())
-        h = values[0] * a[0, ..., None].to(values[0].dtype)
+        h = values[0] * a[0, ..., None]
         for v, ai in zip(values[1:], a[1:], strict=True):
-            h = h + v * ai[..., None].to(v.dtype)
+            h = h + v * ai[..., None]
         return h * len(values)
 
 

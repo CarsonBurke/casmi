@@ -82,11 +82,11 @@ def test_one_source_reader_and_the_weights_are_a_softmax_over_depth():
     blocks, x, bias = _blocks(), _x(), _bias()
     res = AttnRes(D, LAYERS).double()
     values = [x, blocks[0].attn_branch(x, bias)]
-    inv = [res._inv_rms(v) for v in values]
     with torch.no_grad():
         res.query[1] = 1e4 * values[1].mean((0, 1)) / values[1].mean((0, 1)).norm()
-    h = res.mix(1, values, inv)
-    a = torch.softmax(torch.stack([(v @ res.query[1]) * r for v, r in zip(values, inv)]), 0)
+    h = res.mix(1, values, [res.logits(v) for v in values])
+    rms = [v.square().mean(-1).add(res.eps).rsqrt() for v in values]
+    a = torch.softmax(torch.stack([(v @ res.query[1]) * r for v, r in zip(values, rms, strict=True)]), 0)
     torch.testing.assert_close(h, 2 * (a[0, ..., None] * values[0] + a[1, ..., None] * values[1]))
 
 
@@ -104,13 +104,24 @@ def test_depth_entropy_is_one_at_uniform_and_traces_every_reader():
     assert ent[0] == 1.0 and all(0 <= e < 1 for e in ent[1:])
 
 
-def test_fp16_mix_keeps_the_softmax_in_float32():
-    blocks, x, bias = _blocks(), _x(), _bias()
-    res = AttnRes(D, LAYERS).double()
-    values = [x.half(), blocks[0].attn_branch(x, bias).half()]
-    h = res.mix(1, values, [res._inv_rms(v) for v in values])
-    assert h.dtype == torch.float16
-    torch.testing.assert_close(h.double(), values[0].double() + values[1].double(), rtol=2e-3, atol=2e-3)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_under_autocast_zero_queries_are_the_sum_residual_to_float32(dtype):
+    """Autocast (CPU here; the trainer's is CUDA bf16) leaves the stream float32 and the weights unrounded: the
+    mixture of low-precision branches at w = 0 is their float32 sum, to float32 rounding, as the running sum is."""
+    blocks, x, bias = _blocks(), _x().float(), _bias().float()
+    blocks = blocks.float()
+    res = AttnRes(D, LAYERS)
+    with torch.autocast("cpu", dtype=dtype):
+        values = [x] + [blocks[0].attn_branch(x, bias)]
+        assert values[1].dtype == dtype
+        h = res.mix(1, values, [res.logits(v) for v in values])
+        y = res(blocks, x, bias)
+        summed = x
+        for b in blocks:
+            summed = b(summed, bias)
+    assert h.dtype == torch.float32 and y.dtype == summed.dtype == torch.float32
+    torch.testing.assert_close(h, values[0] + values[1].float(), rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(y, summed, rtol=1e-5, atol=1e-5)
 
 
 def _encoder_inputs(rows: int = 2, L: int = 8):
@@ -131,7 +142,19 @@ def test_a_sum_residual_encoder_loads_into_an_attention_residual_one_unchanged()
     missing, unexpected = grown.load_state_dict(plain.state_dict(), strict=False)
     assert missing == ["attn_res.query"] and not unexpected
     inp = _encoder_inputs()
-    for a, b in zip(plain(*inp), grown(*inp)):
+    for a, b in zip(plain(*inp), grown(*inp), strict=True):
         torch.testing.assert_close(a, b, rtol=0, atol=1e-10)
     ent = depth_entropy(grown, lambda: grown(*inp))
     assert len(ent["attn_res"]) == 2 * LAYERS + 1
+
+
+def test_a_record_older_than_attn_res_compares_equal_to_its_config_today():
+    from dataclasses import asdict
+
+    from casmi.forward.model import recorded_model
+
+    rec = asdict(ForwardConfig())
+    del rec["attn_res"]
+    assert recorded_model(rec) == asdict(ForwardConfig())
+    assert recorded_model(rec | {"gone": 1}) != asdict(ForwardConfig())  # a removed field still differs
+    assert recorded_model(rec | {"attn_res": True}) != asdict(ForwardConfig())
