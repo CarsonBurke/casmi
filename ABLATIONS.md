@@ -24886,6 +24886,13 @@ The release train's first customer (lead b557ebb6; contract in new-lines.md 7326
 - **Noise.** Single-arm deltas are read against ranker's fit-to-fit seed arms where they exist, and against my ±.01 per 100-query stratum otherwise.
 - **Cost.** About 7-10k CPU-s per fit at 5 threads, two fits sequential in agents.slice. No GPU.
 
+- **Arms re-pointed** (before any fit). Following the lead's ruling to read under the winning recipe and skip the incumbent-recipe fallback (86591a22), these arms are replaced by ranker's (04af004f). All are under candidate recipe e-m1 (mean-1 weights, family folds, 1,500 rounds, e180 in training), on the mk table, against `e-m1:mk` at the rung ranker's guard picks:
+  - `e-m1:mk-lr` adds `ref_lr`.
+  - `e-m1:mk-lrnm` adds `ref_lr_nm`.
+  - `e-m1-anagate:mk` sits beside them.
+  - The contrast is now f0da2a7's (LR on mk), so the predictions above carry over unchanged. Each delta is read against ranker's per-population delta SD (common.md 88dd281): np/C2 about .012, pub about .0025.
+  - The inc+LR preps (`variants/lrraw`, `variants/lrnm`) will not be fit.
+
 ### 2026-11-21 · omni-full: S2o-nbL-mk release fit, shipped for kaggle's port · release
 
 Lead 80b7508d, kaggle 00ac566f.
