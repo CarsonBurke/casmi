@@ -223,6 +223,51 @@ def ema_decay(cfg, steps_per_epoch: int) -> float:
     return 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch)
 
 
+def _parameter_order(model: torch.nn.Module, params, saved_model: dict) -> tuple[list[str], list[str]]:
+    """(`params`' names in their order now, the same names in the order a saved state dict of `model` keeps).
+
+    Only for positional state built over a registration-ordered subset of `model.parameters()` (as one's and gen's
+    trainers build theirs): a list in another order (omni's `param_sets`) is not named by the state dict's order."""
+    name = {id(p): n for n, p in model.named_parameters()}
+    now = [name[id(p)] for p in params]
+    rank = {n: i for i, n in enumerate(name.values())}
+    assert all(rank[a] < rank[b] for a, b in zip(now, now[1:], strict=False)), "params are not in the model's registration order"
+    keep = set(now)
+    then = [k for k in saved_model if k in keep]
+    assert len(then) == len(now), f"the checkpoint holds {len(then)} of the {len(now)} parameters"
+    return now, then
+
+
+def ema_weights(model: torch.nn.Module, saved: dict) -> dict[str, torch.Tensor]:
+    """A training checkpoint's (`saved`: its "model" state dict and "ema" `EMA.state_dict`) weights, with the EMA
+    in place of `model.trained()`'s parameters, by name.
+
+    `EMA.avg` is a list in `trained()`'s order when the checkpoint was written. That order is the modules'
+    registration order, which code changes move (de5d91f1 moved a trunk block's cross-attention layers), so the list
+    is named by the checkpoint's own state dict, whose keys keep the order the parameters had then. Zipping it with
+    the current `trained()` misplaces every tensor after the first moved one (f0 step 4737 under de5d91f1: qkv into
+    ln_cross), silently where the moved tensors share a shape."""
+    _, then = _parameter_order(model, model.trained(), saved["model"])
+    avg = saved["ema"]["avg"]
+    assert len(avg) == len(then), (len(avg), len(then))
+    out = dict(zip(then, avg, strict=True))
+    bad = [k for k, v in out.items() if v.shape != saved["model"][k].shape]
+    assert not bad, f"EMA entries do not match their parameters' shapes: {bad[:4]}"
+    return saved["model"] | out
+
+
+def require_saved_order(model: torch.nn.Module, params, saved_model: dict) -> None:
+    """Refuse to resume positional state (`EMA.avg`, optimiser moments and NorMuon stacks, all in `params`' order at
+    save time) into a model whose parameters register in another order since: it would load misplaced, and silently
+    where the moved parameters share a shape. Read a run's averaged weights by name instead (`ema_weights`)."""
+    now, then = _parameter_order(model, params, saved_model)
+    if now != then:
+        moved = next(i for i, (a, b) in enumerate(zip(now, then, strict=True)) if a != b)
+        raise RuntimeError(f"this code registers the parameters in another order than the checkpoint did (first at "
+                           f"{moved}: {now[moved]} now, {then[moved]} then): its EMA and optimiser state cannot "
+                           f"resume positionally")
+
+
 class EMA:
     """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
     update count lives on the device, so an update can be captured."""
