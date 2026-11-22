@@ -82,11 +82,21 @@ problem, not a style problem.
   beyond a single file, preps, fits and reads. It waits for room in the casmi budget (18 GB, 24 threads, oldest
   first), runs in the kernel-capped `agents-casmi.slice` at nice 19 with idle IO and no swap, and prints its measured
   peak against the declaration. GPU work goes through mlq. The host memory of all GPU jobs together is capped in
-  `mlq-jobs.slice` (18/22 GB). A job that wraps itself in `systemd-run --user --scope` must pass
-  `--slice=mlq-jobs.slice` and a MemoryHigh below its MemoryMax (`scripts/omni/snap_submit.py` does both). Without
-  the slice it escapes to the uncapped app.slice. So a GPU job's host side is held to the same standard: set
+  `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem <max> -- cmd`
+  (`scripts/omni/snap_submit.py` does), never a bare `systemd-run --scope`: a host drop-in moves every `run-*`
+  scope to agents.slice whatever `--slice` says, so until 2026-11-21 late no GPU job was in the GPU cap at all. So a GPU job's host side is held to the same standard: set
   `--max-parallel-runs` from the summed anon of what can run beside it. Never start work outside these two queues to get round a
   wait. The wait is the host telling you the work is too big or too many; make the job leaner.
+- The card's idle capacity is a cost too. Per-job efficiency let the 5090 sit at 60 W while 28 jobs waited behind one
+  exclusive benchmark compiling cold (2026-11-21). `scripts/host/gpulog report` (service `casmi-gpulog`) shows power,
+  util and memory by running-job set, and the share of time the card idled while work was queued. Every GPU entry
+  records its mean W and peak GiB. nvidia-smi util is the share of time any kernel runs, not how much of the card it
+  uses.
+  - Compile, warm and load before taking an exclusive lease (max-parallel 1). Exclusive covers only the timed window.
+  - A changed Inductor config changes the cache key, so `force_disable_caches` is only for measuring compile itself.
+  - Priority 3 and up, or protected_drain, needs a decision waiting on the result and the lead's OK. Everything else
+    is priority 2, so backfill works.
+  - A job that can't fill the card (small batch, one dominant slow kernel) is a make-fast target before it's a run.
 - Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
   bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
   stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being

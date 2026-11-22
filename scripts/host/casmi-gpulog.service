@@ -1,0 +1,12 @@
+[Unit]
+Description=casmi GPU occupancy against the mlq queue (scripts/host/gpulog)
+
+[Service]
+Slice=agents-casmi.slice
+Nice=19
+ExecStart=%h/Documents/repositories/casmi/scripts/host/gpulog record
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
