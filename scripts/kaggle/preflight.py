@@ -19,7 +19,8 @@ The closure over-approximates: it includes imports in functions the run may neve
 deciding it can't fire. Each tree's count of failing modules over all its casmi modules (`import_sweep.py`) is
 printed too, as latent breakage off the reachable set.
 
-usage: preflight.py DATASET_DIR [DATASET_DIR ...]
+usage: scripts/host/cpujob --mem 6G --threads 4 --name kaggle-preflight -- uv run python scripts/kaggle/preflight.py \
+           DATASET_DIR [DATASET_DIR ...]
     The staged directories the kernel mounts (assets, overlay, writer release, qualification). Exits non-zero on any
     failure.
 """
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -39,6 +41,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
 VENV = REPO / "data/kaggle_env/venv"
+RUNTIMES = REPO / "data/kaggle_env/runtime"  # each runtime dataset's wheels unpacked once, by its receipts' digest
 PACKAGES = ("casmi", "scripts")  # the trees' own top-level packages; everything else is the image's or a wheel's
 # What the kernel launches from each tree (kaggle/writer/casmi_w1_writer.py `main`, the writer's w1.py, the overlay's
 # submit.py for omni, t4_qualification.py's workers), as modules, plus files run with the tree on PYTHONPATH.
@@ -70,6 +73,7 @@ OFF_PATH = {
         "the refit CLI's serving preparation; the inverse worker reads PackedBlocks and checked only",
     ("scripts.bench.incumbent_reference", "cpu_evidence", "casmi.submit"): "called by incumbent_replay's CLI only",
 }
+SITE: list[Path] = []  # the unpacked wheels on every probe's path, after the tree: the assets', then the runtime's
 RUNTIME = "casmi-torch.json"  # the kernel's (kaggle/writer/casmi_w1_writer.py RUNTIME)
 PROBE = r"""
 import importlib, json, sys, traceback
@@ -184,7 +188,7 @@ def trees(datasets: list[Path]) -> list[Tree]:
 
 
 def env(*paths: Path) -> dict:
-    return {"PYTHONPATH": os.pathsep.join(map(str, (*paths, SCRATCH / "wheels"))), "PATH": "/usr/bin:/bin",
+    return {"PYTHONPATH": os.pathsep.join(map(str, (*paths, *SITE))), "PATH": "/usr/bin:/bin",
             "CUDA_VISIBLE_DEVICES": "", "PYTHONDONTWRITEBYTECODE": "1", "NUMBA_CACHE_DIR": str(SCRATCH / "numba"),
             "HOME": os.environ.get("HOME", "/tmp")}
 
@@ -213,6 +217,21 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
     return skew
 
 
+def unpacked(python: str, runtime: Path) -> Path:
+    """`runtime`'s wheels unpacked --no-deps, once per release: 2.9 GB of wheels take minutes to unpack, and every
+    preflight of a bundle reads the same ones. Keyed by the digest of its receipts, so a restaged runtime unpacks anew."""
+    key = hashlib.sha256((runtime / "casmi-release.json").read_bytes()).hexdigest()[:16]
+    target = RUNTIMES / key
+    if not target.is_dir():
+        RUNTIMES.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=RUNTIMES) as scratch:
+            wheels = [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
+            subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target",
+                            Path(scratch) / "site", *wheels], check=True)
+            (Path(scratch) / "site").rename(target)
+    return target
+
+
 def caches(datasets: list[Path]) -> set[Path]:
     return {p for d in datasets for p in d.rglob("__pycache__")}
 
@@ -228,12 +247,10 @@ def main() -> None:
     python = subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE,
                             text=True).stdout.strip().splitlines()[-1]
     # Beside the venv, not into it: the venv stays the bare image (kaggle_env.sh), as the e2e's kernel expects. The
-    # runtime's after the assets', as the kernel installs them; ahead of the venv's own on the path, as over the image.
-    wheels = sorted((assets / "wheels").glob("*.whl"))
-    if runtime is not None:
-        wheels += [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
+    # runtime's after the assets' (the two share no package), ahead of the venv's own on the path, as over the image.
     subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target", SCRATCH / "wheels",
-                    *wheels], check=True)
+                    *sorted((assets / "wheels").glob("*.whl"))], check=True)
+    SITE[:] = [SCRATCH / "wheels", *([] if runtime is None else [unpacked(python, runtime)])]
     before = caches(datasets)
     failed: list[str] = []
 
