@@ -882,3 +882,10 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     git("commit", "-qm", "a runner that fails")
     with pytest.raises(ValueError, match="fails its preflight"):
         builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")
+
+
+def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):
+    # stage_s2o refuses a patch file the frozen tree already has unless base.json says it was cut from it; a file
+    # both ship (as structure/__init__.py once was) trips that guard on every S2o build
+    patch = {str(f.relative_to(builder.S2O_PATCH / "casmi")) for f in builder.S2O_PATCH.rglob("*.py")}
+    assert patch and not patch & set(builder.FROZEN_W1_UPDATES)
