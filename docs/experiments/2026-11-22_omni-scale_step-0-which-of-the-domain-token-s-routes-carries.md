@@ -74,3 +74,20 @@ pub/C2+C3/qtof (n = 515):
   - (iii) token dropout at .5 in training, so the network learns a domain-free reading it can serve. The null read's +.053 suggests that reading is better on np.
 - The choice waits for the Q probe's matched-density AUC and the dr intervention.
 
+
+### 2026-11-22 · re-check against same-layout twins (lead's make-fast audit), registered before the read
+- **Why.** Step 0 compared each route read against W1's own read, and the two used different shape families, so the comparison carries batch-layout noise: up to .056 top1 in a cell (lead). Step 0's numbers above stand as read until this re-check lands, but their intervals do not include that noise.
+- **Design.**
+  - Each direction is one table relabelled to row 7: w1-dr-np covers np and e180 timsTOF, 876 queries; w1-dr-pub covers pub qtof, 652 queries.
+  - Each has a `-base` twin with W1's domains over the same rows. Only the reached queries are `ok`, and their lists are whole for R's list term.
+  - The table and its twin are read in the same `score` call: jobs 22957 (np), 22958 (pub) and 22959 (null, beside w1-null-base, all of W1).
+  - Effect = route minus twin. A query the relabel does not reach scores 0, so cell means are over all of the cell's queries, as before.
+  - The e180 row comes from w1-dr-np with the np checkpoints, which replaces the cancelled 22950. The e180 predictions above stand unchanged.
+- **Predictions.**
+  - Determinism: on the twin, the chem, calib and detect checkpoints match `full` exactly, since row 7 is read by no W1 spectrum. Predict max |score| < 1e-3, and bitwise 0 if the captured graphs are deterministic.
+  - Layout noise (twin against W1's solo read, on reached queries): mean top1 change within ±.01 per cell and model; mean |change| .01–.04.
+  - Step 0 re-read: every effect within ±.03 of step 0's.
+    - Calib's np DiD stays positive (+.03 to +.07) and keeps its interval above 0. This is the claim that kills arm (c); if the interval crosses 0, (c) is open again.
+    - Null np m1 stays above +.03. Pub qtof null stays negative for m1.
+    - R's share of m1's np effects stays most of it.
+  - If any of step 0's signs flips, the claims above that rest on it are retracted in a new dated section, not edited.
