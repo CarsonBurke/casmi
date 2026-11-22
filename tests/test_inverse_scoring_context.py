@@ -246,3 +246,49 @@ def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
                 for (a, ac), (b, bc) in zip(direct["chunks"], worker["chunks"], strict=True):
                     assert ac == bc
                     assert torch.equal(a, b), "worker collated molecule buffer differs"
+
+
+def test_domain_scoring_reduces_to_columns_only():
+    with pytest.raises(ValueError, match="no pair sink"):
+        score.score_joint(None, {}, None, None, None, "cpu", 0, pair_sink=lambda *a: None, domains=("",))
+    with pytest.raises(ValueError, match="no pair sink"):
+        score.score_joint(None, {}, None, None, None, "cpu", 0, domains=())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="queue captured scorer parity through mlq")
+@torch.no_grad()
+def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch):
+    from test_inverse import JOINT, TOY, ToySpectra
+
+    from casmi.data.domains import DOMAIN_INDEX
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=0)).cuda().eval()
+    spectra = ToySpectra(3, np.random.default_rng(18))
+    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"],
+                          "smiles": ["CCO", "CCN", "CCO"], "formula": ["C2H6O", "C2H7N", "C2H6O"]})
+    queries = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 1], [2]]})
+    monkeypatch.setattr(score, "MOL_CHUNK", 4)
+    monkeypatch.setattr(score, "MOL_ENTRIES", 2048)
+    monkeypatch.setattr(score, "GRAPH_ROWS", 2)
+    monkeypatch.setattr(score, "PAIR_CHUNK", 4)
+    monkeypatch.setattr(score, "BLOCK_CANDS", 2)
+
+    def one(domain):
+        model.spec.condition_domain_as(domain)
+        try:
+            return score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cuda", 0)
+        finally:
+            model.spec.condition_domain_as(None)
+
+    model.spec.condition_domain_as("orbitrap")  # a served conditioning the call must leave in place
+    both = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cuda", 0, domains=("", "qtof"))
+    assert int(model.spec.domain_as) == DOMAIN_INDEX["orbitrap"]
+    model.spec.condition_domain_as(None)
+    own, qtof = one(""), one("qtof")
+    assert both.columns == ["qid", "ik14", *(f"{c}_own" for c in own.columns[2:]), *(f"{c}_qtof" for c in qtof.columns[2:])]
+    for ref, tag in ((own, "own"), (qtof, "qtof")):
+        for c in ref.columns[2:]:
+            np.testing.assert_allclose(both[f"{c}_{tag}"].to_numpy(), ref[c].to_numpy(), atol=1e-5, rtol=0)
+    assert not np.allclose(both["inv_mean_own"].to_numpy(), both["inv_mean_qtof"].to_numpy())
