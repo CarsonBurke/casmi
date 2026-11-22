@@ -19,10 +19,18 @@ attention as cached latents, judges candidates and writes structures the databas
 (`docs/history/e2s-design-2026-11-11.md`; `docs/ideas.md`).
 
 Read `docs/README.md`: maintained ontology, implementation and research context. Frozen protocols
-and snapshots belong in `docs/history/`; experiments/results in `ABLATIONS.md`. Read
-`docs/validation.md` plus the exact experiment protocol before judging results. Update the log when
-running/concluding experiments. Write compact agent context: precise facts, hypotheses, predictions,
+and snapshots belong in `docs/history/`. Read `docs/validation.md` plus the exact experiment protocol
+before judging results. Write compact agent context: precise facts, hypotheses, predictions,
 unresolved questions and evidence links. Preserve measurement scope; keep interpretations revisable.
+
+Each experiment is one record, `docs/experiments/<date>_<line>_<arm>.md`, which its line starts
+(`python -m casmi.records new <line> <arm>`) with the prediction before the run and appends to after:
+a correction is a new dated section with its evidence, not an edit. Its header's `status` and `result`
+are the only text rewritten. When every line appended to one shared ABLATIONS.md, each merge between
+lines conflicted at its tail and reading the record meant reading megabytes; a file per experiment
+merges cleanly, and the generated index (docs/experiments/README.md: regenerate it with
+`python -m casmi.records index`, also to resolve a conflict in it) is the place to read across them.
+ABLATIONS.md keeps only what is shared: the current state, the queue and the plan.
 
 ## Data rules
 
@@ -128,8 +136,8 @@ problem, not a style problem.
 - A redesign that makes a queued or running job's path obsolete stops that job at once.
 - No smoke runs: correctness via unit tests on small fixtures; cost via a profile of the real path on a
   representative sample.
-- Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's entry is
-  written, keeping only what the entry cites.
+- Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's record is
+  written, keeping only what the record cites.
 
 # Speed is everyone's job
 
