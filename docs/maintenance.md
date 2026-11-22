@@ -9,6 +9,8 @@ directory and docs/history. Main at the commit named below still has the code; r
 | retired | last on main | paths | why |
 |---|---|---|---|
 | action evidence | `ed49f405` | `src/casmi/action_evidence/`, `configs/action_evidence/`, `configs/experiments/intensity_views.json`, eleven `scripts/experiments/` scripts (action, rival normalization, intensity views, residual scores), 20 test files | The October 16-17 residual and mechanism results failed broadly ([research](research.md), priority 2). Nothing live imports it. The lineage test moved to `tests/test_data_lineage.py`. |
+| v13 de novo | `e428be64` | `scripts/v13/`, `configs/denovo/`, 26 `src/casmi/denovo/` modules (the alignment study, training, evaluation, benchmark, condition factorial, likelihood diagnostic, spectral connector, serialization oracle, measured supervision, posterior, DiffMS inputs), the two October 16 generation audits in `scripts/experiments/`, 48 test files | The user stopped the v13 line (ABLATIONS, B1 STOP), and its studies are recorded. Kept, because the writer, hardneg and the `scripts/denovo` studies import them: `tokens`, `model`, `fast_decode`, `sample`, `chemistry`, `corpus`, `prepare_hash`. `scripts/denovo_compare/v13_generate.py` stays; it runs only under the frozen B1 source. The `random_smiles` test moved to `tests/test_denovo_tokens.py`. |
+| concluded studies | `e1defe46` | the chimera study (`casmi.studies.chimera_*`, `fresh_evaluate`); the closed FCP scripts (`scripts/fcp/` diagnose_export_numerics, execute, freeze, quick_*, run_transfer_followup, verify_export_envelope); finished toys (`scripts/toys/` astra_bond, astra_bond_keys, panel_coverage, peptide_read, discriminate/); the `scripts/denovo` admission, crossed-bags, partial-graph, steering and value studies; one-off studies (`casmi.studies` analog_forward, assembly_*, compiled_provenance, holders, unlisted, ion_edge_bound, negative_witness, pair_translation, paired_runs, repair_selftest, sigreg_probe_loss_audit, stage1_audit; `casmi.structure.pieces`; `casmi.e2s.membership` and its two scripts; `scripts/studies/assembly_wa.py`; three `scripts/experiments` one-offs); 62 test files, including `test_submit_poe` | Each study's result is in ABLATIONS.md or docs/history, and nothing outside the deleted set refers to these files. Kept with only their tests removed: the peptide, question and relational toy scripts, `casmi.studies.compact_poe` (poe_score_replay uses it) and `casmi.e2s.kio` (fragpart uses `row_bytes`). |
 
 ## Current lead recovery, October 28
 
@@ -218,7 +220,7 @@ performed no release fit, Kaggle upload, full inference rehearsal or model-quali
 
 Failed MLQ 15039 checked every historical judge comparison against zero. Its declared predictions are
 A3/A3p/R/PC and reference A3p: only A3/R/PC are the paired zero controls. The 14 historical comparisons
-retain their actual values. Tracked runner `casmi.studies.repair_selftest` (`f5a1007`) checks that scope,
+retain their actual values. Tracked runner `casmi.studies.repair_selftest` (`f5a1007`, since retired) checks that scope,
 all five offline contrasts in both subsets/tie definitions, exact query coverage and finite per-query
 plain/cleared gate wiring. It requires fresh owned workspaces for writes and preserves the original
 hash-bound runner and failed evidence. Independent review and 36 synthetic unit checks passed.

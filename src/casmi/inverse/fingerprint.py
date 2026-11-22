@@ -1,0 +1,51 @@
+"""The inverse model's molecule fingerprint: sparse concatenated counts of Morgan (r<=3), atom-pair and
+topological-torsion features, computed by RDKit.
+
+Apart from `casmi.inverse.model` (which re-exports it) so that what computes fingerprints imports numpy and RDKit
+only, not torch: a fingerprint pool's workers import the module that `_fp_chunk` lives in, and torch with the model
+would cost each of them seconds and about half a GB.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from rdkit import Chem
+from rdkit.Chem import rdFingerprintGenerator
+
+FP_MORGAN = 4096
+FP_MORGAN_RADIUS = 3
+FP_PAIR = 2048
+FP_TORSION = 1024
+FP_DIM = FP_MORGAN + FP_PAIR + FP_TORSION
+
+_GEN = None
+
+
+def _generators():
+    global _GEN
+    if _GEN is None:
+        _GEN = (
+            rdFingerprintGenerator.GetMorganGenerator(radius=FP_MORGAN_RADIUS, fpSize=FP_MORGAN),
+            rdFingerprintGenerator.GetAtomPairGenerator(fpSize=FP_PAIR),
+            rdFingerprintGenerator.GetTopologicalTorsionGenerator(fpSize=FP_TORSION),
+        )
+    return _GEN
+
+
+def fingerprint(smiles: str) -> tuple[np.ndarray, np.ndarray]:
+    """Sparse concatenated count fingerprint: (feature indices uint16, counts uint8 saturated at 255).
+
+    Unparseable SMILES give an empty fingerprint."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return np.zeros(0, np.uint16), np.zeros(0, np.uint8)
+    dense = np.concatenate([g.GetCountFingerprintAsNumPy(mol) for g in _generators()])
+    idx = np.flatnonzero(dense)
+    return idx.astype(np.uint16), np.minimum(dense[idx], 255).astype(np.uint8)
+
+
+def _fp_chunk(smiles: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The fingerprints of a chunk of SMILES as one CSR part: (indices, counts, row lengths)."""
+    parts = [fingerprint(x) for x in smiles]
+    return (np.concatenate([i for i, _ in parts]), np.concatenate([v for _, v in parts]),
+            np.array([len(i) for i, _ in parts], np.int64))

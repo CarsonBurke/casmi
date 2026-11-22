@@ -5,8 +5,8 @@ structure's mass window. Their v3_frag molecule embeddings g(M), the generator's
 computed for these rows (`embed/`). Kept: every COCONUT/LOTUS structure there, and a uniform
 sample of the PubChem-only ones (`--pubchem`). Left out entirely: every eval query's truth (by standard ik14
 and metric key) and the time-split's recent natural products (`--recent`, ik14 and metric keys), which are held out to
-measure generation of genuinely new structures. Hard-C3 pruning (`casmi.denovo.bench`) later marks further
-rows (`excluded`) without rebuilding.
+measure generation of genuinely new structures. v13's hard-C3 pruning (`casmi.denovo.bench`, since retired)
+marked further rows (`excluded`) without rebuilding.
 
 Each row: `erow` (row of the mined window table), ik14, the stereo-free canonical SMILES, formula, `np` (in
 COCONUT/LOTUS), its tokens, and its Morgan r2 bit fingerprint (`fps.npy`, row-aligned) for similarity caps

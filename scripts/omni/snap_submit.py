@@ -63,7 +63,7 @@ SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
 LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
-MEMORY_MAX = "24G"  # a writer slice peaks at ~10 GB anon (one-profile3, one-components2) plus its page cache
+MEMORY_MAX = "16G"  # omni-family trainers peak at 10.6-12.6 GB anon (audit 2026-11-21); MemoryHigh reclaims cache below it
 COMPILE_THREADS = 2
 
 
@@ -212,7 +212,10 @@ def submit(argv: list[str]) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
     cache = compiler_cache()
-    scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
+    # scripts/host/gpuscope puts the command in its own scope in mlq-jobs.slice (which caps all GPU jobs' host memory
+    # together), named so the host's run-*.scope drop-in can't move it to agents.slice; MemoryHigh reclaims page cache
+    # before a kill.
+    scope = [str(snap / "scripts/host/gpuscope"), "--mem", memory_max, "--"]
     run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
