@@ -1,0 +1,70 @@
+#!/usr/bin/env -S python3 -I
+"""Run a GPU (mlq) job's command in its own capped scope inside `mlq-jobs.slice`.
+
+    scripts/host/gpuscope --mem 16G -- python -m casmi.omni.train ...
+
+Why a helper: `~/.config/systemd/user/run-.scope.d/10-agents.conf` sets `Slice=agents.slice` on every transient
+scope named `run-*`, which is what a bare `systemd-run --scope` creates, and a unit drop-in overrides
+`--slice`. So from 2026-11-21 12:28 every GPU job that asked for `--slice=mlq-jobs.slice` ran in agents.slice instead:
+the shared GPU-job cap (18/22 GB) held nothing, and the jobs competed with the agent sessions for agents.slice's
+memory. A unit name outside `run-*` escapes the drop-in, so this names the scope `casmi-gpu-<mlq job>-<attempt>`.
+
+The scope gets MemoryMax=--mem, MemoryHigh at 80% of it (page cache from mmapped stores is reclaimed before a kill)
+and no swap. It needs the user bus, which mlq does not pass by default, so XDG_RUNTIME_DIR and
+DBUS_SESSION_BUS_ADDRESS default to the user's. Stdlib only; it execs systemd-run, so signals and the exit code are
+the command's.
+"""
+import argparse
+import os
+import re
+import sys
+import time
+
+SLICE = "mlq-jobs.slice"
+SCALE_MIB = {"K": 2**-10, "M": 1, "G": 2**10, "T": 2**20}
+
+
+def mib(size: str) -> float:
+    """A systemd memory size (24G, 6000M, or bytes) in MiB."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([KMGT]?)", size.upper())
+    if not m:
+        raise argparse.ArgumentTypeError(f"memory as 16G, 6000M or bytes, not {size!r}")
+    return float(m[1]) * SCALE_MIB[m[2]] if m[2] else float(m[1]) / 2**20
+
+
+def memory_high(memory_max: str) -> str:
+    """80% of `memory_max`, in MiB: where the kernel starts reclaiming the scope's page cache."""
+    return f"{int(mib(memory_max) * 0.8)}M"
+
+
+def unit() -> str:
+    """A scope name unique per mlq attempt (per process outside mlq), outside the `run-*` drop-in's reach."""
+    job, attempt = os.environ.get("MLQ_JOB_ID"), os.environ.get("MLQ_ATTEMPT", "1")
+    return f"casmi-gpu-{job}-{attempt}" if job else f"casmi-gpu-p{os.getpid()}-{time.time_ns()}"
+
+
+def argv(memory_max: str, cmd: list[str]) -> list[str]:
+    return ["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit()}",
+            "-p", f"MemoryMax={memory_max}", "-p", f"MemoryHigh={memory_high(memory_max)}", "-p", "MemorySwapMax=0",
+            *cmd]
+
+
+def main() -> None:
+    if "--" not in sys.argv:
+        raise SystemExit(__doc__)
+    split = sys.argv.index("--")
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("--mem", required=True, type=lambda s: (mib(s), s)[1], help="MemoryMax, e.g. 16G")
+    args = parser.parse_args(sys.argv[1:split])
+    cmd = sys.argv[split + 1:]
+    if not cmd:
+        raise SystemExit("gpuscope: no command after --")
+    uid = os.getuid()
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    full = argv(args.mem, cmd)
+    os.execvp(full[0], full)
+
+
+if __name__ == "__main__":
+    main()
