@@ -10,6 +10,7 @@ the competition's metric beside S1's sel.
     python -m casmi.omni.evaluate score --read omni=runs/omni/ladder/omni/ema_3020.pt                  # GPU
     python -m casmi.omni.evaluate score --read kin=kin:runs/e2s/ktrain/kin/ema_16400.pt                  # GPU
     python -m casmi.omni.evaluate score --table DIR --table DIR-floor01 --read a=A.pt --read a32=A.pt@fp32  # GPU
+    python -m casmi.omni.evaluate score ... --check      # CPU: the read's every pre-read check, then exit
     python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
     python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
     python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
@@ -539,40 +540,75 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
     it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary). `base`: a
     kinetics count over the same store rows and spectra pack at the same window cap (build.json's "edges_base"),
     whose instances are taken from it rather than counted again, when it counted under the same vocabulary (a base
-    counts under the corpus's)."""
+    counts under the corpus's). Its every check before the GPU is `count_plan`'s."""
+    plan = count_plan(out, cfg, adducts, keys, base)
+    if plan.reuse:
+        return json.loads((out / "count.json").read_text())
+    edges, widest, res = plan.edges, plan.widest, {"instances": len(keys)}
+    if plan.from_base:
+        res |= {"base": str(base), "from_base": plan.from_base}
+        log(f"{plan.from_base} of {len(keys)} instances from {base}")
+    missing = plan.missing
+    if missing.any():
+        part = out / "edges_new.npz"
+        res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
+                                      keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
+                                      otrain.isotope_counter(torch.device("cuda"), adducts))
+        new = np.load(part)
+        edges[missing] = new["edges"]
+        widest = max(widest, int(new["widest"]))
+    np.savez(out / "edges.npz", keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(COUNT_HITS))
+    if missing.any():
+        part.unlink()
+    # count.json is written last: a count it does not record is redone.
+    (out / "count.json").write_text(json.dumps(res | {"widest": widest, "basis": count_basis(out, adducts)}, indent=1) + "\n")
+    return json.loads((out / "count.json").read_text())
+
+
+@dataclass
+class CountPlan:
+    """What `count` does for a table's instances (`count_plan`): reuse its count, or count the `missing` ones on the
+    GPU into `edges`, which holds what a base gave (`from_base` of them, its `widest`)."""
+    reuse: bool
+    instances: int
+    missing: np.ndarray | None = None
+    edges: np.ndarray | None = None
+    widest: int = 0
+    from_base: int = 0
+
+    def summary(self) -> dict:
+        return {"instances": self.instances, "reuse": self.reuse} | (
+            {} if self.reuse else {"from_base": self.from_base, "to_count": int(self.missing.sum())})
+
+
+def count_plan(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray,
+               base: Path | None = None) -> CountPlan:
+    """`count`'s every step and check before the GPU, on the host (`score --check` stops here): a count whose
+    count.json records this basis (`count_basis`) is reused, and must hold exactly `keys`, the read set's instances
+    (22957 failed on that after 9.7 h queued, 2026-11-22); otherwise what a base gives is taken from it and the rest
+    is left to count."""
     if cfg.emission != "kinetics":
         raise ValueError("the table's edges are counted under the kinetics emission's rows")
-    path, done = out / "edges.npz", out / "count.json"
-    basis = count_basis(out, adducts)
-    # count.json is written last: a count it does not record is redone.
-    if not done.exists() or json.loads(done.read_text()).get("basis") != basis:
-        edges, widest, res = np.zeros(len(keys), np.int64), 0, {"instances": len(keys)}
-        missing = np.ones(len(keys), bool)
-        # A base counted under another vocabulary than the network's (bases count under the corpus's) is not used.
-        if base is not None and tuple(adducts) == tuple(otrain.corpus_adducts()):
-            have = np.load(base)
-            assert int(have["hits"]) == COUNT_HITS, f"{base} was counted at another window cap"
-            pos = np.minimum(np.searchsorted(have["keys"], keys), len(have["keys"]) - 1)
-            missing = have["keys"][pos] != keys
-            edges[~missing] = have["edges"][pos[~missing]]
-            widest = int(have["widest"])
-            res |= {"base": str(base), "from_base": int((~missing).sum())}
-            log(f"{int((~missing).sum())} of {len(keys)} instances from {base}")
-        if missing.any():
-            part = out / "edges_new.npz"
-            res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
-                                          keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
-                                          otrain.isotope_counter(torch.device("cuda"), adducts))
-            new = np.load(part)
-            edges[missing] = new["edges"]
-            widest = max(widest, int(new["widest"]))
-        np.savez(path, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(COUNT_HITS))
-        if missing.any():
-            part.unlink()
-        done.write_text(json.dumps(res | {"widest": widest, "basis": basis}, indent=1) + "\n")
-    have = np.load(path)
-    assert np.array_equal(have["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
-    return json.loads(done.read_text())
+    done = out / "count.json"
+    if done.exists() and json.loads(done.read_text()).get("basis") == count_basis(out, adducts):
+        check_counted(out, keys)
+        return CountPlan(True, len(keys))
+    edges, widest, missing = np.zeros(len(keys), np.int64), 0, np.ones(len(keys), bool)
+    # A base counted under another vocabulary than the network's (bases count under the corpus's) is not used.
+    if base is not None and tuple(adducts) == tuple(otrain.corpus_adducts()):
+        have = np.load(base)
+        assert int(have["hits"]) == COUNT_HITS, f"{base} was counted at another window cap"
+        pos = np.minimum(np.searchsorted(have["keys"], keys), len(have["keys"]) - 1)
+        missing = have["keys"][pos] != keys
+        edges[~missing] = have["edges"][pos[~missing]]
+        widest = int(have["widest"])
+    return CountPlan(False, len(keys), missing, edges, widest, int((~missing).sum()))
+
+
+def check_counted(out: Path, keys: np.ndarray) -> None:
+    """`out`'s edges.npz counts exactly `keys`, the instances its read set reads."""
+    path = out / "edges.npz"
+    assert np.array_equal(np.load(path)["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
 
 
 def count_basis(out: Path, adducts: tuple[str, ...]) -> dict:
@@ -649,7 +685,7 @@ def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read
     return [(m, r, i == 0 or r.amp != todo[i - 1][1].amp) for i, (m, r) in enumerate(todo)]
 
 
-def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) -> None:
+def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, check: bool = False) -> dict | None:
     """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
     its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
     differing in their training alone) share one reader, fitted once over every table (`TableReader`: one shape
@@ -662,16 +698,23 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
     Every network is built on the host before the first is read (each family's first copied to the GPU), so host
     memory holds all of them at once: a score over many checkpoints of a large network is bounded by that. A read's
     `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
-    family's reader fit and counts on the family's first."""
+    family's reader fit and counts on the family's first.
+
+    `check`: every check the read makes before it reads, on the host, touching no GPU and writing nothing: the
+    reads' names, each table's rows against its store and its cells, every network's checkpoint built (its keys and
+    shapes), J where `without_inverse` drops it, R's list term against partial tables, and per family and table the
+    edge count `count` would use (`count_plan`: a reused count must hold exactly the read set's instances, the
+    check 22957 failed on after 9.7 h queued, 2026-11-22). Returns the plan per family and table."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
     names = [n for r in reads for n in (r.name, *((f"{r.name}-noJ",) if without_inverse else ()))]
     if len(set(names)) < len(names):
         raise ValueError(f"two reads share a name (with --without-inverse, -noJ included): {names}")
-    if any(r.amp == torch.float32 for r in reads):
+    if any(r.amp == torch.float32 for r in reads) and not check:
         require_fp32_matmul(device)
-    otrain._Bypasses.installed()  # before any compile
+    if not check:
+        otrain._Bypasses.installed()  # before any compile
     tables, unread = {}, {}
     for out in outs:
         t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
@@ -708,6 +751,20 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         if without_inverse and net.inverse is None:
             raise ValueError(f"{path}: its network has no J to drop")
         families.setdefault(graph_key(cfg, net), []).append((path, kin, cfg, net, record))
+    if check:
+        plan, keys = {}, {}
+        for family in families.values():
+            first, _, cfg, net, _ = family[0]
+            for out, (_, cells, _, store, spectra, _, base) in tables.items():
+                if out not in keys:  # every cell against its query's spectra: the same under any unit width
+                    rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
+                    keys[out] = np.unique(keys_of(rs.i_mol, rs.i_spec))
+                plan[f"{first} | {out}"] = count_plan(out, cfg, net.cfg.adducts, keys[out], base).summary()
+        plan |= {f"unread | {out}": "no cell to read: written unscored" for out in unread}
+        log(f"check passed: {len(networks)} networks under {len(families)} compiles, {len(tables)} tables to read")
+        for k, v in plan.items():
+            log(f"  {k}: {v}")
+        return plan
     together = [str(o) for o in outs]
     members = {m[:2]: m for f in families.values() for m in f}
     for read in reads:
@@ -1008,6 +1065,9 @@ def main() -> None:
                          "family); default --out")
     ap.add_argument("--name", action="append", default=[], help="report: one per score")
     ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
+    ap.add_argument("--check", action="store_true",
+                    help="score: make every check the read makes before reading, on the host (no GPU, nothing "
+                         "written), and exit: what `scripts/omni/snap_submit.py` runs before it queues a score")
     ap.add_argument("--reference", help="report: the name every other score is paired against")
     ap.add_argument("--self-check", action="store_true", help="report: W1 reordered by its own scores is W1")
     ap.add_argument("--queries", type=Path, help="report: a parquet whose qid column is the queries to read")
@@ -1039,7 +1099,7 @@ def main() -> None:
     elif args.stage == "score":
         if not args.read:
             ap.error("score takes at least one --read")
-        score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse)
+        score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse, args.check)
     elif args.self_check:
         result = self_check()
         print(json.dumps(result))
