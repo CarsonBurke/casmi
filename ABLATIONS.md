@@ -28934,7 +28934,9 @@ domain, m), fit on chemistry alone and added to both heads' training logits; eva
 alone). Config: data/tmp/inverse2_20261121/s1apf/s1-apf.json (sha256 27f3639f), which validates under fe577487373b.
 The token stays, so b absorbs the chemistry each source carries, and the token keeps only what it adds beyond b: the
 instrument physics. That is the only arm that literally trains "timstof without Enveda chemistry". It is queued after
-b0/b1 pass the fold gate, at pri 3.
+b0/b1 pass the fold gate, at pri 3. Why pri 3: item 2's fine-tune base waits on this result, and the lead approved the
+priority. It has max-parallel 2 and a 14G cap, so it shares the card with one more job; it is held until b0/b1 pass the fold gate.
+Its cost is S1-A's, and S1-A's gpulog mean W and peak GiB are recorded with the read.
 
 Reads: S1's own (dev np under own/timstof and qtof, e180 own, pub; RR@25 with family bootstrap, on S1-A's harness).
 
