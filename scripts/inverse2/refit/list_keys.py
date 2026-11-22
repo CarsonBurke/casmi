@@ -6,6 +6,9 @@ formulas), both written by `lists_masks.py --emit DIR`. It writes DIR/keys.parqu
   its metric key.
 - A drawing whose heavy composition is that of a protected key with no SMILES anywhere is fully keyed
   (`metric_keys`), since the skeleton gate cannot see that key.
+- A protected key with neither SMILES nor formula is invisible to this run and to negative_masks' composition
+  prefilter alike: no drawing reaches either for it. keys.json names every such key; main's stored-key filter
+  (MoleculeData drops rows whose stored key is a held owner's) is then the only guard.
 - Every other drawing gets a null key: its key equals no target's.
 Check: a seeded sample of the gated-out drawings is fully keyed, and none may hold a protected key.
 
@@ -52,9 +55,8 @@ def main() -> None:
         # Protected keys the gate cannot see: no SMILES. Key every drawing of their heavy compositions.
         blind = targets.group_by("key").agg(pl.col("smiles").drop_nulls().len().alias("n"), pl.col("formula"))
         blind = blind.filter(pl.col("n") == 0)
+        unformulated = sorted(blind.filter(pl.col("formula").list.drop_nulls().list.len() == 0)["key"].to_list())
         compositions = {heavy_composition(f) for fs in blind["formula"] for f in fs if f is not None}
-        if blind.height and not compositions:
-            raise ValueError("protected keys with neither SMILES nor formula")
         blind_formulas = {f for f in missing["formula"].explode(empty_as_null=True).drop_nulls().unique().to_list()
                           if heavy_composition(f) in compositions}
         fallback = (keys == b"") & missing.select(
@@ -74,7 +76,7 @@ def main() -> None:
     frame.write_parquet(d / "keys.parquet")
     record = {"emit": receipt.file_digest(d / "emit.json"), "missing": len(smiles),
               "targets_with_smiles": len(target_smiles), "keyed_by_gate": gated,
-              "blind_keys": blind.height, "fallback_keyed": int(fallback.sum()),
+              "blind_keys": blind.height, "blind_unformulated": unformulated, "fallback_keyed": int(fallback.sum()),
               "protected_hits": int(frame["key"].is_in(list(protected)).sum()),
               "check": {"sampled_gated_out": int(sample.size), "of": int(out.size), "leaks": 0},
               "builder": receipt.file_digest(Path(__file__)), "keys": receipt.file_digest(d / "keys.parquet"),

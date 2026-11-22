@@ -1,4 +1,4 @@
-"""Negative masks for the list objective's mined and generated tables, with bench's protected keys and scaffold veto.
+"""Negative masks for every table the list objective draws from, with bench's protected keys and scaffold veto.
 
 main's casmi.inverse.train trains `objective="lists"` on mined (data/decoys/mined.parquet) and generated
 (data/decoys/generated_far.parquet) rivals and needs a negative-identity manifest with those two sources
@@ -8,20 +8,23 @@ selection owners alone (`mol_id IN selection_owners` in refit_inverse.negative_m
 that is 11,842 of 4,315,215 foreign rows and 23,607 of 8,546,490 hard rows: every other foreign or hard row (those of
 training owners) carries only the split-level mask of the base audit, with no protected-key, Zenodo-formula or
 held-scaffold veto. Harmless while the recipe samples no foreign or hard rows (v3_frag: foreign=hard=0), but a run
-that enables either source on that manifest would train on unvetted rows. List training draws the mined and generated
-rows of every training owner as negatives, so this runs `negative_masks` over those two tables with no owner scope:
-every row whose literal drawing has a protected metric key, carries a Zenodo confirmation formula, or has a held
-specific scaffold is vetoed, on top of the split-level masks of data/tmp/inv_sameformula_20261108/exclusions (whose
-decoys/foreign/hard entries and corrected splits are bench's base audit's exactly; checked here).
+that enables either source on that manifest would train on unvetted rows. List training draws every training owner's
+generated, mined and hard rows and the anchor formula's decoy rows (casmi.inverse.lists), so bench's scoped masks leak
+protected compounds into the lists (19 reachable decoy and hard rows under the S1 arm's masks; red-team,
+data/tmp/inverse2_20261121/redteam-masks). This runs `negative_masks` over all five tables with no owner or formula
+scope: every row whose literal drawing has a protected metric key, carries a Zenodo confirmation formula, or has a
+held specific scaffold is vetoed, on top of the split-level masks of data/tmp/inv_sameformula_20261108/exclusions
+(whose decoys/foreign/hard entries and corrected splits are bench's base audit's exactly; checked here).
 
-The vetoes do not depend on the split (no owner scope), so one pass serves every arm. The two tables' masks go to
-<out>/masks; each `--arm NAME=PREPARED=DEST` writes DEST/negative-identity.json, the arm's own manifest plus the two
-sources, with the arm's splits and masks copied beside it so the manifest stays valid if its source directory goes.
+The vetoes do not depend on the split (no owner scope), so one pass serves every arm. The five tables' masks go to
+<out>/masks; each `--arm NAME=PREPARED=DEST` writes DEST/negative-identity.json: the arm's own manifest, with each of
+decoys/foreign/hard masked by the union of the arm's mask and the unscoped one, and mined/generated added. Every
+split and mask it names is written beside it, so the manifest stays valid if its source directories go.
 
 Key equality goes through main's skeleton-gated gate (`casmi.chem.keys_sharing`, cpufast 15a91eb6), in three runs:
 in negative_masks, a row is a key candidate when its formula's heavy composition is a protected one
 (`key_candidate`), each distinct candidate drawing is looked up in the legacy literal cache (`checked`), and what is
-`missing` there (~440k drawings, mostly generated_far's) would be keyed in-process (~10k CPU-s).
+`missing` there (~465k drawings for mined and generated alone) would be keyed in-process (~10k CPU-s).
 1. `--emit DIR` (bench's sealed tool source) stops at that point and writes DIR/missing.parquet (the drawings, in
    negative_masks' order, with their table formula) and DIR/targets.parquet (each protected key, with every SMILES
    the corpus or the library holds for it, and its formulas).
@@ -47,6 +50,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
@@ -58,7 +62,8 @@ LEGACY = DATA / "tmp/inv_sameformula_20261108/exclusions/negative_identity_audit
 LEGACY_SHA = "bc804c80a610a3c7985f54a2c6e58707c2e8985a5ae09b09c8e8bb350d32195c"
 LISTS = ("mined", "generated")
 TABLES = {"mined": "data/decoys/mined.parquet", "generated": "data/decoys/generated_far.parquet"}
-BASE_SOURCES = base.SOURCES  # bench's sources; negative_masks is pointed at LISTS below
+BASE_SOURCES = base.SOURCES  # bench's sources; negative_masks is pointed at ALL below
+ALL = (*BASE_SOURCES, *LISTS)
 POPULATIONS = {"bench": prepare_arm.guarded_population, "novel-z": prepare_arm.novel_z_population}
 
 
@@ -86,7 +91,7 @@ def emit_targets(data: Path, keys: pl.Series, out: Path) -> dict:
             "keys_without_smiles": keys.n_unique() - with_smiles, "target_rows": rows.height}
 
 
-def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: dict) -> None:
+def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, tables: dict, record: dict) -> None:
     """Replace negative_masks' in-process keying of the drawings missing from the literal cache (`cached_values`)."""
     import casmi.cache
     from casmi.eval.candidates import _keys
@@ -101,9 +106,9 @@ def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: 
         return cached_values
 
     def emitted(cache, missing, fn, schema, workers):
-        formulas = pl.concat([pl.scan_parquet(data.parent / TABLES[name]).select("smiles", "formula")
+        formulas = pl.concat([pl.scan_parquet(data.parent / path).select("smiles", "formula")
                               .filter(pl.col("smiles").is_in(pl.Series(missing).implode())).collect()
-                              for name in LISTS]).group_by("smiles").agg(pl.col("formula").unique())
+                              for path in tables.values()]).group_by("smiles").agg(pl.col("formula").unique())
         frame = pl.DataFrame({"smiles": missing}).with_row_index("order").join(formulas, on="smiles", how="left")
         frame.sort("order").drop("order").write_parquet(directory / "missing.parquet")
         record.update(missing=len(missing), **emit_targets(data, keys, directory))
@@ -120,7 +125,7 @@ def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, record: 
 
 
 def legacy_sources() -> dict:
-    """The split-level mined and generated masks, after checking that their audit extends bench's base audit."""
+    """The split-level masks of all five tables, after checking that their audit extends bench's base audit."""
     audit = base.read_json(base.bound(LEGACY, LEGACY_SHA))
     baseline_path = DATA / base.AUDIT / "negative_identity_audit.json"
     baseline = base.read_json(base.bound(baseline_path, base.BASE_SHA))
@@ -130,9 +135,9 @@ def legacy_sources() -> dict:
             audit["sources"][name] != baseline["sources"][name] for name in BASE_SOURCES):
         raise ValueError("the mined/generated audit's other sources or splits differ from bench's base audit")
     sources = {}
-    for name in LISTS:
+    for name in ALL:
         entry = audit["sources"][name]
-        if entry["table"]["path"] != TABLES[name]:
+        if name in TABLES and entry["table"]["path"] != TABLES[name]:
             raise ValueError(f"{name} masks address {entry['table']['path']}, not main's {TABLES[name]}")
         for field in ("table", "corrected_exclusion_mask"):
             base.bound(DATA.parent / entry[field]["path"], entry[field]["sha256"])
@@ -140,9 +145,14 @@ def legacy_sources() -> dict:
     return {"sources": sources}
 
 
-def write_arm(name: str, prepared: Path, stage: Path, published: Path, lists: dict, record: dict) -> dict:
-    """The arm's negative-identity manifest with the list sources, written to `stage` with every file it names, for
-    publication at `published`."""
+def tables(legacy: dict) -> dict:
+    """Each source's table path, relative to the repository root."""
+    return {name: entry["table"]["path"] for name, entry in legacy["sources"].items()}
+
+
+def write_arm(name: str, prepared: Path, stage: Path, published: Path, masks: Path, lists: dict, record: dict) -> dict:
+    """The arm's negative-identity manifest with the unscoped vetoes (`lists`, whose masks are staged in `masks`), written
+    to `stage` with every file it names, for publication at `published`."""
     binding = base.check_prepared(prepared)
     manifest = base.read_json(prepared / "negative-identity.json")
     (stage / "splits").mkdir(parents=True)
@@ -153,10 +163,21 @@ def write_arm(name: str, prepared: Path, stage: Path, published: Path, lists: di
 
     for split, entry in manifest["corrected_splits"].items():
         manifest["corrected_splits"][split] = copy(Path(entry["path"]), entry, f"splits/{split}")
-    for source, entry in manifest["sources"].items():
+    if set(manifest["sources"]) != set(BASE_SOURCES):
+        raise ValueError(f"arm {name} masks {sorted(manifest['sources'])}, not bench's {sorted(BASE_SOURCES)}")
+    for source in ALL:
+        unscoped = lists["sources"][source]
+        entry = manifest["sources"].get(source, {"rows": unscoped["rows"], "table": unscoped["table"]})
+        if (entry["rows"], entry["table"]) != (unscoped["rows"], unscoped["table"]):
+            raise ValueError(f"arm {name}'s {source} mask addresses another table")
         for field, kind in (("corrected_exclusion_mask", "train"), ("selection_exclusion_mask", "selection")):
-            entry[field] = copy(Path(entry[field]["path"]), entry[field], f"{source}-{kind}.npy")
-    manifest["sources"] |= lists["sources"]
+            mask = np.load(masks / f"{source}-{kind}.npy")
+            if field in entry:  # bench's scoped mask for the arm's splits: keep everything it excludes
+                mask |= np.load(base.bound(Path(entry[field]["path"]), entry[field]["sha256"]))
+            np.save(stage / f"{source}-{kind}.npy", mask)
+            entry[field] = base.record(stage / f"{source}-{kind}.npy", published / f"{source}-{kind}.npy")
+            entry[f"{kind}_excluded"] = int(mask.sum())
+        manifest["sources"][source] = entry
     manifest["lists_extension"] = record | {"arm": name, "prepared": receipt.file_digest(prepared / "manifest.json"),
                                             "prepared_path": str(prepared), "run": binding["run"]}
     receipt.write(stage / "negative-identity.json", manifest)
@@ -201,11 +222,11 @@ def main() -> None:
         masks.mkdir(parents=True)
         with usage.Scope(whole=True) as meter:
             keys, heavy, external, owners, scans, _ = POPULATIONS[a.population](DATA)
-            gate = {}
-            gate_keys("keys", a.keys.resolve(), DATA, keys, gate)
-            base.SOURCES = LISTS  # negative_masks and scaffold_veto iterate the module's source names
-            # No ordinary_formulas or selection_owners: every row of both tables is in scope.
-            lists = base.negative_masks(DATA, masks, out / "masks", legacy_sources(), keys, heavy, external,
+            gate, legacy = {}, legacy_sources()
+            gate_keys("keys", a.keys.resolve(), DATA, keys, tables(legacy), gate)
+            base.SOURCES = ALL  # negative_masks and scaffold_veto iterate the module's source names
+            # No ordinary_formulas or selection_owners: every row of every table is in scope.
+            lists = base.negative_masks(DATA, masks, out / "masks", legacy, keys, heavy, external,
                                         a.workers, scaffold_guard=CandidateGuard.read(DATA))
         record = {"bench_commit": BENCH_COMMIT, "builder": receipt.file_digest(Path(__file__)),
                   "bench_builder": receipt.file_digest(Path(base.__file__)), "legacy_audit": base.record(LEGACY),
@@ -215,7 +236,7 @@ def main() -> None:
                   "sources": {name: {k: v for k, v in entry.items() if k in ("rows", "composition_candidates",
                                                                                "selection_veto", "training_veto")}
                               for name, entry in lists["sources"].items()}}
-        arms_written = {name: write_arm(name, prepared, Path(scratch) / name, dest, lists, record)
+        arms_written = {name: write_arm(name, prepared, Path(scratch) / name, dest, masks, lists, record)
                         for name, (prepared, dest) in arms.items()}
         receipt.write(stage / "manifest.json", record | {"arms": arms_written, "files": {
             str(path.relative_to(stage)): receipt.file_digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}})
@@ -233,11 +254,12 @@ def emit(a) -> None:
     directory.mkdir(parents=True, exist_ok=False)
     record = {"population": a.population, "builder": receipt.file_digest(Path(__file__))}
     keys, heavy, external, _, _, _ = POPULATIONS[a.population](DATA)
-    gate_keys("emit", directory, DATA, keys, record)
-    base.SOURCES = LISTS
+    legacy = legacy_sources()
+    gate_keys("emit", directory, DATA, keys, tables(legacy), record)
+    base.SOURCES = ALL
     with tempfile.TemporaryDirectory(prefix=".emit-", dir=directory) as scratch:
         try:
-            base.negative_masks(DATA, Path(scratch), Path(scratch), legacy_sources(), keys, heavy, external,
+            base.negative_masks(DATA, Path(scratch), Path(scratch), legacy, keys, heavy, external,
                                 a.workers, scaffold_guard=CandidateGuard.read(DATA))
         except Emitted:
             pass
