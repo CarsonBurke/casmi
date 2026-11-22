@@ -70,6 +70,17 @@ def test_backfill_is_bounded_by_the_heads_wait(head_waited, head_fits, starts):
     assert admission.may_start(state, "000000000", place, NOW) == ("main" if head_fits else None)
 
 
+def test_a_head_that_could_never_start_holds_back_no_one():
+    # A head too big for the host even with no casmi job running: reserving room for it would stop every job behind
+    # it for as long as it waits, and that room never comes.
+    state = queue({"name": "head", "since": NOW - 10 * admission.STARVE_S}, {"name": "small", "since": NOW},
+                  {"name": "small", "since": NOW})
+    place = lambda j: admission.NEVER if j["name"] == "head" else "main"  # noqa: E731
+    assert admission.may_start(state, "000000000", place, NOW) is None
+    assert admission.may_start(state, "000000001", place, NOW) == "main"
+    assert admission.may_start(state, "000000002", place, NOW) is None  # the next head, which fits, goes first
+
+
 def test_the_lane_starts_past_even_a_starved_head():
     state = queue({"name": "head", "since": NOW - 10 * admission.STARVE_S}, {"name": "test", "since": NOW})
     place = lambda j: admission.LANE if j["name"] == "test" else None  # noqa: E731
@@ -198,6 +209,39 @@ def test_the_starvation_bound_holds_under_forecasts():
     assert starts(starved, "000000002") is None  # nothing overtakes a starved head, however small
     assert starts(ledger(running, waiter(8, waited=admission.STARVE_S)), "000000001") == "main"  # 5.2 + 8 fits
     assert starts(ledger([], waiter(10, waited=admission.STARVE_S), waiter(1)), "000000000") == "main"
+
+
+def test_an_oversized_head_lets_small_waiters_run():
+    # Ticket 421: a starved head that no drain of casmi's jobs could make room for blocked every waiter for hours.
+    # MemAvailable 15 + the 1 GB the running job uses - the 10 GB reserve leaves 6 GB on an empty host, < 12.
+    running = [started(4, unit="a")]
+    oversized = ledger(running, waiter(12, waited=10 * admission.STARVE_S), waiter(1), waiter(2))
+    assert starts(oversized, "000000001", use=1.0, free=15.0) is None
+    assert starts(oversized, "000000002", use=1.0, free=15.0) == "main"
+    assert starts(ledger(running, waiter(12, waited=admission.STARVE_S), waiter(1)), "000000002", use=1.0,
+                  free=15.0) == "main"
+    # One that would fit once casmi's jobs end keeps its reservation: 30 + 1 - 10 >= 13, though 1.6 + 13 > 14 now.
+    draining = ledger(running, waiter(13, waited=admission.STARVE_S), waiter(1))
+    assert starts(draining, "000000002", use=1.0, free=30.0) is None
+    # A job whose scope can't be read counts its declaration as freed when it ends, so it keeps that reservation.
+    old = [{**started(8), "rule": None}]
+    del old[0]["unit"]
+    assert starts(ledger(old, waiter(12, waited=admission.STARVE_S), waiter(1)), "000000002", use=1.0,
+                  free=15.0) is None  # 15 + 8 - 10 >= 12
+    # What a readable job uses comes back, not what it declared: 15 + 1 - 10 < 12, though 15 + 8 - 10 >= 12.
+    assert starts(ledger([started(8, unit="a")], waiter(12, waited=admission.STARVE_S), waiter(1)), "000000002",
+                  use=1.0, free=15.0) == "main"
+    # A lane job's use comes back too: 12 + 2 + 2 - 10 >= 4.5, so the head (4.5 > 12 - 10 - 1 of growth) blocks.
+    lane = [started(4, unit="l1", pool=admission.LANE), started(4, unit="l2", pool=admission.LANE)]
+    assert starts(ledger(lane, waiter(4.5, waited=admission.STARVE_S), waiter(0.5)), "000000003", use=2.0,
+                  free=12.0) is None
+    # An empty host has no growth to come: 20 + 1 - 10 >= 5 though a warming job is still forecast 7 GB more.
+    warming = [started(8, age=10, unit="w")]
+    assert starts(ledger(warming, waiter(5, waited=admission.STARVE_S), waiter(1)), "000000002", use=1.0,
+                  free=20.0) is None
+    # An older cpujob's waiter is judged by the same bound.
+    assert starts(ledger(running, waiter(12, waited=admission.STARVE_S, rule=None), waiter(1)), "000000002",
+                  use=1.0, free=15.0) == "main"
 
 
 def test_an_older_cpujobs_head_is_judged_by_declarations_as_it_judges_itself():
@@ -347,6 +391,35 @@ def run_cpujob(monkeypatch, capsys, tmp_path, name: str, *cmd: str) -> tuple[int
     monkeypatch.setattr("sys.argv", ["cpujob", "--mem", "64M", "--threads", "1", "--name", name, "--", *cmd])
     rc = cpujob.main()
     return rc, capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("mem", "budget", "ceiling", "refused"), [
+    ("15G", None, None, True),  # the default main pool: 18 - 4 GB
+    ("14G", None, None, False),
+    ("15G", "20", None, False),
+    ("15G", None, "18", True),  # the ceiling on declarations binds first: 18 - 4
+    ("1G --threads 23", None, None, True),  # wider than the main pool's 24 - 2 threads
+    ("1G --threads 22", None, None, False),
+])
+def test_cpujob_refuses_a_job_bigger_than_its_largest_pool_at_submit(monkeypatch, capsys, tmp_path, mem, budget,
+                                                                     ceiling, refused):
+    for var, value in (("CASMI_CPU_MEM_BUDGET", budget), ("CASMI_CPU_DECLARED_CEILING", ceiling)):
+        if value is None:
+            monkeypatch.delenv(var, raising=False)
+        else:
+            monkeypatch.setenv(var, value)
+    monkeypatch.setenv("CASMI_CPU_LEDGER", str(tmp_path / "casmi-cpujob"))
+    monkeypatch.setattr(cpujob, "admit", lambda *a: pytest.fail("admitted"))
+    monkeypatch.delenv("CASMI_CPU_THREAD_BUDGET", raising=False)
+    monkeypatch.setattr("sys.argv", ["cpujob", "--mem", *mem.split(), "--name", "big", "--", "true"])
+    if not refused:
+        with pytest.raises(pytest.fail.Exception, match="admitted"):
+            cpujob.main()
+        return
+    with pytest.raises(SystemExit) as stop:
+        cpujob.main()
+    assert stop.value.code == 2 and "main pool" in capsys.readouterr().err
+    assert not (tmp_path / "casmi-cpujob").exists()  # it never entered the queue
 
 
 def admitted(tmp_path, name: str, *cmd: str, ignore: tuple = ()) -> tuple[subprocess.Popen, dict]:

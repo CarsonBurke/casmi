@@ -21,7 +21,11 @@ less what admitted jobs are still forecast to grow by, would drop below the desk
 
 Order: the oldest waiter starts first; a younger one that fits starts beside it (backfill) while the oldest doesn't
 fit, until the oldest has waited 20 minutes (`casmi_admission.STARVE_S`), after which nothing overtakes it. The
-oldest fits only when its whole declaration does, since that is what it counts while it warms up. A job declaring
+oldest fits only when its whole declaration does, since that is what it counts while it warms up. A waiter too big
+for the host even once every casmi job has ended (MemAvailable plus their use, less the reserve) holds back no one
+while that lasts, and a `--mem` or `--threads` above the main pool (the budget less the lane, 14 GB and 22 threads
+by default) is refused at submit: either would otherwise hold the whole queue for hours, waiting for room that
+comes late (once every other job has ended) or not while the host's other memory stays where it is. A job declaring
 at most 2 threads, 4 GB and `--minutes 5` may start at once in the small-job lane, 2 threads and 4 GB held for
 tests and short builds that unblock other work. The lane counts declarations, and an overrun of the minutes is
 reported, not killed. At exit the job prints its peak anon memory (the job's own) and its peak with page cache
@@ -127,7 +131,8 @@ def place(job: dict, running: list[dict], mem_budget: float, thread_budget: int,
     it has one, else its declaration; `job` itself counts its declaration, which is what it is charged while it
     warms up. `headroom` is MemAvailable less the desktop reserve (and less the growth still forecast for running
     jobs). The lane holds LANE_THREADS and LANE_MEM of the budget for small short jobs, by declaration; the main pool
-    has the rest of the budget and of the `ceiling` on declarations, and a job bigger than it still runs, alone."""
+    has the rest of the budget and of the `ceiling` on declarations, and a job bigger than it (an older cpujob's: `main`
+    refuses a bigger declaration) still runs, alone."""
     if job["mem"] > headroom:
         return None
     lane = [j for j in running if j.get("pool") == admission.LANE]
@@ -172,7 +177,13 @@ def judge(mem_budget: float, thread_budget: int, reserve: float, ceiling: float,
         declared = list(s["running"].values())
         free = available()
 
+        # What an empty host would have: what casmi's jobs use comes back when they end (a declaration where a
+        # scope can't be read, as `place` judges such a job's waiters).
+        empty = free + sum(u if (u := read(j)) is not None else j["mem"] for j in declared) - reserve
+
         def where(j: dict) -> str | None:
+            if j["mem"] > empty:
+                return admission.NEVER
             if j.get("rule") != RULE:  # an older cpujob waiter decides by declarations; judge it as it will
                 return place(j, declared, mem_budget, thread_budget, free - reserve)
             return place(j, running, mem_budget, thread_budget, free - reserve - growth, ceiling)
@@ -320,6 +331,26 @@ def main() -> int:
                         f"--mem {LANE_MEM:g}G or less, the job may start in the small-job lane ahead of the queue")
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     a = p.parse_args()
+    if os.environ.get("MLQ_ADMISSION") == "controlled":
+        # mlq admitted this job on its measured memory and granted it a cpuset (MLQ_CPUS) and pool sizes: a second
+        # ledger would only hold the lease while it waits. Run the command as it is, sized to the grant.
+        cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+        if not cmd:
+            p.error("no command after --")
+        env = {**os.environ}
+        env["CASMI_THREADS"] = str(min(a.threads, int(env.get("MLQ_CPUS") or a.threads)))
+        env.pop(LOCAL, None)
+        os.execvpe(cmd[0], cmd, env)
+    mem_budget, ceiling = float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)), declared_ceiling()
+    thread_budget = int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24))
+    # A job bigger than the main pool starts only once every other one has ended, and holds the queue until then.
+    if a.mem > (pool := min(mem_budget, ceiling) - LANE_MEM):
+        p.error(f"--mem {a.mem:g}G is above the main pool's {pool:g} GB (the budget {mem_budget:g} or the ceiling "
+                f"{ceiling:g}, less the {LANE_MEM:g} GB small-job lane), so it would hold the queue until every other "
+                f"job had ended. Declare what it uses, or queue it in mlq")
+    if a.threads > (width := thread_budget - LANE_THREADS):
+        p.error(f"--threads {a.threads} is above the main pool's {width} (the budget {thread_budget} less the "
+                f"{LANE_THREADS} of the small-job lane), so it would hold the queue until every other job had ended")
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
         p.error("no command after --")
@@ -329,9 +360,8 @@ def main() -> int:
            "since": time.time(), "minutes": a.minutes, "unit": unit, "cgroup": str(scope_dir(unit)), "rule": RULE}
     run = Path(os.environ.get("CASMI_CPU_LEDGER", admission.runtime_dir() / "casmi-cpujob"))
     book = admission.Ledger(run)
-    ticket = admit(book, job, judge(float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
-                                    int(os.environ.get("CASMI_CPU_THREAD_BUDGET", 24)),
-                                    float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)), declared_ceiling()))
+    ticket = admit(book, job, judge(mem_budget, thread_budget, float(os.environ.get("CASMI_DESKTOP_RESERVE", 10)),
+                                    ceiling))
     peak, stop = {"cache": 0.0, "anon": 0.0, "resident": 0.0}, threading.Event()
     watcher = threading.Thread(target=watch_peak, args=(unit, ticket, run, stop, peak), daemon=True)
     env = {**os.environ, "CASMI_THREADS": str(a.threads)}

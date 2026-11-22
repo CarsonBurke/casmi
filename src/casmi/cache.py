@@ -497,7 +497,10 @@ class CSRCache(KeyedStore):
         self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
-        """Cache row of every entry of `smiles`, computing those not cached yet."""
+        """Cache row of every entry of `smiles`, computing those not cached yet, in at most `workers` processes and
+        no more than the CPUs this process may run on (more only add memory: Kaggle's kernel has 4, and the inverse
+        scorer's calls take the default)."""
+        workers = max(1, min(workers, len(os.sched_getaffinity(0))))
         want = smiles.unique()
         found = self.found(want)
         if len(found) < len(want):  # checked again under the lock, so a run needing nothing new never waits on one
@@ -510,7 +513,7 @@ class CSRCache(KeyedStore):
                     if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128"}:
                         from casmi.inverse.catalogue import plan
 
-                        workers = min(workers, 8, len(os.sched_getaffinity(0)))
+                        workers = min(workers, 8)
                         prepared = plan(self, todo, chunk, workers, Path(source))
                     else:
                         prepared = self.plan(todo, chunk, workers)

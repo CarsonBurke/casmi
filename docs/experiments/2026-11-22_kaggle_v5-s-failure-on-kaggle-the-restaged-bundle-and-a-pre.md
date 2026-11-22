@@ -4,7 +4,6 @@ line: kaggle
 arm: v5-s-failure-on-kaggle-the-restaged-bundle-and-a-pre
 status: legacy
 result: unknown
-parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 moved_from: ABLATIONS.md line 31265 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: v5's failure on Kaggle, the restaged bundle, and a pre-flight over each tree's import closure · CPU only; e2e queued, registered before it runs

@@ -135,9 +135,12 @@ MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
 RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
-    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
-    "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
+    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py", "fingerprint_bits.py",
+    "generate/guided.py", "inverse/catalogue.py",
 )
+# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records) and
+# generate/morgan_rows.py (4e1076f5). They enter with the next restage, copied in below together with the cache.py
+# that imports them, once that bundle passes its smoke (`kaggle/bundle_smoke.py`).
 # Where the frozen W1 copy's updates come from: checked-in copies, not the live tree. They are a49464dd's, the
 # tree the S2o-nbL overlay staged and its e2e passed, plus servefast's worker cap in cache.py (5e02714d). The live
 # tree's molgraph.py moved to device-built graph pairs (f268987a) while the frozen inverse/data.py still collates
@@ -159,6 +162,11 @@ WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
 OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
+# The same bits as the compact store guided selection reads where the isomer store is absent
+# (`casmi.generate.morgan_rows`, 4.6 GB instead of 23.6 GB, each row bound to its drawing by its SMILES hash rather
+# than to the database file's bytes, which the Kaggle copy does not share).
+MORGAN_ROWS_FILES = frozenset(f"data/e2s/morgan_rows/{name}"
+                              for name in ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
@@ -485,6 +493,12 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     packed = GUIDED_FINGERPRINT_FILES.intersection(data)
     if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
         raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
+    compact = MORGAN_ROWS_FILES.intersection(data)
+    if frozen_w1 is not None and compact and compact != MORGAN_ROWS_FILES:
+        raise ValueError(f"stage the complete morgan-rows store ({', '.join(sorted(MORGAN_ROWS_FILES))})")
+    if frozen_w1 is not None and compact and "generate/morgan_rows.py" not in FROZEN_W1_UPDATES:
+        raise ValueError("the frozen W1 updates don't carry generate/morgan_rows.py yet, so its guided.py would not "
+                         "read the morgan-rows store: vendor them together first (see FROZEN_W1_UPDATES)")
     catalogue_pin = None
     if inverse_catalogue is not None and frozen_w1 is None:
         raise ValueError("the inverse catalogue asset requires --frozen-w1")
@@ -509,7 +523,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             path = Path(rel)
             graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
                      and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
-            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES):
+            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES | MORGAN_ROWS_FILES):
                 raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:

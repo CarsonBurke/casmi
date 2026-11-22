@@ -12,13 +12,6 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-22 | kaggle | unknown | [2026-11-22 · kaggle: the e-m1:mk@300 release on the lean path, and its token probe · registered before the e2e runs](2026-11-22_kaggle_the-e-m1-mk-300-release-on-the-lean-path-and-its.md) | unknown |
 | 2026-11-22 | kaggle | legacy | [2026-11-22 · kaggle: metric_key against the scorer's key on S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only](2026-11-22_kaggle_metric-key-against-the-scorer-s-key-on-s2o-nbl-s.md) | unknown |
 | 2026-11-21 | recall | legacy | [Make-fast: the embedding job's host side (requested by the lead; before = B0)](2026-11-21_recall_make-fast-the-embedding-job-s-host-side.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · pre-registration](2026-11-21_recall_librival-frozen-gbm-reference-evidence-on-the-stage-2.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · results](2026-11-21_recall_librival-frozen-gbm-reference-evidence-on-the-stage-2-2.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival closed · the hard denominator compresses both tails](2026-11-21_recall_librival-closed-the-hard-denominator-compresses-both-tails.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: acquisition-matched reference LR · spectral evidence](2026-11-21_recall_librival-acquisition-matched-reference-lr-spectral-evidence.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: acquisition-matched reference LR · matched ranker results](2026-11-21_recall_librival-acquisition-matched-reference-lr-matched-ranker.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: acquisition-matched continuous reference LR · pre-registration](2026-11-21_recall_librival-acquisition-matched-continuous-reference-lr-pre.md) | unknown |
-| 2026-11-21 | recall | legacy | [2026-11-21 · librival: a reference-blind hard-isomer denominator · stop rule](2026-11-21_recall_librival-a-reference-blind-hard-isomer-denominator-stop-rule.md) | unknown |
 | 2026-11-21 | recall | legacy | [Closing entry (2026-11-21): the recall line ends](2026-11-21_recall_closing-entry-the-recall-line-ends.md) | unknown |
 | 2026-11-21 | recall | legacy | [Amendment 2026-11-21 (4): edit products dilute a spectral embedding score; a ranker with non-spectral features doesn't](2026-11-21_recall_amendment-edit-products-dilute-a-spectral-embedding-score-a.md) | unknown |
 | 2026-11-21 | recall | legacy | [Amendment 2026-11-21 (3): C3 reach traced on W1's pipeline; roster v2's edits against it; the np panel's mass cap](2026-11-21_recall_amendment-c3-reach-traced-on-w1-s-pipeline-roster-v2-s-edits.md) | unknown |
@@ -78,6 +71,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale: m1's negatives by instrument, the structure-only term, and m2's origin term · CPU only, design decision](2026-11-21_omni-scale_m1-s-negatives-by-instrument-the-structure-only.md) | unknown |
 | 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale: m1's loader starved on kmine; step packs · diagnosis, fix, measured (CPU)](2026-11-21_omni-scale_m1-s-loader-starved-on-kmine-step-packs-diagnosis.md) | unknown |
 | 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale: m1's inputs (lists r0, prepare) and its first failure · measured](2026-11-21_omni-scale_m1-s-inputs-and-its-first-failure-measured.md) | unknown |
+| 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale m1 diagnosis: rival composition, NP-likeness and the npdb removal · CPU only, and the round-2 masks](2026-11-21_omni-scale_m1-diagnosis-rival-composition-np-likeness-and.md) | unknown |
 | 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale m1 audit: is the np loss carried by the instrument label? · domain-swap read, registered](2026-11-21_omni-scale_m1-audit-is-the-np-loss-carried-by-the-instrument.md) | unknown |
 | 2026-11-21 | omni-scale | legacy | [2026-11-21 · omni-scale: are omni's calibration scalars LR-limited? · zero-GPU audit (lead's nanogpt-comparison note)](2026-11-21_omni-scale_are-omni-s-calibration-scalars-lr-limited-zero.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: why omni is weak on NP, chemistry or acquisition · pre-registration](2026-11-21_omni-full_why-omni-is-weak-on-np-chemistry-or-acquisition.md) | unknown |
@@ -97,7 +91,6 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: ref_lr handed to ranker as a release-train component · hand-off](2026-11-21_omni-full_ref-lr-handed-to-ranker-as-a-release-train.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: own-structure withholding without keying the whole pool · serving cost](2026-11-21_omni-full_own-structure-withholding-without-keying-the-whole.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: own_keys reads the metric-key store first · speed](2026-11-21_omni-full_own-keys-reads-the-metric-key-store-first-speed.md) | unknown |
-| 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-scale m1 diagnosis: rival composition, NP-likeness and the npdb removal · CPU only, and the round-2 masks](2026-11-21_omni-full_omni-scale-m1-diagnosis-rival-composition-np-likeness-and.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: omni's NP weakness, training composition against architecture · pre-registration](2026-11-21_omni-full_omni-s-np-weakness-training-composition-against.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: omni's NP weakness, training composition against architecture · results](2026-11-21_omni-full_omni-s-np-weakness-training-composition-against-2.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: np multi-drawing bags, the scorer credits any spelling · correction to 10c5d13](2026-11-21_omni-full_np-multi-drawing-bags-the-scorer-credits-any.md) | unknown |
@@ -117,6 +110,13 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: anatomy of present-truth failures, NP vs Enveda, under S2o-lm · pre-registration](2026-11-21_omni-full_anatomy-of-present-truth-failures-np-vs-enveda.md) | unknown |
 | 2026-11-21 | omni-full | legacy | [2026-11-21 · omni-full: anatomy of present-truth failures, NP vs Enveda, under S2o-lm · results](2026-11-21_omni-full_anatomy-of-present-truth-failures-np-vs-enveda-2.md) | unknown |
 | 2026-11-21 | maint | legacy | [2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)](2026-11-21_maint_cpufast-key-gate-merged.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · pre-registration](2026-11-21_librival_frozen-gbm-reference-evidence-on-the-stage-2.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · results](2026-11-21_librival_frozen-gbm-reference-evidence-on-the-stage-2-2.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival closed · the hard denominator compresses both tails](2026-11-21_librival_closed-the-hard-denominator-compresses-both-tails.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: acquisition-matched reference LR · spectral evidence](2026-11-21_librival_acquisition-matched-reference-lr-spectral-evidence.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: acquisition-matched reference LR · matched ranker results](2026-11-21_librival_acquisition-matched-reference-lr-matched-ranker.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: acquisition-matched continuous reference LR · pre-registration](2026-11-21_librival_acquisition-matched-continuous-reference-lr-pre.md) | unknown |
+| 2026-11-21 | librival | legacy | [2026-11-21 · librival: a reference-blind hard-isomer denominator · stop rule](2026-11-21_librival_a-reference-blind-hard-isomer-denominator-stop-rule.md) | unknown |
 | 2026-11-21 | legacy | legacy | [2026-11-21 · prior2 M1 · Selection and complementarity on the series panels](2026-11-21_legacy_prior2-m1-selection-and-complementarity-on-the-series-panels.md) | unknown |
 | 2026-11-21 | legacy | legacy | [Prior2 · guarded NP fusion](2026-11-21_legacy_prior2-guarded-np-fusion.md) | unknown |
 | 2026-11-21 | legacy | legacy | [Prior2 · fixed librival handoff](2026-11-21_legacy_prior2-fixed-librival-handoff.md) | unknown |
@@ -292,7 +292,6 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-20 | legacy | legacy | [Candidate breadth and placement on the first 1,024 production c2 TRAIN bags (2026-11-20)](2026-11-20_legacy_candidate-breadth-and-placement-on-the-first-1-024.md) | unknown |
 | 2026-11-20 | legacy | legacy | [Cached ranking tests from independent ideation](2026-11-20_legacy_cached-ranking-tests-from-independent-ideation.md) | unknown |
 | 2026-11-20 | legacy | legacy | [c2 token-table reader latency](2026-11-20_legacy_c2-token-table-reader-latency.md) | unknown |
-| 2026-11-20 | legacy | legacy | [c2-rank — discriminative c2 continuation on frozen .510 slots](2026-11-20_legacy_c2-rank-discriminative-c2-continuation-on-frozen-510-slots.md) | unknown |
 | 2026-11-20 | legacy | legacy | [c2 full-peak physical input and embargo](2026-11-20_legacy_c2-full-peak-physical-input-and-embargo.md) | unknown |
 | 2026-11-20 | legacy | legacy | [c2 full-peak input inventory (2026-11-20)](2026-11-20_legacy_c2-full-peak-input-inventory.md) | unknown |
 | 2026-11-20 | legacy | legacy | [C2 attribution and the value of naturally written candidates (2026-11-20, completed CPU reads)](2026-11-20_legacy_c2-attribution-and-the-value-of-naturally-written-candidates.md) | unknown |
@@ -303,10 +302,11 @@ This index is generated from the headers by `python -m casmi.records index`; don
 | 2026-11-20 | kaggle | legacy | [2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only](2026-11-20_kaggle_the-public-board-as-an-instrument-cpu-only.md) | unknown |
 | 2026-11-20 | kaggle | legacy | [2026-11-20 · kaggle: board probes for the hidden population (design, no submission) · CPU only](2026-11-20_kaggle_board-probes-for-the-hidden-population-cpu-only.md) | unknown |
 | 2026-11-20 | dc2 | legacy | [2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)](2026-11-20_dc2_c2-trained-on-the-decision-it-serves.md) | unknown |
+| 2026-11-20 | c2-rank | legacy | [c2-rank — discriminative c2 continuation on frozen .510 slots](2026-11-20_c2-rank_discriminative-c2-continuation-on-frozen-510-slots.md) | unknown |
+| 2026-11-19 | toy-synth | legacy | [toy-synth: the F-world, search and verification against a known simulator (2026-11-19, completed; red-teamed)](2026-11-19_toy-synth_the-f-world-search-and-verification-against-a.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-unlisted: what the never-listed .32 is made of (2026-11-19, completed, CPU)](2026-11-19_legacy_toy-unlisted-what-the-never-listed-32-is-made-of.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-two-unknowns (2026-11-19, completed)](2026-11-19_legacy_toy-two-unknowns.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-two-donor-writer (2026-11-19, completed)](2026-11-19_legacy_toy-two-donor-writer.md) | unknown |
-| 2026-11-19 | legacy | legacy | [toy-synth: the F-world, search and verification against a known simulator (2026-11-19, completed; red-teamed)](2026-11-19_legacy_toy-synth-the-f-world-search-and-verification-against-a.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-rooted-core (2026-11-19, exploratory follow-up, completed)](2026-11-19_legacy_toy-rooted-core.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-question-tree (2026-11-19, completed)](2026-11-19_legacy_toy-question-tree.md) | unknown |
 | 2026-11-19 | legacy | legacy | [toy-prior (2026-11-19, completed; CPU only; agent toy-prior, branch `toy-prior`; `data/tmp/toys_20261119/prior/NOTES.md`)](2026-11-19_legacy_toy-prior.md) | unknown |

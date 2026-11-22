@@ -4,7 +4,6 @@ line: ranker
 arm: make-fast-pass-on-the-harness-profile-and-exact-wins
 status: legacy
 result: unknown
-parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 29250 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: make-fast pass on the harness · profile and exact wins (lead, 2b7c37e5)

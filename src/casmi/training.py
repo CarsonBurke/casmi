@@ -152,6 +152,16 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
     return opts
 
 
+@torch.no_grad()
+def take(totals: torch.Tensor) -> np.ndarray:
+    """A step log's running `totals`, read into numpy and then zeroed in place for the next window. The read is
+    always a copy: on CPU `.cpu()` is the tensor itself and `.numpy()` shares its memory, so a bare
+    `totals.cpu().numpy()` read before `zero_()` comes back zeroed."""
+    out = totals.to("cpu", copy=True).numpy()
+    totals.zero_()
+    return out
+
+
 def grad_norm(params: list[torch.nn.Parameter]) -> torch.Tensor:
     """The global gradient norm of `params` (a diagnostic: it clips nothing), on the device, so a captured
     step can record it."""

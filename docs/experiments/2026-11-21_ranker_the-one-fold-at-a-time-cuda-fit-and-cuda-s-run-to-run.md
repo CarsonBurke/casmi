@@ -4,7 +4,6 @@ line: ranker
 arm: the-one-fold-at-a-time-cuda-fit-and-cuda-s-run-to-run
 status: legacy
 result: unknown
-parent: 2026-11-21: cpufast key gate, merged (agent maint; branch `cpufast`; scripts `scripts/cpufast/skeleton_v2.py`; scratch `data/tmp/cpufast_20261121/prof/`, `data/tmp/maint_20261121/`)
 moved_from: ABLATIONS.md line 31479 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the one-fold-at-a-time CUDA fit, and CUDA's run-to-run noise in board units · measured, read

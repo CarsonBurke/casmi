@@ -279,7 +279,7 @@ def test_without_an_omni_release_stage_2_is_the_frozen_one(tree):
     assert "args.omni if args.omni.exists() else None" not in frozen
 
 
-def test_predict_by_query_chunks_is_the_whole_tables_score_bit_for_bit(tree, tmp_path):
+def test_predict_by_query_blocks_is_the_whole_tables_score_bit_for_bit(tree, tmp_path):
     done = run(tree, f"""
         import lightgbm as lgb
         import numpy as np
@@ -304,18 +304,14 @@ def test_predict_by_query_chunks_is_the_whole_tables_score_bit_for_bit(tree, tmp
         models = __import__("pathlib").Path("{tmp_path}")
         booster.save_model(models / "fold0.txt")
         booster.save_model(models / "fold1.txt")
-        whole = rank.predict(models, cands, chunk_rows=n)
-        assert rank.query_chunks(cands["qid"], n) == [(0, n)]
+        whole = rank.predict(models, cands, block_rows=n)
         assert np.unique(whole).size > 50  # the features (query-relative ones included) move the score
         for rows in (1, 7, 40, 100, 333):
-            spans = rank.query_chunks(cands["qid"], rows)
-            assert spans[0][0] == 0 and spans[-1][1] == n and all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
-            assert all(cands["qid"][e - 1] != cands["qid"][e] for _, e in spans[:-1])  # whole queries only
-            assert all(e - s <= rows or cands["qid"][s] == cands["qid"][e - 1] for s, e in spans)
-            assert np.array_equal(rank.predict(models, cands, chunk_rows=rows), whole), rows
-        # a query whose rows are not contiguous: no chunking keeps it whole, so the table is one span
+            assert np.array_equal(rank.predict(models, cands, block_rows=rows), whole), rows
+        # a query whose rows are not contiguous: no blocking keeps it whole, so the table is scored as one block
         shuffled = pl.concat([cands, cands.head(1)])
-        assert rank.query_chunks(shuffled["qid"], 7) == [(0, shuffled.height)]
+        assert np.array_equal(rank.predict(models, shuffled, block_rows=7),
+                              rank.predict(models, shuffled, block_rows=shuffled.height))
         print("ok")
     """)
     assert done.returncode == 0, done.stderr

@@ -45,6 +45,7 @@ last bits (prediction differences ~1e-15).
 from __future__ import annotations
 
 import argparse
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -103,7 +104,6 @@ NP_DB = {"in_coconut": False, "in_lotus": False, "np_likeness": None, "coconut_o
          "generated": False, "n_routes": 0, "edit_kind": None, "edit_name": None,
          "seed_np_likeness": None, "seed_organisms": None, "seed_literature": None}
 NON_NP_QID = 1 << 24  # added to a query's qid for its cleared training copy
-PREDICT_CHUNK_ROWS = 1 << 19  # rows `predict` builds features for at once (whole queries)
 
 
 def known() -> pl.Expr:
@@ -476,40 +476,41 @@ def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
         b.save_model(out / f"fold{i}.txt")
 
 
-def query_chunks(qid: pl.Series, rows: int) -> list[tuple[int, int]]:
-    """[start, end) spans of `qid` (each query's rows contiguous, as a pool's are) of whole queries and at most
-    `rows` rows each, but for a query longer than that, which is a span alone; one span if a query's rows are not
-    contiguous, which no chunking can keep whole."""
-    runs = qid.rle()
-    if len(runs) != qid.n_unique():
-        return [(0, len(qid))]
-    spans, start, end = [], 0, 0
-    for n in runs.struct.field("len").to_list():
-        if end > start and end + n - start > rows:
-            spans.append((start, end))
-            start = end
-        end += n
-    return [*spans, (start, end)] if end > start else spans
-
-
-def predict(model_dir: Path, cands: pl.DataFrame, chunk_rows: int = PREDICT_CHUNK_ROWS) -> np.ndarray:
+def predict(model_dir: Path, cands: pl.DataFrame, block_rows: int = 1 << 17) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
-    eval queries; averaging them is a bagged ensemble).
+    eval queries; averaging them is a bagged ensemble). Features are built a block of whole queries at a time
+    (`feature_blocks`; they are query-relative, so blocks are exact), so the full pool's feature matrix is never
+    held. With a GPU, the trees are walked there (`casmi.forest`, bit for bit LightGBM's predictions); without one,
+    by LightGBM on the CPUs this process may use.
 
-    The features are built and scored `chunk_rows` rows of whole queries at a time (`query_chunks`): every feature
-    is the row's own or relative to its query (or query and formula), and each booster scores a row on its own, so
-    the result is the whole table's, bit for bit, while the feature frame and its float matrix are a chunk's, not
-    the pool's (at Kaggle's 400 queries, 2 x 3.1 GB at stage 1)."""
-    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
-    assert boosters, f"no boosters in {model_dir}"
-    expected = boosters[0].feature_name()
+    `feature_blocks` cuts blocks at query starts, so it needs each query's rows contiguous. A pool is built that way;
+    a table whose queries are not is scored as one block, since no blocking keeps such a query whole."""
+    import torch
+
+    from casmi import forest
+
+    paths = sorted(model_dir.glob("fold*.txt"))
+    assert paths, f"no boosters in {model_dir}"
+    gpu = torch.cuda.is_available()
+    if gpu:
+        loaded = [forest.load(f) for f in paths]
+        assert all(f.raw_output for f in loaded), f"{model_dir}: an objective with an output transform"
+        expected = loaded[0].names
+        models = [forest.DeviceForest(f, torch.device("cuda")) for f in loaded]  # uploaded once for every block
+    else:
+        models = [lgb.Booster(model_file=str(f)) for f in paths]
+        expected = models[0].feature_name()
+    missing = set(expected) - set(features(cands.head(0))[1])
+    assert not missing, f"features missing at test time: {sorted(missing)}"
+    # The model files carry their training's num_threads (16), which on Kaggle's 4 CPUs oversubscribes OpenMP.
+    threads = len(os.sched_getaffinity(0))
     out = np.empty(cands.height)
-    for start, end in query_chunks(cands["qid"], chunk_rows):
-        x, names = features(cands.slice(start, end - start))
-        missing = set(expected) - set(names)
-        assert not missing, f"features missing at test time: {sorted(missing)}"
-        m = x.select(expected).to_numpy()
-        out[start:end] = np.mean([b.predict(m) for b in boosters], 0)
+    contiguous = cands["qid"].rle_id().n_unique() == cands["qid"].n_unique()
+    for rows, _, m in feature_blocks(cands, expected, size=block_rows if contiguous else max(cands.height, 1)):
+        if gpu:
+            out[rows] = np.mean(forest.predict_folds(models, m), 0)
+        else:
+            out[rows] = np.mean([b.predict(m, num_threads=threads) for b in models], 0)
     return out
 
 
