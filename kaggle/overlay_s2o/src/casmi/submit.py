@@ -90,6 +90,7 @@ FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
 # A token probe's switch, set by the kernel from the overlay header's `inverse_domain`: the domain every query spectrum
 # is read under by the inverse models (`inverse_store`).
 INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
+OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
 
 
 def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
@@ -106,6 +107,31 @@ def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
     view.domain_id = np.full_like(qstore.domain_id, DOMAIN_INDEX[domain])
     print(f"inverse: every query spectrum read under the {domain} token ({INVERSE_DOMAIN})", flush=True)
     return view
+
+
+def omni_store(qstore: SpectrumStore, work: Path) -> Path:
+    """The spectrum store omni's serve call reads: `qstore`'s, or under `OMNI_DOMAIN` a copy at `work`/spectra whose
+    every spectrum carries that domain (`domain`, `domain_id` in its meta; the peaks, adducts and the rest linked
+    from `qstore`'s), as omni-scale's forced-domain read relabelled them (23080: W1's domain ids rewritten, nothing
+    else). Inverse has its own switch (`INVERSE_DOMAIN`); library matching and the analog search keep each spectrum's
+    own domain."""
+    if not (domain := os.environ.get(OMNI_DOMAIN)):
+        return qstore.path
+    from casmi.data.domains import DOMAIN_INDEX
+
+    if domain not in DOMAIN_INDEX:
+        raise ValueError(f"{OMNI_DOMAIN}={domain!r} names no domain of {sorted(DOMAIN_INDEX)}")
+    src, out = Path(qstore.path), work / "spectra"
+    out.mkdir(parents=True)
+    for f in src.iterdir():
+        if f.name != "meta.parquet":
+            (out / f.name).symlink_to(f.resolve())
+    meta = pl.read_parquet(src / "meta.parquet")
+    meta.with_columns(pl.lit(domain, meta.schema["domain"]).alias("domain"),
+                      pl.lit(DOMAIN_INDEX[domain], meta.schema["domain_id"]).alias("domain_id")).write_parquet(
+        out / "meta.parquet")
+    print(f"omni: every query spectrum read under the {domain} domain ({OMNI_DOMAIN})", flush=True)
+    return out
 
 
 def inverse_only(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, ckpt: Path, unseen_lib: str,
@@ -418,7 +444,7 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     queries.select("qid", "spectra").filter(pl.col("qid").is_in(table["qid"].unique().implode())).write_parquet(
         work / "queries.parquet")
     subprocess.run([sys.executable, "-m", "casmi.omni.serve", "--table", work / "table.parquet", "--queries",
-                    work / "queries.parquet", "--spectra", qstore.path, "--ckpt", release / header["ckpt"], "--work",
+                    work / "queries.parquet", "--spectra", omni_store(qstore, work), "--ckpt", release / header["ckpt"], "--work",
                     work / "serve", "--out", work / "channels.parquet", "--precision", header["precision"],
                     "--workers", str(workers)], check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
     channels = pl.read_parquet(work / "channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])

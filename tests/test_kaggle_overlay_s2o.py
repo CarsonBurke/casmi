@@ -318,6 +318,46 @@ def test_predict_by_query_blocks_is_the_whole_tables_score_bit_for_bit(tree, tmp
     assert done.stdout.strip() == "ok"
 
 
+def test_omni_reads_a_relabelled_copy_of_the_store_under_omni_domain(tree, tmp_path):
+    done = run(tree, f"""
+        import os
+        from pathlib import Path
+        import numpy as np
+        import polars as pl
+        from casmi import submit
+        from casmi.data.domains import DOMAIN_INDEX
+        from casmi.spectra import SpectrumStore
+
+        src = Path("{tmp_path}") / "store"
+        src.mkdir()
+        meta = pl.DataFrame({{"spec_id": [0, 1], "domain": ["timstof", "orbitrap"],
+                              "domain_id": pl.Series([DOMAIN_INDEX["timstof"], DOMAIN_INDEX["orbitrap"]], dtype=pl.Int8)}})
+        meta.write_parquet(src / "meta.parquet")
+        np.save(src / "mz.npy", np.arange(3.0))
+        store = SpectrumStore.__new__(SpectrumStore)
+        store.path = src
+        work = Path("{tmp_path}") / "work"
+        assert submit.omni_store(store, work) == src  # unset: omni reads the store itself
+        os.environ[submit.OMNI_DOMAIN] = "qtof"
+        out = submit.omni_store(store, work)
+        read = pl.read_parquet(out / "meta.parquet")
+        assert read["domain"].to_list() == ["qtof", "qtof"] and read.schema["domain_id"] == pl.Int8
+        assert (read["domain_id"] == DOMAIN_INDEX["qtof"]).all()
+        assert read.drop("domain", "domain_id").equals(meta.drop("domain", "domain_id"))
+        assert (out / "mz.npy").resolve() == (src / "mz.npy").resolve()
+        assert pl.read_parquet(src / "meta.parquet").equals(meta)  # the test store is untouched
+        os.environ[submit.OMNI_DOMAIN] = "tof"
+        try:
+            submit.omni_store(store, Path("{tmp_path}") / "work2")
+            raise AssertionError("an unknown domain must fail")
+        except ValueError:
+            pass
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
 def test_the_inverse_alone_reads_a_token_probes_domain(tree):
     done = run(tree, """
         import ast, os

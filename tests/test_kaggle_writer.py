@@ -254,14 +254,20 @@ def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstra
         bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": pin}, overlay, assets)
 
 
-def test_a_token_probe_sets_the_inverse_domain_on_an_s2o_overlay_only(bootstrap, tmp_path):
+def test_a_token_probe_sets_the_domains_on_an_s2o_overlay_only(bootstrap, tmp_path):
     assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"  # the name build_assets stages
     s2o = {"mode": "ranker", "stage2_omni": {}}
     marker = tmp_path / bootstrap.TOKEN_PROBE
     marker.write_text(json.dumps({"inverse_domain": "qtof"}))
-    assert bootstrap.inverse_domain_env(marker, s2o) == {"CASMI_INVERSE_DOMAIN": "qtof"}
+    assert bootstrap.token_env(marker, s2o) == (False, {"CASMI_INVERSE_DOMAIN": "qtof"})
     with pytest.raises(ValueError, match="needs an S2o overlay"):
-        bootstrap.inverse_domain_env(marker, {"mode": "ranker"})
+        bootstrap.token_env(marker, {"mode": "ranker"})
+    marker.write_text(json.dumps({"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}))
+    assert bootstrap.token_env(marker, s2o) == (True, {"CASMI_INVERSE_DOMAIN": "qtof", "CASMI_OMNI_DOMAIN": "qtof"})
+    for bad in ({"inverse_domain": "qtof", "omni_domain": "qtof"}, {"inverse_domain": "qtof", "stack": "all"}):
+        marker.write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="stack"):
+            bootstrap.token_env(marker, s2o)
 
 
 @pytest.mark.parametrize("compiler_mode", ["none", "restore", "export"])
