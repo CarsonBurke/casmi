@@ -182,3 +182,21 @@ The checks instead, with their tolerances fixed now:
   - VRAM under 10 GiB.
 - Kaggle's T4 machine has about 29 GB of RAM, so a 12–16 GiB stage 1 is not a Kaggle risk at 16 molecules. The full
   T4 commit run on 400 molecules times it at scale.
+
+### 2026-11-22 · lead (ed2a8d0f): the T4 commit run goes now, in parallel with 22956; correction; assets version
+
+- **Plan.** The full T4 commit run of the em1 bundle goes to Kaggle now, without waiting for local e2e 22956. The
+  submit is gated on that run: total time under 5.6 h, outputs valid, and checks (a) and (b) on whichever dump lands
+  first. If 22956 shows a problem first, the commit run is cancelled. Otherwise the submit goes as soon as the commit
+  run passes.
+- **Correction to the (a) registration.** The reference run for the candidate/analog diff is the 2026-11-21 13:26
+  s2o-nbl e2e (`data/tmp/kaggle_20261121/e2e/tree`), not 22848. Its stage 1 is the same served path on the same 16
+  molecules, so the tolerances stand unchanged.
+- **Kaggle's `casmi-assets` was stale.** Its latest version was the 2026-10-02 one the .510 release ran on: it has no
+  `casmi-release.json` and a different DB file. The em1 overlay's entropy binding pins `assets_sha256` =
+  185c70f5a69bc9b3…, the local `data/kaggle/assets/casmi-release.json` (2026-11-07). Pushing the kernel against the
+  old version would have raised at `mount_entropy_reference`.
+  - The fix is a new version uploaded from the local assets. These are the assets the e2e runs on and preflight
+    passes.
+  - The other four sources' `casmi-release.json` on Kaggle are byte-identical to the e2e's copies: writer 301acf33,
+    qualification 127b7d26, overlay b4dd2467, torch 8ed3ad6a.
