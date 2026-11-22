@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -124,3 +125,22 @@ def test_jobs_record_carries_the_stamp(snap, monkeypatch, capsys):
     out = snap.SNAP / row["hash"]
     assert row["job"] == 7 and {k: row[k] for k in snap.stamp(out)} == snap.stamp(out)
     assert row["diff_sha256"] == hashlib.sha256((out / "WORKTREE.diff").read_bytes()).hexdigest()
+
+
+def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
+    """The job's PATH puts the venv's bin first, so COMMAND's `python` (or one in a `bash -c`) has the project's
+    packages; the system python has none of them."""
+    seen = {}
+
+    def mlq(args, **kw):
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 8}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    snap.submit(["n", "1m", "--", "python", "-c", "pass"])
+    env = dict(a.split("=", 1) for a, flag in zip(seen["args"][1:], seen["args"]) if flag == "--env")
+    path = env["PATH"].split(":")
+    assert path[0] == str(Path(snap.PYTHON).parent) and path[1:] == ["/usr/bin", "/bin"]
+    assert Path(shutil.which("python", path=env["PATH"])).parent == Path(snap.PYTHON).parent

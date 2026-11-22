@@ -96,8 +96,8 @@ The .510 replay's frozen full-reference entropy index is shared by the H1 and pi
 | standard InChIKey14, formula, mono mass | drawn | DB rows: `db/structures.parquet`, `isomers/ik14.npy`. Products: `identities` | |
 | identity digest, drawn (`products.database_identities`[0]) and tautomer ([1]) | certificate | drawn, every DB row: `data/tmp/datacore_20261112/digests/identity.npy` (interim) **V**; stable: `DigestStore.identity` (a duplicate's is its own drawing's, equal to its representative's on 3 of 375,599 rows; equal to the interim on every row) **V**. Tautomer: the tautomer-digest store, reach `skeletons/identities_v1` (`reach.read_identities`: row i64, drawn u64, canonical u64; `manifest.json` names the store build; rows of another build, or of none, are refused). Extended lazily, once ever a row, by each rows build for the rows its products' skeletons reach (1,576,991 rows, 28 MB, after the full v6 build); read by the rows builds and by serving (`reach.serve(..., identities=)`, `ServedRows`), which makes a row it lacks once a process. Not made for every row: 3,000 uniform rows take 5.5 ms each (median 0.9, p99 126, max 957), ~140 CPU-h for 90.8M, against ~0.025 CPU-s a served query. Kept in the definition: 3.2% of parts_c owner-list database hits (11,101 of 350,743) and 2.0% of decoy-list hits (1,015 of 50,521) match only as the row's tautomer | `DigestStore.identity` equals reach's stored drawn digest on all 371,482 rows **V** |
 | seed graph and cuts (`products.Seed`: atom labels, elements, bonds, attach points; per cut core, substituent, atoms, formula) | drawn, as `products.seed_of` makes it | reach `graphs/structures.arrow` (`products.SeedGraphs`, by `smiles_hash`; 728,756 seed-world and corpus structures since 2026-11-12: 659,737, plus the 69,019 uncut world natural products that `reach extend` added (job 19930), from architect-decode's cuts, `data/tmp/reach_20261111/v7/precut.parquet`) **V** | `seed_of` on a stored SMILES (RDKit, ~2 ms) |
-| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Guided selection reads physical DB rows through `db_to_row.npy` matched to the DB SHA in `meta.json`. References and uncovered drawings use `morgan2-2048` (35.2M SMILES) | call `morgan_fingerprints` on database SMILES |
-| inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (38.0M SMILES). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
+| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Guided selection reads physical DB rows through `db_to_row.npy` matched to the DB SHA in `meta.json`. References and uncovered drawings use `morgan2-2048` (47.8M SMILES, 6.3G, 2026-11-21) | call `morgan_fingerprints` on database SMILES |
+| inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (113.2M SMILES, 90G, 2026-11-21; append-only, so it grows). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
 | per-spectrum peaks | | `corpus/spectra_store`, `library/spectra_store` (`spectra.SpectrumStore`) | |
 
 ## `casmi.structure`: the canonical per-structure layer (data-core, in progress)
@@ -266,7 +266,7 @@ The `*_fp` directories hold the same fingerprint definition as `fp_morgan3-4096_
 
 | path | size (excl) | rows | consumers | status |
 |---|---|---|---|---|
-| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`); action_evidence (sha-pinned) **I** | current: fwd-v2 training store |
+| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`) | current: fwd-v2 training store |
 | `fcp_dev` | 6.0G | FCP dev candidates | forward/rag_eval `dev` set, scripts/fcp, weight_space **I** | frozen FCP; mtime 10-09 |
 
 These hold the same records as `molstore_k3_*` for the same SMILES. The FCP protocol needs file-hash-stable
@@ -329,6 +329,7 @@ uses these artifacts.
 | `kaggle/casmi-writer-c2-insert` | 208M | the interleave policy's writer release (insert 50, bias -0.5, head bae393f): private Kaggle dataset `marvintmb/casmi-writer-c2-insert` v2, kernel `casmi-w1-writer` v4 (insert branch f13f5d1), submission 58583159 (public .510) | kernel `marvintmb/casmi-w1-writer` | release provenance |
 | `kaggle/casmi-writer-c2-insert-probe-nphead` | 208M | leaderboard probe staged from the .510 release (`--writer casmi-writer-c2-insert-probe-nphead --frozen-writer data/kaggle/casmi-writer-c2-insert --probe np_head`): identical `src` and checkpoint; header `probe: np_head` makes `w1.py` keep the .510 answers only where the issued head is a COCONUT/LOTUS candidate row. Kernel directory `tmp/kaggle_20261120/kernel-probe-nphead` (the v4 kernel script). Uploaded privately; kernel `casmi-w1-writer-probe` v1 pushed 2026-11-20 22:29 UTC, submitted as 58645536; its output is in `tmp/kaggle_20261120/probe_out/` | ABLATIONS.md 2026-11-20 (the public board as an instrument) | current |
 | `kaggle/casmi-writer-c2-insert-probes` | 208M | the .510 release cloned for probes and seam variants (`--writer casmi-writer-c2-insert-probes --frozen-writer data/kaggle/casmi-writer-c2-insert --commit-queries 40`): identical `src` and checkpoint; current `w1.py` (`--probe`: query masks, placeholder row masks, truncation); header `commit_queries` cuts the kernel's commit run to the first 40 visible molecules, pinned to the visible test's sha256 (the scoring rerun answers all). Uploaded 2026-11-21 | ABLATIONS.md 2026-11-20 (board probes for the hidden population) | current |
+| `kaggle_env/venv` | 7.4G | a venv of the Kaggle kernel image's packages (`kaggle/image-requirements.txt`: torch 2.10.0+cu128, numpy 2.0.2, ...), synced back to its built set on each use | `scripts/kaggle/kaggle_env.sh`, for `scripts/kaggle/preflight.py` and `local_e2e.sh` (docs/maintenance.md, Release staging) | current; rebuilt when the requirements' hash changes |
 | `kaggle/casmi-probe-top1`, `kaggle/casmi-probe-rows-not-pubchem` | <1K | probe datasets (`--probe-release SLUG --probe NAME`): `casmi-probe.json` naming the probe the kernel passes to `w1.py`. Kernel directories `tmp/kaggle_20261120/kernel-probe-{top1,rows-not-pubchem}` (main's kernel script with the probe and reduced-commit paths). `casmi-probe-rows-not-pubchem` uploaded and submitted (58641629); `casmi-probe-top1` not uploaded | ABLATIONS.md 2026-11-20 (board probes for the hidden population) | current |
 | `tmp/kaggle_20261120` | <10M | kaggle agent: `power/` (`scripts/kaggle/lb_power.py`: paired power of the 133-molecule board, transfer fit of 23 public arms, candidate and probe forecasts); `rehearsal/` (`scripts/kaggle/rehearsal_score.py`: the 400 visible molecules' truths recovered from Enveda-180 records, every archived T4 commit output scored per molecule); `population/` (`scripts/kaggle/population_probes.py`: probe predictions under a zero stratum and a ranking deficit, top1-to-absent-share map; `floor_probe.{json,parquet}` from `scripts/kaggle/floor_probe.py`: per-query scan-minimum masks and the floor probe's sizing; `posterior.json` from `scripts/kaggle/population_posterior.py --np-head 0.390`: the joint (a, RR_a, RR_p, w) posterior from the .510, rows_not_pubchem and np_head reads, untied, tied, gap profile, NP-head sensitivity and the floor probe's posterior predictive); `probe_checks/` (`scripts/kaggle/probe_checks.py`: the masks on the exact .510 eval lists and the visible test); `kernel-probe-*/`; `probe_out_rows_not_pubchem/` (that kernel's commit output: log, the 40-molecule submission, the stage's kept tables; checked by `scripts/kaggle/probe_parity.py`) | ABLATIONS.md 2026-11-20 (the public board as an instrument) | current |
 | `kaggle/casmi-t4-qualification` | 5.2G | gpufast's T4 serving qualification (`kaggle/build_assets.py --qualification casmi-t4-qualification --spec data/tmp/gpufast_20261120/t4-serving/sm75-preflight/spec-rehearsal-pinned.json --runner 8188e0d --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390`): the runner and its neighbours, `bench/scripts/bench`, each arm's source (`sources/`), pack, checkpoint, reference and spectra (`arms/`), under `casmi-t4-qualification.json` relative to itself; provenance in `casmi-t4-provenance.json`. The two Omni panels each carry the same 1.59 GB `packed` store. Not uploaded | ABLATIONS.md 2026-11-21 (np_head read and posterior) | staged |
@@ -511,6 +512,25 @@ for the 96 affected truth rows. `c2_roster.py` writes
    (tautomer form).
 8. **Formula and mass**: `identities`, `part_identities`, molstore per-molecule `formulas`, isomer group formulas, and
    the DB columns.
+
+## Removed 2026-11-21
+
+The lead approved the "ready" set of the 2026-11-21 survey (`data/tmp/handoff_20261121/cleanup.md`), once a check of
+what inside data/tmp still reads it was done. Every directory and its listed size is in
+`data/tmp/archive/deleted_2026-11-21.txt`. data/tmp went from 3,303 to 3,286 GiB used. The listed total is 40.6G, but
+much of it was reflinked extents shared with kept files (`poe_release_20261107` with `data/kaggle/casmi-poe-assets-20261107`).
+- Deleted whole: 71 data/tmp directories, 14.5G, that are cited nowhere. The largest are kin_speed_20261115,
+  omni_fast_20261116, action_evidence_20261016_v1, inverse_architecture_packed_resume_v1 and fast_20261113.
+- Stripped of bulky files: 193 directories, 26.1G. Kept: json, md, txt and code, files under 2 MB, and every path cited
+  in ABLATIONS.md, docs/, predictions files or code on any branch.
+- The check moved 11 of the survey's "cited nowhere" directories from delete to strip. Code on main reads them, for
+  example `tests/test_inverse_atom_masks.py`, which reads `inverse_architecture_fast_v3/profile_snapshot`, and
+  `casmi.data.generated`'s `gen_decoys` work directory.
+- Kept whole: `data_survey_20261108`, whose parquets the toys line reads, and 17 strip candidates read by code in
+  directories touched in the last 3 days. Among the 17 are anatomy_20261120 (omni-full, writer, ranker),
+  insert_20261119 and mirror_20261120 (toys), and kaggle_dry (aligned).
+- runs/forward/fcp_ctl and fcp_query: the 100 intermediate `eval_*_{ema,raw}.pt` (2.7 GB). Kept: best.pt, last.pt, and
+  step 2960's pair, which the 2026-11-06 P4 entry in ABLATIONS.md compares against.
 
 ## Removed 2026-11-18
 

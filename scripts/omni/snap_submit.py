@@ -39,6 +39,7 @@ systemd-oomd killed mlqd with swap at 54 of 60 GB, while a writer slice compiled
     MemorySwapMax=0. A job past its cap is OOM-killed alone, instead of pushing the machine into swap, and
     scripts/chain_sf/rss.py reports the scope as the job's own (`dedicated`).
   - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
+  - The job's PATH starts with the venv's bin (`job_path`), so a bare `python` in COMMAND is the venv's.
     A job that needs more memory or workers says so on its own line."""
 
 from __future__ import annotations
@@ -64,6 +65,14 @@ LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
 MEMORY_MAX = "24G"  # a writer slice peaks at ~10 GB anon (one-profile3, one-components2) plus its page cache
 COMPILE_THREADS = 2
+
+
+def job_path() -> str:
+    """The job's PATH: the venv's bin first, so a bare `python` (COMMAND's, or one inside a `bash -c` or a
+    `#!/usr/bin/env python` script) is the venv's interpreter, as in an activated shell, not the system's, which has
+    none of the project's packages (invfast lost a batch to a missing numba, 2026-11-21)."""
+    rest = [p for p in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep) if p and p != str(Path(PYTHON).parent)]
+    return os.pathsep.join([str(Path(PYTHON).parent), *rest])
 
 
 def compiler_cache() -> Path:
@@ -209,7 +218,7 @@ def submit(argv: list[str]) -> None:
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,
                           "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
-                          "--env", f"TORCHINDUCTOR_CACHE_DIR={cache}",
+                          "--env", f"TORCHINDUCTOR_CACHE_DIR={cache}", "--env", f"PATH={job_path()}",
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
                          capture_output=True, text=True, check=True)
