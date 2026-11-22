@@ -237,3 +237,14 @@ The checks instead, with their tolerances fixed now:
 - The Kaggle CLI's stored access token doesn't auto-refresh. Prefix each command with
   `KAGGLE_API_TOKEN=$(kaggle auth print-access-token | tail -1)`.
 - Held: 22921 (servecut control) until the bundle is out; 58699964 resubmits only if Kaggle shows it failed.
+
+### 2026-11-22 · 22944 finished after the wrap-up
+
+- **Rescore 22944 succeeded.**
+  - Exit 0. 6,629 s of wall time, 2,708 s of it waiting for admission. CPU time 3,402 s.
+  - Anon peak 9.4 GiB of 12 GiB declared.
+  - VRAM peak 24.3 GiB, 202% of the 12 GiB declared. A rerun declares `--vram 26`.
+  - The max-abs parity deltas are at the end of `data/tmp/kaggle_20261122/invonly/run.log`. They are not yet judged
+    against a registered tolerance.
+- **Next.** Run `invonly_read.py` under cpujob, then register the A/B token-probe predictions. This was not started
+  tonight, given the wrap-up.
