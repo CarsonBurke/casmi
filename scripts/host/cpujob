@@ -40,10 +40,12 @@ the one gpuscope uses for GPU jobs). GPU work goes through mlq, not this. Stdlib
 milliseconds.
 """
 import argparse
+import contextlib
 import math
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -218,43 +220,55 @@ def watch_peak(unit: str, ticket: str, run: Path, stop: threading.Event, peak: d
             written = peak["resident"]
 
 
-def systemctl(*args: str) -> str:
+def systemctl(*args: str, timeout: float = 15.0) -> str | None:
+    """systemctl --user's output, or None when it fails or times out (a manager stalled on memory, say)."""
     try:
-        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=120).stdout
+        out = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
-        return ""
+        return None
+    return out.stdout if out.returncode == 0 else None
 
 
 def show(unit: str, run=systemctl) -> dict[str, str]:
     """The scope's load and active state, result and memory peak ({} if systemd can't be asked)."""
-    out = run("show", f"{unit}.scope", "-p", "LoadState,ActiveState,Result,MemoryPeak")
+    out = run("show", f"{unit}.scope", "-p", "LoadState,ActiveState,Result,MemoryPeak") or ""
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05) -> tuple[dict[str, str], int]:
-    """Once the job's own process has exited: the scope's final state, and how many processes it left behind.
+def free_unit(name: str, run=systemctl) -> str:
+    """A scope name no unit holds: cpujob's pid (unique among live cpujobs) and 32 random bits. systemd-run refuses a
+    name already loaded, and the scope that holds it is someone else's, which `settle` would then stop."""
+    while True:
+        unit = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(4)}"
+        if not scope_dir(unit).exists() and show(unit, run).get("LoadState") in ("not-found", None):
+            return unit
 
-    The scope stays active while any process in it lives, so a job's leftovers (a forkserver, a daemonised child)
-    would hold memory and CPU after the ledger has released the job's share. Those get `grace` seconds, then the
-    scope is stopped (SIGTERM, then SIGKILL after systemd's stop timeout). A scope that ends cleanly is unloaded at
-    once. One the kernel OOM-killed is left failed (Result=oom-kill, with its true MemoryPeak) and would stay listed
+
+def settle(unit: str, run=systemctl, grace: float = 2.0, poll: float = 0.05, scope: Path | None = None
+           ) -> tuple[dict[str, str], int, bool]:
+    """Once the job's own process has exited: the scope's final state, how many processes it left behind, and
+    whether it is empty now. The kernel's word decides (the scope's cgroup gone, or `populated 0`), not systemd's,
+    which a manager stalled on memory may not give.
+
+    A scope holds out while any process in it lives, so a job's leftovers (a forkserver, a daemonised child) would
+    hold memory and CPU after the ledger released the job's share. They get `grace` seconds, then the scope is
+    stopped (SIGTERM, then SIGKILL after systemd's stop timeout). systemd unloads a scope that ends cleanly at once;
+    one the kernel OOM-killed is left failed (Result=oom-kill, with its true MemoryPeak) and would stay listed
     until reset, so its state is read and then reset."""
+    scope = scope or scope_dir(unit)
     end, left = time.monotonic() + grace, 0
-    while (state := show(unit, run)).get("LoadState") == "loaded" and state.get("ActiveState") in ("active",
-                                                                                                    "deactivating"):
-        if time.monotonic() > end:
-            if state["ActiveState"] == "active":
-                try:
-                    left = len((scope_dir(unit) / "cgroup.procs").read_text().split())
-                except OSError:
-                    left = -1
-            run("stop", f"{unit}.scope")  # waits for the stop to finish
-            state = show(unit, run)
-            break
+    while admission.populated(str(scope)) and time.monotonic() < end:
         time.sleep(poll)
+    if admission.populated(str(scope)):
+        try:
+            left = len((scope / "cgroup.procs").read_text().split())
+        except OSError:  # emptied just now
+            left = 0
+        run("stop", f"{unit}.scope", timeout=120)  # systemd's stop timeout, then SIGKILL; this waits for it
+    state = show(unit, run)
     if state.get("LoadState") == "loaded" and state.get("ActiveState") == "failed":
         run("reset-failed", f"{unit}.scope")
-    return state, left
+    return state, left, not admission.populated(str(scope))
 
 
 def outcome(rc: int, state: dict[str, str], mem: float) -> str:
@@ -282,9 +296,9 @@ def main() -> int:
     if not cmd:
         p.error("no command after --")
     name = re.sub(r"[^A-Za-z0-9_.-]", "-", a.name or Path(cmd[0]).name)[:40]
-    unit = f"cpujob-{name}-{secrets.token_hex(3)}"
+    unit = free_unit(name)
     job = {"pid": os.getpid(), "mem": a.mem, "threads": a.threads, "name": name, "cwd": os.getcwd(),
-           "since": time.time(), "minutes": a.minutes, "unit": unit, "rule": RULE}
+           "since": time.time(), "minutes": a.minutes, "unit": unit, "cgroup": str(scope_dir(unit)), "rule": RULE}
     run = Path(os.environ.get("CASMI_CPU_LEDGER", admission.runtime_dir() / "casmi-cpujob"))
     book = admission.Ledger(run)
     ticket = admit(book, job, judge(float(os.environ.get("CASMI_CPU_MEM_BUDGET", 18)),
@@ -307,24 +321,41 @@ def main() -> int:
         file=sys.stderr, flush=True))
     overrun.daemon = True
     t0 = time.monotonic()
+    child, empty = None, False  # if settling fails, the share stays held while the cgroup is
+
+    def forward(signum, _frame):
+        # SIGTERM or SIGHUP to cpujob goes to the job, which then exits and is settled as any other. SIGINT, from
+        # the terminal, reaches the job (cpujob's process group) by itself, and gets the job its own time to stop;
+        # cpujob waits for it.
+        if child is not None and signum != signal.SIGINT:
+            with contextlib.suppress(ProcessLookupError):
+                child.send_signal(signum)
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # handlers, not SIG_IGN: exec resets them
+        signal.signal(signum, forward)
     try:
         watcher.start()
         if pool == admission.LANE:
             overrun.start()
-        rc = subprocess.call(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
-                              "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
-                              "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
+        child = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={unit}",
+                                  "-p", f"MemoryMax={int(a.mem * 1024)}M", "-p", "MemorySwapMax=0",
+                                  "nice", "-n", "19", "ionice", "-c3", *cmd], env=env)
+        rc = child.wait()
     finally:
         overrun.cancel()
+        with contextlib.suppress(OSError, ValueError):  # the cgroup lasts a moment past its last process
+            peak["cache"] = max(peak["cache"], int((scope_dir(unit) / "memory.peak").read_text()) / 2**30)
         try:
-            state, left = settle(unit)  # before release: a leftover process still holds the job's share
+            state, left, empty = settle(unit)  # before release: a leftover process still holds the job's share
         finally:
             stop.set()
             watcher.join(10)
-            admission.release(book, ticket)
+            if empty:  # else the share stays, held by the scope's cgroup (`casmi_admission.held`) until it empties
+                admission.release(book, ticket)
     if left:
-        print(f"cpujob: WARNING: {name} left {'some' if left < 0 else left} process(es) running in its scope after "
-              f"it exited; they were stopped", file=sys.stderr, flush=True)
+        print(f"cpujob: WARNING: {name} left {left} process(es) running in its scope after it exited: "
+              + ("they were stopped" if empty else "stopping them failed, so its share stays held while they run"),
+              file=sys.stderr, flush=True)
     if state.get("MemoryPeak", "").isdigit():
         peak["cache"] = max(peak["cache"], int(state["MemoryPeak"]) / 2**30)
     if pool == admission.LANE and time.monotonic() - t0 > a.minutes * 60:
@@ -335,7 +366,7 @@ def main() -> int:
           f"peak anon {peak['anon']:.2f} GB, with page cache {peak['cache']:.2f} GB, of {a.mem:g} declared "
           f"(anon sampled each 0.25 s); at its peak admission charged {settled:.2f} GB once past its warm-up",
           file=sys.stderr, flush=True)
-    return rc
+    return 128 - rc if rc < 0 else rc  # a job killed by signal n exits 128 + n, as from a shell
 
 
 if __name__ == "__main__":

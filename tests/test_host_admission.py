@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import os
 import random
+import signal
 import subprocess
 import sys
 import threading
@@ -253,40 +254,76 @@ def test_a_finished_job_releases_its_share_without_cleanup(tmp_path):
         assert list(s["running"]) == ["000000001"]
 
 
-class Systemd:
-    """systemctl as `cpujob.settle` asks it: each `show` answers with the next scripted state (the last repeats);
-    `stop` moves to `after_stop`. Records what was asked."""
-
-    def __init__(self, *states: dict, after_stop: dict | None = None) -> None:
-        self.states, self.after_stop, self.calls = list(states), after_stop, []
-
-    def __call__(self, verb: str, unit: str, *_args: str) -> str:
-        self.calls.append(verb)
-        if verb == "stop":
-            self.states = [self.after_stop]
-        if verb != "show":
-            return ""
-        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return "".join(f"{k}={v}\n" for k, v in state.items())
-
-
 GONE = {"LoadState": "not-found", "ActiveState": "inactive", "Result": "success", "MemoryPeak": "[not set]"}
-LIVE = {"LoadState": "loaded", "ActiveState": "active", "Result": "success", "MemoryPeak": "1000"}
 OOM = {"LoadState": "loaded", "ActiveState": "failed", "Result": "oom-kill", "MemoryPeak": "209715200"}
 
 
-def test_cpujob_settles_a_scope_resetting_a_failed_one_and_stopping_leftovers():
-    clean = Systemd(LIVE, GONE)  # active for a moment after the job's exit, then unloaded
-    assert cpujob.settle("u", clean, grace=5, poll=0) == (GONE, 0) and "stop" not in clean.calls
-    killed = Systemd(LIVE, OOM)
-    assert cpujob.settle("u", killed, grace=5, poll=0) == (OOM, 0) and killed.calls[-1] == "reset-failed"
-    stopping = Systemd({**LIVE, "ActiveState": "deactivating"}, OOM)  # OOMPolicy=stop at work: wait, don't stop
-    assert cpujob.settle("u", stopping, grace=5, poll=0)[0] == OOM and "stop" not in stopping.calls
-    left = Systemd(LIVE, after_stop=GONE)  # a process the job left keeps the scope active
-    state, n = cpujob.settle("u", left, grace=0.05, poll=0.01)
-    assert state == GONE and n == -1 and left.calls.count("stop") == 1  # -1: its cgroup isn't there to count
+class Scope:
+    """A scope as `cpujob.settle` sees it: a cgroup directory holding `procs` processes, and systemctl, which
+    answers `show` with `state` (or fails throughout, when `state` is None) and whose `stop` empties the cgroup
+    unless it is `stuck`. Records the verbs asked."""
+
+    def __init__(self, root: Path, procs: int = 0, state: dict | None = GONE, stuck: bool = False) -> None:
+        self.dir, self.state, self.stuck, self.calls = root / "u.scope", state, stuck, []
+        self.dir.mkdir(parents=True)
+        self.fill(procs)
+
+    def fill(self, procs: int) -> None:
+        (self.dir / "cgroup.events").write_text(f"populated {int(procs > 0)}\nfrozen 0\n")
+        (self.dir / "cgroup.procs").write_text("".join(f"{100 + i}\n" for i in range(procs)))
+
+    def __call__(self, verb: str, unit: str, *_args: str, timeout: float = 15.0) -> str | None:
+        self.calls.append(verb)
+        if self.state is None:
+            return None
+        if verb == "stop" and not self.stuck:
+            self.fill(0)
+        return "".join(f"{k}={v}\n" for k, v in self.state.items()) if verb == "show" else ""
+
+    def settle(self, **kw) -> tuple:
+        return cpujob.settle("u", self, scope=self.dir, **{"grace": 0.05, "poll": 0.01, **kw})
+
+
+def test_cpujob_settles_a_scope_by_its_cgroup_resetting_a_failed_one_and_stopping_leftovers(tmp_path):
+    clean = Scope(tmp_path / "a")
+    assert clean.settle() == (GONE, 0, True) and "stop" not in clean.calls
+    killed = Scope(tmp_path / "b", state=OOM)
+    assert killed.settle() == (OOM, 0, True) and killed.calls[-1] == "reset-failed"
+    left = Scope(tmp_path / "c", procs=2)  # what the job left keeps the cgroup populated
+    assert left.settle() == (GONE, 2, True) and left.calls.count("stop") == 1
+    stuck = Scope(tmp_path / "d", procs=1, stuck=True)  # a stop that fails: the share must stay held
+    assert stuck.settle()[1:] == (1, False)
+    mute = Scope(tmp_path / "e", procs=1, state=None, stuck=True)  # no answer from systemd is not "gone"
+    assert mute.settle() == ({}, 1, False) and "stop" in mute.calls
+    late = Scope(tmp_path / "f", procs=1)  # OOMPolicy=stop at work: it empties within the grace, so no stop
+    threading.Timer(0.05, late.fill, (0,)).start()
+    assert late.settle(grace=5)[1:] == (0, True) and "stop" not in late.calls
     assert "OOM-killed at its 0.5 GB cap" in cpujob.outcome(-15, OOM, 0.5)  # SIGTERMed by OOMPolicy=stop
     assert cpujob.outcome(1, GONE, 0.5) == "exit 1"
+
+
+def test_a_job_holds_its_place_while_its_cgroup_does_after_its_pid_is_gone(tmp_path):
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    cgroup = tmp_path / "x.scope"
+    cgroup.mkdir()
+    (cgroup / "cgroup.events").write_text("populated 1\n")
+    book = admission.Ledger(tmp_path)
+    with book as s:
+        s["running"] |= {"000000000": {"pid": gone.pid, "cgroup": str(cgroup)}, "000000001": {"pid": gone.pid}}
+    with book as s:
+        assert list(s["running"]) == ["000000000"]  # killed outright, its job runs on
+    (cgroup / "cgroup.events").write_text("populated 0\n")
+    with book as s:
+        assert not s["running"]
+
+
+def test_cpujob_never_names_its_scope_as_one_already_loaded(monkeypatch):
+    hexes = iter(["aaaaaaaa", "bbbbbbbb"])
+    monkeypatch.setattr(cpujob.secrets, "token_hex", lambda _n: next(hexes))
+    loaded = lambda verb, unit, *a, **k: f"LoadState={'loaded' if 'aaaa' in unit else 'not-found'}\n"  # noqa: E731
+    unit = cpujob.free_unit("python", loaded)
+    assert unit == f"cpujob-python-{os.getpid()}-bbbbbbbb"
 
 
 def _user_systemd() -> bool:
@@ -302,11 +339,27 @@ USER_SYSTEMD = pytest.mark.skipif(not _user_systemd(), reason="no user systemd m
 
 def run_cpujob(monkeypatch, capsys, tmp_path, name: str, *cmd: str) -> tuple[int, str]:
     """cpujob's main on its own ledger (an empty queue), a 64 MB cap and one thread."""
-    monkeypatch.setattr(cpujob.admission, "runtime_dir", lambda: tmp_path)
+    monkeypatch.setenv("CASMI_CPU_LEDGER", str(tmp_path / "casmi-cpujob"))
     monkeypatch.setenv("CASMI_DESKTOP_RESERVE", "0")
     monkeypatch.setattr("sys.argv", ["cpujob", "--mem", "64M", "--threads", "1", "--name", name, "--", *cmd])
     rc = cpujob.main()
     return rc, capsys.readouterr().err
+
+
+def admitted(tmp_path, name: str, *cmd: str) -> tuple[subprocess.Popen, dict]:
+    """The cpujob script itself running `cmd` on its own ledger, once its job is admitted: the process and the
+    job's ledger entry."""
+    env = {**os.environ, "CASMI_CPU_LEDGER": str(tmp_path / "casmi-cpujob"), "CASMI_DESKTOP_RESERVE": "0"}
+    with (tmp_path / "err").open("w") as err:
+        proc = subprocess.Popen(["python3", "-I", str(HOST / "cpujob"), "--mem", "64M", "--threads", "1", "--name",
+                                 name, "--", *cmd], env=env, stderr=err)
+    for _ in range(200):
+        with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+            if (jobs := list(s["running"].values())) and admission.populated(jobs[0]["cgroup"]):
+                return proc, jobs[0]
+        time.sleep(0.05)
+    proc.kill()
+    raise AssertionError(f"cpujob did not start its job: {(tmp_path / 'err').read_text()}")
 
 
 def lingering(name: str) -> str:
@@ -326,14 +379,23 @@ def name(request):
 @USER_SYSTEMD
 def test_cpujob_names_an_oom_kill_and_leaves_no_failed_scope(monkeypatch, capsys, tmp_path, name):
     rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, sys.executable, "-c", "b = bytearray(256 * 2**20)")
-    assert rc == -9 and "OOM-killed at its 0.0625 GB cap" in err, err
+    assert rc == 128 + signal.SIGKILL and "OOM-killed at its 0.0625 GB cap" in err, err
     assert not lingering(name)
 
 
 @USER_SYSTEMD
 def test_cpujob_stops_what_a_job_leaves_running_before_releasing_its_share(monkeypatch, capsys, tmp_path, name):
-    pid = tmp_path / "pid"
+    pid, empty_at_release = tmp_path / "pid", []
+    release = cpujob.admission.release
+
+    def watched(book, ticket):
+        with book as s:
+            empty_at_release.append(not cpujob.admission.populated(s["running"][ticket]["cgroup"]))
+        release(book, ticket)
+
+    monkeypatch.setattr(cpujob.admission, "release", watched)
     rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "bash", "-c", f"sleep 300 & echo $! > {pid}")
+    assert empty_at_release == [True]  # settled before the share went
     assert rc == 0 and "left 1 process(es) running" in err, err
     assert not admission.alive(int(pid.read_text())) and not lingering(name)
     with admission.Ledger(tmp_path / "casmi-cpujob") as s:
@@ -403,3 +465,36 @@ def test_the_card_reading_splits_what_never_leaves_from_other_jobs(monkeypatch):
 def test_unmeasured_resources_count_declarations_only():
     assert fits(job(8, vram=20), [job(10, vram=10, unit="a")], {"mem": None, "vram": None})
     assert not fits(job(9, vram=20), [job(10, vram=10, unit="a")], {"mem": None, "vram": None})
+
+
+
+@USER_SYSTEMD
+def test_a_job_whose_leftovers_could_not_be_stopped_keeps_its_share(monkeypatch, capsys, tmp_path, name):
+    settle = cpujob.settle
+    monkeypatch.setattr(cpujob, "settle", lambda unit: (settle(unit)[0], 1, False))  # as when `stop` fails
+    rc, err = run_cpujob(monkeypatch, capsys, tmp_path, name, "true")
+    assert rc == 0 and "stopping them failed, so its share stays held" in err, err
+    with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+        assert [j["name"] for j in s["running"].values()] == [name]  # this process is its pid: alive
+
+@USER_SYSTEMD
+def test_cpujob_terminated_passes_it_on_and_still_settles_and_releases(tmp_path, name):
+    proc, job = admitted(tmp_path, name, "sleep", "60")
+    proc.send_signal(signal.SIGTERM)
+    err = (proc.wait(timeout=30), (tmp_path / "err").read_text())[1]
+    assert proc.returncode == 128 + signal.SIGTERM and f"cpujob: {name} exit -15" in err, err
+    assert not admission.populated(job["cgroup"]) and not lingering(name)
+    with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+        assert not s["running"]
+
+
+@USER_SYSTEMD
+def test_a_job_whose_cpujob_is_killed_outright_keeps_its_share_until_it_ends(tmp_path, name):
+    proc, job = admitted(tmp_path, name, "sleep", "60")
+    proc.kill()
+    proc.wait(timeout=30)
+    with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+        assert list(s["running"].values()) == [job]  # pid gone, job running
+    subprocess.run(["systemctl", "--user", "stop", f"{job['unit']}.scope"], check=True, timeout=60)
+    with admission.Ledger(tmp_path / "casmi-cpujob") as s:
+        assert not s["running"]
