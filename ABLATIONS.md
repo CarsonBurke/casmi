@@ -28909,6 +28909,17 @@ Decision:
 Either way the training route stays PF. render+own minus own sizes the physics route on its own, which S1-P/PF
 then test in training.
 
+Cost, predicted (GPU rules, 2026-11-21), job 22829. It's pri 2 and max-parallel 2, so it shares the card and holds no
+exclusive lease.
+- Basis: 22716 scored the same roster under five domains in 215 s wall, 391 CPU-s and 6.2 GB peak anon. This job has
+  three domains, so about 150 s wall and 6 GB anon, under MemoryMax 10G / MemoryHigh 8G in mlq-jobs.slice. That fits
+  beside one 8 GB trainer.
+- About half of its wall is CPU work: store and roster load, the render (about 6,000 spectra, under 1 s), and
+  collation. In that time the card's capacity stays with whatever runs beside it.
+- Mean power is about 150-250 W while it scores: small scoring batches that cannot fill a 5090. It isn't worth making
+  faster first, since it is about 3 GPU-min and runs once. Mean W and peak GiB from gpulog are recorded with the
+  result.
+
 ### S1-T withdrawn; S1-APF, pre-registration (lead, approved 21:40)
 
 S1-T (relabel public high-res spectra as timstof at p=.5, plus domain dropout) is withdrawn before queueing. Every
