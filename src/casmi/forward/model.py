@@ -267,7 +267,8 @@ class MoleculeEncoder(nn.Module):
             for layer in self.layers:
                 x = layer(x, bias)
         else:
-            x = self.attn_res(self.layers, x, bias)
+            valid = (tok_kind > 0).view(rows, L) if self.attn_res.trace is not None else None
+            x = self.attn_res(self.layers, x, bias, valid)
         x = self.ln(x).view(rows * L, -1)
         return x, x[mol_tok]
 

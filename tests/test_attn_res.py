@@ -127,7 +127,7 @@ def test_under_autocast_zero_queries_are_the_sum_residual_to_float32(dtype):
 def _encoder_inputs(rows: int = 2, L: int = 8):
     g = torch.Generator().manual_seed(6)
     tok_feat = torch.stack([torch.randint(v, (rows * L,), generator=g) for v in ATOM_VOCAB], -1)
-    tok_kind = torch.zeros(rows * L, dtype=torch.long)
+    tok_kind = torch.full((rows * L,), 2, dtype=torch.long)  # atoms
     tok_kind[::L] = 1  # one global token a row
     spd = torch.randint(N_SPD_CODES, (rows, L, L), generator=g)
     bond = torch.randint(N_BOND_CODES, (rows, L, L), generator=g)
@@ -158,3 +158,17 @@ def test_a_record_older_than_attn_res_compares_equal_to_its_config_today():
     assert recorded_model(rec) == asdict(ForwardConfig())
     assert recorded_model(rec | {"gone": 1}) != asdict(ForwardConfig())  # a removed field still differs
     assert recorded_model(rec | {"attn_res": True}) != asdict(ForwardConfig())
+
+
+def test_the_encoder_traces_atoms_and_global_tokens_not_padding():
+    cfg = ForwardConfig(d_model=D, n_layers=LAYERS, n_heads=H, zero_init=False, attn_res=True)
+    torch.manual_seed(0)
+    enc = MoleculeEncoder(cfg).double().eval()
+    with torch.no_grad():
+        enc.attn_res.query.normal_(generator=torch.Generator().manual_seed(7)).mul_(0.05)
+    tok_feat, tok_kind, pair_code, mol_tok = _encoder_inputs()
+    full = depth_entropy(enc, lambda: enc(tok_feat, tok_kind, pair_code, mol_tok))["attn_res"]
+    padded = tok_kind.clone()
+    padded[5:8] = 0  # three padding tokens in the first row
+    part = depth_entropy(enc, lambda: enc(tok_feat, padded, pair_code, mol_tok))["attn_res"]
+    assert part != full and len(part) == 2 * LAYERS + 1

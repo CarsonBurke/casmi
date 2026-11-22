@@ -137,7 +137,7 @@ from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniMod
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
 from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
-from casmi.transformer import AttnRes
+from casmi.transformer import AttnRes, depth_entropy
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -1785,6 +1785,20 @@ class Run:
             self.graphs[key] = (step, diag)
         return self.graphs[key]
 
+    def depth_entropy(self) -> dict | None:
+        """The trunk's attention residuals' depth-weight entropy per reader (`casmi.transformer.depth_entropy`: 1
+        uniform, the sum residual; 0 one source) on the first step graph's last training batch, eagerly under the
+        live weights and the step's autocast, over its atoms and global tokens; None without attention residuals or
+        before any step graph."""
+        if not any(isinstance(m, AttnRes) for m in self.net.modules()) or not self.graphs:
+            return None
+        key, (step, _) = next(iter(self.graphs.items()))
+        shape = self.inp.plan.comb_shapes[key[1]] if key[0] == "comb" else self.inp.plan.nll_shape
+        loss = OmniLoss(self.net, shape, self.inp.hits)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            ent = depth_entropy(self.net, lambda: loss(step.batch.views))
+        return {"graph": "/".join(map(str, key)), **ent}
+
     def size_gauge(self, shape: OmniShape, step: OmniStep, buf: torch.Tensor) -> float:
         """The gauge pin's weight (`OConfig.gauge_weight` 0): `gauge_share` x L0 / (1 nat^2), L0 = (CE + qce_weight
         QCE) / terms of this batch, measured eagerly before the step's capture (the pin is 0 at init, so its own
@@ -2138,6 +2152,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                              "step": step, "config": asdict(cfg), "model_config": asdict(inp.model_cfg),
                              "omni": _omni_record(inp.omni_cfg)}, out / f"ema_{step}.pt")
                 raw, glob = reader(full=full, fast=True) if is_fast else reader(full=full)
+                entropy = run.depth_entropy() if step else None  # step 0: no batch has loaded
             # An uncontrolled read beside the step's controlled one, not over it: the cull's full read after a fast
             # one, the warm start's step-0 read.
             kind = "fast" if is_fast else "full" if full else "s1"
@@ -2173,6 +2188,8 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                      "train_overflow": {k: state[k] for k in ("edge_overflow", "hit_overflow")}} | (note or {})
             if lists is not None:
                 summ["lists"] = lists
+            if entropy is not None:
+                summ["depth_entropy"] = entropy
             # The autocull reads the reads of one population: the fast reads' subset when there are fast reads, the
             # last read (every query, after training) left out.
             same = is_fast or fast is None

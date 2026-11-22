@@ -95,8 +95,8 @@ class AttnRes(nn.Module):
     own). The mixture is a loop of multiply-adds, not a stacked tensor: autograd keeps the sources themselves (every
     branch output, which a running sum frees) and a float32 weight per token and source, no copy per reader.
 
-    `trace`: a list to append each reader's mean normalised weight entropy H(a_l) / log(n_l) to (detached; eager
-    diagnostics, `depth_entropy`), None in training."""
+    `trace`: a list to append each reader's mean normalised weight entropy H(a_l) / log(n_l) to, over the tokens
+    `forward`'s `valid` marks (all without it; detached: eager diagnostics, `depth_entropy`), None in training."""
 
     def __init__(self, d: int, blocks: int, eps: float = 1e-6):
         super().__init__()
@@ -104,18 +104,19 @@ class AttnRes(nn.Module):
         self.eps = eps
         self.trace: list | None = None
 
-    def forward(self, blocks, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, blocks, x: torch.Tensor, mask: torch.Tensor, valid: torch.Tensor | None = None) -> torch.Tensor:
         """The stack's output stream under attention residuals: what the final reader reads (B, N, d), from the
-        embedding `x` through `blocks` (each `attn_branch` then `mlp_branch`)."""
+        embedding `x` through `blocks` (each `attn_branch` then `mlp_branch`). `valid` (B, N bool): the tokens the
+        trace averages over (padding left out), read only while tracing."""
         assert len(self.query) == 2 * len(blocks) + 1, "one pseudo-query per sublayer and the final reader"
         values, logits = [x], [self.logits(x)]
         for i, block in enumerate(blocks):
             for j, branch in enumerate((block.attn_branch, block.mlp_branch)):
-                h = self.mix(2 * i + j, values, logits)
+                h = self.mix(2 * i + j, values, logits, valid)
                 v = branch(h, mask) if j == 0 else branch(h)
                 values.append(v)
                 logits.append(self.logits(v))
-        return self.mix(len(self.query) - 1, values, logits)
+        return self.mix(len(self.query) - 1, values, logits, valid)
 
     def logits(self, v: torch.Tensor) -> torch.Tensor:
         """Source `v`'s logit for every reader, (..., readers) float32 (float64 for a float64 `v`): w . v / rms(v)."""
@@ -125,13 +126,15 @@ class AttnRes(nn.Module):
             inv = torch.rsqrt(v.square().mean(-1, keepdim=True) + self.eps)
             return (v @ self.query.to(acc).T) * inv
 
-    def mix(self, reader: int, values: list[torch.Tensor], logits: list[torch.Tensor]) -> torch.Tensor:
-        """Reader `reader`'s input: the weighted sum of its sources `values` (logits by source, `logits`)."""
+    def mix(self, reader: int, values: list[torch.Tensor], logits: list[torch.Tensor],
+            valid: torch.Tensor | None = None) -> torch.Tensor:
+        """Reader `reader`'s input: the weighted sum of its sources `values` (logits by source, `logits`); `valid`:
+        `forward`'s."""
         a = torch.softmax(torch.stack([g[..., reader] for g in logits]), 0)  # (n, ...)
         if self.trace is not None:
             n = len(values)
             ent = -(a * torch.log(a.clamp_min(1e-30))).sum(0) / math.log(n) if n > 1 else torch.ones_like(a[0])
-            self.trace.append(ent.mean().item())
+            self.trace.append((ent[valid] if valid is not None else ent).mean().item())
         h = values[0] * a[0, ..., None]
         for v, ai in zip(values[1:], a[1:], strict=True):
             h = h + v * ai[..., None]
