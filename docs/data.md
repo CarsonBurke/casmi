@@ -296,7 +296,7 @@ stores (maintenance.md), which is why they are separate.
 MassIVE dataset) before copy-dataset exclusion. It stores cosine, corpus spectrum row, GeMS shard and
 its row. The copy witness list and input stamps are in `gems.json`. `scripts.probes.gems --rescore` uses
 both files to rebuild `gems-taxonomy.parquet` (6.3 KiB, one row per hit query and taxonomic rank)
-without opening either shard. The [coverage and taxonomy probe](../ABLATIONS.md#ideation-probe-8--gems-coverage-and-organism-tags-2026-11-20-cpu)
+without opening either shard. The [coverage and taxonomy probe](experiments/2026-11-20_legacy_ideation-probe-8-gems-coverage-and-organism-tags.md)
 uses these artifacts.
 
 ## Evaluation stores (`data/eval`, `data/eval_v2`, `data/eval_v2g`)
@@ -674,7 +674,7 @@ The 64- and 96-atom buckets use the original compile path after the numerical ga
 their packages. The experimental export and larger Dynamo archives were discarded.
 [Package builder and replay profiler](../scripts/toys/benchmark_f0_read.py) ·
 [Package consumer](../scripts/toys/challenge_f0_score.py) ·
-[Build and replay evidence](../ABLATIONS.md#frozen-f0-read-latency)
+[Build and replay evidence](experiments/2026-11-19_legacy_frozen-f0-read-latency.md)
 
 Tracked `casmi.one.fread` uses raw wire executables in the same cache directory.
 They take the original wire fields and run acquisition, peak noise and likelihood in
@@ -690,7 +690,7 @@ compiler. The builder stages candidates with
 `benchmark_f0_fread.py build` and promotes passing buckets with `verify --publish`.
 [Builder and verifier](../scripts/toys/benchmark_f0_fread.py) ·
 [Runtime](../src/casmi/one/fread_runtime.py) ·
-[Paired evidence](../ABLATIONS.md#frozen-f0-tracked-fread-integration)
+[Paired evidence](experiments/2026-11-20_legacy_frozen-f0-tracked-fread-integration.md)
 
 The tracked lookup reader adds one 24-atom Dynamo archive (19.7 MiB) to the same
 directory. It takes the existing acquisition table interface. Challenge readers
@@ -712,7 +712,7 @@ These four archives are historical and keyed to the snapshot sources. The
 checkout reader requires a separately qualified checkout binding. Active
 view capacity includes replayed controls.
 [Builder and verifier](../scripts/toys/benchmark_f0_centre.py) ·
-[Paired evidence and price](../ABLATIONS.md#centred-f0-fixed-lookup-packages)
+[Paired evidence and price](experiments/2026-11-20_legacy_centred-f0-fixed-lookup-packages.md)
 
 The checkout-native fixed lookup archives occupy 104.95 MiB in the same
 directory and end in `-fixed-lookup-7748c8ceda6e66e5.ptd`. The four shape
@@ -724,7 +724,7 @@ one sentinel and up to 16,384 acquisition rows. The builder is
 source-keyed files and table capacities match. Explicit backend choices
 remain available. `casmi.one.fread` shares the same collation and wire
 execution and retains its raw inference packages.
-[Qualification and breakdown](../ABLATIONS.md#one-native-frozen-f-execution-path)
+[Qualification and breakdown](experiments/2026-11-20_legacy_one-native-frozen-f-execution-path.md)
 
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
 
@@ -796,7 +796,7 @@ Under `data/tmp/toys_20261119/astra/challenge/`, `observe_repeated.parquet` stor
 
 ### Issued-list rerank study
 
-The [rerank study](../ABLATIONS.md#issued-list-ranking-budget-and-reader-2026-11-19-rerank) retains its small
+The [rerank study](experiments/2026-11-19_legacy_issued-list-ranking-budget-and-reader.md) retains its small
 reproduction and result files under `data/tmp/rerank_20261119/`. No new per-structure or per-spectrum store.
 The allocation reads the existing manifest, issued orders, DB, corpus-anchor and cached Morgan arrays. The
 readers use released all-formula c2 likelihoods, the f0 step-4737 sidecar, legacy W1 forward/inverse evidence
@@ -861,7 +861,7 @@ public-mixture ranges. `scripts.rerank.source_probe` evaluates five heads across
 `source_probe_queries.parquet` has one row per issued-list query with out-of-fold RR and held-out origin quality.
 It is 288,774 B. The associated `source_probe_quality.csv`, `source_probe_rr.csv`,
 `source_probe_public_bounds.csv` and `source_probe_usage.json` summarize the per-method reads and 40 fits.
-Consumers for both studies are the [follow-up ablation record](../ABLATIONS.md#source-accuracy-requirement-and-listed-blocker-placebo-follow-up).
+Consumers for both studies are the [follow-up ablation record](experiments/2026-11-20_legacy_confidence-gated-insertion-against-actual-510.md).
 
 The listed placebo read under `data/tmp/rerank_20261119/listed_placebo/` extends the usable f0 evidence to
 matched donor acquisitions while preserving the published v1 native manifest. The matcher and GPU writer
@@ -885,7 +885,7 @@ receipt to `data/tmp/rerank_20261119/`. It consumes the two frozen reader ledger
 vectors in Astra's `mix24/witnesses.parquet`. `scripts.rerank.provenance_placebo` adds the
 `within_origin_placebo*` summaries and receipts (86,035 B total), joining the listed panel and Astra's
 insertion q/F outputs by their declared physical keys. The consumer is the
-[exact mix and within-provenance ablation](../ABLATIONS.md#exact-mix24-transfer-and-within-provenance-placebo-join).
+[exact mix and within-provenance ablation](experiments/2026-11-20_legacy_confidence-gated-insertion-against-actual-510.md).
 `exact_mix24_placebo_inputs.sha256` binds the external reads and local reader/edge ledgers.
 
 ### Physics placement support
@@ -917,7 +917,7 @@ receipt and the system Matplotlib plot (139,725 B together) to `data/tmp/rerank_
 frozen within-origin scores and exact mix24 witnesses. `scripts.rerank.source_probe --calibration-only`
 adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibration_usage.json`
 (766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
-sensitivity. The [calibration ablation](../ABLATIONS.md#calibrated-provenance-requirement-and-diagnostic-reliability)
+sensitivity. The [calibration ablation](experiments/2026-11-19_legacy_toy-synth-the-f-world-search-and-verification-against-a.md)
 consumes both output sets. The original per-query ledgers keep their existing bindings.
 
 `data/tmp/physics_20261119/placebo_support/` joins the rerank listed-blocker and
@@ -936,7 +936,7 @@ ABLATIONS readout.
 build, using the existing positive anchor map and certificate shortlist plus competition-key cache. It writes
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
-[static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+[static C3 membership ablation](experiments/2026-11-19_legacy_physics-support-and-exact-donor-f-on-both-placebo-ledgers.md) consumes them.
 Original C3 labels describe simulated catalogue absence. The evaluation harness removes truth-equivalent
 catalogue rows for those queries. The unmasked audit is diagnostic data. Reintroducing its truth hits
 during evaluation would leak masked answers. [C3 split](../src/casmi/data/splits.py) ·
@@ -1102,7 +1102,7 @@ and an own-key flag. `cands.parquet` (9,419,394 B) aggregates those to per-candi
 own key kept (`dep`) and removed (`rel`). `build.json` (527 B) is the CPU receipt. `scripts/macro/relatives_read.py`
 writes `read.json` (16,061 B): coverage, relation-band tables, pairwise wins and the cross-fitted arms by class. The
 inputs are eval_lists v1, the spectra store, the eval-protocol split masks, `Mirrors` and the Morgan cache. The
-[relatives ablation](../ABLATIONS.md#macro--relatives-measured-spectra-on-the-510-lists-2026-11-20-cpu-no-gain-over-placebo-when-fused)
+[relatives ablation](experiments/2026-11-20_legacy_macro-relatives-measured-spectra-on-the-510-lists.md)
 and `docs/macro-2026-11-20.md` §2 consume them.
 
 `scripts/macro/d0_c2.py` writes `data/tmp/macro_20261120/d0/` (6.0 MB). `c2side/` holds the c2 read inputs for
@@ -1116,14 +1116,14 @@ each hold Astra's assay outputs with c2's score in place of the simulated cosine
 combined-energy band rows, the bf16−fp32 differences and the exposure shares. `support.json` (160 B) counts W1
 stage-2 support. The inputs are Astra's `challenge_reference_fidelity/reader/` contests and `f0_blind_l8/`, the
 production c2 checkpoint, `data/aligned/wpack2` and `data/eval_lists/v1`. The
-[D0 ablation](../ABLATIONS.md#macro--d0-c2-on-astras-reference-fidelity-panels-2026-11-20-gpu-seconds) and
+[D0 ablation](experiments/2026-11-20_legacy_macro-d0-c2-on-astra-s-reference-fidelity-panels.md) and
 `docs/macro-2026-11-20.md` §3-§4 consume them.
 
 `scripts/macro/a1_probe.py` writes `data/tmp/macro_20261120/a1/probe.json` (4,523 B): the known-first reordering
 simulated on `data/eval_lists/v1` by class under the native judge, the registered .484 stand-in, the solved
 absent share and gross absent credit under each RR assumption, and C3 RR by nearest-library band. Its inputs are
 `data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
-[A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
+[A1 ablation](experiments/2026-11-20_legacy_macro-a1-known-first-simulated-like-for-like.md)
 and `docs/macro-2026-11-20.md` §1a consume it.
 
 `data/tmp/physics_20261119/measured_guarded{128,512}/` supersedes the
