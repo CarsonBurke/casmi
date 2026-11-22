@@ -60,6 +60,7 @@ reference (mean difference with a 90% query-bootstrap interval, `casmi.e2s.evalu
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import resource
@@ -611,15 +612,57 @@ class Read:
         return cls(name, Path(rest.removeprefix("kin:")), kin, amp)
 
 
+# What a read never sees of a run's config: its training schedule, losses, kills, culls and bookkeeping. Networks whose
+# configs differ in these alone read under one reader and one compile (`graph_key`). Only listed fields are ignored:
+# a difference anywhere else, a new field included, costs a compile and never a wrong read. The tests read under a
+# config that raises on every listed field (`test_omni_evaluate.guarded`).
+UNREAD = frozenset({
+    "steps", "nll_pairs", "rank_pairs", "phase_b", "read_every", "full_read_every", "diag_every", "log_every", "seed",
+    "lambdas", "kill_wait", "kill_wait_steps", "kill_nll", "kill_nll_after", "kill_donor", "nll_tol", "run_dir",
+    "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout",
+    "init", "warm_lr_mult", "warm_lr_warmup", "fast_params", "fast_lr_mult", "schedule", "decay_share", "cull",
+    "cull_after", "cull_se", "cull_gain", "cull_trend_se", "unit_epochs", "read_epochs", "cull_epochs"})
+
+
+def graph_key(cfg: otrain.OConfig, net: OmniModel) -> str:
+    """What `cfg`'s reader and `net`'s read graphs are a function of: the run config but `UNREAD`, and the network's
+    own (`OmniConfig`). Equal keys read under one compile (`load_in_place`)."""
+    run = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name not in UNREAD}
+    own = {f.name: getattr(net.cfg, f.name) for f in fields(net.cfg)}
+    return json.dumps({"run": run, "net": own}, sort_keys=True, default=str)
+
+
+def load_in_place(net: OmniModel, other: OmniModel) -> None:
+    """`other`'s weights written into `net`'s own tensors, which captured graphs read where they lie: `net` then
+    reads as `other` under the graphs compiled for it. Both must be one structure (`graph_key`: equal keys)."""
+    if net.cfg != other.cfg:
+        raise ValueError("another network structure: it reads under graphs of its own")
+    with torch.no_grad():
+        net.load_state_dict(other.state_dict())
+
+
+def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read, bool]]:
+    """A family's reads (`score`; members `(path, kin, cfg, net, record)`) in the order its one reader reads them:
+    by precision, so each precision is captured once (stably: within one, members and their reads as given), each
+    with its member and whether the graphs are captured before it (the first read of its precision)."""
+    todo = sorted(((m, r) for m in family for r in reads if (r.path, r.kin) == m[:2]), key=lambda mr: str(mr[1].amp))
+    return [(m, r, i == 0 or r.amp != todo[i - 1][1].amp) for i, (m, r) in enumerate(todo)]
+
+
 def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) -> None:
     """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
-    its channels (`channels`) and `<name>.json`. A network is loaded once, its reader fitted once over every table
-    (`TableReader`: one shape family) and its graphs compiled and captured once a precision, then every table read
-    under them. `without_inverse`: each read again with J's output zeroed (the captured graphs read the weights where
-    they lie), as `<name>-noJ`: J's share of the score, the rest of the network as training J left it; the weights
-    are restored after. A table without a cell to read (no `ok` row with a spectrum: a cut whose source scored
-    none of its queries, 2026-11-21's recond w1-fix) is left out of the reader, which has no shape to fit to it,
-    with a warning, and its every read written unscored (`write_unscored`)."""
+    its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
+    differing in their training alone) share one reader, fitted once over every table (`TableReader`: one shape
+    family), and one compile and capture a precision: each member is loaded into the first's tensors in turn
+    (`load_in_place`) and every table read under them. `without_inverse`: each read again with J's output zeroed (the
+    captured graphs read the weights where they lie), as `<name>-noJ`: J's share of the score, the rest of the
+    network as training J left it; the weights are restored after. A table without a cell to read (no `ok` row with
+    a spectrum: a cut whose source scored none of its queries, 2026-11-21's recond w1-fix) is left out of the
+    reader, which has no shape to fit to it, with a warning, and its every read written unscored (`write_unscored`).
+    Every network is built on the host before the first is read (each family's first copied to the GPU), so host
+    memory holds all of them at once: a score over many checkpoints of a large network is bounded by that. A read's
+    `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
+    family's reader fit and counts on the family's first."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
@@ -655,40 +698,57 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
     listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
     if partial and listed:
         raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")
-    handle = torch.cuda.graph_pool_handle() if tables else None
-    together = [str(o) for o in outs]
+    # Every network built (on the host) before anything is paid, and grouped by the graphs it reads under.
+    families: dict[str, list] = {}
+    built = {}  # seconds each network's build took, recorded on its first read
     for path, kin in networks:
-        n0 = time.monotonic()
+        b0 = time.monotonic()
         cfg, net, record = network(None if kin else path, path if kin else None)
-        reader = None
-        if tables:
-            net = net.to(device)
-            sets, counted = {}, {}
-            for out, (_, cells, _, store, spectra, raw, base) in tables.items():
-                rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
-                counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
-                sets[str(out)] = (rs, out / "edges.npz", raw)
-            hits = max(c["widest"] for c in counted.values())
-            reader = TableReader(cfg, hits, device, sets)
-            log(f"{path}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
-                f"layout {reader.layout}")
+        built[path, kin] = time.monotonic() - b0
+        if without_inverse and net.inverse is None:
+            raise ValueError(f"{path}: its network has no J to drop")
+        families.setdefault(graph_key(cfg, net), []).append((path, kin, cfg, net, record))
+    together = [str(o) for o in outs]
+    members = {m[:2]: m for f in families.values() for m in f}
+    for read in reads:
+        _, _, cfg, _, record = members[read.path, read.kin]
+        for out, t in unread.items():
+            for drop in (False, True) if without_inverse else (False,):
+                name = f"{read.name}-noJ" if drop else read.name
+                write_unscored(out, name, t, cfg, record | ({"inverse_dropped": True} if drop else {}), read.amp,
+                               together, log)
+    if not tables:
+        return
+    log(f"{len(networks)} networks under {len(families)} compiles")
+    handle = torch.cuda.graph_pool_handle()
+    for family in families.values():
+        n0 = time.monotonic()
+        first, _, cfg, net, _ = family[0]
+        net = copy.deepcopy(net).to(device)  # the members stay on the host, each loaded into it in turn
+        sets, counted = {}, {}
+        for out, (_, cells, _, store, spectra, raw, base) in tables.items():
+            rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
+            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
+            sets[str(out)] = (rs, out / "edges.npz", raw)
+        hits = max(c["widest"] for c in counted.values())
+        reader = TableReader(cfg, hits, device, sets)
+        log(f"{first}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
+            f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
-        for read in (r for r in reads if (r.path, r.kin) == (path, kin)):
-            if without_inverse and net.inverse is None:
-                raise ValueError(f"{path}: its network has no J to drop")
-            for out, t in unread.items():
-                for drop in (False, True) if without_inverse else (False,):
-                    name = f"{read.name}-noJ" if drop else read.name
-                    write_unscored(out, name, t, cfg, record | ({"inverse_dropped": True} if drop else {}), read.amp,
-                                   together, log)
-            if reader is None:
-                continue
-            g0, c0 = time.monotonic(), otrain.compile_record()
+        # Each member's reads, by precision (one capture each), every member loaded in before its own.
+        for (path, kin, own_cfg, own, record), read, capture in read_order(family, reads):
             torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
-            reader.graphs(net, lambda: handle, read.amp)
-            otrain.prewarm(reader.warm_inputs())
-            graphs, compiled = time.monotonic() - g0, otrain.compile_record(c0)
-            log(f"{read.name}: graphs {graphs:.1f} s, compile {json.dumps(compiled)}")
+            graphs, compiled = 0.0, {}
+            setup += built.pop((path, kin), 0.0)
+            if capture:
+                g0, c0 = time.monotonic(), otrain.compile_record()
+                reader.graphs(net, lambda: handle, read.amp)
+                otrain.prewarm(reader.warm_inputs())
+                graphs, compiled = time.monotonic() - g0, otrain.compile_record(c0)
+                log(f"{read.name}: graphs {graphs:.1f} s, compile {json.dumps(compiled)}")
+            load_in_place(net, own)
+            if path != first:
+                record = record | {"graphs_of": str(first)}
             for drop in (False, True) if without_inverse else (False,):
                 kept = None
                 if drop:
@@ -702,10 +762,10 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
                     seconds = {"setup": setup, "graphs": graphs, "read": time.monotonic() - r0,
                                "loader_wait": r["loader_wait_s"]}
                     name = f"{read.name}-noJ" if drop else read.name
-                    write_read(out, name, t, queries, sets[str(out)][0], r, reader, cfg,
+                    write_read(out, name, t, queries, sets[str(out)][0], r, reader, own_cfg,
                                record | {"compile": compiled} | ({"inverse_dropped": True} if drop else {}),
                                counted[out], seconds, together, log)
-                    graphs = setup = 0.0  # paid once, recorded on the first table read
+                    graphs = setup = 0.0  # paid once, recorded on the first read under them
                     compiled = {}
                 if kept is not None:
                     with torch.no_grad():

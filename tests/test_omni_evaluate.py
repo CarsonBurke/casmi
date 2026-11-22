@@ -1,10 +1,12 @@
 """`casmi.omni.evaluate`: the within-formula reorder that gives a same-formula score W1's headline (W1 by its own
 scores is W1; a group keeps its positions; ties, unscored rows and unscored groups), the table's per-query cells,
 the table reader's layout (every cell read once, on the toy store), a run's recorded config in this tree, and on
-the GPU the table reader against the training reads' own per-query read."""
+the GPU the table reader against the training reads' own per-query read, and its captured graphs reading another
+network loaded in place; the configs a shared compile groups (`graph_key`) and the fields it assumes unread."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 from pathlib import Path
@@ -96,6 +98,69 @@ def toy_tables(toy, tmp_path):  # noqa: F811
     other = odata.QueryReadSet("part", store, ps, part, cfg.cands)
     edges = tmp_path / "edges.npz"
     return cfg, {"table": (cells, (rs, edges, None)), "part": (part, (other, edges, None))}
+
+
+def guarded(cfg: OConfig) -> OConfig:
+    """`cfg`, raising on any read of an `evaluate.UNREAD` field: what a shared compile assumes no read sees."""
+
+    class Guarded(type(cfg)):
+        def __getattribute__(self, name):
+            if name in ev.UNREAD:
+                raise AssertionError(f"the read read {name}, listed in evaluate.UNREAD")
+            return super().__getattribute__(name)
+
+    g = object.__new__(Guarded)
+    g.__dict__.update(cfg.__dict__)
+    return g
+
+
+def test_the_table_layout_reads_no_unread_field(toy, tmp_path):  # noqa: F811
+    """`TableReader`'s fit under a config that raises on every `UNREAD` field: the layout of the plain config (its
+    graphs and read: `test_table_reads_are_the_training_reads`, on the GPU)."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    plain = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    with pytest.raises(AssertionError, match="UNREAD"):
+        guarded(cfg).seed  # noqa: B018
+    cfg, tables = toy_tables(toy, tmp_path)
+    got = ev.TableReader(guarded(cfg), 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
+    assert got.shapes == plain.shapes and got.layout == plain.layout
+
+
+def test_graph_key_groups_runs_differing_in_training_alone():
+    """Every `UNREAD` name is a run config field (a stale name would hide a renamed one); configs differing in unread
+    fields alone share a key, in a read one (the candidates read) they do not, and another network structure never
+    does, nor loads into this one's tensors."""
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniModel
+
+    names = {f.name for f in dataclasses.fields(OConfig)}
+    assert names >= ev.UNREAD, ev.UNREAD - names
+
+    def net_of(cfg: OmniConfig) -> OmniModel:  # graph_key and load_in_place's refusal read the config alone
+        net = OmniModel.__new__(OmniModel)
+        net.cfg = cfg
+        return net
+
+    cfg, net = OConfig(**LADDER["omni"] | {"ladder": "omni"}), net_of(OmniConfig(model=ForwardConfig()))
+    key = ev.graph_key(cfg, net)
+    assert ev.graph_key(dataclasses.replace(cfg, seed=cfg.seed + 1, steps=cfg.steps + 1, init="x.pt"), net) == key
+    assert ev.graph_key(dataclasses.replace(cfg, cands=cfg.cands + 1), net) != key
+    other = net_of(dataclasses.replace(net.cfg, d_row=net.cfg.d_row * 2))
+    assert ev.graph_key(cfg, other) != key
+    with pytest.raises(ValueError, match="structure"):
+        ev.load_in_place(net, other)
+
+
+def test_a_family_reads_each_member_under_one_capture_a_precision():
+    """`read_order`: every read paired with its own member, the reads grouped by precision (members and reads in
+    their given order within one), and a capture before the first read of each precision only; another family's
+    reads are not its."""
+    a, b = (Path("a.pt"), False, "cfg-a", "net-a", {}), (Path("b.pt"), False, "cfg-b", "net-b", {})
+    reads = [ev.Read("a16", Path("a.pt")), ev.Read("b32", Path("b.pt"), amp=torch.float32),
+             ev.Read("b16", Path("b.pt")), ev.Read("a32", Path("a.pt"), amp=torch.float32),
+             ev.Read("x16", Path("x.pt"))]
+    got = [(m[3], r.name, c) for m, r, c in ev.read_order([a, b], reads)]
+    assert got == [("net-a", "a16", True), ("net-b", "b16", False), ("net-a", "a32", True), ("net-b", "b32", False)]
 
 
 def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
@@ -367,7 +432,8 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
     sel = kdirs[2]
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
-    t = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    # Fitted, compiled, captured and read under a config raising on every field a shared compile assumes unread.
+    t = ev.TableReader(guarded(cfg), inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
     t.graphs(run.net, run.pool, q.amp_dtype)
     r = t("table")
     got = r["score"]
@@ -376,6 +442,20 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     assert np.isfinite(got[ids]).all()
     assert not r["r_list"].any()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
+    # Another network of the structure loaded into the captured one's tensors (`load_in_place`: `score`'s one
+    # compile for several checkpoints) reads as its own graphs read it.
+    other = copy.deepcopy(run.net)
+    torch.manual_seed(1)
+    with torch.no_grad():
+        for p in other.parameters():
+            p.mul_(1 + 0.05 * torch.randn_like(p))
+    own = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    own.graphs(other, run.pool, q.amp_dtype)
+    want = own("table")["score"]
+    ev.load_in_place(run.net, other)
+    moved = t("table")["score"]
+    assert not np.allclose(moved[ids], got[ids])
+    np.testing.assert_allclose(moved[ids], want[ids], rtol=1e-5, atol=1e-5)
 
 
 def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
