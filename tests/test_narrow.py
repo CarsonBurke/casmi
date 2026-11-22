@@ -42,21 +42,22 @@ def pool(tmp_path):
     return frame, src, narrow.write(src, rows=16)
 
 
-def test_columns_narrow_to_what_their_values_need_and_keep_their_values(pool):
+def test_columns_narrow_to_what_their_values_need_and_read_back_as_their_source(pool):
     frame, src, path = pool
     assert path == src.with_suffix(".arrow")
-    back = narrow.read(path)
-    assert dict(back.schema) == {
+    assert dict(narrow.read(path, types="narrow").schema) == {
         "qid": pl.UInt32, "ik14": pl.String, "smiles": pl.String, "formula": pl.Categorical,
         "edit_kind": pl.Categorical, "mono": pl.Float64, "query_mass": pl.Float64, "pc_literature": pl.Float32,
-        "np_likeness": pl.Float32, "pc_sids": pl.UInt32, "delta": pl.Int32, "n_routes": pl.UInt32,
-        "in_pubchem": pl.Boolean}
-    # integral float32 values are exact, the rest within float32's rounding; dictionary columns read as their strings
-    wide = back.with_columns(pl.col(pl.Categorical).cast(pl.String)).cast(dict(frame.schema))
-    assert wide.drop("np_likeness").equals(frame.drop("np_likeness"))
-    assert wide["np_likeness"].is_null().equals(frame["np_likeness"].is_null())  # nulls stay nulls, not NaN
-    np.testing.assert_allclose(wide["np_likeness"].to_numpy(), frame["np_likeness"].to_numpy(), rtol=6e-8)
+        "np_likeness": pl.Float64, "pc_sids": pl.UInt32, "delta": pl.Int32, "n_routes": pl.UInt32,
+        "in_pubchem": pl.Boolean}  # np_likeness's hundredths are no float32s; the integral counts are
+    back = narrow.read(path)  # the source's types and values: what its parquet reads as
+    assert back.schema == pl.read_parquet(src).schema and back.equals(pl.read_parquet(src))
     assert narrow.source_types(path)["pc_sids"] == "int64"
+    # what a parquet reader does with them works: string matching, signed arithmetic, a join with a parquet frame
+    assert back.filter(pl.col("formula").str.contains("N"))["formula"].unique().to_list() == ["C5H5N5"]
+    assert (back["pc_sids"] - 30_000).min() < 0
+    assert back.join(pl.read_parquet(src).select("qid", "ik14", "formula"), on=["qid", "ik14", "formula"]).height \
+        == frame.height
 
 
 def test_rows_by_slice_and_position_and_keys_as_numpy(pool):
@@ -135,13 +136,15 @@ def test_out_of_order_or_repeated_keys_are_refused(tmp_path, at, fault):
 
 def test_narrow_types_keep_what_float32_or_the_source_cannot_hold(tmp_path):
     frame = pl.DataFrame({"qid": pl.Series([0, 1, 2], dtype=pl.Int32), "ik14": ["A" * 14, "B" * 14, "C" * 14],
-                          "p": [1e-40, 0.5, 0.0], "q": [1e-30, 0.5, 0.0], "big": [2**32 - 1, 0, 7],
-                          "neg": [-(2**31), 0, 2**31 - 1], "wide": [2**32, 0, 1]})
+                          "p": [1e-40, 0.5, 0.0], "q": [0.25, 0.5, float("nan")], "r": [0.1, 0.5, 0.0],
+                          "big": [2**32 - 1, 0, 7], "neg": [-(2**31), 0, 2**31 - 1], "wide": [2**32, 0, 1],
+                          "huge": [1e39, 0.0, 1.0]})
     frame.write_parquet(tmp_path / "t.parquet")
-    back = narrow.read(narrow.write(tmp_path / "t.parquet"))
-    assert dict(back.schema) == {"qid": pl.UInt32, "ik14": pl.String, "p": pl.Float64, "q": pl.Float32,
-                                 "big": pl.UInt32, "neg": pl.Int32, "wide": pl.Int64}
-    assert back.cast(dict(frame.schema)).drop("q").equals(frame.drop("q"))
+    path = narrow.write(tmp_path / "t.parquet")
+    assert dict(narrow.read(path, types="narrow").schema) == {
+        "qid": pl.UInt32, "ik14": pl.String, "p": pl.Float64, "q": pl.Float32, "r": pl.Float64, "big": pl.UInt32,
+        "neg": pl.Int32, "wide": pl.Int64, "huge": pl.Float64}
+    assert narrow.read(path).equals(frame, null_equal=True)  # NaN round-trips as NaN
 
 
 def test_malformed_keys_are_refused(tmp_path):
@@ -149,3 +152,60 @@ def test_malformed_keys_are_refused(tmp_path):
     frame.with_columns(pl.col("ik14").str.slice(0, 13)).write_parquet(tmp_path / "b.parquet")
     with pytest.raises(ValueError, match="14 bytes"):
         narrow.write(tmp_path / "b.parquet")
+
+
+def test_dictionary_columns_through_gathers_and_blocks_read_as_strings_or_categoricals(pool):
+    frame, src, path = pool
+    at = np.array([30, 2, 2, 11])
+    assert narrow.read(path, ["formula", "edit_kind"], at).equals(frame.select("formula", "edit_kind")[at])
+    assert narrow.read(path, ["formula"], at, types="narrow")["formula"].dtype == pl.Categorical
+    got = list(narrow.blocks({path: ["qid", "ik14", "formula", "edit_kind", "pc_sids"]}, size=10))
+    assert pl.concat(got).equals(frame.select("qid", "ik14", "formula", "edit_kind", "pc_sids"))
+    assert all(b["formula"].dtype == pl.Categorical
+               for b in narrow.blocks({path: ["qid", "formula"]}, size=10, types="narrow"))
+    with pytest.raises(ValueError, match="types"):
+        narrow.read(path, types="wide")
+
+
+def test_two_narrow_tables_of_the_same_rows_share_record_batches_cut_at_query_starts(pool, tmp_path):
+    frame, _, path = pool
+    scores = frame.select("qid", "ik14", s=pl.col("mono") * 2)
+    scores.write_parquet(tmp_path / "scores.parquet", row_group_size=7)  # not the pool's 5
+    other = narrow.write(tmp_path / "scores.parquet", rows=16)
+    sizes = [[len(c) for c in narrow._table(p).column("qid").chunks] for p in (path, other)]
+    assert sizes[0] == sizes[1] and len(sizes[0]) > 1
+    starts = set(narrow.query_starts(path).tolist())
+    assert set(np.cumsum(sizes[0]).tolist()) <= starts  # every batch ends where a query does
+    both = narrow.blocks({path: ["qid", "ik14", "mono"], other: ["s"]}, size=10)
+    assert pl.concat(list(both)).equals(frame.select("qid", "ik14", "mono").with_columns(s=pl.col("mono") * 2))
+
+
+def test_a_table_whose_source_changed_is_refused(pool):
+    frame, src, path = pool
+    narrow.read(path, ["qid"])
+    frame.head(10).write_parquet(src)
+    with pytest.raises(ValueError, match="stale"):
+        narrow.read(path, ["qid"])
+    src.unlink()  # a source no longer there can't be checked: the table stands alone
+    assert narrow.read(path, ["qid"]).height == frame.height
+
+
+def test_empty_row_groups_a_categorical_source_nulls_and_an_empty_table(tmp_path):
+    import pyarrow.parquet as pq
+    frame = pl.DataFrame({"qid": pl.Series([0, 0, 1], dtype=pl.UInt32), "ik14": ["A" * 14, "B" * 14, "C" * 14],
+                          "kind": pl.Series(["x", None, "y"], dtype=pl.Categorical),
+                          "n": pl.Series([1, None, 3], dtype=pl.Int64)})
+    t = frame.to_arrow()
+    with pq.ParquetWriter(tmp_path / "e.parquet", t.schema) as w:
+        w.write_table(t.slice(0, 0))
+        w.write_table(t.slice(0, 2))
+        w.write_table(t.slice(2, 0))
+        w.write_table(t.slice(2))
+    back = narrow.read(narrow.write(tmp_path / "e.parquet"))
+    assert back.equals(pl.read_parquet(tmp_path / "e.parquet"))
+    frame.head(0).write_parquet(tmp_path / "z.parquet")
+    assert narrow.read(narrow.write(tmp_path / "z.parquet"), rows=np.array([], np.int64)).height == 0
+    pl.DataFrame({"qid": pl.Series([0, None], dtype=pl.UInt32), "ik14": ["A" * 14, "B" * 14]}).write_parquet(
+        tmp_path / "n.parquet")
+    with pytest.raises(ValueError, match="qid has nulls"):
+        narrow.write(tmp_path / "n.parquet")

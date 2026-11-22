@@ -5,26 +5,31 @@ set of rows, costs only the pages holding it. eval_v2g's pool is 8 GB in polars 
 
     uv run python -m casmi.narrow data/eval_v2g/pool.parquet  # writes data/eval_v2g/pool.arrow
 
-Every column is narrowed as the source's values allow, checked as it is written:
+Every column is narrowed as far as its values allow without changing one, checked as it is written:
 - integers become uint32 where every value fits (counts, ids), else int32 where that holds, else stay;
-- floats become float32, except `WIDE` (masses: a float32 1400 Da mass is 0.06 ppm off, which moves a ppm-window
-  feature) and columns with a nonzero value float32 cannot hold as a normal number (beyond its range, or below
-  2^-126, where it loses precision and then flushes to 0). Integral values below 2^24 (the database counts) stay
-  exact; the rest move by under 6e-8 of their value;
+- floats become float32 where every value is one (the database counts, integral below 2^24), else stay: a score
+  rounded to float32 can tie with its neighbour, and a mass moves a ppm-window feature;
 - strings of few distinct values (at most `DICT_MAX`, and a quarter of the rows: formula, kinds, classes) become
   dictionary columns (categoricals in polars) over their sorted values, and stay strings otherwise (SMILES);
 - ik14 becomes fixed_size_binary(14): no offsets, and as numpy `S14` (`keys`) it sorts as the string does, so
   `np.searchsorted` and `np.isin` take it as it lies in the map. (Its 14 letters carry 65 bits, four 14-bit triplets
   and a 9-bit doublet, so no uint64 holds every ik14.) The writer checks that (qid, ik14) strictly increases.
 
-`read` gives a table's columns at a slice or a set of rows, ik14 as a polars String; `keys` gives its (qid, ik14) as
-numpy arrays (views of the map within a record batch); `blocks` gives row-aligned tables (a pool and its score tables, narrow or parquet) side by side,
-a block of whole queries at a time, with nothing outside the block read.
+Record batches end at the first query start past each multiple of the batch size, so tables of the same rows (a
+pool and its score tables) share them.
+
+`read` gives a table's columns at a slice or a set of rows; `keys` gives its (qid, ik14) as numpy arrays (views of
+the map within a record batch); `blocks` gives row-aligned tables (a pool and its score tables, narrow or parquet)
+side by side, a block of whole queries at a time, with nothing outside the block read. Both give each column its
+source's type by default, so a narrow table reads as its parquet does (a copy of each narrowed column, in the
+reader's heap); `types="narrow"` keeps the narrow types (views of the map, categoricals, ik14 a String) for a reader
+that wants the memory and takes them. A reader refuses a table whose source has changed since it was written.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import time
@@ -38,7 +43,6 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 KEYS = ("qid", "ik14")
-WIDE = frozenset({"mono", "query_mass"})  # floats kept at 64 bits
 DICT_MAX = 1 << 20  # distinct values up to which a string column is dictionary-encoded
 BATCH = 1 << 20  # rows per record batch, about: a batch is held twice while its row groups are joined, so its size
 # is the writer's peak (eval_v2g's pool: about 0.2 GB a batch)
@@ -46,37 +50,47 @@ META = b"casmi.narrow"  # schema metadata: the source and the columns' source ty
 IK_LEN = 14
 
 
+def _plain(col: pa.Array | pa.ChunkedArray) -> pa.Array | pa.ChunkedArray:
+    """A dictionary column as its values (a source written from a polars categorical); any other as it is."""
+    return col.cast(col.type.value_type) if pa.types.is_dictionary(col.type) else col
+
+
 def _plan(f: pq.ParquetFile) -> dict[str, pa.DataType | pa.Array]:
     """Per source column, its narrow type, or for a dictionary column its sorted values: one pass over the source."""
     schema = f.schema_arrow
+
+    def stored(n: str) -> pa.DataType:
+        t = schema.field(n).type
+        return t.value_type if pa.types.is_dictionary(t) else t
+
     lo: dict[str, float] = {}
     hi: dict[str, float] = {}
-    tiny: dict[str, float] = {}  # per float column, its smallest nonzero magnitude
+    exact: dict[str, bool] = {}  # per 64-bit float column, whether float32 holds every value
     distinct: dict[str, set | None] = {n: set() for n in schema.names
-                                       if pa.types.is_string(schema.field(n).type)
-                                       or pa.types.is_large_string(schema.field(n).type)}
+                                       if pa.types.is_string(stored(n)) or pa.types.is_large_string(stored(n))}
     distinct.pop("ik14", None)
-    ranged = [n for n in schema.names if pa.types.is_integer(schema.field(n).type)
-              or pa.types.is_floating(schema.field(n).type)]
+    ranged = [n for n in schema.names if pa.types.is_integer(stored(n)) or pa.types.is_floating(stored(n))]
     for g in range(f.num_row_groups):
+        if not f.metadata.row_group(g).num_rows:
+            continue
         group = f.read_row_group(g, columns=ranged + [n for n, s in distinct.items() if s is not None])
         for n in ranged:
-            m = pc.min_max(group.column(n)).as_py()
+            col = _plain(group.column(n))
+            m = pc.min_max(col).as_py()
             if m["min"] is not None:
                 lo[n], hi[n] = min(lo.get(n, m["min"]), m["min"]), max(hi.get(n, m["max"]), m["max"])
-            if pa.types.is_floating(schema.field(n).type):
-                a = pc.abs(group.column(n))
-                t = pc.min(pc.filter(a, pc.greater(a, 0))).as_py()
-                if t is not None:
-                    tiny[n] = min(tiny.get(n, t), t)
+            if pa.types.is_floating(stored(n)) and stored(n).bit_width > 32 and exact.get(n, True):
+                a = col.to_numpy()  # nulls as NaN, which float32 holds
+                with np.errstate(over="ignore"):
+                    exact[n] = bool(np.array_equal(a.astype(np.float32).astype(a.dtype), a, equal_nan=True))
         for n, s in distinct.items():
             if s is not None:
-                s.update(v for v in pc.unique(group.column(n)).to_pylist() if v is not None)
+                s.update(v for v in pc.unique(_plain(group.column(n))).to_pylist() if v is not None)
                 if len(s) > DICT_MAX:
                     distinct[n] = None
     plan: dict[str, pa.DataType | pa.Array] = {}
     for field in schema:
-        n, t = field.name, field.type
+        n, t = field.name, stored(field.name)
         if n in distinct:
             few = distinct[n] is not None and len(distinct[n]) * 4 <= f.metadata.num_rows
             plan[n] = pa.array(sorted(distinct[n]), pa.string()) if few else pa.string()
@@ -88,10 +102,7 @@ def _plan(f: pq.ParquetFile) -> dict[str, pa.DataType | pa.Array]:
             plan[n] = (pa.uint32() if n == "qid" and unsigned else t if t.bit_width <= 32 else pa.uint32() if unsigned
                        else pa.int32() if a >= -(1 << 31) and b < 1 << 31 else t)
         elif pa.types.is_floating(t):
-            f32 = np.finfo(np.float32)
-            fits = (max(abs(lo.get(n, 0)), abs(hi.get(n, 0))) < float(f32.max)
-                    and tiny.get(n, 1.0) >= float(f32.smallest_normal))
-            plan[n] = t if n in WIDE or t.bit_width <= 32 or not fits else pa.float32()
+            plan[n] = pa.float32() if t.bit_width > 32 and exact.get(n, True) else t
         else:
             plan[n] = t
     if "qid" in plan and plan["qid"] != pa.uint32():
@@ -101,6 +112,8 @@ def _plan(f: pq.ParquetFile) -> dict[str, pa.DataType | pa.Array]:
 
 def _narrow(batch: pa.RecordBatch, plan: dict, schema: pa.Schema) -> pa.RecordBatch:
     cols = []
+    if "qid" in schema.names and batch.column("qid").null_count:
+        raise ValueError("qid has nulls")
     for field in schema:
         n = field.name
         if n == "ik14":
@@ -110,26 +123,43 @@ def _narrow(batch: pa.RecordBatch, plan: dict, schema: pa.Schema) -> pa.RecordBa
                 raise ValueError(f"ik14 not all {IK_LEN} bytes long and present")
             cols.append(ik.cast(pa.binary()).cast(plan[n]))
         elif isinstance(plan[n], pa.Array):
-            codes = pc.index_in(batch.column(n), value_set=plan[n]).cast(pa.uint32())
+            col = _plain(batch.column(n))
+            codes = pc.index_in(col, value_set=plan[n]).cast(pa.uint32())
+            if codes.null_count != col.null_count:  # a value the plan's pass did not see
+                raise ValueError(f"{n}: a value outside its dictionary")
             cols.append(pa.DictionaryArray.from_arrays(codes, plan[n]))
         else:
-            cols.append(batch.column(n).cast(plan[n]))
+            cols.append(_plain(batch.column(n)).cast(plan[n]))
     return pa.RecordBatch.from_arrays(cols, schema=schema)
 
 
 def _batches(f: pq.ParquetFile, plan: dict, schema: pa.Schema, rows: int) -> Iterator[pa.RecordBatch]:
-    """The source narrowed, a row group at a time, in record batches of the first whole row groups reaching `rows`
-    rows (the last shorter): no more than a batch's narrow columns held at once."""
-    held: list[pa.RecordBatch] = []
-    n = 0
+    """The source narrowed, a row group at a time, in record batches ending at the first query start at or past
+    each multiple of `rows` (at the multiple itself without a qid), the last shorter: the same cuts for every
+    table of the same rows, and no more than a batch's narrow columns (and a row group's) held at once."""
+    held: pa.Table | None = None
+    done = 0  # rows yielded
+
+    def cut(t: pa.Table) -> int | None:
+        at = (done // rows + 1) * rows - done  # the next multiple, in `t`'s rows
+        if t.num_rows <= at:
+            return None
+        if "qid" not in t.column_names:
+            return at
+        q = t.column("qid").slice(at - 1).combine_chunks().to_numpy()
+        starts = np.flatnonzero(q[1:] != q[:-1])
+        return at + int(starts[0]) if len(starts) else None
+
     for g in range(f.num_row_groups):
-        held.append(_narrow(f.read_row_group(g).combine_chunks().to_batches()[0], plan, schema))
-        n += held[-1].num_rows
-        if n >= rows:
-            yield pa.Table.from_batches(held).combine_chunks().to_batches()[0]
-            held, n = [], 0
-    if n:
-        yield pa.Table.from_batches(held).combine_chunks().to_batches()[0]
+        if not f.metadata.row_group(g).num_rows:
+            continue
+        group = pa.Table.from_batches([_narrow(f.read_row_group(g).combine_chunks().to_batches()[0], plan, schema)])
+        held = group if held is None else pa.concat_tables([held, group])
+        while (at := cut(held)) is not None:
+            yield held.slice(0, at).combine_chunks().to_batches()[0]
+            held, done = held.slice(at), done + at
+    if held is not None and held.num_rows:
+        yield held.combine_chunks().to_batches()[0]
 
 
 def write(src: Path | str, dst: Path | str | None = None, rows: int = BATCH) -> Path:
@@ -146,8 +176,11 @@ def write(src: Path | str, dst: Path | str | None = None, rows: int = BATCH) -> 
         fields.append(pa.field(field.name, t, field.nullable))
     keyed = set(KEYS) <= set(plan)
     stat = src.stat()
-    meta = {"source": str(src), "source_bytes": stat.st_size, "source_mtime_ns": stat.st_mtime_ns,
-            "source_types": {field.name: str(field.type) for field in f.schema_arrow}, "keyed": keyed}
+    meta = {"source": os.path.relpath(src.resolve(), dst.resolve().parent),  # beside it, wherever both move
+            "source_bytes": stat.st_size, "source_mtime_ns": stat.st_mtime_ns,
+            "source_types": {field.name: str(field.type) for field in f.schema_arrow},
+            "source_schema": base64.b64encode(f.schema_arrow.remove_metadata().serialize().to_pybytes()).decode(),
+            "keyed": keyed}
     schema = pa.schema(fields, metadata={META: json.dumps(meta).encode()})
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
     last = None  # (qid, ik14) of the previous batch's last row
@@ -165,15 +198,21 @@ def write(src: Path | str, dst: Path | str | None = None, rows: int = BATCH) -> 
                 out.write_batch(narrow)
                 del narrow
                 pa.default_memory_pool().release_unused()  # else the allocator keeps every batch's peak
-        fd = os.open(tmp, os.O_RDONLY)
-        try:
-            os.fsync(fd)  # the file's bytes on disk before its name is
-        finally:
-            os.close(fd)
+        os.chmod(tmp, stat.st_mode & 0o777)  # readable by whom the source is
+        _fsync(tmp)  # the file's bytes on disk before its name is
         os.replace(tmp, dst)
+        _fsync(dst.parent)  # and then its name
     finally:
         tmp.unlink(missing_ok=True)
     return dst
+
+
+def _fsync(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _keys(t: pa.Table | pa.RecordBatch) -> tuple[np.ndarray, np.ndarray]:
@@ -185,14 +224,40 @@ def _keys(t: pa.Table | pa.RecordBatch) -> tuple[np.ndarray, np.ndarray]:
     return q.to_numpy(), np.frombuffer(k.buffers()[1], f"S{IK_LEN}")[k.offset:k.offset + len(k)]
 
 
+def _meta(path: Path | str) -> dict:
+    return json.loads(pa.ipc.open_file(pa.memory_map(str(path))).schema.metadata[META])
+
+
 def _table(path: Path | str) -> pa.Table:
-    """The narrow table at `path`, every buffer a view of its memory map."""
-    return pa.ipc.open_file(pa.memory_map(str(path))).read_all()
+    """The narrow table at `path`, every buffer a view of its memory map. Refused if its source (when it is still
+    there) has changed since it was written: its rows may have too, and positions taken from one would read
+    another's."""
+    reader = pa.ipc.open_file(pa.memory_map(str(path)))
+    meta = json.loads(reader.schema.metadata[META])
+    src = Path(path).resolve().parent / meta["source"]
+    if src.is_file() and ((st := src.stat()).st_size, st.st_mtime_ns) != (meta["source_bytes"],
+                                                                          meta["source_mtime_ns"]):
+        raise ValueError(f"{path} is stale: {src} has changed since it was written "
+                         f"(rerun python -m casmi.narrow {src})")
+    return reader.read_all()
 
 
 def source_types(path: Path | str) -> dict[str, str]:
     """The narrow table's columns' types in its source."""
-    return json.loads(pa.ipc.open_file(pa.memory_map(str(path))).schema.metadata[META])["source_types"]
+    return _meta(path)["source_types"]
+
+
+def _as_source(t: pa.Table, path: Path | str) -> pa.Table:
+    """`t`'s columns cast back to their source's types: the same values (narrowing changes none), so a reader of
+    the narrow table sees what a reader of its parquet does."""
+    source = pa.ipc.read_schema(pa.py_buffer(base64.b64decode(_meta(path)["source_schema"])))
+    cols = []
+    for name, col in zip(t.column_names, t.columns, strict=True):
+        want = source.field(name).type
+        if pa.types.is_fixed_size_binary(col.type):
+            col = col.cast(pa.binary())
+        cols.append(col if col.type == want else col.cast(want))
+    return pa.Table.from_arrays(cols, schema=pa.schema([source.field(n) for n in t.column_names]))
 
 
 def _rows(t: pa.Table, rows: slice | np.ndarray | None) -> pa.Table:
@@ -216,6 +281,8 @@ def _rows(t: pa.Table, rows: slice | np.ndarray | None) -> pa.Table:
     rows = rows.astype(np.int64, copy=False)
     if rows.size and (rows.min() < 0 or rows.max() >= t.num_rows):
         raise IndexError(f"row positions must lie in [0, {t.num_rows})")
+    if not rows.size:
+        return t.slice(0, 0)
     order = np.argsort(rows, kind="stable")
     ordered = rows[order]
     ends = np.cumsum([len(c) for c in t.column(0).chunks]) if t.num_columns else np.array([t.num_rows])
@@ -227,14 +294,24 @@ def _rows(t: pa.Table, rows: slice | np.ndarray | None) -> pa.Table:
     return got if (order == np.arange(rows.size)).all() else got.take(pa.array(np.argsort(order)))
 
 
-def read(path: Path | str, columns: list[str] | None = None, rows: slice | np.ndarray | None = None) -> pl.DataFrame:
-    """`columns` (None: all) of the narrow table at `path`, at `rows`: None for all, a slice (step 1), positions
-    (gathered in the order given) or a boolean mask, ik14 as a String. Numeric and boolean columns read whole or
-    sliced stay views of the map (a chunk per record batch); gathered rows, strings and dictionary codes are copied,
-    the rows asked for only."""
-    t = _rows(_table(path) if columns is None else _table(path).select(columns), rows)
-    frame = pl.from_arrow(t, rechunk=False)
+def _frame(t: pa.Table, path: Path | str, types: str, rechunk: bool) -> pl.DataFrame:
+    if types == "source":
+        return pl.from_arrow(_as_source(t, path), rechunk=rechunk)
+    if types != "narrow":
+        raise ValueError(f"types is 'source' or 'narrow', not {types!r}")
+    frame = pl.from_arrow(t, rechunk=rechunk)
     return frame.with_columns(pl.col("ik14").cast(pl.String)) if "ik14" in frame.columns else frame
+
+
+def read(path: Path | str, columns: list[str] | None = None, rows: slice | np.ndarray | None = None, *,
+         types: str = "source") -> pl.DataFrame:
+    """`columns` (None: all) of the narrow table at `path`, at `rows`: None for all, a slice (step 1), positions
+    (gathered in the order given) or a boolean mask. Each column in its source's type (`types="source"`: a copy of
+    each narrowed column's rows), or in its narrow type (`"narrow"`, ik14 a String): numeric and boolean columns
+    read whole or sliced then stay views of the map (a chunk per record batch); gathered rows, strings and
+    dictionary codes are copied, the rows asked for only."""
+    t = _rows(_table(path) if columns is None else _table(path).select(columns), rows)
+    return _frame(t, path, types, rechunk=False)
 
 
 def keys(path: Path | str, rows: slice | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -260,19 +337,21 @@ def _is_narrow(path: Path | str) -> bool:
     return Path(path).suffix == ".arrow"
 
 
-def _slice(path: Path | str, columns: list[str], start: int, n: int, narrow: pa.Table | None) -> pl.DataFrame:
+def _slice(path: Path | str, columns: list[str], start: int, n: int, narrow: pa.Table | None,
+           types: str) -> pl.DataFrame:
     if narrow is None:
         return pl.scan_parquet(path).select(columns).slice(start, n).collect()
-    frame = pl.from_arrow(narrow.select(columns).slice(start, n))  # (rechunked: a block, copied)
-    return frame.with_columns(pl.col("ik14").cast(pl.String)) if "ik14" in columns else frame
+    return _frame(narrow.select(columns).slice(start, n), path, types, rechunk=True)  # a block, copied
 
 
-def blocks(tables: dict[Path | str, list[str]], size: int = 1 << 21) -> Iterator[pl.DataFrame]:
+def blocks(tables: dict[Path | str, list[str]], size: int = 1 << 21, *, types: str = "source"
+           ) -> Iterator[pl.DataFrame]:
     """Row-aligned tables' `columns` side by side, a block of about `size` rows of whole queries at a time, read
     positionally (no join): the first table's (qid, ik14) and every other's must be the same rows in the same
     order, as a pool's and its score tables' are, which each block checks. Tables narrow (.arrow) or parquet; a
     column named twice is taken from the first table naming it. The first table's columns must include qid; each
-    block holds the columns asked for, ik14 a String from a narrow table as from a parquet one."""
+    block holds the columns asked for, a narrow table's in their source's types or narrow ones (`types`, as for
+    `read`)."""
     (first, cols), *rest = tables.items()
     if "qid" not in cols:
         raise ValueError(f"{first}: the first table's columns must include qid")
@@ -286,14 +365,14 @@ def blocks(tables: dict[Path | str, list[str]], size: int = 1 << 21) -> Iterator
     cuts = np.unique(np.r_[starts[np.searchsorted(starts, np.arange(0, rows, size), "left")], rows])
     for lo, hi in zip(cuts[:-1].tolist(), cuts[1:].tolist(), strict=True):
         ref = _block_keys(first, lo, hi, maps[first])
-        block = _slice(first, cols, lo, hi - lo, maps[first])
+        block = _slice(first, cols, lo, hi - lo, maps[first], types)
         for p, more in rest:
             q, k = _block_keys(p, lo, hi, maps[p])
             if not (np.array_equal(q, ref[0]) and np.array_equal(k, ref[1])):
                 raise ValueError(f"{p} is not row-aligned with {first} at rows {lo}..{hi}")
             more = [c for c in more if c not in block.columns]
             if more:
-                block = block.hstack(_slice(p, more, lo, hi - lo, maps[p]))
+                block = block.hstack(_slice(p, more, lo, hi - lo, maps[p], types))
         yield block
 
 
