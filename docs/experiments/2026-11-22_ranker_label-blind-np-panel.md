@@ -66,6 +66,18 @@ account.
 
 **Constraint (omnirow, for casmi-ce's verifier read, 2026-11-22).** casmi-ce's novel-NP verifier read uses a stratified subset of about 500 np-series-v1 queries; omnirow will send the qid list. These are the same panel as np-panel's development lists. A combiner trained on np-panel lists must never be read on those queries in-sample: either hold them out of the training lists, or score them out of fold by family. When the list arrives, `lists.py` takes it as an explicit hold. omnirow's fusion (a fixed z-sum, fit on nothing) is unaffected.
 
+**2026-11-22 13:50: the guide's overrun, its cause and the fix (casmi-ce's 2x rule).**
+- The guide took 2,573 s against a predicted 5 min. That is 16 `guard.assess` calls: 2 over seeds and 14 over about 2.8M product drawings in 200k chunks.
+  - It ran at 24% of a core in disk wait and read about 10 GB per call.
+  - The cause was my `assess_chunked`. Every call re-read the graph and molgraph indexes (keys 2.3 GB, 328 index parts 1.4 GB, and the molgraph equivalents), and a 12G scope's page cache can't hold them.
+- `guard_fix/profile.py` measured the running tree on generated base-pool drawings.
+  - A whole-frame call reads about 9.5 GB at both 50k and 200k, so the cost is fixed per call. At 200k it takes 18.7 s.
+  - Anonymous memory over the whole profile peaked at 2.49 GB. The RSS peaks (4.5-5.6 GB, in `legacy_filters`) are mapped index pages.
+- The fix (branch `fix/guard-single-pass`) runs `prepare` once over the roster and `resolve` in chunks. On the 200k sample, the old chunking (4 chunks), the fix and the whole-frame call give identical verdict tables. The fix took 32 s and read 11 GB; the old chunking took 108 s and read 32 GB.
+- `guard_fix/scale.py` measures anonymous memory at 1M and 2M drawings before the fix lands.
+- The guide finished before a fixed relaunch could have beaten it, so the old job continued.
+- Predicted fixed guide on this roster: about 8 min (one index pass, plus 14 resolve chunks of cache-filling, much of it now cached).
+
 **Next.**
 1. When the stack lands, run `blind/drive.sh` (its GPU phases are the same approved stack's).
 2. Build omni for both shard-0 shortlists (`np-clean-00000`, `np-blind-00000`). Then `lists.py assemble/prep`,
