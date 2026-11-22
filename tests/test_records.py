@@ -390,3 +390,81 @@ def test_check_flags_an_entry_left_in_the_kept_log(repo):
     with open(repo / "ABLATIONS.md", "a") as f:
         f.write("\n### 2026-11-22 · npchem: under the plan\n\nText.\n")
     assert any("'### 2026-11-22 · npchem: under the plan' is an experiment" in p for p in records.problems(repo))
+
+
+def merge_resolving(repo, branch_text):
+    """Merge main into the checked-out branch, taking `branch_text` as ABLATIONS.md where the tails conflict."""
+    subprocess.run(["git", "merge", "-q", "main"], cwd=repo, capture_output=True)
+    (repo / "ABLATIONS.md").write_text(branch_text)
+    git(repo, "add", "ABLATIONS.md")
+    git(repo, "commit", "-qm", "merge main")
+
+
+ARM = "\n## 2026-11-21: npchem, an arm\n\nArm result.\n"
+
+
+def test_an_addendum_written_under_another_lines_entry_goes_to_the_lines_own(repo):
+    # every line appends to the tail: after a merge of main, the branch's next addendum follows main's entry
+    git(repo, "branch", "ranker")
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM)
+    git(repo, "commit", "-qam", "npchem's arm")
+    git(repo, "checkout", "-q", "main")
+    ranker = "\n### 2026-11-21 · ranker: a read\n\nRanker text.\n"
+    (repo / "ABLATIONS.md").write_text(LOG + ranker)
+    git(repo, "commit", "-qam", "ranker's read")
+    git(repo, "checkout", "-q", "npchem")
+    merge_resolving(repo, LOG + ARM + ranker)
+    (repo / "ABLATIONS.md").write_text(LOG + ARM + ranker + "\nAddendum: the arm's second read.\n")
+    git(repo, "commit", "-qam", "npchem's addendum")
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    read = git(repo, "show", "main:docs/experiments/2026-11-21_ranker_a-read.md")
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    arm = (repo / "docs/experiments/2026-11-21_npchem_an-arm.md").read_text()
+    assert "Arm result.\n" in arm and "Addendum: the arm's second read.\n" in arm
+    assert (repo / "docs/experiments/2026-11-21_ranker_a-read.md").read_text() == read
+
+
+def test_mains_addendum_a_merge_put_after_the_branchs_heading_stays_in_mains_record(repo):
+    git(repo, "checkout", "-qb", "npchem")
+    (repo / "ABLATIONS.md").write_text(LOG + ARM)
+    git(repo, "commit", "-qam", "npchem's arm")
+    git(repo, "checkout", "-q", "main")
+    decision = "\nThe lead's decision on the tail entry.\n"
+    (repo / "ABLATIONS.md").write_text(LOG + decision)
+    git(repo, "commit", "-qam", "the lead's decision")
+    git(repo, "checkout", "-q", "npchem")
+    merge_resolving(repo, LOG + ARM + decision)
+    git(repo, "checkout", "-q", "main")
+    cut(repo)
+    tail = next(n for n in git(repo, "ls-tree", "--name-only", "main:docs/experiments").split()
+                if n.endswith("_legacy_undated-tail-entry-2.md"))
+    kept = git(repo, "show", f"main:docs/experiments/{tail}")
+    git(repo, "checkout", "-q", "npchem")
+    converted(repo)
+    assert (repo / "docs/experiments" / tail).read_text() == kept and "The lead's decision" in kept
+    assert "The lead's decision" not in (repo / "docs/experiments/2026-11-21_npchem_an-arm.md").read_text()
+
+
+def test_a_sub_entry_naming_another_line_is_that_lines():
+    lines = {"omni-full", "omni-scale", "ranker", "one"}
+    text = ("## 2026-11-20: omni-scale, is omni under-trained? (agent omni-scale)\n\nIntro.\n\n"
+            "## 2026-11-20: omni-full, a readout (agent omni-full)\n\nIntro.\n\n"
+            "### 2026-11-21 · omni-full: its own result\n\nx\n\n"
+            "### 2026-11-21 · omni-scale m1 diagnosis: rival composition\n\nx\n\n"
+            "### 2026-11-21 · ranker: a read\n\nx\n\n"
+            "### Notes without a line\n\nx\n")
+    entries = records.split_log(text)
+    records.reparent(entries, lines)
+    parents = {e.title: e.parent for e in entries if e.level == 3}
+    assert parents == {"2026-11-21 · omni-full: its own result": "2026-11-20: omni-full, a readout (agent omni-full)",
+                       "2026-11-21 · omni-scale m1 diagnosis: rival composition":
+                           "2026-11-20: omni-scale, is omni under-trained? (agent omni-scale)",
+                       "2026-11-21 · ranker: a read": None,
+                       "Notes without a line": "2026-11-20: omni-full, a readout (agent omni-full)"}
+    # a line name opens a title before a colon in any case, before a space only as its branch spells it
+    assert [records.named_line(t, lines) for t in ("Omni-full: x", "omni-scale step 0: x", "One model (v5)",
+                                                   "2026-11-19: one writer w0, x", "Ranker results")] == \
+        ["omni-full", "omni-scale", None, "one", None]
