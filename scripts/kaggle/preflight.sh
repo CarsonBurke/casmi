@@ -3,11 +3,11 @@
 # must not hold its memory while it waits on the venv lock (local_e2e.sh holds it for a whole e2e run). So the lock is
 # awaited here, released, and preflight.py, which never waits, takes it under cpujob; if another run took it in
 # between, preflight.py exits 75 at once and this waits again.
-# Usage: preflight.sh DATASET...   (env: VENV, the mirror venv, default data/kaggle_env/venv; MEM, default 3G)
+# Usage: preflight.sh DATASET...   (env: MEM, default 3G; the venv is preflight.py's VENV, data/kaggle_env/venv)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 R=/home/marvin/Documents/repositories/casmi
-VENV=${VENV:-$R/data/kaggle_env/venv}
+VENV=$R/data/kaggle_env/venv  # preflight.py's VENV
 mkdir -p "$(dirname "$VENV")"
 while true; do
   flock -n "$VENV.lock" true || { echo "preflight.sh: waiting for $VENV outside the CPU pool" >&2; flock "$VENV.lock" true; }
