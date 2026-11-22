@@ -27779,6 +27779,66 @@ Script: data/tmp/omniscale_20261121/audit/routes.py; output routes.json.
   - The gauge's 1.79 nat² spread is not shown to be a candidate-only reordering on W1. Its truth-favouring part in training includes each member's own r(i, c_i).
 - **Next.** Does m1's R lose np/C3 through the domain? Step 0's route read gives R's channel under each token route (the route tables' channel scores hold r_cell). Splitting the route effects into ll and r_cell says which term carries the token's np effect.
 
+### 2026-11-22 · omni-scale step 0: which of the domain token's routes carries m1's np effect · GPU route surgery, read
+Jobs 22923 (null token), 22924 (np direction) and 22925 (pub direction): 688–1686 s wall, 2.7–2.8 GiB host anon. VRAM
+peaked at 6.4 GiB against 6 declared. Build: domroute/build.py. Read: domroute/split.py (split.json), top1 by
+stratum, 90% paired query bootstrap.
+- **What changed.** Row 7 ("other", empty in W1) of every per-domain parameter is set by route, and the swapped spectra (np timsTOF → 7, or pub qtof → 7) read through it:
+  - chem: the chemistry rows (r_domain, Q's dr columns) from the target domain, everything else from the source;
+  - calib: the reverse;
+  - detect: floor, log_detect and Q's floor_shift from the target;
+  - full: every row from the target.
+- **The null-token read.** Every query spectrum is labelled unknown.
+- **R's share.** Each effect's change in r_cell (score against score − r_cell).
+- **Reproduction.** The full route reproduces 22853:
+  - np/C2+C3: m1 +.048, base +.010; 22853 +.048 / +.010.
+  - pub/C2+C3/qtof: m1 −.025, base +.002 on 515 queries; 22853 −.025 / +.004 on 526. The cell is taken from W1's modal domain here.
+
+np/C2+C3 (n = 208), top1 effect of the swap (route read minus W1):
+
+| route | m1 | m1, R's share | kin2 | DiD | DiD, R's share |
+|---|---|---|---|---|---|
+| chem | +.024 | +.019 | .000 | +.024 [−.005, +.053] | +.014 [−.019, +.048] |
+| calib | +.038 | +.024 | −.019 | **+.058 [+.014, +.101]** | +.043 [−.010, +.101] |
+| detect | +.019 | +.038 | −.019 | +.038 [+.010, +.068] | +.043 [+.005, +.082] |
+| full | +.048 | +.034 | +.010 | +.038 [−.005, +.082] | +.034 [−.024, +.087] |
+| null token | **+.053** | +.048 | −.034 | **+.086 [+.039, +.135]** | +.062 [+.010, +.120] |
+
+By class (m1 / kin2; DiD):
+- np/C2: calib +.035 / −.018 (+.053); null +.035 / −.035 (+.071 [+.018, +.124]).
+- np/C3: chem +.032 / .000 (+.032 [+.011, +.063]); calib +.042 / −.021 (+.063); detect +.032 / −.021 (+.053 [+.011, +.105]); full +.063 / .000; null +.074 / −.032 (+.105 [+.032, +.190]).
+
+pub/C2+C3/qtof (n = 515):
+- chem: m1 −.006, kin2 +.004 (DiD −.010).
+- calib: −.018 / −.002 (−.016).
+- detect: −.002 / +.018 (−.019).
+- full: −.025 / +.002 (−.027 [−.054, +.002]).
+- null token: −.031 / −.019 (−.012 [−.040, +.017]).
+- R's share of m1's full effect: −.025 of −.025.
+
+**Reading.**
+- **The calibration route carries chemistry.** The calibration-only swap moves m1's np by +.038 (DiD +.058, interval above 0), well past the lead's .01 line. The detection rows alone move it by +.019 (DiD +.038, above 0).
+  - So arm (c), a token that enters only calibration, does not close the route as built.
+  - By the registered rule, the floor and detection must be fitted per spectrum density, not per domain.
+- **The effect lands in R.** On np, most of m1's effect under every route is in r_cell:
+  - full: +.034 of +.048; detect: +.038 of +.019 (the rest goes the other way); null: +.048 of +.053.
+  - On pub qtof, all of m1's −.025 full effect is r_cell.
+  - So R reads the domain's consequences, plausibly through the calibrated per-peak quantities it sees. The routes check found the same: m1's np/C3 loss against kin2 is about −.07 of −.095 in r_cell.
+- **The null token helps m1 on np more than any single route** (+.053, DiD +.086 [+.039, +.135]). It costs pub qtof −.031 (kin2 −.019, DiD −.012).
+  - That isn't a serve-time fix: the null token is outside m1's training distribution, and pub loses.
+  - But it says m1's np reading is better with no domain than with its own timsTOF label.
+- **The routes are not additive** (chem +.024 and calib +.038 against full +.048). The rows interact through the emission and R.
+- One swap realisation, one checkpoint per model, and n = 95–208 per np cell. The intervals are wide; the joint signs are consistent.
+
+**Decision for m2's domain arm.** Neither re-routing the token (c) nor dropping it at serve is enough on its own.
+- The token's consequences reach R through calibrated quantities.
+- The Q probe (registered above) tests the parallel route: the domain inferred from the peaks.
+- Candidates:
+  - (i) floor and detection as functions of spectrum density, with no domain row;
+  - (ii) R without per-domain-calibrated inputs, or with the domain-adversarial constraint on R's inputs;
+  - (iii) token dropout at .5 in training, so the network learns a domain-free reading it can serve. The null read's +.053 suggests that reading is better on np.
+- The choice waits for the Q probe's matched-density AUC and the dr intervention.
+
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
