@@ -23,7 +23,7 @@ mkdir -p "$LOGS"
 lab() {  # lab.py under the lab's LightGBM build
   uv run --with "$WHEEL" python scripts/ranker/lab.py "$@"
 }
-job() {  # $1 name, $2 memory cap, $3 cpus, $4 extra mlq flags (a word list), $5 log, then lab.py's arguments
+job() {  # $1 name, $2 memory cap, $3 cpus, $4 extra mlq flags (a word list; CPU jobs say --vram 0, else mlq charges a 4G default), $5 log, then lab.py's arguments
   local name=$1 mem=$2 cpus=$3 extra=$4 log=$5 id; shift 5
   # mlq captures the attempt's output and follow prints only the outcome, so the job writes its own log.
   # shellcheck disable=SC2086  # extra is a flag list
@@ -38,18 +38,18 @@ run() {
   local name=$1
   if [ "$1" = variant ]; then
     name="variant-$2"
-    job "$name" 6G 6 "" "$LOGS/$name.log" "$@"
+    job "$name" 6G 6 "--vram 0" "$LOGS/$name.log" "$@"
   else
     local device wall
     read -r device wall < <(lab plan "$1" 2>/dev/null | tail -n1)
     [ -n "$wall" ] || { echo "$1: lab.py plan failed (no such arm, or its variant is not prepared)"; return; }
     if [ "$device" != cuda ]; then
-      job "fit-$1" 5G 8 "" "$LOGS/$1.log" fit "$1"
+      job "fit-$1" 5G 8 "--vram 0" "$LOGS/$1.log" fit "$1"
       echo "$name exit $? $(date +%H:%M)"
       return
     fi
     # The CPU work goes outside the GPU lease: the arm's binned sets are built first (the set ranker has none).
-    [[ $1 == n-* ]] || job "bin-$1" 5G 4 "" "$LOGS/$1.bin.log" bin "$1" || { echo "$1: bin failed"; return; }
+    [[ $1 == n-* ]] || job "bin-$1" 5G 4 "--vram 0" "$LOGS/$1.bin.log" bin "$1" || { echo "$1: bin failed"; return; }
     local mem=3G vram=3
     [[ $1 == n-* ]] && { mem=6G; vram=8; }
     job "fit-$1" "$mem" 2 "--vram ${vram}G --time-limit $((4 * wall))s" "$LOGS/$1.log" fit "$1"
