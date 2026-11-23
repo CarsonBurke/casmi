@@ -283,3 +283,43 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
         for c in ref.columns[2:]:
             np.testing.assert_allclose(both[f"{c}_{tag}"].to_numpy(), ref[c].to_numpy(), atol=1e-5, rtol=0)
     assert not np.allclose(both["inv_mean_own"].to_numpy(), both["inv_mean_qtof"].to_numpy())
+
+
+def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch):
+    """Scoring's compiled bodies (`JointFunctions`) declare their specialisations (`compile_static`'s variants: two
+    per body, for its one static shape) and stay within them over blocks of every kind: a full and a short block,
+    tower batches and pair ranges, with and without the pair output. Dynamo's own limit is put below the declared
+    budget, so the budget alone governs, and with `fail_on_recompile_limit_hit` any specialisation past it fails.
+    Scoring again reuses the bodies, declaring nothing more. (The host setup of test_cuda_graph's budget test.)"""
+    from test_inverse import JOINT, TOY
+
+    from casmi import cuda_graph
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    model, spectra, cands, queries = toy_blocks(monkeypatch)
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
+    compile = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 1)
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
+    torch._dynamo.reset()
+    try:
+        pairs = []
+        scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+        score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
+                          pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
+        assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
+        # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
+        assert cuda_graph._DECLARED == 2 * 2 * 2
+        assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
+        for c in scored.columns[2:]:
+            assert np.isfinite(scored[c].to_numpy()).all(), c
+        again = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+        assert cuda_graph._DECLARED == 8
+        assert scored.equals(again)
+        assert torch._dynamo.config.recompile_limit == 1 and not torch._dynamo.config.fail_on_recompile_limit_hit
+    finally:
+        torch._dynamo.reset()

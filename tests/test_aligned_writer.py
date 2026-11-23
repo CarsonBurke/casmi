@@ -1069,11 +1069,12 @@ def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monk
         return reader.read(plan)
 
     served = serve.Served(model, VOCAB, device, 0, pack, {})
-    before = cuda_graph._VARIANTS[score.Scorer]
-    reader = served.reader(True)
+    reader, other = served.reader(True), served.reader(False)
+    assert other is not reader
+    declared = cuda_graph._DECLARED  # the two readers' compiles (`compile_static`'s budget), and no more after
     passes = [read(served.reader(True)) for _ in range(3)]  # a capture on the second, replays on the third
-    assert served.reader(True) is reader and served.reader(False) is not reader
-    assert cuda_graph._VARIANTS[score.Scorer] - before == 2 * len(score.BUCKETS)  # two readers' compiles, no more
+    assert served.reader(True) is reader and served.reader(False) is other
+    assert cuda_graph._DECLARED == declared
     alone = read(score.ListReader(model, device, prior=True))
     for got in passes:
         assert got.keys() == alone.keys()
