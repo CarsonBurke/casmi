@@ -3,7 +3,7 @@ date: 2026-11-22
 line: kaggle
 arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
 status: running
-result: v7 (e-m1:mk@300) pushed and passed every local gate (tier b 10.5 min, rank parity bit-equal); not yet scored (forecast .518 [.503,.535]; best public score so far .510); inverse-only token dev read B-A boardw +.128 [+.108,+.149]; probes B (inverse+omni qtof) and C (omni npft ema_1500) staged
+result: v7 (58747217) passed its commit run and failed the hidden scoring rerun (unhandled error, no score); C cancelled; fix staged (hardened test set, per-stage fallbacks to the best level reached, probe-only marker, stress receipts ood+big); safe-v7 stress runs 23458/23476/23477 running; best public score .510
 topics: release, kaggle-serving, board-probes, domain-token, speed
 parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 ---
@@ -719,3 +719,57 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
     queries, bit-equal, 0 rank moves. The run's `ranked.parquet` is in the same order.
 - **Next:** the dataset `casmi-overlay-s2o-nbl-mk-em1-nopop` is uploading. The push (`push_arm.sh nopop --overlay
   casmi-overlay-s2o-nbl-mk-em1-nopop`) waits for the quota reset (lead).
+
+### 2026-11-23 · v7 failed on the scoring rerun; C cancelled; the rerun fail-safe and the stress suite · registered before the stress runs
+
+- **v7 (58747217) scored nothing.** Kaggle's error_description says: "Your notebook hit an unhandled error while
+  rerunning your code. Note that the hidden dataset can be larger/smaller/different than the public dataset".
+  - The commit run on the visible 400 passed.
+  - .510 (58583159) passed its rerun with the same frozen `test_set.py`, so the hidden set parses there. v7's fault
+    is in code v7 changed: S2o's stage 2 (forward, omni, analogs, rank), guided, or the slot_fill writer.
+  - The fail-loud guards in that code raise on data unlike dev's:
+    - omni: unscored rows over .05, or queries with nothing read over .10;
+    - the writer: under .5 of queries read;
+    - any subprocess failure.
+    The kernel had no fallback by design ("there is no fallback file").
+- **Probe C cancelled** (lead): `casmi-arm-omni-npft2` deleted after about 1.5 T4-h, since it would fail the same
+  way. B (58756070) is still pending, and probably shares the failure.
+- **Fix, three parts (8551af67, 0059ccc5):**
+  1. **Hardening** (`casmi_w1_writer.harden`). Before test_set, the test is put into the grammar the frozen
+     pipeline reads: missing optional columns added; rows with no id, an unparsable adduct or no precursor dropped;
+     peak lists made whole; spectrum ids made unique. The visible set passes through unchanged (same path).
+     On the stress set, v7's unchanged test_set crashes (`parse_adduct(None).charge`). Hardened, it converts:
+     94 molecules, 85 queries.
+  2. **Fail-safe.**
+     - Each ranking level writes its submission as it is made: prior, stage 1, guided, stage 2.
+     - Guided, stage 2 and the writer each fall back to the level before them.
+     - A pipeline that dies anyway leaves the last level written.
+     - The kernel checks and repairs the file against the sample.
+     - A scoring rerun exits 0 silently with the best ranking reached and drops nothing.
+     - A commit run with any fallback fails, so a release that falls back on the visible set cannot be submitted.
+     - Probe-only marker: the `casmi-fallback-marker.json` dataset drops 20/40/60/80% of molecules (by sha256 of
+       their id) when the first stage to raise is the writer, stage 2, guided or stage 1. Around a .5 release that
+       reads as about .40/.29/.19/.05, far apart against board noise.
+     - Events go to `CASMI_LEDGER`; `CASMI_FAULT` injects faults for the check.
+  3. **Stress suite** (`stress_sets.py`, `stress_e2e.sh`). The receipt now requires both pinned sets on the exact
+     bundle:
+     - `ood`: 100 molecules. The ten adducts (all the np pool holds of the three the visible set lacks), 35 edge
+       cases, and no optional columns.
+     - `big`: 1,200 molecules, 3x visible, in the visible adduct mix.
+     The sets regenerate byte for byte (sha 1819a6ac, ddb7d977), from competition-train np and e180 only, never NIST.
+  - 146 tests pass (writer, overlay, receipt, assets).
+- **Safe v7** = v7's bytes with `submit.py` and `w1.py` replaced (`derive_bundle.py`; v7's submit.py plus exactly the
+  fail-safe hunks): `casmi-overlay-s2o-nbl-mk-em1-safe`, `casmi-writer-c2-slotfill-safe`.
+- **Runs:**
+  - 23458: v7 unchanged on October's hidden-like rehearsal set (398 molecules, the ten adducts plus v6n's edge
+    cases), to reproduce the error.
+  - 23476: safe v7 on ood, then faults stage2, guided and kill-writer on the 16 cut as reruns with the marker.
+  - 23477: safe v7 on big.
+  - Bottleneck: CPU featurisation, pinned to Kaggle's 4 CPUs on purpose so peak RAM is Kaggle's. 16 CPUs would run
+    about 3x faster, but the RAM would not be Kaggle's.
+- **Predictions:**
+  - 23458 fails: p = .6. If it fails: an omni guard .35, the writer's read floor .2, a crash elsewhere in stage 2
+    or the writer .45.
+  - ood passes with no fallback: p = .5; the most likely fallback is stage 2's omni guard.
+  - All three faults pass and are marked: p = .85.
+  - big: peak anon RAM 14 GiB [10, 22]; VRAM at the 13 GiB cap; wall 10 h [7, 14]. P(over Kaggle's 29 GiB) = .1.
