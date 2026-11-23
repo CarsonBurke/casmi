@@ -306,3 +306,16 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     - 780–1,000 s; anon peak 8–9.5 GiB.
   - **Risky cut (forced split):** 24/24 with no fallback p = .85; 1,250–1,500 s.
   - **ood edge cases (natural, unsplit):** as registered for 23787.
+- **Jobs:**
+  - base 23818, then risky 23819, then ood-cases 23820. Each starts only after the one before succeeds.
+  - Kernel snapshot: `data/tmp/kaggle_makefast3/kernels/casmi_w1_writer-ceac9717.py`.
+  - Worker pools: Kaggle's 4 workers throughout. The forced split runs two loaders of 2 workers each. The isomers
+    copy is one thread.
+- **Flag 3 (first() alignment): read (23811). It does not arise on this cut.**
+  - Window structures: 2,073,829 on the e2e cut's guided windows at 20 ppm.
+  - Groups of more than one SMILES: 0. Every (qid, edit, ik14) group holds one SMILES there.
+  - SMILES at db_row ≠ first(smiles): 0 at 4 and at 16 DuckDB threads. Bits differ: 0.
+  - Runtime: 11 s. It ran in a 4-CPU grant; the 16-thread pass predates the 4-worker rule.
+  - It cannot arise unless a database ik14 has several SMILES within one mass window. None do on this cut. The
+    hidden set reads the same database, so the exposure there is the same kind: groups of distinct SMILES. Their
+    count on the hidden windows is unmeasured.
