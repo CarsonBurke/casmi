@@ -3,88 +3,101 @@ date: 2026-11-22
 line: inverse2
 arm: s1-c-donor-centred-cross-objective-pre-registration
 status: planned
-result: pending (drafted; held until the settling read, data/tmp/inverse2_20261121/settle/, registers its predictions)
+result: pending (drafted, red-teamed and redesigned; held until the settling read, data/tmp/inverse2_20261121/settle/, registers its predictions)
 topics: inverse, training-recipe, shortcut-leakage, catalogue-prior
 parent: 2026-11-22: inverse2, S1-B the bag model (docs/experiments/2026-11-22_inverse2_s1-b-bag-model-pre-registration.md)
 ---
-### S1-C, the cross head trained on donor-centred scores: draft, held for the settling read
+### S1-C, the cross head's structure-only term trained out: draft, held for the settling read
 
 **Question** (the lead, after the omni-vs-inverse one-pager). The inverse's score carries a spectrum-invariant term,
-f(c). Omni's does not. Its matching loss is donor-centred over same-formula units (`src/casmi/omni/objective.py`,
-C1), and the inverse's cross-entropy has no centring. Does training the inverse's cross head the same way remove f(c)
-and raise the query-specific spectral evidence it adds where it serves?
+f(c). Omni's does not. Omni's matching loss is donor-centred (`src/casmi/omni/objective.py`, C1); the inverse's
+cross-entropy has no such guard. Does training f(c) out of the cross head raise the query-specific evidence the head
+adds where it serves?
 
 **Evidence for the lever** (data/tmp/inverse2_20261121/onepager/draft.md, np500 db pool):
-- Within a query, the inverse's right and permuted scores correlate (Spearman) .70; omni's .13.
-- The permuted score tracks NP_Score at .30 (omni .05).
-- The cross head's contrast read (right minus permuted, which cancels f(c)) is near omni's.
-- Over omni kin2 plus NP_Score, its contrast part adds +.31 ± .03 softmax nats, and f(c) alone costs -.22 ± .05.
-- 66% of the cross head's 15 same-formula decoys are catalogue rows never measured. So "this looks like a measured
-  molecule" is a free cue for the current loss, which is the shortcut that omni's C1 docstring is built against.
-- S1-P has no domain or library token and still carries the larger f(c), so this is not the token.
+- **The inverse's scores barely depend on the spectrum.** Within a query, its right and permuted scores correlate
+  (Spearman) .70; omni's .13. The permuted score tracks NP_Score at .30 (omni .05).
+- **A free cue in the cross CE.** 66% of the cross head's 15 same-formula decoys are catalogue rows never measured, so
+  "this looks like a measured molecule" costs the current loss nothing.
+- **What f(c) is worth in the gate's fusion** (fuse_prior.json, gains over kin2 + NP_Score):
+  - S1-P xe raw +.356, its contrast part +.313;
+  - S1-P joint raw +.314, its contrast part +.274.
+  - So once a prior is in the fusion, S1-P's f(c) is worth about +.04. (f844's xe f(c) alone costs -.22, but S1-P's
+    costs only -.004 to -.047.)
 
-**Precedents.**
-- Omni (C1): donor centring with a gauge pin. m1 (omni-scale record 2026-11-21) found that training does not grow
-  f(c) under it: truth AUC on e180 fell from .490 to .442.
-- dc2 (2026-11-20): a donor-centred listwise continuation of the writer's c2 over shared 16-slot formula lists. It was
-  not the lever on bench v3, but that was a different model, and every panel truth was in its training pack.
-- docs/crosshead-design-2026-11-21.md: omni's crosshead keeps donor-centred matching and adds the gauge pin
-  (gauge_share .01).
+**What the red-team changed** (the first draft's k = 2 donor-centred design, review in this session):
+- **Blocking 1: that design was predicted to lose gate 1.** Removing f(c) with g unchanged predicts about -.04 on the
+  primary, about 3 paired se. An arm passes only if its query-specific part g gains about .07 or more.
+- **Blocking 2: centred k = 2 training mostly trains a 2 x 2 sibling-assignment task.**
+  - Each member's sibling column is trivially low, and catalogue decoys enter only as a difference of two spectra's
+    opinions.
+  - dc2 (2026-11-20) found the same: the centred listwise CE has zero gradient along a per-structure offset, and the
+    centred gain shows only under a donor reference.
+  - Omni escapes this because its ll is anchored by the NLL. The inverse's cross head has no such anchor.
+- **Should-fix:**
+  - The cancellation is not exact for this head: a structure cue enters as w(i, c) f(c) through LN and
+    cross-attention.
+  - The k = 2 pin is mis-specified.
+  - Shared lists change the retrieval head's in-batch negatives, and drop singletons, 9.6% of structures, from the
+    cross loss.
+  - Decoys of member 1 can duplicate member 2's truth.
+  - The matched control is a separate arm.
+- **Redesign.** The design below avoids every one of these. The centred k = 2 design is kept only as a fallback (B).
 
-**Design.** S1-P's recipe and full schedule (physics conditioning, no domain or library token, 7 epochs, the same
-seed, splits, LR shape and selection). Only the cross term's training changes; the retrieval head and its loss are
-unchanged.
+**Design (A): product-of-experts debiasing.** S1-P's recipe and full schedule are unchanged: physics conditioning, no
+domain or library token, 7 epochs, the same seed, splits, sampler, decoys, LR shape and selection.
+- **The bias head.** A small head b(c) = MLP(stop-gradient(mol_c)) reads only the candidate's retrieval embedding
+  (out["mol"] at the slot): two layers of width 256 and a scalar output, zero-initialised at the output. It has no
+  spectrum input, so it can represent only a structure-only term.
+- **Training.** The cross CE is taken over x(i, c) = g(i, c) + b(c), where g is the existing cross logit. It is S1-P's
+  CE otherwise: same slots, same target, same masking. Because b fits the structure-only part of the target, g's
+  gradient toward f(c) shrinks to whatever b cannot represent.
+- **What reaches b.** The stop-gradient keeps b from shaping the molecule tower toward f(c) features. b reads what the
+  retrieval loss already put there.
+- **Serving.** g alone is the cross column (xe_mean), and joint_mean = inv + g as today. b(c) is written as its own
+  column (xb_mean), so stage 2 can weigh the prior, which it already holds in other forms, separately.
+- **Retrieval head and loss:** unchanged, and the sampler is unchanged. So S1-P full is the exact control, and no
+  matched-sampler arm is needed.
+- **Logged diagnostics:**
+  - b's spread over a list (std of b across the 16 slots);
+  - the CE on g alone against the CE on g + b (detached);
+  - the Spearman between g and b over slots.
+  - A g that learns -b (compensation) would show as that correlation going strongly negative.
+- **Validation and selection.** The model's eval forward returns g, so validation and selection read what serving
+  reads. The cull reads the training CE on g + b.
+- **The limit, stated.** PoE removes the additive part of f(c). The spectrum-modulated part, w(i, c) f(c), stays in g.
+  The read below measures how much remains: the within-query right/permuted Spearman, and the permuted score's
+  correlation with NP_Score, per condition stratum (CE band, adduct, instrument), not only pooled.
 
-- **Units.** A step's 256 molecules are drawn as 128 units of k = 2 measured same-formula training structures. 90.4%
-  of training structures with spectra have at least one measured same-formula sibling (85.9% weighted by spectra;
-  median formula group 25 structures). The remaining structures are drawn as singletons, and the unit share is
-  reported.
-- **Shared list.** Each unit shares one 16-slot candidate list: the two truths, then 14 same-formula decoys drawn by
-  S1-P's decoy rule for the unit's first member. Each member's spectrum is cross-scored against the whole list. That
-  is the same 256 x 16 cross pairs as S1-P, so compute and VRAM are unchanged.
-- **Candidate-direction loss** (omni's, for k = 2). Per member i, a softmax over the list of the donor-centred score
-  x~(i, c) = x(i, c) - x(j, c), where j is the unit's other member. The target is i's own truth.
-  - Any per-candidate term cancels exactly, f(c) included, and the centring terms keep their gradient.
-  - Singletons carry no cross term, as omni's k = 1 units carry none. Their retrieval term is unchanged.
-- **Gauge pin** (omni's `gauge`).
-  - The cross head's member-mean m(c) = mean over the unit's members of x(i, c) is exactly what the centring cancels,
-    so the matching gradient never moves it. Serving reads raw scores, so the pin holds it at 0.
-  - The loss is the mean of m(c)^2 over the list's columns. Its weight is sized at the first step to gauge_share
-    .01 of that step's cross loss per nat^2, then fixed, by omni's rule.
-- **Serving.** Raw x(i, c) at serving, as omni. No donors exist for a test query, and none are needed.
-- **Logged diagnostics.**
-  - raw_ce and raw_top1 (the raw-score CE over the same terms, detached): a raw top-1 well above the centred top-1 is
-    the f(c) signature.
-  - gauge and gauge_spread (the variance of m(c) over the columns: the part of the gauge that would reorder a raw
-    ranking).
-- **What the arm bundles.** The unit's second truth is a measured same-formula negative in every cross softmax, where
-  S1-P's lists hold mostly never-measured catalogue rows. That removes the shortcut a second way, through the
-  negatives' composition. The arm does not separate the two mechanisms, and neither does omni's. If S1-C reads well,
-  a measured-negatives-only arm (shared lists, raw CE) is the one ablation that splits them.
-- **Not in the arm:**
-  - omni's query direction (which member's spectra a structure explains best);
-  - any change to the retrieval head (the one-pager retires its within-formula role);
-  - bags.
-- **Infrastructure.** It runs on molecules_on_host (branch mol-on-host, bit-identical batches) at --vram 16 or below if
-  that fits, otherwise at 23.
+**Fallback (B), not run unless A fails for a reason B fixes:** centred k = 2 units with a raw CE at weight .25 beside
+the centred one, the column-centred pin, both members' hashes excluded from decoys, and the shared-list raw-CE arm as
+its matched control.
 
 **Reads.**
-- **Gate 1** (S1-B's amended read, scripts/inverse2/s1b/gate1.py, np500):
-  - Primary: the fused softmax nats of z(kin2) + z(NP_Score) + z(joint_mean), paired against S1-P full. It passes on
-    a 95% interval above 0.
-  - Secondary: the same fusion with xe_mean; the xe and joint contrast reads; raw spectrum information.
-  - Raw spectrum information is predicted to rise sharply as f(c) goes, so it shows that the objective acted, not
-    that the arm is better.
-  - Also read: the within-query Spearman between right and permuted scores, and the permuted score's correlation
-    with NP_Score, against S1-P's .70 and .30.
+- **Gate 1** (scripts/inverse2/s1b/gate1.py, np500). The pairs list gets s1-c against s1-p before any read (the
+  red-team's note: it is hardcoded today).
+  - Primary: the fused softmax nats of z(kin2) + z(NP_Score) + z(xe_mean), paired against S1-P full. xe is the
+    primary, so a change in the inv/xe mix of joint cannot carry the read.
+  - Secondary:
+    - the same fusion with joint_mean, and with xe_mean + xb_mean;
+    - inv_mean fusion, as the attribution check: it should not move;
+    - the contrast reads;
+    - raw spectrum information;
+    - the stratified f(c) diagnostics above.
+  - Reference, from the settling read: S1-P's cross head with serve-time centring on 8 reference bags. If S1-C cannot
+    beat serve-time centring, the training change adds nothing a serving correction doesn't.
+  - Stratified by the np500 truth's training formula-group size.
 - **Gate 2** (the final bar): the stage-2 swap, `lab.py variant mk-s1c --replace` then e-m1:mk-s1c @300, against
-  e-m1:mk and e-m1:mk-s1p, under the lead's bar. That bar is boardw at or above +.010, e180/C2 at or above -.010, and
-  no unit below -.015. It is read under e-m1-noprov too.
-- **Standalone** np113 and e517 RR is a diagnostic only. A drop there is expected if f(c) was earning RR on dev
-  panels where the prior is strong.
+  e-m1:mk and e-m1:mk-s1p, under the lead's bar (boardw at or above +.010, e180/C2 at or above -.010, no unit below
+  -.015). It is also read under e-m1-noprov. dc2 found the offset "signal, not nuisance" on bench v3, so an e180/C2
+  drop is an expected outcome of the mechanism working; serving xb_mean to stage 2 is meant to recover it.
+- **Standalone** np113 and e517 RR: a diagnostic only.
 
-**Predictions.** Registered after the settling read and before any training step. The read decides whether f(c) is
-additive, which is what the centring assumes, and how large f(c) is under a lower-noise estimate.
+**Predictions.** Registered after the settling read and before any training step. The settling read decides whether
+f(c) is additive, which is what A assumes, and the size of g's deficit under a lower-noise estimate. The registration
+must state the size g has to gain to pass gate 1 (about +.07 on xe fusion against S1-P's +.356 if f(c) is worth
+about .04 there), and P(pass) against that.
 
-**Cost.** Training as S1-P: about 24 min of GPU at full length. The sampler (formula-sibling units) and the loss are
-CPU-tested before any GPU step.
+**Cost.** Training as S1-P: about 24 min of GPU at full length. The head is about 70k parameters. It is CPU-tested
+(b ignores the spectrum; g + b reproduces S1-P's CE exactly at init, since b's output is zero-initialised) before any
+GPU step.
