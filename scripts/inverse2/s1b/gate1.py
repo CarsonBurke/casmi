@@ -33,8 +33,8 @@ if __name__ == "__main__":
     out, arms = Path(sys.argv[1]), sys.argv[2:] or ["s1-p", "ctrl", "dens", "cond", "peaks"]
     rows = (pl.read_parquet(NP500 / "rows.parquet", columns=["qid", "ik14", "pool", "is_true"])
             .with_columns(pl.col("qid").cast(pl.UInt32)).filter((pl.col("pool") == "db") | pl.col("is_true")))
-    n_spec = pl.read_parquet(NP500 / "queries.parquet").group_by("qid").len().rename({"len": "n_spectra"}) \
-        .with_columns(pl.col("qid").cast(pl.UInt32))
+    n_spec = pl.read_parquet(NP500 / "queries.parquet").select(
+        pl.col("qid").cast(pl.UInt32), n_spectra=pl.col("spectra").list.len())
     got = {"f844": info(NP500, rows)}
     for a in arms:
         if (ARMS / a / "inverse_perm.parquet").exists():
@@ -49,6 +49,11 @@ if __name__ == "__main__":
     report["single_scan_placebo"] = {
         f"{a}-dens": compare(got[a].filter(pl.col("qid").is_in(single)), got["dens"].filter(pl.col("qid").is_in(single)))
         for a in ("cond", "peaks") if a in got and "dens" in got}
-    report["n_spectra"] = dict(n_spec.group_by("n_spectra").len().sort("n_spectra").rows())
+    # by the query's scan count: a bag effect belongs to multi-scan queries (1; 2-4, within training's bags; >4, split)
+    band = {"1": pl.col("n_spectra") == 1, "2-4": pl.col("n_spectra").is_between(2, 4), ">4": pl.col("n_spectra") > 4}
+    report["by_scans"] = {f"{a}-{b}@{k}": compare(*(got[x].filter(pl.col("qid").is_in(n_spec.filter(e)["qid"].implode()))
+                                                     for x in (a, b)))
+                          for a, b in pairs if a in got and b in got for k, e in band.items()}
+    report["n_spectra"] = {k: n_spec.filter(e).height for k, e in band.items()}
     out.write_text(json.dumps(report, indent=1, default=float))
     print(json.dumps(report, indent=1, default=float))
