@@ -55,3 +55,29 @@ compacted store; the script and rows are the same.
   in the plan's probe; the W1-shortlist rows are clustered, and readahead serves neighbours. So the read gain to
   expect is far smaller than the 20x predicted. The after-benchmark settles it, and computing at about 0.3 ms per
   molecule may even lose on warm rows.
+
+**Measured: compute-on-read, before the swap** (2026-11-23). The unswapped store, read through a symlinked view
+with no computed columns (data/tmp/maint_20261122/molstore/shadow), on the same script and rows. Predictions were
+registered before each run (/var/tmp/maint-probe/molstore/pred_computed.txt). All four digests equal the
+before-run's in both runs.
+
+| Step | Before | ca10fc38 (mlq 23521) | 9ee3496d (mlq 23533) | Predicted |
+|---|---|---|---|---|
+| pack_store, 64k | 28.3 s | 16.3 s (29.4 CPU-s) | 18.6 s (27.2 CPU-s) | 10-20 s |
+| append_store, 64k | 81.1 s | 26.5 s (23.9 CPU-s) | 40.0 s (28.6 CPU-s) | 15-30 s |
+| read, 20k warm | 0.29 ms/molecule | 0.25 | 0.27 | 0.15-0.35 |
+| read, 20k cold | 0.80 ms/molecule | 0.28 | 0.31 | 0.2-0.4 |
+
+- **Peak RSS:** 1.3G, then 1.5G.
+- **Both runs lost time to contention:** each waited for a CPU for 11% of its run, and 23533 was also reclaimed at
+  MemoryHigh 45k times under its 4G cap.
+- **Both are within the lead's bar** of 1.5x today on pack and reads.
+- **What 9ee3496d changed:**
+  - It fixed the red-team's findings on ca10fc38: short output buffers, held records that were views keeping whole
+    batches alive, a failed batch failing all its rows, a fork during the first numba compile, and thread
+    oversubscription.
+- **Append got slower in 9ee3496d, and the cause is not yet isolated:**
+  - 26.5 to 40.0 s wall, and 23.9 to 28.6 CPU-s.
+  - The suspect is the grant split in append_store: one compute thread per block when 16 blocks run at once on 4 CPUs.
+  - Memory reclaim is the other candidate.
+  - Next: rerun both commits back to back at 6G.
