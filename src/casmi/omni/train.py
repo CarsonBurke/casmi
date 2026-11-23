@@ -132,6 +132,7 @@ from casmi.e2s.ktrain import (
 )
 from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
 from casmi.omni import data as odata
+from casmi.omni import shapes as oshapes
 from casmi.omni import startup
 from casmi.omni.acquire import Acquire
 from casmi.omni.contracts import OmniShape, cell_sum
@@ -1073,14 +1074,16 @@ class OmniReader(Reader):
 
     def warm_inputs(self, warmup: startup.Warmup | None = None, fp32: bool | None = None
                     ) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Each read graph's warm-up batch (`prewarm`'s calls); with `fp32`, the graphs of that precision alone."""
+        """Each read graph's warm-up batch (`prewarm`'s calls) but those warmed already; with `fp32`, the graphs of
+        that precision alone."""
         inputs = []
         for is32, k, buf in self.warm_buffers(warmup):
             if fp32 is not None and is32 != fp32:
                 continue
             graph = (self.fp32 if is32 else self.bf16)[k]
             assert graph is not None, f"missing graph for reader bucket {k}, fp32={is32}"
-            inputs.append((graph, buf))
+            if graph.calls < graph.warmup:  # a graph held from an earlier fit (`graphs`) is warm already
+                inputs.append((graph, buf))
         return inputs
 
     def _compiled(self, net: OmniModel, shape):
@@ -1115,12 +1118,16 @@ class QueryLayout:
     fp32_sets: tuple[str, ...] = ()
     amp_dtype: torch.dtype = torch.bfloat16
 
-    def _fit(self, cfg: OConfig) -> None:
+    def _fit(self, cfg: OConfig, family: oshapes.ShapeFamily | None = None) -> None:
         """One unit shape over every set (`ktrain.stream_caps` at `eval_pairs`; the token rows any one unit needs),
         each set packed under it, then `read_shapes` shapes bucketed by fragment chunks (`Reader`'s). The batches are
         packed under the fitted shape and laid out in its size classes (`kpack.canonical`; each bucket's chunks and
         rows `size_class`es of its batches' needs), so read sets whose fits differ by a little (another fold, a
-        rebuilt table, a sibling arm's) compile the same graphs and reuse them from the caches."""
+        rebuilt table, a sibling arm's) compile the same graphs and reuse them from the caches.
+
+        `family` (`casmi.omni.shapes`): the sets read in its shapes instead, grown where they need more (the fitted
+        caps and the canonical shape by max, the ladder's top bucket by what no bucket holds), so a table that fits
+        it compiles nothing new. The family the sets read under is `self.family` (None without one)."""
         up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
         caps = np.maximum.reduce([stream_caps(self.cts[n], [rs.parts()], cfg.eval_pairs, cfg.shape_quantile)
                                   for n, rs in self.qsets.items()])
@@ -1131,6 +1138,8 @@ class QueryLayout:
         rows = max(odata.unit_rows_of(rs.row, rs.u_off, self.cts[n], cfg.row_len) for n, rs in self.qsets.items())
         if rows > fitted.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
             fitted = replace(fitted, rows=rows, atoms=rows * cfg.row_len, chunks=fitted.chunks + rows - fitted.rows)
+        if family is not None and family.fitted is not None:
+            fitted = oshapes.merge(family.fitted, fitted)
         need = {}
         for n, rs in self.qsets.items():
             ct = self.cts[n]
@@ -1159,30 +1168,53 @@ class QueryLayout:
                           READ_SNAPPED)
         if cfg.query:
             shape = replace(shape, queries=up(size_class(shape.units, SIZE_BITS["queries"])))
-        self.shape = shape
         classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
         every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
-        chunks = bucket_caps(every_class, cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every_class)
-        self.shapes = tuple(replace(shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"]) for b in range(len(chunks))),
-            strict=True))
+        if family is not None and family.chunks:
+            # Canonical sizes stay canonical under max: the merge is a canonical shape holding both.
+            family = replace(family, fitted=fitted, shape=oshapes.merge(family.shape, shape)).grow_ladder(
+                every_class, every[:, 0])
+        else:
+            chunks = bucket_caps(every_class, cfg.read_shapes)
+            bucket = np.searchsorted(chunks, every_class)
+            rows = [int(size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"])) for b in range(len(chunks))]
+            if family is not None:
+                family = replace(family, fitted=fitted, shape=shape, chunks=tuple(map(int, chunks)), rows=tuple(rows))
+            else:
+                family = oshapes.ShapeFamily(oshapes.key(cfg), fitted, shape, tuple(map(int, chunks)), tuple(rows))
+        self.family, self.shape, self.shapes = family, family.shape, family.shapes()
         for n, rs in self.qsets.items():
-            rs.buckets = np.searchsorted(chunks, classed[n])
-        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": shape.units,
+            rs.buckets = family.assign(classed[n], need[n][:, 0])
+            assert (rs.buckets >= 0).all(), "a read batch fits no bucket of the grown family"
+        chunks, bucket = np.asarray(family.chunks), np.concatenate([rs.buckets for rs in self.qsets.values()])
+        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": self.shape.units,
                        "batches": {n: len(rs.ends) for n, rs in self.qsets.items()},
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean())}
 
     def graphs(self, net: OmniModel, pool) -> None:
         """Per read shape an `amp_dtype` read graph, and an fp32 one for the shapes the batches of `fp32_sets` take; with
-        R's list term, its head for the reads' post pass (`_run_q`: the same module, so an applied average reads)."""
+        R's list term, its head for the reads' post pass (`_run_q`: the same module, so an applied average reads).
+        The graphs are held per (network, shape, hits, precision): called again on the same network (a refit under a
+        shape family, `_fit`), a shape it already has keeps its graph, compiled and captured, and only new shapes
+        compile; another network's graphs, and those of a precision this call does not read, are dropped."""
         fp32 = {int(b) for n in self.fp32_sets for b in self.qsets[n].buckets}
         self.list_head = net.readout.lists if net.cfg.readout_list else None
-        self.amp, self.fp32 = [], []
-        for b, shape in enumerate(self.shapes):
-            batch = StaticBatch(shape, self.device)
-            self.amp.append(GraphedForward(*self._compiled(net, shape), batch, self.amp_dtype, pool=pool))
-            self.fp32.append(GraphedForward(*self._compiled(net, shape), batch, torch.float32, pool=pool) if b in fp32 else None)
+        held = getattr(self, "_held", {})
+        dtypes = {self.amp_dtype, *((torch.float32,) if fp32 else ())}
+        # Only this network's at the precisions this call reads: the rest are freed before anything new captures.
+        held = self._held = {k: g for k, g in held.items() if k[0] is net and k[3] in dtypes}
+        batches = {}  # one batch buffer a shape, which its graphs of either precision read
+
+        def graph(shape, dtype):
+            k = (net, shape, self.hits, dtype)
+            if k not in held:
+                batch = batches.get(shape) or next((g.batch for (_, s, *_), g in held.items() if s == shape), None)
+                batches[shape] = batch = batch or StaticBatch(shape, self.device)
+                held[k] = GraphedForward(*self._compiled(net, shape), batch, dtype, pool=pool)
+            return held[k]
+
+        self.amp = [graph(shape, self.amp_dtype) for shape in self.shapes]
+        self.fp32 = [graph(shape, torch.float32) if b in fp32 else None for b, shape in enumerate(self.shapes)]
         self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks_of(n)) for sh in self.shapes]
                          for n, rs in self.qsets.items()}
 
@@ -1208,14 +1240,16 @@ class QueryLayout:
 
     def warm_inputs(self, warmup: startup.Warmup | None = None, fp32: bool | None = None
                     ) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Each read graph's warm-up batch (`prewarm`'s calls); with `fp32`, the graphs of that precision alone."""
+        """Each read graph's warm-up batch (`prewarm`'s calls) but those warmed already; with `fp32`, the graphs of
+        that precision alone."""
         inputs = []
         for is32, k, buf in self.warm_buffers(warmup):
             if fp32 is not None and is32 != fp32:
                 continue
             graph = (self.fp32 if is32 else self.amp)[k]
             assert graph is not None, f"missing graph for reader bucket {k}, fp32={is32}"
-            inputs.append((graph, buf))
+            if graph.calls < graph.warmup:  # a graph held from an earlier fit (`graphs`) is warm already
+                inputs.append((graph, buf))
         return inputs
 
     def _compiled(self, net: OmniModel, shape):

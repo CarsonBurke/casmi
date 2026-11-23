@@ -82,6 +82,7 @@ from casmi.eval.report import report as cell_report
 from casmi.forward.model import ForwardConfig
 from casmi.fusion import reordered
 from casmi.omni import data as odata
+from casmi.omni import shapes as oshapes
 from casmi.omni import train as otrain
 from casmi.omni.model import OmniConfig, OmniModel
 from casmi.queries import read_queries
@@ -414,17 +415,32 @@ class TableReader(otrain.QueryLayout):
     with fewer peaks, so its batches fit its source's shapes. `hits`: the widest window any table counted; `tables`:
     per set name its read set, edges and raw peak counts. Call it with a set's name for the score of each of its cell
     ids (NaN for ids it does not read; R_list added per query with R's list term), the overflow count and R_list's
-    diagnostic per query (`readout.ListReads`; None without the list term)."""
+    diagnostic per query (`readout.ListReads`; None without the list term).
+
+    `family` (`casmi.omni.shapes`): the tables read in its shapes, grown where they need more (`QueryLayout._fit`),
+    and at its window rows if wider; the grown family is `self.family`. `tables` may then be replaced (`retable`):
+    the next tables read under the graphs already compiled for the shapes they share."""
 
     def __init__(self, cfg: otrain.OConfig, hits: int, device,
-                 tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]]):
-        self.cfg, self.hits, self.device = cfg, hits, device
+                 tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]],
+                 family: oshapes.ShapeFamily | None = None):
+        self.cfg, self.device = cfg, device
+        self.retable(tables, hits, family)
+
+    def retable(self, tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]], hits: int,
+                family: oshapes.ShapeFamily | None = None) -> None:
+        """Read `tables` (`__init__`'s) from now on, their read sets fitted afresh (under `family`, if any); the
+        graphs held for shapes they keep are reused on the next `graphs` call."""
+        # The read's window rows in their size class, as the graphs compile them (`gpumatch.RaggedModel`), and under a
+        # family its widest yet.
+        self.hits = max(oshapes.read_hits(hits), 0 if family is None else family.hits)
         # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`QueryReader`'s).
-        carry = cfg.emission == "kinetics" or cfg.query
+        carry = self.cfg.emission == "kinetics" or self.cfg.query
         self.raw_peaks = {n: raw for n, (_, _, raw) in tables.items()} if carry else None
         self.qsets = {n: rs for n, (rs, _, _) in tables.items()}
         self.cts = {n: CostTables(rs.store, rs.spectra, edges) for n, (rs, edges, _) in tables.items()}
-        self._fit(cfg)
+        self._fit(self.cfg, family)
+        self.family = replace(self.family, hits=self.hits)
 
     def raw_peaks_of(self, name: str) -> np.ndarray | None:
         return None if self.raw_peaks is None else self.raw_peaks[name]
@@ -533,14 +549,16 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
 
 
 def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray, log,
-          base: Path | None = None) -> dict:
+          base: Path | None = None, family: list | None = None) -> dict:
     """The edges of every (row, spectrum) the table reads (`edges.npz`), under the kinetics emission's isotope rows
     over the network's adduct vocabulary `adducts` (`train.isotope_counter`), counted once for every network that
     reads it. A count is reused only under the basis it records (`count_basis`): the build it counted and the rows
     it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary). `base`: a
     kinetics count over the same store rows and spectra pack at the same window cap (build.json's "edges_base"),
     whose instances are taken from it rather than counted again, when it counted under the same vocabulary (a base
-    counts under the corpus's). Its every check before the GPU is `count_plan`'s."""
+    counts under the corpus's). Its every check before the GPU is `count_plan`'s. `family`: a one-item list holding
+    a `casmi.omni.shapes.ShapeFamily`, counted in its count shape (`shapes.fit_count`) and replaced by the family that
+    holds this count's."""
     plan = count_plan(out, cfg, adducts, keys, base)
     if plan.reuse:
         return json.loads((out / "count.json").read_text())
@@ -551,9 +569,14 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
     missing = plan.missing
     if missing.any():
         part = out / "edges_new.npz"
+        fit = None
+        if family is not None:
+            def fit(costs):
+                family[0], shape = oshapes.fit_count(family[0], costs, cfg)
+                return shape
         res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
                                       keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
-                                      otrain.isotope_counter(torch.device("cuda"), adducts))
+                                      otrain.isotope_counter(torch.device("cuda"), adducts), fit)
         new = np.load(part)
         edges[missing] = new["edges"]
         widest = max(widest, int(new["widest"]))
@@ -563,6 +586,26 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
     # count.json is written last: a count it does not record is redone.
     (out / "count.json").write_text(json.dumps(res | {"widest": widest, "basis": count_basis(out, adducts)}, indent=1) + "\n")
     return json.loads((out / "count.json").read_text())
+
+
+def load_table(out: Path) -> tuple | pl.DataFrame:
+    """A built table's read inputs (`pack`'s output): (table, cells, queries, store, spectra, raw peak counts, edge
+    count base or None); the table alone when it has no cell to read. Refuses a table built over other row ids."""
+    t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
+    build = json.loads((out / "build.json").read_text())
+    if build.get("rows_id") != rows_id(out / "packed"):
+        raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine reorder --tables`) "
+                         "or rebuild it")
+    cells = read_cells(t, queries)
+    if not len(cells.cell):
+        return t
+    store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
+    # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
+    source = build.get("store")
+    degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
+    raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
+    base = build.get("edges_base")
+    return t, cells, queries, store, spectra, raw, Path(base) if base else None
 
 
 @dataclass
@@ -685,7 +728,8 @@ def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read
     return [(m, r, i == 0 or r.amp != todo[i - 1][1].amp) for i, (m, r) in enumerate(todo)]
 
 
-def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, check: bool = False) -> dict | None:
+def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, check: bool = False,
+          shapes: Path | None | bool = None) -> dict | None:
     """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
     its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
     differing in their training alone) share one reader, fitted once over every table (`TableReader`: one shape
@@ -699,6 +743,9 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
     memory holds all of them at once: a score over many checkpoints of a large network is bounded by that. A read's
     `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
     family's reader fit and counts on the family's first.
+
+    `shapes`: the shape family file the reads and counts take their shapes from and grow (`casmi.omni.shapes`; None:
+    its default path under the cache, False: none, each family fitted to its tables alone as before families).
 
     `check`: every check the read makes before it reads, on the host, touching no GPU and writing nothing: the
     reads' names, each table's rows against its store and its cells, every network's checkpoint built (its keys and
@@ -717,24 +764,13 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         otrain._Bypasses.installed()  # before any compile
     tables, unread = {}, {}
     for out in outs:
-        t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
-        build = json.loads((out / "build.json").read_text())
-        if build.get("rows_id") != rows_id(out / "packed"):
-            raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine reorder --tables`) "
-                             "or rebuild it")
-        cells = read_cells(t, queries)
-        if not len(cells.cell):
-            print(f"warning: {out} has no cell to read ({int(t['ok'].sum())} of {t.height} rows ok): its reads are "
+        got = load_table(out)
+        if isinstance(got, pl.DataFrame):
+            print(f"warning: {out} has no cell to read ({int(got['ok'].sum())} of {got.height} rows ok): its reads are "
                   "written unscored", flush=True)
-            unread[out] = t
-            continue
-        store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
-        # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
-        source = build.get("store")
-        degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
-        raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
-        base = build.get("edges_base")
-        tables[out] = (t, cells, queries, store, spectra, raw, Path(base) if base else None)
+            unread[out] = got
+        else:
+            tables[out] = got
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
     # Before any read, so no network's scores are written beside a refusal.
     partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
@@ -783,12 +819,17 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         first, _, cfg, net, _ = family[0]
         net = copy.deepcopy(net).to(device)  # the members stay on the host, each loaded into it in turn
         sets, counted = {}, {}
+        family = [oshapes.load(cfg, shapes)] if shapes is not False else None
+        loaded = None if family is None else family[0]
         for out, (_, cells, _, store, spectra, raw, base) in tables.items():
             rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
-            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base)
+            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base, family)
             sets[str(out)] = (rs, out / "edges.npz", raw)
         hits = max(c["widest"] for c in counted.values())
-        reader = TableReader(cfg, hits, device, sets)
+        reader = TableReader(cfg, hits, device, sets, None if family is None else family[0])
+        if family is not None and reader.family != loaded:
+            oshapes.save(reader.family, shapes)
+            log(f"shape family grown: {oshapes.path(reader.family.key) if shapes is None else shapes}")
         log(f"{first}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
             f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
@@ -1065,6 +1106,10 @@ def main() -> None:
                          "family); default --out")
     ap.add_argument("--name", action="append", default=[], help="report: one per score")
     ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
+    ap.add_argument("--shapes", type=Path, help="score: the shape family file (`casmi.omni.shapes`; default its path "
+                    "under the cache)")
+    ap.add_argument("--fit-shapes", action="store_true",
+                    help="score: no shape family, every read's shapes fitted to its tables alone")
     ap.add_argument("--check", action="store_true",
                     help="score: make every check the read makes before reading, on the host (no GPU, nothing "
                          "written), and exit: what `scripts/omni/snap_submit.py` runs before it queues a score")
@@ -1099,7 +1144,8 @@ def main() -> None:
     elif args.stage == "score":
         if not args.read:
             ap.error("score takes at least one --read")
-        score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse, args.check)
+        score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse, args.check,
+              False if args.fit_shapes else args.shapes)
     elif args.self_check:
         result = self_check()
         print(json.dumps(result))

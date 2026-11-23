@@ -1457,13 +1457,17 @@ def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tupl
 
 
 def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, cfg: KConfig, out: Path, log,
-                   rows=None) -> dict:
+                   rows=None, fit=None) -> dict:
     """Every (row, spectrum) of `keys` (unique, sorted): its edges (`count_pass`; a measurement made once and stored,
     as `casmi.e2s.kpack` counts); raises if a window is wider than `count_hits`, the window cap a step matches with.
-    `rows`: `count_edges`' (the kinetics head's isotope sub-rows)."""
+    `rows`: `count_edges`' (the kinetics head's isotope sub-rows). `fit`: the shape to count in, a function of the
+    instances' costs (`kpack.Costs`; default `RaggedShape.fit` at `count_pairs`, quantile 1: the batches' own), as
+    `casmi.omni.shapes.fit_count` gives one shape for many counts; the edges are the same in any shape that holds
+    the instances."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
-    ragged = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
+    fit = fit or (lambda c: RaggedShape.fit(c, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len))
+    ragged = fit(costs)
     ends = pack_instances(costs, ragged)
     shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
