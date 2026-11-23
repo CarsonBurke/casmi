@@ -33,6 +33,10 @@ Modes:
   generation reaches times their reciprocal rank among the generated candidates: what a perfect
   known-or-novel decision could add (ABLATIONS.md, "Known or novel"), and the share the LB calibration
   cannot separate from the truths no system finds.
+* `inverse`: the primary inverse model's `inv_mean` alone over the same candidates the prior probes rank
+  (`inverse_only`). A token probe pairs two runs of it differing only in the domain token the inverse reads
+  every spectrum under (`INVERSE_DOMAIN`), so the pair reads that token's worth on the hidden set with no
+  ranker fit to one token in between.
 
 `--gate-library T` leaves queries whose best library spectral similarity is >= T (likely class 1)
 without an answer, so the probe's score comes from classes 2 and 3 only.
@@ -44,6 +48,7 @@ without an answer, so the probe's score comes from classes 2 and 3 only.
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 import json
 import os
@@ -82,6 +87,72 @@ from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
 FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
+# A token probe's switch, set by the kernel from the overlay header's `inverse_domain`: the domain every query spectrum
+# is read under by the inverse models (`inverse_store`).
+INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
+OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
+
+
+def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
+    """The query store the inverse models read: `qstore`, or under `INVERSE_DOMAIN` a view of it whose every spectrum
+    carries that domain's token. Only the inverse reads the view (its stage-1 scores and the cross head's attributions);
+    omni, library matching and the analog search keep each spectrum's own domain."""
+    if not (domain := os.environ.get(INVERSE_DOMAIN)):
+        return qstore
+    from casmi.data.domains import DOMAIN_INDEX
+
+    if domain not in DOMAIN_INDEX:
+        raise ValueError(f"{INVERSE_DOMAIN}={domain!r} names no domain of {sorted(DOMAIN_INDEX)}")
+    view = copy.copy(qstore)
+    view.domain_id = np.full_like(qstore.domain_id, DOMAIN_INDEX[domain])
+    print(f"inverse: every query spectrum read under the {domain} token ({INVERSE_DOMAIN})", flush=True)
+    return view
+
+
+def omni_store(qstore: SpectrumStore, work: Path) -> Path:
+    """The spectrum store omni's serve call reads: `qstore`'s, or under `OMNI_DOMAIN` a copy at `work`/spectra whose
+    every spectrum carries that domain (`domain`, `domain_id` in its meta; the peaks, adducts and the rest linked
+    from `qstore`'s), as omni-scale's forced-domain read relabelled them (23080: W1's domain ids rewritten, nothing
+    else). Inverse has its own switch (`INVERSE_DOMAIN`); library matching and the analog search keep each spectrum's
+    own domain."""
+    if not (domain := os.environ.get(OMNI_DOMAIN)):
+        return qstore.path
+    from casmi.data.domains import DOMAIN_INDEX
+
+    if domain not in DOMAIN_INDEX:
+        raise ValueError(f"{OMNI_DOMAIN}={domain!r} names no domain of {sorted(DOMAIN_INDEX)}")
+    src, out = Path(qstore.path), work / "spectra"
+    out.mkdir(parents=True)
+    for f in src.iterdir():
+        if f.name != "meta.parquet":
+            (out / f.name).symlink_to(f.resolve())
+    meta = pl.read_parquet(src / "meta.parquet")
+    meta.with_columns(pl.lit(domain, meta.schema["domain"]).alias("domain"),
+                      pl.lit(DOMAIN_INDEX[domain], meta.schema["domain_id"]).alias("domain_id")).write_parquet(
+        out / "meta.parquet")
+    print(f"omni: every query spectrum read under the {domain} domain ({OMNI_DOMAIN})", flush=True)
+    return out
+
+
+def inverse_only(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, ckpt: Path, unseen_lib: str,
+                 workers: int) -> pl.DataFrame:
+    """`cands` scored by the primary inverse model's `inv_mean` alone (`score`), read through `inverse_store`: a token
+    probe's ranking, with no prior, membership, generation or ranker, so a pair of runs differing only in
+    `INVERSE_DOMAIN` reads what the domain token is worth on the hidden set. A row the model leaves unscored ranks
+    last."""
+    import torch
+
+    from casmi.inverse.score import load_inverse, score_candidates
+
+    device = torch.device("cuda")
+    model, cfg = load_inverse(ckpt, device, unseen_lib)
+    scored = score_candidates(model, cfg, cands.select("qid", "ik14", "smiles", "formula"), queries, inverse_store(qstore),
+                              device, workers=workers)
+    if not scored.select("qid", "ik14").equals(cands.select("qid", "ik14")):
+        raise ValueError("the inverse scores are not the candidates' rows, in order")
+    print(f"inverse only: {cands.height} candidates of {cands['qid'].n_unique()} queries by inv_mean "
+          f"({scored['inv_mean'].is_nan().sum()} unscored)", flush=True)
+    return cands.with_columns(score=scored["inv_mean"].cast(pl.Float64).fill_nan(None))
 
 
 def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
@@ -137,7 +208,7 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
     for name, ckpt in inverse.items():
         model, cfg = load_inverse(ckpt, device, unseen_lib)
         tables.append(named_scores(score_candidates(model, cfg, pool.select("qid", "ik14", "smiles", "formula"), queries,
-                                                    qstore, device, workers=workers), name))
+                                                    inverse_store(qstore), device, workers=workers), name))
         del model
         torch.cuda.empty_cache()
         done(f"inverse scores ({name or 'primary'}: {ckpt.name}), {pool.height} candidates")
@@ -237,8 +308,8 @@ def peak_evidence(need: set[str], sub: pl.DataFrame, queries: pl.DataFrame, qsto
         sources["cross"] = work / "peaks_cross"
         device = torch.device("cuda")
         model, cfg = load_inverse(inverse, device, unseen_lib)
-        score_candidates(model, cfg, sub.select("qid", "ik14", "smiles", "formula"), queries, qstore, device, workers=workers,
-                         peaks=sources["cross"], layout_peaks=max_peaks)
+        score_candidates(model, cfg, sub.select("qid", "ik14", "smiles", "formula"), queries, inverse_store(qstore), device,
+                         workers=workers, peaks=sources["cross"], layout_peaks=max_peaks)
         del model
         torch.cuda.empty_cache()
     if "analogs" in need:
@@ -373,7 +444,7 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     queries.select("qid", "spectra").filter(pl.col("qid").is_in(table["qid"].unique().implode())).write_parquet(
         work / "queries.parquet")
     subprocess.run([sys.executable, "-m", "casmi.omni.serve", "--table", work / "table.parquet", "--queries",
-                    work / "queries.parquet", "--spectra", qstore.path, "--ckpt", release / header["ckpt"], "--work",
+                    work / "queries.parquet", "--spectra", omni_store(qstore, work), "--ckpt", release / header["ckpt"], "--work",
                     work / "serve", "--out", work / "channels.parquet", "--precision", header["precision"],
                     "--workers", str(workers)], check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
     channels = pl.read_parquet(work / "channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])
@@ -461,7 +532,7 @@ def check_submission(path: Path, sample: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["ranker", "novel-first", "prior", "np-prior", "np-last"], required=True)
+    ap.add_argument("--mode", choices=["ranker", "novel-first", "prior", "np-prior", "np-last", "inverse"], required=True)
     ap.add_argument("--test", type=Path, default=ROOT / "data/test", help="output of casmi.data.test_set")
     ap.add_argument("--sample", type=Path, default=ROOT / "data/raw/competition/sample_submission.csv")
     ap.add_argument("--out", type=Path, required=True)
@@ -527,6 +598,8 @@ def main() -> None:
             lift = 2 * float(cands["score"].abs().max()) + 1
             cands = cands.with_columns(pl.when(known()).then(pl.col("score")).otherwise(pl.col("score") + lift).alias("score"))
             print(f"novel first: {cands.select((~known()).mean()).item():.3f} of the candidates are novel", flush=True)
+    elif args.mode == "inverse":
+        cands = inverse_only(cands, queries, qstore, inverse_models(args.inverse)[None], args.unseen_lib, args.workers)
     elif args.mode == "prior":
         cands = cands.with_columns(prior_score().alias("score"))
     else:

@@ -105,14 +105,23 @@ def run(a, history: Path) -> None:
     history.mkdir(exist_ok=True)
     common = ["--work", a.work, "--data", a.data, "--prepared", a.prepared, "--model-run", a.run, "--workers", a.workers]
     warm = a.work / "forward-warm"
-    stage(scoped("scripts.bench.refit_forward_scores", "warm", *common), warm)
-    packed = json.loads((warm / "manifest.json").read_text())["native"]
-    cap = round(48 + 1.4 * packed["blocks"])
-    if cap > 900:
-        raise ValueError("the forward donor export needs more than a 15-minute lease at current pack rates")
-    costs = {"fit": fit_forward(a, history)}
-    costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, common)
-    shutil.rmtree(warm / "native/blocks", ignore_errors=True)
+    pack = ["--max-pack-gib", a.max_pack_gib, "--min-free-gb", a.min_free_gb]
+    stage(scoped("scripts.bench.refit_forward_scores", "warm", *common, *pack), warm)
+    # The staged pack (warm/native/blocks) is scratch of about 100 GB: it is removed once peaks has read it, and on
+    # any failure before that the whole warm stage goes with it (a rerun stages it again).
+    try:
+        packed = json.loads((warm / "manifest.json").read_text())["native"]
+        cap = round(48 + 1.4 * packed["blocks"])
+        if cap > 900:
+            raise ValueError("the forward donor export needs more than a 15-minute lease at current pack rates")
+        costs = {"fit": fit_forward(a, history)}
+        costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, common)
+    except BaseException:
+        if not (a.work / "forward-peaks/manifest.json").exists():
+            shutil.rmtree(warm, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(warm / "native/blocks", ignore_errors=True)
     costs["readout"] = donor_phase(a, history, "readout", a.work / "forward-scores/manifest.json", 180, common)
     stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4,
                  memory_max="12G"),
@@ -130,6 +139,8 @@ def main() -> None:
     p.add_argument("--fit-only", action="store_true", help="prepare the selected guarded forward checkpoint")
     p.add_argument("--fit-history", type=Path, help="reuse the existing guarded forward lease receipts")
     p.add_argument("--resident", type=Path, help="signed compact forward inputs for on-device expansion")
+    p.add_argument("--max-pack-gib", type=int, default=96, help="the warm stage's scratch pack budget")
+    p.add_argument("--min-free-gb", type=int, default=150, help="disk the scratch pack must leave free")
     a = p.parse_args()
     for key, value in vars(a).items():
         if isinstance(value, Path):

@@ -39,7 +39,8 @@ member of the list, both truths left out of the rivals) RR and top1, split by wh
            from database rows (P1 by the gate) would let the CE use the gate as a source cue.
 Memorisation: the truth-minus-best-rival margin per spectrum of R training members (memo) against S2 members'.
 fp32: top1 agreement and Spearman per query of bf16 against fp32 on S1's own lists; max |d log-likelihood|.
-S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them.
+S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them,
+and fp32 only those read with `KConfig.fp32_reads`.
 """
 
 from __future__ import annotations
@@ -422,7 +423,8 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     out["read_seconds_gpu"] = raw["seconds"].tolist()
     if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`): the diagnostics below are not in it
         return out
-    out["fp32"] = fp32_agreement(index, raw)
+    if "s1_u32" in raw:  # read with `fp32_reads`
+        out["fp32"] = fp32_agreement(index, raw)
     out["probe"] = probes(index, raw, glob)
     # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)
