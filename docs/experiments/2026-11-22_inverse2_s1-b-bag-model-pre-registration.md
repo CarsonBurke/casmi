@@ -1,0 +1,89 @@
+---
+date: 2026-11-22
+line: inverse2
+arm: s1-b-bag-model-pre-registration
+status: running
+result: pending (registered before any GPU step of the arms)
+topics: inverse, architecture, spectrum-density, training-recipe
+parent: 2026-11-22: inverse2, S1-P through stage 2 (docs/experiments/2026-11-22_inverse2_s1-p-through-stage-2-pre-registration.md)
+---
+### S1-B, the token-free bag inverse: a short falsifier, a spectrum-information gate, then stage 2 · registered before any GPU step
+
+**Question** (the lead). Does an inverse that reads all of a molecule's spectra together read more spectrum than one
+that scores each spectrum alone and averages? The test set's bags are mostly multi-scan: 86% have at least 2 scans
+and 24% are mixed polarity (400 test bags, mean 3.03 scans). Today no spectrum sees another spectrum of its bag.
+
+S1-RoPE (s1-architecture-pair record) is not this. It is mass-RoPE plus cross-CE packing, registered and never
+built. S1-B is a new design on S1-P's recipe: physics conditioning, no domain or library token.
+
+**What S1-P taught first.** S1-P's standalone np gain (+.083 RR@25 on np113) did not survive stage 2: it was
+redundant with stage 2's spectral evidence, even with provenance removed. So a standalone gain is not evidence that
+a model helps. And f844f216 reads only 1.30 nats of spectrum on omnirow's np500 db pools (right minus permuted
+spectra; omni kin2 reads 2.92). It ranks mostly through its own chemistry prior, which stage 2 and generation
+already have (omnirow verifier-information record). S1-B's claim is that it reads more spectrum, so that is gated
+first, cheaply, before any stage-2 work.
+
+**Design** (branch inverse-bag, commits d0c65b9b..55b6d074; CPU suite 301 passed, 0 failed):
+- Two bag arms, each acting on the last 2 of 6 encoder layers:
+  - **cond:** the condition tokens of one bag attend to each other. The output projection is zero-initialised, so
+    at init the arm is S1-P exactly.
+  - **peaks:** a bag is packed in one row, and from layer 5 every token attends to its whole bag.
+- **Training bags:** a training bag is one molecule's spectra from one source, keyed (mol_id, lib_id, domain_id).
+  The sampler draws a scan subset per step with bag_scan_probs [.14, .24, .25, .37] (1, 2, 3, 4+ scans; test mix).
+- **Loss:** on bag means of the per-scan retrieval and cross logits, which are what serving reduces to inv_mean and
+  xe_mean. Singleton bags give exactly S1-P's loss.
+- **Density invariance** (the lead, from intervention (b): S1-P's peak-density route):
+  - with probability .5 per training scan, keep the top-k peaks with k log-uniform in [8, 128], and drop peaks
+    below f times the base peak with f log-uniform in [1e-4, 2e-2];
+  - no count or density feature anywhere; the 128-peak cap kept.
+- **Serving:** a query's spectra are one bag (bag = qid).
+
+**Arms of the falsifier.** All four run at 1/4 of S1-P's steps (1.75 epochs, ~1,671 steps) with the same seed,
+splits and LR shape, and all select on val_bag_mix_mrr. Configs are in data/tmp/inverse2_20261121/s1b/.
+- ctrl: S1-P's recipe.
+- dens: ctrl plus density augmentation (it separates density from bag effects).
+- cond and peaks: the two bag arms, each with density augmentation.
+
+The bag arms run at activation_memory_budget 0.4, set by the VRAM probes 23345/23346 (it changes recomputation only).
+GPU time, estimated: ctrl and dens ~6 min each; cond ~15 min; peaks ~17 min (±30%). The full cond run is about 60
+min against S1-P's 24.
+
+**Gate 1, spectrum information** (the lead; omnirow's metric, its np500 pools, its read `verifier_info.py read`).
+Scoring is scripts/inverse2/s1b/np500.sh, run as score_inv.sh scored f844f216. All 439 in-corpus np500 truths are
+in s1-novel-z's train_excluded_mols. The statistic is db spectrum information (right minus permuted, per query),
+paired between arms on the same queries: the mean with a 90% query bootstrap, plus the median.
+- A bag arm passes gate 1 if its paired spectrum information over ctrl (matched steps) is above 0, interval
+  included.
+- The lead's absolute bar, beating f844f216's 1.30 with the paired interval above 0, applies to the full run's
+  checkpoint. At 1/4 schedule it is reported but does not kill: a short arm is under-trained against a full-length f844.
+- S1-P full (best.pt) is scored too (job 23350) as the reference for what S1-P's recipe reads at full length.
+
+**Gate 2, stage 2** (only for an arm that passes gate 1, after its full run). The arm's columns go through
+`lab.py variant mk-<arm> --replace`, fitted as e-m1:mk-<arm>. Read @300 against e-m1:mk and against e-m1:mk-s1p.
+It ships under the lead's bar: boardw at or above +.010, e180/C2 at or above -.010, no unit below -.015. It is
+also read under e-m1-noprov, as S1-P was. Standalone np113/e517 RR is a diagnostic only.
+
+**Predictions, gate 1** (db spectrum information, median and paired mean against ctrl):
+- S1-P full: median 1.4 [1.1, 1.8]; paired against f844f216 +.1 [-.2, +.4].
+- ctrl: median 1.15 [0.8, 1.5].
+- dens - ctrl: .00 [-.15, +.15].
+- cond - ctrl: +.15 [-.10, +.40]; P(passes gate 1) = .45.
+- peaks - ctrl: +.30 [.00, +.60]; P(passes gate 1) = .55.
+- P(at least one bag arm passes gate 1) = .65.
+- The bag effect, if any, should sit on multi-scan queries: on single-scan np500 queries (a placebo), bag minus
+  dens is .00 ± .15.
+
+**Prediction, the density-swap test** (the lead). Intervention (b): on e517, cut every query spectrum to its 30 most
+intense peaks after dropping those under 1% of the base peak (s1read/intervene.py, top30). Under it, the shift of
+NP-member rivals relative to the truth, z(intervened) - z(original):
+- S1-P: +.19 against bulk (+.145 raw);
+- ctrl: as S1-P, +.10 to +.25;
+- dens, cond and peaks: about 0, |shift| at or below .05.
+It runs on the short arms' best.pt (GPU, ~10 min for the set), beside gate 1.
+
+**Predictions, gate 2** (if reached). Bag arm - e-m1:mk @300 boardw +.000 [-.015, +.015] (S1-P's lesson);
+P(meets the lead's bar) = .15.
+
+**Order.** VRAM probes, then the four short arms, then gate 1 and the density swap, then the full run of the arm that
+passes, then gate 2. If neither bag arm passes gate 1, S1-B stops there: both arms are killed, and the record says
+whether density invariance (dens) alone changed what the inverse reads.
