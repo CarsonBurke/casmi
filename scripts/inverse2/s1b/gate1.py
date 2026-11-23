@@ -36,7 +36,8 @@ def info(d: Path, rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def scores(d: Path, rows: pl.DataFrame, perm: bool) -> pl.DataFrame:
-    s = pl.read_parquet(d / f"inverse{'_perm' if perm else ''}.parquet", columns=["qid", "ik14", "xe_mean", "joint_mean"])
+    f = d / f"inverse{'_perm' if perm else ''}.parquet"
+    s = pl.read_parquet(f, columns=["qid", "ik14", "xe_mean", "joint_mean"])
     return rows.join(s.with_columns(pl.col("qid").cast(pl.UInt32)), on=["qid", "ik14"], how="left", maintain_order="left")
 
 
@@ -44,11 +45,12 @@ def z(e: pl.Expr) -> pl.Expr:
     return ((e - e.mean().over("qid")) / e.std().over("qid")).fill_nan(0).fill_null(0)
 
 
-def fusion(d: Path, base: pl.DataFrame, folds: dict) -> pl.DataFrame:
-    """Per query: the fused read's softmax nats and rank 1, and the contrast reads' rank nats (xe, joint)."""
+def fusion(d: Path, base: pl.DataFrame, folds: dict, col: str = "joint_mean") -> pl.DataFrame:
+    """Per query: the fused read's softmax nats and rank 1 (z(kin2) + z(NP_Score) + z(col)), and the contrast reads'
+    rank nats (xe, joint). S1-C's primary fuses xe_mean (its registration); S1-B's fuses joint_mean."""
     t = scores(d, base, False)
     p = scores(d, base, True).select(xe_p="xe_mean", joint_p="joint_mean")
-    t = t.hstack(p).with_columns(fused=z(pl.col("kin2")) + z(pl.col("nps")) + z(pl.col("joint_mean")),
+    t = t.hstack(p).with_columns(fused=z(pl.col("kin2")) + z(pl.col("nps")) + z(pl.col(col)),
                                  xe_contrast=pl.col("xe_mean") - pl.col("xe_p"),
                                  joint_contrast=pl.col("joint_mean") - pl.col("joint_p"))
     out = truth_ranks(t, "fused").select("qid", fused_rank1="rank1").join(
@@ -59,7 +61,7 @@ def fusion(d: Path, base: pl.DataFrame, folds: dict) -> pl.DataFrame:
 
 
 if __name__ == "__main__":
-    out, arms = Path(sys.argv[1]), sys.argv[2:] or ["s1-p", "ctrl", "dens", "cond", "peaks"]
+    out, arms = Path(sys.argv[1]), sys.argv[2:] or ["s1-p", "s1-c", "ctrl", "dens", "cond", "peaks"]
     rows = (pl.read_parquet(NP500 / "rows.parquet", columns=["qid", "ik14", "pool", "is_true"])
             .with_columns(pl.col("qid").cast(pl.UInt32)).filter((pl.col("pool") == "db") | pl.col("is_true")))
     n_spec = pl.read_parquet(NP500 / "queries.parquet").select(
@@ -106,6 +108,13 @@ if __name__ == "__main__":
     report["secondary_contrast"] = {
         f"{a}-{r}:{c}": compare(fu[a], fu[r], c) for c in ("xe_contrast", "joint_contrast")
         for a, r in [("dens", "ctrl"), ("cond", "ctrl"), ("peaks", "ctrl"), ("s1-p", "f844")] if a in fu and r in fu}
+    # S1-C (its pre-registration): the xe_mean fusion paired against S1-P, the joint fusion as secondary
+    if "s1-c" in fu and "s1-p" in fu:
+        xe = {a: fusion(ARMS / a, base, folds, "xe_mean") for a in ("s1-c", "s1-p")}
+        report["s1c"] = {"primary_xe_fusion": compare(xe["s1-c"], xe["s1-p"], "fused_soft") | {
+                             "rank1": float(xe["s1-c"]["fused_rank1"].mean() - xe["s1-p"]["fused_rank1"].mean())},
+                         "joint_fusion": compare(fu["s1-c"], fu["s1-p"], "fused_soft"),
+                         **{c: compare(fu["s1-c"], fu["s1-p"], c) for c in ("xe_contrast", "joint_contrast")}}
     report["n_spectra"] = {k: n_spec.filter(e).height for k, e in band.items()}
     out.write_text(json.dumps(report, indent=1, default=float))
     print(json.dumps(report, indent=1, default=float))
