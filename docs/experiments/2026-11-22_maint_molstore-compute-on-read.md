@@ -81,3 +81,34 @@ before-run's in both runs.
   - The suspect is the grant split in append_store: one compute thread per block when 16 blocks run at once on 4 CPUs.
   - Memory reclaim is the other candidate.
   - Next: rerun both commits back to back at 6G.
+
+**Measured: repeated, both paths on one commit** (2026-11-23, mlq 24131, molstore 80864ab9; bench_reps.py, 5 reps a
+cell after one discarded warm rep, 4 CPUs, 10G cap). The rows and digests are the same as above; all 60 reps' digests
+equal across paths. Stored is the unswapped full store, and computed is the shadow view, pinned to the 450 parts that
+hydrogens.bin.partial covers. The first try (mlq 23742) failed because the view held 3 rows past that file. The
+prediction was registered first: /var/tmp/maint-probe/molstore/pred_reps.txt. Log:
+data/tmp/maint_20261122/molstore/bench_reps_rerun.txt.
+
+Medians in seconds, with each cell's spread ((max - min) / median) in brackets:
+
+| Step | Computed, warm | Stored, warm | Ratio, warm | Computed, cold | Stored, cold | Ratio, cold | Predicted ratio |
+|---|---|---|---|---|---|---|---|
+| pack_store, 64k | 22.46 (0.91) | 15.06 (0.27) | 1.49 | 17.1 (1.83) | 14.47 (0.07) | 1.18 | ~0.6 |
+| append_store, 64k | 8.58 (0.44) | 68.46 (0.10) | 0.13 | 10.2 (1.52) | 83.3 (1.00) | 0.12 | ~0.4 |
+| read, 20k (ms/molecule) | 0.175 (0.15) | 0.047 (0.11) | 3.8 | 0.48 (0.53) | 0.20 (0.45) | 2.4 | 0.9 warm, 0.35 cold |
+
+Ratio is computed over stored.
+
+- Append is the only clear win: 8x, both warm and cold. The stored append is bound by the store's IO; its wall is
+  3x its CPU.
+- Reads and pack lose against the same commit's stored path:
+  - Reads: computed costs 0.175 ms a molecule warm, which is the compute cost. A stored read of these clustered
+    rows is 0.047 ms warm and 0.20 ms cold.
+  - Pack: 1.2-1.5x slower, with noisy computed cells.
+  - The earlier before-run (9c4fa6a1, 0.29 ms warm, 0.80 ms cold) is not a like-for-like control for this commit.
+- My predictions were wrong on direction for pack and reads. I took the stored costs from the 9c4fa6a1 single runs.
+- Against the lead's bar (within 1.5x of stored on pack and reads):
+  - Pack passes narrowly warm (1.49).
+  - Reads fail: 3.8x warm and 2.4x cold.
+  - So the swap's case rests on disk (about 780G apparent) and append, not on read speed.
+- The per-size bench (omni's request, next) tests whether a hybrid that keeps large molecules stored recovers the reads.
