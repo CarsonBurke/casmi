@@ -206,8 +206,8 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
     def compile_(limit):
         return torch.compile(fn, recompile_limit=limit, isolate_recompiles=True, **kw)
 
-    def rid_of(out):
-        return out.dynamo_ctx._isolate_recompiles_id if isinstance(out, torch.nn.Module) else out._isolate_recompiles_id
+    def rid_of(out):  # None for what is not a Dynamo region (a test's stand-in for torch.compile)
+        return getattr(getattr(out, "dynamo_ctx", out), "_isolate_recompiles_id", None)
 
     if key is None:
         return compile_(variants)
@@ -215,6 +215,8 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
         region = next((r for r in _REGIONS.get(key, ()) if not r.users), None)
         if region is None:
             out = compile_(variants)
+            if rid_of(out) is None:
+                return out
             region = _Region(rid_of(out))
             _REGIONS.setdefault(key, []).append(region)
         else:
