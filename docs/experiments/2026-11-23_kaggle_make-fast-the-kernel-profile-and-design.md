@@ -319,3 +319,104 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - It cannot arise unless a database ik14 has several SMILES within one mass window. None do on this cut. The
     hidden set reads the same database, so the exposure there is the same kind: groups of distinct SMILES. Their
     count on the hidden windows is unmeasured.
+
+### 2026-11-23 · X4 as harvested compile caches (e1996f54) · registered before its runs
+
+- **Design: one module, no served-code change.**
+  - A commit run tars its compile caches into the output (`compile-cache/`) after its submission is written:
+    - Inductor's default directory;
+    - Triton's cache;
+    - the frozen F0 trees' private Inductor caches under `TREE/data/cache/torchinductor_*`.
+  - `build_assets.py --compile-cache` stages the harvest as a dataset.
+  - A later run unpacks it into the same roots before any stage, and only under the same runtime: torch version
+    and git sha, CUDA, triton, python tag, machine, and GPU names and capabilities.
+  - Keys hash what is compiled, so an entry that does not apply is only a miss. Nothing raises.
+  - The launcher sets no cache directory. `casmi.one.fread.frozen_cache_dir` and its `package_root` choice therefore
+    see what they saw in v7.
+- **Alternatives set aside:**
+  - Per-site AOT (`aot_compile` and `save_compiled_function` for the inverse, the writer and omni) would also skip
+    Dynamo, but it changes three served trees, each needing its own parity.
+  - Setting `TORCHINDUCTOR_CACHE_DIR` would turn off omni's frozen-cache path.
+  - The writer-only mega-cache archive (`compile_cache.py`) covers one stage, and its 2026-11-20 qualification never
+    hit the serving keys.
+- **No extra T4 run.** The harvest comes from the release's own commit run, and the push after it attaches it.
+  - Local size: 0.45 GB of Inductor cache and 0.32 GB of Triton cache on the 16-molecule e2e (nopopsafe-base).
+- **Review.** A red-team found one high-severity bug: `.tar` names, which Kaggle expands on upload. They are now
+  `.bin`, and build_assets refuses archive extensions. Also fixed: a `find` that could raise when two manifests are
+  attached, skipping a nested root, a merge that no longer follows symlinks, and a disk guard. 157 tests passed.
+- **Predictions:**
+  - **On Kaggle, the run after a harvest:** compile seconds 550 → 80–170. Dynamo tracing and cudagraph capture
+    remain. That takes about 400 s [300, 470] off the wall.
+    - The hidden set's data-dependent shapes outside the commit run's classes miss, and that is the main
+      uncertainty.
+  - **Restore:** under 15 s for about 1 GB.
+  - **Harvest:** under 20 s.
+- **The local check rides on the B+C e2e.**
+  - Run 1, the B+C e2e itself, harvests.
+  - Run 2 runs at the same path, cold, with the harvest attached:
+    - LOADED p = .95;
+    - no new FX graph entries in `$D/inductor/fxgraph` p = .7;
+    - compile seconds on the inverse, writer and omni first calls down 60–85%;
+    - rank parity against run 1 within v7's noise p = .9.
+      - A hit reuses run 1's autotuned configurations, so bit-equality with a cold run is not expected.
+  - Locally `local_e2e.sh` sets `TORCHINDUCTOR_CACHE_DIR`, so the tree roots are not exercised there. Only Kaggle
+    runs them.
+
+### 2026-11-23 · the threaded split fails in Inductor; the candidate goes without it (fast-safe + isomers)
+
+- **The split failed in base e2e 23818** (fast-split, `CASMI_INVERSE_DEVICES=2`, both parts on the one local GPU):
+  - Part 1 scored its 14 batches.
+  - Part 0 failed on its first batch with `AssertionError('load_kernel() must be called before run()')` from
+    Inductor's static Triton launcher (`torch/_inductor/runtime/static_triton_launcher.py:396`).
+  - The fallback rescored unsplit, as designed, so the run went on. The registered "no split failed" (p = .85)
+    missed.
+- **Reading.** Two threads in one process run one compiled function. A Triton kernel object is shared between them,
+  and one thread launched it before the other's lazy `load_kernel` had bound it.
+- **Two T4s are worse, and the local GPU cannot show it.**
+  - Kernels are shared by source across the per-device output modules.
+  - A kernel is device-agnostic only when its compile metadata names no device (`triton_heuristics.py:3051`).
+  - So on two devices a kernel loaded for cuda:0 may be launched on cuda:1.
+  - Possible outcomes:
+    - the same assertion, then the fallback, costing a lost first batch;
+    - a sticky CUDA error, after which the unsplit fallback on cuda:0 fails too, and stage 1 falls back to the
+      prior's level.
+  - The host has one GPU. Only a Kaggle T4×2 run could show which.
+- **Decision.**
+  - The split overlay is not pushed. The candidate is the fast-safe overlay with the isomers store, and the kernel
+    metadata now names it.
+  - 23819 and 23820 (fast-split) are cancelled. Re-queued on fast-safe + isomers, same kernel snapshot ceac9717:
+    - base 23903 (DUMP=1, with rank parity);
+    - risky 23904;
+    - ood-cases 23905.
+  - Predictions are as registered for 23818, 23819 and 23820, without the split's:
+    - base passes p = .85; isomers LOADED before guided p = .9; rank parity p = .95;
+    - base 750–950 s;
+    - risky 24/24 with no fallback p = .9, 1,250–1,500 s.
+  - 23818's own isomers path held: LOADED at 106 s, 23.6 GB in 82 s (287 MB/s locally), before the guided stage
+    at 242 s. The guided seeds read 1,326,898 window structures in 4 s.
+- **The split, redone without threads.** One process per device, each pinned by
+  `CUDA_VISIBLE_DEVICES` to its own GPU, scoring its runs of whole queries into a part file that the parent
+  concatenates in order.
+  - Nothing compiled is shared, and the local forced split (two processes on one GPU) runs the same code as two T4s.
+  - Cost per extra process: a torch import (7 s), a model load and its own compile, which X4's harvested caches
+    also cover.
+  - The parent never touches a GPU before the parts end, so a part's sticky CUDA error cannot reach the unsplit
+    fallback. It counts GPUs through NVML, and if an earlier stage (the GPU forest) left cached blocks, it releases
+    them first.
+  - Any failure stops the rest: a part's nonzero exit, the 3,600 s deadline across all parts, or an exception in
+    the parent while splitting. All parts are then killed and the pool is scored unsplit, as v7 did.
+  - Each part dies with its parent (PR_SET_PDEATHSIG, then a parent-pid check). It gets half the workers and half
+    of Inductor's compile threads.
+  - Scores match the unsplit ones up to the float rounding of each part's batches. They are not bit-equal, so
+    parity is checked on the rank, as for every other change.
+  - The threaded split (57f65a48) is deleted in the same change (f9fa2c74 plus its hardening).
+  - After review, three more cases also fall back: a failure before any part starts (counting the parts, filling
+    the caches), a part outliving its kill, and a scratch cleanup that fails (that one no longer discards a good
+    result).
+    - Each part runs in its own session, killed whole, because its workers do not inherit PR_SET_PDEATHSIG.
+    - A GPU that a part outlived its kill on is skipped for the fallback.
+    - `visible_gpus` returns none for an empty or "-1" `CUDA_VISIBLE_DEVICES`, stops at a duplicate entry, and keeps
+      one GPU when NVML cannot count.
+    - With fewer than two parts, or no GPU, the pool is scored unsplit.
+    - A first test (the any()-over-poll() bug) and a mutant that dropped the session kill both failed under the
+      tests, so the tests detect these faults.
