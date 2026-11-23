@@ -23,6 +23,9 @@ PIN = "CASMI_INVERSE_CATALOGUE_SHA256"
 FP = "fp_morgan3-4096_ap2048_tt1024"
 GRAPH = "molgraph_a9_b3_max128"
 KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
+# Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
+# packed fingerprint in the isomer store (`plan_morgan`).
+MORGAN = "morgan2-2048"
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
 # The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
@@ -163,6 +166,8 @@ def _catalogue_chunk(task):
 
 def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
     """A plan for the same sorted append slots, from catalogue hits and ordinary misses."""
+    if cache.root.name == MORGAN:
+        return plan_morgan(cache, smiles, chunk, workers, root)
     digest = os.environ[PIN]
     _, index, arrays, _ = open_catalogue(root, digest)
     rows = np.full(len(smiles), -1, np.int64)
@@ -185,6 +190,78 @@ def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
             arg, = args
         tasks.append((root, digest, KINDS[cache.root.name], part, compute, arg))
     return _catalogue_chunk, tasks
+
+
+def isomer_store(manifest: dict) -> Path | None:
+    """The packed Morgan store (`generate.guided.ISOMERS`) when it covers this catalogue's database, rows for rows:
+    its meta.json names the database digest the manifest is bound to, and the catalogue holds every database row
+    from the first."""
+    from casmi.generate.guided import ISOMERS
+
+    header = ISOMERS / "meta.json"
+    if not header.is_file() or manifest.get("first_group", 0) != 0 or manifest["rows"] != manifest.get("catalogue_rows"):
+        return None
+    meta = json.loads(header.read_text())
+    if meta.get("fingerprint") != "morgan2-2048 bits" or meta["database"]["sha256"] != manifest["catalogue_sha256"]:
+        return None
+    return ISOMERS
+
+
+@lru_cache(maxsize=2)
+def _isomer_arrays(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    fp = np.load(path / "fp.npy", mmap_mode="r")
+    rows = np.load(path / "db_to_row.npy", mmap_mode="r")
+    if fp.ndim != 2 or fp.shape[1] != 32 or fp.dtype != np.uint64 or rows.dtype != np.int32:
+        raise ValueError(f"invalid packed fingerprints at {path}")
+    return fp, rows
+
+
+def unpack_morgan(fp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(on-bit indices, concatenated, as uint16; per-row counts) of packed rows `fp`: `chem.pack_morgan` inverted, so
+    the records `chem._morgan_bits_chunk` computes (ascending bits; an unparsable drawing's zero row is empty)."""
+    bits = np.unpackbits(np.ascontiguousarray(fp).view(np.uint8), axis=1)
+    _, idx = np.nonzero(bits)
+    return idx.astype(np.uint16), bits.sum(1, dtype=np.int64)
+
+
+def _morgan_chunk(task):
+    path, iso, fallback, arg = task
+    fp, _ = _isomer_arrays(path)
+    hit = np.flatnonzero(iso >= 0)
+    idx, lengths = unpack_morgan(fp[iso[hit]])
+    parts = [(hit, {"idx": idx}, np.cumsum(lengths) - lengths, lengths)]
+    missing = np.flatnonzero(iso < 0)
+    if len(missing):
+        values, lengths = fallback(arg)
+        lengths = lengths["off"]
+        parts.append((missing, values, np.cumsum(lengths) - lengths, lengths))
+    return restore_order(parts, len(iso), ("idx",))
+
+
+def plan_morgan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
+    """`plan` for the Morgan bit cache: catalogue drawings' records unpacked from the isomer store by database row
+    (catalogue row = database row; `isomer_store`); drawings off the catalogue, rows the store dropped, and every
+    drawing when there is no matching store, computed. A mirror's spans do not apply: the store is read whole."""
+    digest = os.environ[PIN]
+    manifest, index, arrays, _ = open_catalogue(root, digest)
+    path = isomer_store(manifest)
+    if path is None:
+        return cache.plan(smiles, chunk, workers)
+    fp, db_to_row = _isomer_arrays(path)
+    iso = np.full(len(smiles), -1, np.int64)
+    for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
+        pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
+        if ((records < 0) | (records >= len(db_to_row))).any():
+            raise ValueError("inverse catalogue row outside the isomer store's database")
+        order = np.argsort(records)  # the row map read in order
+        iso[start + pos[order]] = db_to_row[records[order]]
+    if iso.max(initial=-1) >= len(fp):
+        raise ValueError("isomer store row map outside its fingerprints")
+    tasks = []
+    for start in range(0, len(smiles), chunk):
+        part = iso[start:start + chunk]
+        tasks.append((path, part, cache.compute_chunk, [smiles[start + j] for j in np.flatnonzero(part < 0)]))
+    return _morgan_chunk, tasks
 
 
 def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
