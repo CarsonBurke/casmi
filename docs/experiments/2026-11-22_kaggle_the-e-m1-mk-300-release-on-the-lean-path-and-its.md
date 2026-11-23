@@ -773,3 +773,26 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - ood passes with no fallback: p = .5; the most likely fallback is stage 2's omni guard.
   - All three faults pass and are marked: p = .85.
   - big: peak anon RAM 14 GiB [10, 22]; VRAM at the 13 GiB cap; wall 10 h [7, 14]. P(over Kaggle's 29 GiB) = .1.
+
+### 2026-11-23 · safe v7's base e2e passed (23479, receipt 4d63567c); its ranking matches v7's within v7's own noise
+
+- 16-molecule e2e on `casmi-overlay-s2o-nbl-mk-em1-safe` + `casmi-writer-c2-slotfill-safe`.
+  - Wall 958 s, anon peak 8.2 GiB.
+  - Ledger: `reached` prior, stage1, guided and stage2; `fell_back` empty; 16/16 answered.
+  - Rank parity bit-equal (8,000 rows, 0 queries differ). Receipt 4d63567c.
+  - Note: the run's T4 qualification fails at once, as in every local e2e (the two-GPU check).
+- Against v7's e2e, on `ranked.parquet`, the stage-2 ranking before the writer:
+
+  | pair | rows | score max abs diff | rows that differ | same top 25 | same top 1 |
+  |---|---|---|---|---|---|
+  | v7 vs v7's control (23176) | 253,660/253,660 | .114 | .7% | 9/16 | 16/16 |
+  | v7 vs safe | 253,660/253,660 | .106 | .5% | 13/16 | 16/16 |
+  | v7 vs nopop (for scale) | 253,660/253,660 | 2.77 | 100% | 0/16 | 15/16 |
+
+  Safe sits inside v7's run-to-run noise: the fail-safe changes no ranking when nothing falls back.
+  The final answers agree less: identical 6/16 (control 10/16), top 1 16/16. That gap is the writer's GPU
+  nondeterminism on contested slots, on one control pair.
+- Derived the same way: `casmi-overlay-s2o-nbl-mk-em1-nopop-safe` (nopop's submit.py is byte-identical to v7's).
+  Its receipts are queued after safe v7's stress results.
+- `build_assets --fallback-marker SLUG` stages the probe-only marker dataset (68f05b39). It is staged at
+  `data/kaggle/casmi-fallback-marker`, not uploaded.
