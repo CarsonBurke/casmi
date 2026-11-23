@@ -11,7 +11,9 @@ scores stage 2 is fit on.
 
 Output: OUT/{name}.parquet (qid u32, ik14, <score>_<domain>) and OUT/{name}.json (checkpoint sha, wall), skipped on a
 rerun when present.
-usage: score.py OUT [NAME ...]   (default: s1-p s1-a f844)"""
+With --roster, another roster (qid, ik14, smiles, formula): eval_v2g's 41.5M-row guided pool, which stage 1, ranker_g
+and W1's stage-2 boosters are fit on (`data/eval_v2g/scores/inv_v3_frag.parquet`'s rows, in its order).
+usage: score.py OUT [NAME ...] [--roster PATH]   (default: s1-p s1-a f844 on the shortlist)"""
 import hashlib
 import json
 import sys
@@ -44,11 +46,17 @@ if __name__ == "__main__":
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
 
-    out = Path(sys.argv[1])
-    names = sys.argv[2:] or list(MODELS)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out", type=Path)
+    ap.add_argument("names", nargs="*")
+    ap.add_argument("--roster", type=Path, default=ROSTER)
+    args = ap.parse_args()
+    out, names = args.out, args.names or list(MODELS)
     out.mkdir(parents=True, exist_ok=True)
-    roster = pl.read_parquet(ROSTER)
-    assert roster.height == 1_371_319 and roster["qid"].n_unique() == 2_749
+    roster = pl.read_parquet(args.roster, columns=["qid", "ik14", "smiles", "formula"])
+    assert roster["qid"].n_unique() == 2_749 and roster["qid"].is_sorted()
+    assert args.roster != ROSTER or roster.height == 1_371_319
     queries = read_queries(D / "splits/queries.parquet").filter(
         pl.col("qid").is_in(roster["qid"].unique().implode())).select("qid", "spectra")
     store, device = SpectrumStore(), torch.device("cuda")
