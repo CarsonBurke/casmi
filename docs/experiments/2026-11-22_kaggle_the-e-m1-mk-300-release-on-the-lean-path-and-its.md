@@ -3,7 +3,7 @@ date: 2026-11-22
 line: kaggle
 arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
 status: running
-result: v7 (58747217) passed its commit run and failed the hidden scoring rerun (unhandled error, no score); C cancelled; fix staged (hardened test set, per-stage fallbacks to the best level reached, probe-only marker, stress receipts ood+big); safe-v7 stress runs 23458/23476/23477 running; best public score .510
+result: v7 (58747217) and probe B (58756070) failed the hidden scoring rerun on the writer's Dynamo recompile limit (reproduced, 23557); fixed by a process-wide recompile sum plus reader reuse (risky cut 24/24, base receipt 905d5c2f); safe v7 and safe v7-nopop pushed with stress waived (lead); best public score .510
 topics: release, kaggle-serving, board-probes, domain-token, speed
 parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 ---
@@ -892,7 +892,7 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - Predictions: base passes p = .9; ood p = .75; big writer-only passes p = .85, writer peak RAM under 12 GiB;
     big150 passes p = .8. The peak-RAM fit is linear within ±15%, extrapolating to under 16 GiB at 1,200.
 
-### 2026-11-24 · base receipt on the final writer bundle (23642, receipt 905d5c2f); the receipt's compile notes
+### 2026-11-23 · base receipt on the final writer bundle (23642, receipt 905d5c2f); the receipt's compile notes
 
 - **23642:** 16-molecule e2e on safe v7 with the process-wide-sum writer bundle.
   - 1,065 s; anon peak 8.2 GiB.
@@ -913,3 +913,24 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
     - Such a crash is a writer-stage error, so the w1 fallback catches it, at stage-2's ranking.
     - The restage onto main's `_Budgeted` (5d4e46ae, on main at 41cb7a67) scopes both to the budgeted calls and drops
       the patch.
+
+### 2026-11-23 · safe v7 and safe v7-nopop pushed on the fixed writer, stress waived · registered before the runs
+
+- **Directive (lead casmi-ce, delegated approval):** push now, without waiting for the ood and big receipts. Submit
+  (1) safe v7 and (2) safe v7-nopop, both on the fixed writer bundle. ood and big keep running in parallel.
+- **Bundles:**
+  - writer `casmi-writer-c2-slotfill-safe`: the staged slot_fill writer, with w1.py's fallbacks and the
+    process-wide-sum patch;
+  - overlays `casmi-overlay-s2o-nbl-mk-em1-safe` (base receipt 905d5c2f) and `-nopop-safe` (its base e2e, 23718, has
+    to pass before that push).
+- **The waiver:** `push_arm.sh … --waive-stress "lead: push before ood/big"`. The check names it and prints it in
+  the push log. The risky cut (23613: 24/24, no fallback) is the evidence in hand. Its 24 molecules hold the hidden
+  set's adducts and the longest lists.
+- **Predictions:**
+  - safe v7's scoring rerun completes and scores: p = .85. The residual risk is a hidden-set failure not on the
+    risky cut. Every stage now falls back, so an unhandled error is less likely than a fallback. Score
+    .515 [.500, .532]: the forecast .518 [.503, .535], less about .003 for the chance a stage falls back on the
+    hidden set.
+  - safe v7-nopop completes: p = .85, the same code. nopop − v7 −.04 [−.10, +.01], unchanged from the registered
+    board prediction.
+  - Both runs take 3.5–4.2 T4-h (v7 took 3.91 h; the fixed reader reuse saves passes but compiles nothing new).
