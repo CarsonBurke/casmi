@@ -77,12 +77,9 @@ def build(out, dynamo, bucket, package_root=None):
     from torch._inductor import config
 
     from casmi import f0_runtime
-    from casmi.one.ftrain import cap_compile_pool
-
     run = native.RUN
     if native.file_sha(run / "last.pt") != f0_runtime.F0_SHA256:
         raise ValueError("checkpoint does not match the frozen f0 binding")
-    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     if dynamo:
