@@ -575,7 +575,14 @@ class CSRCache(KeyedStore):
                 todo = missing(want, found["smiles"])
                 if todo:
                     n = len(self)
-                    self._append(todo, n, workers, chunk, commit_rows)
+                    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
+                    if source and self.root.name == "morgan2-2048":  # the stores featurise makes copy theirs there
+                        from casmi.inverse.catalogue import plan_morgan
+
+                        workers = min(workers, 8)
+                        self._append(todo, n, workers, chunk, commit_rows, *plan_morgan(self, todo, chunk, Path(source)))
+                    else:
+                        self._append(todo, n, workers, chunk, commit_rows)
                     found = pl.concat([found, pl.DataFrame({"smiles": todo, "row": np.arange(n, n + len(todo))},
                                                            schema=found.schema)])
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]

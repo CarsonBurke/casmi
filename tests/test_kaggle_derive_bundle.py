@@ -35,3 +35,36 @@ def test_a_source_mounted_read_only_derives_and_only_the_named_file_changes(tmp_
     assert files["src/casmi/cuda_graph.py"]["sha256"] == derive_bundle.digest(fix)
     assert json.loads((out / "dataset-metadata.json").read_text())["id"] == "marvintmb/casmi-writer-x-nr"
     assert os.access(out / "src/casmi/serve.py", os.W_OK)
+
+
+def _overlay_and_catalogue(tmp_path: Path, built_from: str) -> tuple[Path, Path]:
+    source = tmp_path / "data/kaggle/casmi-overlay-x"
+    derive_bundle.publish(source, lambda staging: [
+        (staging / "src/casmi").mkdir(parents=True), (staging / "src/casmi/submit.py").write_text("old\n"),
+        (staging / "casmi-overlay.json").write_text("{}\n")])
+    assets = tmp_path / "data/kaggle/assets"
+    assets.mkdir(parents=True)
+    (assets / "casmi-release.json").write_text(json.dumps({"files": {derive_bundle.DB: {"sha256": "a5" * 32}}}))
+    catalogue = tmp_path / "catalogue"
+    catalogue.mkdir()
+    (catalogue / derive_bundle.CATALOGUE_MANIFEST).write_text(json.dumps({"catalogue_sha256": built_from}))
+    return source, catalogue
+
+
+def test_an_overlay_is_pinned_to_an_inverse_catalogue_of_the_database_it_serves(tmp_path):
+    source, catalogue = _overlay_and_catalogue(tmp_path, "a5" * 32)
+    out = derive_bundle.derive(source, "casmi-overlay-x-cat", {}, tmp_path / "data", catalogue)
+    header = json.loads((out / "casmi-overlay.json").read_text())
+    assert header["inverse_catalogue_sha256"] == derive_bundle.digest(catalogue / derive_bundle.CATALOGUE_MANIFEST)
+    assert header["derived"]["inverse_catalogue_sha256"] == header["inverse_catalogue_sha256"]
+
+
+def test_an_inverse_catalogue_of_another_database_is_refused(tmp_path):
+    source, catalogue = _overlay_and_catalogue(tmp_path, "b6" * 32)
+    try:
+        derive_bundle.derive(source, "casmi-overlay-x-cat", {}, tmp_path / "data", catalogue)
+    except SystemExit as error:
+        assert "built from database b6b6b6b6" in str(error)
+    else:
+        raise AssertionError("a catalogue of another database must be refused")
+    assert not (tmp_path / "data/kaggle/casmi-overlay-x-cat").exists()

@@ -61,6 +61,9 @@ packed Morgan fingerprints of the database's structures that the guided seeds re
 tree's `data/e2s/isomers` in one sequential stream, hashed in the same read, in a thread beside the stages before
 the guided one (`ISOMERS`), and logged loudly either way: the frozen reader falls back to computing in silence when
 the store is absent or the mounted database is not the one it was built from.
+A commit run leaves its compile caches in the output (`compile-cache/`, `harvest_compile_caches`); staged as a dataset
+(`casmi-compile-cache.json`; `kaggle/build_assets.py --compile-cache`) and attached, they are restored before any
+stage under the same runtime (`restore_compile_caches`), so the compiles they hold are read, not built.
 An optional casmi-writer-compiler.json dataset restores a matching archive.
 A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
@@ -115,7 +118,7 @@ SCHEMA = {"molecule_id": "str", "spectrum_id": "str", "ms2_mzs": "list", "ms2_no
           "collision_energy_orig_units": "str"}
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
-import ctypes, importlib.metadata, json, sys, time
+import ctypes, importlib.metadata, json, platform, sys, time
 
 
 def driver_version():  # the CUDA version the driver supports, by the driver API's own call (13000 for 13.0)
@@ -127,12 +130,20 @@ start = time.monotonic()
 import torch
 seconds = time.monotonic() - start
 devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
+try:  # where this torch's compilers keep their caches when the environment names none (`compile_roots`)
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+    from triton import knobs
+    caches = {"inductor": default_cache_dir(), "triton": str(knobs.cache.dir)}
+except Exception as error:  # an older runtime: the run goes on, with no compile caches restored or harvested
+    caches = {"error": f"{type(error).__name__}: {error}"}
 print(json.dumps({
     "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
     "torch": torch.__version__, "torch_file": torch.__file__,
     "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
     "driver": driver_version() if devices else None,
-    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
+    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices],
+    "torch_git": torch.version.git_version, "python": sys.implementation.cache_tag, "machine": platform.machine(),
+    "caches": caches}))
 """
 
 
@@ -551,13 +562,13 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
     return thread
 
 
-def install_runtime() -> None:
+def install_runtime() -> dict:
     """The torch the release serves under: the runtime dataset's (`RUNTIME`), over the image's. A runtime staged as a
     site directory (`site`: a tar of its packages installed, bytecode compiled) is unpacked under the tree and put
     first on every interpreter's path (`SITE_PTH`); one staged as wheels (`wheels`) is pip-installed, which took 223 s
     of v7's run. Its version, CUDA, kernels and the devices are logged; the run fails if the runtime is not attached,
     if an installed package or the torch a fresh interpreter imports is not the runtime's pin, or if no device has
-    kernels in this torch."""
+    kernels in this torch. Returns the fresh interpreter's report (`RUNTIME_REPORT`)."""
     manifest = find(RUNTIME)
     runtime = json.loads(manifest.read_text())
     pinned = runtime["packages"]
@@ -591,6 +602,144 @@ def install_runtime() -> None:
         if f"sm_{major}{minor}" not in report["arch"] and not any(p <= 10 * major + minor for p in ptx):
             raise ValueError(f"torch {report['torch']} has no kernels for {device['name']} "
                              f"(sm_{major}{minor}; built for {report['arch']})")
+    return report
+
+
+# Compile caches: what a commit run's compilers wrote (Inductor's FX graph and AOTAutograd entries with their bundled
+# Triton kernels, Triton's own JIT cache, the frozen F0 trees' private Inductor cache under the tree) is tarred into
+# the output after its submission is written (`harvest_compile_caches`); `kaggle/build_assets.py --compile-cache`
+# stages that output as a dataset, and a later run that attaches it restores it before any stage
+# (`restore_compile_caches`), so a compile whose key it holds is read instead of built. Every key is a hash of what
+# is compiled (graph, input metadata, configuration, compiler and device), so an entry that does not apply is never
+# read, only a miss that compiles as a cold run does. Restored only under the runtime it was built under
+# (`compile_binding`). Neither raises: a cache only saves time.
+COMPILE_CACHE = "casmi-compile-cache.json"  # the harvest's manifest, beside its tars, in the output and the dataset
+COMPILE_OUT = "compile-cache"  # the harvest's directory under the output
+COMPILE_CAP = 8 << 30  # bytes the harvest writes at most; a commit run's caches were about 0.8 GB locally (22943)
+TREE_CACHES = "data/cache/torchinductor_*"  # the frozen F0 trees' own Inductor caches (`casmi.one.fread.frozen_cache_dir`)
+
+
+def compile_binding(report: dict) -> dict:
+    """What a compile cache is valid under: the compilers, the interpreter, the machine and the devices."""
+    return {"torch": report["torch"], "torch_git": report.get("torch_git"), "cuda": report["cuda"],
+            "triton": report["packages"].get("triton"), "python": report.get("python"),
+            "machine": report.get("machine"), "devices": report["devices"]}
+
+
+def compile_roots(report: dict, tree: Path) -> dict[str, Path]:
+    """The compile caches this run's stages write, by name: Inductor's and Triton's (the environment's, else the
+    runtime's defaults) and each frozen tree's own (`TREE_CACHES`). A root inside another is the other's."""
+    caches = report.get("caches", {})
+    if "error" in caches:
+        raise ValueError(f"the runtime does not say where its compilers cache ({caches['error']})")
+    roots = {"inductor": Path(os.environ.get("TORCHINDUCTOR_CACHE_DIR") or caches["inductor"]),
+             "triton": Path(os.environ.get("TRITON_CACHE_DIR") or caches["triton"])}
+    roots |= {f"tree/{p.name}": p for p in sorted(tree.glob(TREE_CACHES))}
+    unique = {}
+    for name, path in roots.items():
+        if path not in unique.values():
+            unique[name] = path
+    return {n: p for n, p in unique.items() if not any(o != p and p.is_relative_to(o) for o in unique.values())}
+
+
+def harvest_compile_caches(report: dict | None, tree: Path, out: Path) -> None:
+    """Tar each compile cache root (`compile_roots`) into `out` (`COMPILE_OUT`), each hashed as it is written, with
+    the manifest (`COMPILE_CACHE`) naming them, the runtime they were built under and the run's kernel last."""
+    try:
+        if report is None:
+            raise ValueError("no runtime report")
+        roots = compile_roots(report, tree)
+        t0, total, written = time.monotonic(), 0, {}
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        for i, (name, root) in enumerate(roots.items()):
+            if not root.is_dir():
+                continue
+            archive = out / f"{i}.bin"  # not an archive's extension: Kaggle expands those on upload
+            digest, size = hashlib.sha256(), 0
+            with archive.open("wb") as sink, subprocess.Popen(
+                    ["tar", "-c", "-f", "-", "--exclude=*.lock", "-C", str(root), "."], stdout=subprocess.PIPE) as tar:
+                while chunk := tar.stdout.read(1 << 24):
+                    size += len(chunk)
+                    if total + size > COMPILE_CAP:
+                        tar.kill()
+                        raise ValueError(f"over {COMPILE_CAP / 2**30:.0f} GiB at {name}")
+                    digest.update(chunk)
+                    sink.write(chunk)
+                if code := tar.wait():
+                    raise ValueError(f"tar exited {code} on {name}")
+            total += size
+            written[name] = {"archive": archive.name, "path": str(root), "bytes": size, "sha256": digest.hexdigest()}
+        (out / COMPILE_CACHE).write_text(json.dumps(
+            {"binding": compile_binding(report), "roots": written,
+             "kernel": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}, indent=1) + "\n")
+        sizes = ", ".join(f"{n} {r['bytes'] / 1e6:.0f} MB" for n, r in written.items())
+        stamp(f"compile caches harvested: {total / 1e6:.0f} MB in {time.monotonic() - t0:.0f} s into {out} ({sizes})")
+    except Exception as error:  # noqa: BLE001 - the submission is written; a harvest only saves a later run time
+        shutil.rmtree(out, ignore_errors=True)
+        stamp(f"compile caches NOT HARVESTED ({type(error).__name__}: {error})")
+
+
+def merge(source: Path, destination: Path) -> None:
+    """`source`'s files moved into `destination`, whole subtrees by one rename where `destination` lacks them; a
+    file `destination` already holds is kept (a cache's names are its contents' keys)."""
+    for entry in source.iterdir():
+        target = destination / entry.name
+        if not target.exists() and not target.is_symlink():
+            entry.rename(target)
+        elif entry.is_dir() and not entry.is_symlink() and target.is_dir() and not target.is_symlink():
+            merge(entry, target)
+
+
+def restore_compile_caches(report: dict | None, tree: Path) -> None:
+    """An attached harvest (`COMPILE_CACHE`) unpacked into this run's compile cache roots, each root's tar into a
+    staging directory beside it first (a tar whose digest differs leaves nothing), if it was built under this
+    run's runtime (`compile_binding`); logged loudly whichever way it goes."""
+    staging = None
+    try:
+        if (manifest := find(COMPILE_CACHE, required=False)) is None:
+            stamp("compile caches: not attached; every compile is built (as v7)")
+            return
+        if report is None:
+            raise ValueError("no runtime report")
+        header = json.loads(manifest.read_text())
+        binding = compile_binding(report)
+        if header["binding"] != binding:
+            differs = {k: (header["binding"].get(k), v) for k, v in binding.items() if header["binding"].get(k) != v}
+            stamp(f"compile caches IGNORED: built under another runtime {differs} (harvested, now); every compile "
+                  "is built (as v7)")
+            return
+        root = manifest.parent
+        verify(root, "compile caches", streamed=frozenset(r["archive"] for r in header["roots"].values()))
+        roots = compile_roots(report, tree)
+        need = sum(entry["bytes"] for entry in header["roots"].values())
+        if (free := shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free) < need + (16 << 30):
+            stamp(f"compile caches NOT RESTORED: {free / 2**30:.0f} GiB free for {need / 2**30:.1f} GiB; every "
+                  "compile is built (as v7)")
+            return
+        t0, total, skipped = time.monotonic(), 0, []
+        for name, entry in header["roots"].items():
+            if name.startswith("tree/"):  # made by a stage, so not there yet
+                destination = tree / "data/cache" / name.removeprefix("tree/")
+            elif (destination := roots.get(name)) is None:  # this run caches it inside another root
+                skipped.append(name)
+                continue
+            staging = destination.with_name(f".{destination.name}.restoring")
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.parent.mkdir(parents=True, exist_ok=True)
+            unpack(root / entry["archive"], entry["sha256"], staging)
+            destination.mkdir(parents=True, exist_ok=True)
+            merge(staging, destination)
+            shutil.rmtree(staging)
+            staging = None
+            total += entry["bytes"]
+        stamp(f"compile caches LOADED: {total / 1e6:.0f} MB in {time.monotonic() - t0:.0f} s "
+              f"({', '.join(n for n in header['roots'] if n not in skipped)}; no root here for {skipped}), harvested "
+              f"by kernel {header['kernel'][:8]}; a compile whose key they hold is read, not built")
+    except Exception as error:  # noqa: BLE001 - a cache only saves time; the run compiles what it lacks
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        stamp(f"compile caches FAILED ({type(error).__name__}: {error}); what they did not restore is built")
 
 
 def reported(value: object, key: str):
@@ -684,7 +833,7 @@ def main() -> None:
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
-    install_runtime()
+    runtime = install_runtime()
 
     # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
     shutil.copytree(overlay / "src", TREE / "src")
@@ -697,6 +846,7 @@ def main() -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
+    restore_compile_caches(runtime, TREE)
     w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
     # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
@@ -772,6 +922,8 @@ def main() -> None:
     stamp(f"submission written: {json.dumps(report)}")
     if (report_file := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only
         stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report_file.read_text()), 'spectra_unknown_adduct'))}")
+    if not rerun:  # a commit run's output is kept; the rerun's is not
+        harvest_compile_caches(runtime, TREE, WORK / COMPILE_OUT)
     qualify(rerun)
     if report["fell_back"] and not rerun:
         raise SystemExit(f"a commit run fell back ({report['fell_back']}): its submission is not the release's")
