@@ -443,6 +443,8 @@ def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
         t.start()
     for t in threads:
         t.join(timeout=60)
-    assert not errors and not any(t.is_alive() for t in threads)
+    assert not any(t.is_alive() for t in threads)
+    if errors:
+        raise errors[0]
     for g in got:
         assert_same_scores(g, want)
