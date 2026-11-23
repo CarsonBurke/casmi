@@ -3,7 +3,7 @@ date: 2026-11-22
 line: omni-scale
 arm: np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from
 status: completed
-result: np500's far-scaffold misses are its public-library population (47% vs e180-held timsTOF 7%) and track fragmentation regime and size, not NP-likeness; on NP spectra omni's physics ll barely separates the truth from its top rival (W1 np |d_ll| .07-.09) and R decides; ≤3-cut fragments explain truth and rival equally (identifiable-unused .02-.09, falsified low); unexplained intensity is near chance on the precursor lattice at 10 ppm (+.05 W1); the forced-qtof gain runs through R while ll falls, so a likelihood-fitted self-calibration would miss it
+result: np500's far-scaffold misses are its public-library population (47% vs e180-held timsTOF 7%) and track fragmentation regime and size, not NP-likeness; on NP spectra omni's physics ll barely separates the truth from its top rival (W1 np |d_ll| .07-.09) and R decides; ≤3-cut fragments explain truth and rival equally (identifiable-unused .02-.09, falsified low); unexplained intensity is near chance on the precursor lattice at 10 ppm (+.05 W1); the forced-qtof gain runs through R while ll falls, so a likelihood-fitted self-calibration would miss it; follow-up: ll's flatness follows the NP molecule population at matched peak count and floor, in every library (no preprocessing fault), and the heavy ≤ 22 misses are skeletal same-formula isomers (positional .00) that R ranks wrongly with confidence
 topics: omni, np-chemistry, forward-model, instrument-shift, dev-panels
 parent: 2026-11-22_omni-scale_forced-domain-w1-read-qtof-token-on-np.md
 code: none (CPU scripts in scratch)
