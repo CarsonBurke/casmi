@@ -563,3 +563,65 @@ The checks instead, with their tolerances fixed now:
   --runner 5f5b9d81`). B, C and v7's dataset keep the old runner.
 - **Checks:** the file parses. It was not run on SM75 hardware, since this host has no T4. The next Kaggle run is
   the first test.
+
+### 2026-11-22 · probe C's fix (a), and the next probe, v7-nopop · registered before the fits and the e2e
+
+**C's fix (a).** npft's checkpoint config has `init=''` alongside `warm_lr_mult` and `init_omni`. Omni's serving
+tree (94d89b8e) and main both reject it. The fix is a copy (`data/tmp/kaggle_20261122/npft_ckpt/ema_1500.pt`,
+`patch.py`) with `config.init` set to `init_omni` (omni-kin2 ema_2822) and every other field asserted equal.
+C's overlay was restaged with it (23334).
+- **Parity (23343, `npft_parity/`):** 26,074 rows, 64 queries, fp16. Side A, 94d89b8e on the patched copy (what C
+  serves), against side B, npchem 55f0ba48 (the tree npft was trained and read with) on the original:
+  - not bit-equal: score max |Δ| .030 against a mean |score| of 4.2, ll .007, r_cell .029;
+  - r_list and prior are bit-equal;
+  - top-1 is the same on 64/64 queries;
+  - per-query Spearman: median .999997, minimum .99998;
+  - 9.5% of rows change rank.
+  Side C (npchem on the patched copy) can't run: npchem rejects `init` together with `init_omni`, by design.
+- **Noise floor (23347):** B rerun as B2, the same tree and checkpoint. Prediction: B2 differs from B by about as
+  much as A does (fp16 nondeterminism on this GPU, as in 23098). If B2 is bit-equal to B, A−B is a code difference
+  and C does not ship until it is explained.
+- **e2e (23344):** the cold 16-molecule e2e of the restaged C overlay. Its receipt gates the push.
+- **Slot (lead):** S1-P's stage-2 read is negative (inverse2, `2026-11-22_inverse2_s1-p-through-stage-2...`), so C
+  takes the slot once 23347 and 23344 pass. v7-nopop waits for the quota reset.
+
+**v7-nopop (lead casmi-ce).** v7 exactly, with its stage-2 booster set replaced by e-m1 refit without the popularity
+and catalogue features. Paired with v7, it prices what those features are worth on the board, where dev can't: dev's
+NP truths come from the same catalogues (np/C2 provenance-only AUC .909). The lead narrowed inverse2's cut-1 set
+(45 features) before any fit: dropping mass error and list shape would read their loss as popularity's.
+- **Dropped, 28 of 184** (`lab.py` DROPS "nopop", branch `kaggle-v7-noprov` 31ad5b37 on omni-full f209e198):
+  - log_pc_literature, log_pc_patents, log_pc_synonyms, log_pc_n_cids;
+  - log_coconut_organisms, log_lotus_organisms;
+  - in_pubchem, in_coconut, in_lotus;
+  - prior_gap, prior_pct, prior_fgap, prior_fmax_gap, prior_fmean;
+  - formula_literature (PubChem literature summed per formula), formula_np (catalogue members per formula);
+  - log_seed_organisms, log_seed_literature, log_guided_seed_literature, seed_np_likeness (the generation seed's
+    catalogue annotations);
+  - np_likeness, pathway_0..6: COCONUT's annotations, null for a non-member (`rank.NP_DB`), so they encode
+    membership. These four groups are my reading of "anything else derived from citation or catalogue counts".
+- **Kept from cut 1's 45:** ppm, abs_ppm, query_mass, n_cands, n_formulas, spec_n, formula_share, formula_isomers,
+  formula_library, in_library, generated, guided, guided_kind, edit_kind, n_routes, guided_routes, guided_sim. Some
+  of these still carry membership: generation seeds are members only, and 76% of member truths are generated against
+  4.5% of non-members (`rank.NP_DB`). The probe prices the popularity and catalogue features given that generation
+  still sees them, not catalogue information as a whole.
+- **Build:**
+  - release fit `lab.py fit e-m1-nopop-r300:mk --release` (23354), on the same release prep, recipe and 300 rounds
+    as v7's e-m1:mk@300;
+  - control 23352 (`e-m1-r300:mk --release` in the same tree) must reproduce v7's shipped fold boosters
+    (`data/models/ranker_s2o_nbl_mk_em1_r300`) tree for tree, so the pair differs only in the 28 features;
+  - a dev fit (23355) for the dev read against e-m1:mk@300;
+  - `ship @300 --release`, an overlay staged as v7's from v7's tree, then a local e2e plus rank parity and the
+    receipt before any push.
+- **Predictions** (nopop minus v7, e-m1:mk@300, +2q, family bootstrap). Cut 1's dev read was boardw −.146 and np/C2
+  .943 → .749, with list shape, mass error and generation dropped too. Generation and in_library still carry part of
+  membership here.
+  - Dev: boardw −.06 [−.11, −.02]; np/C2 −.05 [−.12, −.01]; pub/C2 −.04 [−.08, −.01]; e180/C2 −.01 [−.03, +.01].
+  - Control: tree-for-tree equal to v7's shipped boosters (p ≈ .9; `_e-m1-rerun300` matched e-m1@300 on every row).
+  - Board: −.04 [−.10, +.01]. On deliberate degradations the dev-to-board slope is ~.7 (model.md §0.2: all-13 .78,
+    with probes .68). The board's members-first evidence (NP members last .010; PubChem-only last −.058 against W1)
+    says catalogue information matters there. Generation still carrying membership shrinks the loss.
+- **Reading:**
+  - board delta at or above −.01: popularity and catalogue features are worth nothing on the board beyond what
+    generation carries, and dev's loss is a catalogue artefact;
+  - near −.04 × (dev delta / −.06): the board rewards them as dev does, at the usual slope;
+  - below −.10: the board leans on them harder than dev.
