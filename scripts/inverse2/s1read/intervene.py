@@ -97,6 +97,20 @@ def shifts(lab: pl.DataFrame, cls: pl.DataFrame, orig: pl.DataFrame, alt: pl.Dat
         ci = np.quantile(s[pick].sum(1) / n[pick].sum(1), [.05, .95])
         out[f"{scope}:{c}"] = {"rows": int(n.sum()), "queries": len(q), "shift": round(float(s.sum() / n.sum()), 3),
                                "ci90": [round(float(v), 3) for v in ci]}
+    # what decides a shortcut: a class's shift relative to its own query's truth (an intervention that removes real
+    # information moves the truths too). Per query, class mean shift minus truth shift, over queries with both
+    for (scope,), g in f.group_by("scope", maintain_order=True):
+        per = g.group_by("qid", "cls").agg(s=pl.col("shift").mean()).pivot("cls", index="qid", values="s")
+        for c in ("np_member", "e180_train", "bulk"):
+            if c not in per.columns:
+                continue
+            d = per.filter(pl.col(c).is_not_null() & pl.col("truth").is_not_null()).select(pl.col(c) - pl.col("truth"))
+            d = d.to_series().to_numpy()
+            if not len(d):
+                continue
+            ci = np.quantile(d[rng.integers(len(d), size=(arm_read.BOOT, len(d)))].mean(1), [.05, .95])
+            out[f"{scope}:{c}_minus_truth"] = {"queries": len(d), "shift": round(float(d.mean()), 3),
+                                               "ci90": [round(float(v), 3) for v in ci]}
     return out
 
 

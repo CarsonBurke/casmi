@@ -143,3 +143,6 @@ Cost and make-fast:
   - Not run: the reverse arm on public QTOF spectra (not in these scopes), and the 76 bags.
 - Predictions in force (the revised record): |NP-member rival shift| under both interventions, S1-A .05-.15, S1-P .10-.25. New, before any read: under each intervention S1-P's NP-member rivals move up (the sign of the qtof token's +.206) and its e180-train rivals move down. Point predictions: S1-P NP-member +.15, e180-train -.30; S1-A +.08 and -.15.
 - Cost: 4 scorings of 3.19M rows, about 35 GPU-min. Submitted after 23232 has written S1-A's and S1-P's original scores.
+- Lead's framing, kept as the reading rule (before any read):
+  - Intervention (a) also takes real CE information from the truths, so a drop in RR alone doesn't show a shortcut. What decides is a class's shift relative to its own query's truth. Per query, the NP-member (and e180-train, and bulk) rivals' mean shift minus the truth's shift, averaged over queries that have both, with a 90% interval over queries. It is reported as `{scope}:{class}_minus_truth`.
+  - (a) and (b) are reported separately. If they move the NP-member rivals in opposite directions, CE set and peak density are separate routes, and the read says which one carries the prior.
