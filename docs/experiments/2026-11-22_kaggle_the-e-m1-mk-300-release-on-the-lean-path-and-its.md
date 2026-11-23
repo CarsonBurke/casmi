@@ -625,3 +625,21 @@ NP truths come from the same catalogues (np/C2 provenance-only AUC .909). The le
     generation carries, and dev's loss is a catalogue artefact;
   - near −.04 × (dev delta / −.06): the board rewards them as dev does, at the usual slope;
   - below −.10: the board leans on them harder than dev.
+
+### 2026-11-22 · C's parity noise floor (23347): mostly fp16 noise, plus a small zero-mean code-path term
+
+B2 is a rerun of side B (npchem 55f0ba48, the original ema_1500), with the same tree, inputs and fp16.
+
+| pair | bit-equal | score max \|Δ\| | score mean \|Δ\| | rows whose rank moves |
+|---|---|---|---|---|
+| B2 vs B (floor) | no | .025 | .0012 | 7.0% |
+| A vs B | no | .030 | .0017 | 9.5% |
+| A vs B2 | no | .032 | .0015 | 8.9% |
+
+- **Decomposition:** A − mean(B, B2) has mean −4e-5 and sd .0024. A pure fp16 draw predicts .0018. corr(A−B, A−B2)
+  is .67, where pure noise predicts .50.
+- **Reading:** a zero-mean extra term of about .0015 sd on top of the run-to-run noise. That fits the two trees'
+  fp16 kernels differing (94d89b8e against 55f0ba48). The weights are asserted equal, and the patch touches only
+  `config.init`. Top-1 is the same on 64/64.
+- **Verdict:** a pass. The prediction (pure noise) was nearly right: the noise dominates, but it isn't all of it.
+  C's dev read (enveda-s1 +.028 ± .016) was made on npchem's tree, and this term is two orders below it.
