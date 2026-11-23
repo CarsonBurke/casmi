@@ -250,3 +250,59 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - anon peak 8–9.5 GiB.
   - A fallback, if one comes, is most likely on a null or huge precursor mass, or an out-of-vocabulary adduct, at
     stage 2 or the writer.
+
+### 2026-11-23 · step 3 inverse across both T4s, step 1 part A (guided seeds' catalogue), part B wiring; the combined candidate's e2e trio · registered before the runs
+
+- **Inverse across both T4s (57f65a48).**
+  - What it does: `casmi.submit.scored_on_devices` splits stage 1's pool, and the guided rows, into runs of whole
+    queries of about equal cost: candidates × (1 + the query's spectra). One thread per GPU runs its own copy of
+    the model, with half the loader workers.
+  - The molecule caches are filled first in the caller's thread, so the threads only read them (`rows()` appends
+    under a lock).
+  - Fallbacks: a failed split is rescored unsplit on cuda:0. Pools under 65,536 rows, or a single GPU, take the old
+    path.
+  - Each device compiles once. Dynamo's cache entries per code object come to five at most: pool ×2, guided ×2,
+    peaks ×1.
+  - Expected: v7's 694 blocks, about 1,170 s and GPU-bound, run in about 600 s. That saves about 500 s, less the
+    second compile (about 50 s).
+  - Bundle: `casmi-overlay-s2o-nbl-mk-em1-fast-split`, derived from fast-safe; only `src/casmi/submit.py` and the
+    header differ.
+  - Unit-tested: parts in order, a failure falls back, small pools and one GPU stay unsplit.
+  - Locally `CASMI_INVERSE_DEVICES=2` forces two parts onto the one GPU, which exercises the threads.
+- **Part A (f3c71937).**
+  - Staging: `build_assets.py --isomers casmi-isomers-morgan2` stages maint's store, bound to the assets' database
+    a5ae36bc. The digests equal maint's manifest.
+  - The kernel copies the 23.6 GB to `tree/data/e2s/isomers` in one sequential stream, hashed as it is read, in a
+    thread started after the inverse catalogue's mirror ends.
+  - It drops the page cache behind the copy. It logs LOADED, IGNORED (database hash differs: maint's flag 2) or
+    FAILED, and never raises.
+- **Part B wiring (ea8c3f05 merges maint c09b1c16).**
+  - When the overlay pins an inverse catalogue, the kernel mirrors the test's spans at 20 ppm of each molecule's
+    median neutral mass. The spans come from the database's mono, by row group, and `catalogue.mirror` reads them
+    on 8 threads.
+  - This runs in a subprocess under the tree's source, from the start of the pipeline's try block.
+  - The pipeline's env names the mirror only once the mirror has returned; w1.py waits for it.
+  - A failed mirror leaves no catalogue: the records are computed. No served overlay pins a catalogue yet, so this
+    is unit-tested only, until maint's dataset exists.
+- **Flag 3 (first() alignment), 23784, queued.**
+  - On the e2e cut's guided windows (20 ppm), at 4 and 16 DuckDB threads, it compares the SMILES at
+    first(file_row_number) with first(smiles), and counts the Morgan bits that differ.
+  - Prediction: 0 bits differ, p = .8. Both aggregates fold the same rows in the same order per group.
+- **Replaced 23761, 23762 and 23787.** They were queued and not started, and `local_e2e.sh` runs the worktree's
+  kernel at start, so they would have run the new kernel without the catalogue. The new runs pin a kernel snapshot.
+  - **Bundle:**
+    - kernel f3c71937+;
+    - overlay fast-split;
+    - assets;
+    - writer safe-nr;
+    - torch-site;
+    - casmi-isomers-morgan2.
+  - **Base e2e (DUMP=1, `CASMI_INVERSE_DEVICES=2`):**
+    - passes p = .8;
+    - isomers LOADED before the guided stage p = .9;
+    - no "split failed" p = .85;
+    - rank parity of the stage-2 dump p = .95;
+    - identical answers against v7safe2-base 8–13/16 (its noise), top-1 15–16/16;
+    - 780–1,000 s; anon peak 8–9.5 GiB.
+  - **Risky cut (forced split):** 24/24 with no fallback p = .85; 1,250–1,500 s.
+  - **ood edge cases (natural, unsplit):** as registered for 23787.

@@ -414,13 +414,95 @@ def copy_hashed(src: Path, dst: Path) -> str:
     return digest.hexdigest()
 
 
-def mount_isomers(tree: Path) -> threading.Thread | None:
+# The inverse catalogue's local mirror (`start_mirror`): its spans are the database rows within MIRROR_PPM of a query's
+# neutral mass (the pool's window is the frozen pipeline's 10 ppm; a hit outside them is computed, never wrong),
+# read in MIRROR_THREADS concurrent requests (`casmi.inverse.catalogue.mirror`).
+MIRROR_PPM = 20
+MIRROR_THREADS = 8
+MIRROR = r"""
+import json, sys
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pyarrow.parquet as pq
+
+from casmi.chem import parse_adduct
+from casmi.inverse.catalogue import mirror
+
+source, dest, pin, test, db, ppm, threads = sys.argv[1:]
+w = float(ppm) * 1e-6
+
+
+def neutral(adduct, mz):
+    try:
+        return parse_adduct(adduct).neutral_mass(mz) if adduct and mz is not None else None
+    except Exception:  # a test row the frozen pipeline drops (`harden`) needs no span
+        return None
+
+
+t = pl.read_parquet(test, columns=["molecule_id", "adduct", "precursor_mz"])
+t = t.with_columns(pl.Series("neutral", [neutral(a, m) for a, m in t.select("adduct", "precursor_mz").iter_rows()],
+                             dtype=pl.Float64))
+m = t.drop_nulls("neutral").group_by("molecule_id").agg(pl.col("neutral").median())["neutral"].to_numpy()
+pf = pq.ParquetFile(db)
+lo, hi, base = [], [], 0
+for g in range(pf.num_row_groups):
+    mono = pf.read_row_group(g, columns=["mono"]).column(0).to_numpy()
+    a, b = np.searchsorted(mono, m * (1 - w)), np.searchsorted(mono, m * (1 + w), "right")
+    lo.append(a[b > a] + base)
+    hi.append(b[b > a] + base)
+    base += len(mono)
+a, b = np.concatenate(lo).astype(np.int64), np.concatenate(hi).astype(np.int64)
+order = np.argsort(a, kind="stable")
+a, b = a[order], b[order]
+new = np.r_[True, a[1:] > np.maximum.accumulate(b)[:-1]] if len(a) else np.zeros(0, bool)
+spans = np.stack([a[new], np.maximum.reduceat(b, np.flatnonzero(new))], 1) if len(a) else np.zeros((0, 2), np.int64)
+tally = mirror(Path(source), Path(dest), pin, spans, threads=int(threads))
+print(json.dumps({"queries": len(m), **tally}))
+"""
+
+
+def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading.Thread | None, dict[str, str]]:
+    """Start mirroring the inverse catalogue `env` names (`inverse_catalogue_env`, a Kaggle mount) to local disk,
+    only the records of the test's mass windows (`MIRROR`): the mount reads scattered pages at a small fraction of
+    its sequential rate, and the catalogue is read record by record. Returns the thread and the env the pipeline
+    gets, filled once the thread ends: the mirror's, or none if it failed (the records are computed, as without a
+    catalogue). Join the thread before reading the env."""
+    ready: dict[str, str] = {}
+    if not env:
+        return None, ready
+    dest = tree / "data/inverse-catalogue"
+
+    def copy() -> None:
+        t0 = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", MIRROR, env["CASMI_INVERSE_CATALOGUE"], str(dest),
+                               env["CASMI_INVERSE_CATALOGUE_SHA256"], str(test), str(tree / "data/db/structures.parquet"),
+                               str(MIRROR_PPM), str(MIRROR_THREADS)], cwd=tree, capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": str(tree / "src")})
+        seconds = time.monotonic() - t0
+        if done.returncode:
+            stamp(f"inverse catalogue mirror FAILED (exit {done.returncode}, {seconds:.0f} s): {done.stderr[-2000:]}; "
+                  "the inverse features are computed")
+            return
+        tally = json.loads(done.stdout.strip().splitlines()[-1])
+        ready.update(env, CASMI_INVERSE_CATALOGUE=str(dest))
+        moved = tally["bytes"]
+        stamp(f"inverse catalogue mirror LOADED: {moved / 1e9:.1f} GB in {seconds:.0f} s ({moved / seconds / 1e6:.0f} "
+              f"MB/s; {json.dumps(tally)})")
+
+    thread = threading.Thread(target=copy, name="catalogue-mirror", daemon=True)
+    thread.start()
+    return thread, ready
+
+
+def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threading.Thread | None:
     """Start copying an attached isomers catalogue (`ISOMERS`) to `tree`'s `data/e2s/isomers`, where the frozen
     guided stage looks for it; the thread, or None without one. The copy lands whole or not at all (a staging
     directory renamed once every file matches its receipt), and nothing it meets raises: whatever fails is logged
     and the guided seeds are computed as v7's were. It also hashes the database as mounted against the one the
     catalogue was built from, the check the frozen reader makes before it reads the store, and says which way that
-    goes."""
+    goes. It starts once `after` (the inverse catalogue's mirror, which the pipeline waits on) has ended."""
     marker = find(ISOMERS, required=False)
     if marker is None:
         stamp("isomers catalogue: not attached; the guided seeds compute their fingerprints (as v7)")
@@ -428,6 +510,8 @@ def mount_isomers(tree: Path) -> threading.Thread | None:
 
     def copy() -> None:
         staging = tree / "data/e2s/.isomers-partial"
+        if after is not None:
+            after.join()
         try:
             header = json.loads(marker.read_text())
             root = marker.parent
@@ -613,7 +697,6 @@ def main() -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
-    isomers = mount_isomers(TREE)
     w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
     # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
@@ -656,16 +739,23 @@ def main() -> None:
     ledger = TREE / "ledger.jsonl"
     ledger.unlink(missing_ok=True)
     writer_env[LEDGER] = str(ledger)
+    isomers = None
     try:
+        # The catalogues are copied beside the early stages: the inverse catalogue's mirror first (the pipeline waits
+        # for it), then the guided seeds' (read hours later).
+        mirroring, catalogue = start_mirror(inverse_catalogue_env(w1_header, overlay, assets), test, TREE)
+        isomers = mount_isomers(TREE, after=mirroring)
         hardened = harden(test, TREE / "hardened/test.parquet")
         run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
         stamp("test set converted")
         mount_entropy_reference(w1_header, overlay, assets, TREE)
+        if mirroring is not None:
+            mirroring.join()
         run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
             "--workers", workers, *([] if probe is None else ["--probe", probe]),
             *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
             "--workers", workers, "--out", out, module=False,
-            extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
+            extra_env={**catalogue, **domains})
     except Exception as error:  # noqa: BLE001 - whatever raised, the last level written is the answer
         reached = [e["stage"] for e in events(ledger) if e.get("event") == "reached"]
         stage = NEXT.get(reached[-1], "writer") if reached else "pipeline"

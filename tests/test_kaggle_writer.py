@@ -970,3 +970,78 @@ def test_an_isomers_file_whose_digest_differs_leaves_no_catalogue_and_never_rais
 def test_without_an_isomers_catalogue_the_run_says_the_seeds_are_computed(bootstrap, capsys):
     assert bootstrap.mount_isomers(bootstrap.TREE) is None
     assert "isomers catalogue: not attached" in capsys.readouterr().out
+
+
+MIRROR_STUBS = {
+    "casmi/__init__.py": "",
+    "casmi/inverse/__init__.py": "",
+    # [M+H]+ only: neutral = m/z - 1; anything else does not parse, as the frozen parser refuses it
+    "casmi/chem.py": """
+class _Adduct:
+    def neutral_mass(self, mz):
+        return mz - 1.0
+
+def parse_adduct(a):
+    if a != "[M+H]+":
+        raise ValueError(a)
+    return _Adduct()
+""",
+    "casmi/inverse/catalogue.py": """
+import json, os
+from pathlib import Path
+import numpy as np
+
+def mirror(source, destination, digest, spans, threads=8):
+    if os.environ.get("MIRROR_FAILS"):
+        raise OSError("mount gone")
+    destination.mkdir(parents=True)
+    np.save(destination / "spans.npy", spans)
+    (destination / "call.json").write_text(json.dumps([str(source), digest, threads]))
+    return {"bytes": 1000, "spans": len(spans), "rows": int((spans[:, 1] - spans[:, 0]).sum())}
+""",
+}
+
+
+@pytest.fixture
+def mirror_tree(bootstrap, tmp_path):
+    pl = pytest.importorskip("polars")
+    for name, text in MIRROR_STUBS.items():
+        (bootstrap.TREE / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (bootstrap.TREE / "src" / name).write_text(text)
+    (bootstrap.TREE / "data/db").mkdir(parents=True)
+    # 12 database rows by mass in two row groups: 100.0 .. 100.011 (rows 0-11), then 200 (row 12)
+    mono = [100.0 + 0.001 * i for i in range(12)] + [200.0]
+    pl.DataFrame({"mono": mono}).write_parquet(bootstrap.TREE / "data/db/structures.parquet", row_group_size=7)
+    # molecule a: 101.0045 and 101.0055 -> neutral median 100.005 (+-20 ppm: 100.003 .. 100.007, rows 3-7);
+    # b: 201 -> 200 (row 12); c's adduct and d's missing m/z: no span
+    pl.DataFrame({"molecule_id": ["a", "a", "b", "c", "d"], "adduct": ["[M+H]+", "[M+H]+", "[M+H]+", "[M+X]+", "[M+H]+"],
+                  "precursor_mz": [101.0045, 101.0055, 201.0, 150.0, None]}).write_parquet(tmp_path / "test.parquet")
+    return tmp_path / "test.parquet"
+
+
+def test_the_inverse_catalogue_is_mirrored_by_its_queries_mass_windows_before_the_pipeline_reads_it(
+        bootstrap, mirror_tree, capsys):
+    import numpy as np
+
+    env = {"CASMI_INVERSE_CATALOGUE": "/kaggle/input/catalogue", "CASMI_INVERSE_CATALOGUE_SHA256": "pin"}
+    thread, ready = bootstrap.start_mirror(env, mirror_tree, bootstrap.TREE)
+    thread.join()
+    dest = bootstrap.TREE / "data/inverse-catalogue"
+    assert ready == {**env, "CASMI_INVERSE_CATALOGUE": str(dest)}
+    assert np.load(dest / "spans.npy").tolist() == [[3, 8], [12, 13]]
+    assert json.loads((dest / "call.json").read_text()) == ["/kaggle/input/catalogue", "pin", bootstrap.MIRROR_THREADS]
+    assert "inverse catalogue mirror LOADED" in capsys.readouterr().out
+
+
+def test_a_failed_mirror_leaves_the_pipeline_no_catalogue_and_never_raises(bootstrap, mirror_tree, capsys, monkeypatch):
+    monkeypatch.setenv("MIRROR_FAILS", "1")
+    env = {"CASMI_INVERSE_CATALOGUE": "/kaggle/input/catalogue", "CASMI_INVERSE_CATALOGUE_SHA256": "pin"}
+    thread, ready = bootstrap.start_mirror(env, mirror_tree, bootstrap.TREE)
+    thread.join()
+    assert ready == {}
+    out = capsys.readouterr().out
+    assert "inverse catalogue mirror FAILED" in out and "mount gone" in out
+
+
+def test_without_a_pinned_inverse_catalogue_nothing_is_mirrored(bootstrap):
+    assert bootstrap.start_mirror({}, Path("test.parquet"), bootstrap.TREE) == (None, {})
