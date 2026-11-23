@@ -124,3 +124,22 @@ whether density invariance (dens) alone changed what the inverse reads.
 - **Prediction, whole minus split** on the >4 band (cond): -.05 [-.30, +.20]. An untrained bag size should not help.
 - **If a bag arm passes gate 1 and its >4 band is the weak one**, the full run trains with bag_max_scans 8
   (memory permitting at 16G), and that choice is registered before the full run.
+
+## Result: the reference read, S1-P full (best.pt)
+
+This is S1-P scored on np500 (job 23350) and read by gate1.py (data/tmp/inverse2_20261121/s1b/gate1-s1p.json). Db
+spectrum information, in nats, n = 500, with 95% intervals:
+- f844f216: median 1.305 [1.10, 1.59], mean 1.97 (se .09).
+- S1-P: median 1.10 [0.92, 1.35], mean 1.75 (se .09).
+- S1-P - f844f216, paired: median -.08 [-.15, .00], mean -.22 (se .04).
+- By scan band: 1 scan -.20 (n 151), 2-4 scans -.25 (n 189), >4 scans -.20 (n 160).
+
+The prediction was +.1 [-.2, +.4], so this is a miss in sign. At full length, S1-P's recipe (physics conditioning, no
+domain or library token) reads about .2 nats less spectrum per query than f844f216, and the deficit is the same in
+every scan band.
+
+What this changes for gate 1:
+- ctrl is S1-P's recipe at 1/4 schedule, so it should read at or below S1-P full. The registered ctrl median of 1.15
+  stays as written.
+- The bag arms are read against ctrl (matched steps). f844's 1.30 bar at the full run is now harder: a bag arm must
+  make up S1-P's -.2 before it can clear it.
