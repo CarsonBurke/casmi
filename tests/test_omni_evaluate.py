@@ -647,7 +647,7 @@ def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  
         assert all(np.array_equal(keys[0], k) for k in keys[1:]) and len(keys[0])
 
 
-def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch):  # noqa: F811
+def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch, deny_cuda):  # noqa: F811
     """`score(check=True)` builds the networks and each table's read set and plans its count, touching no GPU and
     writing nothing: it passes on a count of the read set's instances and refuses one of other instances, as the
     read itself would only after its queue wait."""
@@ -682,7 +682,6 @@ def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatc
     plan = ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt)], check=True)
     assert plan == {f"{ckpt} | {out}": {"instances": len(keys), "reuse": True}}
     assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before  # nothing written
-    assert not torch.cuda.is_initialized()
     np.savez(out / "edges.npz", keys=keys[:-1], edges=np.ones(len(keys) - 1, np.int32), widest=np.int64(4),
              hits=np.int64(ev.COUNT_HITS))
     with pytest.raises(AssertionError, match="counts other instances"):
