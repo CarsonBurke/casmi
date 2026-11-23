@@ -278,7 +278,6 @@ def test_an_unreadable_key_index_is_not_used_and_is_replaced(tmp_path):
 
 def test_add_appends_only_rows_not_held(tmp_path):
     cache = _Lengths(tmp_path)
-    cache.ADD_CHUNK = 2  # several written chunks an add
     assert cache.add(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}) == 3
     # another run committed WORDS[1:3] meanwhile: its rows stand, and only the rest are added
     assert cache.add(WORDS[1:6], {"n": np.array([-1] * 5)}) == 3
@@ -287,6 +286,20 @@ def test_add_appends_only_rows_not_held(tmp_path):
     found = dict(cache.found(pl.Series(WORDS[:7])).rows())
     assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
     assert cache.add(WORDS[:2], {"n": np.array([0, 0])}) == 0 and len(cache) == 6
+
+
+def test_appending_streams_chunks_commits_each_and_skips_held_rows(tmp_path):
+    """Chunks written under one lock are committed every `commit_rows` (an index part each); `write_new` drops
+    rows held or written before; a failure mid-append keeps the rows committed and written before it."""
+    cache = _Lengths(tmp_path)
+    cache.add(WORDS[:1], {"n": np.array([len(WORDS[0])])})
+    with pytest.raises(RuntimeError), cache.appending(WORDS[:6], commit_rows=2) as out:
+        assert out.write_new(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}, {}) == 2
+        assert out.write_new(WORDS[2:5], {"n": np.array([len(w) for w in WORDS[2:5]])}, {}) == 2
+        raise RuntimeError("interrupted")
+    assert len(cache) == 5 and len(cache.index_parts()) == 3
+    values = cache.columns()["n"]
+    assert {w: int(values[r]) for w, r in cache.found(pl.Series(WORDS[:6])).rows()} == {w: len(w) for w in WORDS[:5]}
 
 
 def _resident_kib(path) -> int:

@@ -98,18 +98,22 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
 
-def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
-    if workers <= 1 or len(tasks) <= 1:  # a pool of one, or for one task, only adds a process start (torch's imports)
+def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str, pool=None) -> Iterator:
+    """`fn` of each task, in order, on `workers` processes: a pool started for the call, or `pool` (held by the
+    caller across calls; `workers` is then its size)."""
+    if pool is None and (workers <= 1 or len(tasks) <= 1):  # a pool of one, or for one task, only adds a process start
         yield from map(fn, tasks)
         return
-    with mp.get_context("forkserver").Pool(workers) as pool:
+    with ExitStack() as stack:
+        if pool is None:
+            pool = stack.enter_context(mp.get_context("forkserver").Pool(workers))
         # Rows commit in input order. Keep a small window so a slow chunk or
         # an fsync cannot leave every completed record buffered in the parent.
         pending = deque()
         with tqdm(total=len(tasks), desc=desc) as progress:
             for task in tasks:
                 pending.append(pool.apply_async(fn, (task,)))
-                if len(pending) == workers * 2:
+                if len(pending) == max(workers, 1) * 2:
                     yield pending.popleft().get()
                     progress.update()
             while pending:
@@ -558,96 +562,137 @@ class CSRCache(KeyedStore):
             self._append(smiles, n, workers, chunk, commit_rows, compute, tasks)
         return np.arange(n, n + len(smiles))
 
-    ADD_CHUNK = 1 << 16  # rows written at a time by `add`
-
     def add(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray] | None = None) -> int:
-        """Appends rows computed by the caller, outside the lock, for the distinct `smiles` not held by the time the
-        lock is taken (another run may have committed some meanwhile). `values[column]`: for a column of one entry a
-        row, row i's entry at i; for a column of an offsets group, every row's entries back to back, `lengths[group][i]`
-        of them for row i. Unlike `rows`, which computes under the lock, a run never waits on another run's
-        computation, only on its commit; two runs may both compute a row, and the first to commit adds it. Returns
-        the rows added."""
-        lengths = {g: np.asarray(v, np.int64) for g, v in (lengths or {}).items()}
-        assert set(lengths) == set(self.groups) - {None}, f"{self.root.name}: lengths for exactly the offsets groups"
-        group_of = {name: g for g, cols in self.groups.items() for name in cols}
+        """Appends rows computed by the caller, outside the lock, for the `smiles` not held by the time the lock is
+        taken (another run may have committed some meanwhile); a SMILES listed twice is added once, as its first row.
+        `values[column]`: for a column of one entry a row, row i's entry at i; for a column of an offsets group, every
+        row's entries back to back, `lengths[group][i]` of them for row i. Unlike `rows`, which computes under the
+        lock, a run never waits on another run's computation, only on its commit; two runs may both compute a row,
+        and the first to commit adds it. Returns the rows added."""
+        with self.appending(smiles) as out:
+            return out.write_new(smiles, values, lengths or {})
+
+    @contextmanager
+    def appending(self, expect: list[str] | None = None, commit_rows: int = 1 << 20, workers: int = 0
+                  ) -> Iterator[Appender]:
+        """An `Appender` for this cache, under its lock: chunks of rows written as they come, committed every
+        `commit_rows` and when it closes (then the key index is refreshed, on `workers` processes). `expect`: the
+        SMILES the caller may write (`Appender.write_new` skips those held already), looked up once."""
         with locked(self.root / "lock"):
-            n = len(self)
-            held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
-            keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
-            new = [s for s, k in zip(smiles, keep, strict=True) if k]
-            if new:
-                lens = {g: v[keep] for g, v in lengths.items()}
-                ends = {g: np.concatenate([[0], np.cumsum(v)]) for g, v in lens.items()}
-                kept = {name: np.asarray(v)[keep if group_of[name] is None else np.repeat(keep, lengths[group_of[name]])]
-                        for name, v in values.items()}
-
-                def rows(name: str, i: int, j: int) -> np.ndarray:
-                    g = group_of[name]
-                    return kept[name][i:j] if g is None else kept[name][ends[g][i]:ends[g][j]]
-
-                tasks = [({name: rows(name, i, min(i + self.ADD_CHUNK, len(new))) for name in kept},
-                          {g: v[i:i + self.ADD_CHUNK] for g, v in lens.items()}) for i in range(0, len(new), self.ADD_CHUNK)]
-                self._append(new, n, 0, self.ADD_CHUNK, len(new), _computed, tasks)
-        return len(new)
+            out = Appender(self, expect, commit_rows)
+            try:
+                yield out
+            finally:
+                out.close()
+            self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
                 compute: Callable | None = None, tasks: list | None = None) -> None:
-        (self.root / "index").mkdir(parents=True, exist_ok=True)
-        ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
-        for group, cols in self.groups.items():
-            if group is None:
-                ends[group] = n
-            else:
-                path = self.root / f"{group}.bin"
-                ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
-                sizes[group] = 8 * (n + 1)
-            for name, (dtype, shape) in cols.items():
-                sizes[name] = ends[group] * dtype.itemsize * int(np.prod(shape))
-        pending: list[str] = []
-        with ExitStack() as stack:
-            streams = {k: stack.enter_context(open(self.root / f"{k}.bin", "ab")) for k in sizes}
-            for k, f in streams.items():  # drop rows of an interrupted append (and start offsets with 0)
-                f.truncate(sizes[k])
-
-            def commit() -> None:
-                nonlocal n
-                for f in streams.values():
-                    f.flush()
-                    os.fsync(f.fileno())
-                self._index_part(pending, n)
-                n += len(pending)
-                pending.clear()
-
-            starts = range(0, len(smiles), chunk)
-            if tasks is None:
-                results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
-            else:
-                results = _imap_tasks(compute, tasks, workers, self.root.name)
-            for start, (values, lengths) in zip(starts, results, strict=True):
-                rows = len(smiles[start : start + chunk])
-                for group, cols in self.groups.items():  # a malformed chunk would corrupt every later row
-                    entries = rows if group is None else int(np.sum(lengths[group]))
-                    assert group is None or len(lengths[group]) == rows
-                    assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
-                for group, cols in self.groups.items():
-                    for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype))
-                    if group is not None:
-                        lens = np.asarray(lengths[group], np.int64)
-                        streams[group].write((ends[group] + np.cumsum(lens)).tobytes())
-                        ends[group] += int(lens.sum())
-                pending.extend(smiles[start : start + chunk])
-                if len(pending) >= commit_rows:
-                    commit()
-            if pending:
-                commit()
+        """Appends `smiles` as rows `n` on (`n` is `len(self)`; the caller holds the lock), chunk i computed by
+        `compute(tasks[i])`, or by `compute_chunk` over the SMILES."""
+        if tasks is None:
+            results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
+        else:
+            results = _imap_tasks(compute, tasks, workers, self.root.name)
+        out = Appender(self, None, commit_rows)
+        assert out.n == n, f"{self.root.name}: rows were committed past {n}"
+        try:
+            for start, (values, lengths) in zip(range(0, len(smiles), chunk), results, strict=True):
+                out.write(smiles[start : start + chunk], values, lengths)
+        finally:
+            out.close()
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
-def _computed(task: tuple[dict, dict]) -> tuple[dict, dict]:
-    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them: every column's entries, each group's row
-    lengths."""
-    return task
+class Appender:
+    """Rows appended to a `CSRCache` a chunk at a time, by one writer holding its lock (`CSRCache.appending`,
+    `CSRCache._append`): each chunk's columns written to the files as it comes, the index part (the commit) written
+    every `commit_rows` rows and on `close`. Opening drops the bytes of an interrupted append past the index."""
+
+    def __init__(self, cache: CSRCache, expect: list[str] | None, commit_rows: int):
+        self.cache, self.commit_rows = cache, commit_rows
+        self.n = n = len(cache)
+        self.held: set[str] = set()
+        if expect is not None and n:
+            self.held = set(cache.found(pl.Series(expect, dtype=pl.String))["smiles"].to_list())
+        self.group_of = {name: g for g, cols in cache.groups.items() for name in cols}
+        (cache.root / "index").mkdir(parents=True, exist_ok=True)
+        self.ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
+        for group, cols in cache.groups.items():
+            if group is None:
+                self.ends[group] = n
+            else:
+                path = cache.root / f"{group}.bin"
+                self.ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
+                sizes[group] = 8 * (n + 1)
+            for name, (dtype, shape) in cols.items():
+                sizes[name] = self.ends[group] * dtype.itemsize * int(np.prod(shape))
+        self.pending: list[str] = []
+        self._stack = ExitStack()
+        self.streams = {k: self._stack.enter_context(open(cache.root / f"{k}.bin", "ab"))  # noqa: SIM115 (the stack closes them)
+                        for k in sizes}
+        for k, f in self.streams.items():  # drop rows of an interrupted append (and start offsets with 0)
+            f.truncate(sizes[k])
+
+    def write(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]) -> None:
+        """Appends a chunk: `smiles` (none held, none twice) and their columns, as `compute_chunk` gives them."""
+        rows = len(smiles)
+        for group, cols in self.cache.groups.items():  # a malformed chunk would corrupt every later row
+            entries = rows if group is None else int(np.sum(lengths[group]))
+            assert group is None or len(lengths[group]) == rows
+            assert all(len(values[name]) == entries for name in cols), f"{self.cache.root.name}: malformed chunk"
+        for group, cols in self.cache.groups.items():
+            for name, (dtype, _) in cols.items():
+                self.streams[name].write(np.ascontiguousarray(values[name], dtype))
+            if group is not None:
+                lens = np.asarray(lengths[group], np.int64)
+                self.streams[group].write((self.ends[group] + np.cumsum(lens)).tobytes())
+                self.ends[group] += int(lens.sum())
+        self.pending.extend(smiles)
+        self.held.update(smiles)
+        if len(self.pending) >= self.commit_rows:
+            self.commit()
+
+    def write_new(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]) -> int:
+        """`write` of the rows of `smiles` not held (by the cache when it was opened, of those `expect`ed, or written
+        since), each once; the others' entries are dropped. Returns the rows written."""
+        lengths = {g: np.asarray(v, np.int64) for g, v in lengths.items()}
+        assert set(lengths) == set(self.cache.groups) - {None}, \
+            f"{self.cache.root.name}: lengths for exactly the offsets groups"
+        keep, listed = np.zeros(len(smiles), bool), set()
+        for i, s in enumerate(smiles):  # held, or listed before: not added again
+            if s not in self.held and s not in listed:
+                keep[i] = True
+                listed.add(s)
+        new = [s for s, k in zip(smiles, keep, strict=True) if k]
+        if not new:
+            return 0
+        if not keep.all():  # the entries of the rows kept (a copy only when some are dropped)
+            values = {name: np.asarray(v)[keep if self.group_of[name] is None
+                                          else np.repeat(keep, lengths[self.group_of[name]])]
+                      for name, v in values.items()}
+            lengths = {g: v[keep] for g, v in lengths.items()}
+        self.write(new, values, lengths)
+        return len(new)
+
+    def commit(self) -> None:
+        """Syncs the rows written and writes the index part that commits them."""
+        if not self.pending:
+            return
+        for f in self.streams.values():
+            f.flush()
+            os.fsync(f.fileno())
+        self.cache._index_part(self.pending, self.n)
+        self.n += len(self.pending)
+        self.pending = []
+
+    def close(self) -> None:
+        """Commits what is pending and closes the files (a failed append leaves its uncommitted bytes for the next
+        append to drop)."""
+        try:
+            self.commit()
+        finally:
+            self._stack.close()
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:
