@@ -71,3 +71,60 @@ none of it on the critical path), or measure the mmap path in a probe kernel fir
 
 Staged: data/kaggle/casmi-isomers-morgan2/ (fp.npy, db_to_row.npy, meta.json, clones of data/e2s/isomers sharing
 its extents; manifest.json sha256 6c84bee15d5ebfa4893d53cb225b51b56a830bab97f963ea8f5cb458fc100c7a). Not uploaded.
+
+### Part B build: profile, price and prediction (2026-11-23)
+
+The old builder looked each row group's SMILES up through `CSRCache.rows` (a random binary search of a 0.9 GB hash a
+key, about 5 min a row group here) and gathered records in database order (random page faults over 140 GB of cache
+files). The first shared-cache gate (mlq 23783) stalled at its 3 GB cap for 25 min: it held its sampled rows'
+gather positions as int64 arrays (0.7 GB each). I cancelled it.
+
+`scripts/pipefast/build_inverse_catalogue.py` now runs as three steps, all reading the shared caches without
+extending them, under PYTHONPATH=frozen overlay (the manifest records the featuriser sources' sha256):
+- map: hash the database's SMILES a row group a task, then merge per hash bucket with each cache's sorted key
+  index and its tail parts. This gives the cache row of every database row and the catalogue's key index (byte-equal
+  to `KeyIndex.refresh`'s, tested).
+- shard: per row group, copy records in cache-row order on 4 threads, asking for the next batch's pages ahead and
+  dropping each batch's pages once copied.
+- seal: receipts and manifest.
+
+Map (mlq 23824, 4 workers): 93 s wall, 223 CPU-s, peak anon 3.55 GB (I had predicted 1.6 GB: four bucket threads
+plus the key-index writes). Every one of the 91,048,415 database rows is in both shared caches: 0 misses, so the
+build computes nothing.
+
+Locality, from the map (sorted cache rows of a row group, distinct 4 KiB pages touched vs record bytes):
+
+| group | fp runs | fp pages / records (GB) | graph runs | graph pages / records (GB) |
+|---|---|---|---|---|
+| 0 | 116k | 0.48 / 0.13 | 150k | 0.57 / 0.14 |
+| 23 | 217k | 1.05 / 0.35 | 303k | 1.25 / 0.28 |
+| 45 | 439k | 1.93 / 0.45 | 586k | 2.27 / 0.34 |
+| 70 | 143k | 1.16 / 0.64 | 181k | 1.11 / 0.46 |
+| 91 | 355 | 0.08 / 0.07 | 863 | 0.08 / 0.08 |
+
+Profile (one item, cpujob 4 threads, 4 GB):
+- Group 45, mlq 23829: 62.9 s wall (fp copy 50.4 s, graph 9.0 s, digests 1.1 s), 32.7 CPU-s, peak anon
+  0.71 GB. The cgroup sat at its cap with 3 GB of page cache, so pages asked for ahead were evicted before use.
+- Group 46, mlq 23833, after dropping each copied batch's pages (posix_fadvise DONTNEED): 37.9 s wall (fp 22.2 s,
+  graph 11.4 s, digests 1.3 s), 29.8 CPU-s, peak anon 0.56 GB. The copy reads about 90 MB/s of fp pages and
+  200 MB/s of graph pages.
+
+Early gate on shards 45 and 46 (gate_catalogue.py, mlq 23839): 13,883 sampled rows (221 stratified-only and 13,446
+e2e pool rows), 0 fp and 0 graph mismatches against the frozen `_fp_chunk` and `_graph_chunk`.
+
+Price. A shard costs about 8 s fixed plus its touched pages at about 150 MB/s. The five sampled groups touch 0.2-4.2
+GB, mean about 2 GB, so about 25 s a shard and about 40 min for the other 90, run one item at a time (host rule
+2026-11-23: at most 4 workers, one item at a time unless the host is quiet). That is 25-35 CPU-min in all, with
+peak anon under 1 GB an item.
+
+Analytic minimum. The records are about 70 GB. A design that reads each cache file once in order (140 GB at about
+2 GB/s) and buckets records by destination shard before a sequential permute costs about 335 GB of sequential I/O,
+about 3-5 min. The per-shard sparse sweep is about 10x that in wall, but each item is under a minute, needs no
+65 GB temporary, and leaves the code a single pass. Neither design computes anything, so I build per shard.
+
+Prediction:
+- The 90 remaining items succeed at 10-65 s each, mean 20-35 s, and about 35-50 min end to end, excluding
+  admission waits.
+- The catalogue is 60-80 GB (shards) plus 2.2 GB of keys.
+- The full gate (20,000 stratified rows plus 324,547 e2e pool rows) finds 0 mismatches.
+- Time limit 4 min an item: the worst predicted is 65 s, and contention can double it.
