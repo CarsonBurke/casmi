@@ -320,8 +320,10 @@ class Fitter:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 return active(*features)
 
-        self.objective = compiled(objective, variants=4, dynamic=True)  # one dynamic graph, and its guards
-        self.predict = compiled(predict, variants=4, dynamic=True)
+        # One dynamic graph each; a chunk of one group specialises n_groups to 1 (Dynamo's 0/1 rule), and grad mode
+        # and divisibility guards may split it again: 8 each.
+        self.objective = compiled(objective, variants=8, dynamic=True)
+        self.predict = compiled(predict, variants=8, dynamic=True)
 
     def oof(self, rel, reach) -> tuple[list[dict], float]:
         """Five out-of-fold head states (fold f's head never saw fold f) and the fit seconds."""

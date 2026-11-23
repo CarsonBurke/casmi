@@ -265,6 +265,7 @@ def host_dynamo(monkeypatch):
     monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
     monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", True)  # casmi's, at import
     monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
+    monkeypatch.setattr(cuda_graph, "_REGIONS", {})
     torch._dynamo.reset()
     yield cuda_graph
     torch._dynamo.reset()
@@ -331,6 +332,68 @@ def test_without_region_budgets_compiled_regions_share_the_summed_declaration(ho
         plain(torch.zeros(9))
 
 
+@pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
+def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(host_dynamo):
+    """A site that compiles a new instance per call (`forward_scores`, `fast_decode`'s workspaces) takes over the
+    region its dead predecessor left: its shapes hit the entries there, as instances of a plain `torch.compile`
+    share one cache, so its rebuilds compile once (a region per rebuild would retrace each time, and fail at Dynamo's
+    256th compile of one code object). Instances alive together keep regions, and budgets, of their own."""
+    import gc
+
+    from torch._dynamo import eval_frame
+    from torch._dynamo.utils import counters
+
+    cuda_graph = host_dynamo
+    Toy, *_ = _toy_classes()
+
+    def double(x):
+        return x * 2
+
+    counters.clear()
+    for _ in range(10):
+        fn = cuda_graph.compiled(double, variants=2, fullgraph=True)
+        assert torch.equal(fn(torch.ones(3)), torch.full((3,), 2.0))
+        toy = cuda_graph.compile_static(Toy())
+        toy(torch.zeros(4))
+        del fn, toy
+        gc.collect()
+    assert counters["stats"]["unique_graphs"] == 2
+    assert eval_frame._get_total_cache_entry_count(double.__code__) == 1
+    assert eval_frame._get_total_cache_entry_count(Toy.forward.__code__) == 1
+
+    a, b = cuda_graph.compile_static(Toy(), variants=2), cuda_graph.compile_static(Toy(), variants=2)
+    for region, lengths in ((a, (5, 6)), (b, (7, 8))):  # together 4 shapes; each its own 2
+        for n in lengths:
+            region(torch.zeros(n))
+    for region in (a, b):
+        with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+            region(torch.zeros(9))
+
+
+def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_caller(host_dynamo, monkeypatch):
+    """torch 2.10: a `compiled` region called while Dynamo traces another (`fragset._flex` inside a compiled model)
+    is its source in the caller's graph, as the plain `torch.compile` it replaces is, not a graph break (an error
+    under the caller's fullgraph)."""
+    cuda_graph = host_dynamo
+    monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
+    inner = cuda_graph.compiled(lambda x: x.sin(), variants=2, fullgraph=True)
+    outer = torch.compile(lambda x: inner(x) * 2, fullgraph=True)
+    x = torch.linspace(0, 1, 5)
+    assert torch.allclose(outer(x), x.sin() * 2)
+    assert torch.allclose(inner(x), x.sin())  # and called eagerly, its own compiled region
+
+
+def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dynamo, monkeypatch):
+    """CASMI_RECOMPILE_FAIL=0 (`FAIL_PAST_LIMIT` off) degrades every region past its limit to eager, fullgraph ones
+    included, which Dynamo would fail whatever the flag."""
+    cuda_graph = host_dynamo
+    monkeypatch.setattr(cuda_graph, "FAIL_PAST_LIMIT", False)
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    fn = cuda_graph.compiled(lambda x: x + 1, variants=2, fullgraph=True)
+    for n in range(1, 6):
+        assert torch.equal(fn(torch.zeros(n)), torch.ones(n))
+
+
 # Raw `torch.compile` calls left in src/casmi, each with why it is not `cuda_graph.compiled`: ahead-of-time compiles
 # (`.aot_compile`: one fixed signature, no recompile path), and inverse/score.py, which inverse2's inverse-score-fast
 # moves onto `compile_static` (remove its entry when that lands).
@@ -344,7 +407,8 @@ RAW_COMPILES = {
 
 def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
     """Every `torch.compile` in src/casmi is `cuda_graph.compiled` (or `compile_static` over it), so every compiled
-    region declares its variants and fails past them rather than running eager; the few exceptions are listed."""
+    region declares its variants and fails past them rather than running eager; the few exceptions are listed.
+    (`nn.Module.compile` is not looked for: a method call is not told from `re.compile` by syntax.)"""
     import ast
     from pathlib import Path
 
@@ -358,10 +422,14 @@ def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
         if rel == "cuda_graph.py" or "compile" not in text:
             continue
         for node in ast.walk(ast.parse(text)):
-            target = node.func if isinstance(node, ast.Call) else None
-            if (isinstance(target, ast.Attribute) and target.attr == "compile" and isinstance(target.value, ast.Name)
-                    and target.value.id == "torch"):
+            # torch.compile and torch._dynamo.optimize, called or as a bare decorator, and either imported by name
+            if isinstance(node, ast.Attribute) and (
+                    (node.attr == "compile" and isinstance(node.value, ast.Name) and node.value.id == "torch")
+                    or (node.attr == "optimize" and isinstance(node.value, ast.Attribute)
+                        and node.value.attr == "_dynamo")):
                 found[rel] = found.get(rel, 0) + 1
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("torch"):
+                assert not {a.name for a in node.names} & {"compile", "optimize"}, (rel, node.lineno)
     assert found == RAW_COMPILES
 
 

@@ -140,8 +140,9 @@ def compiled(model, enabled: bool):
     if not enabled:
         return model, align
     # One dynamic graph each over the EDGES / S_CHOICES / K_CHOICES ladder (sizes forced >= 2, so no 0/1
-    # specialisation); 4 leaves room for a divisibility guard, which past it is an error, not a silent eager step.
-    return compile_fn(model, variants=4, dynamic=True), compile_fn(align, variants=4, dynamic=True)
+    # specialisation). The model runs in training and in evaluation (a grad-mode guard each), each with room for a
+    # divisibility guard: 8; align 4. Past them an error, not a silent eager step.
+    return compile_fn(model, variants=8, dynamic=True), compile_fn(align, variants=4, dynamic=True)
 
 
 def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_mask: np.ndarray, rng):
