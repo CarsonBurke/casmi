@@ -1,8 +1,9 @@
 """omni's serve call: a candidate table scored by one omni checkpoint, packed and read in one process, every input
 an argument (nothing read relative to the working directory). The molecule records are the shared molecule
 cache's, featurised into it where absent (`kgroups.records`, as `evaluate.prepare` takes them), and stay there for a
-later stage to find; each read batch gathers its records from the cache itself (`kpack.GatheredStore`), so no
-copy of them is written.
+later stage to find. A call's graph records are read from the cache once, in row order, into memory
+(`graphtable.molstore_window`), and each count and read batch gathers its records from that table
+(`kpack.GatheredStore`): no batch waits on a page fault of the store, and no copy of the records is written.
 
     python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
         --work DIR --out C.parquet [--precision fp16] [--workers 2] [--shapes FAMILY.json]
@@ -92,7 +93,8 @@ class OmniServer:
     and collating batches (`compile_cache.pool_size`)."""
 
     def __init__(self, ckpt: Path, store: Path, amp: torch.dtype = torch.float16, shapes: Path | None = None,
-                 workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None):
+                 workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None,
+                 table: bool = True):
         # The host's rule: at most the CPU grant, and `SERVE_WORKERS` in an mlq job without the lead's approval (each
         # worker maps the molecule store and collates on its own: gen's 6 took 18.8 GiB across 7 processes).
         workers = compile_cache.pool_size(workers, most=compile_cache.SERVE_WORKERS)
@@ -104,6 +106,7 @@ class OmniServer:
         self.adducts = check_vocabulary(ckpt, self.spectra)
         self.device = device or torch.device("cuda")
         self.amp, self.shapes_file, self.workers = amp, shapes, workers
+        self.table = table  # the call's graph records read into memory first (`graphtable`); else from the map
         t0 = time.monotonic()
         self.log = log or (lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True))
         if amp == torch.float32:
@@ -133,9 +136,12 @@ class OmniServer:
         return self.counter
 
     def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path) -> pl.DataFrame:
-        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. The records are read straight
-        from the molecule cache a batch at a time (`kpack.GatheredStore`), never copied; `work` holds the call's
-        edge count alone, deleted once read. `self.last`: the call's seconds by stage and what it compiled."""
+        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. The call's graph records
+        are read once, ascending, into memory (`graphtable.molstore_window`; with `self.table` false, each batch's
+        straight from the cache's map), and each batch's records gathered from them (`kpack.GatheredStore`); `work`
+        holds the call's edge count alone, deleted once read. `self.last`: the call's seconds by stage, what it
+        compiled, and the table's bytes."""
+        from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
         from casmi.e2s.kpack import GatheredStore
         from casmi.e2s.ktrain import count_universe, keys_of
         from casmi.omni import data as odata
@@ -153,7 +159,7 @@ class OmniServer:
         t, q = checked(table, queries, self.spectra)
         self.last = None  # set when the call returns
         work.mkdir(parents=True, exist_ok=True)
-        layout, waited = None, 0.0
+        layout, waited, pinned = None, 0.0, 0
         c0 = otrain.compile_record()
         p = ev.prepare(t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), self.workers, self.log)
         lap("prepare")
@@ -161,7 +167,13 @@ class OmniServer:
         if not len(cells.cell):  # no cell to read: every row unscored
             channels = ev.channels(p.t, np.zeros(0, np.int64), ev.nothing_read())
         else:
-            store = GatheredStore(p.mols, p.rows)
+            if self.table:
+                distinct, at = np.unique(p.rows, return_inverse=True)
+                window = molstore_window(p.mols, distinct, threads=min(THREADS, compile_cache.grant()))
+                store, pinned = GatheredStore(window, at), pinned_bytes(window)
+                lap("table")
+            else:
+                store = GatheredStore(p.mols, p.rows)
             raw = odata.store_peak_counts(p.spectra, self.spectra.path)
             rs = odata.QueryReadSet(str(work), store, p.spectra, cells, self.cfg.cands)
             keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
@@ -200,7 +212,8 @@ class OmniServer:
             raise AssertionError("the channels' rows are not the table's, in its order")
         self.calls += 1
         self.last = {"seconds": seconds, "compile": otrain.compile_record(c0), "rows": t.height,
-                     "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited}
+                     "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited,
+                     "table_bytes": pinned}
         return channels
 
 

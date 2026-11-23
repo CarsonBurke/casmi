@@ -10,6 +10,11 @@ held server's channels joined to the table's recorded read of the same network a
     python scripts/omni/serve_bench.py --src data/tmp/verifier_20261122/np500/table --read kin2 \
         --ckpt runs/omni/ladder/omni-kin2/ema_2822.pt --calls 4 --work data/tmp/omnirow_20261123/servebench \
         [--before 2 --before-src /path/to/main/src]
+
+--ab A,B,...: the graph-record table's paired before/after in the held server instead. It takes the calls given
+(e.g. 0,1). It scores them in ABBA order: map then table on the first, table then map on the next, alternating, so
+that the page cache a leg leaves warms the other order on the next call. Each call's channels must be the same
+under both; bench.json gets each leg's stage seconds and table bytes.
 """
 
 from __future__ import annotations
@@ -45,6 +50,8 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2)  # compile_cache.SERVE_WORKERS
     ap.add_argument("--before", type=int, default=0, help="calls to time through the CLI at --before-src")
     ap.add_argument("--before-src", type=Path)
+    ap.add_argument("--ab", help="calls to score with the table off and on, ABBA order (e.g. 0,1)")
+    ap.add_argument("--shapes", type=Path, help="a fitted family to start from (copied into --work)")
     a = ap.parse_args()
 
     import torch
@@ -68,9 +75,31 @@ def main() -> None:
 
     shapes = a.work / "family.json"
     shapes.unlink(missing_ok=True)
+    if a.shapes is not None:
+        shapes.write_bytes(a.shapes.read_bytes())
     t0 = time.monotonic()
     server = OmniServer(a.ckpt, store, amp, shapes, a.workers)
     out["server_init_s"] = time.monotonic() - t0
+    if a.ab:
+        legs = []
+        for k, i in enumerate(int(x) for x in a.ab.split(",")):
+            got = {}
+            for table in ((False, True) if k % 2 == 0 else (True, False)):
+                server.table = table
+                c0 = time.monotonic()
+                got[table] = server.score(calls[i], q, a.work / f"ab{i}{'BA'[table]}")
+                legs.append({"call": i, "table": table} | server.last | {"total_s": time.monotonic() - c0})
+                print(json.dumps(legs[-1], default=float), flush=True)
+            equal = got[False].equals(got[True])
+            num = [c for c, d in got[False].schema.items() if d.is_numeric()]
+            diff = max((float((got[False][c] - got[True][c]).abs().max() or 0.0) for c in num), default=0.0)
+            legs.append({"call": i, "channels_equal": equal, "max_abs_diff": diff})
+            print(json.dumps(legs[-1]), flush=True)
+        out["ab"] = legs
+        out["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
+        (a.work / "bench.json").write_text(json.dumps(out, indent=1, default=float) + "\n")
+        print(json.dumps(out, default=float), flush=True)
+        return
     got, per = [], []
     for i, c in enumerate(calls):
         c0 = time.monotonic()
