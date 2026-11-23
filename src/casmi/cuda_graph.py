@@ -220,6 +220,9 @@ class GraphedStep:
         self.capture_ready = capture_ready
         self.graph, self.calls = None, 0
         self.side = torch.cuda.Stream()
+        # Called with the loaded batch buffer before each call's body or replay, outside any capture, on the current
+        # stream (`casmi.input_digest.InputDigest.observe`); None: nothing.
+        self.after_load: Callable[[torch.Tensor], None] | None = None
 
     def _body(self) -> None:
         raise NotImplementedError
@@ -229,6 +232,8 @@ class GraphedStep:
 
     def __call__(self, buf: torch.Tensor) -> None:
         self.batch.load(buf)
+        if self.after_load is not None:
+            self.after_load(self.batch.buf)
         if self.graph is not None:
             self.graph.replay()
         else:

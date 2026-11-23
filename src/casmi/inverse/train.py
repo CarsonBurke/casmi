@@ -17,6 +17,10 @@ step runs, so no loader processes are involved:
 
     uv run python -m casmi.inverse.store --config <config.json>  # CPU only; once per data, not per run
     uv run python -m casmi.inverse.train --set run_dir=runs/inverse/base
+
+Each finished epoch appends its input proof to `<run_dir>/inputs.jsonl` (`casmi.input_digest`): the digest of the
+batch plans it trained on and of the prepared batch bytes the step read. A replay of the run (same code, data and
+config) must write the same records; `python -m casmi.input_digest <run>/inputs.jsonl <replay>/inputs.jsonl` checks.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from casmi.holdout import (
     resolve,
     split_binding,
 )
+from casmi.input_digest import InputDigest, plan_key
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts
 from casmi.inverse.collate import DeviceCollator, HostCollator, MoleculeStore, SpectrumSide
 from casmi.inverse.data import (
@@ -656,6 +661,10 @@ class ContrastiveBatches:
     def batches(self, collator, start: int, stop: int):
         """(index, batch) of batches start..stop-1, each planned and collated by `collator` as it is asked for (while
         the previous step runs), its spectra announced a batch earlier (`DeviceCollator.read_ahead`)."""
+        return ((b, buf) for b, buf, _ in self.keyed_batches(collator, start, stop))
+
+    def keyed_batches(self, collator, start: int, stop: int):
+        """`batches`, each with its plan's `casmi.input_digest.plan_key`."""
         upcoming = self.plan(start) if start < stop else None
         if upcoming is not None:
             collator.read_ahead(upcoming[1])
@@ -663,7 +672,8 @@ class ContrastiveBatches:
             planned, upcoming = upcoming, self.plan(b + 1) if b + 1 < stop else None
             if upcoming is not None:
                 collator.read_ahead(upcoming[1])
-            yield b, self.build(collator, *planned)
+            buf = self.build(collator, *planned)
+            yield b, buf, plan_key(self.epoch, b, planned)
 
     def request(self, chunk: np.ndarray, spec: list[int], src: np.ndarray, rows: np.ndarray, slots: np.ndarray,
                 drop: np.ndarray | None) -> dict:
@@ -1430,7 +1440,7 @@ def training_checkpoint(model, opts, hook, ema, cfg, shape, binding, progress) -
 
 def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, binding, prior_digests=()) -> dict:
     """Restore a `training_checkpoint` after checking its recipe, priors, batch shape and split binding; returns its
-    cursor (step, best, epoch, in_epoch, attempt: those it holds)."""
+    cursor (step, best, epoch, in_epoch, attempt, input_digest: those it holds)."""
     state = torch.load(ckpt, map_location="cpu", weights_only=False)
     previous = canonical_objective_config(state.get("config"))
     if previous is not None and cfg.objective == "contrastive":
@@ -1453,7 +1463,7 @@ def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, 
     torch.set_rng_state(state["rng_cpu"])
     if next(model.parameters()).is_cuda:
         torch.cuda.set_rng_state(state["rng_cuda"])
-    return {k: state[k] for k in ("step", "best", "epoch", "in_epoch", "attempt") if k in state}
+    return {k: state[k] for k in ("step", "best", "epoch", "in_epoch", "attempt", "input_digest") if k in state}
 
 
 def run_config(argv: list[str] | None = None) -> tuple[InverseTrainConfig, dict | None]:
@@ -1617,10 +1627,12 @@ def main(argv: list[str] | None = None) -> None:
     attempt = uuid.uuid4().hex  # a fresh start's; a resumed run continues its checkpoint's
     ckpt = run / "last.pt"
     prior_digests = [file_digest(ROOT / path) for path in cfg.priors]  # the priors' bytes, not just their paths
+    inputs = InputDigest(device)  # the epoch's input proof (`casmi.input_digest`), written to inputs.jsonl
     if ckpt.exists():
         cursor = restore_training_checkpoint(ckpt, model, opts, hook, ema, cfg, shape, binding, prior_digests)
         step, best, ds.epoch, in_epoch = cursor["step"], cursor["best"], cursor["epoch"], cursor["in_epoch"]
         attempt = cursor.get("attempt", attempt)
+        inputs.load(cursor.get("input_digest"), in_epoch if in_epoch < steps_per_epoch else 0)
         if epoch_selection and math.isfinite(best):
             saved = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
             if saved["weights"] not in ("raw", "ema") or not 0 < saved["step"] <= step or saved["selection_value"] != best \
@@ -1640,7 +1652,7 @@ def main(argv: list[str] | None = None) -> None:
     checkpointer = Checkpointer(ckpt, lambda: training_checkpoint(
         model, opts, hook, ema, cfg, shape, binding,
         {"step": step, "best": best, "epoch": ds.epoch, "in_epoch": in_epoch, "attempt": attempt,
-         "prior_digests": prior_digests}), cfg.checkpoint_minutes)
+         "prior_digests": prior_digests, "input_digest": inputs.state()}), cfg.checkpoint_minutes)
 
     forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
     fwd = compile_static(forward_model, cfg.compile_mode)
@@ -1658,6 +1670,7 @@ def main(argv: list[str] | None = None) -> None:
         names = stats_names(cross, supervised=supervised_enabled(cfg))
     train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names), cfg.max_grad_norm,
                                  prior=load_priors(cfg, binding, device))
+    train_step.after_load = inputs.observe
     # A resumed session may evaluate before its three train warmups finish.
     # Keep evaluation eager until it can share the training graph's pool.
     eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool,
@@ -1772,10 +1785,10 @@ def main(argv: list[str] | None = None) -> None:
             ds.skip, ds.stop = in_epoch, stop
             loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
                                 **({"prefetch_factor": 2} if cfg.workers else {}))
-            items = ((item["index"], item["buf"]) for item in loader)
+            items = ((item["index"], item["buf"], plan_key(ds.epoch, item["index"], ())) for item in loader)
         else:  # planned here while the previous step runs, collated on the device
-            items = ds.batches(collator, in_epoch, stop)
-        for index, buf in items:
+            items = ds.keyed_batches(collator, in_epoch, stop)
+        for index, buf, key in items:
             next_evaluates = step + 1 == next_eval
             elapsed = time.monotonic() - session_start
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
@@ -1795,9 +1808,13 @@ def main(argv: list[str] | None = None) -> None:
             scale = lr_at(step, total, warmup, cfg) / cfg.lr
             set_lr_scale(opts, scale)
             train_step(buf)
+            inputs.index(key)
             step += 1
             progress()
             in_epoch = index + 1
+            if in_epoch == steps_per_epoch or step == total:
+                with (run / "inputs.jsonl").open("a") as stream:
+                    stream.write(json.dumps(inputs.close(ds.epoch, step) | {"attempt": attempt}) + "\n")
             if step % 100 == 0:
                 dt = time.time() - t0
                 *totals, n = train_step.totals.tolist()
