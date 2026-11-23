@@ -156,28 +156,30 @@ class OmniServer:
                 return shape
 
             edges = work / "edges.npz"
-            counted = count_universe(store, p.spectra, keys, replace(self.cfg, count_hits=ev.COUNT_HITS), edges,
-                                     self.log, otrain.isotope_counter(self.device, self.net.cfg.adducts), fit)
-            lap("count")
-            sets = {"table": (rs, edges, raw)}
-            if self.reader is None:
-                self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, held[0])
-            else:
-                self.reader.retable(sets, counted["widest"], held[0])
-            self.family = self.reader.family
-            if self.family != self.saved:
-                self.saved = self.family = oshapes.save(self.family, self.shapes_file)
-            lap("layout")
-            self.reader.graphs(self.net, lambda: self.pool, self.amp)
-            otrain.prewarm(self.reader.warm_inputs())
-            lap("graphs")
-            r = self.reader("table")
-            if r["over"]:
-                raise AssertionError("a read batch overflowed")
-            channels = ev.channels(p.t, rs.i_cell, r)
-            lap("read")
-            layout, waited = self.reader.layout, r["loader_wait_s"]
-            edges.unlink()
+            try:
+                counted = count_universe(store, p.spectra, keys, replace(self.cfg, count_hits=ev.COUNT_HITS), edges,
+                                         self.log, otrain.isotope_counter(self.device, self.net.cfg.adducts), fit)
+                lap("count")
+                sets = {"table": (rs, edges, raw)}
+                if self.reader is None:
+                    self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, held[0])
+                else:
+                    self.reader.retable(sets, counted["widest"], held[0])
+                self.family = self.reader.family
+                if self.family != self.saved:
+                    self.saved = self.family = oshapes.save(self.family, self.shapes_file)
+                lap("layout")
+                self.reader.graphs(self.net, lambda: self.pool, self.amp)
+                otrain.prewarm(self.reader.warm_inputs())
+                lap("graphs")
+                r = self.reader("table")
+                if r["over"]:
+                    raise AssertionError("a read batch overflowed")
+                channels = ev.channels(p.t, rs.i_cell, r)
+                lap("read")
+                layout, waited = self.reader.layout, r["loader_wait_s"]
+            finally:  # a failed call leaves no stale count behind
+                edges.unlink(missing_ok=True)
         if not channels.select(ev.KEYS).equals(t.select(ev.KEYS)):
             raise AssertionError("the channels' rows are not the table's, in its order")
         self.calls += 1

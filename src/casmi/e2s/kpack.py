@@ -378,6 +378,11 @@ class GatheredStore:
         for g, off in lay.offs.items():
             setattr(self, g, off)
         self.status = lay.status
+        if store.computed and len(self.rows):
+            # A computed store's records open their store anew by root (molstore `_computed_columns`), a polars read
+            # that hangs in a process forked from one whose polars pool ran (the BatchRing workers): opened here,
+            # over every row of this table, the forked workers inherit it and never open it.
+            next(store.records(self.rows[[int(self.rows.argmax())]]))
 
     def __len__(self) -> int:
         return len(self.rows)

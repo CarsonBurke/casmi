@@ -806,3 +806,56 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
     t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
     assert t["cut"].to_list() == [True, False, False] and t["n_cut"].to_list() == [1, 0, 0]
     assert np.allclose(t["past"].to_list(), [3 / 15 / 2, 0.0, 0.0])
+
+
+def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(tmp_path, monkeypatch):
+    """A compacted (computed) cache's records open their store by root, a polars read that hangs in a process
+    forked from one whose polars pool ran, as `BatchRing`'s workers are: `GatheredStore` opens it before the fork,
+    so a forked worker gathers what the parent does, in time."""
+    import os
+    import signal
+    import time
+
+    import polars as pl
+
+    from casmi import molstore
+    from casmi.cache import CSRCache
+    from scripts.maint import compact_molstore as compact
+
+    smiles = sorted(["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", "CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O",
+                     "OCC1OC(O)C(O)C(O)C1O", "CS(=O)(=O)c1ccc(Cl)cc1Br"])
+    CSRCache(tmp_path / "store", molstore._record_columns, molstore.GROUPS).rows(pl.Series(smiles), workers=1,
+                                                                                  chunk=4, commit_rows=4)
+    compact.verify(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
+    compact.swap(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
+    monkeypatch.setattr(molstore, "_STORES", {})  # no store this process opened before
+    store = MolStore(molstore.CSRCache(tmp_path / "store", None, molstore.STORED_GROUPS))
+    assert store.computed
+    pl.DataFrame({"a": np.arange(100_000)}).group_by(pl.col("a") % 7).len()  # the parent's polars pool runs
+    rows = np.array([3, 0, 4, 1, 3])
+    gathered = kpack.GatheredStore(store, rows)
+    room = {name: np.zeros((int(getattr(gathered, g)[-1]), *kpack.COLUMNS[name][1]) if name != "code" else
+                           int(getattr(gathered, g)[-1]), np.uint8 if name == "code" else kpack.COLUMNS[name][0])
+            for name, g in kpack.GROUP_OF.items()}
+    want = {k: v.copy() for k, v in room.items()}
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - the child
+        try:
+            gathered.gather(np.arange(len(rows)), room)
+            os.write(w, b"".join(room[k].tobytes() for k in sorted(room)))
+        finally:
+            os._exit(0)
+    os.close(w)
+    gathered.gather(np.arange(len(rows)), want)  # after the fork: the worker had only what the store opened
+    deadline = time.monotonic() + 60
+    while os.waitpid(pid, os.WNOHANG) == (0, 0):
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            pytest.fail("the forked worker's gather hung")
+        time.sleep(0.05)
+    got = b""
+    while chunk := os.read(r, 1 << 20):
+        got += chunk
+    assert got == b"".join(want[k].tobytes() for k in sorted(want))
