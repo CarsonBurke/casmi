@@ -83,6 +83,7 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
+from casmi import forest
 from casmi.data.splits import CLASS_MIX
 from casmi.eval.report import (
     NON_NP_SHARE,
@@ -1073,8 +1074,13 @@ def fit_sampled(samples: Path, artifact: RankerArtifact) -> None:
 
 
 def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0,
-              fold_map: pl.DataFrame | None = None, num_threads: int | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Score each query with its held-out booster, as measured and with its truths' NP features cleared."""
+              fold_map: pl.DataFrame | None = None, num_threads: int | None = None,
+              device: str = "cpu") -> tuple[np.ndarray, np.ndarray]:
+    """Score each query with its held-out booster, as measured and with its truths' NP features cleared. On `device`
+    "cuda" the trees are walked on the GPU (`casmi.forest`: LightGBM's scores bit for bit), else by LightGBM on
+    `num_threads` CPU threads."""
+    if device not in DEVICES:
+        raise ValueError(f"device: one of {DEVICES}")
     wall, cpu = monotonic(), process_time()
     if not cands["qid"].is_sorted():
         raise ValueError("OOF scoring needs candidates sorted by qid")
@@ -1095,8 +1101,13 @@ def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0
     num_threads = PARAMS["num_threads"] if num_threads is None else num_threads
     print(f"ranker OOF scoring start: {len(cands)} candidates", flush=True)
 
+    forests = forest.device_forests(boosters) if device == "cuda" else None
+
     def score(rows: np.ndarray, m: np.ndarray, out: np.ndarray) -> None:
         """The feature rows `m` (of `rows`) scored by the booster of their query's held-out fold."""
+        if forests is not None:
+            out[rows] = forest.predict_held_out(forests, m, fold[qi[rows]])
+            return
         for f in range(folds):
             sel = fold[qi[rows]] == f
             if sel.any():
@@ -1111,7 +1122,7 @@ def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0
         changed = clear_np(block, m, member[qi[rows]], names, cleared)
         score(rows[changed], m[changed], oof_non_np)
     print(f"ranker OOF scoring complete; wall={monotonic() - wall:.1f}s "
-          f"process_cpu={process_time() - cpu:.1f}s", flush=True)
+          f"process_cpu={process_time() - cpu:.1f}s device={device}", flush=True)
     return oof, oof_non_np
 
 
@@ -1144,28 +1155,42 @@ def save_boosters(boosters: list[lgb.Booster], out: Path, made: dict) -> None:
 
 
 def predict(model_dir: Path, cands: pl.DataFrame, held_out: np.ndarray | None = None, *,
-            num_threads: int | None = None) -> np.ndarray:
+            num_threads: int | None = None, device: str = "cpu") -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
     eval queries; averaging them is a bagged ensemble). `held_out` (per row: the fold that held out its
     query, or -1 for a query no fold trained on) scores an eval query by its held-out booster alone, its
     out-of-fold score (`score_oof`), and the other rows by the mean. `num_threads` gives
-    LightGBM an explicit CPU budget for prediction."""
+    LightGBM an explicit CPU budget for prediction; `device` "cuda" walks the trees on the GPU instead
+    (`casmi.forest`, the same scores bit for bit)."""
+    if device not in DEVICES:
+        raise ValueError(f"device: one of {DEVICES}")
     boosters = load_boosters(model_dir)
     x, names = features(cands)
     expected = boosters[0].feature_name()
     missing = set(expected) - set(names)
     assert not missing, f"features missing at test time: {sorted(missing)}"
     m = x.select(expected).to_numpy()
-    kwargs = {} if num_threads is None else {"num_threads": num_threads}
+    if device == "cuda":
+        forests = forest.device_forests(boosters)
+
+        def one(f: int, rows) -> np.ndarray:
+            x_rows = m[rows]
+            return forest.predict_held_out([forests[f]], x_rows, np.zeros(len(x_rows), np.int8))
+    else:
+        kwargs = {} if num_threads is None else {"num_threads": num_threads}
+
+        def one(f: int, rows) -> np.ndarray:
+            return boosters[f].predict(m[rows], **kwargs)
+
+    every = slice(None)
     if held_out is None:
-        return np.mean([b.predict(m, **kwargs) for b in boosters], 0)
+        return np.mean([one(f, every) for f in range(len(boosters))], 0)
     if len(held_out) != len(m) or held_out.min(initial=-1) < -1 or held_out.max(initial=-1) >= len(boosters):
         raise ValueError(f"held-out folds must be one per row, in -1..{len(boosters) - 1}")
     out = np.empty(len(m))
     for fold in np.unique(held_out):
         rows = held_out == fold
-        out[rows] = (boosters[fold].predict(m[rows], **kwargs) if fold >= 0
-                     else np.mean([b.predict(m[rows], **kwargs) for b in boosters], 0))
+        out[rows] = (one(fold, rows) if fold >= 0 else np.mean([one(f, rows) for f in range(len(boosters))], 0))
     return out
 
 

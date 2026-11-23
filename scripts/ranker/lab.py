@@ -63,7 +63,7 @@ OMNI_FULL = CASMI / ".worktrees/omni-full"
 sys.path.insert(0, str(OMNI_FULL / "scripts/omni"))
 import readout as R  # noqa: E402  (omni-full's readout; casmi itself is this tree's (main ba1c4ac6), recorded as ranker_sha)
 
-from casmi import rank, usage  # noqa: E402
+from casmi import forest, rank, usage  # noqa: E402
 from casmi.bench.__main__ import query_rr  # noqa: E402
 from casmi.data.splits import CLASS_MIX  # noqa: E402
 from casmi.eval.report import query_weights  # noqa: E402
@@ -81,6 +81,12 @@ NET = "omni-kin2"
 INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
 FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
+# The largest round count any read decides on: the release rung is 300 (e-m1's curve is flat 300-1000 on boardw and
+# fails the pub/C1 guard from 800: docs/experiments/2026-11-21_ranker_the-release-rung-for-e-m1-read.md) and the
+# guard's reference is e-inc@600. Boosting is sequential, so a fit's first k trees are the same whatever its total
+# rounds: the live recipe stops here (2.5x less boosting than its former 1,500) and reads the same at every rung
+# read. The closed curve studies (inc-long, fam, fam-m1, the m1-* tier) keep their long ladders.
+READ_MAX = 600
 THREADS = int(os.environ.get("CASMI_THREADS", "8"))  # cpujob's grant (casmi_threads.pth sets the native pools from it)
 # The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
 
@@ -416,12 +422,14 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
 
 
 def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, columns: list[str] | None = None,
-                 parent: str = "") -> dict:
+                 parent: str = "", raw: bool = False) -> dict:
     """An additive variant (`prep`'s `extra` without `replace_native`) stored as its own columns only (LAYOUT): the six
     `context` features of each of the component's score columns (a query-level column: its raw value alone), over
     the rows of the base's row tables. These are `prep`'s values bit for bit (a context reads only a query's rows,
     their formulas and the scores), without rebuilding the parent's native features. The parent is the base or a
-    full-matrix variant (a neighbour variant: the same rows, other native features)."""
+    full-matrix variant (a neighbour variant: the same rows, other native features). With `raw` every column enters
+    as it is, as a query-level column does: for columns already relativised as the component means them (c2_q within
+    its formula: the contexts' cross-formula terms compare a within-formula likelihood across formulas)."""
     src = tree(parent)
     if (src / LAYOUT).exists():
         raise ValueError(f"parent {parent} is itself stacked; give its own parent")
@@ -433,7 +441,8 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
     member = pl.read_parquet(LAB / "rows_train.parquet", columns=["aug"])["aug"].to_numpy()
     cands, extra_cols = with_extra(rows, extra, variant, columns)
     train = (cands if extra_train is None else with_extra(rows, extra_train, variant, columns)[0]).filter(~pl.Series(held))
-    query_level = frozenset(c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
+    query_level = frozenset(extra_cols) if raw else frozenset(
+        c for c in extra_cols if per_query_constant(cands, c) and per_query_constant(train, c))
     copies = train.filter(pl.Series(member)).with_columns(
         pl.col(c + COPY).alias(c) for c in extra_cols if c + COPY in train.columns)
     for m, table in zip(MATRICES, (cands, train, copies), strict=True):
@@ -447,7 +456,7 @@ def prep_columns(variant: str, extra: Path, extra_train: Path | None = None, col
     spec = {"extra": extra, "extra_train": extra_train}
     rec = {"variant": variant, "parent": parent,
            "names": parent_rec["names"] + [f"{c}{x}" for c in extra_cols for x in ([""] if c in query_level else CONTEXT)],
-           "extra_columns": extra_cols, "query_level_columns": sorted(query_level),
+           "extra_columns": extra_cols, "query_level_columns": sorted(query_level), "raw": raw,
            "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in c.iter_rows(named=True)},
            "replaced_columns": [],
            "inputs": {k: {"path": str(Path(v).resolve()), "sha256": hashlib.sha256(Path(v).read_bytes()).hexdigest()}
@@ -630,41 +639,45 @@ ARMS |= {
     "e-inc": Arm(folds="family", pools=E180),  # the guard's reference: the incumbent recipe in this setup
     "e-noguide": Arm(folds="family", pools=E180, features="noguide"),
     "e-noguide6": Arm(folds="family", pools=E180, features="noguide6"),
-    "e-m1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
+    "e-m1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
     # e-m1 without the provenance family (DROPS "noprov"), to 600 rounds: never selected on any inverse's columns
-    "e-m1-noprov": Arm(folds="family", rounds=600, wscale="mean1", pools=E180, features="noprov"),
-    "e-m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="noguide"),
+    "e-m1-noprov": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noprov"),
+    "e-m1-noguide": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noguide"),
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2, 3)}
 # The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
-ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"seed": s})
+ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"seed": s})
          for s in (1, 2, 3)}
 # The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
-ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
-ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="nocount")}
+ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="anagate")}
+ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="nocount")}
 # The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
 # fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
-ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"max_bin": 63}),
+ARMS |= {"e-m1-b63": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"max_bin": 63}),
          "e-m1-lr1": Arm(folds="family", rounds=750, wscale="mean1", pools=E180, params={"learning_rate": 0.1})}
 # pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
 # class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
-ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+ARMS |= {"e-m1-c1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
                         class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
+# Trained at the board's class mix (BOARD_MIX, C3 .20 against CLASS_MIX's .39): qfeat's diagnosis (diag/qfeat), where
+# q as formula-relative features lifts C3 and costs C1/C2, all of it within-formula order.
+ARMS |= {"e-m1-bm": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
+                         class_mix={c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()})}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
-ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
-         "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),
+ARMS |= {"e-fam": Arm(folds="family", rounds=READ_MAX, pools=E180),
+         "e-m1-addprior": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="prior_additive"),
          # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
-         "e-m1-addroutes": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="routes_additive")}
+         "e-m1-addroutes": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="routes_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
 ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}  # c: after the
 # learner split (fit_gbdt), against a
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
-         "e-m1-f7": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, fold_seed=7)}
+         "e-m1-f7": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, fold_seed=7)}
 TIER2 = {
     "a0": dict(alpha=0.0), "a.5": dict(alpha=0.5), "cap4": dict(cap=4.0),
     "l15": dict(params={"num_leaves": 15}), "l63": dict(params={"num_leaves": 63}),
@@ -1039,25 +1052,28 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         del made
     print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
 
-    # OOF scores at every round of the ladder, by increments (one full prediction in total).
+    # OOF scores at every round of the ladder, by increments (`rank.predict_ladder`; one full prediction in total):
+    # on the GPU for a CUDA arm (`casmi.forest`, bit for bit the same sums), else by LightGBM on the CPU.
     X_full = t.x_full()
     qid_f = t.rows_full["qid"].to_numpy()
     fold_f = t.fold_q[qid_f]
     oof = np.zeros((len(ladder), len(qid_f)), np.float32)
-    for start in range(0, len(qid_f), 1 << 18):
-        sl = slice(start, min(start + (1 << 18), len(qid_f)))
+    forests = forest.device_forests([out / f"fold{f}.txt" for f in range(FOLDS)]) if arm.device == "cuda" else None
+    ts = time.time()
+    chunk = 1 << 20
+    for start in range(0, len(qid_f), chunk):
+        sl = slice(start, min(start + chunk, len(qid_f)))
         x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
+        if forests is not None:
+            oof[:, sl] = forest.predict_held_out(forests, x, fold_f[sl], ladder)
+            continue
         for f in range(FOLDS):
             sel = np.flatnonzero(fold_f[sl] == f)
-            if not len(sel):
-                continue
-            prev, s = 0, np.zeros(len(sel))
-            for j, k in enumerate(ladder):
-                s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
-                                         raw_score=True, num_threads=THREADS)
-                oof[j, start + sel] = s
-                prev = k
-    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device}}
+            if len(sel):
+                oof[:, start + sel] = rank.predict_ladder(boosters[f], x[sel], ladder, num_threads=THREADS)
+    print(f"{name}: OOF ladder scored in {time.time() - ts:.1f}s ({'gpu' if forests else 'cpu'})", flush=True)
+    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
+                 "oof_s": time.time() - ts}
 
 
 def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
@@ -1130,7 +1146,8 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
 def scores_of(spec: str) -> np.ndarray:
     """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
     of several arms' scores: a seed bag), `S2o-nbL` (omni-full's), `prior`, or `stage1` (bench's stage-1 rank_score:
-    out of fold on stage 1's own query folds, not the lab's family folds)."""
+    out of fold on stage 1's own query folds, not the lab's family folds). An arm's rung is always named: a bare
+    name once read a fit's last rung (e-m1's 1,500) where the decision was the release rung's (300)."""
     if spec == "S2o-nbL":
         return np.load(str(INCUMBENT) + ".npy")
     if spec == "stage1":
@@ -1144,11 +1161,15 @@ def scores_of(spec: str) -> np.ndarray:
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
                                ).select(prior_score().cast(pl.Float64).fill_null(-1.0)).to_series().to_numpy()
     name, _, k = spec.partition("@")
+    if not k.isdigit():
+        raise ValueError(f"{spec}: an arm is read at a named rung, ARM@ROUNDS (e.g. e-m1:mk@300)")
     if "&" in name:
         return np.mean([scores_of(f"{a}@{k}") for a in name.split("&")], axis=0)
     ladder = json.loads((LAB / "arms" / name / "fit.json").read_text())["ladder"]
     oof = np.load(LAB / "arms" / name / "oof.npy", mmap_mode="r")
-    return np.asarray(oof[ladder.index(int(k)) if k else -1], dtype=np.float64)
+    if int(k) not in ladder:
+        raise ValueError(f"{spec}: {name}'s ladder is {ladder}")
+    return np.asarray(oof[ladder.index(int(k))], dtype=np.float64)
 
 
 def row_flags() -> pl.DataFrame:
@@ -1498,6 +1519,8 @@ def main() -> None:
     ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
     ap.add_argument("--parent", default="", help="variant, restack: the full-matrix variant an additive one stacks on "
                     "(default: the base)")
+    ap.add_argument("--raw", action="store_true", help="variant, with --parent: the component's columns enter as they "
+                    "are, without stage 2's six relativisations")
     ap.add_argument("--replace", action="store_true",
                     help="variant: the component's columns overwrite stage 2's same-named native scores")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
@@ -1511,7 +1534,7 @@ def main() -> None:
         if args.parent:
             if args.extra is None or args.replace or args.neighbour:
                 ap.error("--parent takes an additive --extra (no --replace, no --neighbour)")
-            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent)
+            prep_columns(name, args.extra, args.extra_train, args.columns, args.parent, args.raw)
         else:
             prep(name, args.neighbour, args.extra, args.extra_train, args.columns, args.replace)
     elif args.stage == "restack":  # lab.py restack VARIANT... [--parent P]: an existing additive variant, own columns
