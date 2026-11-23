@@ -891,3 +891,25 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
     writer-only → 23645 big150.
   - Predictions: base passes p = .9; ood p = .75; big writer-only passes p = .85, writer peak RAM under 12 GiB;
     big150 passes p = .8. The peak-RAM fit is linear within ±15%, extrapolating to under 16 GiB at 1,200.
+
+### 2026-11-24 · base receipt on the final writer bundle (23642, receipt 905d5c2f); the receipt's compile notes
+
+- **23642:** 16-molecule e2e on safe v7 with the process-wide-sum writer bundle.
+  - 1,065 s; anon peak 8.2 GiB.
+  - 16/16 answered; all four levels reached; no fallback.
+  - Rank parity bit-equal.
+  - Receipt 905d5c2f.
+- **Against v7's e2e:** identical answers 12/16 (v7's own control 10/16), top 1 16/16; stage-2 same top 25 10/16
+  (control 9/16). Within v7's run-to-run noise.
+- **Notes the receipt carries:**
+  - *No compile off the main thread.* The writer's only side thread is `TokenReader`'s one-worker prefetch, which packs
+    and pins batches (numpy and `pin_memory`) and compiles nothing. `serve` doesn't build a `TokenReader` at all.
+    The patch sets the limit once for the process and never restores it, so torch 2.10's process-global config
+    overrides can't race it either.
+  - *f0's compiles, as omni-scale noted.* The process-wide fail flag makes an f0 shape past the limit crash instead of
+    running eager.
+    - The flag was already set this way in 71db2af0, so v7's risk is unchanged; the patch only raises the limit.
+    - f0 would need more specialisations of one code object than the declared sum.
+    - Such a crash is a writer-stage error, so the w1 fallback catches it, at stage-2's ranking.
+    - The restage onto main's `_Budgeted` (5d4e46ae, on main at 41cb7a67) scopes both to the budgeted calls and drops
+      the patch.
