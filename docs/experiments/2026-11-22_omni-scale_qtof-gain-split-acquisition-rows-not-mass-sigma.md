@@ -89,3 +89,22 @@ in `domain_id`.
   rows at timstof's is correct for np (A2 adds nothing there).
 - On pub, qtof's sigma on timstof-labelled public spectra gives +.007 [+.001, +.013]. That is small and not
   pursued.
+
+## 2026-11-22 · the refit is not run (lead, abd44053): closed pending board probe B
+- **Approved after this split:** the lead approved two refits of timstof's acquisition rows as a pair:
+  - (a) under omni's objective;
+  - (b) through R's gradient, with a held-out NP read.
+- **Why they don't run.** A data check before any code found almost no NP data to fit on:
+  - Roster v2's training timsTOF holds 171,037 enveda-180 bags and 125 enveda-np-examples bags (541 scans).
+  - 121 of the 125 are W1 np truths' molecules. With W1 excluded by ik14, 4 NP bags remain.
+  - So "training e180 + NP" is e180 alone, and kin2's timstof rows were fit on it already.
+  - No labelled NP timsTOF set lies outside both W1 and training:
+    - eval's enveda-np-examples bags are W1 np;
+    - the test's 400 are unlabelled;
+    - np500's public spectra are qtof (domain 1).
+- **What was left to buy.** Over all → qtof, the refit's only upside was avoiding e180's cost. That is −.027 on
+  e180, about .004 on the board mix. The forced-domain record agrees: the np-only routing oracle gives +.0209
+  against all → qtof's +.0214.
+- **Status.** The calibration line is closed for omni, pending the board score of kaggle's probe B (58756070), which
+  serves all → qtof with the qtof switches engaged. Reopen it if probe B shows a board gain and a labelled NP
+  timsTOF set outside W1 appears.
