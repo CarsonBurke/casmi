@@ -165,6 +165,15 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
             k = np.flatnonzero(p["slots"] == target_slot)[0]
             assert p["src"][k] == OWNER and mols.hashes[0][p["rows"][k]] == p["target"][i]
             assert groups[int(p["rows"][k])].tolist().count(p["spec"][i]) == 1  # its own structure's spectrum
+    # The input proof's key of a batch is its plan's: the same for the same seed, other for another seed or epoch.
+    again = ListBatches(groups, mols, None, cfg, seed=0, weights=np.full(12, 1 / 12))
+    again.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) == again.plan_key(0, again.plan(0))
+    other = ListBatches(groups, mols, None, cfg, seed=1, weights=np.full(12, 1 / 12))
+    other.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) != other.plan_key(0, other.plan(0))
+    ds.epoch = 1
+    assert ds.plan_key(0, ds.plan(0)) != again.plan_key(0, again.plan(0))
 
 
 def test_anchor_weights_balance_novelty_bins(tmp_path):

@@ -1785,7 +1785,7 @@ def main(argv: list[str] | None = None) -> None:
             ds.skip, ds.stop = in_epoch, stop
             loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
                                 **({"prefetch_factor": 2} if cfg.workers else {}))
-            items = ((item["index"], item["buf"], plan_key(ds.epoch, item["index"], ())) for item in loader)
+            items = ((item["index"], item["buf"], item["key"]) for item in loader)
         else:  # planned here while the previous step runs, collated on the device
             items = ds.keyed_batches(collator, in_epoch, stop)
         for index, buf, key in items:

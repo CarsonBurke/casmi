@@ -64,6 +64,8 @@ def test_a_changed_byte_word_order_batch_order_or_plan_changes_its_digest():
     assert reordered["content_fold"] != base["content_fold"]
     assert _epoch(buffers[::-1], keys[::-1])["index_blake2b"] != base["index_blake2b"]
     assert _epoch(buffers[:2], keys[:2])["content_fold"] != base["content_fold"]  # a skipped batch
+    zeros = [torch.zeros(64, dtype=torch.uint8)] * 2  # all-zero batches still move the chain, one per batch
+    assert _epoch(zeros[:1], keys[:1])["content_fold"] != _epoch(zeros, keys[:2])["content_fold"]
 
     plans = list(keys)
     plans[1] = plan_key(0, 1, (np.arange(8) + 1, np.array([1, 3])))  # one sampled row differs
@@ -136,6 +138,10 @@ def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
         main([str(reference), str(other)])
     partial = _runs(tmp_path, "partial", [e0 | {"first_index": 2}])
     assert compare(reference, partial) == ["epoch 0: a partial record (resumed without its digest state) proves nothing"]
+    # A whole and a partial record of one epoch (a run extended past a mid-epoch end): the whole one stands.
+    extended = _runs(tmp_path, "extended", [e0 | {"first_index": 2, "content_fold": "1" * 16}, e0, e1])
+    assert read_records(extended)[0] == e0 and compare(reference, extended) == []
+    assert compare(reference, _runs(tmp_path, "later", [e0 | {"last_step": 99}])) == ["epoch 0: differs in last_step"]
     conflicting = _runs(tmp_path, "conflicting", [e0, e0 | {"index_blake2b": "0" * 64}])
     with pytest.raises(ValueError, match="recorded twice"):
         read_records(conflicting)

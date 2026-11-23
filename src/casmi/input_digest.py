@@ -6,8 +6,9 @@ digests per epoch, kept apart so a mismatch says where inputs diverged:
 
 - `index`: on the host, blake2b (32 bytes) chained over the trained batches in order, each link the previous digest
   and the batch's `plan_key` (its epoch, index and the sampler's index arrays: structures, spectra, candidate
-  sources, rows, slots, dropped peaks). It changes with any sampling decision, before collation.
-- `content`: on the device, a Horner chain (`acc * FOLD + checksum`, mod 2**64) of each prepared batch's
+  sources, rows, slots, dropped peaks; a list objective's plan, `casmi.inverse.lists.ListBatches.plan_key`, keyed in
+  its loader worker). It changes with any sampling decision, before collation.
+- `content`: on the device, a Horner chain (from `SEED`, `acc * FOLD + checksum`, mod 2**64) of each prepared batch's
   `checksum`: its buffer (the flat batch the step graph reads, `casmi.cuda_graph.StaticBatch.buf`) as int32 words,
   each times a fixed odd weight of its position, summed mod 2**64. A changed word moves its batch's checksum by
   weight * delta, never 0 mod 2**64 for an odd weight; the position weights make it see swapped words; the chain
@@ -32,6 +33,7 @@ import torch
 
 INDEX_BYTES = 32
 FOLD = -0x61C8864680B583EB  # 0x9E3779B97F4A7C15 as int64: odd and = 5 mod 8, so it has the full order 2**62
+SEED = 1  # the content chain's start: nonzero, so leading all-zero batches still move it (FOLD**n differs per n)
 
 
 def _wrap(value: int) -> int:
@@ -105,7 +107,7 @@ class InputDigest:
 
     def reset(self, first: int = 0) -> None:
         self.chain = bytes(INDEX_BYTES)
-        self.content = torch.zeros((), dtype=torch.int64, device=self.device)
+        self.content = torch.full((), SEED, dtype=torch.int64, device=self.device)
         self.first, self.batches = first, 0
 
     def observe(self, buf: torch.Tensor) -> None:
@@ -140,16 +142,20 @@ class InputDigest:
 
 
 def read_records(path) -> dict[int, dict]:
-    """A run's epoch records (`inputs.jsonl`) by epoch. A resumed run may write an epoch twice (it closed, then the
-    session ended before its checkpoint); both copies must agree."""
+    """A run's epoch records (`inputs.jsonl`) by epoch, the most complete (lowest `first_index`) of each. A resumed
+    run may write an epoch twice: whole both times (it closed, then the session ended before its checkpoint), when
+    the copies must agree; or once whole and once partial (resumed mid-epoch without the digest state, or a run
+    ended mid-epoch at its step total and later extended), when the whole one stands."""
     out: dict[int, dict] = {}
     for line in Path(path).read_text().splitlines():
         record = json.loads(line)
         epoch = record["epoch"]
         fields = {k: v for k, v in record.items() if k != "attempt"}
-        if epoch in out and out[epoch] != fields:
+        held = out.get(epoch)
+        if held is not None and held["first_index"] == fields["first_index"] and held != fields:
             raise ValueError(f"{path}: epoch {epoch} recorded twice with different inputs")
-        out[epoch] = fields
+        if held is None or fields["first_index"] < held["first_index"]:
+            out[epoch] = fields
     return out
 
 
@@ -163,7 +169,7 @@ def compare(reference, replay) -> list[str]:
         if x["first_index"] or y["first_index"]:
             out.append(f"epoch {epoch}: a partial record (resumed without its digest state) proves nothing")
         elif x != y:
-            what = [k for k in ("batches", "index_blake2b", "content_fold") if x[k] != y[k]]
+            what = [k for k in sorted(x.keys() | y.keys()) if x.get(k) != y.get(k)]
             out.append(f"epoch {epoch}: differs in {', '.join(what)}")
     return out
 
