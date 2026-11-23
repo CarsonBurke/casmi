@@ -180,9 +180,10 @@ def binding(cfg, setting_files: bool = True) -> dict:
         if not path.exists():
             raise FileNotFoundError(f"missing bound Omni startup input: {path}")
     config = asdict(cfg)
-    # What no staged input depends on: where and how long a run goes, its loader, and the full reads' fp32 agreement
-    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`).
-    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads"):
+    # What no staged input depends on: where and how long a run goes, its loader, the full reads' fp32 agreement
+    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`) and which steps the cull
+    # reads at (`cull_reads`: the read sets and their batches are the same).
+    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads", "cull_reads"):
         config.pop(key, None)
     # Any other setting naming a file by a path is an input too (a table of members to hold or boost, say): bound by
     # its identity, not only its path, so a rewrite in place serves a fresh plan without each such option listed
