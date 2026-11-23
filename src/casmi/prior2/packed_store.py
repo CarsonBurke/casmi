@@ -1,13 +1,13 @@
 """Read sparse packed-fingerprint rows with bounded concurrent disk requests."""
 
+import os
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
-import os
 from pathlib import Path
 
 import numpy as np
 
-from casmi.cache import page_spans
+from casmi.cache import page_spans, pread_into
 
 # Btrfs compression works in extents of up to 128 KiB. Closely spaced
 # requests share one read and never put an entire file in memory.
@@ -51,13 +51,7 @@ class PackedStore:
                 # A packed row can straddle a read boundary.
                 end = min(self.file_bytes, max(stop, int(starts[right - 1] + self.stride)))
                 block = bytearray(end - start)
-                view = memoryview(block)
-                count = 0
-                while count < len(block):
-                    received = os.preadv(fd, [view[count:]], start + count)
-                    if received == 0:
-                        raise OSError(f"short read from {self.path}")
-                    count += received
+                pread_into(fd, block, start)
                 initial = int((self.offset - start) % self.stride)
                 values = np.frombuffer(block, np.uint64, count=((len(block) - initial) // self.stride)
                                        * self.shape[1], offset=initial).reshape(-1, self.shape[1])

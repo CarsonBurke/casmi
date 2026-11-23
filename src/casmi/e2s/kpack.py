@@ -40,7 +40,7 @@ from numba.extending import intrinsic
 
 from casmi import fragpart
 from casmi.batchbuf import layout, views
-from casmi.cache import random_access, read_ahead, release_random
+from casmi.cache import pread_into, random_access, read_ahead, release_random
 from casmi.chem import ELEMENTS
 from casmi.forward.data import (
     MATCH_ABS,
@@ -444,15 +444,6 @@ def _scatter(dst, buf, src_pos, lens, dst_pos):
         _copy_nonoverlapping(dst, buf, dst_pos[i], src_pos[i], lens[i])
 
 
-def _pread(fd: int, buf: np.ndarray, offset: int) -> None:
-    view, done = memoryview(buf), 0
-    while done < len(buf):
-        got = os.preadv(fd, [view[done:]], offset + done)
-        if got == 0:
-            raise EOFError(f"fd {fd}: {len(buf) - done} bytes short at {offset + done}")
-        done += got
-
-
 def _pwrite(fd: int, buf: np.ndarray, offset: int) -> None:
     view, done = memoryview(np.ascontiguousarray(buf).reshape(-1).view(np.uint8)), 0
     while done < len(view):
@@ -699,7 +690,7 @@ def _cuts(per: np.ndarray, size: int) -> list[tuple[int, int]]:
 
 def _read_into(pool, fd: int, buf: np.ndarray, offset: int, request: int) -> None:
     """buf = the file's bytes from `offset` on, read as concurrent requests of at most `request` bytes."""
-    for f in [pool.submit(_pread, fd, buf[a : a + request], offset + a) for a in range(0, len(buf), request)]:
+    for f in [pool.submit(pread_into, fd, buf[a : a + request], offset + a) for a in range(0, len(buf), request)]:
         f.result()
 
 
