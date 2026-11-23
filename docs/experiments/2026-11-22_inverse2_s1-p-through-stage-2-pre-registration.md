@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-p-through-stage-2-pre-registration
-status: done
+status: completed
 result: negative. S1-P fails the stage-2 hold (boardw -.006 at @300, np/C1 unit -.025); null without provenance (boardw +.0015) and on obscure truths. Its np gain is redundant with stage 2's spectral evidence; v7's inverse stays
 topics: domain-token, inverse, ranker-gbdt, release, kaggle-serving
 parent: 2026-11-22: inverse2, S1 domain decoupling (docs/experiments/2026-11-22_inverse2_s1-domain-decoupling-pre-registration.md)
