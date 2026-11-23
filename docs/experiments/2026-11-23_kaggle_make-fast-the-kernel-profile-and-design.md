@@ -400,3 +400,13 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Nothing compiled is shared, and the local forced split (two processes on one GPU) runs the same code as two T4s.
   - Cost per extra process: a torch import (7 s), a model load and its own compile, which X4's harvested caches
     also cover.
+  - The parent never touches a GPU before the parts end, so a part's sticky CUDA error cannot reach the unsplit
+    fallback. It counts GPUs through NVML, and if an earlier stage (the GPU forest) left cached blocks, it releases
+    them first.
+  - Any failure stops the rest: a part's nonzero exit, the 3,600 s deadline across all parts, or an exception in
+    the parent while splitting. All parts are then killed and the pool is scored unsplit, as v7 did.
+  - Each part dies with its parent (PR_SET_PDEATHSIG, then a parent-pid check). It gets half the workers and half
+    of Inductor's compile threads.
+  - Scores match the unsplit ones up to the float rounding of each part's batches. They are not bit-equal, so
+    parity is checked on the rank, as for every other change.
+  - The threaded split (57f65a48) is deleted in the same change (f9fa2c74 plus its hardening).
