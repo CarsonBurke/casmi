@@ -63,7 +63,7 @@ OMNI_FULL = CASMI / ".worktrees/omni-full"
 sys.path.insert(0, str(OMNI_FULL / "scripts/omni"))
 import readout as R  # noqa: E402  (omni-full's readout; casmi itself is this tree's (main ba1c4ac6), recorded as ranker_sha)
 
-from casmi import rank, usage  # noqa: E402
+from casmi import forest, rank, usage  # noqa: E402
 from casmi.bench.__main__ import query_rr  # noqa: E402
 from casmi.data.splits import CLASS_MIX  # noqa: E402
 from casmi.eval.report import query_weights  # noqa: E402
@@ -1031,25 +1031,28 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         del made
     print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
 
-    # OOF scores at every round of the ladder, by increments (one full prediction in total).
+    # OOF scores at every round of the ladder, by increments (`rank.predict_ladder`; one full prediction in total):
+    # on the GPU for a CUDA arm (`casmi.forest`, bit for bit the same sums), else by LightGBM on the CPU.
     X_full = t.x_full()
     qid_f = t.rows_full["qid"].to_numpy()
     fold_f = t.fold_q[qid_f]
     oof = np.zeros((len(ladder), len(qid_f)), np.float32)
-    for start in range(0, len(qid_f), 1 << 18):
-        sl = slice(start, min(start + (1 << 18), len(qid_f)))
+    forests = forest.device_forests([out / f"fold{f}.txt" for f in range(FOLDS)]) if arm.device == "cuda" else None
+    ts = time.time()
+    chunk = 1 << 20
+    for start in range(0, len(qid_f), chunk):
+        sl = slice(start, min(start + chunk, len(qid_f)))
         x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
+        if forests is not None:
+            oof[:, sl] = forest.predict_held_out(forests, x, fold_f[sl], ladder)
+            continue
         for f in range(FOLDS):
             sel = np.flatnonzero(fold_f[sl] == f)
-            if not len(sel):
-                continue
-            prev, s = 0, np.zeros(len(sel))
-            for j, k in enumerate(ladder):
-                s += boosters[f].predict(x[sel], start_iteration=prev, num_iteration=k - prev,
-                                         raw_score=True, num_threads=THREADS)
-                oof[j, start + sel] = s
-                prev = k
-    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device}}
+            if len(sel):
+                oof[:, start + sel] = rank.predict_ladder(boosters[f], x[sel], ladder, num_threads=THREADS)
+    print(f"{name}: OOF ladder scored in {time.time() - ts:.1f}s ({'gpu' if forests else 'cpu'})", flush=True)
+    return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
+                 "oof_s": time.time() - ts}
 
 
 def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
