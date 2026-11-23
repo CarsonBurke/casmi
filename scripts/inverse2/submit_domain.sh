@@ -18,7 +18,7 @@ else
   reader=($WT/scripts/inverse2/domain_read.py "$domain")
 fi
 uid=$(id -u)
-mlq submit --json --name "casmi-inverse2-domain-$domain${CKPT:+-$(basename "$CKPT" .pt)}" --priority 2 --max-parallel-runs 2 --cwd "$WT" \
+mlq submit --json --name "casmi-inverse2-domain-$domain${CKPT:+-$(basename "$CKPT" .pt)}" --priority 2 --memory 4G --cwd "$WT" \
   --time-limit "$limit" --env XDG_RUNTIME_DIR=/run/user/$uid --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus -- \
   $ROOT/scripts/host/gpuscope --mem 4G -- \
   env PYTHONPATH=$PREP/runtime/src:$ROOT/.worktrees/bench POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \

@@ -38,7 +38,7 @@ Metrics are on the original rows kept by the perturbation, scored before and aft
 - mean absolute within-group score change, against the within-group score spread.
 A list-independent score has zero change by construction.
 
-    mlq submit -- .venv/bin/python -m casmi.studies.readout_context
+    mlq submit --memory SIZE -- .venv/bin/python -m casmi.studies.readout_context
 """
 
 from __future__ import annotations

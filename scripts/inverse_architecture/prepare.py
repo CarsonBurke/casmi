@@ -1,6 +1,6 @@
 """Freeze inverse audit/evaluation inputs; run substantial work through mlq.
 
-    mlq submit --name inverse-architecture-audit \\
+    mlq submit --memory SIZE --name inverse-architecture-audit \\
       --time-limit 2h --cwd REPO -- .venv/bin/python scripts/inverse_architecture/prepare.py
 
 Historical W1 supplies real candidates, never truth-inserted files. Existing FCP

@@ -41,6 +41,28 @@ POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS
              "GOMAXPROCS", "PYTHON_CPU_COUNT")
 
 
+
+def own_cap(cgroup: Path | None = None) -> int | None:
+    """This process's cgroup memory.max in bytes (None: no cap, or unreadable)."""
+    try:
+        if cgroup is None:
+            rel = Path("/proc/self/cgroup").read_text().split("0::", 1)[1].strip().lstrip("/")
+            cgroup = Path("/sys/fs/cgroup") / rel
+        text = (cgroup / "memory.max").read_text().strip()
+        return None if text == "max" else int(text)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def undeclared(declared_mib: float, cap: int | None) -> str | None:
+    """Why a job whose command declares `declared_mib` but whose mlq scope is capped at `cap` was queued without
+    mlq's --memory (mlqd then caps and charges it 24G, its default, and holds other starts behind that), else None."""
+    if cap is None or cap > 1.5 * declared_mib * 2 ** 20 + 2 ** 31:
+        return (f"the job declares {declared_mib:.0f}M, but mlq caps it at "
+                f"{'nothing' if cap is None else f'{cap / 2 ** 30:.1f}G'}: it was queued without mlq's --memory, so "
+                f"mlqd charges it its 24G default. Pass --memory to mlq submit (snap_submit and cpujob do)")
+    return None
+
 def over_limit(flag: str, n: float, approved: str | None) -> str | None:
     """Why `flag n` is refused (more than MAX_WORKERS without the lead's approval), else None."""
     if n <= MAX_WORKERS or approved:

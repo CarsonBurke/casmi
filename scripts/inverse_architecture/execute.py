@@ -27,6 +27,13 @@ def write_json(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def job_id(response: dict) -> int:
     if "id" in response:
         return int(response["id"])
@@ -141,9 +148,9 @@ def main() -> None:
                 print(json.dumps({'status': journal['status'], 'storage_gate': storage}), flush=True)
                 return
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
-            # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
             command = [
-                "mlq", "submit", "--json", "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
+                "mlq", "submit", "--json", "--memory", declared(experiment, "the experiment"),
+                "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
                 "--cpus", "4", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",
