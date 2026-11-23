@@ -15,9 +15,10 @@ Shapes are padding: a batch's instances read the same in any shape that holds th
 fitted read's to the precision's rounding (tests/test_omni_evaluate.py: its shape family section on the host,
 test_a_family_reads_as_the_fitted_read on the GPU).
 
-`load` and `save` keep a family in `DIR/<key digest>.json` (`path`), merged under a lock with what another process
-wrote since, so two processes growing one family lose nothing; a kaggle kernel ships the file with its compile
-artefacts.
+`load` and `save` keep a family in `DIR/<key digest>.json` (`path`) or a file named explicitly (one entry per read
+config), merged under a lock with what another process wrote since, so two processes growing one family lose
+nothing; a kaggle kernel ships the file with its compile artefacts. A family only grows: one outlier table widens the
+shapes every later table of its read config pads to (a padding cost, never a wrong read); delete its file to refit.
 """
 
 from __future__ import annotations
@@ -131,30 +132,45 @@ class ShapeFamily:
                    RaggedShape(**d["count"]) if d["count"] else None)
 
 
+def digest(k: dict) -> str:
+    return hashlib.sha256(json.dumps(k, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def path(k: dict, root: Path = DIR) -> Path:
-    return root / f"{hashlib.sha256(json.dumps(k, sort_keys=True).encode()).hexdigest()[:16]}.json"
+    """A key's default file (one family in it; a file named explicitly may hold several read configs')."""
+    return root / f"{digest(k)}.json"
+
+
+def _entries(file: Path) -> dict[str, dict]:
+    return json.loads(file.read_text())["families"] if file.exists() else {}
 
 
 def load(cfg, file: Path | None = None) -> ShapeFamily:
-    """`cfg`'s family from `file` (default: its `path`), or an empty one; a file of another key is refused."""
+    """`cfg`'s family from `file` (default: its `path`), or an empty one when the file holds none of its key: a
+    file holds one family per read config (`key`), so the networks of several read configs share one file."""
     k = key(cfg)
-    file = file or path(k)
-    if not file.exists():
+    got = _entries(file or path(k)).get(digest(k))
+    if got is None:
         return ShapeFamily(k)
-    fam = ShapeFamily.from_json(json.loads(file.read_text()))
+    fam = ShapeFamily.from_json(got)
     if fam.key != k:
-        raise ValueError(f"{file} holds the shapes of another read config ({fam.key}, not {k})")
+        raise ValueError(f"{file}: the entry of {k} holds another key's shapes ({fam.key})")
     return fam
 
 
 def save(fam: ShapeFamily, file: Path | None = None) -> ShapeFamily:
-    """`fam` merged with what `file` holds now (another process's growth), written atomically; returns the merge."""
+    """`fam` merged with the entry of its key `file` holds now (another process's growth), written atomically with
+    the file's other entries kept; returns the merge."""
     file = file or path(fam.key)
+    file.parent.mkdir(parents=True, exist_ok=True)
     with locked(file.with_suffix(".lock")):
-        if file.exists():
-            fam = fam.union(ShapeFamily.from_json(json.loads(file.read_text())))
+        entries = _entries(file)
+        d = digest(fam.key)
+        if d in entries:
+            fam = fam.union(ShapeFamily.from_json(entries[d]))
+        entries[d] = fam.to_json()
         tmp = file.with_suffix(f".tmp{os.getpid()}")
-        tmp.write_text(json.dumps(fam.to_json(), indent=1) + "\n")
+        tmp.write_text(json.dumps({"version": VERSION, "families": entries}, indent=1) + "\n")
         tmp.replace(file)
     return fam
 

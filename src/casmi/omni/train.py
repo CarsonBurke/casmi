@@ -1201,8 +1201,11 @@ class QueryLayout:
         self.list_head = net.readout.lists if net.cfg.readout_list else None
         held = getattr(self, "_held", {})
         dtypes = {self.amp_dtype, *((torch.float32,) if fp32 else ())}
-        # Only this network's at the precisions this call reads: the rest are freed before anything new captures.
-        held = self._held = {k: g for k, g in held.items() if k[0] is net and k[3] in dtypes}
+        # Only this network's, in the shapes and window rows read now, at the precisions this call reads: the rest
+        # (another network's, a shape a family grew past) are freed before anything new captures.
+        now = set(self.shapes)
+        held = self._held = {k: g for k, g in held.items()
+                             if k[0] is net and k[1] in now and k[2] == self.hits and k[3] in dtypes}
         batches = {}  # one batch buffer a shape, which its graphs of either precision read
 
         def graph(shape, dtype):
@@ -1232,7 +1235,7 @@ class QueryLayout:
                     if warmup is not None:
                         buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
                     else:
-                        collate = (self.qcollate[name][k] if hasattr(self, "qcollate")
+                        collate = (self.qcollate[name][k] if getattr(self, "qcollate", None) is not None
                                    else odata.QueryReadCollator(rs.store, rs.spectra, shape, self.raw_peaks_of(name)))
                         buf = collate(rs, int(hit[0]))["buf"]
                     yield fp32, k, buf

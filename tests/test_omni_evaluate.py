@@ -353,6 +353,69 @@ def omni_checkpoint(path: Path) -> Path:
     return path
 
 
+@pytest.mark.parametrize("shapes", ["file", None, False])
+def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, shapes):
+    """`score`'s read loop on the host (the GPU's parts faked): every read written, each table counted and read
+    under the shape family `shapes` names (a file, the cache's default, or none: fitted alone), and a family the
+    reader grew saved back."""
+    from types import SimpleNamespace
+
+    from casmi.omni import train as otrain
+
+    ckpt = omni_checkpoint(tmp_path / "ema_7.pt")
+    out = tmp_path / "table"
+    out.mkdir()
+    t = pl.DataFrame({"qid": [0], "ik14": ["a"], "row": [0], "ok": [True]}, schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [0], "spectra": [[0]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    (out / "build.json").write_text(json.dumps({"inputs": {}}))
+    cells = ev.read_cells(t, q)
+    monkeypatch.setattr(ev, "load_table", lambda o: (t, cells, q, None, None, None, None))
+    monkeypatch.setattr(odata, "QueryReadSet", lambda *a: SimpleNamespace(i_mol=np.zeros(1, np.int64),
+                                                                          i_spec=np.zeros(1, np.int64), cell=np.zeros(1, np.int64)))
+    monkeypatch.setattr(oshapes, "DIR", tmp_path / "cache")
+    seen = {"count": [], "reader": [], "written": []}
+
+    def count(o, cfg, adducts, keys, log, base, held):
+        seen["count"].append(held)
+        return {"widest": 3}
+
+    class Reader:
+        def __init__(self, cfg, hits, device, sets, family):
+            seen["reader"].append(family)
+            fam = family or oshapes.ShapeFamily(oshapes.key(cfg))
+            self.family, self.layout, self.amp_dtype = dataclasses.replace(fam, hits=fam.hits + 4), {}, None
+
+        def graphs(self, net, pool, amp):
+            self.amp_dtype = amp
+
+        def warm_inputs(self):
+            return []
+
+        def __call__(self, name):
+            return {"loader_wait_s": 0.0}
+
+    monkeypatch.setattr(ev, "count", count)
+    monkeypatch.setattr(ev, "TableReader", Reader)
+    monkeypatch.setattr(ev, "write_read", lambda o, name, *a: seen["written"].append(name))
+    monkeypatch.setattr(otrain, "_Bypasses", SimpleNamespace(installed=lambda: None))
+    monkeypatch.setattr(otrain, "compile_record", lambda since=None: {})
+    real_device = torch.device
+    monkeypatch.setattr(ev.torch, "device", lambda *a: real_device("cpu"))
+    for f in ("graph_pool_handle", "reset_peak_memory_stats", "empty_cache"):
+        monkeypatch.setattr(torch.cuda, f, lambda *a: None)
+    file = tmp_path / "f.json" if shapes == "file" else shapes
+    ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt, amp=torch.bfloat16)], shapes=file)
+    assert sorted(seen["written"]) == ["a", "b"]
+    if shapes is False:
+        assert seen["count"] == [None] and seen["reader"] == [None]
+        assert not (tmp_path / "cache").exists()
+    else:
+        (held,) = seen["count"]
+        assert isinstance(held[0], oshapes.ShapeFamily) and seen["reader"] == [held[0]]
+        cfg = ev.network_config(ckpt, None)
+        assert oshapes.load(cfg, file).hits == 4  # the reader's growth saved
+
+
 def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
     """A table with no ok row, and one whose ok rows' queries have no spectrum, have no cell to read (2026-11-21:
     the recond w1-fix cut's crashed the reader's shape fit): neither reaches a reader, each warns, and each read
@@ -439,15 +502,20 @@ def test_the_merge_holds_both_shapes():
         oshapes.merge(a, ragged_shape(row_len=128))
 
 
-def test_a_family_round_trips_its_file_and_refuses_another_configs(toy, tmp_path):  # noqa: F811
+def test_a_family_round_trips_its_file_beside_another_configs(toy, tmp_path):  # noqa: F811
+    """A file holds one family per read config: each loads its own, an absent one loads empty, and saving one keeps
+    the other's entry."""
     cfg, tables = toy_tables(toy, tmp_path)
     fam = family_reader(cfg, tables).family
     path = tmp_path / "f.json"
     assert oshapes.save(fam, path) == fam
     assert oshapes.load(cfg, path) == fam
     assert oshapes.load(cfg, tmp_path / "none.json") == oshapes.ShapeFamily(oshapes.key(cfg))
-    with pytest.raises(ValueError, match="another read config"):
-        oshapes.load(dataclasses.replace(cfg, eval_pairs=cfg.eval_pairs * 2), path)
+    other_cfg = dataclasses.replace(cfg, eval_pairs=cfg.eval_pairs * 2)
+    assert oshapes.load(other_cfg, path) == oshapes.ShapeFamily(oshapes.key(other_cfg))
+    other = dataclasses.replace(fam, key=oshapes.key(other_cfg), hits=fam.hits + 4)
+    oshapes.save(other, path)
+    assert oshapes.load(other_cfg, path) == other and oshapes.load(cfg, path) == fam
 
 
 def test_save_merges_what_another_process_wrote(toy, tmp_path):  # noqa: F811

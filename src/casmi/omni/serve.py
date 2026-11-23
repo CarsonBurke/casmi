@@ -131,48 +131,49 @@ class OmniServer:
             s0 = time.monotonic()
 
         t, q = checked(table, queries, self.spectra)
+        self.last = None  # set when the call returns
         work.mkdir(parents=True, exist_ok=True)
-        ev.pack(work, t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), {}, self.workers)
-        lap("pack")
+        compiled, layout, waited = {}, None, 0.0
+        c0 = otrain.compile_record()
         try:
+            ev.pack(work, t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), {}, self.workers)
+            lap("pack")
             got = ev.load_table(work)
-            if isinstance(got, pl.DataFrame):  # no cell to read
+            if isinstance(got, pl.DataFrame):  # no cell to read: every row unscored
                 channels = ev.channels(got, np.zeros(0, np.int64), ev.nothing_read())
-                self.last = {"seconds": seconds, "compile": {}, "rows": t.height, "scored": 0}
-                return channels
-            tab, cells, _, store, spectra, raw, _ = got
-            rs = odata.QueryReadSet(str(work), store, spectra, cells, self.cfg.cands)
-            family = [self.family]
-            counted = ev.count(work, self.cfg, self.net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), self.log,
-                               None, family)
-            lap("count")
-            sets = {"table": (rs, work / "edges.npz", raw)}
-            if self.reader is None:
-                self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, family[0])
             else:
-                self.reader.retable(sets, counted["widest"], family[0])
-            self.family = self.reader.family
-            if self.family != self.saved:
-                self.saved = self.family = oshapes.save(self.family, self.shapes_file)
-            lap("layout")
-            c0 = otrain.compile_record()
-            self.reader.graphs(self.net, lambda: self.pool, self.amp)
-            otrain.prewarm(self.reader.warm_inputs())
-            compiled = otrain.compile_record(c0)
-            lap("graphs")
-            r = self.reader("table")
-            if r["over"]:
-                raise AssertionError("a read batch overflowed")
-            channels = ev.channels(tab, rs.i_cell, r)
-            lap("read")
+                tab, cells, _, store, spectra, raw, _ = got
+                rs = odata.QueryReadSet(str(work), store, spectra, cells, self.cfg.cands)
+                held = [self.family]
+                counted = ev.count(work, self.cfg, self.net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)),
+                                   self.log, None, held)
+                lap("count")
+                sets = {"table": (rs, work / "edges.npz", raw)}
+                if self.reader is None:
+                    self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, held[0])
+                else:
+                    self.reader.retable(sets, counted["widest"], held[0])
+                self.family = self.reader.family
+                if self.family != self.saved:
+                    self.saved = self.family = oshapes.save(self.family, self.shapes_file)
+                lap("layout")
+                self.reader.graphs(self.net, lambda: self.pool, self.amp)
+                otrain.prewarm(self.reader.warm_inputs())
+                lap("graphs")
+                r = self.reader("table")
+                if r["over"]:
+                    raise AssertionError("a read batch overflowed")
+                channels = ev.channels(tab, rs.i_cell, r)
+                lap("read")
+                layout, waited = self.reader.layout, r["loader_wait_s"]
+            compiled = otrain.compile_record(c0)  # the count's and the graphs'
         finally:
             shutil.rmtree(work / "packed", ignore_errors=True)  # a copy of the cache's records, as large as the table
         if not channels.select(ev.KEYS).equals(t.select(ev.KEYS)):
             raise AssertionError("the channels' rows are not the table's, in its order")
         self.calls += 1
         self.last = {"seconds": seconds, "compile": compiled, "rows": t.height,
-                     "scored": int(channels["score"].is_not_null().sum()), "layout": self.reader.layout,
-                     "loader_wait_s": r["loader_wait_s"]}
+                     "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited}
         return channels
 
 

@@ -441,6 +441,8 @@ class TableReader(otrain.QueryLayout):
         self.cts = {n: CostTables(rs.store, rs.spectra, edges) for n, (rs, edges, _) in tables.items()}
         self._fit(self.cfg, family)
         self.family = replace(self.family, hits=self.hits)
+        # The last tables' graphs and collators index the last ladder: none is read until `graphs` binds the new one.
+        self.amp = self.fp32 = self.qcollate = None
 
     def raw_peaks_of(self, name: str) -> np.ndarray | None:
         return None if self.raw_peaks is None else self.raw_peaks[name]
@@ -745,7 +747,9 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
     family's reader fit and counts on the family's first.
 
     `shapes`: the shape family file the reads and counts take their shapes from and grow (`casmi.omni.shapes`; None:
-    its default path under the cache, False: none, each family fitted to its tables alone as before families).
+    its default path under the cache, False: none, each family fitted to its tables alone as before families). Under
+    a family a read's layout (its batches, `layout`) depends on the tables read before it in that family, not on its
+    tables alone; its scores do not, beyond the precision's rounding.
 
     `check`: every check the read makes before it reads, on the host, touching no GPU and writing nothing: the
     reads' names, each table's rows against its store and its cells, every network's checkpoint built (its keys and
@@ -819,17 +823,17 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         first, _, cfg, net, _ = family[0]
         net = copy.deepcopy(net).to(device)  # the members stay on the host, each loaded into it in turn
         sets, counted = {}, {}
-        family = [oshapes.load(cfg, shapes)] if shapes is not False else None
-        loaded = None if family is None else family[0]
+        held = [oshapes.load(cfg, shapes)] if shapes is not False else None
+        loaded = None if held is None else held[0]
         for out, (_, cells, _, store, spectra, raw, base) in tables.items():
             rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
-            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base, family)
+            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, base, held)
             sets[str(out)] = (rs, out / "edges.npz", raw)
         hits = max(c["widest"] for c in counted.values())
-        reader = TableReader(cfg, hits, device, sets, None if family is None else family[0])
-        if family is not None and reader.family != loaded:
+        reader = TableReader(cfg, hits, device, sets, None if held is None else held[0])
+        if held is not None and reader.family != loaded:
             oshapes.save(reader.family, shapes)
-            log(f"shape family grown: {oshapes.path(reader.family.key) if shapes is None else shapes}")
+            log(f"shape family grown: {shapes or oshapes.DIR}")
         log(f"{first}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
             f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
