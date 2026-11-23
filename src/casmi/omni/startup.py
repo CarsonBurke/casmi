@@ -1,14 +1,22 @@
 """CPU-staged Omni training: the plan, every training step collated and stored (`Steps`), and the readers' warmup
-batches, under a key binding the recipe, the source that makes them and the input files (`binding`)."""
+batches, under a key binding the recipe, the source that makes them and the input files (`binding`).
+
+Every run's plan, staged or not, also comes from `PlanStore`: built once per input snapshot and source, and per value
+of the configuration fields its build read (`recording`), so the sibling arms of a ladder (other model fields, the
+same data recipe) and every rerun load it instead of building it again (49 s of omnirow-c's 68 s startup)."""
 from __future__ import annotations
 
 import ast
+import contextlib
+import fcntl
+import functools
 import hashlib
 import importlib
 import inspect
 import json
 import os
 import shutil
+import time
 from dataclasses import asdict, fields
 from importlib.metadata import version
 from pathlib import Path
@@ -20,11 +28,14 @@ import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
 from casmi import receipt
-from casmi.cache import locked
+from casmi.cache import ROOT, locked
 from casmi.e2s import ktrain
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape
 from casmi.spectra import CORPUS
+
+# `PlanStore`'s default root: beside the other cross-run caches (the suite points CASMI_CACHE_ROOT at its own).
+PLANS = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni-plans"
 
 
 def file_identity(path: Path) -> list[int]:
@@ -58,8 +69,8 @@ PACKAGE = Path(__file__).resolve().parents[1]  # src/casmi
 # rest of what `GLUE`'s code names only validates or holds configuration).
 # `casmi.omni.acquire`: the collators apply it (`training_collates` hands them an `Acquire`) with no import of it.
 SEEDS = ("casmi.omni.data", "casmi.omni.startup", "casmi.omni.acquire")
-GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train:training_collates",
-        "casmi.omni.train:prepare_startup")
+GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train:training_lists",
+        "casmi.omni.train:training_collates", "casmi.omni.train:prepare_startup")
 
 
 def _module_file(name: str) -> Path | None:
@@ -73,7 +84,15 @@ def _module_file(name: str) -> Path | None:
 
 def _imports(name: str, file: Path) -> set[str]:
     """The casmi modules module `name` (at `file`) imports, its statements inside functions too, with the packages
-    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module."""
+    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module. Parsed once
+    per version of the file in a process (`_parsed_imports`: keyed by its size and mtime, so an edit is read)."""
+    st = file.stat()
+    return set(_parsed_imports(name, str(file), st.st_size, st.st_mtime_ns))
+
+
+@functools.cache
+def _parsed_imports(name: str, path: str, size: int, mtime_ns: int) -> frozenset[str]:
+    file = Path(path)
     package = name if file.name == "__init__.py" else name.rpartition(".")[0]
     found = set()
     for node in ast.walk(ast.parse(file.read_bytes(), str(file))):
@@ -91,7 +110,7 @@ def _imports(name: str, file: Path) -> set[str]:
         parts = module.split(".")
         if parts[0] == "casmi" and _module_file(module):
             out.update(".".join(parts[:k]) for k in range(1, len(parts) + 1) if _module_file(".".join(parts[:k])))
-    return out
+    return frozenset(out)
 
 
 def source_closure(seeds=SEEDS) -> dict[str, str]:
@@ -124,7 +143,7 @@ def package_source() -> dict[str, str]:
     return {p.relative_to(PACKAGE).as_posix(): receipt.file_digest(p) for p in sorted(PACKAGE.rglob("*.py"))}
 
 
-def binding(cfg) -> dict:
+def binding(cfg, setting_files: bool = True) -> dict:
     # Model and data files are immutable input snapshots. Inode and ctime also detect a replacement
     # or rewrite with matching size and mtime, without scanning multi-GB inputs inside a lease.
     paths = [Path(cfg.groups), Path(cfg.sel), cfg.edges_path(), Path(cfg.fwd), *cfg.read_edges()]
@@ -161,13 +180,18 @@ def binding(cfg) -> dict:
         if not path.exists():
             raise FileNotFoundError(f"missing bound Omni startup input: {path}")
     config = asdict(cfg)
-    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every"):
+    # What no staged input depends on: where and how long a run goes, its loader, the full reads' fp32 agreement
+    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`) and which steps the cull
+    # reads at (`cull_reads`: the read sets and their batches are the same).
+    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads", "cull_reads"):
         config.pop(key, None)
     # Any other setting naming a file by a path is an input too (a table of members to hold or boost, say): bound by
     # its identity, not only its path, so a rewrite in place serves a fresh plan without each such option listed
     # here. Path-like values alone (a separator in them): a bare word ("default", "mle") is a choice, whatever file
     # of that name the working directory holds. A setting naming a directory is listed above, or bound by path.
-    paths += [Path(v) for v in config.values() if isinstance(v, str) and os.sep in v and Path(v).is_file()]
+    # (`setting_files` False: left to the caller, `PlanStore`, which binds those of the fields its build read.)
+    if setting_files:
+        paths += [Path(v) for v in config.values() if isinstance(v, str) and os.sep in v and Path(v).is_file()]
     data = {str(path.resolve()): file_identity(path) for root in paths for path in file_tree(root)}
     return json.loads(json.dumps({"format": 2, "config": config, "data": data, "source": source_closure(),
                                   "glue": glue_source(),
@@ -177,6 +201,168 @@ def binding(cfg) -> dict:
 
 def _digest(source: dict | None) -> str | None:
     return None if source is None else hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+
+
+def save_plan(plan: odata.OmniPlan, stage: Path) -> dict:
+    """Writes `plan`'s arrays to `stage`/plan.npz; returns the rest of it and the payload's digest (`load_plan`'s)."""
+    arrays, record = {}, {}
+    for name in ("nll", "rank"):
+        stream = getattr(plan, name)
+        record[name] = type(stream).__name__ if stream is not None else None
+        if stream is not None:
+            arrays.update({f"{name}.{f.name}": getattr(stream, f.name) for f in fields(stream)})
+    for name in ("comb_bucket", "negatives"):
+        if (array := getattr(plan, name)) is not None:
+            arrays[name] = array
+    record.update(nll_shape=asdict(plan.nll_shape) if plan.nll_shape is not None else None,
+                  comb_shapes=[asdict(shape) for shape in plan.comb_shapes])
+    record.update({name: getattr(plan, name)
+                   for name in ("steps_per_epoch", "nll_per_batch", "units_per_batch", "info", "units")})
+    np.savez(stage / "plan.npz", **arrays)
+    return {"record": record, "plan": receipt.file_digest(stage / "plan.npz")}
+
+
+def load_plan(path: Path, meta: dict) -> odata.OmniPlan:
+    """The plan `save_plan` wrote to `path`, `meta` its return; refused if the payload is not the one written."""
+    plan = path / "plan.npz"
+    if receipt.file_digest(plan) != meta["plan"]:
+        raise ValueError("Omni startup plan payload changed")
+    record = meta["record"]
+    kind = {"Stream": ktrain.Stream, "UnitStream": odata.UnitStream}
+    with np.load(plan, allow_pickle=False) as arrays:
+        def stream(name):
+            tag = record[name]
+            if tag is None:
+                return None
+            stream_type = kind[tag]
+            return stream_type(**{f.name: arrays[f"{name}.{f.name}"] for f in fields(stream_type)})
+
+        return odata.OmniPlan(
+            nll=stream("nll"), rank=stream("rank"),
+            nll_shape=OmniShape(**record["nll_shape"]) if record["nll_shape"] else None,
+            comb_shapes=tuple(OmniShape(**shape) for shape in record["comb_shapes"]),
+            comb_bucket=arrays.get("comb_bucket"),
+            negatives=arrays.get("negatives"),
+            **{name: record[name] for name in ("steps_per_epoch", "nll_per_batch", "units_per_batch", "info", "units")},
+        )
+
+
+def recording(cfg):
+    """A view of dataclass `cfg` that reads as it does, and the set of the names of the fields read on it: read
+    directly, through its methods and properties, or on a config `dataclasses.replace` derives from it (which reads
+    every field it copies). What a build read is what its result can depend on."""
+    names, seen = {f.name for f in fields(cfg)}, set()
+
+    class Recorded(type(cfg)):
+        def __getattribute__(self, name):
+            if name in names:
+                seen.add(name)
+            return super().__getattribute__(name)
+
+        def __reduce__(self):  # another process (a loader worker) gets the plain config: its reads are not this build's
+            return _plain, (type(cfg), dict(object.__getattribute__(self, "__dict__")))
+
+    view = object.__new__(Recorded)
+    view.__dict__.update(cfg.__dict__)
+    return view, seen
+
+
+def _plain(cls, state: dict):
+    cfg = object.__new__(cls)
+    cfg.__dict__.update(state)
+    return cfg
+
+
+_ABSENT = object()  # a field an entry lists that this config no longer has: never equal to its value
+
+
+def _jsonable(value):
+    return value if value is _ABSENT else json.loads(json.dumps(value))
+
+
+class PlanStore:
+    """Plans by what makes them: under `root`, one directory per binding less its config (the input files'
+    identities, the plan source, the library versions: `binding`), and in it one entry per plan built, keyed by the
+    values of the config fields that build read (`recording`). A build reads a field or it cannot depend on it, so
+    a config agreeing with an entry on every field it lists would build the same plan: it loads that entry. Builds
+    and lookups under one binding serialise (siblings queued together build once). An entry unused for `KEEP`
+    seconds is deleted when another is stored (each about 20 MB at omnirow-c's size).
+
+    `view` is the config as the build must read it: everything that feeds the plan (the training lists, say) reads
+    `view`, from the store's construction on, so its reads are the entry's fields."""
+
+    KEEP = 14 * 86400
+
+    def __init__(self, root: Path, cfg):
+        self.cfg, self.root = cfg, root
+        self.binding = self._binding()
+        self.path = root / hashlib.sha256(json.dumps(self.binding, sort_keys=True).encode()).hexdigest()[:32]
+        self.view, self.seen = recording(cfg)
+
+    def _binding(self) -> dict:
+        return {k: v for k, v in binding(self.cfg, setting_files=False).items() if k != "config"}
+
+    def _value(self, k: str):
+        """Field `k` as an entry records it: its value, and for a setting naming a file (`binding`'s rule) the
+        file's identity too, so a file rewritten in place builds afresh while siblings naming files the build never
+        reads (`--init`, say) still share."""
+        v = _jsonable(getattr(self.cfg, k, _ABSENT))
+        if isinstance(v, str) and os.sep in v and Path(v).is_file():
+            return {"path": v, "file": file_identity(Path(v))}
+        return v
+
+    def plan(self, build, log=None) -> odata.OmniPlan:
+        """The stored plan this config would build, else `build()`'s (reading `view`), stored. An entry whose
+        payload no longer matches its manifest is deleted and rebuilt; a plan whose inputs changed while it was
+        built serves this run (as a build without the store would) but is not stored."""
+        say = log or (lambda m: None)
+        start = time.perf_counter()
+        with locked(self.path.with_suffix(".lock")):
+            for manifest in sorted(self.path.glob("*/manifest.json")):
+                meta = json.loads(manifest.read_text())
+                if meta["binding"] == self.binding and all(self._value(k) == v for k, v in meta["fields"].items()):
+                    try:
+                        plan = load_plan(manifest.parent, meta)
+                    except ValueError as e:
+                        say(f"plan store: {manifest.parent.relative_to(self.root)} refused ({e}): rebuilt")
+                        shutil.rmtree(manifest.parent)
+                        break
+                    os.utime(manifest)
+                    say(f"plan store: {manifest.parent.relative_to(self.root)}, load {time.perf_counter() - start:.1f}s")
+                    return plan
+            plan = build()
+            got = {k: self._value(k) for k in sorted(self.seen)}
+            if self._binding() != self.binding or got != {k: self._value(k) for k in sorted(self.seen)}:
+                say("plan store: inputs changed while the plan was built: served, not stored")
+                return plan
+            key = hashlib.sha256(json.dumps(got, sort_keys=True).encode()).hexdigest()[:32]
+            self.path.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix=".plan-", dir=self.path) as temp:
+                stage = Path(temp)
+                meta = save_plan(plan, stage)
+                receipt.write(stage / "manifest.json", {"binding": self.binding, "fields": got} | meta)
+                if (self.path / key).exists():  # the same fields' entry (a NaN field never matches): replaced
+                    shutil.rmtree(self.path / key)
+                stage.rename(self.path / key)
+            self.prune()
+            say(f"plan store: built {self.path.name}/{key} on {len(got)} fields in {time.perf_counter() - start:.1f}s")
+            return plan
+
+    def prune(self) -> None:
+        """Deletes the entries unused for `KEEP` seconds: this binding's (its lock held) and, under their locks, the
+        others' (one busy now is skipped: it is in use)."""
+        cutoff = time.time() - self.KEEP
+        for base in [p for p in self.root.iterdir() if p.is_dir()]:
+            with contextlib.ExitStack() as held:
+                if base != self.path:
+                    lock = held.enter_context(open(base.with_suffix(".lock"), "a"))
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                for manifest in base.glob("*/manifest.json"):
+                    if manifest.stat().st_mtime < cutoff:
+                        shutil.rmtree(manifest.parent, ignore_errors=True)
 
 
 class Cache:
@@ -189,53 +375,19 @@ class Cache:
         meta = json.loads((self.path / "manifest.json").read_text())
         if meta["binding"] != self.binding:
             raise ValueError("Omni startup plan has a different recipe, source or input snapshot")
-        path = self.path / "plan.npz"
-        if receipt.file_digest(path) != meta["plan"]:
-            raise ValueError("Omni startup plan payload changed")
-        record = meta["record"]
-        kind = {"Stream": ktrain.Stream, "UnitStream": odata.UnitStream}
-        with np.load(path, allow_pickle=False) as arrays:
-            def stream(name):
-                tag = record[name]
-                if tag is None:
-                    return None
-                stream_type = kind[tag]
-                return stream_type(**{f.name: arrays[f"{name}.{f.name}"] for f in fields(stream_type)})
-
-            return odata.OmniPlan(
-                nll=stream("nll"), rank=stream("rank"),
-                nll_shape=OmniShape(**record["nll_shape"]) if record["nll_shape"] else None,
-                comb_shapes=tuple(OmniShape(**shape) for shape in record["comb_shapes"]),
-                comb_bucket=arrays.get("comb_bucket"),
-                negatives=arrays.get("negatives"),
-                **{name: record[name] for name in ("steps_per_epoch", "nll_per_batch", "units_per_batch", "info", "units")},
-            )
+        return load_plan(self.path, meta)
 
     def ensure_plan(self, cfg, build) -> odata.OmniPlan:
         with locked(self.path.with_suffix(".lock")):
             if self.path.exists():
                 return self.load_plan()
             plan = build()
-            arrays, record = {}, {}
-            for name in ("nll", "rank"):
-                stream = getattr(plan, name)
-                record[name] = type(stream).__name__ if stream is not None else None
-                if stream is not None:
-                    arrays.update({f"{name}.{f.name}": getattr(stream, f.name) for f in fields(stream)})
-            for name in ("comb_bucket", "negatives"):
-                if (array := getattr(plan, name)) is not None:
-                    arrays[name] = array
-            record.update(nll_shape=asdict(plan.nll_shape) if plan.nll_shape is not None else None,
-                          comb_shapes=[asdict(shape) for shape in plan.comb_shapes])
-            record.update({name: getattr(plan, name)
-                           for name in ("steps_per_epoch", "nll_per_batch", "units_per_batch", "info", "units")})
             with TemporaryDirectory(prefix=".plan-", dir=self.path.parent) as temp:
                 stage = Path(temp)
-                np.savez(stage / "plan.npz", **arrays)
+                meta = save_plan(plan, stage)
                 if binding(cfg) != self.binding:
                     raise ValueError("Omni startup inputs changed while fitting the plan")
-                receipt.write(stage / "manifest.json", {"binding": self.binding, "record": record,
-                                                        "plan": receipt.file_digest(stage / "plan.npz")})
+                receipt.write(stage / "manifest.json", {"binding": self.binding} | meta)
                 stage.rename(self.path)
             return plan
 

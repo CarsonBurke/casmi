@@ -515,8 +515,26 @@ class WriterPack:
 
         self.vocab = Vocab(tuple(json.loads((self.path / "vocab.json").read_text())["tokens"]))
         rows = len(self.prior_off) - 1
-        self.prior_held, self.synth_held = np.zeros(rows, bool), np.zeros(rows, bool)
+        self.guard = None
+        guard_path = self.path / "fit_guard.json"
         self.holdout = None
+        if guard_path.exists():
+            from casmi.receipt import file_digest
+
+            if holdout is not None:
+                raise ValueError("a prepared writer fit already has a guard")
+            self.guard = json.loads(guard_path.read_text())
+            guarded = ("s_role.npy", "prior_held.npy", "molecules.parquet", "queries.parquet")
+            if self.guard["format"] != 1 or any(
+                    self.guard["overlays"][name] != file_digest(self.path / name) for name in guarded):
+                raise ValueError("writer fit view does not bind its measured, query and prior exclusions")
+            veto = load("prior_held")
+            if veto.shape != (rows,) or veto.dtype != np.dtype(bool):
+                raise ValueError("writer fit view has another prior row order")
+            self.prior_held = self.synth_held = veto
+            self.holdout = {"sha256": self.guard["cohort_sha256"], "path": str(guard_path)}
+        else:
+            self.prior_held, self.synth_held = np.zeros(rows, bool), np.zeros(rows, bool)
         if holdout is not None:
             self._hold_out(Path(holdout))
 

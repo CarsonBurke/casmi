@@ -12,7 +12,6 @@ import polars as pl
 from numpy.lib.format import open_memmap
 
 from casmi import usage
-from casmi.cache import random_access
 from casmi.data.mirrors import Mirrors
 from casmi.e2s.explain import CONTACT_WIDTH, PEAK_WIDTH, FragmentExplanation, scan_peaks
 from casmi.e2s.kpack import PackedSpectra, PackedStore, ranges
@@ -76,8 +75,6 @@ def bind_cells(pair, store):
 def prepare(out, train_groups):
     spectrum = PackedSpectra.load(KG / "spectra")
     store = PackedStore(KG / "packed")
-    for name in ("formulas", "formula_mass", "atom_feat", "bonds", "frag_formula", "frag_cuts", "frag_cut_bonds"):
-        random_access(store._mapped[name])
     test = pl.read_parquet(EVAL).with_columns(split=pl.lit("test"))
     train = train_pairs(train_groups, test, spectrum, store).with_columns(split=pl.lit("train"))
     unique, pairs = bind_cells(pl.concat([train, test], how="diagonal_relaxed"), store)
@@ -99,7 +96,9 @@ def prepare(out, train_groups):
     contact = open_memmap(out / "contact.npy", mode="w+", dtype=np.float16, shape=(inst_off[-1], CONTACT_WIDTH))
     boundaries = np.r_[0, np.flatnonzero(draws[1:] != draws[:-1]) + 1, len(draws)]
     start = time.monotonic()
-    for a, b in zip(boundaries[:-1], boundaries[1:], strict=True):
+    for g, (a, b) in enumerate(zip(boundaries[:-1], boundaries[1:], strict=True)):
+        if g % 256 == 0:  # the next 256 drawings' records, the maps advised random (`MolStore.read_ahead`)
+            store.read_ahead(draws[boundaries[g:min(g + 256, len(boundaries) - 1)]])
         expl = FragmentExplanation(store, int(draws[a]))
         for i in range(a, b):
             spec = scan_ids[dense[i]]

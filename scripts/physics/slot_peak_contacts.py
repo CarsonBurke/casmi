@@ -13,14 +13,13 @@ import polars as pl
 from numba import njit
 
 from casmi import usage
-from casmi.cache import random_access, read_ahead
+from casmi.cache import random_access
 from casmi.chem import adduct_carrier
 from casmi.e2s.fragment_overflow import ExactFragmentStore
 from casmi.forward.data import I_H, I_O, MATCH_ABS, MATCH_PPM, N_CARRIER, N_LOSS, item_table
 from casmi.forward.spectrum_subset import SpectrumSubset
-from casmi.molstore import mol_cache
+from casmi.molstore import COMPUTED, mol_cache
 from casmi.receipt import file_digest
-from scripts.physics.fragment_bank import RECORD_COLUMNS
 from scripts.physics.slot_scope import KEYS
 
 STORE = Path("data/corpus/spectra_store")
@@ -98,14 +97,14 @@ def ion_family_coverage(mass, item_mz, item_ok, peaks, precursor, weight):
 class DrawingCoverage:
     def __init__(self, store, row):
         formulas, mass = store.formula_table(row)
-        a, b = store.frag_off[row:row + 2]
-        if b > a and store.frag_cuts[a] == 0 and (b == a + 1 or store.frag_cuts[a + 1] > 0):
+        _, _, cuts, _, frag_formula = store.fragments(row)
+        n = store.frag_off[row + 1] - store.frag_off[row]  # the base record's, which a depth-three extension follows
+        if n and cuts[0] == 0 and (n == 1 or cuts[1] > 0):
             # Enumeration emits all zero-cut components first. A single component's
             # full formula cannot occur again at a proper nonzero-cut atom subset.
             active = np.ones(len(mass), bool)
-            active[store.frag_formula[a]] = False
+            active[frag_formula[0]] = False
         else:
-            _, _, cuts, _, frag_formula = store.fragments(row)
             active = np.zeros(len(mass), bool)
             active[frag_formula[(cuts > 0) & (cuts <= 3)]] = True
         order = np.flatnonzero(active)
@@ -144,9 +143,8 @@ def run(source, out, profile, workers=1, reuse_profile=None):
              "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra)}
     if basis != seal["fragment_source"]:
         raise ValueError("Fragment generation changed")
-    for name, _ in RECORD_COLUMNS:
-        random_access(store._mapped[name])
-        if store.columns is not None and name in store.columns:
+    if store.columns is not None:  # the depth-three extension's; the base store's are advised by its read_ahead
+        for name in COMPUTED:
             random_access(store.columns[name])
 
     by_q = {q: [scans[s] for s in ordered] if all(s in scans for s in ordered) else []
@@ -184,12 +182,7 @@ def run(source, out, profile, workers=1, reuse_profile=None):
     def score(bounds):
         a, b = bounds
         present = np.unique(draw[a:b][np.isin(status[a:b], [0, 1])])
-        first, last = store.frag_off[present], store.frag_off[present + 1]
-        start, stop = store.formula_off[present], store.formula_off[present + 1]
-        for name in ("formulas", "formula_mass"):
-            read_ahead(store._mapped[name], start, stop)
-        for name, limit in (("frag_cuts", 2), ("frag_formula", 1)):
-            read_ahead(store._mapped[name], first, np.minimum(first + limit, last))
+        store.read_ahead(present)
         current = explanation = None
         for i in range(a, b):
             views = by_q[qid[i]]

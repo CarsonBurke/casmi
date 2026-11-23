@@ -1,11 +1,8 @@
-"""Source loading and bounded worker pools preserve the deterministic recipe."""
+"""Source loading preserves the deterministic recipe."""
 from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
-import pytest
-import torch
-from torch.utils.data import DataLoader
 
 import casmi.inverse.train as train
 from casmi.inverse.data import FingerprintStore
@@ -38,6 +35,8 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
             graph_reads.extend(smiles.to_list())
             return np.arange(len(smiles))
     monkeypatch.setattr(train.pl, 'read_parquet', read)
+    monkeypatch.setattr(train.pl, 'read_parquet_schema',
+                        lambda path: frames[train.TABLES.index(str(path.relative_to(train.ROOT)))].schema)
     monkeypatch.setattr(train.FingerprintStore, 'load', fp_load)
     monkeypatch.setattr(train, 'graph_cache', Cache)
     monkeypatch.setattr(train.GraphStore, 'cached', lambda cache: SimpleNamespace(atoms=lambda rows: np.ones(len(rows))))
@@ -55,8 +54,8 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
         np.testing.assert_array_equal(getattr(full, field), getattr(subset, field))
     cfg = train.InverseTrainConfig(batch_mols=2, decoys=1, foreign=0, hard=0)
     groups = {0: np.array([10, 11]), 1: np.array([12, 13])}
-    first = train.ContrastiveBatches(groups, full, None, cfg, 37)
-    second = train.ContrastiveBatches(groups, subset, None, cfg, 37)
+    first = train.ContrastiveBatches(groups, full, cfg, 37)
+    second = train.ContrastiveBatches(groups, subset, cfg, 37)
     for epoch in range(4):
         first.epoch = second.epoch = epoch
         for left, right in zip(first.plan(0), second.plan(0), strict=True):
@@ -65,14 +64,22 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
     requested = []
     def masks(root, manifest, held_out, sizes, tables):
         requested.append(set(sizes))
-        return {name: np.array([False, True, False]) if name == 'decoys' else np.zeros(size, bool)
-                for name, size in sizes.items()}
-    monkeypatch.setattr(provenance, 'negative_exclusion_masks', masks)
+        training = {name: np.array([False, True, False]) if name == 'decoys' else np.zeros(size, bool)
+                    for name, size in sizes.items()}
+        return training, {'decoys': np.array([True, False, False])}  # a selection mask for the decoys alone
+    monkeypatch.setattr(provenance, 'negative_masks_and_selection', masks)
     audited_full = train.MoleculeData(np.array([1]), True, 'audit.json')
     audited_subset = train.MoleculeData(np.array([1]), True, 'audit.json', (train.OWNER, train.DECOY))
     assert requested == [{'decoys', 'foreign', 'hard'}, {'decoys'}]
     np.testing.assert_array_equal(audited_full.decoy_ok, audited_subset.decoy_ok)
     assert not audited_subset.decoy_ok[1]
+    # Training never samples the masked row (1) nor the held-out structure (decoy 2 is owner 1's metric key);
+    # validation ranks against everything usable but the selection mask's rows (0), held-out isomers included,
+    # and, without a selection mask (foreign), against every usable row, as without a manifest.
+    assert audited_full.decoy_rows(0).tolist() == [0]
+    assert audited_full.decoy_rows(0, train=False).tolist() == [1, 2]
+    assert full.decoy_rows(0, train=False).tolist() == [0, 1, 2]
+    np.testing.assert_array_equal(audited_full.selection_ok[train.FOREIGN], audited_full.usable[train.FOREIGN])
 
 
 def test_source_selection_retains_historical_eval_and_requested_negatives():
@@ -84,31 +91,3 @@ def test_source_selection_retains_historical_eval_and_requested_negatives():
     assert train.enabled_training_sources(cfg) == (0, 1, 2)
     cfg.hard = 2
     assert train.enabled_training_sources(cfg) == (0, 1, 2, 3)
-
-
-class BoundedBatches(train.ContrastiveBatches):
-    def __init__(self, start, stop):
-        self.skip, self.stop = start, stop
-        self.cfg = SimpleNamespace(batch_mols=1)
-        self.mol_ids = np.arange(12)
-
-    def plan(self, index):
-        return (index,)
-
-    def build(self, index):
-        return torch.tensor([index])
-
-
-@pytest.mark.parametrize('workers', [0, 2])
-def test_bounded_training_iterator_exhausts_workers_before_evaluation(workers):
-    dataset = BoundedBatches(3, 8)
-    loader = DataLoader(dataset, batch_size=None, num_workers=workers, pin_memory=False,
-                        **({'prefetch_factor': 2} if workers else {}))
-    iterator = iter(loader)
-    assert [item['index'] for item in iterator] == list(range(3, 8))
-    if workers:
-        assert all(not worker.is_alive() for worker in iterator._workers)
-    # The next evaluation period resumes exactly at the prior stop, independent
-    # of the prior worker count and prefetch depth.
-    dataset.skip, dataset.stop = 8, 12
-    assert [item['index'] for item in loader] == list(range(8, 12))

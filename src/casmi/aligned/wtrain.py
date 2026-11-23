@@ -73,7 +73,7 @@ from casmi.aligned.wdata import (
 from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_of, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
-from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
+from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, prewarm, use_expandable_segments
 from casmi.spectra import MAX_CE_VALUES
 from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale, take
 
@@ -284,7 +284,7 @@ def read_checkpoints(paths: list[Path], out: Path, pack_path: Path) -> None:
     config = config_of(torch.load(paths[0], map_location="cpu", weights_only=False, mmap=True)["config"])
     model = Writer(config, pack.vocab).to(device).eval()
     handle = torch.cuda.graph_pool_handle()
-    development = DevRead(model, compiled(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
+    development = DevRead(model, compile_static(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
                           bool(config.board))
     labels: dict[str, int] = {}
     for path in paths:
@@ -459,13 +459,13 @@ def run(args: argparse.Namespace) -> None:
 
     buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
     shapes = [Shape(b, config) for b in buckets]
-    forward = compiled(model, variants=len(shapes) + len(BUCKETS))
+    forward = compile_static(model, variants=len(shapes) + len(BUCKETS))
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
     list_totals = torch.zeros(len(BOARD_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
-        guess = compiled(Guess(model).to(device), variants=len(LIST_BUCKETS))
+        guess = compile_static(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
     development = DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists)

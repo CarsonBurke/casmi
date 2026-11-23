@@ -55,8 +55,8 @@ class Plans(Dataset):
     """Training batches b of epoch `epoch`, built exactly as `ContrastiveBatches.build` builds them, plus the
     slot metadata the decomposition needs."""
 
-    def __init__(self, ds, batches, epoch):
-        self.ds, self.batches, self.epoch = ds, list(batches), epoch
+    def __init__(self, ds, collator, batches, epoch):
+        self.ds, self.collator, self.batches, self.epoch = ds, collator, list(batches), epoch
 
     def __len__(self):
         return len(self.batches)
@@ -75,8 +75,9 @@ class Plans(Dataset):
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
         formulas.reshape(B * C, -1)[slots] = mols.formula_of(src, rows)
         cross_only = slots[src == MINED] if shape.cross_only else None
-        buf, _ = shape.collate(ds.spectra, spec, mols.batch(src, rows, slots), target_hash=mols.hashes[OWNER][chunk],
-                               drop=drop, formulas=formulas, cross_only=cross_only)
+        self.collator.read_ahead(spec)  # its reads issued together, not faulted in one at a time
+        buf, _ = self.collator.collate(spec, (src, rows, slots), target_hash=mols.hashes[OWNER][chunk], drop=drop,
+                                       formulas=formulas, cross_only=cross_only)
         M = shape.mols
         slot_src = np.full(M, -1, np.int64)
         slot_row = np.full(M, -1, np.int64)
@@ -91,8 +92,8 @@ class FormulaGroups(Dataset):
     """Batches of training structures grouped by formula (32 formulas x 8 structures), one random training spectrum
     each, every structure in its spectrum's positive slot only (no decoys): embeddings of both towers."""
 
-    def __init__(self, ds, mol_lists, seed=0):
-        self.ds, self.mol_lists = ds, mol_lists
+    def __init__(self, ds, collator, mol_lists, seed=0):
+        self.ds, self.collator, self.mol_lists = ds, collator, mol_lists
         self.rng_seed = seed
 
     def __len__(self):
@@ -108,8 +109,9 @@ class FormulaGroups(Dataset):
         slots = np.arange(len(chunk)) * C
         src = np.full(len(chunk), OWNER)
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
-        buf, _ = shape.collate(ds.spectra, spec, mols.batch(src, chunk.astype(np.int64), slots),
-                               target_hash=mols.hashes[OWNER][chunk], formulas=formulas)
+        self.collator.read_ahead(spec)
+        buf, _ = self.collator.collate(spec, (src, chunk.astype(np.int64), slots), target_hash=mols.hashes[OWNER][chunk],
+                                       formulas=formulas)
         return {"buf": buf, "chunk": chunk, "spec": np.asarray(spec)}
 
 
@@ -221,6 +223,7 @@ def main():
     args = ap.parse_args()
     from casmi.chem import ELEMENT_MASSES
     from casmi.cuda_graph import StaticBatch, compile_static, use_expandable_segments
+    from casmi.inverse.collate import HostCollator
     from casmi.inverse.data import InverseShape
     from casmi.inverse.train import (ContrastiveBatches, MoleculeData, enabled_training_sources, make_shape,
                                      usable_spectra)
@@ -243,7 +246,7 @@ def main():
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
-    ds = ContrastiveBatches(groups, mols, spectra, tc, tc.seed, downsampled=e180_only)
+    ds = ContrastiveBatches(groups, mols, tc, tc.seed, downsampled=e180_only)
     rec = dict(cfg["shape"])
     shape = make_shape(tc, rec["entries"], rec["rows"], rec["graph_rows"])
     # Fields added after these runs (cross_only, fragment_alternatives) are absent from the recorded shapes: compare
@@ -252,6 +255,7 @@ def main():
     assert {k: now[k] for k in rec} == rec, (now, rec)
     assert all(not now[k] for k in now if k not in rec and k != "cross_only"), now
     ds.shape = shape
+    collator = HostCollator(shape, spectra, mols)
     C = shape.slots_per_spectrum
     log(f"{args.ckpt}: {len(groups)} train mols, {len(ds)} batches/epoch, cross_only={shape.cross_only}, "
         f"scale {model.scale().item():.2f} ({time.time() - t0:.0f}s)")
@@ -263,7 +267,7 @@ def main():
     elem = ELEMENT_MASSES[: mols.formula.shape[1]]
 
     idx = np.linspace(0, len(ds) - 1, args.batches).round().astype(int)
-    loader = DataLoader(Plans(ds, idx, args.epoch), batch_size=1, collate_fn=collate_one, num_workers=args.workers)
+    loader = DataLoader(Plans(ds, collator, idx, args.epoch), batch_size=1, collate_fn=collate_one, num_workers=args.workers)
     per = {k: [] for k in ("b", "chunk", "spec")}
     R, X, S = {}, {}, {}
     hist_r = np.zeros((len(RET_TYPES), len(BINS) - 1))
@@ -422,7 +426,7 @@ def main():
             ids = np.asarray(fs["mol_id"][int(r)].to_list())
             ms += rng.choice(ids, 8, replace=False).tolist()
         lists.append(ms)
-    floader = DataLoader(FormulaGroups(ds, lists), batch_size=1, collate_fn=collate_one, num_workers=args.workers)
+    floader = DataLoader(FormulaGroups(ds, collator, lists), batch_size=1, collate_fn=collate_one, num_workers=args.workers)
     fg = {"spec": [], "mol": [], "chunk": [], "specid": []}
     for meta in floader:
         batch.load(meta["buf"].to(device, non_blocking=True))

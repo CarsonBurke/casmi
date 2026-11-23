@@ -86,8 +86,8 @@ def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation()
     second.fill_(19)
     del first, second
     batch = StaticBatch(ByteShape(size), device)
+    batch.load(host)  # makes the staging buffer, on the first host batch
     assert batch.staging.data_ptr() in pointers, 'regression must exercise allocator reuse'
-    batch.load(host)
     assert torch.equal(batch.buf.cpu(), host)
     assert torch.equal(batch.staging.cpu(), host)
 
@@ -193,3 +193,96 @@ def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF")
     with pytest.raises(AssertionError, match="precede"):
         use_expandable_segments()
+
+
+@pytest.mark.gpu
+def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import casmi
+
+    env = os.environ | {"CASMI_SRC": str(Path(casmi.__file__).parents[1])}  # the children import this tree
+    probe = ("import ctypes, torch\n"
+             "from casmi.cuda_graph import use_blocking_sync\n"
+             "use_blocking_sync()\n"
+             "torch.ones(1, device='cuda')\n"
+             "use_blocking_sync()  # after initialisation: checks the context took the flag\n"
+             "flags = ctypes.c_uint()\n"
+             "cudart = ctypes.CDLL(f\"libcudart.so.{torch.version.cuda.split('.')[0]}\")\n"
+             "assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0\n"
+             "print(flags.value & 7)\n")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split()[-1] == "4"  # cudaDeviceScheduleBlockingSync
+    late = "import torch\nfrom casmi.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
+    late_run = subprocess.run([sys.executable, "-c", late], capture_output=True, text=True, env=env)
+    assert late_run.returncode != 0 and "before CUDA initialisation" in late_run.stderr
+
+
+
+
+def _graph_broken(x):
+    torch._dynamo.graph_break()  # its resume function is one frame every caller's specialisations add to
+    return x + 1
+
+
+def test_compiled_forwards_run_to_their_declared_budget_then_fail_and_nothing_else_changes(monkeypatch):
+    """Dynamo counts specialisations per code object, across every instance of a class, every subclass inheriting
+    its forward (kaggle v7: rebuilt Scorers past a per-instance limit of 3) and every frame several forwards share (a
+    helper's graph-break resume). `compile_static`'s calls run under the sum of every declaration, so forwards that
+    keep to theirs run past Dynamo's default of 8, shared frames included, and one more specialisation fails loudly.
+    The budget is scoped to those calls: Dynamo's settings stay as they were, and a plain `torch.compile` in the
+    process still falls back to eager past its own limit."""
+    from casmi import cuda_graph
+
+    class Toy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.ones(()))
+
+        def forward(self, x):
+            return x * self.w + 1
+
+    class Sub(Toy):
+        pass
+
+    class P(torch.nn.Module):
+        def forward(self, x):
+            return _graph_broken(x * 2) - 1
+
+    class Q(torch.nn.Module):
+        def forward(self, x):
+            return _graph_broken(x * 3) - 1
+
+    # Dynamo's accounting alone, on the host: the eager backend, and no device (Dynamo saves CUDA's RNG state around
+    # each frame it compiles when a device is visible, which would initialise CUDA in a test without the gpu mark).
+    compile = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
+    torch._dynamo.reset()
+    try:
+        lengths = iter(range(3, 1000))
+        # 2 variants each: 12 over one forward (five Toys and a Sub), 4 over P and Q's shared resume frame; 16 in all.
+        toys = [cuda_graph.compile_static(m) for m in (*(Toy() for _ in range(5)), Sub())]
+        p, q = cuda_graph.compile_static(P()), cuda_graph.compile_static(Q())
+        for compiled in (*toys, p, q):
+            for _ in range(2):
+                n = next(lengths)
+                assert compiled(torch.zeros(n)).shape == (n,)
+        assert torch._dynamo.config.recompile_limit == 8 and not torch._dynamo.config.fail_on_recompile_limit_hit
+        for _ in range(4):  # Toy's forward takes what the declarations leave (12 used of 16), then fails
+            toys[0](torch.zeros(next(lengths)))
+        with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+            toys[0](torch.zeros(next(lengths)))
+
+        plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: past 8 lengths, eager, no error
+        for n in range(1, 12):
+            assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
+    finally:
+        torch._dynamo.reset()

@@ -30,7 +30,6 @@ from casmi.inverse.fragments import (
     alternatives,
     match_fragments,
     molecule_fragments,
-    unpack_atoms,
 )
 from casmi.inverse.model import TOWER_TOKENS
 from casmi.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
@@ -241,6 +240,21 @@ class MolBatch:
     hash: np.ndarray | None = None
     graphs: GraphStore | None = None
     graph_rows: np.ndarray | None = None
+
+
+@njit(cache=True, nogil=True)
+def _scatter_fragment_atoms(pair: np.ndarray, masks: np.ndarray, out: np.ndarray) -> None:
+    """Write matched atoms into the already zeroed dense batch field."""
+    for i in range(len(pair)):
+        for query in range(masks.shape[1]):
+            for group in range(masks.shape[2]):
+                word = masks[i, query, group]
+                atom = group * 64
+                while word:
+                    if word & np.uint64(1):
+                        out[pair[i], query, atom] = True
+                    word >>= np.uint64(1)
+                    atom += 1
 
 
 @dataclass(frozen=True)
@@ -475,7 +489,13 @@ class InverseShape:
             deltas = ion_deltas(int(spectra.adducts.charge[a]), float(spectra.adducts.carrier_mass[a]))
             mz, prec = v["tok_mz"][r, o + 1 + top], float(spectra.precursor_mz[s])
             query_mz[k, 0], query_mz[k, 1 : 1 + q], all_deltas[k] = prec, mz, deltas
-            uniq, slot_of = np.unique(np.asarray(formulas[k], np.int64), axis=0, return_inverse=True)
+            counts = np.asarray(formulas[k], np.int64)
+            if len(counts) and np.all(counts == counts[0]):
+                ann = np.zeros((1 + q, N_ANN), np.int16)
+                annotate_spectrum(counts[0], prec, mz, deltas, ann)
+                v["x_ann"][k, :, : 1 + q] = ann
+                continue
+            uniq, slot_of = np.unique(counts, axis=0, return_inverse=True)
             for u, formula in enumerate(uniq):  # one annotation per distinct formula among the slots
                 ann = np.zeros((1 + q, N_ANN), np.int16)
                 annotate_spectrum(formula, prec, mz, deltas, ann)
@@ -507,7 +527,7 @@ class InverseShape:
         match_fragments(frag_off, masses, cuts, masks, pair_molecule, pair // C, query_mz, n_mz, deltas, code,
                         mask, stat)
         v["x_frag"].reshape(-1, Lq)[pair] = code
-        v["x_fatoms"].reshape(-1, Lq, MAX_ATOMS)[pair] = unpack_atoms(mask)
+        _scatter_fragment_atoms(pair, mask, v["x_fatoms"].reshape(-1, Lq, MAX_ATOMS))
         v["x_fstat"].reshape(-1, Lq, N_FRAGMENT_STATS)[pair] = stat
         if self.fragment_alternatives:
             alt = alternatives((frag_off, masses, cuts, masks), pair_molecule, pair // C,

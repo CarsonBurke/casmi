@@ -23,13 +23,12 @@ from __future__ import annotations
 import io
 import json
 import os
-import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -39,9 +38,9 @@ from numba import njit
 from numba.core import cgutils, types
 from numba.extending import intrinsic
 
-from casmi import fragpart
+from casmi import disk, fragpart
 from casmi.batchbuf import layout, views
-from casmi.cache import random_access, read_ahead, release_random
+from casmi.cache import pread_into, random_access, read_ahead, release_random
 from casmi.chem import ELEMENTS
 from casmi.forward.data import (
     MATCH_ABS,
@@ -50,6 +49,7 @@ from casmi.forward.data import (
     N_PEAK_FEATURES,
     BatchOverflow,
     BatchShape,
+    pack_rows,
     peak_features,
     shortest_paths,
 )
@@ -248,9 +248,11 @@ class _Layout:
 PACK_THREADS = 32
 
 
-def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS) -> None:
-    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass
-    (`_pack_into`, on `threads` threads). The requested row order is preserved; refs from one store must share one
+def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS, *,
+               sort_formulas: bool = True, workers: int = 8) -> None:
+    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass unless
+    `sort_formulas` is false (then in the source's order, as the forward model's native batches read them)
+    (`_pack_into`, on `threads` threads, and `workers` processes computing a computed store's records). The requested row order is preserved; refs from one store must share one
     instance (`_Layout`)."""
     out.mkdir(parents=True, exist_ok=True)
     lay = _Layout.of(refs)
@@ -259,25 +261,27 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, t
     np.save(out / "status.npy", lay.status)
     arrays = {name: np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (rows, *shape))
               for name, (dtype, shape, rows) in lay.columns().items()}
-    _pack_into(arrays, lay, chunk, threads)
+    _pack_into(arrays, lay, chunk, threads, sort_formulas=sort_formulas, workers=workers)
     for v in arrays.values():
         v.flush()
-    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": True}) + "\n")
+    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": sort_formulas}) + "\n")
 
 
 TRANSFORMED = ("formulas", "formula_mass", "frag_formula", "code")  # the columns `_finish_block` writes
 GROUP_OF = {name: g for g, cols in GROUPS.items() if g is not None for name in cols} | {"code": CODE_GROUP}
 
 
-def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads: int = PACK_THREADS) -> None:
+def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads: int = PACK_THREADS, *,
+               sort_formulas: bool = True, workers: int = 8) -> None:
     """Writes `lay`'s records into `arrays` (every column, entry 0 on). Per chunk, prefetch the source ranges, copy
-    each column in source order into its destination slices, then sort the formulas by (molecule, mass) and write
-    the pair codes.
+    each column in source order into its destination slices, then sort the formulas by (molecule, mass) (unless
+    `sort_formulas` is false) and write the pair codes.
 
     The copies run on `threads` threads (the copy releases the GIL), each over a run of the chunk's source rows:
     records drawn from a large store (the shared molecule cache) sit on pages scattered across it, each copy
     faulting them in a page at a time, so the threads are what keeps many reads in flight. The next chunk's records
-    are asked for while this one's are copied."""
+    are asked for while this one's are copied. A store that computes its records (`MolStore.computed`, the shared
+    one) has each chunk's computed on `workers` processes instead, while the one before is copied."""
     groups = [g for g in GROUPS if g is not None]
     offs, src, row, n = lay.offs, lay.src, lay.row, len(lay.src)
 
@@ -290,6 +294,9 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
                 src_rows = row[c0 + dst_rows]
                 order = np.argsort(src_rows, kind="stable")
                 src_rows, dst_rows = src_rows[order], dst_rows[order]
+                if getattr(st, "computed", False):  # records computed from the graph columns, on `workers` processes
+                    sources.append((Records.of(list(st.records(src_rows, workers))), np.arange(len(src_rows)), dst_rows))
+                    continue
                 st.read_ahead(src_rows)
                 sources.append((st, src_rows, dst_rows))
         return sources
@@ -321,18 +328,52 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
                                                src_rows[run], dst_off[dst_rows[run]], width))
             for _ in pool.map(lambda c: _copy_packed_rows(*c), copies):  # disjoint destinations
                 pass
-            for name, x in _finish_block(part, lay, c0, c1).items():
+            for name, x in _finish_block(part, lay, c0, c1, sort_formulas).items():
                 arrays[name][offs[GROUP_OF[name]][c0]:offs[GROUP_OF[name]][c1]] = x
 
 
-def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int) -> dict[str, np.ndarray]:
+def layout_of(store: MolStore, rows: np.ndarray) -> dict[str, np.ndarray]:
+    """Each group's offsets (from 0, the pair codes' too) of `store`'s records at `rows` packed in this order: the
+    room `gather_into` fills. Read from the store's offsets alone."""
+    rows = np.asarray(rows, np.int64)
+    return _Layout.over([store], np.zeros(len(rows), np.int64), rows).offs
+
+
+def gather_into(store: MolStore, rows: np.ndarray, out: dict[str, np.ndarray], offs: dict[str, np.ndarray] | None = None,
+                *, sort_formulas: bool = True) -> None:
+    """Writes `store`'s records at `rows` (any order, repeats allowed) into `out` (every packed column, `GROUP_OF`'s
+    names, in its dtype, room for at least `offs`' entries: a caller's buffers, pinned ones), packed as `pack_store`
+    packs the same refs, byte for byte: formulas by (molecule, mass) unless `sort_formulas` is false, and the pair
+    codes. `offs`: `layout_of(store, rows)`, which a caller holding it passes to spare recomputing. Computed in the
+    calling process (about 0.3 ms a record for a computed store, `MolStore.record`), so it is safe from any number
+    of threads or processes; a caller's workers are its parallelism."""
+    _refuse_compact_source(store)
+    rows = np.asarray(rows, np.int64)
+    lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
+    if offs is not None and any(not np.array_equal(offs[g], o) for g, o in lay.offs.items()):
+        raise ValueError("offs are not these rows' layout (`layout_of`)")
+    n = len(rows)
+    if not n:
+        return
+    recs = Records.of(list(store.records(rows)))
+    part = recs(0, n)
+    for name, x in part.items():
+        if name not in TRANSFORMED:
+            out[name][: len(x)] = x
+    for name, x in _finish_block(part, lay, 0, n, sort_formulas).items():
+        out[name][: len(x)] = x
+
+
+def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int,
+                  sort_formulas: bool = True) -> dict[str, np.ndarray]:
     """Records c0:c1's packed columns that are not copies of the source's (`TRANSFORMED`), from `part`, their
-    copied columns: formulas by (molecule, mass), stable, with the fragments' formula indices following, and the
-    pair codes."""
+    copied columns: formulas by (molecule, mass), stable, with the fragments' formula indices following (or as the
+    source holds them, `sort_formulas` false), and the pair codes."""
     offs = lay.offs
     frag_formula = np.array(part["frag_formula"])
-    order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
-                           offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"], frag_formula)
+    order = (_sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
+                            offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"], frag_formula)
+             if sort_formulas else slice(None))
     code = np.empty(int(offs[CODE_GROUP][c1] - offs[CODE_GROUP][c0]), np.uint8)
     _pair_codes(lay.sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0],
                 part["bonds"], part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
@@ -389,34 +430,12 @@ def _open_tail(path: Path, rows: int) -> tuple[int, bytes]:
     return end, header
 
 
-# The gather (`_gather_into`). A record of the shared cache sits in ten column files on compressed btrfs, each read
-# whole 128 KB zstd extents at a time, and a draw's records are a sparse sorted subset (11% of the cache's rows), so
-# small reads at queue depth 1 decompress an extent each and wait; large concurrent requests read the cache at
-# ~3 GiB/s logical (lead's measurement, 16-24 threads, 8 MB preads). Each block's byte ranges a column are sorted and
-# read through gaps under GATHER_GAP, as requests of at most GATHER_REQUEST, on GATHER_THREADS threads (`os.preadv`
-# and the compiled copies release the GIL).
+# Threads appending a pack's blocks (`append_store`, `append_records`) or moving its columns (`permute_store`), and the
+# largest read a thread makes of a column file (`permute_store`): large concurrent requests read compressed btrfs at
+# ~3 GiB/s logical (lead's measurement, 16-24 threads, 8 MB preads; `os.preadv` and the compiled copies release the GIL).
 GATHER_THREADS = 16
-GATHER_GAP = 1 << 20  # a gap this small costs less read through than as another request
 GATHER_REQUEST = 16 << 20
-GATHER_BLOCK = 16 << 20  # source bytes a block holds of its records, every column: memory is threads x ~6 x this
-
-
-@njit(cache=True, nogil=True)
-def _coalesce(s, e, gap, cap):
-    """Requests covering the byte ranges [s[i], e[i]) (sorted by s): a range joins the open request while its gap
-    to it is under `gap` and the request stays within `cap` bytes. Returns the requests' starts and ends and each
-    range's request."""
-    n = len(s)
-    rs, re, which = np.empty(n, np.int64), np.empty(n, np.int64), np.empty(n, np.int64)
-    k = -1
-    for i in range(n):
-        if k < 0 or s[i] - re[k] >= gap or max(e[i], re[k]) - rs[k] > cap:
-            k += 1
-            rs[k], re[k] = s[i], e[i]
-        else:
-            re[k] = max(re[k], e[i])
-        which[i] = k
-    return rs[: k + 1], re[: k + 1], which
+GATHER_BLOCK = 16 << 20  # record bytes a block holds, every column: memory is threads x ~6 x this
 
 
 @njit(cache=True, nogil=True)
@@ -426,65 +445,10 @@ def _scatter(dst, buf, src_pos, lens, dst_pos):
         _copy_nonoverlapping(dst, buf, dst_pos[i], src_pos[i], lens[i])
 
 
-def _pread(fd: int, buf: np.ndarray, offset: int) -> None:
-    view, done = memoryview(buf), 0
-    while done < len(buf):
-        got = os.preadv(fd, [view[done:]], offset + done)
-        if got == 0:
-            raise EOFError(f"fd {fd}: {len(buf) - done} bytes short at {offset + done}")
-        done += got
-
-
 def _pwrite(fd: int, buf: np.ndarray, offset: int) -> None:
     view, done = memoryview(np.ascontiguousarray(buf).reshape(-1).view(np.uint8)), 0
     while done < len(view):
         done += os.pwrite(fd, view[done:], offset + done)
-
-
-@dataclass
-class _Gather:
-    """One append's gather from a store's column files (open), and its tallies."""
-
-    store: MolStore
-    lay: _Layout
-    src: dict  # column -> (fd, byte offset of entry 0), None for an empty column
-    gap: int
-    request: int
-    read: int = 0  # bytes read, gaps included
-    needed: int = 0  # bytes the records hold
-    lock: threading.Lock = field(default_factory=threading.Lock)
-
-    def __call__(self, c0: int, c1: int) -> dict[str, np.ndarray]:
-        """Records c0:c1's copied columns: each column's ranges read in source order, copied into the block's
-        entries in record order."""
-        lay, rows = self.lay, self.lay.row[c0:c1]
-        order = np.argsort(rows, kind="stable")
-        part, read, needed = {}, 0, 0
-        for g, cols in GROUPS.items():
-            if g is None:
-                continue
-            off = getattr(self.store, g)
-            a, b = off[rows[order]], off[rows[order] + 1]
-            dst_at = (lay.offs[g][c0:c1] - lay.offs[g][c0])[order]
-            n = int(lay.offs[g][c1] - lay.offs[g][c0])
-            for name, (dtype, shape) in cols.items():
-                eb = np.dtype(dtype).itemsize * int(np.prod(shape, dtype=np.int64))
-                out = np.empty(n * eb, np.uint8)
-                if n:
-                    fd, base = self.src[name]
-                    s, e = base + a * eb, base + b * eb
-                    rs, re, which = _coalesce(s, e, self.gap, self.request)
-                    at = np.r_[0, np.cumsum(re - rs)]
-                    buf = np.empty(int(at[-1]), np.uint8)
-                    for k in range(len(rs)):
-                        _pread(fd, buf[at[k]:at[k + 1]], int(rs[k]))
-                        os.posix_fadvise(fd, int(rs[k]), int(re[k] - rs[k]), os.POSIX_FADV_DONTNEED)
-                    _scatter(out, buf, at[which] + s - rs[which], e - s, dst_at * eb)
-                    read, needed = read + len(buf), needed + len(out)
-                part[name] = out.view(dtype).reshape(-1, *shape)
-        with self.lock:
-            self.read, self.needed = self.read + read, self.needed + needed
-        return part
 
 
 @dataclass
@@ -570,6 +534,14 @@ def _refuse_compact(path: Path) -> None:
         raise ValueError(f"{path} is a compact store: append to, or permute, the full store it was compacted from")
 
 
+def _refuse_compact_source(store: MolStore) -> None:
+    """Raises for a compact packed store (`compact_store`) as a source of full records (`append_store`,
+    `gather_into`): its columns are another layout's. Before anything is written."""
+    if getattr(store, "part", None) is not None:
+        raise ValueError(f"{store.path} is a compact store: append from, or gather from, the full store it was "
+                         "compacted from")
+
+
 def roll_back(out: Path) -> int:
     """Returns the packed store at `out` to the rows its status holds (`append_store` grows status last: the
     commit point), cutting every column and offset array an append that died part way grew past them; returns
@@ -595,7 +567,10 @@ def _append(out: Path, lay: _Layout, part: Callable[[int, int], dict[str, np.nda
     columns from `part(c0, c1)`, the transformed ones finished (`_finish_block`), every column written into room
     grown at the end of its file (`_open_tail`), on `threads` threads. Synced, the columns' headers claim it, then
     the molecule-level arrays (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and
-    an append that died before it is rolled back first (`roll_back`). Returns the rows appended."""
+    an append that died before it is rolled back first (`roll_back`). Returns the rows appended. A store packed
+    with its formulas in the source's order (`pack_store`'s `sort_formulas`) is refused: appends sort them."""
+    if not json.loads((out / "packed.json").read_text())["formulas_sorted_by_mass"]:
+        raise ValueError(f"{out}: its formulas are in the source's order; appends pack them sorted by mass")
     n = roll_back(out)
     tails = {name: _open_tail(out / f"{name}.npy", r) for name, (_, _, r) in lay.columns().items()}
     files = {name: os.open(out / f"{name}.npy", os.O_RDWR) for name in tails}
@@ -629,31 +604,28 @@ def _append(out: Path, lay: _Layout, part: Callable[[int, int], dict[str, np.nda
 
 
 def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GATHER_THREADS,
-                 block: int = GATHER_BLOCK, gap: int = GATHER_GAP, request: int = GATHER_REQUEST, log=None) -> np.ndarray:
+                 block: int = GATHER_BLOCK, workers: int = 8, log=None) -> np.ndarray:
     """Appends rows `rows` of `store` to the packed store at `out` (`_append`: in place, as rows `len(out)` on, in
-    their order), and returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), gathered from
-    the store's column files in large concurrent reads (`_Gather`; ascending `rows` read each file in one sweep).
-    Rows already in the store keep their ids and bytes, so every count and plan over them stays valid. One appender
-    at a time (the caller locks); a reader opened before an append keeps its view of the rows it had. `log`: given
-    the gather's tallies (bytes read and needed, seconds).
-
-    A sparse gather from a large store is slow: each range decompresses a whole extent of every column file
-    (`_Gather`'s note). Records a draw lacks are cheaper made again from their drawn graphs (`append_records`)."""
+    their order), and returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), each block's
+    records from `MolStore.records` (computed on `workers` processes from the shared store's graph columns, or
+    copied from a store that holds them). Rows already in the store keep their ids and bytes, so every count and plan
+    over them stays valid. One appender at a time (the caller locks); a reader opened before an append keeps its view
+    of the rows it had. `log`: given the tallies (records, bytes, seconds)."""
     t0 = time.monotonic()
     _refuse_compact(out)
+    _refuse_compact_source(store)
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
-    srcs = {name: store.column_file(name) for name in GROUP_OF if name != "code"}
-    src_fds = {name: os.open(f[0], os.O_RDONLY) for name, f in srcs.items() if f is not None}
-    try:
-        gather = _Gather(store, lay, {name: (src_fds[name], f[1]) if f else None for name, f in srcs.items()}, gap, request)
-        out_rows = _append(out, lay, gather, threads, block)
-    finally:
-        for fd in src_fds.values():
-            os.close(fd)
+    made = [0]
+
+    def part(c0: int, c1: int) -> dict[str, np.ndarray]:
+        recs = Records.of(list(store.records(rows[c0:c1], workers)))
+        made[0] += recs.nbytes
+        return recs(0, c1 - c0)
+
+    out_rows = _append(out, lay, part, threads, block)
     if log is not None:
-        log({"records": len(rows), "read_bytes": gather.read, "needed_bytes": gather.needed,
-             "seconds": time.monotonic() - t0})
+        log({"records": len(rows), "bytes": made[0], "seconds": time.monotonic() - t0})
     return out_rows
 
 
@@ -692,7 +664,7 @@ def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict
 
 
 # The permutation (`permute_store`). A store's rows reordered by random reads would decompress a whole 128 KB zstd
-# extent per small range (`_Gather`'s note), so it moves them as an external sort: one sweep of the source in row
+# extent per small range (each read of compressed btrfs decompresses its whole extent), so it moves them as an external sort: one sweep of the source in row
 # order, each row's bytes appended to the bucket file of the destination window it lands in, then each window read
 # whole from its bucket and written in place in one piece. Every read and write is sequential and large; memory is
 # about two of a column's share of a chunk or a window, plus what the page cache holds unwritten: each placed piece is
@@ -728,7 +700,7 @@ def _cuts(per: np.ndarray, size: int) -> list[tuple[int, int]]:
 
 def _read_into(pool, fd: int, buf: np.ndarray, offset: int, request: int) -> None:
     """buf = the file's bytes from `offset` on, read as concurrent requests of at most `request` bytes."""
-    for f in [pool.submit(_pread, fd, buf[a : a + request], offset + a) for a in range(0, len(buf), request)]:
+    for f in [pool.submit(pread_into, fd, buf[a : a + request], offset + a) for a in range(0, len(buf), request)]:
         f.result()
 
 
@@ -773,7 +745,7 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     assert not out.exists(), out
     part = out.with_name(out.name + ".partial")
     shutil.rmtree(part, ignore_errors=True)
-    subprocess.run(["cp", "-r", "--reflink=auto", src, part], check=True)
+    disk.clone(src, part, fallback=True)
     buckets = part / ".buckets"
     buckets.mkdir()
     subprocess.run(["chattr", "+m", buckets], capture_output=True)  # no compression (btrfs); elsewhere a no-op
@@ -960,10 +932,11 @@ class PackedStore(MolStore):
     directly fails on the name rather than reading a narrower dtype; readers go through `column_copies` (the
     collators), `fragments`, `formula_table` and `formula_counts`, byte for byte (in values) the full store's."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, sort_formulas: bool = True):
         path = Path(path)
         meta = json.loads((path / "packed.json").read_text())
-        assert meta["formulas_sorted_by_mass"]
+        if meta["formulas_sorted_by_mass"] != sort_formulas:
+            raise ValueError(f"{path}: the packed store uses a different formula order")
         self.path = path
         if not meta.get("compact"):
             super().__init__(path)
@@ -991,11 +964,6 @@ class PackedStore(MolStore):
             raise AttributeError(f"{self.__dict__['path']} is a compact store: it holds no {name} column; read it "
                                  "through column_copies, fragments or formula_table")
         raise AttributeError(name)
-
-    def column_file(self, name: str) -> tuple[Path, int] | None:
-        if self.part is not None:  # `append_store`'s gather copies the full columns' bytes
-            raise ValueError(f"{self.path} is a compact store: its columns are not the full store's bytes")
-        return super().column_file(name)
 
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
         if self.part is None:
@@ -1597,12 +1565,13 @@ class RaggedCollator:
     SMALL = ("n", "m_tok0", "m_atoms", "m_bonds", "m_formulas", "m_frags", "m_slot0", "chunk_row", "s_peaks",
              "i_mol", "i_spec")
 
-    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape):
+    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape, *, native_placement: bool = False):
         if shape.peak_feats not in (0, N_PEAK_FEATURES):
             raise ValueError(f"batch shape has {shape.peak_feats} peak feature columns, not {N_PEAK_FEATURES}")
         if shape.peak_feats and spectra.feat is None:
             raise ValueError("the shape carries peak features; build PackedSpectra with features=True")
         self.store, self.spectra, self.shape = store, spectra, shape
+        self.native_placement = native_placement
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         # Copies over ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
@@ -1648,7 +1617,8 @@ class RaggedCollator:
                                  ("pairs", nf[im].sum(), shape.pairs - 1), ("instance peaks", npk[isp].sum(), shape.peaks - 1)):
             if total > cap:
                 raise BatchOverflow(name)
-        row, off = first_fit(na + 1, L, shape.rows)  # as `pack_instances` placed them: molecules in arrival order
+        place = pack_rows if self.native_placement else first_fit
+        row, off = place(na + 1, L, shape.rows)
         if (row < 0).any():
             raise BatchOverflow("token rows")
 

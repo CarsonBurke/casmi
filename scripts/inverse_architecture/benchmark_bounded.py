@@ -1,5 +1,11 @@
 """Separate hash-bound CPU preparation and <=120-second full-shape GPU profiles.
 
+`prepare` (CPU) fits the batch shape, collates four real epoch-0 training buffers on the host, plans the frozen
+ranking and checks the run's batch stores are built (`python -m casmi.inverse.store --config ...`). `train` (GPU)
+times the captured step on those resident buffers and on the production path of `casmi.inverse.train.main`: the
+batch stores loaded to the GPU once, each batch planned on the host and collated on the GPU while the previous step
+runs. `ranking` (GPU) times the frozen shortlist evaluation; `join` projects the full recipe from both.
+
 Disposable optimizer updates measure execution; they are never quality runs.
 """
 from __future__ import annotations
@@ -16,13 +22,14 @@ import benchmark as core
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.data import DataLoader
 
 from casmi.forward.ranking import resolve
 from casmi.inverse.acquisition_storage import atomic_json
+from casmi.inverse.collate import HostCollator
 from casmi.inverse.data import InverseShape, fp_cache
 from casmi.inverse.provenance import file_digest, file_stat, input_identifier
 from casmi.inverse.ranking import CachedCandidates, ShortlistEval
+from casmi.inverse.train import ContrastiveBatches, fit_capacity, make_shape, store_parts
 from casmi.molgraph import GraphStore, graph_cache
 
 
@@ -43,17 +50,11 @@ def read_config(path):
 
 
 def training_inputs(cfg):
+    """The trainer's spectra, molecules and populations, and its contrastive batches (e180-only structures
+    downsampled by `e180_share`) with the shape left for the caller to fit or restore."""
     spectra = core.SpectrumStore()
-    held = np.load(core.ROOT / cfg.splits / 'train_excluded_mols.npy')
-    mols = core.MoleculeData(held, graphs=True, negative_exclusions=cfg.negative_exclusions,
-                             enabled_sources=core.enabled_training_sources(cfg))
-    train = core.usable_spectra(spectra, mols, cfg)
-    train[np.isin(spectra.mol_id, held)] = False
-    train[np.load(core.ROOT / cfg.splits / 'train_excluded_spectra.npy')] = False
-    groups = core.group_by_mol(np.flatnonzero(train), spectra.mol_id)
-    libs = pl.read_parquet(core.ROOT / 'data/corpus/structures.parquet', columns=['mol_id', 'libs'])
-    down = libs.filter(pl.col('libs') == pl.lit(['enveda-180']))['mol_id'].to_numpy()
-    return spectra, train, core.ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=down)
+    mols, pop = core.populations(cfg, spectra)
+    return spectra, mols, pop, ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only)
 
 
 def save_tensor(path, value):
@@ -65,8 +66,8 @@ def save_tensor(path, value):
 
 
 def ranking_payload(ranking):
-    """Persist only the exact row/slot plans and cache row IDs, never cache data."""
-    return {'ranking': {k: v for k, v in ranking.__dict__.items() if k not in ('mols', 'spectra')},
+    """Persist only the exact row/slot plans and cache row IDs, never cache data (nor the host collator over it)."""
+    return {'ranking': {k: v for k, v in ranking.__dict__.items() if k not in ('mols', 'spectra', 'collator')},
             'molecules': {k: v for k, v in ranking.mols.__dict__.items() if k not in ('fps', 'graphs')},
             'fp_cache_root': str(fp_cache().root), 'graph_cache_root': str(graph_cache().root)}
 
@@ -83,6 +84,7 @@ def restore_ranking(payload, spectra):
     from casmi.inverse.data import FingerprintStore
     ranking.mols.fps = FingerprintStore.cached(fp_cache())
     ranking.mols.graphs = GraphStore.cached(graph_cache())
+    ranking.collator = HostCollator(ranking.shape, spectra, ranking.mols)  # as `ShortlistEval.__init__` sets it
     return ranking
 
 
@@ -234,17 +236,25 @@ def prepare(args, cfg):
         state['data_inputs'] = provenance(cfg, state.get('data_inputs'), hash_checkpoint, hash_budget)
         checkpoint()
         budget('cpu_loading')
-        spectra, train, ds = training_inputs(cfg)
+        spectra, mols, pop, ds = training_inputs(cfg)
         shape = ds.shape = (InverseShape(**state['shape']) if 'shape' in state else
-                            core.make_shape(cfg, *core.fit_capacity(ds)))
+                            make_shape(cfg, *fit_capacity(ds, core.host_sizes(spectra, cfg))))
         state['shape'] = asdict(shape)
         checkpoint()
+        budget('cpu_batch_stores')
+        # The GPU phase collates from these: fail here, not after it is queued, if they are not built.
+        spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
+        stores = {'spectra': str(spectrum_part.path),
+                  'molecules': {str(source): str(part.path) for source, part in molecule_parts.items()}}
+        del spectrum_part, molecule_parts
+        # Saved and inspected as host tensors: the reference host collation.
+        collator = HostCollator(shape, spectra, mols)
         buffers = []
         for i in range(4):
             budget(f'cpu_collating_{i}')
             path = args.prepared / f'buffer_{i}.pt'
             if path.name not in state['artifacts']:
-                save_tensor(path, ds.build(*ds.plan(i)))
+                save_tensor(path, ds.build(collator, *ds.plan(i)))
                 state['artifacts'][path.name] = file_digest(path)
                 checkpoint()
             if file_digest(path) != state['artifacts'][path.name]:
@@ -266,8 +276,8 @@ def prepare(args, cfg):
         if ranking_bindings(cfg) != binding['ranking_bindings']:
             raise ValueError('development protocol changed during preparation')
         result = {**binding, 'status': 'complete', 'shape': asdict(shape),
-                  'seen_libraries': np.unique(spectra.lib_id[train]).tolist(),
-                  'training_steps_per_epoch': len(ds), 'artifacts': state['artifacts'],
+                  'seen_libraries': np.unique(spectra.lib_id[pop.train]).tolist(),
+                  'training_steps_per_epoch': len(ds), 'artifacts': state['artifacts'], 'batch_stores': stores,
                   'alternatives_coverage': buffer_coverage(buffers, shape), 'data_inputs': state['data_inputs'],
                   'protocol_sha256': file_digest(resolve(Path(cfg.ranking_manifest))),
                   'preparation_seconds': sum(state['preparation_attempt_seconds'])
@@ -307,6 +317,8 @@ def load_prepared(args, cfg):
 
 
 def direct_children_rss():
+    """(summed RSS, max RSS, count) of this process's direct children: the ranking's loader processes
+    (`ranking_diagnostic.py`)."""
     children = Path(f'/proc/self/task/{os.getpid()}/children').read_text().split()
     sizes = []
     for child in children:
@@ -332,7 +344,7 @@ def gpu_profile(args, cfg):
     manifest, buffers = load_prepared(args, cfg)
     shape = InverseShape(**manifest['shape'])
     if args.phase == 'train':
-        spectra, train, ds = training_inputs(cfg)
+        spectra, mols, pop, ds = training_inputs(cfg)
         ds.shape = shape
         if args.iterations > len(ds):
             raise ValueError('profile exceeds distinct production batches')
@@ -340,6 +352,10 @@ def gpu_profile(args, cfg):
         spectra = core.SpectrumStore()
     load_seconds = time.monotonic()-started
     device = torch.device('cuda')
+    if args.phase == 'train':
+        # As in training, the batch stores go to the GPU before the model: capture and step memory include them.
+        budget('collator_startup')
+        collator, collator_fields = core.device_collator(cfg, spectra, mols, pop, shape, device)
     model = core.InverseModel(cfg.model).to(device)
     model.spec.set_seen_libs(np.array(manifest['seen_libraries']))
     forward = core.compile_static(model, cfg.compile_mode)
@@ -366,51 +382,12 @@ def gpu_profile(args, cfg):
             step(buffers[i % len(buffers)])
         torch.cuda.synchronize()
         resident_seconds = time.monotonic()-tick
-        budget('production_loader_steps')
-        host_before = core.host_usage()
-        ds.stop = args.iterations
-        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
-                            **({'prefetch_factor': 2} if cfg.workers else {}))
-        tick = time.monotonic()
-        iterator = iter(loader)
-        wait = time.monotonic()
-        first_item = next(iterator)
-        first_wait_seconds = time.monotonic()-wait
-        startup_seconds = time.monotonic()-tick
-        wait_seconds = first_wait_seconds
-        child_peak = [0, 0, 0]
-        batch_tick = time.monotonic()
-        for i in range(args.iterations):
+        budget('production_device_collated_steps')
+        def production_budget():
             if time.monotonic()-started >= args.soft_seconds:
                 raise TimeoutError('production timing incomplete')
-            if i == 0:
-                item = first_item
-            else:
-                wait = time.monotonic()
-                item = next(iterator)
-                wait_seconds += time.monotonic()-wait
-            child_peak = [max(a, b) for a, b in zip(child_peak, direct_children_rss(), strict=True)]
-            step(item['buf'])
-        torch.cuda.synchronize()
-        batch_seconds = time.monotonic()-batch_tick
-        shutdown_tick = time.monotonic()
-        if next(iterator, None) is not None:
-            raise ValueError('production loader exceeded bound')
-        shutdown_seconds = time.monotonic()-shutdown_tick
-        production_seconds = time.monotonic()-tick
-        del iterator, loader
         fields = {'resident_wall_ms_per_step': resident_seconds/args.iterations*1000,
-                  'production_wall_ms_per_step': production_seconds/args.iterations*1000,
-                  'production_benchmark_steps': args.iterations,
-                  'production_batch_wall_ms_per_step': batch_seconds/args.iterations*1000,
-                  'loader_startup_seconds': startup_seconds, 'loader_shutdown_seconds': shutdown_seconds,
-                  'loader_first_batch_wait_seconds': first_wait_seconds, 'loader_wait_seconds': wait_seconds,
-                  'loader_wait_fraction': wait_seconds/production_seconds,
-                  'host_before_production': host_before, 'host_after_production': core.host_usage(),
-                  'production_children_peak_rss_sum_bytes': child_peak[0],
-                  'production_children_max_rss_bytes': child_peak[1],
-                  'production_children_peak_count': child_peak[2],
-                  'children_rss_scope': 'sampled direct children; summed RSS double-counts shared pages',
+                  **collator_fields, **core.production_steps(ds, collator, step, args.iterations, production_budget),
                   'spectra_per_second': args.iterations*cfg.batch_mols/resident_seconds,
                   'finite_parameters': all(torch.isfinite(p).all().item() for p in model.parameters()),
                   'finite_train_statistics': bool(torch.isfinite(step.totals).all().item()),
@@ -461,7 +438,7 @@ def gpu_profile(args, cfg):
               'benchmark_sha256': file_digest(Path(__file__)),
               'warmup_seconds': warmup, 'input_preparation_seconds': manifest['preparation_seconds'],
               'profile_input_loading_seconds': load_seconds, 'profile_total_seconds': time.monotonic()-started,
-              'batch_bytes': shape.layout()[1], 'prefetched_batch_bytes': shape.layout()[1]*cfg.workers*2,
+              'batch_bytes': shape.layout()[1],
               'capture_peak_allocated_bytes': capture_peak_allocated, 'capture_peak_reserved_bytes': capture_peak_reserved,
               'peak_allocated_bytes': torch.cuda.max_memory_allocated(),
               'peak_reserved_bytes': torch.cuda.max_memory_reserved(), 'gpu_name': torch.cuda.get_device_name(),
@@ -471,19 +448,30 @@ def gpu_profile(args, cfg):
 
 
 def projected_cost(train, ranking, prep):
+    """The full recipe's cost from the measured profile, as `casmi.inverse.train.main` pays it: per session one
+    collator startup (batch stores to the GPU, collator init) and one pipeline refill as its first batch is
+    collated from an idle GPU; every step at the steady per-step wall; after each evaluation but the last another
+    refill; and every raw/EMA ranking. Epoch boundaries cost nothing beyond their steps (no loader to restart).
+    Sessions follow from `session_minutes` (0: one session); per-session compilation and capture are excluded, so
+    they are a lower bound."""
     cfg = train['config']
     steps_per_epoch = prep['training_steps_per_epoch']
     for name, value in (('steps_per_epoch', steps_per_epoch), ('epochs', cfg['epochs']),
                         ('eval_every_epochs', cfg['eval_every_epochs'])):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'invalid projection input: {name}')
-    costs = {name: train[name] for name in ('production_wall_ms_per_step', 'production_batch_wall_ms_per_step',
-                                           'resident_wall_ms_per_step', 'loader_startup_seconds', 'loader_shutdown_seconds')}
+    session_minutes = cfg['session_minutes']
+    if isinstance(session_minutes, bool) or not isinstance(session_minutes, (int, float)) \
+            or not math.isfinite(session_minutes) or session_minutes < 0:
+        raise ValueError('invalid projection input: session_minutes')
+    costs = {name: train[name] for name in ('production_wall_ms_per_step', 'production_steady_ms_per_step',
+                                           'resident_wall_ms_per_step', 'collator_startup_seconds',
+                                           'first_batch_seconds')}
     costs.update({name: ranking[name] for name in ('ranking_steady_seconds', 'ranking_ema_seconds')})
     for name, value in costs.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             raise ValueError(f'invalid measured cost: {name}')
-        if value == 0 and name not in ('loader_startup_seconds', 'loader_shutdown_seconds', 'ranking_ema_seconds'):
+        if value == 0 and name != 'ranking_ema_seconds':
             raise ValueError(f'empty measured cost: {name}')
     if not isinstance(steps_per_epoch, int):
         raise ValueError('steps_per_epoch must be an integer')
@@ -492,16 +480,21 @@ def projected_cost(train, ranking, prep):
         raise ValueError('full recipe must contain training steps')
     eval_steps = max(1, round(cfg['eval_every_epochs']*steps_per_epoch))
     evaluations = (total_steps+eval_steps-1)//eval_steps
-    boundaries = set(range(steps_per_epoch, total_steps, steps_per_epoch))
-    boundaries.update(range(eval_steps, total_steps, eval_steps))
-    boundaries.add(total_steps)
-    lifecycles = len(boundaries)
-    lifecycle = train['loader_startup_seconds']+train['loader_shutdown_seconds']
+    startup, refill = train['collator_startup_seconds'], train['first_batch_seconds']
     rank = (ranking['ranking_steady_seconds']+ranking['ranking_ema_seconds'])*evaluations
+    # Work no matter how it is split into sessions; each session adds its startup and first refill.
+    work = train['production_steady_ms_per_step']/1000*total_steps+refill*(evaluations-1)+rank
+    sessions = 1
+    if session_minutes > 0:
+        available = 60*session_minutes-startup-refill
+        if available <= 0:
+            raise ValueError('a session is shorter than its measured collator startup')
+        sessions = math.ceil(work/available)
     return {'training_total_steps': total_steps, 'ranking_evaluations': evaluations,
-            'projected_loader_lifecycles': lifecycles,
-            'full_recipe_estimated_seconds': train['production_batch_wall_ms_per_step']/1000*total_steps+lifecycle*lifecycles+rank,
-            'full_recipe_conservative_projection_seconds': train['production_wall_ms_per_step']/1000*total_steps+rank}
+            'projected_sessions': sessions, 'projected_pipeline_refills': sessions+evaluations-1,
+            'full_recipe_estimated_seconds': work+(startup+refill)*sessions,
+            'full_recipe_conservative_projection_seconds':
+                train['production_wall_ms_per_step']/1000*total_steps+startup*sessions+rank}
 
 
 def join(args):
@@ -522,10 +515,17 @@ def join(args):
                    'profile_total_seconds', 'capture_peak_allocated_bytes', 'capture_peak_reserved_bytes',
                    'peak_allocated_bytes', 'peak_reserved_bytes') if key in ranking},
               'preparation_time_scope': prep.get('preparation_time_scope', 'recorded CPU preparation wall time'),
-              'estimate_excludes': ['session startup/compilation and per-session provenance revalidation'],
-              'estimate_caveats': ['diagnostic projection: measured batch-loop time plus loader startup/shutdown per epoch; '
-                                   'short lifecycle can still include worker cold costs, and realized full training remains unmeasured',
-                                   'conservative projection repeats the whole short-lease lifecycle per step'],
+              'estimate_excludes': ['per-session compilation/capture and provenance revalidation'],
+              'estimate_caveats': ['diagnostic projection: batches are planned on the host and collated on the GPU from '
+                                   'resident batch stores, with no loader processes, so a session pays one collator '
+                                   'startup and epoch boundaries cost nothing beyond their steps; the GPU idles for a '
+                                   'pipeline refill (first batch collated) only at a session start and after each '
+                                   'evaluation; realized full training remains unmeasured',
+                                   'sessions are counted from session_minutes without per-session compilation/capture, '
+                                   'so they and the startups charged for them are a lower bound',
+                                   'steady per-step wall comes from production_benchmark_steps epoch-0 steps',
+                                   'conservative projection charges every step the measured window wall, one pipeline '
+                                   'refill per production_benchmark_steps steps'],
               'phase_inputs': {'train': {'path': str(args.train_result), 'sha256': file_digest(args.train_result)},
                                'ranking': {'path': str(args.ranking_result), 'sha256': file_digest(args.ranking_result)}}}
     atomic_json(args.out, result)

@@ -1,1 +1,0 @@
-../../../../../src/casmi/structure/__init__.py

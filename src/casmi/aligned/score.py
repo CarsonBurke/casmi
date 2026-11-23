@@ -87,7 +87,7 @@ from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums, token_nll
 from casmi.batchbuf import layout, views
-from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.denovo.tokens import Vocab
 from casmi.device import amp_dtype, inference_autocast_dtype, require_fp32_matmul
 
@@ -622,7 +622,7 @@ class ListReader:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True, *,
                  fp32: bool = False):
-        forward = compiled(Scorer(model, prior), variants=len(BUCKETS))
+        forward = compile_static(Scorer(model, prior), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool, fp32=fp32) for b in BUCKETS]
         self.gpu_s, self.batches = 0.0, 0
 
@@ -711,7 +711,7 @@ class TokenReader:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, *, overlap: bool = True,
                  fp32: bool = False):
-        forward = compiled(TokenScorer(model), variants=len(BUCKETS))
+        forward = compile_static(TokenScorer(model), variants=len(BUCKETS))
         self.output_dtype = torch.float32 if fp32 else torch.float16
         dtype = self.output_dtype if overlap else torch.float32
         self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool, output_dtype=dtype, fp32=fp32)
@@ -894,7 +894,7 @@ class BoardRead:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
         assert model.config.board >= TURNS, "the network has no board to play on"
-        forward = compiled(Turn(model), variants=len(GAME_BUCKETS))
+        forward = compile_static(Turn(model), variants=len(GAME_BUCKETS))
         self.config = model.config
         self.shapes = [ScoreShape(b, model.config) for b in GAME_BUCKETS]
         self.steps = [TurnStep(forward, s, device, pool) for s in self.shapes]
@@ -1030,17 +1030,23 @@ class S1Read:
     `casmi.e2s.kread.split` does. With `game` (a network with a board) also the list it emits."""
 
     def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig, game: BoardRead | None = None):
-        self.reader, self.game, self.pack, self.store = reader, game, pack, Candidates(CANDS["s1"])
+        self.reader, self.game, self.pack = reader, game, pack
+        store = pack.path / "selection" if pack.guard else CANDS["s1"]
+        self.store = Candidates(store)
         s1 = {int(q): (int(mol), np.asarray(rows, np.int64), pool == "e180") for q, mol, rows, pool in
               pack.queries.filter(set="s1").select("qid", "mol", "spectra", "pool").iter_rows()}
-        t = pl.read_parquet(CANDS["s1"] / "table.parquet")
-        if pack.holdout:  # a hold-out's molecules are not read (`WriterPack`)
+        table = store / "table.parquet"
+        if pack.guard and pack.guard["selection"] != _digest(table):
+            raise ValueError("writer fit view does not bind its selection lists")
+        t = pl.read_parquet(table)
+        if pack.holdout and not pack.guard:  # a hold-out's molecules are not read (`WriterPack`)
             t = t.filter(pl.col("qid").is_in(list(s1)))
         qid = t["qid"].to_numpy()
         self.bounds = bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
         assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
-        built = json.loads((CANDS["s1"] / "build.json").read_text())["lists_sha256"]
-        assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
+        if not pack.guard:
+            built = json.loads((store / "build.json").read_text())["lists_sha256"]
+            assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])

@@ -36,6 +36,8 @@ def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.
 
 
 def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarray]:
+    if not len(spec_ids):
+        return {}
     order = np.argsort(mol_id[spec_ids], kind="stable")
     s = spec_ids[order]
     mols, starts = np.unique(mol_id[s], return_index=True)
@@ -117,17 +119,23 @@ def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
 
 def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg,
                     lr_scale: dict[int, float] | None = None,
-                    params: list[torch.nn.Parameter] | None = None) -> list[torch.optim.Optimizer]:
+                    params: list[torch.nn.Parameter] | None = None,
+                    blocks: dict[int, int] | None = None) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
     other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
     `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). `params`: the
     parameters to train, a subset of `model`'s (default all of them; `hidden` must lie within it), where one
     model's parameters are split across optimisers stepped by different losses. An optimiser with no parameters to
-    train is left out (a run that trains no hidden matrix has AdamW alone).
+    train is left out (a run that trains no hidden matrix has AdamW alone). `blocks` (parameter id -> count): hidden
+    matrices Muon orthogonalises as that many row blocks (fused projections, `casmi.optim.Muon`'s `blocks`).
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
-    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged."""
+    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged.
+
+    Parameters with a true `scalar` attribute (`p.scalar = True`: gains and residual weights) take their own AdamW group
+    at `cfg.scalar_lr_mult` (default 1) times the lr, betas (.9, .99) and no decay, as modded-nanogpt's scalars: a
+    scalar's every step is a large change of the function, which the slower second moment smooths."""
     if cfg.optimizer not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
     lr_scale = lr_scale or {}
@@ -141,8 +149,20 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
         return out
 
     normuon = cfg.optimizer == "normuon"
-    muon_groups = [{"params": ps, "lr": cfg.muon_lr * k} for k, ps in by_scale(hidden).items()]
+    blocks = blocks or {}
+    if unknown := set(blocks) - {id(p) for p in hidden}:
+        raise ValueError(f"{len(unknown)} weights split into blocks are not hidden matrices")
+    split: dict[tuple[float, int], list[torch.nn.Parameter]] = {}
+    for k, ps in by_scale(hidden).items():
+        for p in ps:
+            split.setdefault((k, blocks.get(id(p), 1)), []).append(p)
+    muon_groups = [{"params": ps, "lr": cfg.muon_lr * k, "blocks": b} for (k, b), ps in split.items()]
+    scalars = [p for p in rest if getattr(p, "scalar", False)]
+    rest = [p for p in rest if not getattr(p, "scalar", False)]
     adam_groups = [g | {"lr": cfg.lr * k} for k, ps in by_scale(rest).items() for g in param_groups(ps, model, cfg.weight_decay)]
+    if scalars:
+        adam_groups.append({"params": scalars, "lr": cfg.lr * getattr(cfg, "scalar_lr_mult", 1.0), "weight_decay": 0.0,
+                            "betas": (0.9, 0.99)})
     opts = []
     if muon_groups:
         opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd))
@@ -170,11 +190,18 @@ def grad_norm(params: list[torch.nn.Parameter]) -> torch.Tensor:
 
 class GradNorms:
     """Gradient norm per top-level submodule and per direct parameter of `model` (`names`, as
-    "grad/<name>"), computed on the device, so a captured step can record them."""
+    "grad/<name>"), computed on the device, so a captured step can record them. Each submodule named in `expand`
+    (dotted, as `named_modules` names it) also gets the norms of its own children and direct parameters, as
+    "grad/<name>.<child>"; name a child too ("spec", "spec.layers") to go a level deeper."""
 
-    def __init__(self, model: torch.nn.Module):
-        groups = [(name, list(mod.parameters())) for name, mod in model.named_children()]
-        groups += [(name, [p]) for name, p in model.named_parameters(recurse=False)]
+    def __init__(self, model: torch.nn.Module, expand: tuple[str, ...] = ()):
+        modules = dict(model.named_modules())
+        if missing := [name for name in expand if not name or name not in modules]:
+            raise ValueError(f"no submodules {missing} to expand")
+        groups = []
+        for prefix, mod in [("", model), *((f"{name}.", modules[name]) for name in expand)]:
+            groups += [(prefix + name, list(child.parameters())) for name, child in mod.named_children()]
+            groups += [(prefix + name, [p]) for name, p in mod.named_parameters(recurse=False)]
         self.groups = [(name, ps) for name, ps in groups if ps]
         self.names = [f"grad/{name}" for name, _ in self.groups]
 

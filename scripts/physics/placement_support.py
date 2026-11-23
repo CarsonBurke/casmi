@@ -11,11 +11,10 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.cache import random_access
 from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.data import I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_CARRIER, N_LOSS, item_table, match_peaks
 from casmi.forward.spectrum_subset import SpectrumSubset
-from casmi.molstore import mol_cache
+from casmi.molstore import MolStore, mol_cache
 from casmi.receipt import file_digest
 from casmi.spectra import CORPUS
 
@@ -45,22 +44,16 @@ def difference(truth, rival, weights):
 
 
 class Reader:
-    def __init__(self, cache, spectra):
-        all_columns = cache.columns()
-        names = ("formula_off", "formulas", "formula_mass", "frag_off", "frag_cuts", "frag_formula", "status")
-        self.columns = {name: np.asarray(all_columns[name]) for name in names}
-        for name in ("formulas", "formula_mass", "frag_cuts", "frag_formula"):
-            random_access(all_columns[name])
-        self.spectra = spectra
+    def __init__(self, store, spectra):
+        self.store, self.spectra = store, spectra
 
     def read(self, row, spectrum_ids):
         """One drawing against the whole bag, sharing fragment reductions and adduct item tables."""
-        col, sp = self.columns, self.spectra
-        form = slice(col["formula_off"][row], col["formula_off"][row + 1])
-        fragment = slice(col["frag_off"][row], col["frag_off"][row + 1])
-        formulas, masses = col["formulas"][form], col["formula_mass"][form]
+        sp = self.spectra
+        formulas, masses = self.store.formula_table(row)
+        _, _, frag_cuts, _, frag_formula = self.store.fragments(row)
         cuts = np.full(len(masses), 127, np.int8)
-        np.minimum.at(cuts, col["frag_formula"][fragment], col["frag_cuts"][fragment])
+        np.minimum.at(cuts, frag_formula, frag_cuts)
         order = np.argsort(masses)
         tables = {}
         result = []
@@ -108,8 +101,8 @@ def read_support(edges):
     cache = mol_cache()
     smiles = pl.concat([edges["target_smiles"], edges["rival_smiles"]]).alias("smiles").unique()
     rows = dict(cache.found(smiles).iter_rows())
-    reader = Reader(cache, packed)
-    status = reader.columns["status"]
+    reader = Reader(MolStore(cache), packed)
+    status = reader.store.status
 
     n = edges.height
     evidence = np.full((n, len(TIERS), 4), np.nan)
@@ -129,6 +122,8 @@ def read_support(edges):
             reasons[group["edge"].to_numpy()] = "unsupported acquisition"
             continue
         draws = {}
+        reader.store.read_ahead(np.array([rows[s] for s in (*group["target_smiles"], *group["rival_smiles"])
+                                          if s in rows], np.int64))
         for edge, target, rival in group.select("edge", "target_smiles", "rival_smiles").iter_rows():
             pair = [rows.get(smiles) for smiles in (target, rival)]
             if None in pair:

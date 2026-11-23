@@ -715,7 +715,7 @@ def read_q():
     from casmi.aligned.score import BUCKETS, _cuda
     from casmi.aligned.writer import EVIDENCE
 
-    from casmi.cuda_graph import compiled
+    from casmi.cuda_graph import compile_static
 
     # Use the A' owner's KV-factored teacher read on the actual released writer's weights and tokenizer.
     # Its separate encode_rows requires six CE slots, so use the release's scalar-CE encode below.
@@ -758,7 +758,7 @@ def read_q():
     bag = rows["bag"].to_numpy()
     groups = np.unique(bag[requests])
     config = model.config
-    forward = compiled(cross.cached_decoder(model), variants=6)
+    forward = compile_static(cross.cached_decoder(model), variants=6)
     size = cross.SUBGROUP
     heavy = torch.zeros((size, len(model.heavy_columns)), device=dev)
     kv = torch.zeros(

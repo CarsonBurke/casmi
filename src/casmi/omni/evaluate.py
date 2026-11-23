@@ -655,9 +655,10 @@ class Read:
 UNREAD = frozenset({
     "steps", "nll_pairs", "rank_pairs", "phase_b", "read_every", "full_read_every", "diag_every", "log_every", "seed",
     "lambdas", "kill_wait", "kill_wait_steps", "kill_nll", "kill_nll_after", "kill_donor", "nll_tol", "run_dir",
-    "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout",
+    "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout", "drop_domain",
     "init", "warm_lr_mult", "warm_lr_warmup", "fast_params", "fast_lr_mult", "schedule", "decay_share", "cull",
-    "cull_after", "cull_se", "cull_gain", "cull_trend_se", "unit_epochs", "read_epochs", "cull_epochs"})
+    "cull_after", "cull_se", "cull_gain", "cull_trend_se", "cull_reads", "kg_reads", "unit_epochs", "read_epochs",
+    "cull_epochs"})
 
 
 def graph_key(cfg: otrain.OConfig, net: OmniModel) -> str:
@@ -737,7 +738,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         tables[out] = (t, cells, queries, store, spectra, raw, Path(base) if base else None)
     networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
     # Before any read, so no network's scores are written beside a refusal.
-    partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text())["inputs"])]
+    partial = [o for o in outs if any(k.startswith("complement") for k in json.loads((o / "build.json").read_text()).get("inputs", {}))]
     listed = [p for p, k in networks if network_config(None if k else p, p if k else None).readout_list]
     if partial and listed:
         raise ValueError(f"{partial} complete other tables' rows: R's list term of {listed} would read partial lists")

@@ -91,16 +91,12 @@ def ik14(mol: Chem.Mol) -> str | None:
 
 
 def truth_keys(smiles: str) -> frozenset[str]:
-    """Every plain InChIKey14 a drawing of the truth can have: those of its enumerated tautomers, stereo removed,
-    and its metric key. A proposal is the truth (same metric key) exactly when its plain key is among them, up to
-    the enumerator's tautomer limit."""
-    from rdkit.Chem.MolStandardize import rdMolStandardize
+    """Every plain InChIKey14 a drawing of the truth can have: those of `casmi.chem.truth_tautomers`, and its metric
+    key. A proposal is the truth (same metric key, `casmi.chem.TruthMatch`) exactly when its plain key is among
+    them, up to the enumerator's tautomer limit."""
+    from casmi.chem import metric_key, truth_tautomers
 
-    from casmi.chem import metric_key
-
-    mol = Chem.MolFromSmiles(smiles)
-    Chem.RemoveStereochemistry(mol)
-    keys = {ik14(t) for t in rdMolStandardize.TautomerEnumerator().Enumerate(mol)} | {ik14(mol), metric_key(smiles)}
+    keys = {ik14(t) for t in truth_tautomers(smiles)} | {metric_key(smiles)}
     return frozenset(k for k in keys if k)
 
 
