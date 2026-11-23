@@ -634,6 +634,8 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     per, gate = max(1, grant() // computing), threading.BoundedSemaphore(computing)
 
     def part(c0: int, c1: int) -> dict[str, np.ndarray]:
+        if store.computed:  # the block's graph columns asked for before it waits its turn to compute
+            store.read_ahead(rows[c0:c1], compute=False)
         with gate if store.computed else contextlib.nullcontext():
             values, _ = next(store.records(rows[c0:c1], per, chunk=c1 - c0))
         made[0] += sum(v.nbytes for v in values.values())

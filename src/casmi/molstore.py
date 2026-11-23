@@ -878,6 +878,7 @@ def _read_ahead_thread(ref: weakref.ref, batches: queue.SimpleQueue) -> None:
             except BaseException as e:
                 batch.set_exception(e)
                 store._ahead_died(batches, e)
+                del store, batch, rows  # the exception's traceback holds this frame: no cycle keeps the store
                 raise
         del store, batch, rows
 

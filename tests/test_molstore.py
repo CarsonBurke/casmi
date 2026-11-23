@@ -399,8 +399,6 @@ def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
     import threading
     import weakref
 
-    from casmi.fragments import enumerate_fragments, fragment_formulas
-
     root, smiles = compacted
     refs, threads = [], []
     for _ in range(3):
@@ -411,8 +409,7 @@ def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
         threads.append(next(t for t in threading.enumerate() if t.name == "molstore-ahead" and t.is_alive()
                             and t not in threads))
         del store
-    # every function a wide row's computation dispatches from Python was loaded before the thread ran
-    assert enumerate_fragments.overloads and fragment_formulas.overloads
+    assert molstore._load_dispatchers.cache_info().currsize == 1  # before the first thread ran
     gc.collect()
     assert all(r() is None for r in refs)
     for t in threads:
