@@ -268,7 +268,7 @@ def hold_venv() -> Iterator[int]:
 
 
 def unpacked(python: str, runtime: Path, verify) -> Path:
-    """`runtime`'s wheels unpacked --no-deps, once per release: 2.9 GB of wheels take minutes to unpack, and every
+    """`runtime`'s site directory (or its wheels, unpacked --no-deps), once per release: 2.9 GB of wheels take minutes to unpack, and every
     preflight of a bundle reads the same ones. Keyed by the digest of its receipts, which are checked first, so a
     restaged runtime unpacks anew and a damaged one is never cached. One unpack at a time across worktrees."""
     key = hashlib.sha256((runtime / "casmi-release.json").read_bytes()).hexdigest()[:16]
@@ -280,11 +280,17 @@ def unpacked(python: str, runtime: Path, verify) -> Path:
             verify(runtime, runtime.name)
             for stale in RUNTIMES.glob(".*-*"):  # an unpack killed midway
                 shutil.rmtree(stale)
+            manifest = json.loads((runtime / RUNTIME).read_text())
             with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=RUNTIMES) as scratch:
-                wheels = [runtime / "wheels" / name for name in json.loads((runtime / RUNTIME).read_text())["wheels"]]
-                subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target",
-                                Path(scratch) / "site", *wheels], check=True)
-                (Path(scratch) / "site").rename(target)
+                site = Path(scratch) / "site"
+                if "site" in manifest:  # a site directory, tarred (build_assets.py --runtime), as the kernel unpacks it
+                    site.mkdir()
+                    subprocess.run(["tar", "-x", "-C", site, "-f", runtime / manifest["site"]], check=True)
+                else:
+                    wheels = [runtime / "wheels" / name for name in manifest["wheels"]]
+                    subprocess.run([python, "-m", "pip", "install", "--no-index", "--no-deps", "-q", "--target",
+                                    site, *wheels], check=True)
+                site.rename(target)
     return target
 
 
