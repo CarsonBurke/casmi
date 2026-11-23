@@ -825,3 +825,39 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - It also wants a stress case: a query with many spellings and a wide spread of `owner` lengths.
   - Next session: fix, rerun the 24 cut (about 17 min), then the stress receipts.
 - B (58756070, the same writer) will probably fail the same way.
+
+### 2026-11-24 · the writer fix: recompile accounting and one reader per pass (541ea13b) · registered before its runs
+
+- **Diagnosis, corrected.** The A′ read's `owner` lengths are already fixed buckets: `BUCKETS` 56×512, 88×320,
+  MAX_LEN×176, padded by `_pack`.
+  - The fault is `cuda_graph.compiled(model, variants=3)`. It set Dynamo's limit to `max(limit, 3)` for each
+    instance.
+  - But the limit counts per code object, so it is shared by every `Scorer` instance.
+  - `serve.likelihoods` built a new `ListReader` for each pass (writer prior, A′ rows, A′ written, candidates), so it
+    was 3 buckets × several differing instances. The ninth raised.
+- **Fix** (`kaggle/writer/frozen/71db2af0-recompile.patch`, against the frozen writer source 71db2af0):
+  1. `compiled` adds each instance's variants to a per-class sum, and the limit covers the sum. This backports
+     omni-scale's X2 accounting.
+  2. `serve.reader_of` keeps one `ListReader` per (writer, prior), reused by every pass, so passes no longer compile
+     and capture again. v7's T4 profile had four cold writer compiles of 70–96 s.
+- **Test:** four differing instances × three buckets = 12 specialisations of one code object, under
+  fail_on_recompile_limit_hit.
+  - The unpatched 71db2af0 raises `FailOnRecompileLimitHit`; the patched one compiles all 12.
+  - A second test checks that one reader is built per (writer, prior) across repeated passes.
+- **Agreement:**
+  - inverse2's scorefast owns the shared bucketing helper in casmi and keeps the per-class sum. Its >8 test is
+    instances × buckets.
+  - The reader reuse in main's `aligned/serve` will come as a design from scorefast to agree.
+- **Bundle:** `casmi-writer-c2-slotfill-safe` re-derived from the staged writer, replacing `w1.py` (fail-safe) and
+  the patch's two files. The old copy is kept as a sibling backup.
+- **Runs and predictions:**
+  - 23613: safe v7 on the 24-molecule risky cut, as a strict commit run, where any fallback fails it.
+    - Passes, all four levels, no fallback: p = .85.
+    - Writer stage wall 20–40% shorter than its cold compiles would allow.
+    - Recompile limit ends at 3 × readers (≤ 12).
+  - 23614: base e2e (16) and rank parity, a new receipt. Passes: p = .9. Answers within v7's noise.
+  - 23615, after 23613: ood plus three faults. Passes: p = .75 (ood is the first run of the ten adducts with no
+    optional columns on the fixed writer).
+  - 23616, after 23615: big, 3x.
+    - Bottleneck: CPU featurisation at 4 pinned CPUs, about 10 h [7, 14]. The pinning makes peak RAM Kaggle's.
+    - Peak anon 14 GiB [10, 22]; P(over 29 GiB) = .1.
