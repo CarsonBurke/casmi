@@ -31,15 +31,37 @@ def test_scope_lands_in_the_gpu_slice_with_its_caps_under_gpuscopes_pid(tmp_path
     assert "mlq-jobs.slice" in Path(path).parts and Path(path).name.startswith("casmi-gpu-")
     assert (int(high_max), int(high), int(swap)) == (2 * 2**30, (2048 - 128) * 2**20, 0)  # 128 MiB, the slack's floor
     assert int(pid) == proc.pid
+    # and tests/conftest.py takes a run in this scope for one admitted to the card: its GPU tests run
+    assert path.rpartition("/")[2].startswith(load().SCOPE_PREFIX)
+    conftest = next(m for m in list(sys.modules.values())
+                    if Path(getattr(m, "__file__", None) or "/").resolve() == GPUSCOPE.parents[2] / "tests/conftest.py")
+    assert conftest.gpu_admitted({}, f"0::{path.removeprefix('/sys/fs/cgroup')}\n")
+    assert not conftest.gpu_admitted({}, "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u7.scope\n")
+    assert conftest.gpu_admitted({"MLQ_JOB_ID": "7"}, "")
+
+
+def load():
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("gpuscope", str(GPUSCOPE))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gpuscope", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_a_bad_flag_prints_the_usage_not_a_traceback():
+    """argparse %-formats a usage, and the docstring holds a "%": as the usage it turned every argument error into
+    "TypeError: %o requires an integer"."""
+    out = subprocess.run([str(GPUSCOPE), "--mem", "2G", "--vram", "0", "--bogus", "--", "true"], capture_output=True, text=True)
+    assert out.returncode == 2 and "Traceback" not in out.stderr
+    assert out.stderr.startswith("usage: gpuscope --mem SIZE --vram GIB") and "unrecognized arguments: --bogus" in out.stderr
+    out = subprocess.run([str(GPUSCOPE), "--help", "--", "true"], capture_output=True, text=True)
+    assert out.returncode == 0 and "about 19% of headroom" in out.stdout
 
 
 def test_memory_high_leaves_headroom_at_the_declared_peak():
     """Under the 1.25x declaration rule a job running at its measured anon peak must sit below MemoryHigh, or it is
     throttled rather than killed and slows silently (22885)."""
-    import importlib.machinery, importlib.util
-    loader = importlib.machinery.SourceFileLoader("gpuscope", str(GPUSCOPE))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gpuscope", loader))
-    loader.exec_module(mod)
+    mod = load()
     for peak_mib in (2400, 8000, 20000):
         high = int(mod.memory_high(f"{int(peak_mib * 1.25)}M")[:-1])
         assert high >= peak_mib * 1.15

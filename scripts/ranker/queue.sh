@@ -26,6 +26,8 @@ lab() {  # lab.py under the lab's LightGBM build
 }
 job() {  # $1 name, $2 memory cap, $3 cpus, $4 extra mlq flags (a word list; CPU jobs say --vram 0, else mlq charges a 4G default), $5 log, then lab.py's arguments
   local name=$1 mem=$2 cpus=$3 extra=$4 log=$5 id; shift 5
+  # the host's worker limit (scripts/host/casmi_admission.py's MAX_WORKERS; the lead's brief of 2026-11-23)
+  (( cpus <= 4 )) || { echo "ranker-$name: --cpus $cpus is over the host's limit of 4 without the lead's OK"; return 1; }
   # mlq captures the attempt's output and follow prints only the outcome, so the job writes its own log.
   # shellcheck disable=SC2086  # extra is a flag list
   id=$(mlq submit --json --name "ranker-${name//:/_}" --priority 2 --memory "$mem" --cpus "$cpus" $extra \
@@ -40,15 +42,16 @@ run() {
   local name=$1
   if [ "$1" = variant ]; then
     name="variant-$2"
-    job "$name" 6G 6 "--vram 0" "$LOGS/$name.log" "$@"
+    job "$name" 6G 4 "--vram 0" "$LOGS/$name.log" "$@"
   else
     local device wall
     read -r device wall < <(lab plan "$1" 2>/dev/null | tail -n1)
     [ -n "$wall" ] || { echo "$1: lab.py plan failed (no such arm, or its variant is not prepared)"; return; }
     if [ "$device" != cuda ]; then
       # one thread per fold (lab.FOLDS): the CPU learner is bit-exact at any thread count but gains 1.6x at 8 threads
-      # for 3.6x the CPU (prof/thread_parity.json), so folds run side by side on one thread each
-      job "fit-$1" 5G 5 "--vram 0" "$LOGS/$1.log" fit "$1"
+      # for 3.6x the CPU (prof/thread_parity.json), so folds run side by side on one thread each; the host's limit
+      # of 4 CPUs puts the 5 fold threads on 4 (outputs unchanged, wall at most 5/4)
+      job "fit-$1" 5G 4 "--vram 0" "$LOGS/$1.log" fit "$1"
       echo "$name exit $? $(date +%H:%M)"
       return
     fi
