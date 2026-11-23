@@ -51,6 +51,7 @@ def main() -> None:
     ap.add_argument("--before", type=int, default=0, help="calls to time through the CLI at --before-src")
     ap.add_argument("--before-src", type=Path)
     ap.add_argument("--ab", help="calls to score with the table off and on, ABBA order (e.g. 0,1)")
+    ap.add_argument("--control", action="store_true", help="--ab's legs both with the table: the read's own spread")
     ap.add_argument("--shapes", type=Path, help="a fitted family to start from (copied into --work)")
     a = ap.parse_args()
 
@@ -92,10 +93,11 @@ def main() -> None:
         print(json.dumps(legs[-1], default=float), flush=True)
         for k, i in enumerate(int(x) for x in a.ab.split(",")):
             got = {}
-            for table in ((False, True) if k % 2 == 0 else (True, False)):
+            for leg in ((False, True) if k % 2 == 0 else (True, False)):
+                table = True if a.control else leg
                 server.table = table
                 c0 = time.monotonic()
-                got[table] = server.score(calls[i], q, a.work / f"ab{i}{'AB'[table]}")
+                got[leg] = server.score(calls[i], q, a.work / f"ab{i}{'AB'[leg]}")
                 legs.append({"call": i, "table": table} | server.last | {"total_s": time.monotonic() - c0})
                 print(json.dumps(legs[-1], default=float), flush=True)
             equal = got[False].equals(got[True])  # nulls equal nulls (channels hold no NaN: `ev.channels`)
