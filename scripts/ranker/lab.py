@@ -81,6 +81,12 @@ NET = "omni-kin2"
 INCUMBENT = R.OUT / NET / "S2o-nbL"  # guarded S2o-nbL (held_rows dropped), its boosters and OOF scores
 FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
+# The largest round count any read decides on: the release rung is 300 (e-m1's curve is flat 300-1000 on boardw and
+# fails the pub/C1 guard from 800: docs/experiments/2026-11-21_ranker_the-release-rung-for-e-m1-read.md) and the
+# guard's reference is e-inc@600. Boosting is sequential, so a fit's first k trees are the same whatever its total
+# rounds: the live recipe stops here (2.5x less boosting than its former 1,500) and reads the same at every rung
+# read. The closed curve studies (inc-long, fam, fam-m1, the m1-* tier) keep their long ladders.
+READ_MAX = 600
 THREADS = int(os.environ.get("CASMI_THREADS", "8"))  # cpujob's grant (casmi_threads.pth sets the native pools from it)
 # The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
 
@@ -620,43 +626,43 @@ ARMS |= {
     "e-inc": Arm(folds="family", pools=E180),  # the guard's reference: the incumbent recipe in this setup
     "e-noguide": Arm(folds="family", pools=E180, features="noguide"),
     "e-noguide6": Arm(folds="family", pools=E180, features="noguide6"),
-    "e-m1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
-    "e-m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="noguide"),
+    "e-m1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
+    "e-m1-noguide": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noguide"),
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2, 3)}
 # The candidate's seed bag (lead: a 4-seed bag for the pub/C1 delta, e-m1&s1&s2&s3 against e-inc&s1&s2&s3).
-ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"seed": s})
+ARMS |= {f"e-m1-s{s}": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"seed": s})
          for s in (1, 2, 3)}
 # The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
 # variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
 # beside them the membership-gated analog arm in the same recipe and table.
-ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
-ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="nocount")}
+ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="anagate")}
+ARMS |= {"e-m1-nocount": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="nocount")}
 # The boost's speed levers (lead c: rows and bins, not the learner), each an arm against e-m1 by stratum; a tie at a
 # fraction of the cost is a win. Histogram cost scales with bins; a doubled rate with half the rounds.
-ARMS |= {"e-m1-b63": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, params={"max_bin": 63}),
+ARMS |= {"e-m1-b63": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, params={"max_bin": 63}),
          "e-m1-lr1": Arm(folds="family", rounds=750, wscale="mean1", pools=E180, params={"learning_rate": 0.1})}
 # pub/C1 under m1 (ABLATIONS, pub/C1 losers: library-member truths lose to generated, analogue-similar rivals): C1's
 # class mass raised 1.5x (C2 and C3 scaled down to keep the total), a pre-registered fix arm beside anagate.
-ARMS |= {"e-m1-c1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+ARMS |= {"e-m1-c1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
                         class_mix={"C1": 0.24, "C2": 0.45 * 0.76 / 0.84, "C3": 0.39 * 0.76 / 0.84})}
 # Trained at the board's class mix (BOARD_MIX, C3 .20 against CLASS_MIX's .39): qfeat's diagnosis (diag/qfeat), where
 # q as formula-relative features lifts C3 and costs C1/C2, all of it within-formula order.
-ARMS |= {"e-m1-bm": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180,
+ARMS |= {"e-m1-bm": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180,
                          class_mix={c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()})}
 # The lead's comparison table (2c5822af) in the gate's setup: fam@2000 and m1-addprior with e180 in training.
-ARMS |= {"e-fam": Arm(folds="family", rounds=2000, pools=E180),
-         "e-m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="prior_additive"),
+ARMS |= {"e-fam": Arm(folds="family", rounds=READ_MAX, pools=E180),
+         "e-m1-addprior": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="prior_additive"),
          # lead (db919ca2): routes treated like the popularity prior, their own interaction set, monotone
-         "e-m1-addroutes": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, constrain="routes_additive")}
+         "e-m1-addroutes": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, constrain="routes_additive")}
 # The binned-Dataset cache's parity check: the incumbent at 50 rounds, built (a) then loaded (b), against `inc`@50.
 ARMS |= {"_parity50a": Arm(rounds=50), "_parity50b": Arm(rounds=50), "_parity50c": Arm(rounds=50)}  # c: after the
 # learner split (fit_gbdt), against a
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
-         "e-m1-f7": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, fold_seed=7)}
+         "e-m1-f7": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, fold_seed=7)}
 TIER2 = {
     "a0": dict(alpha=0.0), "a.5": dict(alpha=0.5), "cap4": dict(cap=4.0),
     "l15": dict(params={"num_leaves": 15}), "l63": dict(params={"num_leaves": 63}),
@@ -1125,7 +1131,8 @@ def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> 
 def scores_of(spec: str) -> np.ndarray:
     """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
     of several arms' scores: a seed bag), `S2o-nbL` (omni-full's), `prior`, or `stage1` (bench's stage-1 rank_score:
-    out of fold on stage 1's own query folds, not the lab's family folds)."""
+    out of fold on stage 1's own query folds, not the lab's family folds). An arm's rung is always named: a bare
+    name once read a fit's last rung (e-m1's 1,500) where the decision was the release rung's (300)."""
     if spec == "S2o-nbL":
         return np.load(str(INCUMBENT) + ".npy")
     if spec == "stage1":
@@ -1139,11 +1146,15 @@ def scores_of(spec: str) -> np.ndarray:
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
                                ).select(prior_score().cast(pl.Float64).fill_null(-1.0)).to_series().to_numpy()
     name, _, k = spec.partition("@")
+    if not k.isdigit():
+        raise ValueError(f"{spec}: an arm is read at a named rung, ARM@ROUNDS (e.g. e-m1:mk@300)")
     if "&" in name:
         return np.mean([scores_of(f"{a}@{k}") for a in name.split("&")], axis=0)
     ladder = json.loads((LAB / "arms" / name / "fit.json").read_text())["ladder"]
     oof = np.load(LAB / "arms" / name / "oof.npy", mmap_mode="r")
-    return np.asarray(oof[ladder.index(int(k)) if k else -1], dtype=np.float64)
+    if int(k) not in ladder:
+        raise ValueError(f"{spec}: {name}'s ladder is {ladder}")
+    return np.asarray(oof[ladder.index(int(k))], dtype=np.float64)
 
 
 def row_flags() -> pl.DataFrame:
