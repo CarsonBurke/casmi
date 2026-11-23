@@ -28,14 +28,13 @@ def fill(j: int, buf: np.ndarray) -> None:
     buf[:half] = content(j, len(buf))[:half]
 
 
-@pytest.mark.parametrize("dynamic", [True, False])
 @pytest.mark.parametrize(("workers", "slots"), [(1, 2), (3, None), (4, 4), (2, 6), (4, 2), (2, 3)])
-def test_every_item_arrives_in_order_whole_and_zero_padded(workers, slots, dynamic):
+def test_every_item_arrives_in_order_whole_and_zero_padded(workers, slots):
     # Sizes rise and fall, so a slot is refilled by a smaller item after a larger one: its tail must read zeros.
     # Slots fewer than workers, or not a multiple of them, only leave workers waiting for a turn.
     sizes = np.array([5000, 9000, 300, 8192, 1, 7000, 4096, 9000, 20, 6000, 3000], np.int64)
     seen = []
-    for j, buf in BatchRing(sizes, fill, workers, CPU, slots=slots, dynamic=dynamic):
+    for j, buf in BatchRing(sizes, fill, workers, CPU, slots=slots):
         assert buf.dtype == torch.uint8 and buf.shape == (sizes[j],)
         np.testing.assert_array_equal(buf.numpy(), content(j, int(sizes[j])))
         seen.append(j)
@@ -54,8 +53,7 @@ def test_a_yielded_buffer_holds_until_after_its_successor_is_yielded(workers, sl
             np.testing.assert_array_equal(old.numpy(), content(k, 4096))
 
 
-@pytest.mark.parametrize("dynamic", [True, False])
-def test_ahead_runs_once_for_every_item_before_it_is_filled(tmp_path, dynamic):
+def test_ahead_runs_once_for_every_item_before_it_is_filled(tmp_path):
     sizes = np.full(9, 64, np.int64)
     log = tmp_path / "log"
 
@@ -68,7 +66,7 @@ def test_ahead_runs_once_for_every_item_before_it_is_filled(tmp_path, dynamic):
             f.write(f"fill {j}\n")
         fill(j, buf)
 
-    list(BatchRing(sizes, logged_fill, 2, CPU, ahead=ahead, dynamic=dynamic))
+    list(BatchRing(sizes, logged_fill, 2, CPU, ahead=ahead))
     lines = log.read_text().split("\n")[:-1]
     for j in range(len(sizes)):
         assert lines.count(f"ahead {j}") == 1 and lines.index(f"ahead {j}") < lines.index(f"fill {j}")
@@ -141,32 +139,20 @@ def slow_first(j, buf):
     fill(j, buf)
 
 
-@pytest.mark.parametrize("dynamic", [True, False])
-def test_a_slow_item_holds_up_its_own_worker_alone(dynamic):
-    """Item 0 takes a second. Claimed dynamically, the other two workers fill the items after it meanwhile, as far as
-    the slots allow (2 x 3 workers: items 1-5); dealt statically, worker 0's later items (3, then 6) wait behind it.
-    Either way the items arrive whole and in order, and every item's timeline is stamped in order."""
+def test_a_slow_item_holds_up_its_own_worker_alone():
+    """Item 0 takes a second: the other two workers fill the items after it meanwhile, as far as the slots allow
+    (2 x 3 workers: items 1-5), and the items still arrive whole and in order, every item's timeline stamped in
+    order."""
     sizes = np.full(9, 256, np.int64)
-    ring = BatchRing(sizes, slow_first, 3, CPU, dynamic=dynamic)
+    ring = BatchRing(sizes, slow_first, 3, CPU)
     for j, buf in ring:
         np.testing.assert_array_equal(buf.numpy(), content(j, 256))
     t = ring.timeline()
     assert (t["claimed"] > 0).all() and (t["fill_cpu"] >= 0).all()
     assert (t["claimed"] <= t["slot"]).all() and (t["slot"] <= t["filled"]).all() and (t["filled"] <= t["taken"]).all()
     assert len(set(t["pid"].tolist())) == 3 and os.getpid() not in t["pid"].tolist()
-    if dynamic:
-        assert (t["filled"][1:6] < t["filled"][0]).all()
-        assert t["pid"][3] != t["pid"][0]
-    else:
-        assert t["filled"][3] > t["filled"][0] and t["pid"][3] == t["pid"][0]
-
-
-def test_dynamic_and_static_claims_yield_the_same_items():
-    sizes = np.array([5000, 9000, 300, 8192, 1, 7000, 4096, 9000, 20, 6000, 3000] * 3, np.int64)
-    runs = [[(j, buf.clone()) for j, buf in BatchRing(sizes, fill, 3, CPU, dynamic=d)] for d in (True, False)]
-    assert [j for j, _ in runs[0]] == [j for j, _ in runs[1]] == list(range(len(sizes)))
-    for (_, a), (_, b) in zip(*runs, strict=True):
-        assert torch.equal(a, b)
+    assert (t["filled"][1:6] < t["filled"][0]).all()
+    assert t["pid"][3] != t["pid"][0]
 
 
 def test_no_items_start_no_workers():

@@ -49,8 +49,7 @@ class BatchRing:
     """Items 0..n-1, item j `sizes[j]` bytes, each written by `fill(j, buf)` into a zeroed uint8 view `buf` of
     exactly that size, in a worker process; iterating yields (j, buf as a tensor) in order. The buffer is valid until
     the next item is asked for after this one's successor (one item of grace, for device work still queued on it).
-    Workers take the next unclaimed item as they come free (`dynamic`); with `dynamic=False` worker w takes items
-    w, w + workers, ... (the static deal, kept as the baseline the dynamic one is measured against). `ahead(j)`, if
+    Workers take the next unclaimed item as they come free. `ahead(j)`, if
     given, starts reading item j's inputs into the page cache (it must not block: it runs under the claim lock): it
     runs for item j + `workers` as item j is claimed (and for each of the first `workers` items as it is), so
     always before item j is claimed, and the read runs while about `workers` items before j are filled. With `device` a CUDA device the slots are page-locked, so a
@@ -61,12 +60,11 @@ class BatchRing:
     state."""
 
     def __init__(self, sizes: np.ndarray, fill: Callable[[int, np.ndarray], None], workers: int,
-                 device: torch.device, slots: int | None = None, ahead: Callable[[int], None] | None = None,
-                 dynamic: bool = True):
+                 device: torch.device, slots: int | None = None, ahead: Callable[[int], None] | None = None):
         if workers < 1:
             raise ValueError(f"a batch ring needs at least one worker, not {workers}")
         self.sizes = np.asarray(sizes, np.int64)
-        self.fill, self.ahead, self.workers, self.device, self.dynamic = fill, ahead, workers, device, dynamic
+        self.fill, self.ahead, self.workers, self.device = fill, ahead, workers, device
         self.slots = 2 * workers if slots is None else slots
         if self.slots < 2:
             raise ValueError(f"a batch ring needs at least two slots (the one held and the next), not {self.slots}")
@@ -79,14 +77,9 @@ class BatchRing:
         return {k: self._timeline[:, i].copy() for i, k in enumerate(TIMELINE)}
 
     def _claims(self, w: int, counter) -> Iterator[int]:
-        """Worker w's items, each claimed with its read-ahead started (`ahead`). A dynamic claim starts it under the
-        claim's lock, so item j's read-ahead (started with item j - workers's claim) always precedes j's own claim."""
+        """The items worker w claims, each with its read-ahead started (`ahead`) under the claim's lock, so item j's
+        read-ahead (started with item j - workers's claim) always precedes j's own claim."""
         n = len(self.sizes)
-        if not self.dynamic:
-            for j in range(w, n, self.workers):
-                self._ahead(j)
-                yield j
-            return
         while True:
             with counter.get_lock():
                 j = counter.value

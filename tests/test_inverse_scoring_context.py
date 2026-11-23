@@ -391,10 +391,10 @@ def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
     assert len(blocks.parts) == sum(len(r.sizes) for r in rings)
 
 
-def test_dynamic_part_claims_score_bitwise_as_the_static_deal(monkeypatch):
-    """Ring workers claiming parts as they come free (the default) score every pair and candidate bit for bit as the
-    static deal (worker w: parts w, w + W, ...) and as one worker does, though here the first part is slow, so the
-    dynamic workers fill later parts before it: the consumer takes parts in order, whoever filled them."""
+def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
+    """Ring workers claim parts as they come free; here the first part is slow, so the other workers fill later parts
+    before it. Every pair and candidate scores bit for bit as one worker does: the consumer takes parts in order,
+    whoever filled them."""
     import time
 
     from casmi.batchring import BatchRing
@@ -410,17 +410,15 @@ def test_dynamic_part_claims_score_bitwise_as_the_static_deal(monkeypatch):
 
     monkeypatch.setattr(score.JointBlocks, "fill", slow_first)
     runs = []
-    for dynamic, workers in ((True, 3), (False, 3), (True, 1)):
+    for workers in (3, 1):
         rings = []
-        monkeypatch.setattr(score, "BatchRing", lambda *a, d=dynamic, made=rings, **k:
-                            made.append(BatchRing(*a, dynamic=d, **k)) or made[-1])
+        monkeypatch.setattr(score, "BatchRing", lambda *a, made=rings, **k: made.append(BatchRing(*a, **k)) or made[-1])
         runs.append(run(workers))
         assert [ring.workers for ring in rings] == [workers]
-        if dynamic and workers == 3:
+        if workers == 3:
             first = rings[0].timeline()
             assert (first["filled"][1:4] < first["filled"][0]).all()  # the workers filled parts out of order
-    for got in runs[1:]:
-        assert_same_scores(got, runs[0])
+    assert_same_scores(runs[1], runs[0])
 
 
 def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):

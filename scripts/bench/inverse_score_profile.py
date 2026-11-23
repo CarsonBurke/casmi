@@ -14,7 +14,6 @@ not for timing.
 from __future__ import annotations
 
 import argparse
-import functools
 import inspect
 import json
 import os
@@ -92,8 +91,6 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--pairs", type=Path, help="per-pair scores (and 1/64 of the states) of the measured pass")
-    ap.add_argument("--static-ring", action="store_true",
-                    help="deal parts to ring workers statically (worker w: parts w, w + W, ...), the baseline")
     args = ap.parse_args()
 
     from casmi.inverse import score
@@ -133,8 +130,6 @@ def main() -> None:
     elif hasattr(score.JointBlocks, "plan"):
         timed(score.JointBlocks, "plan", "blocks_plan_seconds")
     timed(score, "encode_query_spectra", "encode_spectra_seconds")
-    if args.static_ring:
-        score.BatchRing = functools.partial(score.BatchRing, dynamic=False)
     made = []  # each pass's JointBlocks, for the measured pass's part timeline
     if hasattr(score.JointBlocks, "uploads"):
         uploads = score.JointBlocks.uploads
@@ -180,7 +175,6 @@ def main() -> None:
            "max_rss_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20,
            "cpus": len(os.sched_getaffinity(0)), "mlq_cpus": os.environ.get("MLQ_CPUS"), "phases": dict(phases)}
     if made and getattr(made[-1], "timeline", None) is not None:
-        rec["static_ring"] = args.static_ring
         rec["parts"] = timeline(made[-1], t, args.out.with_suffix(".timeline.parquet"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
