@@ -920,3 +920,53 @@ def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fai
     assert (kernel.WORK / "submission.csv").read_text() == "molecule_id,smiles\n" + expected
     raised = [e for e in kernel.events(kernel.TREE / "ledger.jsonl") if e["event"] == "raised"]
     assert [e["stage"] for e in raised] == {"none": [], "w1": ["guided"], "test_set": ["pipeline"]}[dies]
+
+
+def isomers_dataset(bootstrap, db: bytes, built_from: bytes, corrupt: str | None = None) -> Path:
+    """An attached isomers catalogue (`casmi-isomers.json`) built from a database `built_from`, and the tree's
+    mounted database `db`."""
+    root = bootstrap.INPUT / "isomers"
+    root.mkdir(parents=True)
+    files = {"fp.npy": os.urandom(3 * bootstrap.COPY_BLOCK + 17), "db_to_row.npy": b"rows",
+             "meta.json": json.dumps({"database": {"sha256": hashlib.sha256(built_from).hexdigest()}}).encode()}
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    receipts = {n: {"sha256": hashlib.sha256(d).hexdigest(), "bytes": len(d)} for n, d in files.items()}
+    if corrupt:
+        receipts[corrupt]["sha256"] = "0" * 64
+    (root / "casmi-release.json").write_text(json.dumps({"files": receipts}))
+    (root / bootstrap.ISOMERS).write_text(json.dumps({"files": list(files), "database": "data/db/structures.parquet"}))
+    (bootstrap.TREE / "data/db").mkdir(parents=True)
+    (bootstrap.TREE / "data/db/structures.parquet").write_bytes(db)
+    return root
+
+
+def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(bootstrap, capsys):
+    root = isomers_dataset(bootstrap, b"db", b"db")
+    bootstrap.mount_isomers(bootstrap.TREE).join()
+    mounted = bootstrap.TREE / "data/e2s/isomers"
+    assert {p.name: p.read_bytes() for p in mounted.iterdir()} == {
+        n: (root / n).read_bytes() for n in ("fp.npy", "db_to_row.npy", "meta.json")}
+    assert not (bootstrap.TREE / "data/e2s/.isomers-partial").exists()
+    assert "isomers catalogue LOADED" in capsys.readouterr().out
+
+
+def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, capsys):
+    isomers_dataset(bootstrap, b"db", b"another db")
+    bootstrap.mount_isomers(bootstrap.TREE).join()
+    out = capsys.readouterr().out
+    assert "isomers catalogue IGNORED" in out and hashlib.sha256(b"db").hexdigest()[:8] in out
+
+
+@pytest.mark.parametrize("corrupt", ["fp.npy", "meta.json"])
+def test_an_isomers_file_whose_digest_differs_leaves_no_catalogue_and_never_raises(bootstrap, capsys, corrupt):
+    isomers_dataset(bootstrap, b"db", b"db", corrupt=corrupt)
+    bootstrap.mount_isomers(bootstrap.TREE).join()
+    assert not (bootstrap.TREE / "data/e2s/isomers").exists()
+    assert not (bootstrap.TREE / "data/e2s/.isomers-partial").exists()
+    assert f"isomers catalogue FAILED (ValueError: {corrupt}: SHA256 mismatch)" in capsys.readouterr().out
+
+
+def test_without_an_isomers_catalogue_the_run_says_the_seeds_are_computed(bootstrap, capsys):
+    assert bootstrap.mount_isomers(bootstrap.TREE) is None
+    assert "isomers catalogue: not attached" in capsys.readouterr().out
