@@ -1,0 +1,77 @@
+---
+date: 2026-11-22
+line: inverse2
+arm: s1-p-through-stage-2-pre-registration
+status: registered
+result: pending (registered before any shortlist score)
+topics: domain-token, inverse, stage-2, release
+parent: 2026-11-22: inverse2, S1 domain decoupling (docs/experiments/2026-11-22_inverse2_s1-domain-decoupling-pre-registration.md)
+---
+### S1-P through stage 2: the token-free inverse in place of the served one · registered before any shortlist score
+
+**Question** (the lead, after the S1 read): does S1-P's np gain survive stage 2? The read is against S1-A and against
+f844f216 served qtof, with the e180 C2 bar at -.010. Kaggle asked for the boosters refit on S1-P's columns.
+
+**What stage 2 reads today.** v7 is `e-m1:mk@300`: the lab's e180-in-training recipe on omni-full's anb_mk table. Its
+inverse columns are W1's v3_frag (`runs/inverse/v3_frag`, served under each spectrum's own token). They are not
+f844f216's: v7's overlay names v3_frag, and f844f216's config does not load in v7's frozen `InverseConfig`
+(`domain_dropout`, `fragment_alternatives` and `serve_domain` are missing). So the incumbent's native columns are
+v3_frag's, and f844f216 and S1-A enter as arms like S1-P.
+
+**Prior from the token swap.** The token swap mostly washed out in stage 2. Alone, inv_mean's qtof swap on dev np
+gains +.138 (kaggle 22716). Through stage 2 on CPU (omni-full, 71fe2bc0), e-m1:mk-tq-rep against e-m1:mk is boardw
+-.001 at @300. Stage 2 has other channels that already read np chemistry, and it was fit on the token's columns.
+I therefore expect a much smaller stage-2 gain than S1-P's standalone one.
+
+**Run.**
+- GPU (`scripts/inverse2/s1stage2/score.py`, one job): S1-P, S1-A and f844f216 score S2o-nbL's 1,371,319 shortlist
+  rows (2,749 bench v3 dev queries), producing the six stage-2 inverse columns. S1-A and f844f216 are scored under
+  own and qtof in one pass. S1-P has no token, so it is scored once.
+  - Cost: kaggle's five-domain v3_frag pass took 215 s, so about 2-3 min per model, 8-12 min with loads and
+    compiles.
+  - Declared: host 16 G, VRAM 18 G (the S1 read peaked at 16.3 G).
+  - Strictness: all three models are trained on the training split, less exclusions that contain the split's own,
+    so dev's C2/C3 structures and C1 query spectra are held out, as they are for v3_frag.
+- CPU (`components.py`): builds the components and the standalone inv_mean-alone read.
+  - Components: `self` (the stored columns), s1-p, s1-a, f844 (each under its own conditioning), and s1-a-rep and
+    f844-rep (qtof on the 1,250 timsTOF queries, which are all np and e180, and own elsewhere, as kaggle's `_rep`).
+  - Each component becomes a `lab.py variant mk-<arm> --neighbour anb_mk --extra <component> --replace`.
+  - Then an `e-m1` fit runs on mk-s1p, mk-s1a, mk-f844rep and mk-f844: 1,500 rounds on CPU, about 16 min each
+    (e-m1:mk-tq-rep's 972 s), deterministic. The read is at @300 (v7's rung) and @1500.
+- **Half-swap guard:** variant mk-self (the stored columns replaced by themselves) must reproduce mk's X_full,
+  X_train and X_aug bit for bit before any fit is read. This is the cross-commit failure that withdrew a tq-rep read.
+
+**Predictions.**
+
+Standalone (inv_mean alone, best-of-spellings RR@25, 90% family intervals; v3_frag own np .065, e180 .249, pub .171):
+
+| contrast | np | e180 | pub |
+|---|---|---|---|
+| S1-P - v3_frag own | +.10 [+.05, +.15] | -.01 [-.05, +.03] | .00 [-.02, +.02] |
+| S1-P - S1-A own | +.09 [+.05, +.13] | .00 [-.02, +.02] | .00 [-.01, +.01] |
+| S1-P - f844 rep | -.03 [-.07, +.02] | +.10 [+.07, +.13] | .00 [-.01, +.01] |
+
+Stage 2 (e-m1 +2q best-of, family bootstrap 95%, against e-m1:mk at the same rung):
+
+| arm | boardw | np·non | np·member | e180/C2 |
+|---|---|---|---|---|
+| mk-s1p @300 | +.005 [-.010, +.020] | +.02 | +.01 | -.003 |
+| mk-s1a @300 | .000 [-.012, +.012] | .00 | .00 | .000 |
+| mk-f844rep @300 | +.003 [-.012, +.018] | +.02 | +.01 | -.010 |
+
+- S1-P against S1-A's arm: boardw +.005, np +.01 to +.02, e180 C2 within ±.005.
+- S1-P against f844rep's arm: boardw ±.010, e180 C2 +.005 to +.010.
+- P(S1-P's e180 C2 against e-m1:mk at or above -.010) = .8.
+
+**Decision.** S1-P holds through stage 2 if its @300 arm against e-m1:mk@300 meets all three:
+- e180/C2 at or above -.010;
+- no population or pool x class unit below -.015 (the lab's GUARD_ANY);
+- boardw at or above -.005.
+
+A boardw gain is not required. S1-P's case is that it removes a token whose board-side value is unknown: the hidden
+spectra are timsTOF, and dev np is timsTOF too. A stage-2 tie that holds e180 is what it must show. If S1-P holds,
+the checkpoint, the refit e-m1:mk-s1p boosters (the release fit, on all trainable queries, `release` in lab.py) and
+the serving cost go to kaggle. If it fails, S1-P stays a research result and v7's inverse stays.
+
+**Not in this read:** stage 1 and ranker_g also read the inverse (kaggle's first ask). Their refit is bench's W1 chain
+(`scripts/bench/refit_*`), a separate and larger job. Stage 2 is the cheap test of whether the columns are worth that.
