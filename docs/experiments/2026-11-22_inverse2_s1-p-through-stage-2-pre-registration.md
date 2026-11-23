@@ -4,7 +4,7 @@ line: inverse2
 arm: s1-p-through-stage-2-pre-registration
 status: running
 result: pending (registered before any shortlist score)
-topics: domain-token, inverse, stage-2, release
+topics: domain-token, inverse, ranker-gbdt, release, kaggle-serving
 parent: 2026-11-22: inverse2, S1 domain decoupling (docs/experiments/2026-11-22_inverse2_s1-domain-decoupling-pre-registration.md)
 ---
 ### S1-P through stage 2: the token-free inverse in place of the served one · registered before any shortlist score
