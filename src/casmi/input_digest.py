@@ -70,16 +70,26 @@ def words(buf: torch.Tensor) -> torch.Tensor:
     return flat.view(torch.int32) if flat.numel() % 4 == 0 and flat.data_ptr() % 4 == 0 else flat.to(torch.int32)
 
 
-def checksum(w: torch.Tensor) -> torch.Tensor:
-    """sum_i weight(i) * w[i] mod 2**64 (int64, on w's device), weight(i) an odd splitmix64-like hash of i."""
-    z = (torch.arange(w.numel(), device=w.device, dtype=torch.int64) + 1) * _MIX[0]
-    z = (z ^ (z >> 30)) * _MIX[1]
-    z = (z ^ (z >> 27)) * _MIX[2]
+def mix_constants(device: torch.device | str) -> torch.Tensor:
+    """`_MIX` as an int64 tensor on `device`. Compiled, the hash must read its constants as a tensor: Inductor treats
+    `(arange + 1) * c` as an index expression, folds it with Python's unbounded integers, and emits a literal outside
+    int64 (Triton: "Nonrepresentable integer", job 23280). Loaded from a tensor, the products wrap mod 2**64 as in
+    eager."""
+    return torch.tensor(_MIX, dtype=torch.int64, device=device)
+
+
+def checksum(w: torch.Tensor, mix: torch.Tensor | None = None) -> torch.Tensor:
+    """sum_i weight(i) * w[i] mod 2**64 (int64, on w's device), weight(i) an odd splitmix64-like hash of i. `mix`:
+    `mix_constants(w.device)`, made once by a caller that folds every batch."""
+    m = mix_constants(w.device) if mix is None else mix
+    z = (torch.arange(w.numel(), device=w.device, dtype=torch.int64) + 1) * m[0]
+    z = (z ^ (z >> 30)) * m[1]
+    z = (z ^ (z >> 27)) * m[2]
     return (((z ^ (z >> 31)) | 1) * w.to(torch.int64)).sum()
 
 
-def fold(acc: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    return acc * FOLD + checksum(w)
+def fold(acc: torch.Tensor, w: torch.Tensor, mix: torch.Tensor | None = None) -> torch.Tensor:
+    return acc * FOLD + checksum(w, mix)
 
 
 _compiled = None
@@ -103,6 +113,7 @@ class InputDigest:
     def __init__(self, device: torch.device | str):
         self.device = torch.device(device)
         self._fold = _fold_on(self.device)
+        self._mix = mix_constants(self.device)
         self.reset()
 
     def reset(self, first: int = 0) -> None:
@@ -112,7 +123,7 @@ class InputDigest:
 
     def observe(self, buf: torch.Tensor) -> None:
         """Fold a prepared batch buffer in (queued on the current stream after whatever wrote it; no sync)."""
-        self.content = self._fold(self.content, words(buf))
+        self.content = self._fold(self.content, words(buf), self._mix)
 
     def index(self, key: bytes) -> None:
         self.chain = chain(self.chain, key)
