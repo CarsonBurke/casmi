@@ -643,3 +643,13 @@ B2 is a rerun of side B (npchem 55f0ba48, the original ema_1500), with the same 
   `config.init`. Top-1 is the same on 64/64.
 - **Verdict:** a pass. The prediction (pure noise) was nearly right: the noise dominates, but it isn't all of it.
   C's dev read (enveda-s1 +.028 ± .016) was made on npchem's tree, and this term is two orders below it.
+
+### 2026-11-22 · probe B submitted (58756070)
+
+- **Run:** `casmi-arm-tok-qtof-full` v1 COMPLETE in 12,985 s (3.6 T4-h). The log shows both switches engaged:
+  inverse and omni read every query spectrum under the qtof token/domain. The writer stage took 1,537 s.
+- **Output:** 400 rows, none blank. Top-1 differs from v7's on 39 of 400 (`data/tmp/kaggle_20261122/B_out`).
+- **T4 qualification:** failed with the known two-GPU error. B carries the old runner; the fix ships with the fast
+  path. The submission stands.
+- **Submitted** as 58756070, framed as a measurement of which population the board resembles, not a fix.
+  Predictions on record: B − v7 +.006 [−.004, +.016] (lead), +.008 [−.008, +.022] (kaggle).
