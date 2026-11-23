@@ -404,7 +404,8 @@ class GraphedStep:
     Subclasses define `_body`, which reads `self.batch.views` and writes static outputs, and may
     define `_prepare`, run before every uncaptured call. `capture_ready` can defer
     capture until a shared-pool owner exists; deferred calls remain eager and
-    still execute the body exactly once."""
+    still execute the body exactly once. A call without a buffer (None) runs on the batch as it is: the caller
+    wrote its inputs into `self.batch.views` in place, on the current stream (gathered there, with no copy in)."""
 
     def __init__(self, batch: StaticBatch, warmup: int, pool: Callable[[], tuple | None] = lambda: None,
                  *, capture_ready: Callable[[], bool] = lambda: True):
@@ -422,8 +423,9 @@ class GraphedStep:
     def _prepare(self) -> None:
         pass
 
-    def __call__(self, buf: torch.Tensor) -> None:
-        self.batch.load(buf)
+    def __call__(self, buf: torch.Tensor | None) -> None:
+        if buf is not None:
+            self.batch.load(buf)
         if self.after_load is not None:
             self.after_load(self.batch.buf)
         if self.graph is not None:
@@ -479,7 +481,7 @@ class GraphedForward(GraphedStep):
             self.out = self.fwd(self.batch.views)
 
     @torch.no_grad()
-    def __call__(self, buf: torch.Tensor) -> dict[str, torch.Tensor]:
+    def __call__(self, buf: torch.Tensor | None) -> dict[str, torch.Tensor]:
         training = self.model.training
         self.model.eval()
         try:

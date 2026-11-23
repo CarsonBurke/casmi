@@ -175,6 +175,33 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
         prewarm([(g[0], hosts[0])])
 
 
+@pytest.mark.gpu
+def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
+    """`step(None)` loads nothing: after capture, values written into `batch.views` in place on the current stream
+    (as score.py's `index_select(out=)` gathers) are what the replay reads, and `after_load` still sees each call."""
+    from casmi.cuda_graph import GraphedStep
+
+    device = torch.device('cuda')
+
+    class Step(GraphedStep):
+        def _body(self):
+            self.out = self.batch.views['x'].sum(1) * 2
+
+    step = Step(StaticBatch(FloatShape(64, 32), device), warmup=1)
+    seen = []
+    step.after_load = lambda buf: seen.append(buf.view(torch.float32)[:1].clone())
+    source = torch.randn(256, 32, device=device)
+    for call in range(4):  # eager, capture, then replays
+        rows = torch.randint(0, 256, (64,), device=device)
+        torch.cuda._sleep(5_000_000)  # the gather queued behind other work, as a pipeline's is
+        torch.index_select(source, 0, rows, out=step.batch.views['x'])
+        step(None)
+        torch.testing.assert_close(step.out, source[rows].sum(1) * 2, rtol=0, atol=0)
+        assert torch.equal(seen[-1], source[rows[:1], :1].reshape(1))
+        assert (step.graph is not None) == (call >= 1)
+    assert len(seen) == 4 and step.calls == 4
+
+
 def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     """`use_expandable_segments` before CUDA starts sets it; a later call (a second model loaded in the process)
     passes when it is set, and fails only when CUDA started without it."""

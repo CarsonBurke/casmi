@@ -1,5 +1,6 @@
 """`casmi.batchring.BatchRing`: items in order, each in a zeroed slot of its own size; slots reused only once
-released; worker failures surface in the consumer; an abandoned iteration leaves no worker behind."""
+released; worker failures surface in the consumer; an abandoned iteration leaves no worker behind; `uploads` hands
+each item's device copy, its buffers reused only once the consumer's work on them has run."""
 
 import multiprocessing as mp
 
@@ -106,7 +107,27 @@ def test_slots_fewer_than_two_or_shared_between_workers_are_refused(workers, slo
 
 def test_no_items_start_no_workers():
     assert list(BatchRing(np.zeros(0, np.int64), fill, 2, CPU)) == []
+    assert list(BatchRing(np.zeros(0, np.int64), fill, 2, CPU).uploads()) == []
     assert not mp.active_children()
+
+
+def test_iteration_starts_the_workers_before_the_first_request():
+    ring = BatchRing(np.full(6, 64, np.int64), fill, 2, CPU)
+    for start in (iter, BatchRing.uploads):
+        items = start(ring)
+        assert len(mp.active_children()) == 2  # collating already, as a lookahead's ring must
+        items.close()
+        assert not mp.active_children()
+
+
+def test_cpu_uploads_are_the_host_buffers():
+    sizes = np.array([300, 9000, 1, 4096, 7000], np.int64)
+    seen = []
+    for j, host, device in BatchRing(sizes, fill, 2, CPU).uploads():
+        assert device is host
+        np.testing.assert_array_equal(host.numpy(), content(j, int(sizes[j])))
+        seen.append(j)
+    assert seen == list(range(len(sizes)))
 
 
 @pytest.mark.gpu
@@ -122,5 +143,21 @@ def test_pinned_slots_are_reused_only_after_the_device_has_read_them():
         dev = torch.empty(int(sizes[j]), dtype=torch.uint8, device=device)
         dev.copy_(buf, non_blocking=True)
         got.append(dev)
+    for j, dev in enumerate(got):
+        np.testing.assert_array_equal(dev.cpu().numpy(), content(j, int(sizes[j])))
+
+
+@pytest.mark.gpu
+def test_uploaded_buffers_are_reused_only_after_the_consumer_work_queued_on_them():
+    # The consumer queues a long sleep and then a read of each device buffer, so the host (and the copy stream) run
+    # ahead of the reads: a device buffer refilled before its read ran, or a host slot refilled before its copy ran,
+    # would show in a read.
+    device = torch.device("cuda")
+    sizes = np.array([1 << 20, 3 << 18, 1 << 20, 1 << 19] * 6, np.int64)
+    got = []
+    for _, host, dev in BatchRing(sizes, fill, 2, device, slots=2).uploads():
+        assert host.is_pinned() and dev.device.type == "cuda" and dev.shape == host.shape
+        torch.cuda._sleep(20_000_000)
+        got.append(dev.clone())
     for j, dev in enumerate(got):
         np.testing.assert_array_equal(dev.cpu().numpy(), content(j, int(sizes[j])))
