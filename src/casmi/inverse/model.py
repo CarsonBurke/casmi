@@ -444,9 +444,12 @@ class CrossHead(nn.Module):
             x = x + self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
         self_mask = x_valid[:, None, None, :]
         cross_mask = kv_valid[:, None, None, :]
-        for cross, block in zip(self.cross, self.blocks, strict=True):
+        last = len(self.blocks) - 1
+        for i, (cross, block) in enumerate(zip(self.cross, self.blocks, strict=True)):
             x = x + cross(x, kv, cross_mask)
-            x = block(x, self_mask)
+            # Only the condition token is read out: the last block computes its query, attention output and MLP
+            # alone (every token still serves as a key), ~10 % of the training step's FLOPs.
+            x = block(x, self_mask, queries=1 if i == last else None)
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())
             logit = self.score(state).squeeze(-1)
@@ -563,7 +566,28 @@ class InverseModel(nn.Module):
         return out
 
 
-def hidden_matrices(model: InverseModel) -> list[nn.Parameter]:
+def hidden_matrices(model: InverseModel, adam_io: bool = False) -> list[nn.Parameter]:
     """Weights Muon applies to: Linear layers between hidden states, not the fingerprint table (an
-    embedding over sparse features) nor narrow layers."""
-    return [m.weight for m in model.modules() if isinstance(m, nn.Linear) and min(m.weight.shape) >= 16]
+    embedding over sparse features) nor narrow layers; with `adam_io`, nor `io_matrices`."""
+    io = {id(p) for p in io_matrices(model)} if adam_io else set()
+    return [m.weight for m in model.modules()
+            if isinstance(m, nn.Linear) and min(m.weight.shape) >= 16 and id(m.weight) not in io]
+
+
+def io_matrices(model: InverseModel) -> list[nn.Parameter]:
+    """The Linear weights that read raw input features or write the retrieval embedding, which modded-nanogpt leaves
+    to Adam (its embedding and head): the peak, condition and annotation input projections, and both towers'
+    embedding outputs. Muon's orthogonalised step gives every singular direction of a matrix the same size, which
+    for an input layer over heterogeneous hand-made features (Fourier phases, log intensities, element counts) means
+    the same step for informative and barely-used features; Adam scales per coordinate."""
+    out = []
+    spec, mol, cross = model.spec, model.mol, model.cross
+    if isinstance(spec, SpectrumEncoder):
+        out += [spec.peak_in[0].weight, spec.cond[0].weight, spec.out.weight]
+    if isinstance(mol, GraphTower):
+        out.append(mol.out.weight)
+    elif isinstance(mol, MoleculeEncoder):
+        out.append(mol.net[-1].weight)
+    if cross is not None:
+        out.append(cross.ann_in.weight)
+    return out

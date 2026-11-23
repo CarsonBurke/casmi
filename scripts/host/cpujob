@@ -69,10 +69,16 @@ NOTICE = "[mlq] attempt"  # mlq logs' own line at an attempt's end, which the ex
 
 
 def mib(text: str) -> int:
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm]?)", text)
+    """A cap with its unit (a bare number is ambiguous: `3000` meant 3000M once and queued a 3000G job that no host
+    admits), no larger than this host's memory."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm])", text)
     if not m:
         raise argparse.ArgumentTypeError(f"memory as 6G or 1500M, not {text!r}")
-    return math.ceil(float(m[1]) * (1 if m[2] in ("M", "m") else 1024))
+    cap = math.ceil(float(m[1]) * (1 if m[2] in ("M", "m") else 1024))
+    host = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+    if cap > host:
+        raise argparse.ArgumentTypeError(f"{text} is more than this host's {host / 1024:.0f}G of memory")
+    return cap
 
 
 def parser() -> argparse.ArgumentParser:

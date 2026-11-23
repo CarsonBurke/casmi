@@ -538,9 +538,8 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
             package_root = None
         elif package_root is None:
             package_root = cache / "aoti"
-    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
+    from casmi.one.ftrain import read_fn, to_device
 
-    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     with usage.Scope(whole=True) as scope:

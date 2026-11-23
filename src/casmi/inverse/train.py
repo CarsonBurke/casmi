@@ -37,6 +37,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -84,6 +85,7 @@ from casmi.spectra import LIB_INDEX, LIBS, MAX_CE_VALUES, SpectrumStore
 from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
+    SCHEDULES,
     GradNorms,
     device_lrs,
     eligible_spectra,
@@ -125,6 +127,15 @@ class InverseTrainConfig:
     ema_epochs: float = 0.5
     warmup_epochs: float = 2.0
     min_lr_frac: float = 0.05
+    # The decay after warm-up (`casmi.training.lr_at`): "cosine" over every later step, or "wsd", the lr held until
+    # the last `decay_epochs`, then 1 - sqrt of their elapsed share down to min_lr_frac.
+    schedule: str = "cosine"
+    decay_epochs: float = 0.0
+    # Optimiser groups (modded-nanogpt's split): with adam_io the input projections and the embedding outputs
+    # (`casmi.inverse.model.io_matrices`) step in AdamW instead of Muon; scalar gains and residual weights
+    # (parameters with `p.scalar = True`) step at scalar_lr_mult times lr in their own AdamW group.
+    adam_io: bool = False
+    scalar_lr_mult: float = 1.0
     max_grad_norm: float = 1.0  # the global gradient norm is clipped to this; inf: no clipping
     eval_every_epochs: float = 1.0
     # Epoch selection: evaluate the raw and the EMA weights at the ends of these whole epochs and at the last step
@@ -229,6 +240,15 @@ class InverseTrainConfig:
     # part files, each batch's few peaks and annotations gathered by the host (True), or on the GPU, which costs the
     # step ~4.5 GB of device memory (S0's shape no longer fits a 32 GB card).
     spectra_on_host: bool = True
+    # Where the molecule side lives (`casmi.inverse.collate.MoleculeStore`): on the GPU (False: every candidate's
+    # fingerprint entries, graph records and fragments, 8.2 GiB of the S1 control's 15.4 GiB peak), or in the parts'
+    # memory maps (True), each batch's molecules gathered by the host into the plan's upload. The batches are the same
+    # byte for byte either way. True saves device memory, not host memory: the parts (8.3 GiB at S1) must then stay in
+    # the page cache, which a job's memory cap is charged for. Under host memory pressure the kernel reclaims them
+    # (host-wide, whatever the job's cap) and each batch's gather degrades to random 4 KiB reads from disk: measured
+    # 2-5 s a batch of 4096 molecules from the 0.8 GiB owner part, 7-10 s from the 7.5 GiB decoy part, against
+    # ~0.25 s of CPU, on a loaded host (2026-11-23). Opt in only where the parts stay cached.
+    molecules_on_host: bool = False
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -263,9 +283,10 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "ema_eval_epochs": [], "matched_negatives": 0,
                       "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0,
                       "max_grad_norm": 1.0, "muon_parity": False, "cull_reference": "", "cull_margin": 0.01,
-                      "cull_from_epoch": 2}
+                      "cull_from_epoch": 2, "schedule": "cosine", "decay_epochs": 0.0, "adam_io": False,
+                      "scalar_lr_mult": 1.0}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
-PLACEMENT = ("spectra_on_host",)
+PLACEMENT = ("spectra_on_host", "molecules_on_host")
 
 
 def canonical_objective_config(config: dict | None):
@@ -291,6 +312,12 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
     if not isinstance(cfg.max_grad_norm, int | float) or isinstance(cfg.max_grad_norm, bool) \
             or not cfg.max_grad_norm > 0:
         raise ValueError("max_grad_norm must be positive (no clipping: Infinity in a JSON config)")
+    if cfg.schedule not in SCHEDULES:
+        raise ValueError(f"unknown schedule {cfg.schedule}; one of {SCHEDULES}")
+    if cfg.schedule == "wsd" and not 0 < cfg.decay_epochs <= cfg.epochs - cfg.warmup_epochs:
+        raise ValueError("a wsd schedule decays over 0 < decay_epochs <= epochs - warmup_epochs")
+    if not cfg.scalar_lr_mult > 0:
+        raise ValueError("scalar_lr_mult must be positive")
     if cfg.fp_bit_dropout >= 1:
         raise ValueError("fp_bit_dropout must be less than one")
     if not isinstance(cfg.csls_topk, int) or isinstance(cfg.csls_topk, bool) or cfg.csls_topk < 0:
@@ -660,18 +687,18 @@ class ContrastiveBatches:
 
     def batches(self, collator, start: int, stop: int):
         """(index, batch) of batches start..stop-1, each planned and collated by `collator` as it is asked for (while
-        the previous step runs), its spectra announced a batch earlier (`DeviceCollator.read_ahead`)."""
+        the previous step runs), its spectra and molecules announced a batch earlier (`DeviceCollator.read_ahead`)."""
         return ((b, buf) for b, buf, _ in self.keyed_batches(collator, start, stop))
 
     def keyed_batches(self, collator, start: int, stop: int):
         """`batches`, each with its plan's `casmi.input_digest.plan_key`."""
         upcoming = self.plan(start) if start < stop else None
         if upcoming is not None:
-            collator.read_ahead(upcoming[1])
+            collator.read_ahead(upcoming[1], upcoming[2:4])
         for b in range(start, stop):
             planned, upcoming = upcoming, self.plan(b + 1) if b + 1 < stop else None
             if upcoming is not None:
-                collator.read_ahead(upcoming[1])
+                collator.read_ahead(upcoming[1], upcoming[2:4])
             buf = self.build(collator, *planned)
             yield b, buf, plan_key(self.epoch, b, planned)
 
@@ -993,11 +1020,12 @@ def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeD
 
 def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
                  device: torch.device) -> tuple[SpectrumSide, MoleculeStore]:
-    """The run's batch stores (`store_parts`) loaded for device collation: spectra on the GPU, or in pinned host
-    memory with `spectra_on_host`, and molecules on the GPU."""
+    """The run's batch stores (`store_parts`) loaded for device collation: spectra and molecules each on the GPU, or
+    in their parts' memory maps with `spectra_on_host` and `molecules_on_host`."""
     spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
     side = SpectrumSide(spectrum_part, len(spectra.precursor_mz), device, cfg.spectra_on_host)
-    return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device)
+    return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device,
+                               cfg.molecules_on_host)
 
 
 def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes,
@@ -1257,19 +1285,31 @@ class IsomerEval:
         return [k for k, sources in ISOMER_SETS.items() if k != "val_sf" or {MINED, GENERATED} <= loaded]
 
     def _announced(self):
-        """`batches` in this process: each batch's spectra announced a batch before it is collated
+        """`batches` in this process: each batch's spectra and candidates announced a batch before it is collated
         (`DeviceCollator.read_ahead`)."""
+        def announce(plan):
+            idx = np.concatenate([np.arange(a, b) for _, a, b in self.units[plan]])
+            self.collator.read_ahead(self.specs[self._rows(plan)[0]], (self.cand_src[idx], self.cand_row[idx]))
+
         for i in range(len(self.plans)):
             if i == 0:
-                self.collator.read_ahead(self.specs[self._rows(self.plans[0])[0]])
+                announce(self.plans[0])
             if i + 1 < len(self.plans):
-                self.collator.read_ahead(self.specs[self._rows(self.plans[i + 1])[0]])
+                announce(self.plans[i + 1])
             yield i, self.batch(i)
 
     @torch.no_grad()
     def __call__(self, forward: GraphedForward, scale: float, device) -> dict[str, float]:
         bi, cross = self.scores(forward, scale, device)
         metrics = {}
+        # Per spectrum, for paired reads between runs (`save_ranks`): the reciprocal rank of its truth by each score
+        # among each candidate set.
+        self.per_spectrum = {"spectrum": self.specs, "mol": self.cand_row[self.first]}
+        for prefix in self.sets():
+            among = self.among(prefix, device)
+            for name, score in (("isomer", bi), ("cross", cross), ("sum", None if cross is None else bi + cross)):
+                if score is not None:
+                    self.per_spectrum[f"{prefix}_{name}_rr"] = self.ranks(score, among, device)[0].cpu().numpy()
         for prefix in self.sets():
             among = self.among(prefix, device)
             metrics |= {f"{prefix}_isomer_{k}": v for k, v in self._rank(bi, among, device).items()}
@@ -1299,6 +1339,15 @@ class IsomerEval:
         if self.prefix:
             metrics = {k.replace("val", self.prefix, 1): v for k, v in metrics.items()}
         return metrics
+
+    def save_ranks(self, path: Path) -> None:
+        """The last evaluation's per-spectrum reciprocal ranks (`per_spectrum`), as an npz written atomically
+        (nothing for an evaluation that keeps none, `casmi.inverse.ranking.ShortlistEval`)."""
+        if not hasattr(self, "per_spectrum"):
+            return
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez(tmp, **self.per_spectrum)
+        tmp.replace(path)
 
     def ranks(self, score: torch.Tensor, among: torch.Tensor, device) -> tuple[torch.Tensor, torch.Tensor]:
         """Per spectrum: reciprocal rank and cross-entropy of its true structure (`rank_true`)."""
@@ -1532,8 +1581,10 @@ def main(argv: list[str] | None = None) -> None:
                                  acquisition_population(spectra))
         shape = ds.shape
     collator = DeviceCollator(shape, spectra, side, store, device)
-    print(f"batch stores on the GPU in {time.time() - t_store:.0f}s: molecules {store.nbytes() / 2**30:.2f} GiB, "
-          f"spectra {side.nbytes() / 2**30:.2f} GiB ({'host' if cfg.spectra_on_host else 'device'})", flush=True)
+    where = lambda on_host: "host" if on_host else "device"  # noqa: E731
+    print(f"batch stores loaded in {time.time() - t_store:.0f}s, on the GPU: molecules {store.nbytes() / 2**30:.2f} GiB "
+          f"({where(cfg.molecules_on_host)}), spectra {side.nbytes() / 2**30:.2f} GiB ({where(cfg.spectra_on_host)})",
+          flush=True)
     if cfg.ranking_manifest:
         from casmi.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
@@ -1587,6 +1638,7 @@ def main(argv: list[str] | None = None) -> None:
         forward = GraphedForward(model, compile_static(model, cfg.compile_mode), StaticBatch(shape, device), torch.bfloat16)
         metrics = validate(forward, model.scale().item())
         print(" ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+        isomer_eval.save_ranks(run / "eval_ranks.npz")
         (run / "eval.json").write_text(json.dumps({"checkpoint": cfg.evaluate} | metrics, indent=2))
         return
     if cfg.init_model:
@@ -1612,6 +1664,8 @@ def main(argv: list[str] | None = None) -> None:
     opts = make_inverse_optimizers(model, cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
+    schedule = SimpleNamespace(lr=cfg.lr, min_lr_frac=cfg.min_lr_frac, schedule=cfg.schedule,
+                               decay=round(cfg.decay_epochs * steps_per_epoch))
     epoch_selection = bool(cfg.ema_selection_epochs)
     eval_steps = evaluation_steps(cfg, steps_per_epoch, total)
     cross = cfg.model.cross_layers > 0
@@ -1805,7 +1859,7 @@ def main(argv: list[str] | None = None) -> None:
                 # to its pool (the evaluation capture then reuses that pool).
                 eval_forward(buf)
                 torch.cuda.empty_cache()
-            scale = lr_at(step, total, warmup, cfg) / cfg.lr
+            scale = lr_at(step, total, warmup, schedule) / cfg.lr
             set_lr_scale(opts, scale)
             train_step(buf)
             inputs.index(key)
@@ -1849,10 +1903,14 @@ def main(argv: list[str] | None = None) -> None:
         decision = None
         if evaluating:
             metrics = evaluate()
+            ranks = run / "val_ranks"
+            ranks.mkdir(exist_ok=True)
+            isomer_eval.save_ranks(ranks / f"raw-step{step}.npz")
             candidates = [selected(metrics, "raw")]
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
+                    isomer_eval.save_ranks(ranks / f"ema-step{step}.npz")
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)

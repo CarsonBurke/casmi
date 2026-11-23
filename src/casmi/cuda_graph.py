@@ -88,9 +88,51 @@ class _GuardedStaticForward:
         return self._compiled(batch)
 
 
-def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: bool = False,
+# Specialisations declared by every `compile_static` in this process: Dynamo's recompile limit inside their calls
+# (`_Budgeted`). Dynamo counts specialisations per code object, so every instance of a class (a shape, a precision, a
+# rebuilt scorer), every subclass inheriting its forward and every frame they share adds to one count.
+_DECLARED = 0
+
+
+class _Budgeted:
+    """A compiled callable whose calls run under the process's declared budget: Dynamo's recompile limit at the sum
+    of every `compile_static` declaration, and an error past it instead of the silent fall back to eager.
+
+    The sum, not this forward's own count: every frame Dynamo compiles inside the call takes the limit, the forward's
+    and those it reaches (a shared helper, a submodule's forward, a graph break's resume function), and a frame two
+    compiled classes reach takes specialisations from both. The sum bounds any frame reached only inside budgeted
+    calls, so a call never fails while every class keeps to its declaration, and a shape no declaration covers (an
+    unbucketed length) still fails, at the latest once the sum is spent. Scoped to these calls: any other
+    `torch.compile` in the process keeps Dynamo's defaults. (A frame a plain compile also runs can hit Dynamo's
+    default limit there and be marked to run cached graphs only; past that, its new shapes run eager even here.)"""
+
+    def __init__(self, compiled):
+        self._compiled = compiled
+
+    def __call__(self, *args, **kwargs):
+        # Set and restored directly: 4 us a call, where `config.patch` costs 79 (a compiled call's own is ~10).
+        config = torch._dynamo.config
+        held = config.recompile_limit, config.fail_on_recompile_limit_hit
+        config.recompile_limit, config.fail_on_recompile_limit_hit = max(held[0], _DECLARED), True
+        try:
+            return self._compiled(*args, **kwargs)
+        finally:
+            config.recompile_limit, config.fail_on_recompile_limit_hit = held
+
+    def __getattr__(self, name):
+        if name == "_compiled":  # not yet set (a copy or unpickle in progress): no recursion
+            raise AttributeError(name)
+        return getattr(self._compiled, name)
+
+
+def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: int = 2, fullgraph: bool = False,
                    graph_observer: Callable | None = None):
     """Compile static tensor computation, retaining host admission outside tracing.
+
+    `variants`: the specialisations this instance may take (one per batch shape and gradient mode; two by default,
+    as a graph's warm-up and capture may differ in grad mode). The returned callable's calls run under Dynamo's
+    recompile limit at the sum of every declaration in the process (`_Budgeted`): past it a call is an error, never
+    Dynamo's silent fall back to eager. Neither setting changes for any other compile in the process.
 
     Models without the explicit hook retain the previous default route. Fullgraph
     admission is available only for an opted-in tensor body, never by skipping a
@@ -99,9 +141,11 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
     not mutate the graph or inputs; observing is not evidence of successful
     execution. This route requires fullgraph and the default compilation mode.
     """
+    global _DECLARED
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
     parts = _static_forward_parts(model)
+    _DECLARED += variants
     if graph_observer is not None:
         if not callable(graph_observer):
             raise TypeError("graph_observer must be callable")
@@ -110,7 +154,7 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
     if parts is None:
         if fullgraph:
             raise ValueError("fullgraph requires an explicit admitted tensor-body hook")
-        return torch.compile(model, dynamic=False, mode=mode)
+        return _Budgeted(torch.compile(model, dynamic=False, mode=mode))
     tensor_forward, validate = parts
     compile_options = dict(dynamic=False, mode=mode, fullgraph=fullgraph)
     if graph_observer is not None:
@@ -124,19 +168,8 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
             return inductor(graph, example_inputs)
 
         compile_options['backend'] = observed_inductor
-    compiled = torch.compile(tensor_forward, **compile_options)
+    compiled = _Budgeted(torch.compile(tensor_forward, **compile_options))
     return _GuardedStaticForward(compiled, validate)
-
-
-
-def compiled(model: torch.nn.Module, variants: int, mode: str = "default"):
-    """`compile_static(model)` with room for `variants` specialisations of its forward (one per batch shape and
-    gradient mode, counted over every instance of the model's class the process compiles: Dynamo's limit is per code
-    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
-    error."""
-    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
-    torch._dynamo.config.fail_on_recompile_limit_hit = True
-    return compile_static(model, mode)
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
