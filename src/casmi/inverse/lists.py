@@ -36,6 +36,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset, IterableDataset, get_worker_info
 
+from casmi.input_digest import plan_key
 from casmi.inverse.data import InverseShape, MolBatch, pack_first_fit, pack_spectra, spectrum_sizes
 from casmi.inverse.novelty import novelty_bin
 from casmi.inverse.train import DECOY, GENERATED, HARD, MINED, OWNER, InverseTrainConfig, MoleculeData
@@ -238,6 +239,10 @@ class ListBatches(IterableDataset):
                 "pair_mol": np.array(pair_mol, np.int64), "anchor": np.array(group_of, np.int64),
                 "src": np.array(src, np.int64), "rows": np.array(rows, np.int64), "slots": np.array(slots, np.int64)}
 
+    def plan_key(self, b: int, plan: dict) -> bytes:
+        """Batch `b`'s sampling decisions (its `plan`'s arrays) for the run's input proof (`casmi.input_digest`)."""
+        return plan_key(self.epoch, b, (np.asarray(plan[k]) for k in sorted(plan)))
+
     def build(self, plan: dict) -> torch.Tensor:
         mols, shape = self.mols, self.shape
         src, rows, slots = plan["src"], plan["rows"], plan["slots"]
@@ -256,7 +261,8 @@ class ListBatches(IterableDataset):
         info = get_worker_info()
         for b in range(self.skip, len(self) if self.stop is None else self.stop):
             if info is None or (b - self.skip) % info.num_workers == info.id:
-                yield {"index": b, "buf": self.build(self.plan(b))}
+                plan = self.plan(b)
+                yield {"index": b, "buf": self.build(plan), "key": self.plan_key(b, plan)}
 
 
 def fit_list_capacity(ds: ListBatches, n: int = 256) -> tuple[int, int, int]:

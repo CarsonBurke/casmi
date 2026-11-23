@@ -1,5 +1,10 @@
 """Full production-shape compiled/captured training and resident shortlist cost.
 
+Training steps are measured twice: on four resident host buffers, and on the production path of
+`casmi.inverse.train.main` (batch stores loaded to the GPU, batches planned on the host and collated on the
+GPU by `casmi.inverse.collate.DeviceCollator`, two in flight). The batch stores must be built beforehand
+(`python -m casmi.inverse.store --config ...`, CPU).
+
 Run each arm in a fresh mlq process. Disposable updates are implementation and
 compute diagnostics, never shortened quality experiments.
 """
@@ -18,40 +23,40 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.data import DataLoader
 
 from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+from casmi.inverse.collate import DeviceCollator, HostCollator
+from casmi.inverse.data import spectrum_sizes
 from casmi.inverse.model import InverseModel, hidden_matrices
 from casmi.inverse.provenance import file_digest, file_stat, input_identifier
 from casmi.inverse.ranking import ShortlistEval
 from casmi.inverse.train import (
     ROOT,
-    ContrastiveBatches,
     ContrastiveStep,
     InverseTrainConfig,
-    MoleculeData,
+    batch_stores,
+    contrastive_batches,
     contrastive_loss,
     enabled_training_sources,
-    fit_capacity,
-    make_shape,
+    populations,
     stats_names,
-    usable_spectra,
 )
 from casmi.spectra import SpectrumStore
-from casmi.training import EMA, ema_decay, group_by_mol, make_optimizers
+from casmi.training import EMA, ema_decay, make_optimizers
 from casmi.usage import Scope, process
 
 
 @cache
 def job_scope() -> Scope:
-    """The job's cgroup totals (DataLoader workers included), from the first call on: call it as the job starts."""
+    """The job's cgroup totals (the ranking's loader processes included), from the first call on: call it as the job
+    starts."""
     return Scope()
 
 
 def host_usage() -> dict:
     """This process's counters (`casmi.usage.process`), the job cgroup's (`casmi.usage.Scope`, which counts the
-    DataLoader workers whether or not they have been reaped); memory pressure is explicitly machine-wide."""
+    ranking's loader processes whether or not they have been reaped); memory pressure is explicitly machine-wide."""
     return {'process': process(),
             'process_major_faults': resource.getrusage(resource.RUSAGE_SELF).ru_majflt,
             'scope': job_scope().report(),
@@ -66,6 +71,61 @@ def progress(path: Path, phase: str, started: float) -> None:
     temporary.write_text(json.dumps(value, indent=2) + '\n')
     temporary.replace(path.with_suffix('.progress.json'))
     print(json.dumps(value), flush=True)
+
+
+def host_sizes(spectra, cfg):
+    """Spectrum token counts read from the spectrum store on the host (`fit_capacity`'s `sizes`), for fitting the
+    batch shape before anything is on the GPU."""
+    return lambda ids, drop=None: spectrum_sizes(spectra, ids, cfg.max_peaks, drop)
+
+
+def device_collator(cfg, spectra, mols, pop, shape, device):
+    """The production collator (`casmi.inverse.train.main`): the run's batch stores loaded to `device` (spectra in
+    pinned host memory with `spectra_on_host`) and a `DeviceCollator` over them, with what that startup costs. A
+    training session pays it once."""
+    tick = time.monotonic()
+    side, store = batch_stores(cfg, spectra, mols, pop, device)
+    collator = DeviceCollator(shape, spectra, side, store, device)  # waits for the stores' uploads
+    return collator, {'collator_startup_seconds': time.monotonic() - tick,
+                      'molecule_store_device_bytes': store.nbytes(), 'spectrum_store_bytes': side.nbytes(),
+                      'spectrum_store_on_host': cfg.spectra_on_host}
+
+
+def production_steps(ds, collator, step, iterations, check=None):
+    """`iterations` training steps on epoch-0 batches as `casmi.inverse.train.main` feeds them: each planned and
+    enqueued for collation on the host (`ds.build`) while the previous step runs. Starts from an idle GPU, as a
+    session start or the end of an evaluation leaves it: `first_batch_seconds` is that pipeline refill (the first
+    batch planned and collated before any step can run), the steady per-step wall is the rest. `check` runs before
+    each later step (a time budget)."""
+    torch.cuda.synchronize()
+    host_before = host_usage()
+    tick = time.monotonic()
+    batches = ds.batches(collator, 0, iterations)  # as training plans them, each announced a batch ahead
+    _, batch = next(batches)
+    host_build_seconds = time.monotonic() - tick
+    batch.ready.synchronize()
+    first_batch_seconds = time.monotonic() - tick
+    step(batch)
+    for _ in range(1, iterations):
+        if check is not None:
+            check()
+        build = time.monotonic()
+        _, batch = next(batches)
+        host_build_seconds += time.monotonic() - build
+        step(batch)
+    torch.cuda.synchronize()
+    seconds = time.monotonic() - tick
+    return {'production_wall_ms_per_step': seconds / iterations * 1000,
+            'production_steady_ms_per_step': (seconds - first_batch_seconds) / iterations * 1000,
+            'production_benchmark_steps': iterations,
+            'first_batch_seconds': first_batch_seconds,
+            'host_build_seconds': host_build_seconds,
+            'host_build_ms_per_step': host_build_seconds / iterations * 1000,
+            'host_build_fraction': host_build_seconds / seconds,
+            'host_build_scope': 'host wall inside plan+build (planning and enqueueing collation), including any '
+                                'wait for a free upload buffer while the GPU is behind: an upper bound on host work; '
+                                'production vs resident per-step wall says whether the host limits training',
+            'host_before_production': host_before, 'host_after_production': host_usage()}
 
 
 def main():
@@ -89,25 +149,16 @@ def main():
     torch.manual_seed(cfg.seed)
     spectra = SpectrumStore()
     cfg.model.n_adducts = len(spectra.adducts)
-    if cfg.negative_exclusions:
-        from casmi.inverse.provenance import verify_corrected_splits
-        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), ROOT / cfg.splits)
-    held = np.load(ROOT / cfg.splits / 'train_excluded_mols.npy')
-    mols = MoleculeData(held, graphs=True, negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
-    train = usable_spectra(spectra, mols, cfg)
-    train[np.isin(spectra.mol_id, held)] = False
-    train[np.load(ROOT / cfg.splits / 'train_excluded_spectra.npy')] = False
-    groups = group_by_mol(np.flatnonzero(train), spectra.mol_id)
-    libs = pl.read_parquet(ROOT / 'data/corpus/structures.parquet', columns=['mol_id', 'libs'])
-    down = libs.filter(pl.col('libs') == pl.lit(['enveda-180']))['mol_id'].to_numpy()
-    ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=down)
+    # The trainer's populations, e180-only structures downsampled (`e180_share`); shape fitted on the host.
+    mols, pop = populations(cfg, spectra)
+    ds = contrastive_batches(cfg, mols, pop, host_sizes(spectra, cfg))
+    shape = ds.shape
     if args.iterations > len(ds):
         raise ValueError('profile requires the requested number of distinct production batches')
-    shape = ds.shape = make_shape(cfg, *fit_capacity(ds))
     progress(args.out, 'collating_real_buffers', started)
-    # Four distinct real full-size batches, not synthetic reduced shapes.
-    buffers = [ds.build(*ds.plan(i)) for i in range(4)]
+    # Four distinct real full-size batches, not synthetic reduced shapes, collated on the host (inspected below).
+    host_collator = HostCollator(shape, spectra, mols)
+    buffers = [ds.build(host_collator, *ds.plan(i)) for i in range(4)]
     ranking = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
     input_preparation_seconds = time.monotonic() - started
     source_hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -172,11 +223,13 @@ def main():
                 ('full_pair_coverage', 'fully_retained_all_pairs', 'pairs'),
                 ('matched_pair_coverage', 'fully_retained_pairs', 'matched_pairs')):
             coverage[name] = coverage[numerator] / coverage[denominator] if coverage[denominator] else 1.0
-    progress(args.out, 'compile_and_capture', started)
-    # Finish host preparation/provenance before allocating model/graph memory.
+    progress(args.out, 'collator_startup', started)
+    # Finish host preparation/provenance before allocating GPU memory; the batch stores go first, as in training.
     device = torch.device('cuda')
+    collator, collator_fields = device_collator(cfg, spectra, mols, pop, shape, device)
+    progress(args.out, 'compile_and_capture', started)
     model = InverseModel(cfg.model).to(device)
-    model.spec.set_seen_libs(spectra.lib_id[train])
+    model.spec.set_seen_libs(spectra.lib_id[pop.train])
     forward = compile_static(model, cfg.compile_mode)
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, len(ds))) if cfg.ema_epochs > 0 else None
@@ -212,61 +265,46 @@ def main():
         step(buffers[i % len(buffers)])
     torch.cuda.synchronize()
     seconds = time.monotonic() - tick
-    progress(args.out, 'production_loader_steps', started)
-    host_before = host_usage()
-    tick = time.monotonic()
-    ds.stop = args.iterations
-    loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
-                        **({'prefetch_factor': 2} if cfg.workers else {}))
-    iterator = iter(loader)
-    loader_wait_seconds = 0.
-    for _ in range(args.iterations):
-        wait_start = time.monotonic()
-        item = next(iterator)
-        loader_wait_seconds += time.monotonic() - wait_start
-        step(item['buf'])
-    # Consume StopIteration so worker teardown is part of production cost and
-    # workers cannot prefetch batches beyond the measured population.
-    wait_start = time.monotonic()
-    if next(iterator, None) is not None:
-        raise ValueError('production iterator exceeded its measured bound')
-    loader_wait_seconds += time.monotonic() - wait_start
-    torch.cuda.synchronize()
-    production_seconds = time.monotonic() - tick
-    del iterator, loader
-    host_after = host_usage()
+    progress(args.out, 'production_device_collated_steps', started)
+    production = production_steps(ds, collator, step, args.iterations)
     progress(args.out, 'writing_result', started)
     for relative, expected in source_hashes.items():
         if file_digest(ROOT / relative) != expected:
             raise ValueError(f'executing source changed during benchmark: {relative}')
     import rdkit
     import triton
+    total_steps = int(cfg.epochs * len(ds))
+    evaluations = int(np.ceil(cfg.epochs / cfg.eval_every_epochs))
+    # One session: one collator startup, every step at the steady wall, a pipeline refill at the start and after
+    # every evaluation but the last, and every raw/EMA ranking.
+    estimate = (collator_fields['collator_startup_seconds']
+                + production['production_steady_ms_per_step'] / 1000 * total_steps
+                + production['first_batch_seconds'] * evaluations
+                + (ranking_times[-1] + ema_ranking_seconds) * evaluations)
     result = {'runtime_versions': {'torch': torch.__version__, 'cuda': torch.version.cuda,
                                    'triton': triton.__version__, 'rdkit': rdkit.__version__,
                                    'python': sys.version, 'numpy': np.__version__, 'polars': pl.__version__},
               'alternatives_coverage': coverage,
               'input_preparation_seconds': input_preparation_seconds,
               'provenance_seconds': provenance_seconds,
-              'loader_wait_seconds': loader_wait_seconds,
-              'loader_wait_fraction': loader_wait_seconds / production_seconds,
-              'host_before_production': host_before, 'host_after_production': host_after,
+              **collator_fields, **production,
               'batch_bytes': shape.layout()[1],
-              'prefetched_batch_bytes': shape.layout()[1] * cfg.workers * 2,
-              'full_recipe_estimated_seconds': production_seconds / args.iterations * int(cfg.epochs * len(ds))
-                  + (ranking_times[-1] + ema_ranking_seconds) * np.ceil(cfg.epochs / cfg.eval_every_epochs),
+              'full_recipe_estimated_seconds': estimate,
               'ranking_ema_seconds': ema_ranking_seconds,
-              'training_steps_per_epoch': len(ds), 'training_total_steps': int(cfg.epochs * len(ds)),
-              'ranking_evaluations': int(np.ceil(cfg.epochs / cfg.eval_every_epochs)),
+              'training_steps_per_epoch': len(ds), 'training_total_steps': total_steps,
+              'ranking_evaluations': evaluations,
               'source_hashes': source_hashes, 'data_inputs': data_inputs,
               'protocol_sha256': hashlib.sha256(Path(cfg.ranking_manifest).read_bytes()).hexdigest(),
               'benchmark_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'config': asdict(cfg), 'shape': asdict(shape), 'warmup_seconds': warmup,
               'resident_wall_ms_per_step': seconds / args.iterations * 1000,
-              'production_wall_ms_per_step': production_seconds / args.iterations * 1000,
-              'production_benchmark_steps': args.iterations,
-              'estimate_excludes': ['session startup/compiler and per-session provenance revalidation; realized cost remains to measure'],
-              'estimate_caveats': ['production step estimate includes a complete measured loader lifecycle; '
-                                   'extrapolation conservatively repeats startup/teardown more often than long training intervals'],
+              'estimate_excludes': ['session compilation/capture and per-session provenance revalidation; '
+                                    'realized cost remains to measure'],
+              'estimate_caveats': ['one session: a run split by session_minutes pays the collator startup, compilation '
+                                   'and capture again per session',
+                                   'batches are planned on the host and collated on the GPU with no loader processes, '
+                                   'so epoch boundaries cost nothing beyond their steps; only a session start and the '
+                                   'end of an evaluation leave the GPU idle for a pipeline refill'],
               'spectra_per_second': args.iterations * cfg.batch_mols / seconds,
               'ranking_steady_seconds': ranking_times[-1], 'ranking_metrics_diagnostic': metrics,
               'peak_allocated_bytes': torch.cuda.max_memory_allocated(),

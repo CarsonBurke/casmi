@@ -39,9 +39,22 @@ def test_unscored_candidate_remains_unusable_in_denominator(monkeypatch):
 
 
 def fake_forward():
-    encoder = SimpleNamespace(lib_seen=torch.tensor([True, False, True]),
+    encoder = SimpleNamespace(redirectable=True, lib_seen=torch.tensor([True, False, True]),
                               unseen_lib=torch.tensor(LIB_INDEX["unknown"]))
     return SimpleNamespace(model=SimpleNamespace(spec=encoder))
+
+
+def test_physics_encoder_is_scored_without_library_conditioning(monkeypatch):
+    evaluator = object.__new__(ShortlistEval)
+    evaluator.queries = pl.DataFrame({'qid': [1, 2, 3, 4], 'cell': ['npC2', 'npC3', 'pubC2', 'pubC3'],
+                                     'metric_key': ['a', 'b', 'c', 'd']})
+    evaluator.candidates = pl.DataFrame({'qid': [1, 1, 2, 3, 4], 'metric_key': ['a', 'wrong', 'b', 'c', 'd']})
+    evaluator.owner = np.array([0, 1, 2, 3, 4])
+    monkeypatch.setattr(evaluator, 'scores', lambda *args: (torch.tensor([1., 2., 1., 1., 1.]), None))
+    physics = SimpleNamespace(model=SimpleNamespace(spec=SimpleNamespace(redirectable=False)))  # no library buffers
+    result = evaluator(physics, 1., 'cpu')
+    np.testing.assert_allclose(evaluator.last_scores, [1., 2., 1., 1., 1.])
+    assert result['ranking_macro_mrr25'] == .875
 
 
 def test_library_conditioning_restores_buffer_on_failure(monkeypatch):

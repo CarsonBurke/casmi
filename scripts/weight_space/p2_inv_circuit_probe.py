@@ -473,6 +473,7 @@ def main():
     from torch.utils.data import DataLoader
 
     from casmi.cuda_graph import use_expandable_segments
+    from casmi.inverse.collate import HostCollator
     from casmi.inverse.train import DECOY, ISOMER_SETS, OWNER, IsomerEval, usable_spectra
     from casmi.spectra import LIB_INDEX
 
@@ -499,7 +500,7 @@ def main():
         cand = cand[rng.permutation(len(cand))]
         _, first = np.unique(spectra.mol_id[cand], return_index=True)  # one spectrum per training structure
         pick = np.sort(cand[np.sort(first)][rng.permutation(len(first))[:args.train_spectra]])
-        ev = IsomerEval(pick, spectra.mol_id, mols, spectra, shape, 1, 12)
+        ev = IsomerEval(pick, spectra.mol_id, mols, HostCollator(shape, spectra, mols), 1, workers=12)
     specs = ev.specs
     S = len(specs)
     part_specs = specs[:200] if args.limit else specs

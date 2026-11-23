@@ -244,6 +244,33 @@ def test_unseen_libraries_are_conditioned_as_unknown_or_a_proxy():
     assert torch.equal(embed("enveda-np-examples"), embed("enveda-180"))
 
 
+def test_physics_conditioning_cannot_read_the_library_or_domain():
+    """condition="physics": no library or domain parameters, embeddings blind to both fields, the conditioning API
+    refused."""
+    torch.manual_seed(0)
+    spectra = ToySpectra(4, np.random.default_rng(5))
+    cfg = InverseConfig(**TOY, zero_init=False, condition="physics", lib_dropout=0.0)
+    model = InverseModel(cfg).eval()
+    assert not any(n.startswith(("spec.domain", "spec.lib")) for n in model.state_dict())
+
+    def embed() -> torch.Tensor:
+        with torch.no_grad():
+            return model.spec(collate_spectra(spectra, [0, 1, 2, 3], 32, 64))
+
+    base = embed()
+    spectra.lib_id[:] = LIB_INDEX["enveda-180"]
+    spectra.domain_id[:] = (spectra.domain_id + 1) % 3
+    assert torch.equal(embed(), base)
+    for call in (lambda: model.spec.set_seen_libs(np.array([0])), lambda: model.spec.condition_domain_as("qtof"),
+                 lambda: model.spec.condition_unseen_as("unknown")):
+        with pytest.raises(ValueError, match="physics"):
+            call()
+    model.spec.condition_all_as_unseen()  # every spectrum is conditioned so already: a no-op (scoring, e2s trunks)
+    assert torch.equal(embed(), base)
+    with pytest.raises(AssertionError, match="physics"):
+        InverseConfig(**TOY, condition="physics")  # lib_dropout left on
+
+
 TOY = dict(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3)
 JOINT = dict(mol_tower="graph", graph_d=32, graph_layers=2, graph_heads=4, cross_layers=2, cross_peaks=8, cross_heads=4)
 
@@ -653,7 +680,7 @@ def test_batches_put_hard_decoys_first_and_downsample_e180():
     mols = SimpleNamespace(hashes=hashes, decoy_rows=lambda m: np.arange(20 * m, 20 * m + 20),
                            hard_rows=lambda m: np.arange(10 * m, 10 * m + 10), foreign_rows=lambda m: np.zeros(0, np.int64))
     cfg = InverseTrainConfig(batch_mols=2, decoys=6, hard=4, foreign=0, e180_share=0.5)
-    ds = ContrastiveBatches({m: np.array([m]) for m in range(6)}, mols, None, cfg, seed=0, downsampled=np.array([4, 5]))
+    ds = ContrastiveBatches({m: np.array([m]) for m in range(6)}, mols, cfg, seed=0, downsampled=np.array([4, 5]))
     assert len(ds) == 6 // 2  # as many steps as without downsampling
     for epoch in range(4):
         ds.epoch = epoch
@@ -670,6 +697,38 @@ def test_batches_put_hard_decoys_first_and_downsample_e180():
                 keys = [int(hashes[k][j]) for k, j in zip(s[1:], r[1:], strict=True)]
                 assert len(set(keys)) == 6 and all(k // 1000 == m for k in keys)
                 assert sorted(slots[mine].tolist()) == list(range(i * C, (i + 1) * C))
+
+
+def test_matched_negatives_share_formula_and_acquisition_domain():
+    from casmi.inverse.train import DECOY, OWNER, ContrastiveBatches, InverseTrainConfig, MatchedPools
+
+    # Eight structures: 0-3 of formula A, 4-7 of formula B. Spectra 2m and 2m + 1 are structure m's; domains by
+    # spectrum make structures 0, 1, 4, 5 domain 0 only, 2 and 6 domain 1 only, 3 and 7 both. Structure 1 shares
+    # structure 0's metric key.
+    formula = np.repeat(np.array([[6, 12], [7, 14]], np.int16), 4, 0)
+    groups = {m: np.array([2 * m, 2 * m + 1]) for m in range(8)}
+    domain = np.array([0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1])
+    pools = MatchedPools(groups, formula, domain)
+    assert sorted(pools.pool(0, 0).tolist()) == [0, 1, 3] and sorted(pools.pool(3, 1).tolist()) == [2, 3]
+    assert sorted(pools.pool(6, 1).tolist()) == [6, 7] and len(pools.pool(0, 1)) == 0
+    hashes = [np.array([0, 0, 2, 3, 4, 5, 6, 7]), 1000 * np.repeat(np.arange(8), 20) + np.tile(np.arange(20), 8),
+              np.zeros(0, np.int64), np.zeros(0, np.int64)]
+    mols = SimpleNamespace(hashes=hashes, formula=formula, decoy_rows=lambda m: np.arange(20 * m, 20 * m + 20),
+                           hard_rows=lambda m: np.zeros(0, np.int64), foreign_rows=lambda m: np.zeros(0, np.int64))
+    cfg = InverseTrainConfig(batch_mols=8, decoys=4, matched_negatives=2, foreign=0)
+    ds = ContrastiveBatches(groups, mols, cfg, seed=0, domain=domain)
+    C = 1 + cfg.decoys
+    for epoch in range(3):
+        ds.epoch = epoch
+        chunk, spec, src, rows, slots, _ = ds.plan(0)
+        for i, m in enumerate(chunk.tolist()):
+            mine = (slots >= i * C) & (slots < (i + 1) * C)
+            s, r = src[mine], rows[mine]
+            assert s[0] == OWNER and r[0] == m and len(s) == C
+            matched = r[1:][s[1:] == OWNER]
+            expected = {o for o in pools.pool(m, domain[spec[i]]).tolist() if hashes[0][o] != hashes[0][m]}
+            assert set(matched.tolist()) <= expected and len(matched) == min(2, len(expected))
+            assert (s[1:] == DECOY).sum() == cfg.decoys - len(matched)  # the short pool falls back to decoys
 
 
 FRAGMENT_SMILES = ["CCO", "c1ccccc1O", "O=C(O)c1ccccc1", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CC2CCC1C2", "C" * 70 + "O"]

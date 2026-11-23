@@ -21,7 +21,7 @@ import casmi
 from casmi.config import apply_overrides
 from casmi.forward.ranking import sha256
 from casmi.inverse.annotate import ion_deltas
-from casmi.inverse.data import cross_top, spectrum_peaks
+from casmi.inverse.data import cross_top, spectrum_peaks, spectrum_sizes
 from casmi.inverse.fragments import _record_fragments, alternatives
 from casmi.inverse.train import (
     ContrastiveBatches,
@@ -133,8 +133,8 @@ def main():
     groups = group_by_mol(np.flatnonzero(train), spectra.mol_id)
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     down = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
-    ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=down)
-    fitted = fit_capacity(ds, args.batches)
+    ds = ContrastiveBatches(groups, mols, cfg, cfg.seed, downsampled=down)
+    fitted = fit_capacity(ds, lambda ids, drop=None: spectrum_sizes(spectra, ids, cfg.max_peaks, drop), args.batches)
     tasks = []
     candidates = 1 + cfg.decoys + cfg.foreign
     for b in range(min(args.batches, len(ds))):
