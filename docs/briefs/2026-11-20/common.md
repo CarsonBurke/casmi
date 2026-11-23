@@ -567,7 +567,8 @@ Rules:
    keys' "cache hash details" at DEBUG). Don't add process-level workarounds.
 3. Jobs that should share graphs (arms of one fine-tune, reads of several tables) must produce identical shape tuples.
    Check that on CPU (diff `plan.comb_shapes` or `QueryLayout(...).shapes`) before pricing them as warm.
-4. Cold compile time scales with `--compile-threads` (2 by default): 8 threads saved 48 s per cold read compile for
+4. Cold compile time scales with the compile workers (the job's CPU grant since X1, 2026-11-22; `--compile-threads`
+   asks for fewer): 8 threads saved 48 s per cold read compile for
    +0.3 GiB host memory. Training compiles' memory at 8 is unmeasured; measure it before raising a training job's.
 5. The cache is LRU-pruned to 48 GiB (`casmi.compile_cache`, 3c4cb7a: entries used in the last 24 h are never pruned).
    Every process that imports `casmi` stamps the entries it uses; at most once every 6 h, one of them starts the prune

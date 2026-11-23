@@ -20,6 +20,16 @@ a reader never sees half an entry. `track` starts `maybe_prune` on a process's f
 priority, at most once per `EVERY` seconds machine-wide); or run it here:
 
     python -m casmi.compile_cache [--budget-gib 48] [--keep-hours 24] [--dry-run]
+
+One cache means a compile site does not set `TORCHINDUCTOR_CACHE_DIR` (nor `TRITON_CACHE_DIR`, which Inductor keeps
+under it): keys hash content, so jobs from any worktree, snapshot or frozen source tree share entries, and a private
+directory only recompiles what another job already built and escapes the pruning. The deliberate exceptions isolate on
+purpose: the tests (a fresh cache each), the Kaggle rehearsal (`scripts/kaggle/local_e2e.sh`, Kaggle's cold start),
+the frozen F0 step-4737 and A' caches beside their published archives (`casmi.one.fread.frozen_cache_dir`, the
+`scripts/toys/challenge_*` scorers), and a benchmark that sets the variable through `scripts/omni/snap_submit.py`.
+
+`size_compile_pool`, which `casmi` also calls on import, sizes Inductor's compile workers to the job's CPU grant
+(`grant`).
 """
 
 from __future__ import annotations
@@ -76,6 +86,41 @@ def _default_root() -> str:
     except (KeyError, ModuleNotFoundError, OSError):
         user = f"uid_{os.getuid()}"
     return os.path.join(tempfile.gettempdir(), "torchinductor_" + re.sub(r'[\\/:*?"<>|]', "_", user))
+
+
+def grant() -> int:
+    """The CPUs this process's job may use, at least 1: its affinity (mlq's cpuset for `--cpus`, a taskset, Kaggle's
+    4), at most mlq's grant (`MLQ_CPUS`, fractional where it is a quota, not a cpuset; inherited by a process that
+    left the job's cgroup for a scope of its own). Size worker pools from this, not `os.cpu_count()`, which counts the
+    host's 24 whatever the grant. `CASMI_THREADS` is not a grant: it sizes each native pool (1 in the tests)."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    with contextlib.suppress(KeyError, ValueError, OverflowError):
+        n = min(n, int(float(os.environ["MLQ_CPUS"])))
+    return max(1, n)
+
+
+def size_compile_pool() -> int:
+    """Size Inductor's compile workers to the job's `grant`, or to fewer where the process asks for fewer
+    (`TORCHINDUCTOR_COMPILE_THREADS` at or below the grant: the tests' conftest, the Kaggle T4 qualification's 2, the
+    frozen FCP protocol's 2); a larger value is capped to the grant, as mlq caps the pools it sizes. Sets the
+    variable, which torch reads when it imports its Inductor config and which subprocesses inherit, and the config
+    itself if torch already imported it (without importing torch). Returns the size.
+
+    The grant rather than a fixed 2. mlq learns a job's CPUs from its use (2 by default for a GPU job, raised when it
+    starved), so a job compiles with the cores it holds: under the old fixed 2 a job granted 8 compiled 2 kernels at
+    a time. A worker is cheap in memory, since its torch pages are shared copy-on-write: a cold GPU compile of a
+    4-layer transformer's training step peaked at 1.31 GiB PSS with 1 worker and 1.66 GiB with 8 (2026-11-22, mlq
+    23470; anon summed per process overstates it at 0.45 GiB a worker). What more workers buy depends on the graph:
+    that small step compiled in 8.4 s with 1, 5.2 s with 2 and 5.4 s with 8, while omni's reads saved 48 s at 8
+    (docs/briefs/2026-11-20/common.md) and the omni tests' cold compiles were most of their wall at 1."""
+    n = grant()
+    asked = os.environ.get("TORCHINDUCTOR_COMPILE_THREADS", "")
+    if asked.isdigit() and 0 < int(asked) <= n:
+        n = int(asked)
+    os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(n)
+    if (config := sys.modules.get("torch._inductor.config")) is not None:
+        config.compile_threads = n
+    return n
 
 
 def entry(parts: tuple[str, ...]) -> int:

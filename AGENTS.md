@@ -100,7 +100,9 @@ problem, not a style problem.
   code, and cancels it on Ctrl-C or SIGTERM. mlqd's controlled admission starts it once its memory (measured from
   past runs of the command, else the cap), CPUs and the desktop reserve fit beside everything else on the host. `--mem`
   is a cap the job must not hit, because at the cap it is killed, so declare generously; the job sees exactly `<n>`
-  CPUs. If mlqd is unreachable, cpujob exits 200 and runs nothing. A quiet cpujob is usually queued: `mlq show <id>`
+  CPUs. Size worker pools from `casmi.compile_cache.grant()` (the cpuset, `MLQ_CPUS`), not
+  `os.cpu_count()` (the host's 24); `casmi` sizes Inductor's compile workers to it on import. Every job shares one
+  Inductor cache: set `TORCHINDUCTOR_CACHE_DIR` only to isolate on purpose (`casmi.compile_cache`). If mlqd is unreachable, cpujob exits 200 and runs nothing. A quiet cpujob is usually queued: `mlq show <id>`
   (cpujob prints the id) or `python3 scripts/host/lead_audit.py admission` gives the reason. At exit it prints the
   job's measured peaks against the cap. GPU work goes through mlq. The host memory of all GPU
   jobs together is capped in `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem
