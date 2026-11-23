@@ -9,7 +9,17 @@ import pytest
 import rdkit
 
 from casmi.cache import FingerprintCache, KeyIndex, write_part
-from casmi.inverse.catalogue import ENV, FORMAT, FP, GRAPH, MANIFEST, PIN, open_catalogue, shard_columns
+from casmi.inverse.catalogue import (
+    ENV,
+    FORMAT,
+    FP,
+    GRAPH,
+    MANIFEST,
+    PIN,
+    mirror,
+    open_catalogue,
+    shard_columns,
+)
 from casmi.receipt import file_digest
 from scripts.pipefast import build_inverse_catalogue as exporter
 from scripts.pipefast import package_inverse_catalogue as packager
@@ -25,8 +35,11 @@ def graphs(names):
     return idx.astype(np.uint8), None, length
 
 
-@pytest.mark.parametrize("expanded", [False, True])
-def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, expanded):
+@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored"])
+def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, layout):
+    """The mounted catalogue's records fill the writable cache as computing them would. A mirror (`mirror`) holds
+    only its spans' records, holes elsewhere: a hit outside them is computed, so the bytes are the same."""
+    expanded = layout == "expanded"
     release = tmp_path / "release"
     release.mkdir()
     shards, names = [], ["bbb", "c", "aa", "ddd"]
@@ -60,6 +73,11 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         for path in packed.glob("*.zip"):
             with ZipFile(path) as archive:
                 archive.extractall(release / path.stem)
+    if layout == "mirrored":  # rows 0 ("bbb") and 3 ("ddd"), one in each shard
+        tally = mirror(release, tmp_path / "local", pin, np.array([[0, 1], [3, 4]]), threads=2, request=3)
+        assert tally["rows"] == 2 and tally["spans"] == 2
+        release = tmp_path / "local"
+        assert not np.load(release / "shard-0/fp_idx.npy")[3:].any()  # "c" left a hole
 
     for name, kwargs in ((FP, {"fingerprint_chunk": fingerprints}),
                          (GRAPH, {"fingerprint_chunk": graphs, "idx_dtype": np.uint8, "val_dtype": None})):
