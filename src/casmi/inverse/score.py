@@ -496,8 +496,8 @@ class JointBlocks:
         """(part, host fields, device fields) of every part, in order: collated by up to `workers` forked processes
         (no more than the parts or the CPUs this process may run on) into page-locked ring slots and copied in on a
         copy stream (`casmi.batchring.BatchRing.uploads`, whose lifetimes the fields have). Started now, so the
-        workers collate while the caller does other work; closing it stops them. `waited`: the seconds its
-        consumer waited for them."""
+        workers collate while the caller does other work; closing it stops them. Once it ends, `waited`: the seconds
+        its consumer waited for them, and `timeline`: each part's (`BatchRing.timeline`)."""
         self.plan(workers)
         w = max(1, min(workers, len(self.parts), cpu_grant()))
         return primed(self._uploads(BatchRing(self.sizes, self.fill, w, torch.device(device))))
@@ -510,7 +510,7 @@ class JointBlocks:
                 yield self.parts[j], self.item(j, host), self.item(j, buf)
         finally:
             items.close()
-            self.waited = ring.waited
+            self.waited, self.timeline = ring.waited, ring.timeline()
 
 
 def block_parts(blocks, device) -> Iterator[tuple[Part, dict, dict]]:

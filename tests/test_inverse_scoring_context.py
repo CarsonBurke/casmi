@@ -323,3 +323,54 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
         assert torch._dynamo.config.recompile_limit == 1 and not torch._dynamo.config.fail_on_recompile_limit_hit
     finally:
         torch._dynamo.reset()
+
+
+def test_dynamic_part_claims_score_bitwise_as_the_static_deal(monkeypatch):
+    """Ring workers claiming parts as they come free (the default) score every pair and candidate bit for bit as the
+    static deal (worker w: parts w, w + W, ...) and as one worker does, though here the first part is slow, so the
+    dynamic workers fill later parts before it: the consumer takes parts in order, whoever filled them."""
+    import time
+
+    from test_inverse import JOINT, TOY
+
+    from casmi.batchring import BatchRing
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    _, spectra, cands, queries = toy_blocks(monkeypatch)
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)  # eager: the parity is the ring's, not a compiler's
+    monkeypatch.setattr(score, "cpu_grant", lambda: 3)  # three workers on any grant (they mostly sleep)
+    fill = score.JointBlocks.fill
+
+    def slow_first(self, j, buf):
+        if j == 0:
+            time.sleep(0.5)
+        fill(self, j, buf)
+
+    monkeypatch.setattr(score.JointBlocks, "fill", slow_first)
+    def keep(x):  # a pair sink's argument, copied: a tensor, a dict of them or None
+        return {k: v.clone() for k, v in x.items()} if isinstance(x, dict) else None if x is None else x.clone()
+
+    runs = []
+    for dynamic, workers in ((True, 3), (False, 3), (True, 1)):
+        rings, pairs = [], []
+        monkeypatch.setattr(score, "BatchRing", lambda *a, d=dynamic, made=rings, **k:
+                            made.append(BatchRing(*a, dynamic=d, **k)) or made[-1])
+        scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", workers,
+                                   pair_sink=lambda *t, out=pairs: out.append([keep(x) for x in t]))
+        assert [ring.workers for ring in rings] == [workers]
+        runs.append((scored, pairs, rings[0].timeline()))
+    first = runs[0][2]
+    assert (first["filled"][1:4] < first["filled"][0]).all()  # the dynamic workers filled parts out of order
+    (want, want_pairs, _), *others = runs
+    assert want.height == cands.height and len(want_pairs) > 1
+    for got, got_pairs, _ in others:
+        assert got.equals(want)
+        assert len(got_pairs) == len(want_pairs)
+        for a, b in zip(got_pairs, want_pairs, strict=True):
+            for x, y in zip(a, b, strict=True):
+                if isinstance(x, dict):
+                    assert x.keys() == y.keys() and all(torch.equal(x[k], y[k]) for k in x)
+                else:
+                    assert (x is None and y is None) or torch.equal(x, y)
