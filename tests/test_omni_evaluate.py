@@ -19,6 +19,7 @@ from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
 from test_e2s_ktrain import kdirs, toy  # noqa: F401
 from test_omni_train import TOY_MATCH, _toy_base
 
+from casmi.e2s.gpumatch import EdgeCount
 from casmi.e2s.kpack import SIZE_BITS, RaggedShape, size_class
 from casmi.e2s.ktrain import keys_of
 from casmi.omni import data as odata
@@ -752,6 +753,21 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
         counts[name] = np.load(root / f"count_{name}.npz")["edges"]
     assert used["family"].mols >= own.mols * 2  # counted in another shape than its own fit
     np.testing.assert_array_equal(counts["family"], counts["own"])
+    # A held counter (`OmniServer.count_graph`'s): its graph replayed over other keys counts each pass afresh, its
+    # widest the pass's own.
+    held, fam_fit = [], lambda c: oshapes.fit_count(wide, c, cfg)[1]  # noqa: E731
+    counter_of = lambda sh: held[0] if held else held.append(EdgeCount(sh, run.device)) or held[0]  # noqa: E731
+    sub = keys[: len(keys) // 3]
+    fresh = ktrain.count_universe(store, spectra, sub, kcfg, root / "count_sub.npz", print, fit=fam_fit)
+    for name, k in (("whole", keys), ("sub", sub), ("whole", keys)):
+        res = ktrain.count_universe(store, spectra, k, kcfg, root / "count_held.npz", print, fit=fam_fit,
+                                    counter_of=counter_of)
+        got = np.load(root / "count_held.npz")["edges"]
+        np.testing.assert_array_equal(got, counts["family"] if name == "whole" else
+                                      np.load(root / "count_sub.npz")["edges"])
+        if name == "sub":
+            assert res["widest"] == fresh["widest"]
+    assert len(held) == 1 and held[0].graph is not None
 
 
 def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):

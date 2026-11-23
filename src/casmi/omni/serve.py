@@ -113,8 +113,20 @@ class OmniServer:
         self.family = oshapes.load(self.cfg, shapes)
         self.saved = self.family
         self.pool = torch.cuda.graph_pool_handle()
+        self.rows = otrain.isotope_counter(self.device, self.net.cfg.adducts)  # the count's isotope rows
+        self.counter = None  # the edge count's graph, held while the family's count shape stands
         self.reader = None
         self.calls = 0
+
+    def count_graph(self, shape):
+        """The edge count at `shape` (`kpack.CountShape`): the held one while the family's count shape stands, so
+        a call replays its graph; a new one (compiled, captured) when the family grew."""
+        from casmi.e2s.gpumatch import EdgeCount
+
+        if self.counter is None or self.counter.shape != shape:
+            self.counter = None
+            self.counter = EdgeCount(shape, self.device, lambda v: self.rows)
+        return self.counter
 
     def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path) -> pl.DataFrame:
         """`table`'s rows' channels (module docstring; T and Q as frames), in its order. The records are read straight
@@ -158,7 +170,7 @@ class OmniServer:
             edges = work / "edges.npz"
             try:
                 counted = count_universe(store, p.spectra, keys, replace(self.cfg, count_hits=ev.COUNT_HITS), edges,
-                                         self.log, otrain.isotope_counter(self.device, self.net.cfg.adducts), fit)
+                                         self.log, self.rows, fit, self.count_graph)
                 lap("count")
                 sets = {"table": (rs, edges, raw)}
                 if self.reader is None:

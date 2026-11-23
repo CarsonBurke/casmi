@@ -1440,11 +1440,18 @@ class CountBatches:
             yield int(self.starts[b]), int(self.ends[b]), buf
 
 
-def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tuple[np.ndarray, int]:
+def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None, counter: EdgeCount | None = None
+               ) -> tuple[np.ndarray, int]:
     """Edges per key of every batch of `loader` ((a, e, buf): keys [a, e) collated into one host buffer of `shape`),
     counted on the GPU (`gpumatch.EdgeCount`: compiled, one CUDA graph a batch, no synchronisation until the pass
-    ends), and the widest window. Raises if any window's ends failed the exact bounds past `gpumatch.TRIM`."""
-    counter = EdgeCount(shape, torch.device("cuda"), rows_of)
+    ends), and the widest window. Raises if any window's ends failed the exact bounds past `gpumatch.TRIM`.
+    `counter`: a held one of `shape` (its compiled graph replayed, never compiled anew; `rows_of` is then its own);
+    default a new one."""
+    if counter is None:
+        counter = EdgeCount(shape, torch.device("cuda"), rows_of)
+    elif counter.shape != shape:
+        raise ValueError("a held counter of another shape")
+    counter.reset()
     counted = torch.zeros(n_keys, dtype=torch.int32, device="cuda")
     batches = len(loader)
     for b, (a, e, buf) in enumerate(loader):
@@ -1457,13 +1464,14 @@ def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tupl
 
 
 def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, cfg: KConfig, out: Path, log,
-                   rows=None, fit=None) -> dict:
+                   rows=None, fit=None, counter_of=None) -> dict:
     """Every (row, spectrum) of `keys` (unique, sorted): its edges (`count_pass`; a measurement made once and stored,
     as `casmi.e2s.kpack` counts); raises if a window is wider than `count_hits`, the window cap a step matches with.
     `rows`: `count_edges`' (the kinetics head's isotope sub-rows). `fit`: the shape to count in, a function of the
     instances' costs (`kpack.Costs`; default `RaggedShape.fit` at `count_pairs`, quantile 1: the batches' own), as
     `casmi.omni.shapes.fit_count` gives one shape for many counts; the edges are the same in any shape that holds
-    the instances."""
+    the instances. `counter_of`: the `gpumatch.EdgeCount` to count in, a function of the count's `CountShape` (a
+    held one, so a server's next count replays its graph; default a new one each pass)."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
     fit = fit or (lambda c: RaggedShape.fit(c, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len))
@@ -1472,7 +1480,8 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
     loader = CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape), cfg.workers, torch.device("cuda"))
-    edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
+    edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows,
+                               None if counter_of is None else counter_of(shape))
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
     pairs = int(costs.inst[:, INST_COSTS.index("pairs")].sum())

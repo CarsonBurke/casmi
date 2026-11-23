@@ -471,6 +471,7 @@ class EdgeCount(GraphedStep):
 
     def __init__(self, shape, device: torch.device, rows_of=None):
         super().__init__(StaticBatch(shape, device), warmup=2)
+        self.shape = shape
 
         def count(v):
             return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
@@ -478,6 +479,12 @@ class EdgeCount(GraphedStep):
         self.fn = torch.compile(count, dynamic=False, fullgraph=True)
         self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
+
+    def reset(self) -> None:
+        """`widest_max` and `trimmed_total` to zero, in place (the captured graph's own tensors): a held counter's
+        next pass accumulates its own batches alone."""
+        self.widest_max.zero_()
+        self.trimmed_total.zero_()
 
     def _body(self) -> None:
         self.counts, self.widest, self.trimmed = self.fn(self.batch.views)
