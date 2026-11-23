@@ -3,7 +3,7 @@ date: 2026-11-23
 line: maint
 arm: kaggle-offline-catalogue
 status: running
-result: part A gated: isomers Morgan store byte-equal to the frozen featuriser on 2.05M rows (0 mismatches); staged at data/kaggle/casmi-isomers-morgan2, manifest 6c84bee1
+result: parts A and B gated byte-equal to the frozen featurisers (A: isomers Morgan store, 2.05M rows; B: v1 inverse catalogue, 91.0M rows, 105.8 GB, 344k rows gated, manifest d52f708b); part C needs no data (morgan2 unpacked from the isomer store, maint-catalogue 18c9acc1)
 topics: kaggle-serving, speed
 ---
 
@@ -128,3 +128,54 @@ Prediction:
 - The catalogue is 60-80 GB (shards) plus 2.2 GB of keys.
 - The full gate (20,000 stratified rows plus 324,547 e2e pool rows) finds 0 mismatches.
 - Time limit 4 min an item: the worst predicted is 65 s, and contention can double it.
+
+### Part B build result (2026-11-23)
+
+Built and gated. data/kaggle/casmi-inverse-catalogue-v1: 91,048,415 rows in 92 shards plus the key index,
+105,828,829,598 bytes, manifest sha256 d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4. It is
+bound to DB a5ae36bc, RDKit 2026.03.3, and the frozen overlay's featuriser digests. `open_catalogue` accepts it under
+that pin.
+
+- Shards: 92 cpujob items run one at a time (mlq 23829 to 24113), 0 misses, 102.2 GB of records copied.
+  - Item wall: total 4,627 s, median 39 s, p90 90 s, max 210 s. In all, 5,242 s ran and 5,887 s were followed,
+    admission waits included.
+  - 50.5 CPU-min; peak anon 0.71 GB an item.
+- Gate (gate_catalogue.py on the sealed catalogue, mlq 24120): 344,472 rows (the 20,000 stratified and all 324,547
+  e2e pool rows at 20 ppm) compared with the frozen `_fp_chunk` and `_graph_chunk`. 0 fp and 0 graph mismatches,
+  lengths and bytes. 233 s, peak anon 1.87 GB. Evidence: data/tmp/maint_20261123/catalogue/catalogue_gate.json.
+- Seal: 7 s (mlq 24116).
+
+Prediction misses:
+- Size: 102 GB of records against my 60-80 GB. The five sampled groups held smaller molecules than the high-mass
+  tail (groups 85-90 hold 2-2.5 GB of records each, against 0.8 GB at group 46). The data.md provisional 75-125 GB
+  had it.
+- Wall: 77 min of item wall against my 35-50 min.
+  - The tail's large records: group 90 copied 2.5 GB of nearly contiguous records in 130 s. That is about 20 MB/s,
+    far below the device, so the copy is not read-bound there. Most likely it is writeback of the output's dirty
+    pages inside the 4 GB cgroup, whose page cache stayed at the cap in every item.
+  - Host contention: IO pressure 10-20% throughout; group 14 took 161 s and group 66 159 s, against a 30 s median.
+- Item 90 hit its 4 min limit once (mlq 24101) and passed with 10 min (mlq 24107). A rebuild should copy with
+  explicit pwrite and periodic sync_file_range rather than through a dirty memmap. I'd predict the tail's items then
+  run near the read rate. Not needed now: the build is done.
+
+Kaggle fit. 105.8 GB is under the 200 GB a dataset, and its 94 top-level entries are over the 50-file limit:
+`scripts/pipefast/package_inverse_catalogue.py` groups it into 48 ZIPs, and the reader accepts the expanded
+directories. Private storage: about 16 GB held, plus 23.3 GB isomers, plus this, leaves 50-60 GB of the 200 GB
+(less if the ZIPs compress, as the pilot did 2.6x).
+
+### Part C (2026-11-23)
+
+No third CSR kind and no new data. The frozen `chem._morgan_bits_chunk` records are `flatnonzero` of the bit
+vector, and the isomer store's fp.npy rows are `pack_morgan` of the same bits (part A gate). So a DB row's morgan2-2048
+record is its unpacked fp.npy row (`np.unpackbits`, `np.nonzero`). I checked this on 2,100 real rows of groups 3, 50
+and 88 against the frozen tree: equal.
+
+maint-catalogue 18c9acc1 (off kaggle, both src and kaggle/frozen_w1_updates):
+- With CASMI_INVERSE_CATALOGUE set, `morgan_cache().rows` misses (analogs.py, peaks.py, guided.py's fallback) are
+  planned by `catalogue.plan_morgan`: catalogue key index to DB row, then `db_to_row` to fp.npy row, unpacked.
+- Drawings off the catalogue and rows the store dropped (159 of the gate's 2.05M) are computed.
+- Everything is computed when the store at `guided.ISOMERS` is not the catalogue's database (meta.json's DB sha
+  against the manifest's).
+- A mirror's spans do not apply: the store is read whole, so the kernel should copy it locally (part A).
+- Tests: test_inverse_catalogue (morgan bound and unbound), test_cache, test_kaggle_writer and
+  test_kaggle_writer_frozen: 103 passed.

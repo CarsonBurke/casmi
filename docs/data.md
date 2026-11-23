@@ -382,14 +382,25 @@ call and reopens it in a fresh process with the same source and host ABI.
 [Library compiler-cache replay](../data/tmp/pipefast_20261120/library-restored-split.json)
 
 The inverse catalogue export stages at `data/kaggle/casmi-inverse-catalogue-v1`.
+Built 2026-11-23 (all 92 row groups, 105.8 GB, manifest sha256
+`d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4`), gated
+byte-equal to the frozen W1 featurisers on 344,472 rows
+(docs/experiments/2026-11-23_maint_kaggle-offline-catalogue.md).
 Its input is the 91,048,415-row released `structures.parquet` with SHA-256
 `a5ae36bc9e97b1330c4ce2033bacbef40f5d1c9670847147defe83042a18f16d`.
-`scripts/pipefast/build_inverse_catalogue.py` extends the registered shared
-count-fingerprint and legacy inverse graph caches for missing catalogue
-drawings. It exports their exact records in parquet row-group order, as
-uint16 fingerprint indices, uint8 fingerprint counts and graph bytes, and
-int64 offsets. One shared BLAKE2b-128 index maps exact SMILES to payload rows.
-During a resumable build, `.building` holds individually sealed shards.
+`scripts/pipefast/build_inverse_catalogue.py` reads the registered shared
+count-fingerprint and legacy inverse graph caches without extending them. It
+runs as three steps: `map` (one sorted merge of the database's SMILES hashes
+with each cache's key index), `shard` (one queue item a row group) and `seal`.
+It exports their exact records in parquet row-group order, as uint16
+fingerprint indices, uint8 fingerprint counts and graph bytes, and int64
+offsets. Drawings the caches lack are computed by the tree on PYTHONPATH (the
+frozen W1 overlay; the manifest records its featurisers' sha256). On
+2026-11-23 the caches held all 91,048,415 rows. One shared BLAKE2b-128 index
+maps exact SMILES to payload rows. Morgan r2/2048 records ship as no shard:
+with the catalogue mounted, the reader unpacks them from the isomer store
+(`kaggle/casmi-isomers-morgan2`) by database row. During a build, `.building`
+holds individually sealed shards.
 The complete manifest records the catalogue hash, format, RDKit version,
 shard sizes and SHA-256 receipts. A full bundle is provisionally 75–125 GB.
 
