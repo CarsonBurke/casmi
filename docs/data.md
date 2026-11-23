@@ -1947,14 +1947,22 @@ leases while staged parts continue to publish. Training takes available
 batches in native order and checkpoints at a staging boundary if the
 next part is still building. Expect about 37.6 GB for the full spool.
 Keep its receipts and remove the compressed payloads after the fit.
-[Builder](../scripts/bench/stage_inverse_batches.py) ·
-[CPU delivery profile](../scripts/bench/profile_inverse_loader.py)
+Only the code at git tag `inverse-staged-replay` (the last main commit
+with staged inverse batches) reads the spool: its builder
+(`scripts/bench/stage_inverse_batches.py`), CPU delivery profile
+(`scripts/bench/profile_inverse_loader.py`) and the lease replay
+`scripts/bench/refit_inverse_run.py verify-inputs`, which checks the
+signed guarded-w1-whole-source-v2 fit against it. On main that mode
+refuses and prints how to run it from a worktree of the tag
+(`git worktree add .worktrees/inverse-staged-replay inverse-staged-replay`).
+Main's trainer collates batches on the GPU, and a new fit proves its
+inputs in `<run>/inputs.jsonl` (`casmi.input_digest`) instead of a spool.
 
 The child `selection/` cache contains 83 native validation buffers
 for 2,544 spectra and 301,031 candidate rows, .314 GB compressed. A
 sealed configuration pins its manifest digest and binds the ordered
-candidate and batch plan to the training split. The continuation uses
-the same buffers at the late EMA checkpoints. Retain the manifest and
+candidate and batch plan to the training split. The continuation used
+the same buffers at the late EMA checkpoints (at the tag above). Retain the manifest and
 byte-parity receipt with the training-spool receipts when removing
 payloads. [Selection cache](../data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/selection/manifest.json)
 
