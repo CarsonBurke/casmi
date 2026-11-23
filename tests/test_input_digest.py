@@ -8,12 +8,16 @@ import json
 import numpy as np
 import pytest
 import torch
-from test_inverse import ToySpectra
-from test_inverse_lists import ToyMolecules, store  # noqa: F401 (store: the fixture)
+from inverse_toys import ToyMolecules, ToySpectra, fp_store
 
 from casmi.input_digest import FOLD, InputDigest, checksum, compare, fold, main, plan_key, read_records, words
 from casmi.inverse.data import InverseShape, MolBatch
 from casmi.spectra import MAX_CE_VALUES
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory):
+    return fp_store(tmp_path_factory.mktemp("fp"))
 
 
 def _buffers(n: int = 3, size: int = 4096, seed: int = 0) -> list[torch.Tensor]:
@@ -147,7 +151,7 @@ def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
         read_records(conflicting)
 
 
-def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(store):  # noqa: F811
+def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(store):
     """Two samplers of the same config and seed, collated on the host, give the same epoch records; another seed
     gives other plans and other bytes."""
     from casmi.inverse.collate import HostCollator

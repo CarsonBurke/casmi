@@ -11,10 +11,11 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from test_inverse import JOINT, SMILES, TOY, ToySpectra, plant_fragment_ions, slot_formulas
+from inverse_toys import SMILES, ToyMolecules, ToySpectra, fp_store
+from test_inverse import JOINT, TOY, plant_fragment_ions, slot_formulas
 
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, build_fp_store, collate_spectra
+from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.molgraph import GraphStore, encode
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
@@ -22,9 +23,7 @@ from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
 
 @pytest.fixture(scope="module")
 def store(tmp_path_factory) -> FingerprintStore:
-    out = tmp_path_factory.mktemp("fp")
-    build_fp_store(SMILES, out, workers=2, chunk=2)
-    return FingerprintStore.load(out)
+    return fp_store(tmp_path_factory.mktemp("fp"))
 
 
 @pytest.fixture(scope="module")
@@ -98,42 +97,6 @@ def test_list_loss_matches_brute_force():
     assert torch.allclose(stats[4], expect[2]) and torch.allclose(stats[5], expect[3])
     assert torch.allclose(loss, expect[0] + 0.5 * expect[1] + 0.25 * expect[2] + 0.1 * expect[3])
     assert torch.allclose(stats[6], torch.tensor(3.0))
-
-
-class ToyMolecules:
-    """A MoleculeData stand-in: structures 0..n-1 (formula m // 4, so four per formula; hash m), each with five
-    generated, three hard and six mined same-formula rows and a formula decoy pool, hashes unique per row."""
-
-    def __init__(self, n: int = 12, store: FingerprintStore | None = None):
-        self.n, self.store = n, store
-        self.formulas = [np.repeat(np.arange(n) // 4, 1)[:, None].astype(np.int16)] + [None] * 5
-        self.hashes = [np.arange(n), 1000 + np.arange(40 * n), np.zeros(0, np.int64), 2000 + np.arange(3 * n),
-                       3000 + np.arange(6 * n), 4000 + np.arange(5 * n)]
-        self.enabled_sources = frozenset(range(6))
-        self.ok = {k: np.ones(len(h), bool) for k, h in enumerate(self.hashes)}
-        self.ok[5][::5] = False  # every structure's first generated row is held out
-
-    @property
-    def formula(self):
-        return self.formulas[0]
-
-    def _per_source(self, table, src, rows):
-        return np.array([table[s][r] for s, r in zip(src.tolist(), rows.tolist(), strict=True)], np.int64)
-
-    def molecule_hashes(self, src, rows):
-        return self._per_source(self.hashes, src, rows)
-
-    def owned_rows(self, source, m, train=True, same_formula=False):
-        per = {3: 3, 4: 6, 5: 5}[source]
-        rows = np.arange(per * m, per * m + per)
-        return rows[self.ok[source][rows]] if train else rows
-
-    def hard_rows(self, m, train=True):
-        return self.owned_rows(3, m, train)
-
-    def decoy_rows(self, m, train=True):
-        f = m // 4
-        return np.arange(40 * 4 * f, 40 * 4 * f + 40)
 
 
 def test_list_batches_hold_group_structures_then_distinct_rivals():
