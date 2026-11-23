@@ -753,6 +753,17 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
         np.testing.assert_allclose(rb[k], ra[k], rtol=2e-2, atol=0.5, err_msg=k)
     np.testing.assert_allclose(gb, ga, rtol=2e-2, atol=2e-2)
     assert np.isnan(ra["s1_u"]).sum() == np.isnan(rb["s1_u"]).sum()
+    # `kg_reads` off (the default) skips the kg pass alone: the same shapes and graphs read S1 bit for bit, and no
+    # S2, memo or probe field is returned (rather than one left stale).
+    c = otrain.QueryReader(dataclasses.replace(cfg, read_layout="query", kg_reads=False), inp.g, inp.hits, run.device,
+                           inp.raw_peaks)
+    assert c.shapes == b.shapes
+    c.graphs(run.net, run.pool)
+    rc, gc = c(full=True)
+    rb_again = b(full=True)[0]  # `rb` was masked above
+    assert gc is None and not any(k.startswith(("s2", "memo")) for k in rc)
+    for k in rc.keys() - {"seconds"}:
+        np.testing.assert_array_equal(rc[k], rb_again[k], err_msg=k)
 
 
 @pytest.mark.gpu
