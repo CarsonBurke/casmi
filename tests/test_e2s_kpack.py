@@ -641,7 +641,7 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
-@pytest.mark.parametrize("gather", [{}, {"block": 1, "threads": 3}, {"block": 600, "workers": 2}])
+@pytest.mark.parametrize("gather", [{}, {"block": 1, "threads": 3}, {"block": 600}])
 def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather):
     """Packing some records then appending the rest (out of source order, one twice), in place, gives the store
     packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also a

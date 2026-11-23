@@ -120,6 +120,11 @@ problem, not a style problem.
   them, since an over-declaration idles the card and an under-declaration spends room promised to other jobs. Never
   start work outside these two queues to get round a wait. The wait is the host telling you the work is too big or
   too many; make the job leaner.
+- mlqd holds every start on the host while any job thrashes at its own memory cap, so one under-declared job idles
+  the card for everyone. The `casmi-capwatch` service (`scripts/host/capwatch`) therefore cancels a casmi job whose
+  anon fills its `--memory` cap under memory-full pressure of 50% or more for 60 s, and logs the cap to declare next to
+  `~/.local/state/casmi/capwatch.jsonl`. A job cancelled this way is too fat for its declaration: make it leaner, or
+  redeclare from its measured peak.
 - The card's idle capacity is a cost too. Per-job efficiency let the 5090 sit at 60 W while 28 jobs waited behind one
   exclusive benchmark compiling cold (2026-11-21). `scripts/host/gpulog report` (service `casmi-gpulog`) shows power,
   util and memory by running-job set, and the share of time the card idled while work was queued. Every GPU entry

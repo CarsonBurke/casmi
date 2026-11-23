@@ -76,8 +76,9 @@ run only:
         --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390
 
 `--runtime SLUG` stages the torch the project locks (uv.lock: torch and its closure on the Kaggle image, its CUDA 13
-libraries and triton included) as wheels under `casmi-torch.json`. The writer kernel installs them over the image's
-torch when attached, so serving runs the torch dev measured; scripts/kaggle/preflight.py fails a bundle that would not:
+libraries and triton included), installed into one site directory and tarred, under `casmi-torch.json`. The writer
+kernel unpacks it ahead of the image's torch when attached, so serving runs the torch dev measured;
+scripts/kaggle/preflight.py fails a bundle that would not:
 
     uv run python kaggle/build_assets.py --runtime casmi-torch
 """
@@ -943,10 +944,29 @@ def stage_token_probe(slug: str, domain: str, data_root: Path | None = None, omn
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
+FALLBACK_MARKER = "casmi-fallback-marker.json"  # kaggle/writer/casmi_w1_writer.py's MARKER
+
+
+def stage_fallback_marker(slug: str, data_root: Path | None = None) -> None:
+    """Stage fallback-marker dataset `slug`: `casmi-fallback-marker.json`, which a probe attaches beside an unchanged
+    release so the score names the first stage that raised on the hidden set (`casmi_w1_writer.MARK`: that stage's
+    share of molecules answered with the fallback). Never attached to a release meant to place: without it the kernel
+    falls back silently and drops nothing."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("fallback-marker slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / FALLBACK_MARKER, {"marker": True})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
 # The Kaggle image a release serves on (kaggle/writer/kernel-metadata.json's): CPython 3.12 on x86_64, glibc 2.35, and
 # a CUDA 13.0 driver (580.178, read by a T4 run on it, 2026-11-22: ABLATIONS "e2e 22746").
 RUNTIME = "casmi-torch.json"
 RUNTIME_ROOT = "torch"
+# Not an archive extension: Kaggle expands archives it recognises on upload, and the kernel streams this one itself.
+RUNTIME_SITE = "torch-site.bin"
 RUNTIME_MARKERS = {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
                    "python_version": "3.12", "python_full_version": "3.12.13", "implementation_name": "cpython",
                    "platform_python_implementation": "CPython"}
@@ -992,35 +1012,51 @@ def runtime_wheel(package: dict) -> dict:
     return min(scored, key=lambda s: s[0])[1]
 
 
+def fetch_wheel(wheel: dict, cache: Path) -> Path:
+    """A locked wheel (`runtime_wheel`) in `cache`, downloaded once and checked against uv.lock's sha256."""
+    file = unquote(wheel["url"].rsplit("/", 1)[-1])
+    target, (algorithm, digest) = cache / file, wheel["hash"].split(":", 1)
+    if algorithm != "sha256":
+        raise ValueError(f"{file}: the lock's hash is {algorithm}, not sha256")
+    if not (target.is_file() and file_digest(target)["sha256"] == digest):
+        cache.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{file}.{uuid.uuid4().hex}")
+        with urlopen(wheel["url"]) as response, partial.open("wb") as stream:
+            shutil.copyfileobj(response, stream, 1 << 24)
+        partial.replace(target)
+        if file_digest(target)["sha256"] != digest:
+            raise ValueError(f"{file} does not match uv.lock's {digest}")
+    return target
+
+
 def stage_runtime(slug: str, data_root: Path | None = None) -> None:
-    """Stage the torch runtime dataset `slug`: every wheel of torch's closure as uv.lock pins it for the image (its
-    CUDA 13 libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than
-    the image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746"). The kernel installs
-    them over the image's after the assets' wheels; `RUNTIME` names each with its version."""
+    """Stage the torch runtime dataset `slug`: torch's closure as uv.lock pins it for the image (its CUDA 13
+    libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than the
+    image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746").
+
+    The wheels are installed here, once, into one site directory with its bytecode compiled for the image's Python,
+    and shipped as a plain tar (`RUNTIME_SITE`) that the kernel unpacks and puts first on the path: pip-installing
+    the wheels on Kaggle took 223 s of v7's run, unpacking the tar about 7 s locally against pip's 68.
+    `RUNTIME` names each package with its version. The wheels are kept under data/cache/kaggle-wheels."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("runtime slug must be a single dataset name other than assets")
-    out = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    data = ROOT / "data" if data_root is None else data_root
+    out = data / "kaggle" / slug
     closure = runtime_closure()
-    wheels = {name: runtime_wheel(package) for name, package in closure.items()}
+    wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
 
     def build(staging: Path) -> None:
-        (staging / "wheels").mkdir()
-        for wheel in (wheels[name] for name in sorted(wheels)):
-            file = unquote(wheel["url"].rsplit("/", 1)[-1])
-            target, algorithm, digest = staging / "wheels" / file, *wheel["hash"].split(":", 1)
-            if algorithm != "sha256":
-                raise ValueError(f"{file}: the lock's hash is {algorithm}, not sha256")
-            previous = out / "wheels" / file  # the staged release's copy, already checked against the same pin
-            if previous.is_file() and file_digest(previous)["sha256"] == digest:
-                snapshot(previous, target)
-            else:
-                with urlopen(wheel["url"]) as response, target.open("wb") as stream:
-                    shutil.copyfileobj(response, stream, 1 << 24)
-            if file_digest(target)["sha256"] != digest:
-                raise ValueError(f"{file} does not match uv.lock's {digest}")
+        with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
+            site = Path(tmp) / "site"
+            subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
+                            "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
+                            *map(str, wheels)], check=True)
+            # Modes kept (triton's ptxas is executable) and mtimes (each .pyc is checked against its source's).
+            subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
+                            "-cf", str(staging / RUNTIME_SITE), "."], check=True)
         _write_json(staging / RUNTIME, {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
                                         "packages": {n: closure[n]["version"] for n in sorted(closure)},
-                                        "wheels": sorted(p.name for p in (staging / "wheels").glob("*.whl"))})
+                                        "site": RUNTIME_SITE})
         _write_json(staging / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -1079,6 +1115,8 @@ def main() -> None:
     ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
     ap.add_argument("--omni-domain", choices=DOMAINS, help="token probe (with --full-stack): the domain omni reads them as")
     ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
+    ap.add_argument("--fallback-marker", metavar="SLUG",
+                    help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
@@ -1110,8 +1148,14 @@ def main() -> None:
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
-                                           or args.runtime or args.token_probe):
-        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --qualification or --runtime")
+                                           or args.runtime or args.token_probe or args.fallback_marker):
+        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --fallback-marker, "
+                 "--qualification or --runtime")
+    if args.fallback_marker:
+        if args.writer or args.overlay or args.probe_release or args.token_probe or args.qualification or args.runtime:
+            ap.error("a fallback-marker dataset is staged on its own")
+        stage_fallback_marker(args.fallback_marker, data_root=args.data_root)
+        return
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:
             ap.error("a runtime dataset is staged on its own")
