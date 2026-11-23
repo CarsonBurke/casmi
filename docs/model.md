@@ -310,6 +310,13 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
   .266 of the most; a .6 filter would drop ~27% of NP-like (M,
   x:2026-11-21_omni-scale_spectrum-quality-is-not-chemistry-neutral-on-m1-s).
 - omni cannot rank isomers on 2-7 peak spectra (M, x:2026-11-21_omni2_scores-within-1e-5-rank-as-a-tie-in-every-evaluation).
+- 2026-11-22: what the models ingest. omni (`FWD_V2_PACKING` max_peaks 128), f844f216 and S1-P (`spectrum_peaks`
+  128) each read a spectrum's top 128 peaks by intensity with no floor; the inverse cross head reads the top 64. On
+  W1, .43 of spectra exceed 128 peaks (.65 of the inseparable bags'), and the caps cut .68 of the weak peaks (< 1% of
+  base) by count at 128 and .86 at 64 (W1 inseparable .71 / .89, ceiling np .68 / .87). The peaks past the cap carry
+  nothing measurable for isomer discrimination: a fragment learner capped at 128 is no worse (+.046 on W1 ≥ .6). The
+  weak peaks inside the cap do carry it: the inverse with all peaks beats strong only (the top 5) by +.056
+  [+.004, +.109] on W1 ≥ .6 (M, x:2026-11-22_omnirow_isomer-discriminator).
 
 **Implications (I).** Density is confounded with source: dense = Enveda = e180 chemistry in training. Augmenting
 by flooring spectra does not address the board (which is dense); the board needs dense spectra of NP/pub chemistry,
@@ -554,6 +561,12 @@ on NP once the prior is accounted for.
   formula-consistent than chance at 10 ppm (+.05 W1 np, −.02 np500). At 3 ppm (exploratory) it is +.26, about 10% of
   a miss's intensity (M, x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from).
 
+- 2026-11-22: on W1's "inseparable" near-isomer pairs (entropy margin ≤ .10, 76 after dropping inverse-trained
+  truths) no reference-free read beats omni's .618. A fragment-explanation LightGBM reads .574, the zero-shot inverse
+  .618 (paired vs omni .000 [−.145, +.145]), and their fixed sum .684 [.579, .789] (+.066 [−.079, +.211]). The
+  margin is shown neither a bound nor an artifact at these pair counts. On the 12 inseparable pairs at Tanimoto ≥ .8,
+  omni wins .25 and the inverse .75 (reported, not decided) (M, x:2026-11-22_omnirow_isomer-discriminator).
+
 **Implications.** NP evidence must come from in-regime training (dense NP spectra, served-composition negatives),
 not from more forward capacity. The npft line's stop rule is +.02 (R, HO/inbox/npchem.md).
 
@@ -575,6 +588,14 @@ largely the token and the prior.
   x:2026-10-25_legacy_october25-stage-2-failures-follow-truth-novelty-through-the).
 - Checkpoint selection on `scale*cos + 1.0*cross` drifts with log_scale; last.pt beats best.pt by +.012 on the bi
   channel (R, HO/inbox/inverse.md:10).
+
+- 2026-11-22: f844f216 does not fuse a bag. Its whole-bag score (`casmi.inverse.score`, joint_mean) is the mean of
+  its single-spectrum scores (largest gap .028, r = 1.000 over 307 multi-spectrum bags), and on W1's near isomers
+  every pair wins identically either way. High-CE spectra alone lose .040 [.012, .075] against the bag; low-CE alone
+  hold it (+.005). (I) A bag model should learn per-spectrum weights rather than average (M, x:2026-11-22_omnirow_isomer-discriminator).
+- 2026-11-22: spectrum information (right − permuted spectra, `casmi.eval.spectrum_info`) on 500 novel np-series NPs,
+  db isomer pool: omni kin2 2.92 nats median, f844f216 1.30 (paired −1.1). The inverse's rank skill there is mostly
+  chemistry prior (M, x:2026-11-22_omnirow_verifier-information).
 
 **Implications.** inverse5's token-free retrain is the main NP-evidence bet on the inverse side (section 4).
 
