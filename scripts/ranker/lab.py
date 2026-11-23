@@ -696,7 +696,7 @@ ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v
 # LightGBM only, so on the CPU. All to the release rung (300), which keeps a CPU fit (five folds on four threads) under
 # the lead's 30 minutes.
 ARMS |= {f"e-m1-{k}": Arm(folds="family", rounds=300, wscale="mean1", pools=E180, **TIER2[k])
-         for k in ("a.5", "a0", "kmrr", "kndcg")}
+         for k in ("a.5", "a0", "kmrr", "kndcg", "kndcg-rows")}
 ARMS |= {"e-m1-anagate-r300": replace(ARMS["e-m1-anagate"], rounds=300)}  # x-m1-anagate's CPU confirmation, in 30 min
 # The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
 # membership, with dropping them as the control.
