@@ -9,19 +9,21 @@
 #
 # Usage: local_e2e.sh SCRATCH TEST_DIR OVERLAY_DIR [DATASET_DIR ...]
 #   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
-#   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
+#   further datasets default to the release kernel's: data/kaggle's assets, casmi-writer-c2-slotfill-safe and casmi-torch.
 #   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV,
 #   CPUS (the kernel's CPU set for taskset, default the last 4 this shell may use: Kaggle's 4 vCPUs),
 #   DUMP (1: the stage-2 dump for e2e_rank_parity.py, installed for the run and removed after),
 #   WARM (1: keep the previous run's molecule caches, tree/data/cache, and its inductor and Triton caches. The tiered
-#   check's tier (b) runs warm. Kaggle's run is cold, so its timing and any cold-cache path are tier (c)'s, a cold run).
+#   check's tier (b) runs warm. Kaggle's run is cold, so its timing and any cold-cache path are tier (c)'s, a cold run),
+#   STRESS_SET (the stress set TEST_DIR is, for its receipt), NO_RECEIPT (1: write none). KAGGLE_IS_COMPETITION_RERUN
+#   and CASMI_FAULT pass through to the kernel (stress_e2e.sh's fault runs).
 set -euo pipefail
 D=$(realpath -m "$1"); TEST=$(realpath "$2"); OVERLAY=$(realpath "$3"); shift 3
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 R=/home/marvin/Documents/repositories/casmi
 K=$R/data/kaggle
 DATASETS=("$OVERLAY" "${@:-}")
-[ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill" "$K/casmi-t4-qualification")
+[ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill-safe" "$K/casmi-torch")
 KERNEL=${KERNEL:-$HERE/kaggle/writer/casmi_w1_writer.py}
 # gpuscope's systemd-run --user needs the user bus, which a queued job's environment may lack.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -48,12 +50,13 @@ ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
 # Every mount, the competition's included, is read-only for the run: a write into one fails on Kaggle, and locally
 # it would corrupt the staged copy.
-# The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch,
+# The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch
+# (or the .pth that puts an unpacked runtime first on the path),
 # into it. The next kaggle_env.sh call would sync it back anyway; whoever reads the venv before then should not see them.
 SITE_PACKAGES=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 restore() {
   for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done
-  rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth"
+  rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth" "$SITE_PACKAGES/casmi-runtime.pth"
   "$HERE/scripts/kaggle/kaggle_env.sh" "$VENV" >/dev/null
 }
 trap restore EXIT
@@ -77,3 +80,7 @@ CPUS=${CPUS:-$("$R/.venv/bin/python" -c 'import os; print(",".join(map(str, sort
   taskset -c "$CPUS" env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
   TORCHINDUCTOR_CACHE_DIR="$D/inductor" TRITON_CACHE_DIR="$D/triton" PATH="$(dirname "$PY"):/usr/bin:/bin" \
   HOME="$HOME" "$PY" "$D/kernel.py"
+# The kernel exited 0: record that this exact bundle passed (`bundle_receipt.py`), which `push_arm.sh` requires;
+# a stress set's pass as its stress receipt (STRESS_SET). NO_RECEIPT=1: none (stress_e2e.sh's fault runs, whose
+# marker dataset is no bundle's).
+[ "${NO_RECEIPT:-0}" = 1 ] || "$R/.venv/bin/python" "$HERE/scripts/kaggle/bundle_receipt.py" write "$D"
