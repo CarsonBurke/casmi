@@ -2,11 +2,11 @@
 date: 2026-11-23
 line: inverse2
 arm: score-fast-pinned-ring
-status: running
-result: unknown
+status: completed
+result: at cpu4 the dynamic part queue's loop is 32.8 s against the static deal's 37.3 s and main's 57.4 s (after-init 38.2 / 45.2 / 57.5 s); outputs bitwise equal dynamic vs static; main-process CPU 18 against 82 s; still read-bound (kernels 6.9 s of the loop)
 topics: speed, inverse, compute-infra
 brief: make-fast X3 (data/tmp/lead/makefast/TARGETS.md): pinned H2D and one upload ring in casmi.inverse.score; inverse2 via scorefast/scorefast2
-code: branch inverse-score-fast (parts in BatchRing workers, BatchRing.uploads, captured calls on cuda_graph); branch inverse-score-dynamic (dynamic part claims)
+code: branch inverse-score-fast (parts in BatchRing workers, BatchRing.uploads, captured calls on cuda_graph); branch inverse-score-dynamic (dynamic part claims; the static deal deleted after this measurement, 79203501)
 scratch: data/tmp/inverse2_20261121/scorefast/ (PLAN.md: profile, design, predictions, measurements)
 ---
 
@@ -53,7 +53,7 @@ a per-slot turn counter keeps slot reuse in order; the consumer takes parts in o
 who filled what. CPU tests: ring items identical dynamic vs static; `score_joint` bitwise equal dynamic vs static vs
 one worker with a slow first part that the dynamic workers overtake.
 
-Job (abd.sh, mlq 23831, one GPU job at --cpus 4 (the host's new cap; 4 ring workers), --memory-max 6G = 1.25 x
+Job (abd.sh, mlq 23831, which failed in its second arm on a missing data link and was rerun as 23950 at dynamic c35d2269; one GPU job at --cpus 4 (the host's new cap; 4 ring workers), --memory-max 6G = 1.25 x
 the measured 4.45 GB anon peak of the whole scope, workers included, so page cache has ~1.5 GB): before (main's
 scorer, snapshot 4726de054037), static (--static-ring), dynamic, palindrome B S D D S B, default path, then capture
 once each for S and D. Code: inverse-score-dynamic f6b3daa0 (windowed planning included; this slice is one window).
@@ -71,3 +71,45 @@ Reference from the cpu4/6G A/B (mlq 23587): before-again loop 35.3 s, static aft
 - Job: anon peak <= 4.6 GB; VRAM reserved <= 9.9 GiB; ~8 x 170 s ~ 23 min of lease (limit 30m). Its analytic
   minimum on the GPU is the kernels: ~8.3 s x (3 passes profiled, 2 not) x 8 runs ~ 150 GPU-s; the rest is setup,
   compile and collation at this grant, which is what the job measures.
+
+### Results [M] (mlq 23950, 988 s, cpu4, 6G; scratch abd-cpu4b/)
+The host's I/O was contended throughout. Init, which reads the store, ran 5-54 s across arms, and the job was reclaimed at
+MemoryHigh 1.9M times: page cache had about 2.5 GB beside the 3.4 GB anon. The comparison is fair (palindrome order) but
+noisy. Read the after-init times and the loops, and expect n = 2 per arm.
+
+| arm | wall | init | plan | loop | after init | main CPU | children CPU | consumer waited |
+|---|---|---|---|---|---|---|---|---|
+| B-1 / B-2 (main) | 57.1 / 95.8 | 5.9 / 32.1 | in loop | 51.1 / 63.7 | 51.2 / 63.7 | 78.3 / 86.5 | 0 | |
+| S-1 / S-2 (static) | 68.6 / 63.8 | 34.4 / 7.7 | 4.1 / 11.6 | 30.1 / 44.4 | 34.2 / 56.1 | 15.3 / 18.0 | 40.8 / 48.1 | 24.6 / 38.0 |
+| D-1 / D-2 (dynamic) | 42.4 / 57.9 | 5.0 / 18.9 | 4.9 / 5.9 | 32.5 / 33.0 | 37.4 / 39.0 | 17.3 / 18.5 | 41.6 / 41.8 | 26.2 / 26.9 |
+| Sc / Dc (capture) | 51.4 / 109.2 | 6.6 / 53.7 | 6.3 / 12.1 | 38.4 / 43.3 | 44.8 / 55.5 | 20.3 / 20.9 | 49.7 / 45.0 | 32.0 / 37.1 |
+
+Against the predictions:
+- Loop (default): before 57.4 (predicted 40 ± 12; a miss high, and B's loop includes its planning). Static 37.3
+  (42 ± 10). Dynamic 32.8 (30 ± 10). Dynamic over static 0.88 (predicted 0.72 [0.5, 0.95]: inside, near the top).
+  Dynamic's two runs agree within 0.5 s, static's differ by 14 s. One slow fill holds up one worker, not every part
+  dealt to it. Capture, one run each: Dc 43.3 against Sc 38.4, the reverse, but Dc ran under the job's worst
+  contention (init 53.7 s).
+- Wall: before 76.5 (55 ± 20, inside). Static 66.2 (60 ± 15). Dynamic 50.2 (48 ± 15).
+- Main-process CPU: before 82 (65-150). Static 16.7 and dynamic 17.9 (18-28; a little lower). Children CPU:
+  dynamic 41.7 against static 44.5 (within 10 %, as predicted).
+- H2D: before 0.30 s pageable (predicted ~0.2). After 0.188 s pinned, 195 copies on the copy stream (0.19).
+- GPU busy, profiled pass over its whole wall: before 0.120 (0.10-0.15). Static 0.136 (0.09-0.13). Dynamic 0.098
+  (0.12-0.20: a miss). D-1's profiled pass had a 24 s init, and busy over the loop alone is ~0.21. Kernels:
+  before 9.86 s, after 6.87 s. Main's cross-head change (972a9107, last block on the condition token) is in the
+  after snapshot and not in B's, so the drop is not this branch's alone.
+- Timeline: summed slot (turn) wait, dynamic 32.7 against static 41.6 s (lower, as predicted). Fill wall summed
+  over parts, 96.6 against 105.7 s (about equal, as predicted).
+- Outputs: S and D are bitwise equal in every column in both modes (S-1 = D-1, S-2 = D-2, Sc = Dc). D is
+  repeatable bitwise. B vs D: inv_mean max 9.5e-6 and inv_max 0, inside B's own run-to-run drift (B-1 vs B-2
+  1.3e-5). xe and joint differ by up to 1.5e-2 because B predates main's cross-head change (above). The scorer's
+  own bitwise parity is the earlier result (mlq 23588/23589, same main). Default vs capture differs at bf16 level
+  (max 0.04-0.08), as in the before path (PLAN.md §1).
+- Job: anon peak 3.4 GB (predicted ≤ 4.6). VRAM reserved 9.89 GiB peak (B's), 7.89 after, 9.55 capture
+  (≤ 9.9). gpuscope charged 10.5 GiB of the 10.5 declared. 988 s of lease (predicted ~23 min). CPU 914 s.
+
+What it says: the parts queue removes head-of-line blocking, and it is the default now (the static deal is
+deleted). The loop is still read-bound at cpu4. The consumer waited 26 s of a 33 s loop. The workers spent 41.7
+CPU-s over 96.6 s of fill wall, about 43 % busy, the rest waiting on reads. The analytic floor is about max(kernels
+6.9 s, fill CPU / 4 workers 10.4 s) ~ 10 s. The remaining lever is the reads (tower parts' fingerprint and graph
+gathers), not the scheduler.

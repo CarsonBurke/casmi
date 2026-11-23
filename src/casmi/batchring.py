@@ -8,10 +8,16 @@ shared memory, and the main process copies it again into pinned memory for the t
 Here every batch is written in place into one of `slots` buffers allocated once: no allocation, no copy, and a
 host footprint of `slots * nbytes`, whatever the queue depth.
 
-Batch j goes to slot j mod `slots`, written by worker j mod `workers`; with `slots` a multiple of `workers` each slot
-has one writer, and its semaphores order that writer after the consumer has released the batch `slots` before (no
-slot is ever claimed out of turn, so no worker can hold one another needs). The consumer releases batch j once the device work it queued on j has run, observed one batch
-late (when it asks for j + 2), so the wait never drains the device queue.
+Workers claim batches in order from a shared counter, whichever worker is free next, so one slow batch holds up one
+worker, not every batch dealt to it. Batch j goes to slot j mod `slots` once its turn there comes: the consumer has
+released batch j - `slots`. Claims are in order and a claimed batch waits for nothing but its own turn, so the
+earliest batch not yet yielded is always being filled or about to be (no deadlock), and no two batches ever
+share a slot at once. The consumer takes batches in order, so the output order (and the items) do not depend on
+which worker filled what. The consumer releases batch j once the device work it queued on j has run, observed one
+batch late (when it asks for j + 2), so the wait never drains the device queue.
+
+Each run records a timeline per batch (`timeline`): who filled it, when it was claimed, got its slot, was filled
+and was taken, and the fill's CPU seconds.
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ from __future__ import annotations
 import gc
 import mmap
 import multiprocessing as mp
+import os
 import threading
 import time
 import traceback
@@ -29,6 +36,9 @@ import torch
 
 ALIGN = 4096  # each slot starts on a page
 ERROR_CHARS = 8192  # of a failed worker's traceback: well within a pipe's buffer
+# A batch's timeline (`BatchRing.timeline`): the filling worker's pid; perf_counter seconds (one clock across the
+# processes) at its claim, at its slot's turn, when filled and when the consumer had it; its fill's CPU seconds.
+TIMELINE = ("pid", "claimed", "slot", "filled", "taken", "fill_cpu")
 # Rings started on several threads at once (the kaggle overlay scores one pool part per GPU on a thread each) fork
 # one at a time: filelock (>= 4) refuses an os.fork while another thread's fork is in progress, and gc.freeze and
 # gc.unfreeze are process-wide, so one thread's unfreeze would let another's children copy the parent's pages.
@@ -39,8 +49,10 @@ class BatchRing:
     """Items 0..n-1, item j `sizes[j]` bytes, each written by `fill(j, buf)` into a zeroed uint8 view `buf` of
     exactly that size, in a worker process; iterating yields (j, buf as a tensor) in order. The buffer is valid until
     the next item is asked for after this one's successor (one item of grace, for device work still queued on it).
-    `ahead(j)`, if given, runs in item j's worker before item j - `workers` is filled (its previous item): start
-    reading item j's inputs into the page cache. With `device` a CUDA device the slots are page-locked, so a
+    Workers take the next unclaimed item as they come free. `ahead(j)`, if
+    given, starts reading item j's inputs into the page cache (it must not block: it runs under the claim lock): it
+    runs for item j + `workers` as item j is claimed (and for each of the first `workers` items as it is), so
+    always before item j is claimed, and the read runs while about `workers` items before j are filled. With `device` a CUDA device the slots are page-locked, so a
     `non_blocking` copy from a yielded buffer is a direct transfer, and a slot is reused only after the work queued
     on the current stream at the time of the next request has finished.
 
@@ -54,27 +66,49 @@ class BatchRing:
         self.sizes = np.asarray(sizes, np.int64)
         self.fill, self.ahead, self.workers, self.device = fill, ahead, workers, device
         self.slots = 2 * workers if slots is None else slots
-        if self.slots < 2 or self.slots % workers:
-            # A multiple: slot s then only ever holds worker s mod `workers`'s items, which it fills in order, so no
-            # item takes a slot ahead of the one before it there.
-            raise ValueError(f"a batch ring needs at least two slots (the one held and the next), a multiple of its "
-                             f"{workers} workers: not {self.slots}")
+        if self.slots < 2:
+            raise ValueError(f"a batch ring needs at least two slots (the one held and the next), not {self.slots}")
         self.stride = -(-int(self.sizes.max(initial=1)) // ALIGN) * ALIGN
         self.waited = 0.0  # seconds the consumer has waited for items: the workers' shortfall
+        self._timeline = np.zeros((0, len(TIMELINE)))
 
-    def _work(self, w: int, pool: np.ndarray, free, ready, errors) -> None:
+    def timeline(self) -> dict[str, np.ndarray]:
+        """The last run's timeline (`TIMELINE`), one entry per item: zeros where an item was not reached."""
+        return {k: self._timeline[:, i].copy() for i, k in enumerate(TIMELINE)}
+
+    def _claims(self, w: int, counter) -> Iterator[int]:
+        """The items worker w claims, each with its read-ahead started (`ahead`) under the claim's lock, so item j's
+        read-ahead (started with item j - workers's claim) always precedes j's own claim."""
+        n = len(self.sizes)
+        while True:
+            with counter.get_lock():
+                j = counter.value
+                counter.value = j + 1
+                if j < n:
+                    self._ahead(j)
+            if j >= n:
+                return
+            yield j
+
+    def _ahead(self, j: int) -> None:
+        if self.ahead is not None:
+            if j < self.workers:
+                self.ahead(j)
+            if j + self.workers < len(self.sizes):
+                self.ahead(j + self.workers)
+
+    def _work(self, w: int, pool: np.ndarray, turn, cond, ready, counter, times: np.ndarray, errors) -> None:
         try:
-            n = len(self.sizes)
-            if self.ahead is not None and w < n:
-                self.ahead(w)
-            for j in range(w, n, self.workers):
-                if self.ahead is not None and j + self.workers < n:
-                    self.ahead(j + self.workers)
-                s = j % self.slots
-                free[s].acquire()
+            for j in self._claims(w, counter):
+                times[j, 0], times[j, 1] = os.getpid(), time.perf_counter()
+                s, k = j % self.slots, j // self.slots
+                with cond:
+                    cond.wait_for(lambda s=s, k=k: turn[s] == k)
+                times[j, 2], cpu = time.perf_counter(), time.process_time()
                 buf = pool[s, : self.sizes[j]]
                 buf.fill(0)
                 self.fill(j, buf)
+                times[j, 3], times[j, 5] = time.perf_counter(), time.process_time() - cpu
                 ready[s].release()
         except BaseException:
             # The tail of the traceback, so the message never outgrows the pipe the consumer drains it from.
@@ -140,11 +174,36 @@ class BatchRing:
         ctx = mp.get_context("fork")
         region = mmap.mmap(-1, self.slots * self.stride)  # anonymous and shared: the forked workers write into it
         pool = np.frombuffer(region, np.uint8).reshape(self.slots, self.stride)
-        free = [ctx.Semaphore(1) for _ in range(self.slots)]
+        # Slot s's turn: the generation (j // slots) of the item that may fill it next, advanced by its release.
+        turn = ctx.RawArray("q", self.slots)
+        cond = ctx.Condition()
         ready = [ctx.Semaphore(0) for _ in range(self.slots)]
+        counter = ctx.Value("q", 0)
+        stamps = mmap.mmap(-1, max(n * len(TIMELINE) * 8, 1))  # shared, as the slots: the workers stamp their items
+        times = self._timeline = np.frombuffer(stamps, np.float64, n * len(TIMELINE)).reshape(n, len(TIMELINE))
         errors = ctx.SimpleQueue()
-        procs = [ctx.Process(target=self._work, args=(w, pool, free, ready, errors), daemon=True)
-                 for w in range(min(self.workers, n))]
+        procs = [ctx.Process(target=self._work, args=(w, pool, turn, cond, ready, counter, times, errors),
+                             daemon=True) for w in range(min(self.workers, n))]
+
+        def failed() -> None:
+            if not errors.empty():  # read while the worker may still be writing it
+                raise RuntimeError(f"a batch ring worker failed: {errors.get()}")
+            if dead := [p for p in procs if p.exitcode not in (None, 0)]:
+                raise RuntimeError(f"a batch ring worker failed: exit code {dead[0].exitcode}")
+
+        def release(j: int, event: torch.cuda.Event | None) -> None:
+            """Item j's slot to the item `slots` after it, once `event` (the device work on it) has run. The turn's
+            lock is waited for as items are: a worker killed while it held the lock (the OOM killer) fails the ring."""
+            if event is not None:
+                event.synchronize()
+            while not cond.acquire(timeout=1.0):
+                failed()
+            try:
+                turn[j % self.slots] = j // self.slots + 1
+                cond.notify_all()
+            finally:
+                cond.release()
+
         cuda, pinned = self.device.type == "cuda", False
         tensor = torch.from_numpy(pool)
         pending: list[tuple[int, torch.cuda.Event | None]] = []  # yielded items not yet released, oldest first
@@ -167,21 +226,19 @@ class BatchRing:
                 if pending:  # the previous item's device work is queued by now
                     pending[-1] = (pending[-1][0], record(self.device, stream) if cuda else None)
                 while len(pending) > 1:
-                    release(*pending.pop(0), free, self.slots)
+                    release(*pending.pop(0))
                 s = j % self.slots
                 t = time.perf_counter()
                 while not ready[s].acquire(timeout=1.0):
-                    if not errors.empty():  # read while the worker may still be writing it
-                        raise RuntimeError(f"a batch ring worker failed: {errors.get()}")
-                    if dead := [p for p in procs if p.exitcode not in (None, 0)]:
-                        raise RuntimeError(f"a batch ring worker failed: exit code {dead[0].exitcode}")
-                self.waited += time.perf_counter() - t
+                    failed()
+                times[j, 4] = time.perf_counter()
+                self.waited += times[j, 4] - t
                 yield j, tensor[s, : self.sizes[j]]
                 pending.append((j, None))
             if pending:
                 pending[-1] = (pending[-1][0], record(self.device, stream) if cuda else None)
             for item in pending:
-                release(*item, free, self.slots)
+                release(*item)
             for p in procs:
                 p.join()
         finally:
@@ -210,13 +267,6 @@ def record(device: torch.device, stream: torch.cuda.Stream | None = None) -> tor
     event = torch.cuda.Event()
     event.record(torch.cuda.current_stream(device) if stream is None else stream)
     return event
-
-
-def release(j: int, event: torch.cuda.Event | None, free: list, slots: int) -> None:
-    if event is not None:
-        event.synchronize()
-    free[j % slots].release()
-
 
 def check(status, call: str) -> None:
     if int(status) != 0:

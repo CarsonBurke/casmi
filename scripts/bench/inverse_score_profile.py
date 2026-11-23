@@ -57,6 +57,25 @@ def device_times(prof) -> dict:
             "busy_seconds": union(spans)}
 
 
+def timeline(blocks, start: float, path: Path) -> dict:
+    """The measured pass's parts (`JointBlocks.timeline`, seconds from the pass's start) to `path`, and a summary:
+    per part, the claim-to-slot wait (a worker waiting for its slot's turn: the consumer behind), the fill's wall
+    and CPU (wall well past CPU: reads), and the filled-to-taken wait (a filled part behind an earlier one)."""
+    t = blocks.timeline
+    table = pl.DataFrame({"block": [p.block for p in blocks.parts], "kind": [p.kind for p in blocks.parts],
+                          "lo": [p.lo for p in blocks.parts], "hi": [p.hi for p in blocks.parts],
+                          "pid": t["pid"].astype("int64"), "fill_cpu": t["fill_cpu"],
+                          **{k: t[k] - start for k in ("claimed", "slot", "filled", "taken")}})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table.write_parquet(path)
+    fill = t["filled"] - t["slot"]
+    return {"n": table.height, "workers": int(table["pid"].n_unique()), "fill_wall_seconds": float(fill.sum()),
+            "fill_cpu_seconds": float(t["fill_cpu"].sum()), "slot_wait_seconds": float((t["slot"] - t["claimed"]).sum()),
+            "ready_wait_seconds": float((t["taken"] - t["filled"]).sum()), "consumer_waited_seconds": blocks.waited,
+            "first_taken_seconds": float(t["taken"].min() - start), "last_taken_seconds": float(t["taken"].max() - start),
+            "fill_wall_by_kind": {int(k): float(fill[(table["kind"] == k).to_numpy()].sum()) for k in table["kind"].unique()}}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, required=True)
@@ -111,6 +130,10 @@ def main() -> None:
     elif hasattr(score.JointBlocks, "plan"):
         timed(score.JointBlocks, "plan", "blocks_plan_seconds")
     timed(score, "encode_query_spectra", "encode_spectra_seconds")
+    made = []  # each pass's JointBlocks, for the measured pass's part timeline
+    if hasattr(score.JointBlocks, "uploads"):
+        uploads = score.JointBlocks.uploads
+        score.JointBlocks.uploads = lambda self, *a, **k: (made.append(self), uploads(self, *a, **k))[1]
     extra = {"threaded_prefetch": True} if args.threaded_prefetch and "threaded_prefetch" in inspect.signature(
         score.score_joint).parameters else {}
     pairs: list[dict] = []
@@ -151,6 +174,8 @@ def main() -> None:
            "peak_vram_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
            "max_rss_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20,
            "cpus": len(os.sched_getaffinity(0)), "mlq_cpus": os.environ.get("MLQ_CPUS"), "phases": dict(phases)}
+    if made and getattr(made[-1], "timeline", None) is not None:
+        rec["parts"] = timeline(made[-1], t, args.out.with_suffix(".timeline.parquet"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
     if args.pairs:
