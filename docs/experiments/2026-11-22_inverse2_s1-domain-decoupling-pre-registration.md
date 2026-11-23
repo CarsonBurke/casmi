@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-domain-decoupling-pre-registration
-status: planned
-result: pre-registration only: S1-A / S1-P / S1-PF (stop-gradient prior head) / S1-PM arms; predicts S1-PF np113 +.10 [+.04,+.16], e180 -.07 [-.11,-.03], S1-PM np113 +.08; PM pools same-formula same-domain median timstof 28, qtof 1; revised by the red-team in s1-architecture-pair-pre-registration
+status: running
+result: S1-P (token-free) - S1-A, np113 +.118 [+.070,+.163], e517 -.002 [-.020,+.015] (final EMA +.105 / -.008, verdicts agree); S1-P own vs f844 served qtof np113 -.028 [-.084,+.030] with no e180 cost (qtof swap -.127); S1-A reproduces f844f216 (+.016 / +.002); PF closed at its fold gate
 topics: domain-token, inverse, training-recipe, shortcut-leakage
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
 ---
@@ -146,3 +146,40 @@ Cost and make-fast:
 - Lead's framing, kept as the reading rule (before any read):
   - Intervention (a) also takes real CE information from the truths, so a drop in RR alone doesn't show a shortcut. What decides is a class's shift relative to its own query's truth. Per query, the NP-member (and e180-train, and bulk) rivals' mean shift minus the truth's shift, averaged over queries that have both, with a 90% interval over queries. It is reported as `{scope}:{class}_minus_truth`.
   - (a) and (b) are reported separately. If they move the NP-member rivals in opposite directions, CE set and peak density are separate routes, and the read says which one carries the prior.
+
+#### S1-P result: the matched read (inverse5, 2026-11-22; job 23232, snapshot 1b053b179883, `data/tmp/inverse2_20261121/s1read/read/read.json`)
+
+Gates first. f844f216 under this read: np113 .2584 against bench's .2592, with 5 queries differing (parity passes). e517 .7941 against .7944 (passes).
+
+joint_mean, catalogue keys, as issued. Paired 90% intervals (95% in read.json), by npchem cluster (np113, 94 clusters) or by query (e517).
+
+| checkpoint | np113 own | np113 qtof | e517 own |
+|---|---|---|---|
+| f844f216 | .2584 | .4194 | .7941 |
+| S1-A best (EMA 4775) | .2740 | .4257 | .7959 |
+| S1-A final EMA (6685) | .2957 | .4103 | .8077 |
+| S1-P best (EMA 5730) | .3918 | - | .7935 |
+| S1-P final EMA (6685) | .4007 | - | .7993 |
+
+| contrast | np113 | e517 | prediction | outcome |
+|---|---|---|---|---|
+| S1-A - f844f216 (reproduction) | +.016 [-.026, +.061] | +.002 [-.018, +.021] | .00 +- .02 / .00 +- .015 | reproduces (np113 within, wide interval) |
+| S1-P - S1-A, best | +.118 [+.070, +.163] | -.002 [-.020, +.015] | +.04 [-.02, +.10] / -.03 [-.06, .00] | np113 above the interval; e517 no loss |
+| S1-P - S1-A, final EMA | +.105 [+.050, +.160] | -.008 [-.026, +.010] | (second verdict) | agrees on both |
+| S1-P own - S1-A served qtof | -.034 [-.091, +.026] | - | -.10 [-.18, -.02] | miss: S1-P almost reaches the qtof swap |
+| S1-P own - f844f216 served qtof (the board's serving) | -.028 [-.084, +.030]; final -.019 [-.071, +.034] | e517: f844 qtof costs -.127 (item 1); S1-P costs nothing | - | - |
+
+- By heavy-atom band (np113, S1-P - S1-A): <16 +.169 [+.059, +.278] (n 14); 16-25 +.126 [+.057, +.185] (39); >25 +.101 [+.030, +.180] (60). The gain is in every band and largest for small molecules, as predicted.
+- By channel (np113): inverse +.172 [+.127, +.218], cross +.085 [+.047, +.123]. On e517: inverse +.000, cross +.013 [-.004, +.030].
+- Reading:
+  - Removing the domain and library tokens recovers about 70% of the qtof swap's np113 gain: +.118 of the +.152 that S1-A gains under qtof.
+  - It does this with no e180 loss, where the swap costs -.127.
+  - So most of what the token did on np113 was a prior against np-like chemistry. Under the token, the timsTOF condition imported Enveda-180's chemistry prior.
+  - A token-free model doesn't need it to hold e180, which it scores from the spectra as well as S1-A does.
+  - The registered fear that the shortcut would move to CE and peak count is not visible in this read, because np113 shares Enveda's acquisition and gains anyway. The interventions (23248) test it directly.
+- The prediction missed on the cautious side: +.118 against +.04 [-.02, +.10], and S1-P own came within .03 of the qtof swap (predicted -.10).
+- Next, per the decision rule:
+  - The interventions (23248, running).
+  - Then the stage-2 read (lab.py), with S1-P's columns in place of f844f216's. It is read against S1-A and against f844f216 served qtof, the board's current serving, and it must hold e180 C2 at -.010 or better.
+  - S1-P is the candidate to replace f844f216 as the served inverse. It doesn't depend on picking a domain token: it has none.
+- Cost: 1,187 s wall for 5 scorings (about 4 min each, under the predicted 8.6). Anon 4.8 GiB, memory.peak 13.3 GiB.
