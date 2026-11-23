@@ -734,15 +734,21 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
     """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
     instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
     (other batches, other reduction orders). Its full S1 read also scores the window rows under donor spectra (the
-    instance reads leave them NaN), which no swap rival set holds. Both read eager under capture (`_eager`): the
-    layouts are the claim. Compiled reads run in `test_the_whole_model_reads_fast_then_full_and_culls` (slow)."""
+    instance reads leave them NaN), which no swap rival set holds. The per-query reads are compiled as training
+    compiles them (`compile_static`: the default run's compiled read, bf16 and fp32) and the instance reads run eager
+    under capture (`_eager`), on one read shape (two compiles, not six)."""
     from casmi.omni import train as otrain
 
-    monkeypatch.setattr(otrain, "compile_static", lambda read, mode="default": _eager(read))
+    def eager_reads(self, net, shape):
+        read = otrain.OmniRead(net, shape, self.hits)
+        return read, _eager(read)
+
+    monkeypatch.setattr(otrain.OmniReader, "_compiled", eager_reads)
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
-    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True})
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True,
+                                        "read_shapes": 1})
     if not edges.exists():
         otrain.prepare(cfg)
     if not cfg.query_read_edges().exists():  # `prepare` counts them for per-query arms; this one reads both ways
