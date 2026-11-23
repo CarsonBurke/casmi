@@ -187,7 +187,7 @@ def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alterna
             seen += 1
         assert seen == len(blocks.parts)
         for i in range(len(blocks)):
-            item, p = blocks[i], blocks.plans[i]
+            item, p = blocks[i], blocks._plan(i)
             pair_cand, pair_spec = blocks._pairs(p)
             assert torch.equal(item["pair_cand"], torch.from_numpy(pair_cand))
             P, L = len(pair_cand), 1 + blocks.cross_peaks
@@ -287,39 +287,100 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
 
 def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch):
     """Scoring's compiled bodies (`JointFunctions`) declare their specialisations (`compile_static`'s variants: two
-    per body, for its one static shape) and stay within them over blocks of every kind: a full and a short block,
-    tower batches and pair ranges, with and without the pair output. Dynamo's own limit is put below the declared
-    budget, so the budget alone governs, and with `fail_on_recompile_limit_hit` any specialisation past it fails.
-    Scoring again reuses the bodies, declaring nothing more. (The host setup of test_cuda_graph's budget test.)"""
+    per body, for its one static shape) and each body stays within its own declaration over blocks of every kind: a
+    full and a short block, tower batches and pair ranges, with and without the pair output. A specialisation is what
+    a static compile keys on: each input's dtype and shape and the grad mode, recorded here per compiled body in place
+    of Dynamo (whose process-wide budget test_cuda_graph covers), so the check is per body and costs no tracing.
+    Scoring again reuses the bodies, declaring and specialising nothing more."""
     from test_inverse import JOINT, TOY
 
     from casmi import cuda_graph
     from casmi.inverse.model import InverseConfig, InverseModel
 
-    model, spectra, cands, queries = toy_blocks(monkeypatch)
+    _, spectra, cands, queries = toy_blocks(monkeypatch)
     torch.manual_seed(13)
     model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
-    compile = torch.compile
-    monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 1)
-    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    seen = []  # per compiled body: (its function, the specialisations it was called with)
+
+    def compile(fn, **kw):
+        keys = set()
+        seen.append((fn, keys))
+
+        def call(batch):
+            keys.add((torch.is_grad_enabled(), tuple((k, v.dtype, tuple(v.shape)) for k, v in sorted(batch.items()))))
+            return fn(batch)
+        return call
+
+    monkeypatch.setattr(torch, "compile", compile)
     monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
-    torch._dynamo.reset()
-    try:
+    pairs = []
+    scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+    score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
+                      pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
+    assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
+    # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
+    assert cuda_graph._DECLARED == 2 * 2 * 2 and len(seen) == 4
+    assert all(1 <= len(keys) <= 2 for _, keys in seen), [len(keys) for _, keys in seen]
+    assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
+    for c in scored.columns[2:]:
+        assert np.isfinite(scored[c].to_numpy()).all(), c
+    before = [set(keys) for _, keys in seen]
+    again = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+    assert cuda_graph._DECLARED == 8 and [keys for _, keys in seen] == before
+    assert scored.equals(again)
+
+
+def eager_scoring(monkeypatch):
+    """A toy model scored eagerly over `toy_blocks` (no compiler: what is compared is collation and order), and
+    `run(workers)`: (its scores, every pair sink call's arguments, copied)."""
+    from test_inverse import JOINT, TOY
+
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    _, spectra, cands, queries = toy_blocks(monkeypatch)
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+
+    def keep(x):
+        return {k: v.clone() for k, v in x.items()} if isinstance(x, dict) else None if x is None else x.clone()
+
+    def run(workers):
         pairs = []
-        scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
-        score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
-                          pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
-        assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
-        # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
-        assert cuda_graph._DECLARED == 2 * 2 * 2
-        assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
-        for c in scored.columns[2:]:
-            assert np.isfinite(scored[c].to_numpy()).all(), c
-        again = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
-        assert cuda_graph._DECLARED == 8
-        assert scored.equals(again)
-        assert torch._dynamo.config.recompile_limit == 1 and not torch._dynamo.config.fail_on_recompile_limit_hit
-    finally:
-        torch._dynamo.reset()
+        scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", workers,
+                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]))
+        return scored, pairs
+
+    return cands, run
+
+
+def assert_same_scores(a, b):
+    (scored, pairs), (want, want_pairs) = a, b
+    assert scored.equals(want) and len(pairs) == len(want_pairs) > 1
+    for got, exp in zip(pairs, want_pairs, strict=True):
+        for x, y in zip(got, exp, strict=True):
+            if isinstance(x, dict):
+                assert x.keys() == y.keys() and all(torch.equal(x[k], y[k]) for k in x)
+            else:
+                assert (x is None and y is None) or torch.equal(x, y)
+
+
+def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
+    """Windows of one block (each planned while the one before is scored, its ring started as that one's last block
+    begins) score every pair and candidate bit for bit as one window of the whole table, and drop each window's
+    plans once it is scored."""
+    from casmi.batchring import BatchRing
+
+    cands, run = eager_scoring(monkeypatch)
+    want = run(2)
+    rings, made = [], []
+    monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
+    monkeypatch.setattr(score, "BatchRing", lambda *a, **k: rings.append(BatchRing(*a, **k)) or rings[-1])
+    uploads = score.JointBlocks.uploads
+    monkeypatch.setattr(score.JointBlocks, "uploads", lambda self, *a: made.append(self) or uploads(self, *a))
+    got = run(2)
+    assert_same_scores(got, want)
+    (blocks,) = made
+    assert len(blocks.windows) == len(rings) == len(blocks) == 2 and blocks.plans == {}
+    assert [len(r.sizes) for r in rings] == [len(blocks.planned[k]) for k in range(2)]
+    assert len(blocks.parts) == sum(len(r.sizes) for r in rings)
