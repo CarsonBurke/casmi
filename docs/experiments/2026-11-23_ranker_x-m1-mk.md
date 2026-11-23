@@ -122,4 +122,15 @@ OOF bits and the same model bytes (unit test). LightGBM paths are untouched.
   (GUARD_REFS["xgb"] = x-inc@600). Short of parity, mismatch 2 is the first suspect. The test is x-m1:mk with
   num_leaves at depth-equivalent growth (depthwise, max_depth 5), which the pruning affects differently.
 
-**Jobs.** (appended below once queued)
+**Jobs.**
+- mlq 23851: the GPU unit tests (bitwise two-fit determinism, rungs against DMatrix prediction, the VRAM sampler).
+  They passed: 844M resident peak.
+- mlq 23864, `ranker-fit-x-m1_mk`: queued through `scripts/ranker/queue.sh x-m1:mk` at priority 2, declaring
+  --memory 4G, --vram 5G, --cpus 2 and --time-limit 772 s (4x plan), with `uv run --with xgboost==3.4.1 --with
+  cupy-cuda13x==14.2.0`. Its log is data/tmp/ranker_20261121/logs/x-m1:mk.log, and fit.json records the
+  per-fold min_child_weight and vram_peak_mib. Predictions: P1-P3.
+- mlq 23871, `ranker-read-x-m1_mk`, runs after 23864 succeeds. It declares --memory 6G, --cpus 2 and --vram 0, and
+  writes these files in data/tmp/ranker_20261121/:
+  - read_xgb_parity300.json and read_xgb_parity600.json: P4's parity read.
+  - read_seed_inc600.json, read_seed_einc600.json and read_seed_em1_300.json: read 2, the σ bar.
+  Its log is logs/read_x-m1_mk.log.
