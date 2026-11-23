@@ -1079,5 +1079,5 @@ def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monk
         assert got.keys() == alone.keys()
         for k in got:
             np.testing.assert_array_equal(got[k], alone[k], err_msg=k)
-    assert reader.batches == 3 * len(score.plan(pack, c, store, cand, bounds, [np.array([0, 1]), np.array([4]), None],
-                                                formula, False).batches)
+    batches = score.plan(pack, c, store, cand, bounds, [np.array([0, 1]), np.array([4]), None], formula, False).batches
+    assert reader.batches == 3 * sum(1 for _ in batches)
