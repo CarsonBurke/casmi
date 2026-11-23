@@ -3,7 +3,7 @@ date: 2026-11-22
 line: omni-scale
 arm: what-omni-s-readout-r-reads-on-np-spectrum-swap-and-structure-only
 status: completed
-result: omni-kin2's R on NP is spectrum-grounded, not a structure prior, so omni on NP is not a second inverse. Under a same-formula foreign spectrum its candidate order barely carries over (ρ .25 [.12, .34], below ll's .42) and a hit's truth falls from the .94 to the .48 percentile; fingerprints predict ~none of R (R² .04). On NP, R tracks ll (ρ .73) and amplifies it, and the qtof calibration moves it by .51 of its SD toward the truth (+1.06), spectrum-specifically. On e180, R carries more candidate-constant order (.51) that doesn't favour the truth
+result: omni-kin2's R on NP is spectrum-grounded, not a candidate-constant structure prior (not a second inverse in the lead's sense). Under a same-formula foreign spectrum its candidate order carries over about as much as ll's (ρ .33 against .39, corrected) and a truth falls from its own .95-.99 percentile to .44-.56; fingerprints predict about none of R (R² ≤ .04). On NP, R moves with the same edge evidence as ll (ρ .73), and the qtof calibration moves it by .51 of its SD toward the truth, spectrum-specifically. Truth and rival explain the same peaks (Jaccard .83-.95, against .36-.47 by chance), so there is no peak-set lever
 topics: omni, np-chemistry, domain-token, instrument-shift, forward-model
 parent: 2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from.md
 code: none (CPU scripts in scratch); R's inputs per src/casmi/omni/readout.py
@@ -140,3 +140,30 @@ spectra; medians are shown with 90% intervals.
   emission already prices.
 - **No peak-set lever.** ll's aggregation discards little: the peak sets are the same, and their differences don't
   favour the truth.
+
+## 2026-11-22 · correction after an independent review of the scripts
+- **P1's pool label was order-dependent (p2.py:33).** The unordered dedup kept whichever direction survived, and
+  many pairs cross pools.
+  - Counting every pair with an np member: 95 pairs, ρ(R) .33 against ρ(ll) .39 (median difference −.03), replacing
+    .25 against .42.
+  - The rule's branch (ρ(R) ≤ ρ(ll) + .10) still holds, with a smaller margin.
+- **Queries with several truth rows weren't handled.** 47% of np queries have more than one truth row (isomer
+  families, up to 17).
+  - `own` kept an arbitrary truth, and p2.py:78 kept the best truth. The second inflates the structure-only
+    percentile, which is conservative for this claim.
+  - Matched per (A, truth, B), excluding B's own truths, the reviewer's re-read on np gives:
+    - hits: own .99 against foreign .56 (8 queries);
+    - misses: own .95 against foreign .44 (56 queries).
+  - The direction is unchanged.
+- **Checked and fine:** no pair shares a truth; one row per cell; r_cell has almost no ties; about 253 shared
+  candidates per pair, not tails. P2 with within-query-centred X trained on np only, at α 3, 30 and 300, gives R²
+  −.08 to +.02.
+- **The claim, tightened.**
+  - P1 and P2 rule out a candidate-constant structure prior in R on NP, of the kind inverse5's u is for the inverse,
+    and they rule out R ranking NP by chemistry independent of the spectrum. That is the lead's question.
+  - They don't rule out a chemistry-plausibility judgement of *which fragments explain these peaks*. That is
+    spectrum-conditioned by construction, since R sees candidates only through edges.
+  - "Not a second inverse" holds in the lead's sense (structure prior, not spectrum), not in the sense of
+    p(structure | spectrum).
+- **P4 is not independent evidence.** R and ll are built from the same edges, so a candidate with more explained
+  peaks raises both. "R amplifies ll" should read "R and ll move with the same edge evidence on NP".
