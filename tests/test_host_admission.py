@@ -4,6 +4,7 @@ one for ever, or idles the card behind a share nobody holds."""
 import importlib.machinery
 import importlib.util
 import os
+import re
 import subprocess
 import threading
 import time
@@ -174,3 +175,15 @@ def test_gpuscope_under_controlled_admission_runs_the_command_on_the_limit():
     mlq_cpus, omp, cpus = out.stdout.split()
     assert (mlq_cpus, omp) == ("4", "4") and int(cpus) <= admission.MAX_WORKERS
     assert "worker limit" in out.stderr
+
+
+def test_no_script_submits_more_cpus_than_the_hosts_limit():
+    """A literal mlq `--cpus` above MAX_WORKERS in a script bypasses cpujob's and snap_submit's check (coupling_submit.sh
+    asked 12, the fcp and fragment-pooling submitters 8, until 2026-11-23)."""
+    root = HOST.parents[1]
+    pattern = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?(\d+(?:\.\d+)?)""")
+    wide = [f"{p.relative_to(root)}:{n}" for d in ("scripts", "src") for p in sorted((root / d).rglob("*"))
+            if p.is_file() and p.suffix in ("", ".py", ".sh") and p.name != "casmi_admission.py"
+            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1)
+            if any(float(m) > admission.MAX_WORKERS for m in pattern.findall(line))]
+    assert not wide, f"--cpus above {admission.MAX_WORKERS}: use cpujob or snap_submit, or get the lead's OK: {wide}"
