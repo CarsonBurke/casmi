@@ -427,9 +427,8 @@ def copy_hashed(src: Path, dst: Path) -> str:
 
 # The inverse catalogue's local mirror (`start_mirror`): its spans are the database rows within MIRROR_PPM of a query's
 # neutral mass (the pool's window is the frozen pipeline's 10 ppm; a hit outside them is computed, never wrong),
-# read in MIRROR_THREADS concurrent requests (`casmi.inverse.catalogue.mirror`).
+# read on one thread in offset order (`casmi.inverse.catalogue.mirror`: the mount serves one read at a time).
 MIRROR_PPM = 20
-MIRROR_THREADS = 8
 MIRROR = r"""
 import json, sys
 from pathlib import Path
@@ -441,7 +440,7 @@ import pyarrow.parquet as pq
 from casmi.chem import parse_adduct
 from casmi.inverse.catalogue import mirror
 
-source, dest, pin, test, db, ppm, threads = sys.argv[1:]
+source, dest, pin, test, db, ppm = sys.argv[1:]
 w = float(ppm) * 1e-6
 
 
@@ -469,7 +468,7 @@ order = np.argsort(a, kind="stable")
 a, b = a[order], b[order]
 new = np.r_[True, a[1:] > np.maximum.accumulate(b)[:-1]] if len(a) else np.zeros(0, bool)
 spans = np.stack([a[new], np.maximum.reduceat(b, np.flatnonzero(new))], 1) if len(a) else np.zeros((0, 2), np.int64)
-tally = mirror(Path(source), Path(dest), pin, spans, threads=int(threads))
+tally = mirror(Path(source), Path(dest), pin, spans)
 print(json.dumps({"queries": len(m), **tally}))
 """
 
@@ -489,7 +488,7 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
         t0 = time.monotonic()
         done = subprocess.run([sys.executable, "-c", MIRROR, env["CASMI_INVERSE_CATALOGUE"], str(dest),
                                env["CASMI_INVERSE_CATALOGUE_SHA256"], str(test), str(tree / "data/db/structures.parquet"),
-                               str(MIRROR_PPM), str(MIRROR_THREADS)], cwd=tree, capture_output=True, text=True,
+                               str(MIRROR_PPM)], cwd=tree, capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(tree / "src")})
         seconds = time.monotonic() - t0
         if done.returncode:
