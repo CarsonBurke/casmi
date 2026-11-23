@@ -15,13 +15,14 @@ from casmi.inverse.data import FingerprintStore, MolBatch, fp_cache, key_hash
 from casmi.inverse.train import IsomerEval
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.spectra import LIB_INDEX
+from casmi.structure import featurise
 
 
 class CachedCandidates:
     def __init__(self, candidates: pl.DataFrame):
         fp, graph = fp_cache(), graph_cache()
-        self.fp_rows = fp.rows(candidates['smiles'])
-        self.graph_rows = graph.rows(candidates['smiles'])
+        rows = featurise.ensure(candidates['smiles'], {"drawn": graph.drawn, "fp": fp, "molgraph": graph}, workers=20)
+        self.fp_rows, self.graph_rows = rows["fp"], rows["molgraph"]
         self.fps, self.graphs = FingerprintStore.cached(fp), GraphStore.cached(graph)
         self.hashes = np.array([key_hash(k or '') for k in candidates['metric_key']], np.int64)
 

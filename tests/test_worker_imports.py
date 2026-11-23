@@ -17,10 +17,14 @@ TASKS = {"fp": (data._fp_chunk, {}), "molgraph": (molgraph._graph_chunk, {"idx_d
          "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
 
 
-@pytest.mark.parametrize("name", [*TASKS, "drawn"])
+@pytest.mark.parametrize("name", [*TASKS, "drawn", "featurise"])
 def test_worker_task_imports_no_torch(name, tmp_path):
     if name == "drawn":  # `GraphCache.plan`'s task, run by the pool as it is
         task = molgraph._drawn_chunk
+    elif name == "featurise":  # `casmi.structure.featurise.ensure`'s task
+        from casmi.structure import featurise
+
+        task = featurise._task
     else:
         fn, kw = TASKS[name]
         task = FingerprintCache(tmp_path / name, fn, **kw).compute_chunk  # what `rows` hands its pool

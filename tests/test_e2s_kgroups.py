@@ -49,15 +49,21 @@ def _length_chunk(smiles: list[str]) -> tuple[dict, dict]:
 
 
 def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
-    cache = CSRCache(tmp_path / "mols", _length_chunk, {None: {"n": (np.int64, ())}})
+    from casmi.molstore import GraphRecordCache, MolStore, process_smiles
+    from casmi.structure.graph import GROUPS
+    from casmi.structure.graph import _graph_chunk as drawn_chunk
+
+    drawn = CSRCache(tmp_path / "drawn", drawn_chunk, GROUPS)
+    cache = GraphRecordCache(tmp_path / "mols", drawn)
     (cco,) = cache.rows(pl.Series(["CCO"]), workers=1)
     monkeypatch.setattr(kgroups, "mol_cache", lambda: cache)
     got = kgroups.records(pl.Series(["CCCC", "CCO", "CCCC", "C"]), workers=2, log=lambda m: None)
     assert got.height == 3 and set(got["smiles"]) == {"CCCC", "CCO", "C"}
-    n = cache.columns()["n"]
-    assert len(cache) == 3 and all(n[i] == len(s) for s, i in got.iter_rows())  # the misses were appended to it
-    assert dict(got.iter_rows())["CCO"] == cco  # a cached row keeps its row
-    assert not list(tmp_path.glob("**/molstore"))  # no private store
+    assert len(cache) == 3 and dict(got.iter_rows())["CCO"] == cco  # the misses appended; a cached row keeps its row
+    store = MolStore(cache)
+    for s, i in got.iter_rows():  # the shared store's own records
+        np.testing.assert_array_equal(store.atoms(i), process_smiles(s).atom_feat)
+    assert len(drawn) == 0  # a drawn store without its database rows is not written
 
 
 def test_committed_before_is_the_first_row_written_after(tmp_path):

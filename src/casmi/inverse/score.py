@@ -51,6 +51,7 @@ from casmi.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragm
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
+from casmi.structure import featurise
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -223,8 +224,8 @@ class JointBlocks(Dataset):
                  fragment_alternatives: int = 0, *, mapped=None, prepare_windows: bool = True):
         if mapped is None:
             fp_c, g_c = fp_cache(), graph_cache()
-            self.fp_row = fp_c.rows(cands["smiles"])
-            self.graph_row = g_c.rows(cands["smiles"])
+            rows = featurise.ensure(cands["smiles"], {"drawn": g_c.drawn, "fp": fp_c, "molgraph": g_c}, workers=20)
+            self.fp_row, self.graph_row = rows["fp"], rows["molgraph"]
             self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
         else:
             self.fp_row, self.graph_row, self.fps, self.graphs = mapped
@@ -365,7 +366,8 @@ class JointScoringContext:
         self.spectra, self.device, self.capture = spectra, device, capture
         fp_c, g_c = fp_cache(), graph_cache()
         if mapped_rows is None:
-            self.fp_rows, self.graph_rows = fp_c.rows(cands["smiles"]), g_c.rows(cands["smiles"])
+            rows = featurise.ensure(cands["smiles"], {"drawn": g_c.drawn, "fp": fp_c, "molgraph": g_c}, workers=20)
+            self.fp_rows, self.graph_rows = rows["fp"], rows["molgraph"]
         else:
             self.fp_rows, self.graph_rows = mapped_rows
             for rows in mapped_rows:

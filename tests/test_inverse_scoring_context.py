@@ -10,6 +10,8 @@ from casmi.inverse import score
 
 
 class FakeCache:
+    drawn = None
+
     def __init__(self):
         self.calls = 0
 
@@ -22,6 +24,8 @@ def context_fixture(monkeypatch):
     fp, graph = FakeCache(), FakeCache()
     monkeypatch.setattr(score, "fp_cache", lambda: fp)
     monkeypatch.setattr(score, "graph_cache", lambda: graph)
+    monkeypatch.setattr(score.featurise, "ensure", lambda smiles, stores, workers: {
+        "fp": stores["fp"].rows(smiles), "molgraph": stores["molgraph"].rows(smiles)})
     monkeypatch.setattr(score.FingerprintStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score.GraphStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score, "spectrum_peaks", lambda *args: (np.array([50.0]), np.array([1.0])))
@@ -31,8 +35,7 @@ def context_fixture(monkeypatch):
     cands = pl.DataFrame({"qid": [1, 1, 2], "smiles": ["CC", "C", "C"], "ik14": ["a", "b", "c"]})
     queries = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
     return score.JointScoringContext(model, {"max_peaks": 4}, cands, spectra, "cpu", workers=0), fp, graph, queries
-
-
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
     context, fp, graph, queries = context_fixture(monkeypatch)
     with context:
@@ -48,8 +51,7 @@ def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
             context.prepare(np.array([0]), queries)
     with pytest.raises(RuntimeError, match="closed"):
         context.prepare(np.array([0]), queries)
-
-
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
     context, _, _, queries = context_fixture(monkeypatch)
     other, _, _, _ = context_fixture(monkeypatch)
@@ -68,13 +70,13 @@ def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
             context.score(prepared, pair_sink=lambda *args: None)
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 @pytest.mark.parametrize("rows", [np.array([-1]), np.array([3]), np.array([0.5]), np.array([[0]])])
 def test_context_rejects_bad_candidate_indices(monkeypatch, rows):
     context, _, _, queries = context_fixture(monkeypatch)
     with context, pytest.raises(ValueError, match="integer indices"):
         context.prepare(rows, queries)
-
-
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_buffers_reuse_float32_and_boolean_without_truncating(monkeypatch):
     context, _, _, _ = context_fixture(monkeypatch)
     with context:
@@ -195,8 +197,7 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
             torch.testing.assert_close(x, y, atol=1e-5, rtol=0)
         assert context.buffers["states"].dtype == torch.float32
         assert context.last_timings["gpu_timeline_seconds"]["pair"] > 0
-
-
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monkeypatch):
     template, fp, graph, queries = context_fixture(monkeypatch)
     with template:
@@ -210,8 +211,7 @@ def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monke
             with pytest.raises(ValueError, match="precomputed cache rows"):
                 score.JointScoringContext(template.model, template.cfg, template.cands, template.spectra,
                                          "cpu", workers=0, mapped_rows=mapped)
-
-
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
     """A fresh worker must obey the serialized shape, including custom capacities."""
     from test_inverse import JOINT, TOY, ToySpectra
