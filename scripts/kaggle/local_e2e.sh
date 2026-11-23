@@ -77,3 +77,5 @@ CPUS=${CPUS:-$("$R/.venv/bin/python" -c 'import os; print(",".join(map(str, sort
   taskset -c "$CPUS" env CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TREE="$D/tree" CASMI_WORKERS=4 PYTHONDONTWRITEBYTECODE=1 \
   TORCHINDUCTOR_CACHE_DIR="$D/inductor" TRITON_CACHE_DIR="$D/triton" PATH="$(dirname "$PY"):/usr/bin:/bin" \
   HOME="$HOME" "$PY" "$D/kernel.py"
+# The kernel exited 0: record that this exact bundle passed (`bundle_receipt.py`), which `push_arm.sh` requires.
+"$R/.venv/bin/python" "$HERE/scripts/kaggle/bundle_receipt.py" write "$D"
