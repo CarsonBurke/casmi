@@ -7,6 +7,7 @@ Configs passed here are duck-typed: they carry `lr`, `min_lr_frac`, `weight_deca
 
 from __future__ import annotations
 
+import functools
 import math
 import time
 from collections.abc import Iterable, Iterator
@@ -120,7 +121,8 @@ def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
 def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg,
                     lr_scale: dict[int, float] | None = None,
                     params: list[torch.nn.Parameter] | None = None,
-                    blocks: dict[int, int] | None = None) -> list[torch.optim.Optimizer]:
+                    blocks: dict[int, int] | None = None, stacked: bool = False,
+                    autotune: bool = False) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
     other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
     `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). `params`: the
@@ -128,6 +130,9 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
     model's parameters are split across optimisers stepped by different losses. An optimiser with no parameters to
     train is left out (a run that trains no hidden matrix has AdamW alone). `blocks` (parameter id -> count): hidden
     matrices Muon orthogonalises as that many row blocks (fused projections, `casmi.optim.Muon`'s `blocks`).
+    `stacked`: Muon keeps the hidden weights and their gradients in standing per-shape stacks (`casmi.optim.Muon`),
+    the same update without a gather and copy-back per step; build it after the model is on its device. `autotune`:
+    Muon's matmuls autotuned (`casmi.optim.Muon`), equal to rounding.
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
@@ -165,7 +170,8 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
                             "betas": (0.9, 0.99)})
     opts = []
     if muon_groups:
-        opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd))
+        opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd,
+                         stacked=stacked, autotune=autotune))
     if adam_groups:
         opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True))
     device_lrs(opts)
@@ -250,6 +256,27 @@ def ema_decay(cfg, steps_per_epoch: int) -> float:
     return 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch)
 
 
+def _ema_update(params: list[torch.Tensor], avg: list[torch.Tensor], weight: torch.Tensor) -> None:
+    delta = torch._foreach_sub(params, avg)
+    torch._foreach_mul_(delta, weight)
+    torch._foreach_add_(avg, delta)
+
+
+# The same update fused by Inductor: one pass that reads each parameter and average once and writes the average,
+# instead of eager's three (a temporary difference written and read twice). Inductor's FMA contraction is off
+# (`emulate_precision_casts`), so each element rounds as eager's sub, mul and add do: bitwise the eager update. The
+# weight is computed eagerly (Triton's division is not eager's correctly rounded one). Compiled on first use, not at
+# import: `torch.compile` imports Dynamo (about 1.5 s), and serving imports this module.
+# A compile with `emulate_precision_casts` switches the process from Triton's bundled libdevice to the CUDA
+# toolkit's from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache
+# entry records the libdevice it was built with: graphs compiled after the first fused update key differently from
+# those before it, so a process that compiles them in another order misses their entries. Pin
+# `TRITON_LIBDEVICE_PATH` before anything compiles where that order can differ.
+@functools.cache
+def _ema_update_fused():
+    return torch.compile(_ema_update, dynamic=False, fullgraph=True, options={"emulate_precision_casts": True})
+
+
 def _parameter_order(model: torch.nn.Module, params, saved_model: dict) -> tuple[list[str], list[str]]:
     """(`params`' names in their order now, the same names in the order a saved state dict of `model` keeps).
 
@@ -297,20 +324,20 @@ def require_saved_order(model: torch.nn.Module, params, saved_model: dict) -> No
 
 class EMA:
     """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
-    update count lives on the device, so an update can be captured."""
+    update count lives on the device, so an update can be captured. `fused`: the update compiled into one pass
+    over the parameters (bitwise the eager one, see `_ema_update_fused`)."""
 
-    def __init__(self, params: list[torch.nn.Parameter], decay: float):
+    def __init__(self, params: list[torch.nn.Parameter], decay: float, fused: bool = False):
         self.params = params
         self.avg = [p.detach().clone() for p in params]
         self.decay = decay
         self.n = torch.zeros((), device=params[0].device)
+        self.fused = fused
 
     @torch.no_grad()
     def update(self) -> None:
         d = torch.clamp((1 + self.n) / (10 + self.n), max=self.decay)
-        delta = torch._foreach_sub(self.params, self.avg)
-        torch._foreach_mul_(delta, 1 - d)
-        torch._foreach_add_(self.avg, delta)
+        (_ema_update_fused() if self.fused else _ema_update)(self.params, self.avg, 1 - d)
         self.n += 1
 
     @contextmanager
