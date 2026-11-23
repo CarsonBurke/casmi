@@ -67,7 +67,7 @@ def main() -> None:
     ap.add_argument("--warm", type=int, default=4, help="queries of the compiling pass before it")
     ap.add_argument("--capture", action="store_true", help="score through the captured (CUDA-graph) path")
     ap.add_argument("--threaded-prefetch", action="store_true")
-    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)), help="default: the job's CPU grant")
     ap.add_argument("--no-profile", action="store_true")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--json", type=Path)

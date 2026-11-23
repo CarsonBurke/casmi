@@ -116,17 +116,24 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     return torch.cat(out)
 
 
+def cpu_grant() -> int:
+    """The CPUs this process may run on (an mlq job's grant): the most worker processes or threads it starts."""
+    return len(os.sched_getaffinity(0))
+
+
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                     device, block: int = 262144, workers: int = 16) -> pl.DataFrame:
+                     device, block: int = 262144, workers: int | None = None) -> pl.DataFrame:
     """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity (`inv_*`)
     and, with a cross head, of its logits (`xe_*`); `cands` has qid, ik14 and smiles (and formula, for
     the graph tower).
 
     Candidates (sorted by qid) are scored in blocks of whole queries; molecule embeddings are computed
     per block and never held for the whole table (tens of millions x d_embed would not fit).
-    Fingerprints come from the cross-run cache (`fp_cache`).
+    Fingerprints come from the cross-run cache (`fp_cache`). `workers`: collation processes (default: the CPUs this
+    process may run on, its job's grant).
     """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
+    workers = cpu_grant() if workers is None else workers
     if model.cfg.mol_tower == "graph":
         return score_joint(model, cfg, cands, queries, spectra, device, workers)
     cache = fp_cache()
@@ -346,7 +353,7 @@ class JointBlocks:
         collation calls runs here on one molecule and one pair, so forked workers inherit them compiled and loaded."""
         if getattr(self, "plans", None) is not None:
             return
-        with ThreadPoolExecutor(max(1, threads)) as pool:
+        with ThreadPoolExecutor(max(1, min(threads, cpu_grant()))) as pool:
             self.plans = list(pool.map(self._plan, range(len(self.blocks))))
         self.parts = [part for i, p in enumerate(self.plans) for part in self._parts(i, p)]
         self.layouts = [layout(self._fields(part, self.plans[part.block])) for part in self.parts]
@@ -492,7 +499,7 @@ class JointBlocks:
         workers collate while the caller does other work; closing it stops them. `waited`: the seconds its
         consumer waited for them."""
         self.plan(workers)
-        w = max(1, min(workers, len(self.parts), len(os.sched_getaffinity(0))))
+        w = max(1, min(workers, len(self.parts), cpu_grant()))
         return primed(self._uploads(BatchRing(self.sizes, self.fill, w, torch.device(device))))
 
     def _uploads(self, ring: BatchRing):
@@ -627,7 +634,9 @@ class JointScoringContext:
                              self.spectra.precursor_mz[ids], cross, self.model.cfg.fragment_cuts,
                              self.model.cfg.fragment_alternatives,
                              mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs))
-        prepared = PreparedJointChunk(self, cands, queries, blocks, ids, blocks.uploads(self.workers, self.device),
+        # A lookahead's ring runs beside the current chunk's: each takes half the grant, so the two never exceed it.
+        workers = max(1, min(self.workers, cpu_grant() // 2))
+        prepared = PreparedJointChunk(self, cands, queries, blocks, ids, blocks.uploads(workers, self.device),
                                       time.perf_counter()-started)
         self.pending.append(prepared)
         return prepared
