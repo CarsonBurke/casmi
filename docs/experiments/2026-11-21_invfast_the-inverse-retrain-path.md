@@ -216,3 +216,11 @@ adjacent windows) normalises for the card's other load.
   - Taking away library and domain conditioning costs .005 to .037 on every in-distribution library. The registered
     reads (np113 +.04 [-.02, +.10], e180 -.03 [-.06, .00]) are inverse's pack read and are still pending. Val e180's
     -.005 sits inside the e180 interval.
+
+## 2026-11-22: phase-A merge blocked on a main conflict
+- Main moved 207 commits past fc77d019. The merge conflicts in train.py, cuda_graph.py, provenance.py,
+  test_inverse_lists and test_inverse_loader. The cause is bench's staged batches (1fd8303a, 368dc21c), built on the
+  DataLoader path that device collation replaced, and their EMA-only selection (staged_ema_epochs), which overlaps
+  epoch selection. I aborted the merge. The open question for bench: are staged inputs for loader speed, or for
+  bit-exact refit replay? On this path the pipeline is 185 ms/step against 184 for replay alone (22966), so speed
+  can gain at most about 0.5%. If speed, retire them on the contrastive path. If replay, port them.
