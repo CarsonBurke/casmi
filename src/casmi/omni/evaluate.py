@@ -756,7 +756,7 @@ def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read
 
 
 def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, check: bool = False,
-          shapes: Path | None | bool = None) -> dict | None:
+          shapes: Path | bool = False) -> dict | None:
     """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
     its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
     differing in their training alone) share one reader, fitted once over every table (`TableReader`: one shape
@@ -771,10 +771,11 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
     `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
     family's reader fit and counts on the family's first.
 
-    `shapes`: the shape family file the reads and counts take their shapes from and grow (`casmi.omni.shapes`; None:
-    its default path under the cache, False: none, each family fitted to its tables alone as before families). Under
-    a family a read's layout (its batches, `layout`) depends on the tables read before it in that family, not on its
-    tables alone; its scores do not, beyond the precision's rounding.
+    `shapes`: the shape family file the reads and counts take their shapes from and grow (`casmi.omni.shapes`; True:
+    its default path under the cache; False, the default: none, each family fitted to its tables alone, so a
+    recorded score rereads bit for bit). Under a family a read's layout (its batches, `layout`) depends on the tables
+    read before it in that family, not on its tables alone; its scores do not, beyond the precision's rounding: a
+    family is for a reader that reads many tables in turn (`casmi.omni.serve`), opt-in here.
 
     `check`: every check the read makes before it reads, on the host, touching no GPU and writing nothing: the
     reads' names, each table's rows against its store and its cells, every network's checkpoint built (its keys and
@@ -848,7 +849,8 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         first, _, cfg, net, _ = family[0]
         net = copy.deepcopy(net).to(device)  # the members stay on the host, each loaded into it in turn
         sets, counted = {}, {}
-        held = [oshapes.load(cfg, shapes)] if shapes is not False else None
+        file = None if shapes is True else shapes
+        held = [oshapes.load(cfg, file)] if shapes is not False else None
         loaded = None if held is None else held[0]
         for out, (_, cells, _, store, spectra, raw, base) in tables.items():
             rs = odata.QueryReadSet(str(out), store, spectra, cells, cfg.cands)
@@ -857,8 +859,8 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
         hits = max(c["widest"] for c in counted.values())
         reader = TableReader(cfg, hits, device, sets, None if held is None else held[0])
         if held is not None and reader.family != loaded:
-            oshapes.save(reader.family, shapes)
-            log(f"shape family grown: {shapes or oshapes.DIR}")
+            oshapes.save(reader.family, file)
+            log(f"shape family grown: {file or oshapes.path(reader.family.key)}")
         log(f"{first}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; "
             f"layout {reader.layout}; {len(family)} networks")
         setup = time.monotonic() - n0
@@ -1135,10 +1137,9 @@ def main() -> None:
                          "family); default --out")
     ap.add_argument("--name", action="append", default=[], help="report: one per score")
     ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
-    ap.add_argument("--shapes", type=Path, help="score: the shape family file (`casmi.omni.shapes`; default its path "
-                    "under the cache)")
-    ap.add_argument("--fit-shapes", action="store_true",
-                    help="score: no shape family, every read's shapes fitted to its tables alone")
+    ap.add_argument("--shapes", type=Path, nargs="?", const=True, default=False,
+                    help="score: read under a shape family (`casmi.omni.shapes`): this file, or bare its default path "
+                         "under the cache; default none, every read's shapes fitted to its tables alone")
     ap.add_argument("--check", action="store_true",
                     help="score: make every check the read makes before reading, on the host (no GPU, nothing "
                          "written), and exit: what `scripts/omni/snap_submit.py` runs before it queues a score")
@@ -1174,7 +1175,7 @@ def main() -> None:
         if not args.read:
             ap.error("score takes at least one --read")
         score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse, args.check,
-              False if args.fit_shapes else args.shapes)
+              args.shapes)
     elif args.self_check:
         result = self_check()
         print(json.dumps(result))

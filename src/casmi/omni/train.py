@@ -1171,9 +1171,12 @@ class QueryLayout:
         classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
         every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
         if family is not None and family.chunks:
-            # Canonical sizes stay canonical under max: the merge is a canonical shape holding both.
-            family = replace(family, fitted=fitted, shape=oshapes.merge(family.shape, shape)).grow_ladder(
-                every_class, every[:, 0])
+            # Canonical sizes stay canonical under max: the merge is a canonical shape holding both. A ladder short of
+            # `read_shapes` buckets (fitted to a small first table) is refitted over its buckets and these batches;
+            # a full one grows its top bucket alone, so its other graphs stay valid.
+            family = replace(family, fitted=fitted, shape=oshapes.merge(family.shape, shape))
+            family = (family.rebucket(every_class, every[:, 0], cfg.read_shapes) if len(family.chunks) < cfg.read_shapes
+                      else family.grow_ladder(every_class, every[:, 0]))
         else:
             chunks = bucket_caps(every_class, cfg.read_shapes)
             bucket = np.searchsorted(chunks, every_class)

@@ -462,6 +462,9 @@ def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float 
     return (total[torch.searchsorted(spec, inst, right=True)] - total[torch.searchsorted(spec, inst)]), widest, trimmed
 
 
+_EDGE_COUNTS = 0  # `EdgeCount`s built in this process: each a specialisation of one compiled code object
+
+
 class EdgeCount(GraphedStep):
     """`count_edges` at one ragged shape (`casmi.e2s.kpack.CountShape`: the count's columns alone, so a batch's host
     gather and copy carry nothing it does not read), compiled and replayed from one CUDA graph: a batch costs one host-to-device copy and one launch, and never synchronises.
@@ -476,6 +479,14 @@ class EdgeCount(GraphedStep):
         def count(v):
             return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
 
+        # Every counter compiles one code object (`count`), each shape a specialisation of it, which Dynamo's
+        # recompile limit counts over the process, dead counters' too (a held server replaces its counter as its
+        # count shape grows): room for each, two a counter (warm-up and capture), and past it an error rather than a
+        # silent fall back to eager (`cuda_graph.compiled`'s rule).
+        global _EDGE_COUNTS
+        _EDGE_COUNTS += 1
+        torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 2 * _EDGE_COUNTS)
+        torch._dynamo.config.fail_on_recompile_limit_hit = True
         self.fn = torch.compile(count, dynamic=False, fullgraph=True)
         self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)

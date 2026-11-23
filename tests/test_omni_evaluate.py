@@ -354,7 +354,7 @@ def omni_checkpoint(path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("shapes", ["file", None, False])
+@pytest.mark.parametrize("shapes", ["file", True, False])
 def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, shapes):
     """`score`'s read loop on the host (the GPU's parts faked): every read written, each table counted and read
     under the shape family `shapes` names (a file, the cache's default, or none: fitted alone), and a family the
@@ -414,7 +414,7 @@ def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, 
         (held,) = seen["count"]
         assert isinstance(held[0], oshapes.ShapeFamily) and seen["reader"] == [held[0]]
         cfg = ev.network_config(ckpt, None)
-        assert oshapes.load(cfg, file).hits == 4  # the reader's growth saved
+        assert oshapes.load(cfg, None if file is True else file).hits == 4  # the reader's growth saved
 
 
 def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
@@ -588,6 +588,19 @@ def test_the_ladder_grows_its_top_bucket_alone():
     g = fam.grow_ladder(np.array([8, 40, 32]), np.array([2, 2, 9]))
     assert g.chunks == (16, 40) and g.rows == (4, size_class(9, SIZE_BITS["rows"]))
     assert g.grow_ladder(np.array([40]), np.array([9])) == g
+
+
+def test_a_short_ladder_gains_buckets_and_holds_what_it_held():
+    """A ladder its first table fitted short (one bucket) refits to `k` buckets over its own and the new batches
+    (`rebucket`): every batch the old bucket held a new one holds, a refit over nothing new is the same ladder,
+    and it never has more than `k` buckets."""
+    one = oshapes.ShapeFamily({}, chunks=(16,), rows=(4,))
+    c, r = np.array([16, 48, 64, 160, 160]), np.array([2, 8, 4, 16, 4])
+    g = one.rebucket(c, r, 3)
+    assert len(g.chunks) == 3 and g.chunks[-1] == 160
+    assert (g.assign(c, r) >= 0).all() and (g.assign(np.array(one.chunks), np.array(one.rows)) >= 0).all()
+    assert g.rebucket(c, r, 3) == g
+    assert len(g.rebucket(np.arange(1, 40) * 16, np.full(39, 4), 3).chunks) == 3
 
 
 def test_the_count_shape_is_canonical_and_grows_by_merge(toy, tmp_path):  # noqa: F811

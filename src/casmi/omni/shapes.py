@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from casmi.cache import ROOT, locked
-from casmi.e2s.kpack import SIZE_BITS, SNAPPED, RaggedShape, canonical, size_class
+from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, RaggedShape, canonical, size_class
 from casmi.omni.contracts import OmniShape
 
 VERSION = 1  # bump when what a family's fields mean changes: every family on disk is then refitted
@@ -104,6 +104,20 @@ class ShapeFamily:
         top_r = max(self.rows[-1], int(size_class(int(rows[out].max()), SIZE_BITS["rows"])))
         return replace(self, chunks=(*self.chunks[:-1], top_c), rows=(*self.rows[:-1], top_r))
 
+    def rebucket(self, chunks: np.ndarray, rows: np.ndarray, k: int) -> ShapeFamily:
+        """This family's ladder refitted to at most `k` buckets (`ktrain.bucket_caps`) over the batches (chunk classes,
+        token rows) and its own buckets' points, so a ladder its first table fitted short (a small table: as many
+        buckets as it had chunk classes) gains buckets as tables come. Each old bucket's point lands in a new bucket at
+        least as large in both, so every batch an old bucket held a new one holds; buckets that move compile anew."""
+        from casmi.e2s.ktrain import bucket_caps
+
+        c = np.r_[np.asarray(chunks, np.int64), np.asarray(self.chunks, np.int64)]
+        r = np.r_[np.asarray(rows, np.int64), np.asarray(self.rows, np.int64)]
+        caps = bucket_caps(c, k)
+        at = np.searchsorted(caps, c)
+        tops = [int(size_class(int(r[at == b].max()), SIZE_BITS["rows"])) for b in range(len(caps))]
+        return replace(self, chunks=tuple(map(int, caps)), rows=tuple(tops))
+
     def union(self, other: ShapeFamily) -> ShapeFamily:
         """The least family holding both (`save`'s merge with another process's): shapes and count by `merge`, the
         ladder bucket by bucket when both have as many buckets (else this one's, its top grown to the other's)."""
@@ -136,9 +150,10 @@ def digest(k: dict) -> str:
     return hashlib.sha256(json.dumps(k, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def path(k: dict, root: Path = DIR) -> Path:
-    """A key's default file (one family in it; a file named explicitly may hold several read configs')."""
-    return root / f"{digest(k)}.json"
+def path(k: dict, root: Path | None = None) -> Path:
+    """A key's default file under `root` (default `DIR`, read when called; one family in it; a file named explicitly
+    may hold several read configs')."""
+    return (root or DIR) / f"{digest(k)}.json"
 
 
 def _entries(file: Path) -> dict[str, dict]:
@@ -189,5 +204,7 @@ def fit_count(fam: ShapeFamily, costs, cfg) -> tuple[ShapeFamily, RaggedShape]:
     sh = own if fam.count is None else merge(fam.count, own)
     rows = int(size_class(sh.rows, SIZE_BITS["rows"]))
     chunks = int(size_class(sh.chunks - sh.rows, SIZE_BITS["chunks"])) + rows  # chunks carry a row's padding each
-    sh = canonical(replace(sh, rows=rows, chunks=chunks, atoms=rows * sh.row_len), SNAPPED)
+    # Every capacity in its size class (`READ_SNAPPED`: fragments, codes and pairs too), so the count shape, and with
+    # it the held count's graph (`serve.OmniServer.count_graph`), moves only when a table outgrows a class.
+    sh = canonical(replace(sh, rows=rows, chunks=chunks, atoms=rows * sh.row_len), READ_SNAPPED)
     return replace(fam, count=sh), sh
