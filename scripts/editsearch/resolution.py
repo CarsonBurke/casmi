@@ -5,7 +5,7 @@ each other and from the truth. Selection at K = 512 needs the truth in roughly t
 the verifier's side directly, before any search: on the np-series sample of `npseries.py` (f844f216 never trained
 on these truths or their >= .7 family), each truth is scored by f844f216 (two-tower dot with the mean of its spectra's
 embeddings, the served A0 score) against a uniform sample of its 1-switch products and of 2-switch products (a random
-switch of a random 1-switch product), every product a valid neutral molecule other than the truth (canonical SMILES).
+switch of a random 1-switch product), every product a valid neutral molecule other than the truth (by metric key, `casmi.chem.TruthMatch`).
 Its rank among them, as a share, is the resolution a search verifier would have at that distance.
 
 Molecule records come from the shared fingerprint and graph caches (`casmi.inverse.embed`'s path for rows outside
@@ -26,18 +26,35 @@ import numpy as np
 import polars as pl
 import torch
 from npseries import CKPT
-from rdkit import Chem, RDLogger
+from rdkit import RDLogger
 
 from casmi import usage
-from casmi.generate.switch import FP_WORDS, Graph, H, apply_switch, expand, from_smiles, to_smiles, units
+from casmi.chem import TruthMatch
+from casmi.generate.switch import (
+    FP_WORDS,
+    Graph,
+    H,
+    apply_switch,
+    expand,
+    from_smiles,
+    to_smiles,
+    truth_hashes,
+    units,
+    wl_hash,
+)
 from casmi.inverse import embed
 from casmi.inverse.data import FingerprintStore, fp_cache
 from casmi.inverse.score import load_inverse
 from casmi.molgraph import GraphStore, graph_cache
 
 
-def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, canon: str, rng: np.random.Generator,
-            exclude: set[str]) -> dict[str, Graph]:
+def _is_truth(p: Graph, smi: str, match: TruthMatch, th: np.ndarray) -> bool:
+    """Whether a product is the truth: its hash one of the truth's drawings' and its metric key the truth's."""
+    return bool(np.isin(wl_hash(p.element, p.hs, p.bonds), th)) and match(smi)
+
+
+def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, match: TruthMatch, th: np.ndarray,
+            rng: np.random.Generator, exclude: set[str]) -> dict[str, Graph]:
     """Up to `per` distinct valid products other than the truth: distinct by hash in Numba first, then RDKit
     (canonical SMILES) only on a shuffled walk through them until `per` are kept."""
     _, first = np.unique(hashes, return_index=True)
@@ -46,7 +63,7 @@ def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, canon: str
         _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
         p = Graph(g.element, h, b)
         smi = to_smiles(p)
-        if smi is not None and smi != canon and smi not in exclude and smi not in kept:
+        if smi is not None and smi not in exclude and smi not in kept and not _is_truth(p, smi, match, th):
             kept[smi] = p
             if len(kept) == per:
                 break
@@ -62,10 +79,11 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
     g = from_smiles(smiles)
     if g is None:
         return []
-    canon = Chem.MolToSmiles(Chem.MolFromSmiles(smiles))
+    match = TruthMatch(smiles)
+    th = truth_hashes(match)
     none = np.zeros((0, FP_WORDS), np.uint64)
     rows, hashes, _ = expand(g.element, g.hs, g.bonds, none)
-    one = _sample(g, rows, hashes, per, canon, rng, set())
+    one = _sample(g, rows, hashes, per, match, th, rng, set())
     two: set[str] = set()
     parents = list(one.values())
     seen = set(one)
@@ -84,8 +102,9 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
         ok, bb, hh = apply_switch(p.bonds, p.hs, *args)
         if not ok:
             continue
-        smi = to_smiles(Graph(p.element, hh, bb))
-        if smi is not None and smi != canon and smi not in seen:
+        q = Graph(p.element, hh, bb)
+        smi = to_smiles(q)
+        if smi is not None and smi not in seen and not _is_truth(q, smi, match, th):
             seen.add(smi)
             two.add(smi)
     return [(qid, 1, s) for s in one] + [(qid, 2, s) for s in sorted(two)]

@@ -19,7 +19,8 @@ guide, for `depth` rounds (never stopping early, so every arm generates its full
            then the analogue's chemistry, as a predictor that recognises the series but not the edit would make them
            (p 0 is the analogue alone, p 1 the oracle)
   random   B uniform products (the floor)
-A product whose hash equals the truth's is confirmed by canonical SMILES (RDKit, rare: only on a hash match). The
+A product whose hash is one of the truth's drawings' (`truth_hashes`: the truth and its tautomers, stereo removed)
+is confirmed by metric key (`casmi.chem.TruthMatch`; RDKit, rare: only on a hash match). The
 truth's rank among all distinct products by the guide's score (ties counted against it) gives reach@K for a
 search that emits its K best: under `refs` that is a deployable reach with no learned component; under `oracle` it
 is trivially 1 and only `generated` is read.
@@ -37,10 +38,20 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from rdkit import Chem, RDLogger
+from rdkit import RDLogger
 
 from casmi import usage
-from casmi.generate.switch import Graph, apply_switch, expand, fingerprint, from_smiles, to_smiles, wl_hash
+from casmi.chem import TruthMatch
+from casmi.generate.switch import (
+    Graph,
+    apply_switch,
+    expand,
+    fingerprint,
+    from_smiles,
+    to_smiles,
+    truth_hashes,
+    wl_hash,
+)
 
 NOVEL = Path(__file__).resolve().parents[2] / "data/tmp/writer_20261120/reach_novel/seeds.parquet"
 REFS = 5
@@ -74,8 +85,8 @@ def search(task: tuple) -> dict:
     if t is None:
         out["status"] = "charged"  # outside the neutral grammar
         return out
-    canon = Chem.MolToSmiles(Chem.MolFromSmiles(truth))
-    th = wl_hash(t.element, t.hs, t.bonds)
+    match = TruthMatch(truth)  # the truth by metric key: stereo-free, tautomer-canonical
+    th = truth_hashes(match)
     if guide == "oracle":
         targets = fingerprint(t.element, t.hs, t.bonds)[None]
     elif guide == "decoy":
@@ -101,7 +112,7 @@ def search(task: tuple) -> dict:
         out["status"] = "no_seeds"
         return out
     seen = np.unique(np.array([wl_hash(g.element, g.hs, g.bonds) for g in beam], np.uint64))
-    if th in seen and canon in {to_smiles(g) for g in beam}:
+    if any(match(to_smiles(g)) for g in beam if np.isin(wl_hash(g.element, g.hs, g.bonds), th)):
         out["generated"] = 0  # a seed is the truth: the panel should have excluded it
     scores = []
     for d in range(1, depth + 1):
@@ -121,10 +132,10 @@ def search(task: tuple) -> dict:
         seen = np.union1d(seen, hashes)
         scores.append(sims)
         if out["generated"] < 0:
-            for i in np.flatnonzero(hashes == th):
+            for i in np.flatnonzero(np.isin(hashes, th)):
                 g = beam[src[i]]
                 _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
-                if to_smiles(Graph(g.element, h, b)) == canon:
+                if match(to_smiles(Graph(g.element, h, b))):
                     out["generated"], out["truth_score"] = d, float(sims[i])
                     break
                 out["false_hash"] += 1
