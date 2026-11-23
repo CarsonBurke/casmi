@@ -106,7 +106,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", type=Path)
     ap.add_argument("slug")
-    ap.add_argument("--replace", nargs="+", default=[], metavar="REL=FILE")
+    ap.add_argument("--replace", nargs="+", action="extend", default=[], metavar="REL=FILE")  # repeatable
     ap.add_argument("--inverse-catalogue", type=Path, help="pin the overlay to this inverse catalogue dataset")
     ap.add_argument("--data-root", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data"))
     a = ap.parse_args()
