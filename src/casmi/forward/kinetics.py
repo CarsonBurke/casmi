@@ -302,17 +302,33 @@ class SpectrumTerms(NamedTuple):
     log_t: torch.Tensor  # (Su, 2) log transmissions of the precursor's +1, +2 isotopologues by the isolation
 
 
+# The detection floor's forms (`Acquisition`'s `floor`) and the density form's knots: log2 peak counts 0..9, 1 to
+# 512 peaks before the packing's cut (a count past 512 reads the last knot).
+FLOORS = ("domain", "density")
+DENSITY_KNOTS = 10
+
+
 class Acquisition(nn.Module):
     """Rung 2's query side (`SpectrumTerms` from the acquisition fields alone): per energy u1 = 1 / T and u2 with
     their mixture weights; r(x); the rho splines' knot values and the precursor bin's terms; the detection floor and
     scale; the precursor isolation's isotope transmissions. Indexed per (domain, adduct class), per domain or per
     adduct, never per library (rung 2's r(x) and transmissions read one); small tables read through one-hot products (`lookup`). `max_peaks`: the packing's peak cut (a
-    spectrum holding that many peaks was cut, and its floor is the cut's, not the instrument's)."""
+    spectrum holding that many peaks was cut, and its floor is the cut's, not the instrument's).
 
-    def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS):
+    `floor`: the detection floor's and scale's form. "domain" (rung 2's): a table row per domain (`floor` [domain,
+    cut], `log_detect`). "density": that row plus a function of the spectrum's peak count, piecewise linear in log2
+    of it over `DENSITY_KNOTS` (`floor_density` [cut, knot], `detect_density`), flat past the last knot, and zero at
+    its initialisation (a domain-table checkpoint loads as the same function). How deep a spectrum was read shows in
+    how many peaks it kept, and a domain's row holds only its training spectra's average depth. With the row there,
+    the curve is fitted from depth variation within domains, not from the depth differences between them (cut
+    spectra are mostly one instrument's), so it does not relearn the domain."""
+
+    def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS, floor: str = "domain"):
         super().__init__()
         D, C, K = len(DOMAINS), len(ADDUCT_CLASSES), len(ENERGY_KNOTS)
-        self.max_peaks = max_peaks
+        if floor not in FLOORS:
+            raise ValueError(f"floor in {FLOORS}")
+        self.max_peaks, self.floor_by = max_peaks, floor
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS])
         self.register_buffer("knots", torch.tensor(ENERGY_KNOTS), persistent=False)
         self.register_buffer("adduct_cls", torch.as_tensor(adduct_tables(adducts)["cls"]), persistent=False)
@@ -336,6 +352,10 @@ class Acquisition(nn.Module):
         self.precursor_slope = nn.Parameter(torch.zeros(D, C))
         self.floor = nn.Parameter(torch.zeros(D, 2))  # log floor over the weakest kept peak's weight; [domain, cut]
         self.log_detect = nn.Parameter(torch.full((D,), math.log(0.5)))
+        if floor == "density":  # offsets of the domain row by peak count, zero at the start
+            self.floor_density = nn.Parameter(torch.zeros(2, DENSITY_KNOTS))  # [cut, knot]
+            self.detect_density = nn.Parameter(torch.zeros(DENSITY_KNOTS))
+            self.register_buffer("density_knots", torch.arange(DENSITY_KNOTS, dtype=torch.float32), persistent=False)
         self.log_t_domain = nn.Parameter(torch.zeros(D, 2))  # log transmission of precursor orders 1, 2
 
     def temperature(self, e: torch.Tensor, t0: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
@@ -377,22 +397,40 @@ class Acquisition(nn.Module):
         unk = lambda t, i, bit: torch.where((drop & bit) > 0, t.shape[0] - 1, i)  # noqa: E731
         return lookup(self.r_domain, unk(self.r_domain, dom, 2)) + lookup(self.r_adduct, unk(self.r_adduct, adduct, 4))
 
-    def forward(self, b: dict[str, torch.Tensor], cut: torch.Tensor | None = None) -> SpectrumTerms:
+    def density_weights(self, peaks: torch.Tensor) -> torch.Tensor:
+        """(S, DENSITY_KNOTS) float32 piecewise-linear (hat) weights of each spectrum's log2 peak count over the
+        knots, clamped into their span (a count below 1 reads the first knot): a row sums to 1."""
+        d = torch.log2(peaks.float().clamp(min=1.0)).clamp(max=DENSITY_KNOTS - 1)
+        return F.relu(1 - (d[:, None] - self.density_knots).abs())
+
+    def detection(self, dom: torch.Tensor, cut: torch.Tensor, peaks: torch.Tensor):
+        """(floor_shift, log_detect) per spectrum (S,): its domain's row, plus with `floor` "density" the offset its
+        peak count reads."""
+        floor_shift, log_detect = lookup(self.floor.view(-1), dom * 2 + cut), lookup(self.log_detect, dom)
+        if self.floor_by == "domain":
+            return floor_shift, log_detect
+        w = self.density_weights(peaks)
+        return floor_shift + (w * lookup(self.floor_density, cut)).sum(-1), log_detect + w @ self.detect_density
+
+    def forward(self, b: dict[str, torch.Tensor], cut: torch.Tensor | None = None,
+                peaks: torch.Tensor | None = None) -> SpectrumTerms:
         """The `SpectrumTerms` of a ragged batch's distinct spectra (its `u_*` fields), float32 under any autocast.
         `cut` (Su,) bool: whether each spectrum lost peaks to the packing's cut (its floor is then the cut's), where
-        the batch knows it (omni's s_raw_peaks > s_peaks); None: a spectrum holding `max_peaks` peaks was cut."""
+        the batch knows it (omni's s_raw_peaks > s_peaks); None: a spectrum holding `max_peaks` peaks was cut.
+        `peaks` (Su,): each spectrum's peak count before any cut, which the density offsets read (omni's
+        s_raw_peaks); None: its kept peaks (u_peaks)."""
         with torch.autocast(b["u_pmz"].device.type, enabled=False):
             ua, dom = b["u_adduct"], b["u_domain"]
             cls = self.adduct_cls[ua]
             dc = dom * len(ADDUCT_CLASSES) + cls
             u1, u2, log_pi = self.energies(b["u_ce"], b["u_pmz"], dom, cls)
             cut = (b["u_peaks"] >= self.max_peaks if cut is None else cut).long()
+            floor_shift, log_detect = self.detection(dom, cut, b["u_peaks"] if peaks is None else peaks)
             return SpectrumTerms(
                 u1=u1, u2=u2, log_pi=log_pi, r=self.embedding(dom, ua, b["u_drop"]),
                 tau=lookup(self.tau, dom), tau_slope=lookup(self.tau_slope, dom),
                 precursor=lookup(self.precursor.view(-1), dc), precursor_slope=lookup(self.precursor_slope.view(-1), dc),
-                floor_shift=lookup(self.floor.view(-1), dom * 2 + cut), log_detect=lookup(self.log_detect, dom),
-                log_t=lookup(self.log_t_domain, dom))
+                floor_shift=floor_shift, log_detect=log_detect, log_t=lookup(self.log_t_domain, dom))
 
 
 def energy_normaliser(capped: torch.Tensor, valid: torch.Tensor, rs: torch.Tensor, S: int) -> torch.Tensor:

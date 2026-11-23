@@ -10,12 +10,13 @@ structures' included, so a hold-out masks the synthesised spectra of the prior r
 novel_z v3 out of every role, `casmi.one.ftrain.held_out`), so its ions for the near rows carry nothing of them: this
 writes those, and a relaxed hold-out (`casmi.aligned.holdout.relax`) lets the writer train on them.
 
-The copy. `--out` is `--source` copied with `cp --reflink=always` (btrfs: no data copied until written), then the
-rows' ions are overwritten in place, in both the full arrays (`ion_mz`, `ion_logp`) and the compact ones the loader
-reads (`c_ion_*` at `c_at`). Every other row keeps the source's ions byte for byte. A row keeps the source's
-conditions (`cond_*`: adduct, collision energies, exact precursor), and only those the source has ions for
-(`present`), so the loader's compact layout is unchanged; a condition F gives no ion for, and every condition of a
-row F cannot read, is made absent (`present` False, `c_at` -1): such a row is drawn as formula-only.
+The copy. `--out` is `--source` cloned (`casmi.disk.clone`: btrfs shares its extents, so no data is copied until
+written; it fails where the filesystem cannot share), then the rows' ions are overwritten in place, in both the full
+arrays (`ion_mz`, `ion_logp`) and the compact ones the loader reads (`c_ion_*` at `c_at`). Every other row keeps the
+source's ions byte for byte. A row keeps the source's conditions (`cond_*`: adduct, collision energies, exact
+precursor), and only those the source has ions for (`present`), so the loader's compact layout is unchanged; a condition
+F gives no ion for, and every condition of a row F cannot read, is made absent (`present` False, `c_at` -1): such a row
+is drawn as formula-only.
 
 Ions. Per (row, condition): F's item distribution (`casmi.one.forward.Forward.items`, normalised over the
 structure's valid items; F reads no peak) conditioned as `casmi.aligned.synth` conditions fwd-v2 (library
@@ -36,7 +37,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -45,6 +45,7 @@ import numpy as np
 import torch
 from numba import njit
 
+from casmi import disk
 from casmi.one import fdata
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -221,12 +222,10 @@ def ion_cosine(mz_a, w_a, mz_b, w_b, tol):
     return out
 
 
-def copy_store(source: Path, out: Path, reflink: str = "always") -> None:
-    """`source` copied to `out` sharing its extents (`cp --reflink=always`: btrfs copies nothing until written; a
-    filesystem that cannot share them fails the copy rather than duplicating 10 GB)."""
-    if out.exists():
-        raise FileExistsError(f"{out} exists: a copy is made once, from its source")
-    subprocess.run(["cp", "-r", f"--reflink={reflink}", str(source), str(out)], check=True)
+def copy_store(source: Path, out: Path, fallback: bool = False) -> None:
+    """`source` copied to `out` sharing its extents (`casmi.disk.clone`: btrfs copies nothing until written; a
+    filesystem that cannot share them fails the copy rather than duplicating 10 GB, unless `fallback`)."""
+    disk.clone(source, out, fallback=fallback)
 
 
 def write(out: Path, rows: np.ndarray, conds: np.ndarray, mz: np.ndarray, logp: np.ndarray, failed_rows: np.ndarray) -> dict:

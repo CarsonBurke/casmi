@@ -706,6 +706,7 @@ displacement at about 2:1.
 | MoE / LatentMoE | HO/lead-notes | shelved | data-limited; routing risks source identity | an audit clearing the m1 trade-off as non-shortcut |
 | Forward-basis change for omni's NP misses (rearrangement / subformula-lattice channel; Neon's DIRECTIONS §2 rank 3), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (steps 1-2) | identifiable-unused .02-.09; lattice excess +.05 at 10 ppm | signal: truth and rival have the same ≤ 3-cut evidence and the residual is near chance on the lattice | a structure-conditioned channel that ranks same-formula skeletons, at ≥ 3 ppm data, with an excess ≥ .50 |
 | Label-free physics self-calibration on the hidden batch (DIRECTIONS §2 rank 4), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (rank 4 section) | the batch marginal-ll objective is blind to the one np calibration gain (dM +.025 / −.005 while RR +.016-.028) | objective: the np gain runs through R while ll moves against it | a self-calibration objective on R's evidence, not ll |
+| Refit omni's timstof calibration rows (closed pending board probe B, 2026-11-22) | x:2026-11-22_omni-scale_qtof-gain-split-acquisition-rows-not-mass-sigma | qtof's np gain is in the acquisition rows (.92), not the mass sigma (.30) | data: 121 of 125 training NP timsTOF bags are W1 np molecules, so without W1 there is nothing NP to fit; upside over all → qtof ≈ .004 board | a labelled NP timsTOF set outside W1, and probe B showing a board gain |
 | Golden-path "spectra support ~.9" | docs/golden-path.md | retracted | (docs/macro-2026-11-20.md §6) | |
 
 Also closed by the macro rejected-alternatives table (docs/macro-2026-11-20.md §5) and N0/N1 (physics coverage
@@ -796,6 +797,11 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
 - crosshead's step pack duplicated 3.5x over epochs (104 GB); store distinct rows plus a per-step index (R).
 - Grad clip 1.0 fires every step in omni (pre-clip median 2.29 kin2, 4.34 m1) (M,
   x:2026-11-21_omni-scale_what-the-grad-clip-clips-zero-gpu-audit-and-the).
+- omni selects no checkpoint: the last step is read and served. 2026-11-22: in 16 ladder runs, on the fast
+  queries, the last read sat at or above the best earlier read in 11. In the other 5 it was within 1.7 SE below,
+  the most −.015 ± .009 on a culled control. So intermediate reads serve the autocull alone. Fast reads are now
+  made only with the cull (.25 and .5 epoch), and the S2/memo/probe pass (107–277 s of the last read) is opt-in
+  (`kg_reads`) (M, x:2026-11-22_omnirow_best-of-epoch).
 
 ---
 

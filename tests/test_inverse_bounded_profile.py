@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 import torch
 
+from casmi.inverse.collate import HostCollator
 from casmi.inverse.data import InverseShape
 from casmi.inverse.ranking import CachedCandidates, ShortlistEval
 
@@ -37,6 +38,7 @@ def test_prepared_ranking_roundtrip_preserves_exact_ids_formulas_slots_and_masks
     ranking.owner = np.array([0, 1, 0, 1, 2], np.int64)
     ranking.specs = np.array([3, 8, 5], np.int64)
     ranking.cand_row = np.array([0, 1, 0, 1, 2], np.int64)
+    ranking.cand_src = np.zeros(5, np.int64)
     ranking.cand_spec = np.array([0, 0, 1, 1, 2], np.int64)
     ranking.cand_formula = np.arange(20, dtype=np.uint8).reshape(5, 4)
     ranking.units = np.array([[0, 0, 2], [1, 2, 4], [2, 4, 5]], np.int64)
@@ -48,20 +50,36 @@ def test_prepared_ranking_roundtrip_preserves_exact_ids_formulas_slots_and_masks
     ranking.mols.fps = object()
     ranking.mols.graphs = object()
     ranking.spectra = object()
+    # As `ShortlistEval.__init__` leaves them: a host collator over the (unpicklable) stores.
+    ranking.collator = HostCollator(shape, ranking.spectra, ranking.mols)
+    ranking.prefix, ranking.workers = '', 3
     monkeypatch.setattr(workflow, 'fp_cache', lambda: SimpleNamespace(root=tmp_path/'fps'))
     monkeypatch.setattr(workflow, 'graph_cache', lambda: SimpleNamespace(root=tmp_path/'graphs'))
     from casmi.inverse.data import FingerprintStore
-    monkeypatch.setattr(FingerprintStore, 'cached', lambda _: 'fp-mmap-reopened')
-    monkeypatch.setattr(workflow.GraphStore, 'cached', lambda _: 'graph-mmap-reopened')
+    # Reopened stores: fingerprint entries and atoms per cache row, peaks per spectrum (5 each, 3 kept).
+    fps = SimpleNamespace(lengths=lambda rows: np.full(len(rows), 4))
+    graphs = SimpleNamespace(atoms=lambda rows: np.full(len(rows), 10))
+    spectra = SimpleNamespace(peak_off=np.arange(0, 100, 5))
+    monkeypatch.setattr(FingerprintStore, 'cached', lambda _: fps)
+    monkeypatch.setattr(workflow.GraphStore, 'cached', lambda _: graphs)
     path = tmp_path/'ranking.pt'
     payload = workflow.ranking_payload(ranking)
     assert 'fps' not in payload['molecules'] and 'graphs' not in payload['molecules']
-    assert 'spectra' not in payload['ranking']
+    assert not {'spectra', 'mols', 'collator'} & set(payload['ranking'])
     workflow.save_tensor(path, payload)
-    restored = workflow.restore_ranking(torch.load(path, weights_only=False), 'spectra-reopened')
+    restored = workflow.restore_ranking(torch.load(path, weights_only=False), spectra)
     assert restored.queries.equals(ranking.queries)
     assert restored.shape == shape
-    for name in ('owner', 'specs', 'cand_row', 'cand_spec', 'cand_formula', 'units'):
+    assert (restored.prefix, restored.workers) == ('', 3)
+    # The collator `IsomerEval` plans and collates with reads the reopened spectra and molecules.
+    assert isinstance(restored.collator, HostCollator)
+    assert restored.collator.shape == shape
+    assert restored.collator.spectra is spectra and restored.collator.mols is restored.mols
+    np.testing.assert_array_equal(restored.collator.sizes(restored.specs), [4, 4, 4])
+    assert restored.mols.fps is fps and restored.mols.graphs is graphs
+    for a, b in zip(restored._plan(), ranking.plans, strict=True):
+        np.testing.assert_array_equal(a, b, strict=True)
+    for name in ('owner', 'specs', 'cand_row', 'cand_src', 'cand_spec', 'cand_formula', 'units'):
         np.testing.assert_array_equal(getattr(restored, name), getattr(ranking, name), strict=True)
     for a, b in zip(restored.plans, ranking.plans, strict=True):
         np.testing.assert_array_equal(a, b, strict=True)
@@ -85,13 +103,13 @@ def make_join_inputs(workflow, tmp_path):
     prep.mkdir()
     (prep/'manifest.json').write_text(json.dumps({'training_steps_per_epoch': 1026}))
     common = {'status': 'complete', 'prepared_sha256': workflow.file_digest(prep/'manifest.json'),
-              'config': {'epochs': 7, 'eval_every_epochs': 1}, 'shape': {'spectra': 256},
+              'config': {'epochs': 7, 'eval_every_epochs': 1, 'session_minutes': 0}, 'shape': {'spectra': 256},
               'source_hashes': {'src/model.py': 'bound'}, 'data_inputs': {'table': 'bound'},
               'protocol_sha256': 'bound', 'benchmark_sha256': 'bound', 'runtime_versions': {'torch': 'bound'},
               'ranking_bindings': {'protocol': 'bound', 'queries': 'bound', 'candidates': 'bound'}, 'gpu_name': 'boundGPU'}
     train = {**common, 'phase': 'train', 'production_wall_ms_per_step': 200.,
-             'production_batch_wall_ms_per_step': 100., 'resident_wall_ms_per_step': 80.,
-             'loader_startup_seconds': 2., 'loader_shutdown_seconds': 1.}
+             'production_steady_ms_per_step': 100., 'resident_wall_ms_per_step': 80.,
+             'collator_startup_seconds': 30., 'first_batch_seconds': .5}
     ranking = {**common, 'phase': 'ranking', 'ranking_steady_seconds': 12., 'ranking_ema_seconds': 13.}
     args = SimpleNamespace(prepared=prep, train_result=tmp_path/'train.json',
                            ranking_result=tmp_path/'ranking.json', out=tmp_path/'joined.json')
@@ -106,8 +124,11 @@ def test_join_uses_complete_matching_actual_recipe_and_measured_cost(workflow, t
     result = json.loads(args.out.read_text())
     assert result['training_total_steps'] == 7182
     assert result['ranking_evaluations'] == 7
-    assert result['full_recipe_estimated_seconds'] == pytest.approx(7182*.1+7*3+7*25)
-    assert result['full_recipe_conservative_projection_seconds'] == pytest.approx(7182*.2+7*25)
+    assert result['projected_sessions'] == 1
+    # One startup; a refill at the session start and after each evaluation but the last.
+    assert result['projected_pipeline_refills'] == 7
+    assert result['full_recipe_estimated_seconds'] == pytest.approx(30+7182*.1+7*.5+7*25)
+    assert result['full_recipe_conservative_projection_seconds'] == pytest.approx(30+7182*.2+7*25)
     assert result['phase_inputs']['train']['sha256'] == workflow.file_digest(args.train_result)
 
 
@@ -117,7 +138,7 @@ def test_join_rejects_incomplete_or_mismatched_phases(workflow, tmp_path, mutati
     if mutation == 'incomplete':
         train['status'] = ranking['status'] = 'incomplete'
     elif mutation == 'config':
-        ranking['config'] = {'epochs': 6, 'eval_every_epochs': 1}
+        ranking['config'] = {'epochs': 6, 'eval_every_epochs': 1, 'session_minutes': 0}
     elif mutation == 'source':
         ranking['source_hashes'] = {'src/model.py': 'changed'}
     else:
@@ -240,8 +261,9 @@ def test_cpu_hash_checkpoint_resume_reuses_only_unchanged_verified_files(workflo
 
 
 @pytest.mark.parametrize('field,value', [('production_wall_ms_per_step', float('nan')),
-                                       ('production_batch_wall_ms_per_step', 0.),
-                                       ('loader_startup_seconds', -1.),
+                                       ('production_steady_ms_per_step', 0.),
+                                       ('collator_startup_seconds', -1.),
+                                       ('first_batch_seconds', 0.),
                                        ('resident_wall_ms_per_step', True)])
 def test_projection_rejects_invalid_measured_cost(workflow, tmp_path, field, value):
     _, train, ranking = make_join_inputs(workflow, tmp_path)
@@ -250,10 +272,33 @@ def test_projection_rejects_invalid_measured_cost(workflow, tmp_path, field, val
         workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 1026})
 
 
-def test_projection_charges_each_epoch_and_fractional_evaluation_loader_boundary(workflow, tmp_path):
+def test_projection_charges_a_refill_per_fractional_evaluation_and_no_epoch_boundary(workflow, tmp_path):
     _, train, ranking = make_join_inputs(workflow, tmp_path)
     train['config']['eval_every_epochs'] = .5
     costs = workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 1026})
-    assert costs['projected_loader_lifecycles'] == 14
     assert costs['ranking_evaluations'] == 14
-    assert costs['full_recipe_estimated_seconds'] == pytest.approx(7182*.1+14*3+14*25)
+    assert costs['projected_sessions'] == 1
+    assert costs['projected_pipeline_refills'] == 14
+    assert costs['full_recipe_estimated_seconds'] == pytest.approx(30+7182*.1+14*.5+14*25)
+    # Epoch boundaries are free: halving the epoch length (twice the epochs) adds no startup or refill.
+    train['config']['eval_every_epochs'], train['config']['epochs'] = 1, 14
+    halved = workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 513})
+    assert halved['training_total_steps'] == 7182
+    assert halved['projected_pipeline_refills'] == 14
+    assert halved['full_recipe_estimated_seconds'] == pytest.approx(costs['full_recipe_estimated_seconds'])
+
+
+def test_projection_charges_one_collator_startup_per_session(workflow, tmp_path):
+    _, train, ranking = make_join_inputs(workflow, tmp_path)
+    one = workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 1026})
+    work = 7182*.1+6*.5+7*25  # 896.2 s, however it is split
+    train['config']['session_minutes'] = 10  # 600 s, 569.5 s of work after startup and refill
+    split = workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 1026})
+    assert split['projected_sessions'] == 2
+    assert split['projected_pipeline_refills'] == 8
+    assert split['full_recipe_estimated_seconds'] == pytest.approx(work+2*(30+.5))
+    assert split['full_recipe_estimated_seconds']-one['full_recipe_estimated_seconds'] == pytest.approx(30+.5)
+    assert split['full_recipe_conservative_projection_seconds'] == pytest.approx(2*30+7182*.2+7*25)
+    train['config']['session_minutes'] = .5  # 30 s: no time left after the 30.5 s startup and refill
+    with pytest.raises(ValueError, match='collator startup'):
+        workflow.projected_cost(train, ranking, {'training_steps_per_epoch': 1026})

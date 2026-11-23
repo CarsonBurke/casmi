@@ -213,3 +213,20 @@ def test_a_name_may_come_before_the_double_dash_and_a_missing_command_exits_127(
     assert out.returncode == 127 and "cannot run 'no-such-command-anywhere'" in out.stderr, out.stderr
     opts = calls(state, "submit")[0]
     assert opts[opts.index("--name") + 1] == "cpujob-smoke"
+
+
+@pytest.mark.parametrize("text", ["3000", "6", "1.5"])
+def test_a_cap_without_its_unit_is_refused(text):
+    """A bare number once meant 3000M to its caller and queued a 3000G job that never started."""
+    import argparse
+
+    with pytest.raises(argparse.ArgumentTypeError, match="6G or 1500M"):
+        cpujob.mib(text)
+
+
+def test_a_cap_above_the_hosts_memory_is_refused():
+    import argparse
+
+    assert cpujob.mib("1500M") == 1500 and cpujob.mib("2G") == 2048
+    with pytest.raises(argparse.ArgumentTypeError, match="more than this host"):
+        cpujob.mib("100000G")

@@ -310,7 +310,7 @@ def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypat
     def generic(batch):
         return batch
     monkeypatch.setattr(cuda_graph.torch, 'compile', lambda *a, **k: calls.append((a, k)) or 'compiled')
-    assert cuda_graph.compile_static(generic) == 'compiled'
+    assert cuda_graph.compile_static(generic)._compiled == 'compiled'
     assert calls == [((generic,), {'dynamic': False, 'mode': 'default'})]
     with pytest.raises(ValueError, match='explicit admitted'):
         cuda_graph.compile_static(generic, fullgraph=True)
