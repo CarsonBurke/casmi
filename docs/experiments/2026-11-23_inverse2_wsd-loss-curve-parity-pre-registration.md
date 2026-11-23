@@ -29,8 +29,12 @@ molecules on the host), and the second at the first's measured peak. Neither is 
 **Read** (final checkpoints: each arm's final EMA, ema-step{total}.pt, the same rule for both; not epoch selection):
 1. np500 fusion: gate 1's primary as in scripts/inverse2/s1b/gate1.py. Fused softmax nats of z(kin2) + z(NP_Score)
    + z(arm joint_mean), wsd minus cos paired per query, compare(): median with a 95 % bootstrap, mean +- se.
-2. Paired validation per spectrum: reciprocal rank of the truth (val_mix, the trainer's selection metric's rows) for
-   both arms on the same spectra, wsd minus cos, with a 95 % bootstrap interval.
+2. Paired validation per spectrum: proxy's implementation, one for the line. The trainer saves
+   run/val_ranks/ema-step{total}.npz (inverse-proxy c3c05e3d, which must be in both arms' code), and
+   scripts/inverse2/proxy/proxy.py `paired_validation` computes val_sum_rr and val_mixed_sum_rr (about 13.4k
+   spectra, 3.4k structures), wsd minus cos on the same spectra, with a 95 % interval resampling structures.
+   The np500 and np113 guards come from the same driver's reads. A loss outside a guard's 95 % interval is a
+   flag, not a fail, because validation is about 2/3 Enveda-180 and blind to domain shortcuts.
 3. Loss curves: training loss and the per-epoch validation means of both arms, overlaid. These are descriptive, not
    the test.
 
