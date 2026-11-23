@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: omni-scale
 arm: physics-keyed-omni-retrain-no-domain-token
-status: planned
-result: pre-registration only, revised after red team: step 0 measures which channel carries the e180 prior (token slope on m1, CPU; Q-metadata counterfactual slopes on m2-ctl, ~8 GPU-min), then a physics-class + dr-off + density-floor kin retrain (+ training-only source prior if the prior is outside the token) against a same-recipe raw-key control, ≈110 GPU-min; pass = serving slope ≤ 1/3 of control
+status: stopped
+result: stopped after step 0. omni carries no candidate-level e180 chemistry prior on any channel measured: the token (0a: m1 np −.031, e180 +.023 SD; kin2 −.028 and +.038), the raw peak count (0b α: ≤ .007) and the CE list (0b β: +.036 and +.028), against a registered bar of .15 SD; R² ≤ .012 throughout; the token's np effect is calibration-route, so the physics-keyed retrain has nothing to remove (lead's rule)
 topics: omni, domain-token, instrument-shift, shortcut-leakage, spectrum-density, forward-model, training-recipe
 parent: 2026-11-22_omni-scale_forced-domain-w1-read-qtof-token-on-np.md
 code: src/casmi/forward/kinetics.py (Acquisition), src/casmi/omni/{emission,query,data}.py, src/casmi/spectra.py, the kinetics ktrain (branch rung2-kinetics, 08894473, unmerged)
@@ -206,3 +206,47 @@ registered in slope/prediction.md before the read.
   measured here (truth_shift is unset). So "carries e180" means kin2's e180 accuracy depends on the timstof
   calibration. It does not mean the token prefers e180 molecules.
 - Scope: there are only 149 e180-member candidate rows on np, so the np gap rests on those 149 rows.
+
+### 2026-11-22 · step 0b: Q's metadata channel on m1 (mlq 23205, 203 s)
+m1 ema_2832 at fp16 is scored on the native W1 table and on two counterfactuals. Only the np and e180 query spectra
+are changed; the kept peaks are untouched.
+- **α:** the raw peak count is set to the kept count, with no cut flag.
+- **β:** each multi-CE spectrum's CE list is replaced by its mean.
+
+The shift is z(native) − z(counterfactual). It goes through the same 9-axis within-query regression as 0a, and RR@25
+is paired per query (`slope/slope_0b.py`, `slope/slope_0b.json`). The predictions were registered in
+`slope/prediction.md` before the build. 0b ran on m1, not on m2-ctl as the revised plan said, because the m2 pair is
+still queued.
+
+| arm | pool | changed RR queries | shift SD | e180-member gap (SD, 90%) | R², 9 axes | dRR@25, counterfactual − native |
+|---|---|---|---|---|---|---|
+| α | np | 36 | .036 | .000 [−.006, +.006] | .007 | +.000 [−.006, +.007] |
+| α | e180 | 36 | .027 | +.007 [+.007, +.009] | .012 | +.003 [−.001, +.007] |
+| β | np | 74 | .130 | +.036 [+.020, +.061] | .004 | −.003 [−.016, +.012] |
+| β | e180 | 79 | .076 | +.028 [+.024, +.031] | .006 | −.002 [−.010, +.006] |
+| token (0a, reference) | np | | .268 | −.031 | .008 | |
+| token (0a, reference) | e180 | | .130 | +.023 | .003 | |
+
+- **Calls.**
+  - α:
+    - Gap |·| < .03 on both strata: held.
+    - R² < .005: falsified marginally (.007 and .012), on a shift whose SD is .03. That is about 1/8 of the token's,
+      so the fitted part is about .003 SD.
+    - RR within ±.01: held.
+  - β:
+    - The shift SD is larger than α's: held.
+    - Gap |·| < .05: held (+.036 and +.028).
+    - R² < .01: held.
+    - e180 RR −.002, inside −.01 [−.03, .00]; np within ±.02: held.
+  - No coefficient other than in_e180 reaches |β| ≥ .03.
+- **By the registered rule,** an e180-member gap ≥ .15 SD under α or β would have put a chemistry prior in Q's
+  metadata path. The largest gap is +.036, so the prior question is closed for omni.
+  - m1 and kin2 carry no candidate-level e180 chemistry prior: not through the token (0a), the raw peak count (α) or
+    the CE list (β).
+  - The token's np effect is calibration-route.
+- **What this does to the retrain.**
+  - Step 1's purpose here was to remove a prior that step 0 now finds absent on every channel it measures. So the
+    physics-keyed retrain is stopped, as the lead's rule says ("small: report and stop").
+  - The training-only source offset isn't needed.
+  - The calibration finding stands. The lead's follow-up for it (refit timstof's calibration rows on training e180
+    and NP spectra, read against all → qtof) is the open omni item, not this retrain.
