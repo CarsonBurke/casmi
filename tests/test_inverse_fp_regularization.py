@@ -335,6 +335,7 @@ def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypa
     ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY})
     ev.cand_src = np.array([OWNER, DECOY, DECOY] * 2)
     ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1], 3), np.array([0, 3]), np.arange(2)
+    ev.cand_row = np.arange(len(ev.cand_src))  # the per-spectrum ranks key each spectrum by its truth's row
     cos = torch.tensor([0.9, 0.5, 0.95, 0.2, 0.8, 0.1])  # the cosine ranks both truths 2nd
     cross = torch.tensor([3.0, 0.0, 0.0, 2.0, 0.0, 1.0])  # the cross head ranks both first
     got = {}
@@ -360,6 +361,7 @@ def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(m
     ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY, FOREIGN})
     ev.cand_src = np.array([OWNER, DECOY, DECOY] * 3)
     ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1, 2], 3), np.array([0, 3, 6]), np.arange(3)
+    ev.cand_row = np.arange(len(ev.cand_src))
     ev.libs = np.array([2, 5, 2])
     score = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 2.0, 0.0])  # ranks 1, 3, 2
     monkeypatch.setattr(ev, "scores", lambda *_: (score, None))
