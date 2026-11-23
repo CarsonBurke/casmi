@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: maint
 arm: molstore-compute-on-read
-status: planned
+status: running
 result: unknown
 ---
 
@@ -36,3 +36,22 @@ bitwise verify of every row, a coordinated swap, and the old files dropped only 
 
 **Treatment and control.** Control is main at 9c4fa6a1 on the full store; treatment is the branch molstore on the
 compacted store; the script and rows are the same.
+
+**Measured: verify and the before benchmarks** (the swap and the after benchmarks are to come):
+- Verify (mlq 23456; data/tmp/maint_20261122/molstore/compact/verify.json): all 26,753,574 rows, holding 19.83B
+  fragments, are bitwise equal in every column and every row length. 0 exceptions. 1,430 s on 8 workers, against a
+  predicted 25-40 min. The hydrogens column is 694,541,350 bytes, one per atom. atom_feat clips the H count at 4, and that
+  clip changed no record.
+- Before, on main at 9c4fa6a1 with the full store (mlq 23439 and 23468; data/tmp/maint_20261122/molstore/bench/):
+
+  | Step | Wall | CPU | Output digest |
+  |---|---|---|---|
+  | pack_store, 64k records | 28.3 s | 30.8 s | 8e019627bef9bbb0 |
+  | append_store, 64k records | 81.1 s | 26.3 s | 8e019627bef9bbb0 |
+  | Collator-shaped read, 20k warm rows | 5.8 s (0.29 ms/molecule) | 4.0 s | f974d3dac45989f5 |
+  | Collator-shaped read, 20k cold rows | 16.0 s (0.80 ms/molecule) | 6.2 s | a845a8f2acb7cbd3 |
+
+- The read prediction (10-30 ms per molecule today) was wrong by more than 10x. It came from sparse single-record reads
+  in the plan's probe; the W1-shortlist rows are clustered, and readahead serves neighbours. So the read gain to
+  expect is far smaller than the 20x predicted. The after-benchmark settles it, and computing at about 0.3 ms per
+  molecule may even lose on warm rows.
