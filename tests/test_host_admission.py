@@ -197,6 +197,8 @@ def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
     and charged the job its 24G default."""
     assert admission.undeclared(4096, 4 * 2 ** 30) is None
     assert admission.undeclared(4096, int(4.5 * 2 ** 30)) is None  # a margin over the command's own cap
+    assert admission.undeclared(4096, 20 * 2 ** 30) is None  # declared to mlq, if generously: mlq's to charge
+    assert admission.undeclared(24 * 1024, 24 * 2 ** 30) is None  # a job that declares mlq's default itself
     assert "--memory" in admission.undeclared(4096, 24 * 2 ** 30)
     assert "--memory" in admission.undeclared(4096, None)
     (tmp_path / "memory.max").write_text("max\n")
