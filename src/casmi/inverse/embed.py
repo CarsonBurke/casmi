@@ -252,7 +252,7 @@ class Embedder:
 
     def __init__(self, model, device):
         self.model, self.device = model, device
-        self.molecules = joint_functions(model, amp_dtype(device), False, True)[0]
+        self.molecules = joint_functions(model, amp_dtype(device), False, device.type == "cuda").molecules
         self.d = model.cfg.d_embed
         self.host_seconds = self.wait = 0.0
         self.spans: list[tuple[torch.cuda.Event, torch.cuda.Event]] = []
@@ -268,11 +268,11 @@ class Embedder:
     @torch.no_grad()
     def __call__(self, buf: torch.Tensor, n: int) -> Pending:
         """The first `n` molecules of the collated tower batch `buf`: a ring slot, page-locked for a CUDA device, so
-        the copy in is a direct transfer, and the ring reuses the slot only once that copy has run."""
+        the captured tower's copy in is a direct transfer (`casmi.cuda_graph.StaticBatch.load`), and the ring reuses
+        the slot only once that copy has run."""
         t = time.perf_counter()
         start = self._event()
-        torch.compiler.cudagraph_mark_step_begin()
-        emb, _, _ = self.molecules(TOWER_SHAPE.views(buf.to(self.device, non_blocking=True)))
+        emb, _, _ = self.molecules(buf)
         host = torch.empty(n, self.d, dtype=torch.float16, pin_memory=start is not None)
         host.copy_(emb[:n], non_blocking=True)  # cast on the device, then out of the graph's buffer before its next replay
         ready = self._event()

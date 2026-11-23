@@ -21,7 +21,9 @@ measured peaks against the cap. `mlq show ID` and `mlq status` show a queued job
 
 --mem is mlq's --memory: a hard cap, the job is killed above it. Admission charges the job its measured peak once mlq
 has one for the command, and the cap until then. mlq cannot start a scope under 256M, so a smaller cap is raised to
-that. --threads is mlq's --cpus: the job sees that many CPUs and its native pools are sized to them. --priority
+that. --threads is mlq's --cpus: the job sees that many CPUs and its native pools are sized to them. It is at most 4,
+the host's worker limit (`casmi_admission.MAX_WORKERS`), unless `--lead-approved REASON` records the lead's OK: more
+is refused, and a job mlq granted more anyway runs on 4. --priority
 defaults to 2, the casmi norm: mlq starts no job while a higher-priority one waits, so a CPU job at mlq's default of
 0 would wait behind every queued casmi GPU job. --minutes is accepted for old callers and ignored: mlq has no
 small-job lane, and none is needed when admission is by measured use.
@@ -55,6 +57,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
+import casmi_admission as admission  # noqa: E402
+
 PRIORITY = 2  # casmi's priority for queued work (AGENTS.md); mlq's own default 0 waits behind all of it
 MIN_MIB = 256  # mlq's scope refuses a smaller MemoryHigh ("Value specified in MemoryHigh is out of range" at 128M)
 DAEMON_GONE = 200  # `mlq follow`'s exit when mlqd stays unreachable; cpujob's too, for one it cannot reach at all
@@ -85,8 +90,12 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--mem", type=mib, required=True,
                    help="a memory cap the job will not hit, e.g. 6G: mlq kills it above the cap (mlq's --memory)")
-    p.add_argument("--threads", type=int, default=4,
-                   help="CPUs to grant (mlq's --cpus): worker processes x threads each; sets CASMI_THREADS")
+    p.add_argument("--threads", type=int, default=admission.MAX_WORKERS,
+                   help="CPUs to grant (mlq's --cpus): worker processes x threads each; sets CASMI_THREADS. At most "
+                        f"{admission.MAX_WORKERS}, the host's worker limit, without --lead-approved")
+    p.add_argument("--lead-approved", metavar="REASON", default=None,
+                   help=f"the lead's explicit OK for more than {admission.MAX_WORKERS} threads, given for a quiet "
+                        f"host; reaches the job as {admission.APPROVAL}")
     p.add_argument("--name", default=None, help="label: the mlq job is cpujob-NAME")
     p.add_argument("--time-limit", default=None, help="stop the job after this much run time, e.g. 30m (mlq's)")
     p.add_argument("--priority", type=int, default=PRIORITY, help=f"mlq scheduling priority (default {PRIORITY})")
@@ -103,10 +112,13 @@ def grant(cpus: str | None, threads: int) -> int:
         return threads
 
 
-def inside(threads: int, cmd: list[str], environ: dict[str, str], execvpe=os.execvpe) -> None:
+def inside(threads: int, cmd: list[str], environ: dict[str, str], execvpe=os.execvpe,
+           clamp=admission.clamp_cpus) -> None:
     """Exec `cmd` in this mlq job, sized to its grant, at the niceness the submitting cpujob passed on
     (`forwarded`)."""
     env = dict(environ)
+    if (granted := clamp(env)) is not None:
+        say(f"granted {granted}; the job runs on {admission.MAX_WORKERS}, the host's worker limit")
     env["CASMI_THREADS"] = str(grant(env.get("MLQ_CPUS"), threads))
     if (nice := env.pop(NICE, "")).lstrip("-").isdigit() and (up := int(nice) - os.nice(0)) > 0:
         os.nice(up)
@@ -123,7 +135,7 @@ def forwarded(environ: dict[str, str]) -> list[str]:
     (OMP_NUM_THREADS and the like) go as they are: mlq keeps one at or below the grant and lowers a larger one."""
     env = {k: v for k, v in environ.items()
            if NAME.fullmatch(k) and not k.startswith("MLQ_") and k not in PER_PROCESS and not CREDENTIAL.search(k)
-           and k != NICE}
+           and k not in (NICE, admission.APPROVAL)}  # only --lead-approved carries the approval
     if (nice := os.nice(0)) > 0:
         env[NICE] = str(nice)
     return [f"--env={k}={v}" for k, v in sorted(env.items())]
@@ -321,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--threads must be at least 1")
     if "MLQ_JOB_ID" in os.environ:
         inside(a.threads, cmd, dict(os.environ))
+    if (refused := admission.over_limit("--threads", a.threads, a.lead_approved)) is not None:
+        p.error(refused)
     name = re.sub(r"[^A-Za-z0-9_.-]", "-", name or Path(cmd[0]).name)[:40]
     if (refused := controlled()) is not None:
         return refused
@@ -339,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         submit = ["submit", "--json", "--idempotency-key", key, "--name", f"cpujob-{name}", "--cwd", os.getcwd(),
                   "--memory", f"{mem}M", "--cpus", str(a.threads), "--vram", "0", "--priority", str(a.priority),
-                  *(["--time-limit", a.time_limit] if a.time_limit else []), *forwarded(os.environ), "--", *me, *cmd]
+                  *(["--time-limit", a.time_limit] if a.time_limit else []), *forwarded(os.environ),
+                  *([f"--env={admission.APPROVAL}={a.lead_approved}"] if a.lead_approved else []), "--", *me, *cmd]
         for _ in range(3):  # a timed-out submit may have reached mlqd: the key makes the retry the same job
             if (out := mlq(*submit)).returncode != 124:
                 break

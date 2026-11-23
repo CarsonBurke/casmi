@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import casmi.cache
-from casmi.cache import KEY_ARRAYS, CSRCache, FingerprintCache, KeyIndex, cached_values, merge_sorted
+from casmi.cache import KEY_ARRAYS, CSRCache, FingerprintCache, KeyIndex, cached_values, merge_sorted, missing
 from casmi.inverse.data import FingerprintStore, _fp_chunk, build_fp_store
 
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC"]
@@ -76,6 +76,13 @@ def test_cached_values_compute_only_missing(tmp_path):
     assert dict(second.rows()) == {s: len(s) if s in SMILES[:3] else -1 for s in SMILES[1:5]}
     assert dict(cached_values(path, ["CCN"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCN": -1}  # cached
     assert sorted(p.name for p in (path / "values").iterdir()) == ["000000000000.arrow", "000000000003.arrow"]
+
+
+def test_missing_is_the_sorted_anti_join_and_nothing_when_all_are_found():
+    want = pl.Series(["c", "a", "é", "b"], dtype=pl.String)
+    assert missing(want, pl.Series(["b"], dtype=pl.String)) == sorted({"a", "c", "é"})  # Python's order, as before
+    assert missing(want, want.reverse()) == []
+    assert missing(want, pl.Series([], dtype=pl.String)) == sorted(want.to_list())
 
 
 def test_a_value_store_keeps_the_first_commit_of_a_key(tmp_path):

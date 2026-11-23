@@ -99,6 +99,26 @@ def grant() -> int:
     return max(1, n)
 
 
+# scripts/host/casmi_admission.py's: the lead's approval for more workers than the host's limit, and an omni.serve's
+# limit without it (the lead's brief of 2026-11-23: none of more than 2 workers while other jobs run).
+APPROVAL = "CASMI_LEAD_APPROVED"
+SERVE_WORKERS = 2
+
+
+def pool_size(asked: int, most: int | None = None) -> int:
+    """A worker pool's size: `asked`, at most the job's `grant` (which gpuscope and cpujob hold to the host's worker
+    limit without the lead's approval) and, in an mlq job without that approval, at most `most`; at least 1. Says on stderr when it
+    is fewer than asked: a pool wider than its CPUs only multiplies the job's memory, all of it under one cap."""
+    n = min(asked, grant())
+    if most is not None and "MLQ_JOB_ID" in os.environ and not os.environ.get(APPROVAL):  # the host's rule, not Kaggle's
+        n = min(n, most)
+    n = max(1, n)
+    if n < asked:
+        print(f"casmi: {asked} workers asked, {n} run (the job's CPU grant and the host's worker limit)",
+              file=sys.stderr, flush=True)
+    return n
+
+
 def size_compile_pool() -> int:
     """Size Inductor's compile workers to the job's `grant`, or to fewer where the process asks for fewer
     (`TORCHINDUCTOR_COMPILE_THREADS` at or below the grant: the tests' conftest, the Kaggle T4 qualification's 2, the

@@ -13,7 +13,7 @@ record: one nvidia-smi stream (2 s samples) and one `mlq subscribe` stream. Ever
 ~/.local/state/casmi/gpu.jsonl the window means (power W, util %, memory GiB, SM MHz) with the running mlq job ids,
 the number queued, the queued jobs that declare VRAM (`queued_gpu`), and the controller's gate and memory headroom
 when the snapshot has them. report: the share of time the card was idle (below IDLE_W) while GPU work was queued,
-why (the gate that held starts, a GPU lease that left the card idle, or no gate: the queued jobs did not fit), power
+why (the gate that held starts, and whether jobs were running, i.e. the queued GPU jobs did not fit beside them), power
 by running job set, and mean power over the window. A window longer than GAP_S is a gap in sampling (the host
 suspended: 9.1 h on 2026-11-23 read as one 25 W sample and as 63% of a day's idle-while-queued), not idle time, and
 is reported apart. Samples recorded before `queued_gpu` existed count every queued job as GPU work. Stdlib only.
@@ -102,7 +102,7 @@ def record() -> int:
 
 def summarise(rows: list[dict]) -> dict:
     """Seconds by category over gpulog samples: awake time, gaps, GPU work queued, and the card idle while it was,
-    split by the gate that held starts and by whether a GPU lease was running."""
+    split by the gate that held starts and by whether any job was running."""
     out = {"awake": 0.0, "gap": 0.0, "gpu_queued": 0.0, "idle_gpu_queued": 0.0, "energy": 0.0,
            "idle_by": defaultdict(float)}
     for r in rows:
@@ -119,7 +119,7 @@ def summarise(rows: list[dict]) -> dict:
         if r["w"] >= IDLE_W:
             continue
         out["idle_gpu_queued"] += dt
-        lease = "GPU lease running" if r["running"] else "nothing running"
+        lease = "jobs running" if r["running"] else "nothing running"
         gate = f"gate {gate_kind(r['gate'])}" if "gate" in r else "gate unrecorded"
         out["idle_by"][f"{lease}; {gate}"] += dt
     return out

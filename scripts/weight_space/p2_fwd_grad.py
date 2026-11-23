@@ -8,7 +8,7 @@ accumulated separately on two halves of the truth molecules (A, B), so cross-hal
 products of expected gradients without the batch-noise bias. Also, per Muon-trained matrix, the orthogonalised
 update direction msign(G_t^A) (as NorMuon would apply) against half-B gradients.
 
-    mlq submit ... -- uv run python -m scripts.weight_space.p2_fwd_grad
+    mlq submit --memory SIZE ... -- uv run python -m scripts.weight_space.p2_fwd_grad
 
 Writes data/tmp/weight_space_20261108/phase2/fwd/grad/grad.json.
 """

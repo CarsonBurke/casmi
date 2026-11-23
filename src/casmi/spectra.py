@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 
 import numpy as np
@@ -110,16 +111,21 @@ class SpectrumStore:
         # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
         self.mz = np.asarray(np.load(self.path / "mz.npy", mmap_mode="r"))
         self.intensity = np.asarray(np.load(self.path / "intensity.npy", mmap_mode="r"))
-        self.peak_off = np.load(self.path / "peak_off.npy")
-        self.ce = np.load(self.path / "ce.npy")
-        self.meta = pl.read_parquet(self.path / "meta.parquet")
+        # peak_off and ce mapped too, so pool workers and concurrent jobs share their pages; meta's numeric columns
+        # only: its string columns (lib, domain, adduct, mode) load on first use of `meta`.
+        self.peak_off = np.asarray(np.load(self.path / "peak_off.npy", mmap_mode="r"))
+        self.ce = np.asarray(np.load(self.path / "ce.npy", mmap_mode="r"))
         self.adducts = AdductVocab((self.path / "adducts.txt").read_text().split("\n"))
-        self.mol_id = self.meta["mol_id"].to_numpy()
-        self.precursor_mz = self.meta["precursor_mz"].to_numpy()
-        self.adduct_id = self.meta["adduct_id"].to_numpy()
-        self.lib_id = self.meta["lib_id"].to_numpy()
-        self.domain_id = self.meta["domain_id"].to_numpy()
-        self.high_res = self.meta["high_res"].to_numpy()
+        numeric = pl.read_parquet(self.path / "meta.parquet", columns=list(self.NUMERIC))
+        for name in self.NUMERIC:
+            setattr(self, name, numeric[name].to_numpy())
+
+    NUMERIC = ("mol_id", "precursor_mz", "adduct_id", "lib_id", "domain_id", "high_res")
+
+    @functools.cached_property
+    def meta(self) -> pl.DataFrame:
+        """Every column of the store's spectra (meta.parquet), read on first use."""
+        return pl.read_parquet(self.path / "meta.parquet")
 
     def __len__(self) -> int:
         return len(self.mol_id)

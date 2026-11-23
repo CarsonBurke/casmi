@@ -6,7 +6,7 @@ Per candidate: OOF score s, its per-peak part disc (s = a * fwd_ll + disc), weig
 reached-peak count, gate-free mean density over reached peaks. Per sampled peak: vote = h(x) - h(x with the peak
 unreached), i.e. what reaching this peak at this density is worth to this candidate, with the peak descriptors.
 
-    mlq submit ... -- uv run python -m scripts.weight_space.p2_fwd_readout
+    mlq submit --memory SIZE ... -- uv run python -m scripts.weight_space.p2_fwd_readout
 """
 
 from __future__ import annotations

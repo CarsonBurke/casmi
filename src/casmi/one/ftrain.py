@@ -57,6 +57,7 @@ import torch
 from torch import nn
 
 from casmi.checkpoint import save_atomic
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata
 from casmi.one.forward import Forward, ForwardConfig
 from casmi.one.trunk import Graph, Trunk, TrunkConfig
@@ -626,8 +627,9 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
-    train_step = torch.compile(step_fn, dynamic=False, mode=recipe.compile_mode)
-    read_step = torch.compile(read_fn, dynamic=False)
+    # Over the recipe's buckets, declared at Dynamo's default limit (8), past which a shape is an error.
+    train_step = compile_fn(step_fn, variants=8, mode=recipe.compile_mode)
+    read_step = compile_fn(read_fn, variants=8)
     reads = Reads(recipe.read_workers, ROOT / recipe.holdout)
     base = dict(np.load(BASE / "read.npz"))
     baselines = dict(np.load(BASELINES))
