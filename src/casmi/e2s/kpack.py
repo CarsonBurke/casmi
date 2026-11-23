@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -42,6 +43,7 @@ from casmi import disk, fragpart
 from casmi.batchbuf import layout, views
 from casmi.cache import pread_into, random_access, read_ahead, release_random
 from casmi.chem import ELEMENTS
+from casmi.compile_cache import grant
 from casmi.forward.data import (
     MATCH_ABS,
     MATCH_PPM,
@@ -53,7 +55,7 @@ from casmi.forward.data import (
     peak_features,
     shortest_paths,
 )
-from casmi.molstore import GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
+from casmi.molstore import COMPUTED, GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
 from casmi.spectra import MAX_CE_VALUES
 
 CODE_GROUP = "code_off"
@@ -249,10 +251,10 @@ PACK_THREADS = 32
 
 
 def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS, *,
-               sort_formulas: bool = True, workers: int = 8) -> None:
+               sort_formulas: bool = True) -> None:
     """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass unless
     `sort_formulas` is false (then in the source's order, as the forward model's native batches read them)
-    (`_pack_into`, on `threads` threads, and `workers` processes computing a computed store's records). The requested row order is preserved; refs from one store must share one
+    (`_pack_into`, on `threads` threads, which compute a computed store's records too). The requested row order is preserved; refs from one store must share one
     instance (`_Layout`)."""
     out.mkdir(parents=True, exist_ok=True)
     lay = _Layout.of(refs)
@@ -261,7 +263,7 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, t
     np.save(out / "status.npy", lay.status)
     arrays = {name: np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (rows, *shape))
               for name, (dtype, shape, rows) in lay.columns().items()}
-    _pack_into(arrays, lay, chunk, threads, sort_formulas=sort_formulas, workers=workers)
+    _pack_into(arrays, lay, chunk, threads, sort_formulas=sort_formulas)
     for v in arrays.values():
         v.flush()
     (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": sort_formulas}) + "\n")
@@ -272,18 +274,20 @@ GROUP_OF = {name: g for g, cols in GROUPS.items() if g is not None for name in c
 
 
 def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads: int = PACK_THREADS, *,
-               sort_formulas: bool = True, workers: int = 8) -> None:
-    """Writes `lay`'s records into `arrays` (every column, entry 0 on). Per chunk, prefetch the source ranges, copy
-    each column in source order into its destination slices, then sort the formulas by (molecule, mass) (unless
-    `sort_formulas` is false) and write the pair codes.
+               sort_formulas: bool = True) -> None:
+    """Writes `lay`'s records into `arrays` (every column, entry 0 on; room for at least the layout's). Per chunk,
+    prefetch the source ranges, copy each column in source order into its destination slices, then sort the formulas
+    by (molecule, mass) (unless `sort_formulas` is false) and write the pair codes.
 
     The copies run on `threads` threads (the copy releases the GIL), each over a run of the chunk's source rows:
     records drawn from a large store (the shared molecule cache) sit on pages scattered across it, each copy
     faulting them in a page at a time, so the threads are what keeps many reads in flight. The next chunk's records
     are asked for while this one's are copied. A store that computes its records (`MolStore.computed`, the shared
-    one) has each chunk's computed on `workers` processes instead, while the one before is copied."""
+    one) computes each run's fragments and formulas straight into their destination (`MolStore.fill`, on the
+    same threads, at most the job's CPU grant at once)."""
     groups = [g for g in GROUPS if g is not None]
     offs, src, row, n = lay.offs, lay.src, lay.row, len(lay.src)
+    computing = threading.BoundedSemaphore(max(1, min(threads, grant())))
 
     def prepare(c0: int) -> list:
         """Chunk c0's (store, source rows, destination rows) in source order, their records asked for."""
@@ -294,12 +298,16 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
                 src_rows = row[c0 + dst_rows]
                 order = np.argsort(src_rows, kind="stable")
                 src_rows, dst_rows = src_rows[order], dst_rows[order]
-                if getattr(st, "computed", False):  # records computed from the graph columns, on `workers` processes
-                    sources.append((Records.of(list(st.records(src_rows, workers))), np.arange(len(src_rows)), dst_rows))
-                    continue
-                st.read_ahead(src_rows)
+                if getattr(st, "computed", False):
+                    st.read_ahead(src_rows, compute=False)  # its graph columns: `fill` computes into place
+                else:
+                    st.read_ahead(src_rows)
                 sources.append((st, src_rows, dst_rows))
         return sources
+
+    def fill(st, src_rows, part, at):
+        with computing:
+            st.fill(src_rows, part, at)
 
     with ThreadPoolExecutor(threads) as pool:
         upcoming = pool.submit(prepare, 0)
@@ -309,24 +317,31 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
             if c1 < n:  # the next chunk's records asked for while this one's are copied
                 upcoming = pool.submit(prepare, c1)
 
-            part, copies = {}, []
+            part, dst_off = {}, {}
             for g in groups:
                 a, b = offs[g][c0], offs[g][c1]
-                dst_off = offs[g][c0:c1 + 1] - a
+                dst_off[g] = offs[g][c0:c1 + 1] - a
                 for name, (dtype, shape) in GROUPS[g].items():
                     # Stage transformed columns so the output pages receive their final contents once.
-                    if name in TRANSFORMED:
-                        dst = np.empty((int(b - a), *shape), dtype)
-                    else:
-                        dst = np.asarray(arrays[name][a:b])
-                    part[name] = dst
-                    width = int(np.prod(shape)) if shape else 1
-                    for st, src_rows, dst_rows in sources:
-                        for run in np.array_split(np.arange(len(src_rows)), threads):
-                            if len(run):
-                                copies.append((dst.reshape(-1), getattr(st, name).reshape(-1), getattr(st, g),
-                                               src_rows[run], dst_off[dst_rows[run]], width))
-            for _ in pool.map(lambda c: _copy_packed_rows(*c), copies):  # disjoint destinations
+                    part[name] = np.empty((int(b - a), *shape), dtype) if name in TRANSFORMED else \
+                        np.asarray(arrays[name][a:b])
+            tasks = []
+            for st, src_rows, dst_rows in sources:
+                computed = getattr(st, "computed", False)
+                for run in np.array_split(np.arange(len(src_rows)), threads):
+                    if not len(run):
+                        continue
+                    if computed:
+                        at = {g: dst_off[g][dst_rows[run]] for g in ("frag_off", "formula_off")}
+                        tasks.append(partial(fill, st, src_rows[run], part, at))
+                    for g in groups:
+                        for name, (_, shape) in GROUPS[g].items():
+                            if computed and name in COMPUTED:
+                                continue
+                            width = int(np.prod(shape)) if shape else 1
+                            tasks.append(partial(_copy_packed_rows, part[name].reshape(-1), getattr(st, name).reshape(-1),
+                                                 getattr(st, g), src_rows[run], dst_off[g][dst_rows[run]], width))
+            for _ in pool.map(lambda task: task(), tasks):  # disjoint destinations
                 pass
             for name, x in _finish_block(part, lay, c0, c1, sort_formulas).items():
                 arrays[name][offs[GROUP_OF[name]][c0]:offs[GROUP_OF[name]][c1]] = x
@@ -340,29 +355,20 @@ def layout_of(store: MolStore, rows: np.ndarray) -> dict[str, np.ndarray]:
 
 
 def gather_into(store: MolStore, rows: np.ndarray, out: dict[str, np.ndarray], offs: dict[str, np.ndarray] | None = None,
-                *, sort_formulas: bool = True) -> None:
+                *, sort_formulas: bool = True, threads: int = 1) -> None:
     """Writes `store`'s records at `rows` (any order, repeats allowed) into `out` (every packed column, `GROUP_OF`'s
     names, in its dtype, room for at least `offs`' entries: a caller's buffers, pinned ones), packed as `pack_store`
     packs the same refs, byte for byte: formulas by (molecule, mass) unless `sort_formulas` is false, and the pair
-    codes. `offs`: `layout_of(store, rows)`, which a caller holding it passes to spare recomputing. Computed in the
-    calling process (about 0.3 ms a record for a computed store, `MolStore.record`), so it is safe from any number
-    of threads or processes; a caller's workers are its parallelism."""
+    codes. `offs`: `layout_of(store, rows)`, which a caller holding it passes to spare recomputing. On `threads`
+    threads in the calling process (a computed store's records about 0.2 ms each on one, `MolStore.fill`), so it is
+    safe from any number of threads or processes; a caller's workers are its parallelism."""
     _refuse_compact_source(store)
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     if offs is not None and any(not np.array_equal(offs[g], o) for g, o in lay.offs.items()):
         raise ValueError("offs are not these rows' layout (`layout_of`)")
-    n = len(rows)
-    if not n:
-        return
-    recs = Records.of(list(store.records(rows)))
-    part = recs(0, n)
-    for name, x in part.items():
-        if name not in TRANSFORMED:
-            out[name][: len(x)] = x
-    for name, x in _finish_block(part, lay, 0, n, sort_formulas).items():
-        out[name][: len(x)] = x
-
+    if len(rows):
+        _pack_into(out, lay, len(rows), threads, sort_formulas=sort_formulas)
 
 def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int,
                   sort_formulas: bool = True) -> dict[str, np.ndarray]:
@@ -604,10 +610,10 @@ def _append(out: Path, lay: _Layout, part: Callable[[int, int], dict[str, np.nda
 
 
 def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GATHER_THREADS,
-                 block: int = GATHER_BLOCK, workers: int = 8, log=None) -> np.ndarray:
+                 block: int = GATHER_BLOCK, log=None) -> np.ndarray:
     """Appends rows `rows` of `store` to the packed store at `out` (`_append`: in place, as rows `len(out)` on, in
     their order), and returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), each block's
-    records from `MolStore.records` (computed on `workers` processes from the shared store's graph columns, or
+    records from `MolStore.records` (computed on the job's CPU grant from the shared store's graph columns, or
     copied from a store that holds them). Rows already in the store keep their ids and bytes, so every count and plan
     over them stays valid. One appender at a time (the caller locks); a reader opened before an append keeps its view
     of the rows it had. `log`: given the tallies (records, bytes, seconds)."""
@@ -619,9 +625,9 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     made = [0]
 
     def part(c0: int, c1: int) -> dict[str, np.ndarray]:
-        recs = Records.of(list(store.records(rows[c0:c1], workers)))
-        made[0] += recs.nbytes
-        return recs(0, c1 - c0)
+        values, _ = next(store.records(rows[c0:c1], grant(), chunk=c1 - c0))
+        made[0] += sum(v.nbytes for v in values.values())
+        return {name: values[name] for name in GROUP_OF if name != "code"}
 
     out_rows = _append(out, lay, part, threads, block)
     if log is not None:

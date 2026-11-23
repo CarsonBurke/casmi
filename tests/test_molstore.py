@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
+from casmi import molstore
 from casmi.cache import CSRCache
 from casmi.e2s.kpack import GROUP_OF, append_store, gather_into, layout_of, pack_store
 from casmi.forward.score import candidate_store
@@ -284,12 +285,12 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     want_rows = [len(GRAPH_SMILES) + 2, *[GRAPH_SMILES.index(smiles[i]) for i in (0, 5, 5)], len(GRAPH_SMILES),
                  *[GRAPH_SMILES.index(s) for s in smiles]]
     pack_store([(ref, i) for i in want_rows], tmp_path / "want")
-    for workers in (1, 2):
-        pack_store([(store, i) for i in order], tmp_path / f"pack{workers}", chunk=3, workers=workers)
-        _same_files(tmp_path / "want", tmp_path / f"pack{workers}")
+    for threads in (1, 3):
+        pack_store([(store, i) for i in order], tmp_path / f"pack{threads}", chunk=3, threads=threads)
+        _same_files(tmp_path / "want", tmp_path / f"pack{threads}")
     pack_store([(store, i) for i in order[:2]], tmp_path / "grown")
     tally = []
-    append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, workers=2, log=tally.append)
+    append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, log=tally.append)
     assert tally[0]["records"] == len(order) - 2 and tally[0]["bytes"] > 0
     _same_files(tmp_path / "want", tmp_path / "grown")
 
@@ -297,13 +298,36 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
                                                                          mmap_mode="r").shape[1:]),
                           np.load(tmp_path / "want" / f"{name}.npy", mmap_mode="r").dtype) for name in GROUP_OF}
-    gather_into(store, order, out, offs)
-    for name in GROUP_OF:
-        want = np.load(tmp_path / "want" / f"{name}.npy")
-        assert out[name][: len(want)].tobytes() == want.tobytes(), name
-        assert not out[name][len(want):].any()  # nothing past the layout
+    for threads in (1, 3):
+        for x in out.values():
+            x[:] = 0
+        gather_into(store, order, out, offs, threads=threads)
+        for name in GROUP_OF:
+            want = np.load(tmp_path / "want" / f"{name}.npy")
+            assert out[name][: len(want)].tobytes() == want.tobytes(), (threads, name)
+            assert not out[name][len(want):].any()  # nothing past the layout
     with pytest.raises(ValueError, match="layout"):
         gather_into(store, order[::-1], out, offs)
+
+
+def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
+    """`read_ahead` computes a batch into the held records, which `record` serves; rows whose formula ranges are too
+    wide for the compiled key (all of them, with the key's limit at 1) are computed as `computed_record` does."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    rows = np.arange(len(smiles))
+    store.read_ahead(rows[::-1], threads=2)
+    for i in rows.tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    assert set(store._held) == set(rows.tolist()) and not store._pending
+    lengths = {g: getattr(store, g)[rows + 1] - getattr(store, g)[rows] for g in ("frag_off", "formula_off")}
+    at = {g: np.r_[0, np.cumsum(n)[:-1]] for g, n in lengths.items()}
+    want = molstore._computed_arrays(int(lengths["frag_off"].sum()), int(lengths["formula_off"].sum()))
+    store.fill(rows, want, at)
+    wide = {name: np.zeros_like(x) for name, x in want.items()}
+    store._fill(rows, wide, at["frag_off"], at["formula_off"], radix=1)
+    for name in COMPUTED:
+        assert wide[name].tobytes() == want[name].tobytes(), name
 
 
 def _same_files(want: Path, got: Path) -> None:
