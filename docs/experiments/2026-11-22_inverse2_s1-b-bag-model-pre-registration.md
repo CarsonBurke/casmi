@@ -103,3 +103,24 @@ whether density invariance (dens) alone changed what the inverse reads.
   on inverse-bag before the GPU runs.
 - **Breakdown.** The read is reported per scan band (1, 2-4, >4). The 1-scan band is the placebo, where a bag arm
   minus dens is predicted .00 ± .15.
+
+## Amendment (the lead, before any arm is read): what the split makes the arm test
+
+- **Scope.** The sub-bag split is part of the arm definition. It is not only a memory fix. Training bags hold at most
+  4 scans (bag_max_scans 4), so a bag of more than 4 scans at serving would be outside training. Peaks mode also
+  rejects bags of more than 16 scans. The falsifier therefore tests **fusion within at most 4 scans**. Each query with
+  more than 4 scans is served as interleaved sub-bags whose scores are averaged again, which is the dilution omnirow
+  measured.
+- **How much the split touches.**
+  - np500: 160 of 500 queries have more than 4 scans (32%).
+  - The test set: 10.75% of the 400 bags.
+  - The >4 band of gate 1 is the read of the split.
+- **A full-bag variant.** A full-bag arm would have to train on bags of more than 4 scans, which would add an arm. It
+  is not run in the falsifier. Instead, the same short checkpoints are read a second time at serving with
+  bag_split 0 (whole query).
+  - cond: on all queries.
+  - peaks: on queries of up to 16 scans.
+  - This is a diagnostic only, on the >4 band. Gate 1 stays as registered.
+- **Prediction, whole minus split** on the >4 band (cond): -.05 [-.30, +.20]. An untrained bag size should not help.
+- **If a bag arm passes gate 1 and its >4 band is the weak one**, the full run trains with bag_max_scans 8
+  (memory permitting at 16G), and that choice is registered before the full run.
