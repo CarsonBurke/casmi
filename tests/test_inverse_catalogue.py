@@ -160,3 +160,71 @@ def test_upload_archives_keep_catalogue_paths_under_file_limit(tmp_path):
     altered.write_bytes(b"x" * altered.stat().st_size)
     with pytest.raises(ValueError, match="sealed catalogue payload changed"):
         packager.package(source, tmp_path / "bad-upload")
+
+
+computed_morgan: list[str] = []
+
+
+def morgan_bits(names):
+    computed_morgan.extend(names)
+    parts = [np.unique([(ord(x) * 37 + i) % 2048 for i, x in enumerate(name)]).astype(np.uint16) for name in names]
+    return (np.concatenate(parts) if parts else np.zeros(0, np.uint16)), None, np.array([len(p) for p in parts], np.int64)
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, bound):
+    """Morgan bit records of catalogue drawings come from the packed isomer store, unpacked, equal to computing them;
+    drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database,
+    are computed."""
+    from casmi.chem import pack_morgan
+    from casmi.generate import guided
+    from casmi.inverse.catalogue import MORGAN
+
+    release = tmp_path / "release"
+    shard = release / "shard-0"
+    shard.mkdir(parents=True)
+    names = ["bbb", "c", "aa", "ddd"]
+    for prefix, producer in (("fp", fingerprints), ("graph", graphs)):
+        idx, val, lens = producer(names)
+        np.save(shard / f"{prefix}_off.npy", np.r_[0, np.cumsum(lens)])
+        np.save(shard / f"{prefix}_idx.npy", idx)
+        if val is not None:
+            np.save(shard / f"{prefix}_val.npy", val)
+    source = tmp_path / "000000000000.parquet"
+    write_part(pl.DataFrame({"smiles": names, "row": range(len(names))}), source)
+    KeyIndex(release).refresh([source], len(names), "db-fixture", workers=1)
+    manifest = {"format": FORMAT, "rdkit": rdkit.__version__, "catalogue_sha256": "db-fixture",
+                "catalogue_rows": len(names), "first_group": 0, "rows": len(names),
+                "shards": [{"path": "shard-0", "rows": len(names)}],
+                "files": {p.relative_to(release).as_posix(): file_digest(p) for p in release.rglob("*") if p.is_file()}}
+    (release / MANIFEST).write_text(json.dumps(manifest))
+    pin = hashlib.sha256((release / MANIFEST).read_bytes()).hexdigest()
+
+    isomers = tmp_path / "isomers"  # isomer order differs from database order; database row 1 ("c") dropped
+    isomers.mkdir()
+    order = [2, 0, 3]
+    idx, _, lens = morgan_bits([names[i] for i in order])
+    np.save(isomers / "fp.npy", pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
+    np.save(isomers / "db_to_row.npy", np.array([1, -1, 0, 2], np.int32))
+    (isomers / "meta.json").write_text(json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
+                                                   "database": {"sha256": "db-fixture" if bound else "other",
+                                                                "rows": len(names)}}))
+    monkeypatch.setattr(guided, "ISOMERS", isomers)
+
+    normal = FingerprintCache(tmp_path / "normal" / MORGAN, morgan_bits, val_dtype=None)
+    mounted = FingerprintCache(tmp_path / "mounted" / MORGAN, morgan_bits, val_dtype=None)
+    # computed: the new drawings the store does not serve ("c" dropped, "e" and "g" off the catalogue)
+    served = [["c", "e"], ["g"]] if bound else [["aa", "bbb", "c", "e"], ["ddd", "g"]]
+    for query, want in zip((["c", "bbb", "e", "aa", "c"], ["g", "aa", "ddd", "e"]), served, strict=True):
+        series = pl.Series("smiles", query)
+        old = normal.rows(series, workers=1, chunk=2)
+        computed_morgan.clear()
+        with monkeypatch.context() as context:
+            context.setenv(ENV, str(release))
+            context.setenv(PIN, pin)
+            new = mounted.rows(series, workers=1, chunk=2)
+        assert sorted(computed_morgan) == want
+        np.testing.assert_array_equal(old, new)
+        assert mounted.index().collect().equals(normal.index().collect())
+        for key, arr in normal.columns().items():
+            np.testing.assert_array_equal(arr, mounted.columns()[key])
