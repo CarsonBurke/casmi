@@ -628,6 +628,20 @@ def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_pa
         builder.stage_token_probe("token-y", "qtof", data_root=tmp_path, omni_domain="qtof")
 
 
+def test_a_fallback_marker_dataset_is_the_kernels_marker_and_nothing_else(builder, tmp_path):
+    import ast
+
+    writer = ast.parse((Path(builder.__file__).parent / "writer/casmi_w1_writer.py").read_text())
+    kernel = next(n.value.value for n in writer.body if isinstance(n, ast.Assign)
+                  and any(getattr(t, "id", None) == "MARKER" for t in n.targets))
+    assert builder.FALLBACK_MARKER == kernel
+    builder.stage_fallback_marker("casmi-fallback-marker", data_root=tmp_path)
+    release = tmp_path / "kaggle/casmi-fallback-marker"
+    assert json.loads((release / kernel).read_text()) == {"marker": True}
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {kernel}
+    with pytest.raises(ValueError, match="single dataset name"):
+        builder.stage_fallback_marker("a/b", data_root=tmp_path)
+
 def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
     import torch
 
@@ -1047,3 +1061,57 @@ def test_the_locked_torch_has_a_wheel_for_the_image_in_every_package_of_its_clos
     assert {"torch", "triton", "nvidia-cudnn-cu13", "nvidia-cublas"} <= set(closure)
     for package in closure.values():
         assert builder.runtime_wheel(package)["hash"].startswith("sha256:")
+
+
+def tiny_wheel(path: Path) -> str:
+    """A pure-Python wheel `probe 1.0` at `path`, as uv installs it; its sha256."""
+    import base64
+    import hashlib
+    import zipfile
+
+    files = {"probe/__init__.py": b"WHERE = 'runtime'\n",
+             "probe-1.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: probe\nVersion: 1.0\n",
+             "probe-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    record = "".join(f"{n},sha256={base64.urlsafe_b64encode(hashlib.sha256(c).digest()).rstrip(b'=').decode()},{len(c)}\n"
+                     for n, c in files.items()) + "probe-1.0.dist-info/RECORD,,\n"
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in {**files, "probe-1.0.dist-info/RECORD": record.encode()}.items():
+            zf.writestr(name, content)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_runtime_is_staged_as_one_tarred_site_directory_with_its_bytecode(builder, tmp_path, monkeypatch):
+    import shutil
+    import tarfile
+
+    if shutil.which("uv") is None:
+        pytest.skip("uv is not installed")
+    wheel = tmp_path / "src/probe-1.0-py3-none-any.whl"
+    wheel.parent.mkdir()
+    digest = tiny_wheel(wheel)
+    monkeypatch.setattr(builder, "runtime_closure", lambda: {"probe": {"version": "1.0"}})
+    monkeypatch.setattr(builder, "runtime_wheel", lambda package: {"url": wheel.as_uri(), "hash": f"sha256:{digest}"})
+    builder.stage_runtime("casmi-torch-site", data_root=tmp_path / "data")
+    out = tmp_path / "data/kaggle/casmi-torch-site"
+    manifest = json.loads((out / builder.RUNTIME).read_text())
+    assert manifest["packages"] == {"probe": "1.0"} and manifest["site"] == builder.RUNTIME_SITE
+    assert "wheels" not in manifest and not (out / "wheels").exists()
+    with tarfile.open(out / builder.RUNTIME_SITE) as tar:
+        names = tar.getnames()
+    assert "./probe/__init__.py" in names and "./probe-1.0.dist-info/METADATA" in names
+    assert any(n.startswith("./probe/__pycache__/__init__.cpython-312") for n in names)  # compiled for the image's 3.12
+    assert (tmp_path / "data/cache/kaggle-wheels" / wheel.name).is_file()  # kept for the next staging
+    assert [p.name for p in (tmp_path / "data/kaggle").glob(".*")] == [".casmi-torch-site.lock"]  # no scratch left
+
+
+def test_a_cached_wheel_that_does_not_match_the_lock_is_fetched_again(builder, tmp_path):
+    wheel = tmp_path / "src/probe-1.0-py3-none-any.whl"
+    wheel.parent.mkdir()
+    digest = tiny_wheel(wheel)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / wheel.name).write_bytes(b"damaged")
+    got = builder.fetch_wheel({"url": wheel.as_uri(), "hash": f"sha256:{digest}"}, cache)
+    assert got.read_bytes() == wheel.read_bytes()
+    with pytest.raises(ValueError, match="does not match uv.lock"):
+        builder.fetch_wheel({"url": wheel.as_uri(), "hash": "sha256:" + "0" * 64}, tmp_path / "other")

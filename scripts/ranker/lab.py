@@ -547,6 +547,19 @@ GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature
 ROUTE_COUNTS = ("guided_routes", "n_routes")
 DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
          "noguide6": lambda n: n in GUIDED_ALL, "nocount": lambda n: n in ROUTE_COUNTS}
+# The shortcut audit's provenance family (data/tmp/shortcut_audit/probe_ranker.py FAMILIES: origin, catalogue and
+# list shape; its "provenance only" arm reads np/C2 .909): every popularity, catalogue-membership, generation-origin
+# and list-shape feature. Without them stage 2 ranks on the spectral and analog evidence alone (lead, inverse5's
+# S1-P read: a spectral column's worth where catalogue and popularity cannot carry the query, as on the board).
+PROVENANCE = frozenset((
+    "generated", "guided", "n_routes", "guided_sim", "guided_routes", "edit_kind", "guided_kind", "log_seed_organisms",
+    "log_seed_literature", "log_guided_seed_literature", "seed_np_likeness",
+    "log_pc_literature", "log_pc_patents", "log_pc_synonyms", "log_pc_n_cids", "log_coconut_organisms",
+    "log_lotus_organisms", "in_pubchem", "in_coconut", "in_lotus", "in_library", "np_likeness", "prior_gap", "prior_pct",
+    "prior_fgap", "prior_fmax_gap", "prior_fmean", *(f"pathway_{i}" for i in range(7)),
+    "spec_n", "ppm", "abs_ppm", "query_mass", "n_cands", "n_formulas", "formula_isomers", "formula_share",
+    "formula_literature", "formula_np", "formula_library"))
+DROPS["noprov"] = lambda n: n in PROVENANCE
 
 
 # The popularity prior: PubChem's literature, patents, synonyms and CIDs, the combined prior relativised, the formula's
@@ -627,6 +640,8 @@ ARMS |= {
     "e-noguide": Arm(folds="family", pools=E180, features="noguide"),
     "e-noguide6": Arm(folds="family", pools=E180, features="noguide6"),
     "e-m1": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
+    # e-m1 without the provenance family (DROPS "noprov"), to 600 rounds: never selected on any inverse's columns
+    "e-m1-noprov": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noprov"),
     "e-m1-noguide": Arm(folds="family", rounds=READ_MAX, wscale="mean1", pools=E180, features="noguide"),
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).

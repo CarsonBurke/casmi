@@ -1,0 +1,159 @@
+#!/usr/bin/env -S python3 -I
+"""Stop a casmi mlq job that thrashes at its own memory cap, so one under-declared job cannot hold every start.
+
+    scripts/host/capwatch [--act]      # the casmi-capwatch user service runs it with --act; without, it only reports
+
+Why: mlqd holds all admissions while any job's memory pressure is high ("pressure_backoff: jobs memory full >= 10%").
+A job at its own `--memory` cap with swap off (mlq scopes get memory.swap.max 0) can only reclaim its page cache and
+code pages, so it refaults them forever: near-zero progress, and the whole queue held behind it. 23723 did that at 8G
+and a 3G pytest cpujob (23753) held every start on the host while 19 GB was free, until it was cancelled by hand
+(2026-11-23). Such a job cannot finish usefully at its cap, so it is cancelled at once and told what to declare.
+
+A job is thrashing at its cap when, for SUSTAIN_S in a row, its scope (`mlqueue.slice/mlq-<job>-<attempt>-*.scope`,
+or gpuscope's `mlq-jobs.slice/casmi-gpu-<job>-*.scope`):
+- holds memory.current at AT_CAP of its memory.max (its declaration, which mlqd never lowers; the elastic
+  memory.high mlqd lowers is the queue's shortage, not the job's own limit, and never counts here),
+- with anon (memory.stat anon + shmem) at least ANON_SHARE of memory.max: a job streaming a memory-mapped store at
+  its cap is churning page cache, which mlqd already reads as its own churn, not a stall,
+- and memory.pressure `full` avg10 at least FULL_PCT.
+
+Only jobs whose mlq context is this repository are touched (`jobs.context.repository`, read from mlqd's database,
+read-only). The action is `mlq cancel <job>` (SIGTERM, the job's normal cancellation) and a line in the journal and in
+~/.local/state/casmi/capwatch.jsonl with the job, its cap, its anon and the pressure, and the cap to declare next
+(NEXT_CAP x the cap; better, the job made leaner). Stdlib only.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+SLICES = ("mlqueue.slice", "mlq.slice/mlq-jobs.slice")
+SCOPE = re.compile(r"^(?:mlq|casmi-gpu)-(\d+)-\d+")
+DB = Path.home() / ".local/state/mlqueue/mlqueue.db"
+LOG = Path.home() / ".local/state/casmi/capwatch.jsonl"
+_TREE = str(Path(__file__).resolve().parents[2])
+REPO = _TREE.split("/.worktrees/")[0]  # mlq names the main checkout as a worktree's or a snapshot's repository
+POLL_S = 5.0
+SUSTAIN_S = 60.0  # PSI avg10 is a 10 s average: six readings in a row above FULL_PCT is no transient
+AT_CAP = 0.95
+ANON_SHARE = 0.80
+FULL_PCT = 50.0
+NEXT_CAP = 1.5
+
+
+@dataclass
+class Reading:
+    job: int
+    unit: str
+    current: int
+    max: int
+    anon: int
+    full: float
+
+    def thrashing(self) -> bool:
+        return (self.max > 0 and self.current >= AT_CAP * self.max and self.anon >= ANON_SHARE * self.max
+                and self.full >= FULL_PCT)
+
+
+def read_scope(path: Path) -> Reading | None:
+    m = SCOPE.match(path.name)
+    if not m:
+        return None
+    try:
+        cap = (path / "memory.max").read_text().strip()
+        if cap == "max":
+            return None
+        stat = dict(line.split() for line in (path / "memory.stat").read_text().splitlines())
+        full = next(line for line in (path / "memory.pressure").read_text().splitlines() if line.startswith("full"))
+        return Reading(job=int(m[1]), unit=path.name, current=int((path / "memory.current").read_text()),
+                       max=int(cap), anon=int(stat.get("anon", 0)) + int(stat.get("shmem", 0)),
+                       full=float(re.search(r"avg10=([\d.]+)", full)[1]))
+    except (OSError, ValueError, StopIteration, TypeError):
+        return None  # the scope went away mid-read
+
+
+def readings(root: Path = USER_CGROUP) -> list[Reading]:
+    out = []
+    for s in SLICES:
+        d = root / s
+        if d.is_dir():
+            out += [r for p in d.iterdir() if p.is_dir() and (r := read_scope(p)) is not None]
+    return out
+
+
+def ours(job: int, db: Path = DB, repo: str = REPO) -> bool:
+    """Whether mlq's record of `job` names this repository as its context (never another project's job)."""
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as c:
+            row = c.execute("select context from jobs where id = ?", (job,)).fetchone()
+    except sqlite3.Error:
+        return False
+    if row is None:
+        return False
+    try:
+        return (json.loads(row[0] or "{}").get("repository") or "") == repo
+    except json.JSONDecodeError:
+        return False
+
+
+class Watch:
+    """Readings over time: a job is due once it has thrashed for SUSTAIN_S without a break."""
+
+    def __init__(self) -> None:
+        self.since: dict[str, float] = {}
+        self.done: set[str] = set()
+
+    def due(self, now: float, rs: list[Reading]) -> list[Reading]:
+        live = {r.unit for r in rs}
+        self.since = {u: t for u, t in self.since.items() if u in live}
+        out = []
+        for r in rs:
+            if not r.thrashing():
+                self.since.pop(r.unit, None)
+                continue
+            t0 = self.since.setdefault(r.unit, now)
+            if now - t0 >= SUSTAIN_S and r.unit not in self.done:
+                out.append(r)
+        return out
+
+
+def act(r: Reading, cancel: bool) -> None:
+    gib = 2 ** 30
+    rec = {"t": round(time.time()), "job": r.job, "unit": r.unit, "cap_gib": round(r.max / gib, 2),
+           "anon_gib": round(r.anon / gib, 2), "full_avg10": r.full, "next_cap_gib": round(NEXT_CAP * r.max / gib, 1),
+           "action": "cancel" if cancel else "report"}
+    if cancel:
+        p = subprocess.run(["mlq", "cancel", str(r.job)], capture_output=True, text=True)
+        rec["cancel_exit"] = p.returncode
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+    print(f"capwatch: job {r.job} thrashed at its {rec['cap_gib']} GiB cap for {SUSTAIN_S:.0f} s (anon "
+          f"{rec['anon_gib']} GiB, memory full {r.full:.0f}%), holding every mlq start; "
+          f"{'cancelled' if cancel else 'would cancel'}. Make it leaner, or declare about {rec['next_cap_gib']} GiB.",
+          flush=True)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--act", action="store_true", help="cancel the job (default: only report)")
+    a = p.parse_args()
+    watch = Watch()
+    while True:
+        for r in watch.due(time.monotonic(), readings()):
+            watch.done.add(r.unit)
+            if ours(r.job):
+                act(r, a.act)
+        time.sleep(POLL_S)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
