@@ -198,16 +198,25 @@ def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
 
 
 def isomer_store(manifest: dict) -> Path | None:
-    """The packed Morgan store (`generate.guided.ISOMERS`) when it covers this catalogue's database, rows for rows:
-    its meta.json names the database digest the manifest is bound to, and the catalogue holds every database row
-    from the first."""
+    """The packed Morgan store (`generate.guided.ISOMERS`) when it covers this catalogue's database, rows for rows,
+    and is on local disk: its meta.json names the database digest the manifest is bound to, its arrays have the
+    shapes meta.json gives, and the catalogue holds every database row from the first. A store whose fp.npy is a
+    link (the writer links bundle files from Kaggle's input mount, which reads scattered pages at about 0.05 MB/s) is
+    not used until the kernel has copied it locally: computing is faster than faulting it in."""
     from casmi.generate.guided import ISOMERS
 
     header = ISOMERS / "meta.json"
-    if not header.is_file() or manifest.get("first_group", 0) != 0 or manifest["rows"] != manifest.get("catalogue_rows"):
+    if (not header.is_file() or (ISOMERS / "fp.npy").is_symlink() or manifest.get("first_group", 0) != 0
+            or manifest["rows"] != manifest.get("catalogue_rows")):
         return None
     meta = json.loads(header.read_text())
     if meta.get("fingerprint") != "morgan2-2048 bits" or meta["database"]["sha256"] != manifest["catalogue_sha256"]:
+        return None
+    try:
+        fp, rows = _isomer_arrays(ISOMERS)
+    except (OSError, ValueError):
+        return None
+    if fp.shape != (meta["rows"], 32) or rows.shape != (meta["database"]["rows"],) or len(rows) != manifest["rows"]:
         return None
     return ISOMERS
 
@@ -246,7 +255,7 @@ def _morgan_chunk(task):
 def plan_morgan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
     """`plan` for the Morgan bit cache: catalogue drawings' records unpacked from the isomer store by database row
     (catalogue row = database row; `isomer_store`); drawings off the catalogue, rows the store dropped, and every
-    drawing when there is no matching store, computed. A mirror's spans do not apply: the store is read whole."""
+    drawing when there is no matching store, computed. A mirror's spans do not apply: the store is read whole, from local disk (`isomer_store`)."""
     digest = os.environ[PIN]
     manifest, index, arrays, _ = open_catalogue(root, digest)
     path = isomer_store(manifest)

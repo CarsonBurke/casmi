@@ -231,11 +231,11 @@ def morgan_bits(names):
     return (np.concatenate(parts) if parts else np.zeros(0, np.uint16)), None, np.array([len(p) for p in parts], np.int64)
 
 
-@pytest.mark.parametrize("bound", [True, False])
-def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, bound):
+@pytest.mark.parametrize("store", ["bound", "other-database", "linked", "short-map"])
+def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, store):
     """Morgan bit records of catalogue drawings come from the packed isomer store, unpacked, equal to computing them;
-    drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database,
-    are computed."""
+    drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database, is
+    linked (Kaggle's input mount) or does not match its meta.json, are computed."""
     from casmi.chem import pack_morgan
     from casmi.generate import guided
     from casmi.inverse.catalogue import MORGAN
@@ -264,17 +264,20 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
     isomers.mkdir()
     order = [2, 0, 3]
     idx, _, lens = morgan_bits([names[i] for i in order])
-    np.save(isomers / "fp.npy", pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
-    np.save(isomers / "db_to_row.npy", np.array([1, -1, 0, 2], np.int32))
+    packed = isomers / ("fp-source.npy" if store == "linked" else "fp.npy")
+    np.save(packed, pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
+    if store == "linked":
+        (isomers / "fp.npy").symlink_to(packed)
+    np.save(isomers / "db_to_row.npy", np.array([1, -1, 0] if store == "short-map" else [1, -1, 0, 2], np.int32))
     (isomers / "meta.json").write_text(json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
-                                                   "database": {"sha256": "db-fixture" if bound else "other",
+                                                   "database": {"sha256": "other" if store == "other-database" else "db-fixture",
                                                                 "rows": len(names)}}))
     monkeypatch.setattr(guided, "ISOMERS", isomers)
 
     normal = FingerprintCache(tmp_path / "normal" / MORGAN, morgan_bits, val_dtype=None)
     mounted = FingerprintCache(tmp_path / "mounted" / MORGAN, morgan_bits, val_dtype=None)
     # computed: the new drawings the store does not serve ("c" dropped, "e" and "g" off the catalogue)
-    served = [["c", "e"], ["g"]] if bound else [["aa", "bbb", "c", "e"], ["ddd", "g"]]
+    served = [["c", "e"], ["g"]] if store == "bound" else [["aa", "bbb", "c", "e"], ["ddd", "g"]]
     for query, want in zip((["c", "bbb", "e", "aa", "c"], ["g", "aa", "ddd", "e"]), served, strict=True):
         series = pl.Series("smiles", query)
         old = normal.rows(series, workers=1, chunk=2)
