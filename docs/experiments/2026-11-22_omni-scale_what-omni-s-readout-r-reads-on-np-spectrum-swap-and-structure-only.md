@@ -112,3 +112,31 @@ is a second inverse, and NP effort belongs in inverse2's bag model.
 - The GPU input ablation (S's row states shuffled within a query, q_p shuffled, edge scalars zeroed) would split R's
   spectrum dependence into peak identity and explanation quality. It is not needed for the lead's question and is
   not run.
+
+## 2026-11-22 · addition (lead 49a780c6): do truth and rival explain the same peaks?
+Registered in `rprobe/prediction.md` before the read; script `rprobe/peaks.py`. The scorer and peaks are step 1's.
+Shares are of a spectrum's sqrt intensity, explained meaning by any ≤ 3-cut fragment, averaged over each query's
+spectra; medians are shown with 90% intervals.
+
+| set | n | both | truth only | rival only | neither | Jaccard (chance) | cut count differs on shared |
+|---|---|---|---|---|---|---|---|
+| np500 heavy ≤ 22, misses | 28 | .45 | .031 [.000, .073] | .033 [.023, .078] | .38 | .83 [.58, .88] (.36) | .43 [.33, .60] |
+| np500 heavy ≤ 22, hits | 7 | .63 | .016 | .016 | .28 | .89 (.51) | .26 |
+| W1 np, misses | 171 | .61 | .000 | .006 | .32 | .95 [.94, .96] (.47) | .05 |
+| W1 np, hits | 45 | .68 | .000 | .000 | .28 | .99 (.55) | .005 |
+
+- **Calls.**
+  - Jaccard was predicted at .70 [.55, .85] and read .83: held.
+  - Truth-only .031 and rival-only .033 held.
+  - Cut count differing on shared peaks, predicted .40, read .43: held.
+  - The rule's same-peaks branch is met (exclusive about .06, Jaccard ≥ .70).
+- **Overlap is far above chance.** Two skeletons with Tanimoto .15 explain nearly the same peaks: Jaccard .83 against
+  .36 by chance. With the same formula at ≤ 22 heavy atoms, the ≤ 3-cut fragments of any skeleton land on the same
+  subformula masses. At 10 ppm, mass doesn't say which bonds broke.
+- **The exclusive tail carries no truth signal.** 39% of the small misses have an exclusive share ≥ .15, but within
+  them truth-only exceeds rival-only on only 45% (median net −.02). On W1 np it is 25% (median net −.13).
+- **What remains is cut depth.** On 43% of the small misses' shared intensity the truth and rival need different
+  minimum cuts. It is 5% on W1 np. That is the only peak-level difference left, and it is what ll's cut-dependent
+  emission already prices.
+- **No peak-set lever.** ll's aggregation discards little: the peak sets are the same, and their differences don't
+  favour the truth.
