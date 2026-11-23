@@ -210,3 +210,22 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     timing. Host peak under 9 GiB.
 - **On Kaggle:** the writer stage 1,645 → 1,050–1,250 s (two concurrent cold compiles share 4 vCPUs). The e2e for a
   push of this writer comes after this parity.
+
+### 2026-11-23 · the stress chain retargeted to the next candidate (lead: approved) · registered before the run
+
+- Cancelled 23643–23645: ood and faults, big writer-only, and big150, all on the old safe bundles at priority 3.
+- **23770** (priority 2, after 23762 succeeds) runs `stress_e2e.sh` on the next candidate (fast-safe overlay,
+  `-safe-nr` writer, `casmi-torch-site`). It keeps only what the base e2e and the risky cut leave open:
+  - `ood`: 99 molecules, the ten adducts, no optional columns. It is the only run of those inputs, and it is a
+    third size point (16, 24, 99) for peak RAM.
+  - `fault:stage2` and `fault:kill-writer`: the only runs of the fallback chain, raised and SIGKILLed.
+- **Dropped:**
+  - `fault:guided`: the same fall-back mechanism as stage2's.
+  - big writer-only: the writer's crash class is closed by fixed buckets and no raise. Its size is the hidden
+    set's, which v7 and v8 ran on the T4.
+  - big150: ood's 99 gives the RAM-size fit's third point.
+- **Predictions:**
+  - ood passes with no fallback: p = .8.
+  - Both faults exit 0 with every row answered and the marker dropping the raising stage's share: p = .85.
+  - ood anon peak 9–12 GiB (16: 8.2, 24: 8.9). Cap 14G.
+  - Wall 60–90 min in all.
