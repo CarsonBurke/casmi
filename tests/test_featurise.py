@@ -8,7 +8,7 @@ from structure_cases import SMILES
 from casmi.cache import CSRCache, FingerprintCache
 from casmi.graph_records import GraphCache, _graph_chunk
 from casmi.inverse.fingerprint import _fp_chunk
-from casmi.molstore import _record_columns
+from casmi.molstore import GROUPS, _record_columns, _stored_columns
 from casmi.structure import featurise
 from casmi.structure.graph import GROUPS as DRAWN_GROUPS
 from casmi.structure.graph import _graph_chunk as _drawn_chunk
@@ -20,8 +20,11 @@ EDGE = ["[NH4+]", "[O-][S+2]([O-])C", "[P+3]", "[CH3-]", "C[Xe]C", "C" * 129, "C
 CASES = [*SMILES, *EDGE]
 
 
-def _own(name: str, smiles: list[str]):
-    """What the store's own `compute_chunk` gives for `smiles` (the reference)."""
+SEED = "OCCCCCCCCCCO"  # the record a full-layout molstore is made with (`_stores`), in no case
+
+
+def _own(name: str, smiles: list[str], full: bool = False):
+    """What the store's own `compute_chunk` gives for `smiles` (the reference); molstore's in either layout."""
     if name == "drawn":
         return _drawn_chunk(smiles)
     if name == "fp":
@@ -30,12 +33,12 @@ def _own(name: str, smiles: list[str]):
     if name == "molgraph":
         data, _, lens = _graph_chunk(smiles)
         return {"idx": data}, {"off": lens}
-    return _record_columns(smiles)
+    return _record_columns(smiles) if full else _stored_columns(smiles)
 
 
-@pytest.mark.parametrize("name", featurise.STORES)
-def test_features_are_each_stores_own_records(name):
-    got, want = featurise.features(CASES, [name])[name], _own(name, CASES)
+@pytest.mark.parametrize(("name", "full"), [*((n, False) for n in featurise.STORES), ("molstore", True)])
+def test_features_are_each_stores_own_records(name, full):
+    got, want = featurise.features(CASES, [name], full)[name], _own(name, CASES, full)
     assert got[0].keys() == want[0].keys() and got[1].keys() == want[1].keys()
     for part in (0, 1):
         for k in want[part]:
@@ -51,15 +54,21 @@ def test_features_of_several_stores_are_each_alone():
                 np.testing.assert_array_equal(together[name][part][k], v)
 
 
-def _stores(root, database: bool) -> dict[str, CSRCache]:
+def _stores(root, database: bool, full: bool = False) -> dict[str, CSRCache]:
+    """Fresh stores at `root`: the drawn one with its database rows in (`database`), a molstore of full records
+    (`full`: as before `compact`, made by appending `SEED`) or of graph columns (every new one)."""
     from casmi.molstore import GraphRecordCache
 
     drawn = CSRCache(root / "drawn", _drawn_chunk, DRAWN_GROUPS)
     if database:
         drawn.root.mkdir(parents=True)
         (drawn.root / "database.json").write_text("{}\n")
+    if full:
+        CSRCache(root / "molstore", _record_columns, GROUPS).rows(pl.Series([SEED]), workers=1)
+    molstore = GraphRecordCache(root / "molstore", drawn)
+    assert molstore.computed is not full
     return {"drawn": drawn, "fp": FingerprintCache(root / "fp", _fp_chunk),
-            "molgraph": GraphCache(root / "molgraph", drawn), "molstore": GraphRecordCache(root / "molstore", drawn)}
+            "molgraph": GraphCache(root / "molgraph", drawn), "molstore": molstore}
 
 
 def _record(cache: CSRCache, row: int) -> dict[str, np.ndarray]:
@@ -72,13 +81,14 @@ def _record(cache: CSRCache, row: int) -> dict[str, np.ndarray]:
 
 
 @pytest.mark.slow(reason="~5 CPU-s: a pool, and every store's own rows to compare with")
-@pytest.mark.parametrize(("database", "held"), [(True, True), (False, False)])
-def test_ensure_rows_hold_what_each_stores_rows_would(tmp_path, database, held):
-    """`ensure`'s rows, in one pass, hold the records each store's own `rows` computes; repeats and a second call
-    add nothing; the drawn store is written only with its database rows in."""
-    mine, theirs = _stores(tmp_path / "mine", database), _stores(tmp_path / "theirs", False)
+@pytest.mark.parametrize(("database", "held", "full"), [(True, True, False), (False, False, False), (True, False, True)])
+def test_ensure_rows_hold_what_each_stores_rows_would(tmp_path, database, held, full):
+    """`ensure`'s rows, in one pass, hold the records each store's own `rows` computes, in the molstore's layout
+    (`full`, or graph columns); repeats and a second call add nothing; the drawn store is written only with its
+    database rows in."""
+    mine, theirs = _stores(tmp_path / "mine", database, full), _stores(tmp_path / "theirs", False, full)
     asked = pl.Series([*CASES[::-1], *CASES[:5]])  # repeats
-    pool = featurise.pool(2) if held else None
+    pool = featurise.pool(1) if held else None  # one worker: a held pool, within the test memory budget
     try:
         rows = featurise.ensure(asked, mine, workers=2, held=pool, chunk=7, commit_rows=16)
         again = featurise.ensure(asked[:10], mine, workers=2, held=pool)
@@ -90,7 +100,7 @@ def test_ensure_rows_hold_what_each_stores_rows_would(tmp_path, database, held):
         if name == "drawn" and not database:
             assert len(cache) == 0 and (rows[name] == -1).all()
             continue
-        assert len(cache) == distinct, name
+        assert len(cache) == distinct + (full and name == "molstore"), name
         np.testing.assert_array_equal(again[name], rows[name][:10])
         ref = theirs[name].rows(asked, workers=1)
         for s, r, q in zip(asked.to_list(), rows[name].tolist(), ref.tolist(), strict=True):

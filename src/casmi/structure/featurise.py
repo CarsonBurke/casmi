@@ -4,7 +4,9 @@ The stores keyed by SMILES (`casmi.cache.CSRCache`), by name:
   drawn     the drawn graphs (`casmi.structure.graph`), which the two graph stores derive from
   fp        the inverse's count fingerprints (`casmi.inverse.fingerprint`)
   molgraph  the inverse's graph tower records (`casmi.graph_records`)
-  molstore  omni's and F0's molecule records (`casmi.molstore`), fragments included
+  molstore  omni's and F0's molecule records (`casmi.molstore`): a store of `STORED_GROUPS` (every new one) holds
+            each record's graph, hydrogens and group lengths, its fragments computed when read; an older store of
+            `GROUPS` the full records
 
 Each store's own `rows` computes what it lacks in a pool of its own: a caller wanting several stores then parses
 every new structure once a store (the fingerprints re-parse what the drawn graph parsed) and starts a pool a store
@@ -38,7 +40,8 @@ from rdkit import Chem, RDLogger
 from casmi.cache import CSRCache, _imap_tasks
 from casmi.graph_records import record_from_drawn
 from casmi.inverse.fingerprint import fingerprint_mol
-from casmi.molstore import _empty_record, record_columns, record_from_graph
+from casmi.molstore import STORED_GROUPS, _empty_record, record_from_graph
+from casmi.molstore import _columns as record_columns
 from casmi.structure.graph import HS, _columns, clipped, drawn_graph
 
 STORES = ("drawn", "fp", "molgraph", "molstore")
@@ -67,12 +70,14 @@ def writes_drawn(drawn: CSRCache) -> bool:
     return database.is_file() and not database.is_symlink()
 
 
-def features(smiles: Sequence[str], stores: Sequence[str]) -> dict[str, Columns]:
+def features(smiles: Sequence[str], stores: Sequence[str], full: bool = False) -> dict[str, Columns]:
     """Each named store's records of `smiles`, in order, as its cache's `compute_chunk` gives them: one parse a
-    structure. A worker's task (`ensure`), or a call in a process that has the structures in hand."""
+    structure. Molstore's are the columns of a store of `STORED_GROUPS`, or every record column (`full`, a store
+    of `GROUPS`: `molstore_full`). A worker's task (`ensure`), or a call in a process that has the structures in
+    hand."""
     RDLogger.DisableLog("rdApp.*")
     want = set(stores)
-    graphs, fps, graph_recs, mol_recs = [], [], [], []
+    graphs, fps, graph_recs, mol_recs, mol_hs = [], [], [], [], []
     for s in smiles:
         mol = Chem.MolFromSmiles(s)
         g = drawn_graph(mol)
@@ -83,8 +88,9 @@ def features(smiles: Sequence[str], stores: Sequence[str]) -> dict[str, Columns]
             graph_recs.append(record_from_drawn(*g))
         if "molstore" in want:
             atoms, bonds, feats = g
-            mol_recs.append(record_from_graph(clipped(atoms), bonds, feats, atoms[:, HS]) if len(atoms)
-                            else _empty_record())
+            rec = record_from_graph(clipped(atoms), bonds, feats, atoms[:, HS]) if len(atoms) else _empty_record()
+            mol_recs.append(rec)
+            mol_hs.append(atoms[:, HS] if rec.status != 2 else np.zeros(0, np.int8))
     out = {}
     if "drawn" in want:
         out["drawn"] = _columns(graphs)
@@ -94,12 +100,21 @@ def features(smiles: Sequence[str], stores: Sequence[str]) -> dict[str, Columns]
     if "molgraph" in want:
         out["molgraph"] = ({"idx": np.concatenate(graph_recs)}, {"off": np.array([len(r) for r in graph_recs], np.int64)})
     if "molstore" in want:
-        out["molstore"] = record_columns(mol_recs)
+        out["molstore"] = record_columns(mol_recs) if full else record_columns(mol_recs, mol_hs, STORED_GROUPS)
     return out
 
 
-def _task(task: tuple[list[str], tuple[str, ...]]) -> dict[str, Columns]:
+def _task(task: tuple[list[str], tuple[str, ...], bool]) -> dict[str, Columns]:
     return features(*task)
+
+
+def molstore_full(store: CSRCache) -> bool:
+    """Whether a molstore holds full records (`GROUPS`, a store from before `compact`) rather than computing
+    them when read (`STORED_GROUPS`): the `full` its `features` are made with."""
+    from casmi.molstore import GraphRecordCache
+
+    assert isinstance(store, GraphRecordCache), f"a molstore is a GraphRecordCache, not {type(store).__name__}"
+    return not store.computed
 
 
 def _lock_order(names) -> list[str]:
@@ -157,10 +172,11 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
                              for n in need])
         todo = missing["smiles"].unique().sort().to_list()
         workers = max(1, min(workers, len(os.sched_getaffinity(0))))  # with `held`, its size: the window's
-        tasks = [(todo[i:i + chunk], need) for i in range(0, len(todo), chunk)]
+        full = "molstore" in need and molstore_full(cs["molstore"])
+        tasks = [(todo[i:i + chunk], need, full) for i in range(0, len(todo), chunk)]
         with ExitStack() as stack:  # each chunk written to every store as it comes, while the pool computes on
             outs = {n: stack.enter_context(cs[n].appending(todo, commit_rows, workers)) for n in _lock_order(need)}
-            for (part, _), r in zip(tasks, _imap_tasks(_task, tasks, workers, "featurise", pool=held), strict=True):
+            for (part, _, _), r in zip(tasks, _imap_tasks(_task, tasks, workers, "featurise", pool=held), strict=True):
                 for n in need:
                     outs[n].write_new(part, *r[n])
         found |= {n: cs[n].found(want) for n in need}
