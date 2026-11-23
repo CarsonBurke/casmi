@@ -808,10 +808,10 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
     assert np.allclose(t["past"].to_list(), [3 / 15 / 2, 0.0, 0.0])
 
 
-def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(tmp_path, monkeypatch):
-    """A compacted (computed) cache's records open their store by root, a polars read that hangs in a process
-    forked from one whose polars pool ran, as `BatchRing`'s workers are: `GatheredStore` opens it before the fork,
-    so a forked worker gathers what the parent does, in time."""
+def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(tmp_path):
+    """A compacted (computed) cache's records, gathered in a process forked from one whose polars pool ran (as
+    `BatchRing`'s workers are), are what the parent gathers, in time: nothing a record's computation needs (the
+    canary's verdict, the compiled pass) is left to open after the fork."""
     import os
     import signal
     import time
@@ -828,7 +828,6 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
                                                                                   chunk=4, commit_rows=4)
     compact.verify(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
     compact.swap(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
-    monkeypatch.setattr(molstore, "_STORES", {})  # no store this process opened before
     store = MolStore(molstore.CSRCache(tmp_path / "store", None, molstore.STORED_GROUPS))
     assert store.computed
     pl.DataFrame({"a": np.arange(100_000)}).group_by(pl.col("a") % 7).len()  # the parent's polars pool runs
