@@ -1282,6 +1282,14 @@ class IsomerEval:
     def __call__(self, forward: GraphedForward, scale: float, device) -> dict[str, float]:
         bi, cross = self.scores(forward, scale, device)
         metrics = {}
+        # Per spectrum, for paired reads between runs (`save_ranks`): the reciprocal rank of its truth by each score
+        # among each candidate set.
+        self.per_spectrum = {"spectrum": self.specs, "mol": self.cand_row[self.first]}
+        for prefix in self.sets():
+            among = self.among(prefix, device)
+            for name, score in (("isomer", bi), ("cross", cross), ("sum", None if cross is None else bi + cross)):
+                if score is not None:
+                    self.per_spectrum[f"{prefix}_{name}_rr"] = self.ranks(score, among, device)[0].cpu().numpy()
         for prefix in self.sets():
             among = self.among(prefix, device)
             metrics |= {f"{prefix}_isomer_{k}": v for k, v in self._rank(bi, among, device).items()}
@@ -1311,6 +1319,15 @@ class IsomerEval:
         if self.prefix:
             metrics = {k.replace("val", self.prefix, 1): v for k, v in metrics.items()}
         return metrics
+
+    def save_ranks(self, path: Path) -> None:
+        """The last evaluation's per-spectrum reciprocal ranks (`per_spectrum`), as an npz written atomically
+        (nothing for an evaluation that keeps none, `casmi.inverse.ranking.ShortlistEval`)."""
+        if not hasattr(self, "per_spectrum"):
+            return
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez(tmp, **self.per_spectrum)
+        tmp.replace(path)
 
     def ranks(self, score: torch.Tensor, among: torch.Tensor, device) -> tuple[torch.Tensor, torch.Tensor]:
         """Per spectrum: reciprocal rank and cross-entropy of its true structure (`rank_true`)."""
@@ -1601,6 +1618,7 @@ def main(argv: list[str] | None = None) -> None:
         forward = GraphedForward(model, compile_static(model, cfg.compile_mode), StaticBatch(shape, device), torch.bfloat16)
         metrics = validate(forward, model.scale().item())
         print(" ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+        isomer_eval.save_ranks(run / "eval_ranks.npz")
         (run / "eval.json").write_text(json.dumps({"checkpoint": cfg.evaluate} | metrics, indent=2))
         return
     if cfg.init_model:
@@ -1863,10 +1881,14 @@ def main(argv: list[str] | None = None) -> None:
         decision = None
         if evaluating:
             metrics = evaluate()
+            ranks = run / "val_ranks"
+            ranks.mkdir(exist_ok=True)
+            isomer_eval.save_ranks(ranks / f"raw-step{step}.npz")
             candidates = [selected(metrics, "raw")]
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
+                    isomer_eval.save_ranks(ranks / f"ema-step{step}.npz")
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)
