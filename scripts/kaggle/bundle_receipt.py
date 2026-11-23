@@ -6,13 +6,22 @@ on Kaggle the slug the kernel attaches, locally the id in the staged copy's `dat
 directory may have another name, e.g. `data/kaggle/assets` is `marvintmb/casmi-assets`).
 
 - `write SCRATCH`: run by `local_e2e.sh` once the kernel exits 0. It requires the submission the run wrote to answer
-  every row of the test cut's sample, then records the receipt at `RECEIPTS/<bundle id>.json`.
+  every row of the test cut's sample, then records the receipt at `RECEIPTS/<bundle id>.json`, or for a stress set
+  (`STRESS_SET=NAME`, `STRESS`) at `RECEIPTS/<bundle id>.<NAME>.json`, once the run's test set is that set's pinned one.
 - `check KERNEL_METADATA KERNEL_FILE`: run by `push_arm.sh` before it pushes. It downloads each attached dataset's
-  `casmi-release.json` from Kaggle, the version the push would mount, and exits non-zero unless a receipt holds that
-  exact bundle. A local copy that differs from the upload, or a dataset never uploaded, fails it.
+  `casmi-release.json` from Kaggle, the version the push would mount, and exits non-zero unless receipts hold that
+  exact bundle: its e2e and every stress set's. A local copy that differs from the upload, or a dataset never uploaded,
+  fails it.
 
 Added after probe C (2026-11-22): its kernel was pushed while its local e2e (23157) was still queued. The e2e then
 failed on omni's config validation, and the Kaggle run had already spent 2 T4-h on the same failure.
+
+The stress sets were added after v7 (58747217): it passed this e2e and its commit run, then raised on the scoring
+rerun's hidden set. They are `scripts/kaggle/stress_sets.py`'s, which regenerates them byte for byte:
+- `ood`: hidden-like adducts and edge cases;
+- `big`: 3x the visible size.
+A stress run is a commit run, and a commit run with any stage fallen back fails (`casmi_w1_writer.py`). So a stress
+receipt says the bundle answered the set with every stage it has.
 
 usage: bundle_receipt.py write SCRATCH
        bundle_receipt.py check KERNEL_METADATA KERNEL_FILE
@@ -33,6 +42,10 @@ from pathlib import Path
 RECEIPTS = Path("/home/marvin/Documents/repositories/casmi/data/kaggle/receipts")
 RELEASE = "casmi-release.json"
 COMPETITION = "competition"  # the competition mount, which is not a dataset of ours
+STRESS_ROOT = RECEIPTS.parent.parent / "tmp/kaggle_stress"  # where `stress_sets.py` writes them
+# Each stress set by the SHA-256 of its test.parquet, as `stress_sets.py` writes it.
+STRESS = {"ood": "1819a6accdb73db1e3e6383cb19cd99b409b57e5e49d7b6bbdda2268165b54e1",
+          "big": "ddb7d977c4ee5d2dafc8d9429b7f6f69091152700d3f9663c20ce4e0407a01b2"}
 
 
 def sha256(path: Path) -> str:
@@ -74,10 +87,15 @@ def write(scratch: Path) -> Path:
     answered(scratch / "work/submission.csv", inputs / COMPETITION / "sample_submission.csv")
     kernel = sha256(scratch / "kernel.py")
     ident = bundle_id(kernel, datasets)
+    test = sha256(inputs / COMPETITION / "test.parquet")
+    stress = os.environ.get("STRESS_SET")
+    if stress is not None and STRESS.get(stress) != test:
+        raise SystemExit(f"bundle_receipt: the run's test set is not stress set {stress!r} "
+                         f"({test[:16]} against {STRESS.get(stress, 'no such set')[:16]})")
     RECEIPTS.mkdir(parents=True, exist_ok=True)
-    out = RECEIPTS / f"{ident}.json"
+    out = RECEIPTS / (f"{ident}.json" if stress is None else f"{ident}.{stress}.json")
     out.write_text(json.dumps({"bundle": ident, "kernel": kernel, "datasets": datasets, "scratch": str(scratch),
-                               "test": str((inputs / COMPETITION).resolve()),
+                               "test": str((inputs / COMPETITION).resolve()), "test_sha256": test, "stress": stress,
                                "warm": os.environ.get("WARM", "0") == "1",
                                "passed": time.strftime("%Y-%m-%d %H:%M:%S %Z")}, indent=1) + "\n")
     print(f"bundle_receipt: passed bundle {ident[:16]} recorded at {out}", flush=True)
@@ -105,7 +123,7 @@ def check(metadata: Path, kernel_file: Path) -> str:
         near = []
         for f in sorted(RECEIPTS.glob("*.json")):
             r = json.loads(f.read_text())
-            if set(r["datasets"]) == set(datasets):
+            if r.get("stress") is None and set(r["datasets"]) == set(datasets):
                 diff = [n for n in datasets if r["datasets"][n] != datasets[n]]
                 near.append(f"  {f.name[:16]} ({r['passed']}): differs in "
                             f"{', '.join(diff + (['kernel'] if r['kernel'] != sha256(kernel_file) else [])) or 'nothing'}")
@@ -116,6 +134,13 @@ def check(metadata: Path, kernel_file: Path) -> str:
                            "`kaggle datasets status` says ready (C's overlay, 2026-11-22): retry before restaging.")
     r = json.loads(receipt.read_text())
     print(f"bundle_receipt: bundle {ident[:16]} passed its local e2e at {r['passed']} ({r['scratch']})", flush=True)
+    missing = [name for name in STRESS if not (RECEIPTS / f"{ident}.{name}.json").is_file()]
+    if missing:
+        raise SystemExit(f"bundle_receipt: bundle {ident[:16]} has not passed stress set(s) {', '.join(missing)}: "
+                         f"run scripts/kaggle/stress_e2e.sh on it first")
+    for name in STRESS:
+        stressed = json.loads((RECEIPTS / f"{ident}.{name}.json").read_text())
+        print(f"bundle_receipt: bundle {ident[:16]} passed stress set {name} at {stressed['passed']}", flush=True)
     return ident
 
 

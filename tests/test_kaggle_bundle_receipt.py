@@ -19,6 +19,7 @@ def receipt(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "RECEIPTS", tmp_path / "data/kaggle/receipts")
+    monkeypatch.setattr(module, "STRESS", {})  # the stress sets' own test below
     (tmp_path / "data/tmp").mkdir(parents=True)
     return module
 
@@ -31,14 +32,16 @@ def dataset(root: Path, name: str, release: str) -> Path:
     return d
 
 
-def scratch(tmp_path: Path, rows: list[str], datasets: dict[str, Path]) -> Path:
-    """A local_e2e.sh scratch: the mounts, the kernel copy and the run's submission."""
-    s = tmp_path / "e2e"
+def scratch(tmp_path: Path, rows: list[str], datasets: dict[str, Path], test: str = "e2e") -> Path:
+    """A local_e2e.sh scratch: the mounts (the competition's holding test set `test`), the kernel copy and the run's
+    submission."""
+    s = tmp_path / f"run-{test}"
     (s / "input").mkdir(parents=True)
     (s / "work").mkdir()
-    comp = tmp_path / "test"
+    comp = tmp_path / f"test-{test}"
     comp.mkdir()
     (comp / "sample_submission.csv").write_text("molecule_id,smiles\nm1,C\nm2,C\n")
+    (comp / "test.parquet").write_text(test)
     (s / "input/competition").symlink_to(comp)
     for name, d in datasets.items():
         (s / "input" / name).symlink_to(d)
@@ -111,3 +114,31 @@ def test_a_mount_without_a_release_manifest_has_no_identity(receipt, tmp_path):
     bare.mkdir(parents=True)
     with pytest.raises(SystemExit, match="has no casmi-release.json or dataset-metadata.json"):
         receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], {"bare": bare}))
+
+
+def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_path, monkeypatch):
+    """After v7 (58747217): a bundle's e2e receipt is not enough; each stress set must have passed on it too, and a
+    stress receipt is written only for the set's pinned test set."""
+    import hashlib
+
+    monkeypatch.setattr(receipt, "STRESS", {"ood": hashlib.sha256(b"ood").hexdigest(),
+                                            "big": hashlib.sha256(b"big").hexdigest()})
+    ds = {"assets": dataset(tmp_path / "ds", "assets", "assets v1")}
+    base = receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds))
+    (tmp_path / "push").mkdir()
+    meta = tmp_path / "push/kernel-metadata.json"
+    meta.write_text(json.dumps({"dataset_sources": ["marvintmb/casmi-assets"]}))
+    kernel = tmp_path / "push/casmi_w1_writer.py"
+    kernel.write_text("kernel v1\n")
+    fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1"})
+    with pytest.raises(SystemExit, match="has not passed stress set\\(s\\) ood, big"):
+        receipt.check(meta, kernel)
+    monkeypatch.setenv("STRESS_SET", "ood")
+    with pytest.raises(SystemExit, match="not stress set 'ood'"):
+        receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="ood-older"))
+    assert receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="ood")).name == f"{base.stem}.ood.json"
+    with pytest.raises(SystemExit, match="has not passed stress set\\(s\\) big"):
+        receipt.check(meta, kernel)
+    monkeypatch.setenv("STRESS_SET", "big")
+    receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="big"))
+    assert receipt.check(meta, kernel) == base.stem
