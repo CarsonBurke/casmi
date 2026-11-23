@@ -392,6 +392,94 @@ def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded
     assert os.waitstatus_to_exitcode(status) == 0 and not store._shared
 
 
+def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
+    """The read-ahead thread holds its store only while computing a batch: a store dropped is freed, held records
+    and all, and its thread ends."""
+    import gc
+    import threading
+    import weakref
+
+    from casmi.fragments import enumerate_fragments, fragment_formulas
+
+    root, smiles = compacted
+    refs, threads = [], []
+    for _ in range(3):
+        store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+        store.read_ahead(np.arange(len(smiles)), threads=1)
+        store.record(len(smiles) - 1)  # its batch done
+        refs.append(weakref.ref(store))
+        threads.append(next(t for t in threading.enumerate() if t.name == "molstore-ahead" and t.is_alive()
+                            and t not in threads))
+        del store
+    # every function a wide row's computation dispatches from Python was loaded before the thread ran
+    assert enumerate_fragments.overloads and fragment_formulas.overloads
+    gc.collect()
+    assert all(r() is None for r in refs)
+    for t in threads:
+        t.join(5)
+        assert not t.is_alive()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_read_ahead_thread_that_dies_fails_its_batches_and_is_started_again(compacted, ref, monkeypatch):
+    """A thread killed by a BaseException fails its batch and every queued one: their rows are computed alone when
+    read (no reader waits forever), released for the next `read_ahead`, which starts a thread again."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    store.record(0)
+    rows = np.arange(1, len(smiles))
+    hold, entered, release = MolStore._hold, __import__("threading").Event(), __import__("threading").Event()
+
+    def dying(self, rows_, threads):
+        entered.set()
+        release.wait(5)
+        raise SystemExit
+
+    monkeypatch.setattr(MolStore, "_hold", dying)
+    store.read_ahead(rows[:2], threads=1)
+    entered.wait(5)
+    store.read_ahead(rows[2:], threads=1)  # queued behind the dying batch
+    release.set()
+    for i in rows.tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    assert not store._pending and store._ahead is None
+    monkeypatch.setattr(MolStore, "_hold", hold)
+    store._held.clear()
+    store._held_bytes = 0
+    store.read_ahead(rows, threads=1)
+    store.record(int(rows[-1]))
+    assert set(rows.tolist()) <= set(store._held)
+
+
+def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, monkeypatch):
+    """Blocks read on `threads` threads, but no more computes run at once than the job's CPU grant."""
+    import threading
+    import time
+
+    from casmi.e2s import kpack
+
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    monkeypatch.setattr(kpack, "grant", lambda: 2)
+    records, lock, now, peak = MolStore.records, threading.Lock(), [0], [0]
+
+    def counted(self, *args, **kwargs):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        time.sleep(0.05)
+        try:
+            yield from records(self, *args, **kwargs)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(MolStore, "records", counted)
+    pack_store([(store, 0)], tmp_path / "grown")
+    append_store(tmp_path / "grown", store, np.arange(1, len(smiles)), block=1, threads=8)
+    assert 1 < peak[0] <= 2
+
+
 def _same_files(want: Path, got: Path) -> None:
     for f in sorted(want.iterdir()):
         assert f.read_bytes() == (got / f.name).read_bytes(), f.name

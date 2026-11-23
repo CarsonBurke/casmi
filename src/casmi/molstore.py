@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import hashlib
 import inspect
 import json
@@ -24,6 +25,7 @@ import multiprocessing as mp
 import os
 import queue
 import threading
+import weakref
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -609,8 +611,9 @@ class MolStore:
         background on `threads` threads (by default the job's CPU grant, `compile_cache.grant`, or one in a
         loader's worker) into the held records, where `record` finds them (waiting for those still computing); not
         with `compute` false (a caller computing them itself, `fill`). The first computes one record here: the
-        canary's verdict is the caller's, and the compiled pass is loaded before a thread holds numba's compiler
-        lock, which a process forked meanwhile (a loader's worker) would find held forever."""
+        canary's verdict is the caller's, and the compiled pass and every compiled function a record's computation
+        dispatches from Python (`_load_dispatchers`) are loaded before a thread holds numba's compiler lock, which a
+        process forked meanwhile (a loader's worker) would find held forever."""
         columns = self._record_columns()
         if not self._random:
             for column, _ in columns:
@@ -624,16 +627,19 @@ class MolStore:
         self._own()
         if self._ahead is None:
             self.record(int(mols[0]))
+            _load_dispatchers()
         with self._lock:
             want = np.array([i for i in mols.tolist() if i not in self._held and i not in self._pending], np.int64)
             if not len(want):
                 return
             if self._ahead is None:
                 self._ahead = queue.SimpleQueue()
-                threading.Thread(target=_read_ahead_thread, args=(self._ahead,), name="molstore-ahead",
-                                 daemon=True).start()  # daemon: an exit doesn't wait for batches no one will read
+                # The thread holds the store only while it computes a batch, and ends when the store is freed.
+                weakref.finalize(self, self._ahead.put, None)
+                threading.Thread(target=_read_ahead_thread, args=(weakref.ref(self), self._ahead),
+                                 name="molstore-ahead", daemon=True).start()  # daemon: an exit doesn't wait for batches no one will read
             batch: Future = Future()
-            self._ahead.put((batch, self._hold, want, threads or (1 if self._shared else grant())))
+            self._ahead.put((batch, want, (1 if self._shared else grant()) if threads is None else threads))
             for i in want.tolist():
                 self._pending[i] = batch
 
@@ -642,12 +648,11 @@ class MolStore:
         whole batch alive after the rest was evicted."""
         try:
             for values, lengths in self.records(rows, threads, chunk=len(rows)):
-                ends = {g: np.cumsum(n) for g, n in lengths.items()}
+                cols = [(values[name], np.r_[0, np.cumsum(lengths[g])].tolist()) for g, names in GROUPS.items()
+                        if g is not None for name in names]  # Python ints: a record's slices cost no numpy scalars
+                status = values["status"].tolist()
                 for k, i in enumerate(rows.tolist()):
-                    cut = {g: slice(int(e[k] - lengths[g][k]), int(e[k])) for g, e in ends.items()}
-                    rec = MolRecord(int(values["status"][k]), *(values[name][cut[g]].copy() for g, cols in GROUPS.items()
-                                                                  if g is not None for name in cols))
-                    self._keep(i, rec)
+                    self._keep(i, MolRecord(status[k], *[x[e[k] : e[k + 1]].copy() for x, e in cols]))
         except Exception:
             log.warning("%s: computing %d records ahead failed; each is computed again when read", self.root,
                         len(rows), exc_info=True)
@@ -656,6 +661,22 @@ class MolStore:
             with self._lock:
                 for i in rows.tolist():
                     self._pending.pop(i, None)
+
+    def _ahead_died(self, batches: queue.SimpleQueue, error: BaseException) -> None:
+        """The read-ahead thread is dying of `error`: fails every batch still queued (their readers compute their rows
+        alone, `record`), releases their rows, and leaves the next `read_ahead` to start a thread."""
+        with self._lock:
+            while True:
+                try:
+                    item = batches.get_nowait()
+                except queue.Empty:
+                    break
+                if item is not None and item[0].set_running_or_notify_cancel():
+                    item[0].set_exception(error)
+            for i in [i for i, f in self._pending.items() if f.done()]:
+                del self._pending[i]
+            if self._ahead is batches:
+                self._ahead = None
 
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
         """(map, row offsets) of every stored column holding variable-length records: what `read_ahead` reads."""
@@ -838,15 +859,35 @@ def fill_computed(src: dict[str, np.ndarray], rows: np.ndarray, out: dict[str, n
             mass[u0 : u0 + n] = formulas[u0 : u0 + n].astype(np.float64) @ ELEMENT_MASSES
 
 
-def _read_ahead_thread(batches: queue.SimpleQueue) -> None:
-    """A store's read-ahead thread (`MolStore.read_ahead`): runs its batches in order, each into its future."""
-    while True:
-        batch, hold, rows, threads = batches.get()
+def _read_ahead_thread(ref: weakref.ref, batches: queue.SimpleQueue) -> None:
+    """A store's read-ahead thread (`MolStore.read_ahead`): runs its batches in order, each into its future. It holds
+    the store only while computing a batch, so a store dropped is freed with its held records, and its finaliser's
+    `None` ends the thread. A thread that dies (a `BaseException`) fails its batch and every queued one first: no
+    reader waits on a batch forever, and the store's next `read_ahead` starts a thread again."""
+    while (item := batches.get()) is not None:
+        batch, rows, threads = item
+        del item
+        store = ref()
+        if store is None:
+            return
         if batch.set_running_or_notify_cancel():
             try:
-                batch.set_result(hold(rows, threads))
+                batch.set_result(store._hold(rows, threads))
             except Exception as e:
                 batch.set_exception(e)
+            except BaseException as e:
+                batch.set_exception(e)
+                store._ahead_died(batches, e)
+                raise
+        del store, batch, rows
+
+
+@functools.cache
+def _load_dispatchers() -> None:
+    """Loads every compiled function a record's computation dispatches from Python (`computed_record`, for a row whose
+    formula ranges are too wide for `_fill_computed`'s key): a first dispatch holds numba's compiler lock, which a
+    process forked meanwhile (a loader's worker) finds held forever. Once a process, and its forks inherit it."""
+    process_smiles("CC(=O)O")
 
 
 def _check_room(rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.ndarray], offsets: dict, where: str) -> None:

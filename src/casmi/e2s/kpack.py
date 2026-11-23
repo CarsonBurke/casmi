@@ -20,6 +20,7 @@ included (counted once per instance: `casmi.e2s.gpumatch.count_edges`), so a bat
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -627,11 +628,14 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     made = [0]
-    # Blocks run on `threads` threads at once: their computes share the grant rather than each taking all of it.
-    per = max(1, grant() // max(1, min(threads, len(_blocks(lay, block)))))
+    # Blocks run on `threads` threads at once (their reads in flight together); at most the grant's worth compute at
+    # once, sharing it rather than each taking all of it.
+    computing = max(1, min(threads, len(_blocks(lay, block)), grant()))
+    per, gate = max(1, grant() // computing), threading.BoundedSemaphore(computing)
 
     def part(c0: int, c1: int) -> dict[str, np.ndarray]:
-        values, _ = next(store.records(rows[c0:c1], per, chunk=c1 - c0))
+        with gate if store.computed else contextlib.nullcontext():
+            values, _ = next(store.records(rows[c0:c1], per, chunk=c1 - c0))
         made[0] += sum(v.nbytes for v in values.values())
         return {name: values[name] for name in GROUP_OF if name != "code"}
 
