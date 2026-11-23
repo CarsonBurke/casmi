@@ -394,7 +394,7 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     - risky 24/24 with no fallback p = .9, 1,250–1,500 s.
   - 23818's own isomers path held: LOADED at 106 s, 23.6 GB in 82 s (287 MB/s locally), before the guided stage
     at 242 s. The guided seeds read 1,326,898 window structures in 4 s.
-- **The split, redone without threads.** One process per device, each pinned by `CASMI_VISIBLE_DEVICES`/
+- **The split, redone without threads.** One process per device, each pinned by
   `CUDA_VISIBLE_DEVICES` to its own GPU, scoring its runs of whole queries into a part file that the parent
   concatenates in order.
   - Nothing compiled is shared, and the local forced split (two processes on one GPU) runs the same code as two T4s.
