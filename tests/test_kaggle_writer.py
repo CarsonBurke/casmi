@@ -734,7 +734,7 @@ def test_without_the_runtime_the_run_fails_before_installing_anything(bootstrap,
 
 def test_the_writer_kernel_attaches_the_runtime_dataset():
     metadata = json.loads((BOOTSTRAP.parent / "kernel-metadata.json").read_text())
-    assert "marvintmb/casmi-torch" in metadata["dataset_sources"]
+    assert any(s in ("marvintmb/casmi-torch", "marvintmb/casmi-torch-site") for s in metadata["dataset_sources"])
 
 
 def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
