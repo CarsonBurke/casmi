@@ -42,3 +42,24 @@ wall, into `edges_m1b.npz`. m1 then started from that count (job 22567).
 - It refuses a table at an unexpected rows id, or a degraded (linked)
   one, before it touches the store.
 
+
+### 2026-11-22 · kmine's packed records deleted (disk cleanup, lead-approved); how to regenerate them
+`data/e2s/kmine/packed` (106G: kgroups' records reflinked, plus 2,767,813 appended pool negatives) was deleted. So
+was its profiling copy `data/tmp/omniscale_20261120/kmine_prof`, which shared most of its blocks.
+- **Kept in `data/e2s/kmine`** (1.4G): every manifest and every product m1 trained on.
+  - `lists_r0.*` is kept because today's `mine lists` refuses this store (its generated stratum is reach's at a
+    fixed .43), so these lists can't be redrawn.
+  - Also kept: `edges_m1.npz`, `edges_m1b.npz`, `order.npy`, `pool.parquet`, `universe.parquet`, `store.json`
+    (rows id f38457cbed104d90bf9413ab14fee55a) and `build.json`.
+- **Not regenerable from kmine2.** kmine2 is its own draw over kgroups (m2draw: 2,216,759 appended, rows id
+  cdb32b25), not a superset of kmine.
+- **The inputs that rebuild it are kept:** the draw `data/tmp/omniscale_20261120/mine3` (258M), kgroups, and the
+  molstore.
+- **To regenerate.** CPU via cpujob; store12 took 15.4 min at a 4.2G anon peak.
+  ```
+  python -m casmi.omni.mine store --out data/tmp/omniscale_20261120/mine3 --store <new dir> --groups data/e2s/kgroups --workers 8
+  ```
+  - Today's `store` writes group order directly; that is what `mine reorder` gave kmine.
+  - Check that the new `store.json` rows id equals f38457cb before moving its `packed/` into `data/e2s/kmine`.
+  - `evaluate score` and `ktrain prepare` refuse a mismatched rows id.
+  - Not yet run, so this recipe is unverified.
