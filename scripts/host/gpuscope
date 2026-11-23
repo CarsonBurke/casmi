@@ -105,10 +105,14 @@ def memory_high(memory_max: str) -> str:
     return f"{int(total - max(128, 0.05 * total))}M"
 
 
+USAGE = "gpuscope --mem SIZE --vram GIB [--time-limit T] -- COMMAND..."
+SCOPE_PREFIX = "casmi-gpu-"  # tests/conftest.py's: a process in such a scope was admitted to the card
+
+
 def unit() -> str:
     """A scope name unique per mlq attempt (per process outside mlq), outside the `run-*` drop-in's reach."""
     job, attempt = os.environ.get("MLQ_JOB_ID"), os.environ.get("MLQ_ATTEMPT", "1")
-    return f"casmi-gpu-{job}-{attempt}" if job else f"casmi-gpu-p{os.getpid()}-{time.time_ns()}"
+    return f"{SCOPE_PREFIX}{job}-{attempt}" if job else f"{SCOPE_PREFIX}p{os.getpid()}-{time.time_ns()}"
 
 
 def argv(name: str, memory_max: str, cmd: list[str]) -> list[str]:
@@ -221,7 +225,9 @@ def main() -> None:
     if "--" not in sys.argv:
         raise SystemExit(__doc__)
     split = sys.argv.index("--")
-    parser = argparse.ArgumentParser(usage=__doc__)
+    # The docstring is the description, not the usage: argparse %-formats a usage, and the docstring holds a "%".
+    parser = argparse.ArgumentParser(prog="gpuscope", usage=USAGE, description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mem", required=True, type=lambda s: (mib(s), s)[1],
                         help="peak host memory plus margin, e.g. 6G: the admission declaration and the MemoryMax")
     parser.add_argument("--vram", required=True, type=vram_gib, help="peak VRAM in GiB as nvidia-smi counts it")
@@ -235,6 +241,8 @@ def main() -> None:
         # mlq admitted this job on its measured (or declared) VRAM and memory, in a capped scope of its own: a
         # second ledger would only hold the lease while it waits. Run the command as it is, on the host's worker
         # limit of CPUs unless the lead approved more (`admission.clamp_cpus`).
+        if (why := admission.undeclared(mib(args.mem), admission.own_cap())) is not None:
+            raise SystemExit(f"gpuscope: {why}")
         if (granted := admission.clamp_cpus(os.environ)) is not None:
             print(f"gpuscope: granted {granted}; the job runs on {admission.MAX_WORKERS}, the host's worker limit "
                   f"(snap_submit --lead-approved REASON lifts it)", file=sys.stderr, flush=True)

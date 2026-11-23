@@ -20,6 +20,13 @@ def read(path):
     return json.loads(Path(path).read_text())
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def preparation_progress(path):
     if not path.exists():
         return ''
@@ -31,6 +38,7 @@ def preparation_progress(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--memory', help="each queued job's measured peak plus 25%%, e.g. 6G (required to queue)")
     args = ap.parse_args()
     out = args.out.resolve()
     lock = (out/'.bounded_controller.lock').open('a')
@@ -79,8 +87,8 @@ def main():
     def submit(name, command, cpu):
         verify_source()
         entries = journal['jobs'].setdefault(name, [])
-        # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
-        argv = ['mlq', 'submit', '--json', '--idempotency-key', f'{signature}-{name}-{len(entries)+1}',
+        argv = ['mlq', 'submit', '--json', '--memory', declared(vars(args), '--memory'),
+                '--idempotency-key', f'{signature}-{name}-{len(entries)+1}',
                 '--name', f'inverse-fast-v3-{name}', '--cwd', str(snapshot), '--cpus', '2',
                 '--priority', '11', '--time-limit', '2m', '--env', f'PYTHONPATH={snapshot}/src',
                 '--env', 'OMP_NUM_THREADS=2', '--env', 'POLARS_MAX_THREADS=2',

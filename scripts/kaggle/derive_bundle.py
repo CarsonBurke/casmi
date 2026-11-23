@@ -7,7 +7,11 @@ every file, the prior copy kept as a sibling backup). Its header (`casmi-overlay
 records where it came from: the source's manifest digest and each replaced file's digest (`derived`). An overlay's
 `stage2_omni.patch` pins each patched file of the frozen tree by digest, so a replaced one is re-pinned there.
 
-usage: derive_bundle.py SOURCE_DIR SLUG --replace REL=FILE [REL=FILE ...] [--data-root DATA]
+An overlay can also be pinned to an inverse catalogue dataset (`--inverse-catalogue DIR`): its header's
+`inverse_catalogue_sha256` is set to the digest of the catalogue's manifest, which must name the database the overlay
+reads (its own, else the assets'), as the kernel requires (`casmi_w1_writer.inverse_catalogue_env`).
+
+usage: derive_bundle.py SOURCE_DIR SLUG [--replace REL=FILE ...] [--inverse-catalogue DIR] [--data-root DATA]
   e.g. derive_bundle.py data/kaggle/casmi-overlay-s2o-nbl-mk-em1 casmi-overlay-s2o-nbl-mk-em1-safe \
          --replace src/casmi/submit.py=data/tmp/kaggle_stress/v7-submit-safe.py
 """
@@ -27,6 +31,8 @@ sys.path.insert(0, str(ROOT / "kaggle"))
 from build_assets import RELEASE, publish  # noqa: E402
 
 HEADERS = ("casmi-overlay.json", "casmi-writer.json")
+CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"  # `casmi_w1_writer.CATALOGUE_MANIFEST`
+DB = "data/db/structures.parquet"
 OWNER = "marvintmb"
 
 
@@ -35,7 +41,17 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path) -> Path:
+def catalogue_pin(catalogue: Path, source: Path, data_root: Path) -> str:
+    """The digest of `catalogue`'s manifest, refused unless it was built from the database `source` serves with."""
+    raw = (catalogue / CATALOGUE_MANIFEST).read_bytes()
+    bundle = source if (source / DB).is_file() else data_root / "kaggle/assets"
+    served = json.loads((bundle / RELEASE).read_text())["files"][DB]["sha256"]
+    if (built := json.loads(raw)["catalogue_sha256"]) != served:
+        raise SystemExit(f"{catalogue} was built from database {built[:8]}; {bundle} serves {served[:8]}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, catalogue: Path | None = None) -> Path:
     if not (source / RELEASE).is_file():
         raise SystemExit(f"{source} is not a staged release (no {RELEASE})")
     header_name = next((h for h in HEADERS if (source / h).is_file()), None)
@@ -47,6 +63,11 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path) -
             raise SystemExit(f"{rel} is not a file of {source}: a derived release replaces files, it adds none")
         if not file.is_file():
             raise SystemExit(f"{file} does not exist")
+    if not replace and catalogue is None:
+        raise SystemExit("nothing to derive: no --replace and no --inverse-catalogue")
+    pin = None if catalogue is None else catalogue_pin(catalogue, source, data_root)
+    if pin is not None and header_name != "casmi-overlay.json":
+        raise SystemExit("only an overlay is pinned to an inverse catalogue")
     out = data_root / "kaggle" / slug
     if out.resolve() == source.resolve():
         raise SystemExit("derive into another slug")
@@ -69,6 +90,8 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path) -
                 patch[name] = digest(staging / rel)
         header["derived"] = {"from": str(source), "from_release_sha256": digest(source / RELEASE),
                              "replaced": {rel: digest(staging / rel) for rel in replace}}
+        if pin is not None:
+            header["inverse_catalogue_sha256"] = header["derived"]["inverse_catalogue_sha256"] = pin
         (staging / header_name).write_text(json.dumps(header, indent=1) + "\n")
         meta = staging / "dataset-metadata.json"
         body = json.loads(meta.read_text()) if meta.is_file() else {"licenses": [{"name": "other"}]}
@@ -83,11 +106,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", type=Path)
     ap.add_argument("slug")
-    ap.add_argument("--replace", nargs="+", required=True, metavar="REL=FILE")
+    ap.add_argument("--replace", nargs="+", default=[], metavar="REL=FILE")
+    ap.add_argument("--inverse-catalogue", type=Path, help="pin the overlay to this inverse catalogue dataset")
     ap.add_argument("--data-root", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data"))
     a = ap.parse_args()
     replace = {rel: Path(file).resolve() for rel, _, file in (r.partition("=") for r in a.replace)}
-    derive(a.source.resolve(), a.slug, replace, a.data_root)
+    derive(a.source.resolve(), a.slug, replace, a.data_root, a.inverse_catalogue and a.inverse_catalogue.resolve())
 
 
 if __name__ == "__main__":

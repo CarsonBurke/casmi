@@ -12,6 +12,10 @@ NAME=$1; LIMIT=$2; shift 2
 OPTS=()
 while [ "$1" != "--" ]; do OPTS+=("$1"); shift; done
 shift
+case " ${OPTS[*]} " in *" --memory "*|*" --memory="*) ;;
+  *) echo "submit.sh: declare --memory (the measured peak plus 25%): mlq caps and charges a job given none at its 24G default" >&2
+     exit 2 ;;
+esac
 mkdir -p "$D/logs"
 U=$(id -u)
 mlq submit --json --name "casmi-e2s-$NAME" --priority 2 --time-limit "$LIMIT" --cwd "$W" \

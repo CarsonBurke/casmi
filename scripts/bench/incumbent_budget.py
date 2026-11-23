@@ -40,6 +40,8 @@ def main() -> None:
     args = parser.parse_args()
     if not 0 < args.limit <= SLICE_SECONDS or args.submit[:1] != ["--"]:
         parser.error("a capped GPU stage must use 1–900 seconds and a submit command after --")
+    if not any(a == "--memory" or a.startswith("--memory=") for a in args.submit):
+        parser.error("the submit options must declare --memory (the measured peak plus 25%): mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
     with locked(args.ledger.with_suffix(".lock")):
         ledger = json.loads(args.ledger.read_text()) if args.ledger.exists() else {"jobs": []}
         used, outstanding = leases(ledger, args.name)

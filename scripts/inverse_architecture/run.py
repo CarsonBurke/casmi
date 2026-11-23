@@ -33,6 +33,13 @@ def read(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def write(path: Path, value: dict) -> None:
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
@@ -296,6 +303,7 @@ def main() -> None:
     parser.add_argument('--captured-step-job', type=int, default=12593)
     parser.add_argument('--mark-source-ready', action='store_true', help='mark reviewed source after acquisition fixes are final')
     parser.add_argument('--summarize-experiment', type=Path, help='queued CPU report stage')
+    parser.add_argument('--memory', help='each queued job\'s measured peak plus 25%%, e.g. 6G (required to queue)')
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -353,8 +361,9 @@ def main() -> None:
             subprocess.run(['mlq', 'follow', str(job), '--timeout', '45s', '--no-hooks', '--no-checks'], check=False)
 
     def queued(name, command, snapshot):
-        if name not in state['jobs']:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
-            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-{args.experiment_name}-{name}',
+        if name not in state['jobs']:
+            submission = subprocess.run(['mlq', 'submit', '--json', '--memory', declared(vars(args), '--memory'),
+                '--name', f'casmi-{args.experiment_name}-{name}',
                 '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '4',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',

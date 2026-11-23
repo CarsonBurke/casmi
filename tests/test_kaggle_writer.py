@@ -734,7 +734,7 @@ def test_without_the_runtime_the_run_fails_before_installing_anything(bootstrap,
 
 def test_the_writer_kernel_attaches_the_runtime_dataset():
     metadata = json.loads((BOOTSTRAP.parent / "kernel-metadata.json").read_text())
-    assert "marvintmb/casmi-torch" in metadata["dataset_sources"]
+    assert any(s in ("marvintmb/casmi-torch", "marvintmb/casmi-torch-site") for s in metadata["dataset_sources"])
 
 
 def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
@@ -1045,3 +1045,130 @@ def test_a_failed_mirror_leaves_the_pipeline_no_catalogue_and_never_raises(boots
 
 def test_without_a_pinned_inverse_catalogue_nothing_is_mirrored(bootstrap):
     assert bootstrap.start_mirror({}, Path("test.parquet"), bootstrap.TREE) == (None, {})
+
+
+def compile_caches(bootstrap, tmp_path, monkeypatch) -> tuple[dict, dict[str, Path]]:
+    """A runtime report and this run's compile cache roots, each holding a few entries and a compiler's lock. The
+    roots are the runtime's defaults, not the environment's: casmi's cache hook (`casmi.compile_cache.track`) would
+    start a prune of a TORCHINDUCTOR_CACHE_DIR this process writes into."""
+    for name in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    report = json.loads(runtime_report()) | {"caches": {"inductor": str(tmp_path / "inductor"),
+                                                        "triton": str(tmp_path / "triton")}}
+    roots = {"inductor": tmp_path / "inductor", "triton": tmp_path / "triton",
+             "tree/torchinductor_f0": bootstrap.TREE / "data/cache/torchinductor_f0"}
+    for i, root in enumerate(roots.values()):
+        (root / "fxgraph/ab").mkdir(parents=True)
+        (root / "fxgraph/ab" / f"entry{i}").write_bytes(os.urandom(1000 + i))
+        (root / "locks").mkdir()
+        (root / "locks/held.lock").write_text("")
+    return report, roots
+
+
+def contents(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def attach_harvest(bootstrap, out: Path, corrupt: bool = False) -> Path:
+    """The harvest in `out` staged as a dataset, as `build_assets.py --compile-cache` stages it."""
+    root = bootstrap.INPUT / "compile-cache"
+    root.mkdir(parents=True)
+    for p in out.iterdir():
+        (root / p.name).write_bytes(p.read_bytes())
+    receipts = {p.name: {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "bytes": p.stat().st_size}
+                for p in root.iterdir()}
+    (root / "casmi-release.json").write_text(json.dumps({"files": receipts}))
+    if corrupt:
+        with (root / "0.bin").open("r+b") as tar:
+            tar.seek(600)
+            tar.write(b"x")
+    return root
+
+
+def test_compile_caches_harvested_by_a_commit_run_are_restored_whole_into_a_cold_run(bootstrap, tmp_path, monkeypatch,
+                                                                                     capsys):
+    report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
+    want = {n: {k: v for k, v in contents(r).items() if not k.endswith(".lock")} for n, r in roots.items()}
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    manifest = json.loads((out / bootstrap.COMPILE_CACHE).read_text())
+    assert set(manifest["roots"]) == set(roots) and manifest["binding"] == bootstrap.compile_binding(report)
+    attach_harvest(bootstrap, out)
+    for root in roots.values():
+        subprocess.run(["rm", "-rf", str(root)], check=True)
+    (tmp_path / "triton").mkdir()
+    (tmp_path / "triton/kept").write_bytes(b"a compile this run already made")
+    bootstrap.restore_compile_caches(report, bootstrap.TREE)
+    assert {n: contents(r) for n, r in roots.items()} == want | {"triton": want["triton"] | {"kept": b"a compile this run already made"}}
+    assert not list(tmp_path.glob(".*.restoring")) and not list(bootstrap.TREE.glob("data/cache/.*.restoring"))
+    log = capsys.readouterr().out
+    assert "compile caches harvested" in log and "compile caches LOADED" in log
+
+
+def test_compile_caches_of_another_runtime_are_ignored(bootstrap, tmp_path, monkeypatch, capsys):
+    report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    attach_harvest(bootstrap, out)
+    for root in roots.values():
+        subprocess.run(["rm", "-rf", str(root)], check=True)
+    bootstrap.restore_compile_caches(report | {"devices": [{"name": "Tesla P100", "capability": [6, 0]}]}, bootstrap.TREE)
+    assert not any(r.exists() for r in roots.values())
+    assert "compile caches IGNORED: built under another runtime {'devices'" in capsys.readouterr().out
+
+
+def test_a_compile_cache_whose_digest_differs_restores_nothing_of_it_and_never_raises(bootstrap, tmp_path, monkeypatch,
+                                                                                       capsys):
+    report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    attach_harvest(bootstrap, out, corrupt=True)
+    for root in roots.values():
+        subprocess.run(["rm", "-rf", str(root)], check=True)
+    bootstrap.restore_compile_caches(report, bootstrap.TREE)
+    assert not roots["inductor"].exists() and not list(tmp_path.glob(".*.restoring"))
+    assert "compile caches FAILED (ValueError" in capsys.readouterr().out
+
+
+def test_without_compile_caches_the_run_says_it_builds_every_compile(bootstrap, capsys):
+    bootstrap.restore_compile_caches(None, bootstrap.TREE)
+    assert "compile caches: not attached" in capsys.readouterr().out
+
+
+def test_a_harvest_over_its_cap_leaves_no_output_and_never_raises(bootstrap, tmp_path, monkeypatch, capsys):
+    report, _ = compile_caches(bootstrap, tmp_path, monkeypatch)
+    monkeypatch.setattr(bootstrap, "COMPILE_CAP", 4096)
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    assert not out.exists()
+    assert "compile caches NOT HARVESTED (ValueError: over" in capsys.readouterr().out
+
+
+def test_a_compile_root_inside_another_is_harvested_once_as_the_others(bootstrap, tmp_path, monkeypatch):
+    report, _ = compile_caches(bootstrap, tmp_path, monkeypatch)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "inductor/triton"))
+    assert set(bootstrap.compile_roots(report, bootstrap.TREE)) == {"inductor", "tree/torchinductor_f0"}
+
+
+def test_two_attached_compile_cache_manifests_fail_the_restore_not_the_run(bootstrap, tmp_path, monkeypatch, capsys):
+    report, _ = compile_caches(bootstrap, tmp_path, monkeypatch)
+    for name in ("old", "new"):
+        (bootstrap.INPUT / name).mkdir(parents=True)
+        (bootstrap.INPUT / name / bootstrap.COMPILE_CACHE).write_text("{}")
+    bootstrap.restore_compile_caches(report, bootstrap.TREE)
+    assert "compile caches FAILED (ValueError: multiple" in capsys.readouterr().out
+
+
+def test_a_harvested_root_this_run_keeps_inside_another_is_skipped_and_the_rest_restored(bootstrap, tmp_path,
+                                                                                         monkeypatch, capsys):
+    report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    assert all(p.suffix == ".bin" for p in out.iterdir() if p.name != bootstrap.COMPILE_CACHE)
+    attach_harvest(bootstrap, out)
+    for root in roots.values():
+        subprocess.run(["rm", "-rf", str(root)], check=True)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "inductor/triton"))
+    bootstrap.restore_compile_caches(report, bootstrap.TREE)
+    assert roots["inductor"].is_dir() and roots["tree/torchinductor_f0"].is_dir() and not roots["triton"].exists()
+    assert "no root here for ['triton']" in capsys.readouterr().out
