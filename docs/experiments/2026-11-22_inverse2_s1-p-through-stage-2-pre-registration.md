@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-p-through-stage-2-pre-registration
-status: running
-result: pending (registered before any shortlist score)
+status: done
+result: negative. S1-P fails the stage-2 hold (boardw -.006 at @300, np/C1 unit -.025); null without provenance (boardw +.0015) and on obscure truths. Its np gain is redundant with stage 2's spectral evidence; v7's inverse stays
 topics: domain-token, inverse, ranker-gbdt, release, kaggle-serving
 parent: 2026-11-22: inverse2, S1 domain decoupling (docs/experiments/2026-11-22_inverse2_s1-domain-decoupling-pre-registration.md)
 ---
@@ -122,3 +122,65 @@ The lead's decision rule (casmi-ce): if S1-P's gain shows in cut 1 or cut 2, dev
 probe judges S1-P (it takes the T4 slot). If both are null, the gain is redundant with features the board also has,
 and C takes the slot. Operationally, "shows" means np (C2 or C3) at or above +.02 with its 90% interval above 0, in
 either cut, and e180/C2 at or above -.010.
+
+
+## Results
+
+Every arm is e-m1 (lab.py, family folds, mean-1 weights, e180 in training) on its variant. Each variant is v7's
+stage-2 matrix with the inverse's six columns and their contexts replaced by `--replace`. The mk-self placebo
+(v3_frag's own stored columns through the same path) gives bit-equal X_full, X_train and X_aug. Read: lab.py
+`read`, +2q, family bootstrap 90%. Logs are in data/tmp/inverse2_20261121/s1stage2/read*.log.
+
+**The registered read: S1-P fails the hold.** S1-P minus e-m1:mk at @300 (+2q):
+
+| cell | S1-P | S1-A | f844rep | f844 |
+|---|---|---|---|---|
+| boardw | -.0059 [-.0177, +.0041] | -.0061 [-.0114, -.0007] | -.0175 | -.0073 |
+| np/C1 (40) | -.025 | .000 | -.038 | -.029 |
+| np/C2 (113) | +.002 | +.002 | -.013 | -.010 |
+| np/C3 (97) | +.010 [-.021, +.041] | -.009 | -.013 | -.019 |
+| pub/C2 (779) | +.001 | -.011 | -.003 | -.008 |
+| e180/C2 (536) | -.002 | -.000 | +.001 | +.006 |
+
+Against the three conditions: e180/C2 passes (-.002). The unit guard fails (np/C1 -.025, below -.015). boardw fails
+(-.0059, against a floor of -.005). The lead's ship bar (boardw +.010) is far off. Prediction: boardw +.005
+[-.010, +.020] came in at -.006, inside its interval but below the point. S1-P against S1-A's arm: boardw +.0002,
+with pub/C2 +.012 [+.003, +.022]. S1-P against f844rep: boardw +.012 [-.000, +.026]. At @1500 S1-P gives boardw
++.002 and np/C3 +.051 [+.012, +.095], but e180/C2 -.006 (not the registered round).
+
+Fit cost: one e-m1 arm is ~21 min wall and 1.5 CPU-h (5,535 CPU-s, f844's fit), with peak memory 3.8 GB.
+
+**Why it washes out (headroom.py, headroom.json).**
+- S1-P beats v3_frag standalone on 44 of 113 np/C2 queries. On those 44, e-m1:mk already has RR .9545, and S1-P's
+  stage-2 delta there is .000 at both @300 and @1500.
+- The per-query correlation between standalone and stage-2 deltas is -.01 on np/C2. In the other cells the
+  transfer slope is about .05: stage 2 passes on ~5% of a standalone delta.
+
+**The lead's cut 2 (obscure truths, popularity bins 0-1).** It cannot price np/C2: only 2 of its 113 truths are in
+bins 0-1 (108 are in bin 3). All np/C3 truths are in bin 0.
+- @300: np/C3 +.010 [-.017, +.038], null. Obscure pub/C2 bin 0 (n=140) -.025 [-.047, -.002], a loss.
+- @1500: np/C3 +.052 [+.017, +.089], but at an unregistered round.
+- Prediction (np +.01, pub +.005): np came in at +.010; pub came in below its interval for bin 0 (registered on
+  bins 0-1: -.012 [-.026, +.000], at its lower edge).
+
+**The lead's cut 1 (e-m1-noprov, 45 provenance features dropped).** S1-P minus v3_frag columns:
+- @300: boardw +.0015 [-.014, +.016]; np/C2 +.001 [-.024, +.026]; np/C3 -.018 [-.058, +.022]; e180/C2 +.003.
+- @600: boardw -.004; np/C1 -.039 [-.083, -.004]; e180/C2 +.011.
+
+Without provenance the base itself falls (np/C2 .943 to .749, boardw -.146 against e-m1), so there is headroom and
+S1-P does not fill it. The predictions (np/C2 +.03 [.00, +.07], boardw +.015) were wrong. They encoded the lead's
+hypothesis that provenance masks the spectral gain, and the data reject it.
+
+**Selection bias of the swap cost.** Under noprov, S1-A minus v3_frag is +.0023 [-.015, +.018]; under e-m1 it is
+-.0061. The point estimate attributes ~.008 of e-m1's swap cost to the arm being tuned on v3_frag's columns. The
+interval cannot pin it.
+
+**Decision.** By the registered rule, S1-P does not hold, and v7's inverse stays. By the lead's rule after the
+cuts, both cuts are null, so the gain is redundant with features the board also has, and C takes the T4 slot. S1-P's
+standalone np gain (+.083 RR@25 on np113) is redundant with stage 2's spectral evidence: forward, omni, the anb
+analogs and library similarity. Popularity is not what carries it. Which of these absorbs it is not attributed (a
+few more CPU fits, not run). Stopped as moot: the stage-1 refits [A]/[F] (registered above, never run) and the kaggle
+shim's parity check (23286). The shim checkpoint stays on disk (runs/inverse/inverse2-s1-p/kaggle-v7.pt).
+
+**For the next inverse (the bag model):** a standalone gain is not evidence that the model helps. Its read must be
+the stage-2 swap (an e-m1:mk-VARIANT arm against e-m1:mk and against mk-s1p), with standalone RR as a diagnostic.
