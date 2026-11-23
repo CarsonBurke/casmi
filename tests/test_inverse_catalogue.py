@@ -105,30 +105,63 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         open_catalogue(release, pin)
 
 
-def test_exporter_resumes_shards_and_checks_content_before_sealing(tmp_path, monkeypatch):
+def test_exporter_copies_cached_records_computes_misses_and_checks_shards_before_sealing(tmp_path, monkeypatch):
+    """The steps export what the caches hold, byte for byte, and compute what they lack (only reading the caches);
+    the catalogue's key index is the one `KeyIndex.refresh` writes over the database; a changed shard stops the seal."""
+    names = ["a", "bb", "ccc", "dddd", "bb", "eeeee"]  # a repeated drawing maps to its first row, as a lookup does
     db = tmp_path / "db.parquet"
-    pl.DataFrame({"smiles": ["a", "bb", "ccc", "dddd"]}).write_parquet(db, row_group_size=2)
-    fp = FingerprintCache(tmp_path / FP, fingerprints)
-    graph = FingerprintCache(tmp_path / GRAPH, graphs, idx_dtype=np.uint8, val_dtype=None)
-    graph.drawn = FingerprintCache(tmp_path / "drawn", graphs, idx_dtype=np.uint8, val_dtype=None)
-    monkeypatch.setattr(exporter, "fp_cache", lambda: fp)
-    monkeypatch.setattr(exporter, "graph_cache", lambda: graph)
+    pl.DataFrame({"smiles": names}).write_parquet(db, row_group_size=2)
+    shared = tmp_path / "shared"
+    fp = FingerprintCache(shared / "rdkit" / FP, fingerprints)
+    graph = FingerprintCache(shared / "rdkit" / GRAPH, graphs, idx_dtype=np.uint8, val_dtype=None)
+    fp.rows(pl.Series(["zz", "ccc", "a"]), workers=1)  # fp in its key index, graph in a tail part: both paths
+    fp.refresh_keys(workers=1, min_tail=0)
+    graph.rows(pl.Series(["dddd", "q", "bb"]), workers=1)
+    monkeypatch.setattr(exporter, "CACHE", shared / "rdkit")
+    monkeypatch.setattr(exporter, "fp_cache", lambda: FingerprintCache(tmp_path / FP, fingerprints))
+    monkeypatch.setattr(exporter, "graph_cache",
+                        lambda: FingerprintCache(tmp_path / GRAPH, graphs, idx_dtype=np.uint8, val_dtype=None))
+    before = {p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}
     out = tmp_path / "capsule"
-    params = (db, tmp_path / "shared", out, 0, None, None, 1)
-    result = exporter.build(*params, max_new_shards=1)
-    assert not result["complete"] and result["rows"] == 2 and not out.exists()
+    mapped = exporter.map_rows(out, db, shared, workers=1)
+    assert mapped["rows"] == 6 and mapped["kinds"]["fp"]["misses"] == 4 and mapped["kinds"]["graph"]["misses"] == 3
+    assert mapped["misses_per_group"] == {"fp": [1, 1, 2], "graph": [1, 1, 1]}
+    for group in (0, 1):
+        exporter.export_shard(out, group, workers=1)
+    with pytest.raises(ValueError, match="shard-002 is not built"):
+        exporter.seal(out)
+    exporter.export_shard(out, 2, workers=1)
+    assert exporter.export_shard(out, 2, workers=1)["resumed"]
 
     path = out.with_name(out.name + ".building") / "shard-000/fp_idx.npy"
     original = path.read_bytes()
     path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     with pytest.raises(ValueError, match="resumed catalogue shard changed"):
-        exporter.build(*params)
+        exporter.seal(out, verify=True)
     path.write_bytes(original)
-    result = exporter.build(*params)
-    assert result["complete"] and result["rows"] == 4
-    manifest, _, _, ends = open_catalogue(out, result["manifest"]["sha256"])
+    result = exporter.seal(out, verify=True)
+    assert result["complete"] and result["rows"] == 6
+    assert {p: p.read_bytes() for p in shared.rglob("*") if p.is_file()} == before
+
+    manifest, index, keys, ends = open_catalogue(out, result["manifest"]["sha256"])
     assert manifest["catalogue_sha256"] == file_digest(db)["sha256"]
-    np.testing.assert_array_equal(ends, [2, 4])
+    np.testing.assert_array_equal(ends, [2, 4, 6])
+    source = tmp_path / "000000000000.parquet"
+    write_part(pl.DataFrame({"smiles": names, "row": range(len(names))}), source)
+    KeyIndex(tmp_path / "reference").refresh([source], len(names), manifest["catalogue_sha256"], workers=1)
+    reference = tmp_path / "reference/keys/000000000006"
+    for name in ("hash.npy", "check.npy", "row.npy", "keys.json"):
+        assert (index.root / "000000000006" / name).read_bytes() == (reference / name).read_bytes()
+    for prefix, producer in (("fp", fingerprints), ("graph", graphs)):
+        idx, val, lens = producer(names)
+        got = {k: np.concatenate([np.load(out / s["path"] / f"{prefix}_{k}.npy") for s in manifest["shards"]])
+               for k in ("idx", "val") if prefix == "fp" or k == "idx"}
+        np.testing.assert_array_equal(got["idx"], idx)
+        if val is not None:
+            np.testing.assert_array_equal(got["val"], val)
+        np.testing.assert_array_equal(np.concatenate([np.diff(np.load(out / s["path"] / f"{prefix}_off.npy"))
+                                                      for s in manifest["shards"]]), lens)
+    assert not (out / "work").exists() and not list(out.glob(".shard-*"))
 
 
 def test_upload_archives_keep_catalogue_paths_under_file_limit(tmp_path):
