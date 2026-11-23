@@ -448,3 +448,67 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     7e9b3e93, and isomers LOADED at 94 s, before the guided stage (p = .9).
   - risky 23904: 24/24 with no fallback (p = .9), in 1,112 s (predicted 1,250–1,500). Both runs were faster than
     the band.
+  - ood-cases 23905 failed: stage 1 fell back at 122 s on case `es_instrument_null`. Not pushed.
+
+### 2026-11-23 · the ood failure: a null instrument becomes an out-of-range domain id · registered before the v7-fix runs
+
+- **Cause, found on the CPU** (`data/tmp/kaggle_ood_diag/encode_cpu.py`, each test spectrum encoded alone, where a
+  bad gather raises an IndexError):
+  - `casmi.data.test_set` maps `instrument_type` with `map_elements(instrument_domain)`. Polars skips nulls by
+    default, so a null instrument is a null domain, not the "unknown" that `instrument_domain(None)` returns.
+  - `build_spectrum_store`'s `replace_strict(DOMAIN_INDEX)` keeps the null. `SpectrumStore` reads `domain_id` with
+    `to_numpy()`, which turns the column into floats with a NaN. `pack_spectra`'s `astype(int32)` then makes it
+    INT_MIN.
+  - On the device this is an out-of-range embedding gather, which raises a device-side assert. That poisons the
+    CUDA context, so stage 1 is lost whole, not only the one query.
+  - Of the injected cases only `es_instrument_null` triggers it. The visible-derived sets (competition 63, big
+    4,671, hidden-risky 101) hold no null instrument, which is why base and risky passed.
+- **v7 on the board has the same code.** `spectra.py`, `data/test_set.py` and `inverse/score.py` are identical in
+  v7's overlay, v7safe's and the overlay base. So a hidden spectrum with a null `instrument_type` makes the board's
+  v7 lose stage 1 on every query, and its answers fall back to the next written level.
+  - Mlq job 24168 runs v7safe on ood-cases to confirm this directly. Prediction: stage 1 falls back on
+    `es_instrument_null`, p = .97.
+  - **The public score does not bound how often this happened.** The submissions API lists 58747217 (v7) and
+    58756070 (probe B) as COMPLETE with a blank public score, so there is no score to compare with v7's forecast
+    of .518 [.503, .535]. Once a score is shown: a score inside the band says stage 1 ran on the public part. A
+    score near the stage-1-less level says it fell back.
+  - Prior on the hidden set: the competition describes it as Enveda timsTOF, like the 63 visible rows, all of which
+    carry an instrument. P(at least one null instrument in hidden) is about .1. This guess is not measured.
+- **Sweep of the served test path for the same class** (null input reaching an int cast or a lookup):
+  - Fixed at the root:
+    - `test_set.py`: `map_elements(..., skip_nulls=False)`, so a null instrument is "unknown".
+    - `spectra.py`: `replace_strict(..., default=unknown)` for lib and domain. The adduct already defaulted to -1.
+  - Safe, and why:
+    - `molecule_id`'s `replace_strict`: harden drops a null id.
+    - The adduct's charge `parse_adduct`: harden drops an adduct that does not parse.
+    - `mode` and the precursor: harden drops a non-finite or non-positive precursor; `mode` is stored and never
+      cast.
+    - `ce`: `None` entries are skipped.
+    - `n_peaks`: from the offsets.
+    - The other `to_numpy().astype(int)` casts: on internal candidate columns (never null) or training-only.
+  - Omni, the critic and the forward model read the store's `domain_id`/`lib_id`, so the store fix covers them.
+- **Host-side guard (b), cb057be5:**
+  - `SpectrumStore` checks every id table on load: `adduct_id` in [-1, vocab), `lib_id` in [0, 12),
+    `domain_id` in [0, 8). A null or out-of-range id takes the table's unknown entry, and each such spectrum is
+    logged with its id. A store whose peak offsets or collision energies do not match its spectra is refused
+    (ValueError).
+  - `inverse.score.query_batch` checks each encoder batch against the model's own tables before the batch goes to
+    the device. An adduct past the table becomes the "other" row, and a domain or library past it becomes unknown;
+    each is logged. A token or condition index out of range, or a non-finite precursor, raises on the host.
+  - On the real stores the guard leaves the corpus store (2.18M spectra, 0.2 s) and v7safe2-base's test store
+    unchanged. On fsi-ood-cases' store it logs and fixes exactly spectrum 30 (`domain_id=None`, set to 6).
+  - Tests, all on the CPU:
+    - Every one of the 12 input columns of the test parquet is nulled in one of each three rows, then hardened,
+      converted, stored and encoded under the trained adduct table and under one too small for it.
+    - The ood stress set is run through the same path.
+    - Mutation checks: without the store fix the instrument case fails; without `query_batch` the small-table
+      case raises IndexError.
+  - derive_bundle's `--replace` kept only its last flag. It now extends (05bbf2c1); the earlier derivations each
+    replaced one file or used one flag, so none was affected.
+- **v7-fix** = `casmi-overlay-s2o-nbl-mk-em1-safe-fix`: v7safe with these three files replaced, on the board's
+  kernel 84cb3b32 and the board's datasets. Predictions:
+  - base 24165 (DUMP, the 2026-11-21 cut): rank parity bit_equal, and submission.csv byte-equal to v7safe2-base's,
+    p = .95. The guard is the identity on a store without bad ids. Wall 1,065 s ± 150.
+  - ood-cases 24166: no stage fallback, p = .85. The residual risk is another case behind the first failure. The
+    store logs one spectrum's domain. Wall 900–1,500 s.
+  - risky 24167: 24/24 with no fallback and answers equal to v7safe2-risky's, p = .93. Wall 1,448 s ± 200.
