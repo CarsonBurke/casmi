@@ -2,9 +2,9 @@
 date: 2026-11-23
 line: ranker
 arm: x-m1-mk
-status: planned
-result: unknown
-topics: [ranker-gbdt, speed, compute-infra, training-recipe]
+status: completed
+result: XGBoost GPU fit at quality parity (boardw @300 -.0058 against a 2-sigma bar of .0071), 81 s wall and 67 CPU-s against the CPU fit's ~300 s and ~990 CPU-s
+topics: ranker-gbdt, speed, compute-infra, training-recipe
 ---
 
 ## 2026-11-23: x-m1-mk (ranker) · pre-registration
@@ -134,3 +134,32 @@ OOF bits and the same model bytes (unit test). LightGBM paths are untouched.
   - read_xgb_parity300.json and read_xgb_parity600.json: P4's parity read.
   - read_seed_inc600.json, read_seed_einc600.json and read_seed_em1_300.json: read 2, the σ bar.
   Its log is logs/read_x-m1_mk.log.
+
+## 2026-11-23: x-m1-mk (ranker) · result
+
+**Fit (mlq 23864).** 81 s wall (P1: 170 [110, 300]) and 67 CPU-s (P1: ~200 [120, 400]). Each fold: sketch ~1 s,
+boosting ~10.5 s (.0175 s/round, above the .011 planned), ~13-15 s with gather and scoring. Peak anon 1.22 GB (P3: 1.5
+[1.0, 2.5]), VRAM 3,154 MiB (P3: 3.0 GiB [2.2, 4.5]). Per-fold min_child_weight ~.285 (50 x the round-0 mean row
+Hessian ~.0057, well above the 2c x 1e-3 floor of ~.003). Against the CPU learner: ~3.7x less wall, ~15x fewer CPU-s.
+The declarations were 3x the use (4G against 1.3G resident); the next x-* fit declares 2G.
+
+**Noise bar (read 2).** The CPU learner's single-seed boardw deltas (+2q best-of) are inc@600 seeds 1-7: +.0037,
++.0077, +.0010, +.0030, +.0015, +.0026, +.0021; e-inc@600 seed 1: -.0009; e-m1@300 seed 1: -.0037. sigma (RMS of the nine) is
+.0035 (P: .004 [.002, .007]), so 2 sigma is .0071. The inc seeds lean positive: the reference seed is low among them, and
+the RMS includes that offset.
+
+**Parity (P4).**
+
+| read | boardw e-m1:mk | boardw x-m1:mk | delta [95% family bootstrap] | board14w delta |
+|---|---|---|---|---|
+| @300 | .7693 | .7635 | -.0058 [-.0182, +.0042] | -.0049 |
+| @600 | .7668 | .7625 | -.0043 [-.0169, +.0061] | -.0041 |
+
+- Parity holds at @300: |-.0058| <= .0071 (P: -.002 [-.010, +.006], P(parity) .6). It is the low side of the bar, and
+  both rungs lean the same way, so XGBoost may sit ~.005 below. That is about 1.5 sigma, inside the CI, and not
+  separable from seed noise with one fit.
+- By population at @300: np-member single-rung RR -.031 [-.055, -.009] without the +2q mix, and -.005 with it. np-non
+  and pub are within noise. The np-member gap closes from @300 to @600 (-.017), which fits mismatch 1 (no split
+  pruning: XGBoost's trees spend leaves differently on small populations).
+- P5 decision: x-* arms may stand in for e-* arms in lab fits, each read against an x-* reference (GUARD_REFS["xgb"]).
+  Any arm whose decision rides on a delta under ~.01 boardw is confirmed on the CPU learner before it ships.
