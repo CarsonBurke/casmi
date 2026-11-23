@@ -299,10 +299,26 @@ class PeakPlan:
     acquisitions: np.ndarray
     supported: np.ndarray
     query_acquisitions: dict
+    parts: int = 0  # the loader's collation parts (blocks), before any lease selects some of them
 
 
-def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers):
-    """The scorer's exact host collation and checked physical layout, independent of checkpoint weights."""
+def lease_parts(parts: int, lease: tuple[int, int]) -> range:
+    """Lease k of n takes the k-th contiguous slice of the parts (in packing order)."""
+    k, n = lease
+    if not 0 <= k < n:
+        raise ValueError(f"lease {k} of {n}")
+    return range(k * parts // n, (k + 1) * parts // n)
+
+
+def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers, *, shuffle_seed=None, lease=None):
+    """The scorer's exact host collation and checked physical layout, independent of checkpoint weights.
+
+    `shuffle_seed` packs the collation units in a seeded random order rather than physical (query) order. The shape
+    is fitted on the physical order first (`BatchShape.fit` draws its own permutation), so it is unchanged; only
+    which units share a block moves. Physical order packs alike neighbours, so every dimension takes turns binding
+    and blocks run part full: shuffled, the donor roster's 1,178 blocks become 768. Outputs are placed by each
+    unit's base and spectrum position, so they do not depend on the order. `lease` (k, n) yields only the k-th of
+    n contiguous slices of the parts (`lease_parts`)."""
     store, mol_rows = records
     if (mol_rows.shape != (len(cands),) or mol_rows.dtype.kind not in "iu"
             or (mol_rows < 0).any() or (mol_rows >= len(store)).any()):
@@ -317,6 +333,10 @@ def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers):
         costs = item_costs(store, lengths, [(m, s) for _, m, s in units], cfg.max_peaks)
         shape = fit_batch_shape(costs, cfg, cfg.pair_budget)
         collator = make_collator(spectra, shape, cfg)
+        if shuffle_seed is not None:
+            order = np.random.default_rng(shuffle_seed).permutation(len(units))
+            units, bases, positions = ([x[i] for i in order] for x in (units, bases, positions))
+            costs = costs[order]
     else:
         collator = Collator(spectra, None, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
     _query_arrays(path, cands, qids, queries, spectra, collator)
@@ -334,11 +354,14 @@ def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers):
     if not units:
         return PeakPlan(shape, offsets, acquisitions, supported, query_acquisitions), ()
     dataset = PackedPeaks(store, collator, units, costs, bases, positions)
+    parts = len(dataset.parts)
+    if lease is not None:
+        dataset.completed_groups = set(range(parts)) - set(lease_parts(parts, lease))
     kwargs = {"num_workers": workers, "pin_memory": False}
     if workers:
         kwargs["prefetch_factor"] = 1
     loader = DataLoader(dataset, batch_size=None, **kwargs)
-    return PeakPlan(shape, offsets, acquisitions, supported, query_acquisitions), loader
+    return PeakPlan(shape, offsets, acquisitions, supported, query_acquisitions, parts), loader
 
 
 def _staged_header(root, cands, queries):
@@ -437,7 +460,10 @@ def forward_scores_with_peaks(
     peaks: Path,
     records: tuple[MolStore, np.ndarray] | None = None,
     staged: Path | None = None,
-) -> pl.DataFrame:
+    shuffle_seed: int | None = None,
+    loader_workers: int | None = None,
+    lease: tuple[int, int] | None = None,
+) -> pl.DataFrame | None:
     """Return input-ordered current-main scalar scores and publish a complete W1 peak cache.
 
     Unsupported molecules have null scores and null candidate offsets/counts. Zero-observed-peak
@@ -446,11 +472,21 @@ def forward_scores_with_peaks(
     Incomplete `.partial` directories are deliberately refused, never resumed or silently replaced.
     `records` can provide a pre-bound molecule store. `staged` instead consumes prepared native batches
     and layouts without opening the source spectrum or molecule stores.
+
+    Live collation only: `shuffle_seed` packs units in a seeded order (`host_inputs`); `loader_workers` overrides
+    the loader's default of min(workers, 2); `lease` (k, n) splits the export over n calls, each scoring the k-th
+    slice of the parts. Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
+    bindings, protocol and part count, leases in order), and only lease n - 1 validates and publishes; the others
+    return None. A lease that failed part way leaves a `.partial` that is refused, as any other.
     """
     started = time.monotonic()
     ckpt, peaks = Path(ckpt), Path(peaks)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
         raise ValueError("workers must be a nonnegative integer")
+    if staged is not None and (shuffle_seed is not None or loader_workers is not None or lease is not None):
+        raise ValueError("shuffled packing, loader workers and leases apply to live collation only")
+    if lease is not None:
+        lease_parts(0, lease)  # validates (k, n)
     cands = cands.select(*KEYS, "smiles")
     if staged is None:
         if spectra is None:
@@ -469,11 +505,21 @@ def forward_scores_with_peaks(
     if (cached := _reuse(peaks, bindings)) is not None:
         return cached
     partial = peaks.with_name(peaks.name + ".partial")
-    if partial.exists():
+    protocol = None if lease is None else {"leases": lease[1], "shuffle_seed": shuffle_seed}
+    resuming = lease is not None and lease[0] > 0
+    if resuming:
+        started_record = json.loads((partial / "started.json").read_text()) if partial.exists() else None
+        if (started_record is None or started_record["bindings"] != bindings
+                or started_record.get("protocol") != protocol
+                or started_record.get("done", []) != list(range(lease[0]))):
+            raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
+    elif partial.exists():
         raise ValueError("incomplete peak export .partial exists; inspect it before using a new output path")
-    peaks.parent.mkdir(parents=True, exist_ok=True)
-    partial.mkdir()
-    (partial / "started.json").write_text(json.dumps({"bindings": bindings}, indent=2))
+    else:
+        peaks.parent.mkdir(parents=True, exist_ok=True)
+        partial.mkdir()
+        started_record = {"bindings": bindings, "protocol": protocol, "done": [], "leases": []}
+        (partial / "started.json").write_text(json.dumps(started_record, indent=2))
     if staged is None:
         records = candidate_store(cands["smiles"].to_list(), workers) if records is None else records
         store, mol_rows = records
@@ -492,35 +538,39 @@ def forward_scores_with_peaks(
         apply_overrides(cfg, state["config"], ignore_unknown=True)
         del state
     if staged is None:
-        loader_workers = min(workers, 2)
-        plan, loader = host_inputs(partial, cands, qids, query_spectra, spectra, cfg, records, loader_workers)
+        loader_workers = min(workers, 2) if loader_workers is None else loader_workers
+        plan, loader = host_inputs(partial, cands, qids, query_spectra, spectra, cfg, records, loader_workers,
+                                   shuffle_seed=shuffle_seed, lease=lease)
+        if resuming and started_record.get("parts") != plan.parts:
+            raise ValueError("the resumed export packs a different number of parts")
     else:
         loader_workers = 0
         plan, loader = _staged_inputs(staged, partial, header, len(cands), cfg)
     shape, offsets, acquisitions, supported = plan.shape, plan.offsets, plan.acquisitions, plan.supported
     aoff = np.r_[0, acquisitions.cumsum()]
-    density = np.lib.format.open_memmap(
-        partial / "dens.npy", mode="w+", dtype=np.float16, shape=(int(offsets[-1]),)
-    )
-    written = np.lib.format.open_memmap(
-        partial / "written.npy", mode="w+", dtype=np.bool_, shape=density.shape
-    )
+    mode = "r+" if resuming else "w+"
+
+    def array(name, dtype, n):
+        if resuming:
+            out = np.lib.format.open_memmap(partial / name, mode="r+")
+            if out.dtype != dtype or out.shape != (n,):
+                raise ValueError(f"the resumed export's {name} has another layout")
+            return out
+        return np.lib.format.open_memmap(partial / name, mode=mode, dtype=dtype, shape=(n,))
+
+    density = array("dens.npy", np.float16, int(offsets[-1]))
+    written = array("written.npy", np.bool_, len(density))
     per_peak = cfg.architecture != "local" and cfg.model.noise_gate == "peak"
     outputs = PUBLIC + ((NOISE,) if per_peak else ())
-    noise = (np.lib.format.open_memmap(partial / NOISE, mode="w+", dtype=np.float32, shape=density.shape)
-             if per_peak else None)
-    ll = np.lib.format.open_memmap(
-        partial / "spec_ll.npy", mode="w+", dtype=np.float64, shape=(int(aoff[-1]),)
-    )
-    explained = np.lib.format.open_memmap(
-        partial / "spec_explained.npy", mode="w+", dtype=np.float64, shape=ll.shape
-    )
-    acquisition_written = np.lib.format.open_memmap(
-        partial / "acquisition_written.npy", mode="w+", dtype=np.bool_, shape=ll.shape
-    )
-    density[:] = np.nan
-    ll[:] = explained[:] = np.nan
-    written[:] = acquisition_written[:] = False
+    noise = array(NOISE, np.float32, len(density)) if per_peak else None
+    ll = array("spec_ll.npy", np.float64, int(aoff[-1]))
+    explained = array("spec_explained.npy", np.float64, len(ll))
+    acquisition_written = array("acquisition_written.npy", np.bool_, len(ll))
+    if not resuming:
+        density[:] = np.nan
+        ll[:] = explained[:] = np.nan
+        written[:] = acquisition_written[:] = False
+    timing = {"blocks": 0, "loader_wait_s": 0.0, "compute_s": 0.0}
     if shape is not None:
         wrapper = _ScoreAndPeaks(model).eval()
         forward = GraphedForward(
@@ -529,7 +579,14 @@ def forward_scores_with_peaks(
             StaticBatch(shape, torch.device("cuda")),
             precision,
         )
-        for batch in loader:
+        batches = iter(loader)
+        while True:
+            waited = time.monotonic()
+            batch = next(batches, None)
+            computed = time.monotonic()
+            timing["loader_wait_s"] += computed - waited
+            if batch is None:
+                break
             out = forward(batch["buf"])
             real, pos = peak_positions(shape.views(batch["buf"].numpy())["peak_spec"], batch["base"].numpy())
             apos = batch["spectrum_position"].numpy()
@@ -543,8 +600,19 @@ def forward_scores_with_peaks(
             ll[apos] = out["spec_ll"][:n].double().cpu().numpy()
             explained[apos] = out["explained"][:n].double().cpu().numpy()
             acquisition_written[apos] = True
-    for array in (density, written, ll, explained, acquisition_written):
-        array.flush()
+            timing["blocks"] += 1
+            timing["compute_s"] += time.monotonic() - computed  # the copies back synchronise the device
+    for stored in (density, written, ll, explained, acquisition_written, *(() if noise is None else (noise,))):
+        stored.flush()
+    timing["seconds"] = time.monotonic() - started
+    if lease is not None:
+        started_record |= {"parts": plan.parts, "done": [*started_record["done"], lease[0]],
+                           "leases": [*started_record["leases"], timing]}
+        (partial / "started.json").write_text(json.dumps(started_record, indent=2))
+        if lease[0] < lease[1] - 1:
+            _durable_files(partial, ("started.json", *(n for n in outputs if n != "scores.parquet"), "written.npy",
+                                     "acquisition_written.npy", "spec_ll.npy", "spec_explained.npy"))
+            return None
     for a in range(0, len(density), 1 << 20):
         values = density[a : a + (1 << 20)]
         if not written[a : a + (1 << 20)].all() or np.isnan(values).any() or np.isposinf(values).any():
@@ -581,6 +649,8 @@ def forward_scores_with_peaks(
         "peak_pairs": int(offsets[-1]),
         "shape": vars(shape) if shape else None,
         "loader_workers": loader_workers,
+        "shuffle_seed": shuffle_seed,
+        "timing": started_record["leases"] if lease is not None else [timing],
         "precision": str(precision),
         "compiled_fullgraph": shape is not None,
         "seconds": time.monotonic() - started,

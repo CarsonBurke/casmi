@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -70,6 +71,16 @@ def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
             *(f"{name}={path}" for name, path in COMPILER_ENV.items()),
             sys.executable, str(Path(__file__).with_name("run_priority.py")), str(target),
             sys.executable, "-m", module, *map(str, args)]
+
+
+def _terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def exit_on_sigterm() -> None:
+    """mlq cancels a job with SIGTERM, whose default action skips every `finally` and context exit. As SystemExit it
+    unwinds them, so a cancelled stage removes its scratch and temporary directories."""
+    signal.signal(signal.SIGTERM, _terminate)
 
 
 def stage(command: list[str], out: Path) -> None:

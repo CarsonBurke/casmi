@@ -17,6 +17,7 @@ from scripts.bench.refit_evidence_run import (
     FORWARD_SCORE,
     REFIT_PRIORITY,
     ROOT,
+    exit_on_sigterm,
     follow,
     scoped,
     stage,
@@ -24,6 +25,13 @@ from scripts.bench.refit_evidence_run import (
 )
 
 TERMINAL = {"completed", "culled"}
+# Streamed peaks run in PEAK_LEASES GPU leases of at most 15 minutes, each a contiguous slice of the shuffled blocks.
+# A lease's limit is its setup (checkpoint, stores, the live plan) plus its blocks at the measured rate.
+PEAK_LEASES = 2
+PEAK_SETUP_S, PEAK_BLOCK_S = 48, 1.4
+# A streamed lease's host side: the scorer and LOADER_WORKERS collation workers (measured RSS, see `peak_job`).
+LOADER_WORKERS = 4
+STREAM_JOB = FORWARD_JOB
 
 
 def booked(path: Path, argv: list[str]) -> int:
@@ -68,34 +76,73 @@ def fit_forward(a, history: Path) -> float:
     return total
 
 
-def donor_phase(a, history: Path, phase: str, output: Path, limit: int, common: list) -> float:
-    record = history / f"{phase}.json"
-    if output.exists() and record.exists():
+def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *, key: str | None = None,
+                extra: tuple = (), job: dict = FORWARD_JOB, recover: bool = False) -> float:
+    """One signed donor phase as an mlq GPU lease, receipted under `history/{key}.json`. `done()` says whether the
+    phase's output exists; `recover` re-signs a complete peak export on the CPU when the lease died after it."""
+    key = key or phase
+    record = history / f"{key}.json"
+    if done() and record.exists():
         previous = json.loads(record.read_text())
         if "leased_gpu_s" in previous:
             return previous["leased_gpu_s"]
-    if output.exists() and not record.exists():
+    if done() and not record.exists():
         raise ValueError("the signed donor forward phase has no lease receipt")
     if limit > 900:
-        raise ValueError(f"{phase} needs a bounded forward stage smaller than its current plan")
-    name = f"casmi-bench-clean-forward-{phase}"
+        raise ValueError(f"{key} needs a bounded forward stage smaller than its current plan")
+    name = f"casmi-bench-clean-forward-{key}"
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
-    command = scoped("scripts.bench.refit_forward_scores", phase, *common, gpu=True, **FORWARD_SCORE)
-    args = submission(f"{name}-{shortlist[:16]}-{model[:16]}", name, limit, command, **FORWARD_JOB)
-    job = booked(record, args)
-    if not output.exists():
-        result = follow(job)
+    attempt = len(list(history.glob(f"{key}.failed-*.json")))
+    command = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **FORWARD_SCORE)
+    args = submission(f"{name}-{shortlist[:16]}-{model[:16]}" + (f"-retry{attempt}" if attempt else ""), name, limit,
+                      command, **job)
+    number = booked(record, args)
+    if not done():
+        result = follow(number)
         raw = a.work / "forward-peaks/peaks/complete.json"
-        if phase == "peaks" and not output.exists() and raw.is_file():
-            recovery = scoped("scripts.bench.refit_forward_scores", phase, *common)
+        if recover and not done() and raw.is_file():
+            recovery = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra)
             subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *recovery], cwd=ROOT, check=True)
-        if not output.exists():
+        if not done():
             result.check_returncode()
-            raise RuntimeError(f"{phase} exited without its signed output")
-    measured = lease_receipt(job)
+            raise RuntimeError(f"{key} exited without its signed output")
+    measured = lease_receipt(number)
     receipt.write(record, measured)
     return measured["leased_gpu_s"]
+
+
+def lease_done(work: Path, k: int) -> bool:
+    """Lease k's slice is in the export: the final manifest exists, or the `.partial` export records k as done."""
+    if (work / "forward-peaks/manifest.json").is_file():
+        return True
+    started = work / "forward-peaks/peaks.partial/started.json"
+    return started.is_file() and k in json.loads(started.read_text()).get("done", [])
+
+
+def stream_peaks(a, history: Path, blocks: int, common: list) -> float:
+    """The streamed export as PEAK_LEASES leases in order. A failed lease leaves a `.partial` that the export
+    refuses; it is removed, with the leases' receipts set aside, so a rerun starts the export again."""
+    total = 0.0
+    try:
+        for k in range(PEAK_LEASES):
+            size = (k + 1) * blocks // PEAK_LEASES - k * blocks // PEAK_LEASES
+            final = k == PEAK_LEASES - 1
+            done = ((lambda: (a.work / "forward-peaks/manifest.json").is_file()) if final
+                    else (lambda k=k: lease_done(a.work, k)))
+            total += donor_phase(a, history, "peaks", done, round(PEAK_SETUP_S + PEAK_BLOCK_S * size), common,
+                                 key=f"peaks-{k}", recover=final, job=STREAM_JOB,
+                                 extra=("--lease", f"{k}/{PEAK_LEASES}", "--loader-workers", LOADER_WORKERS))
+    except BaseException:
+        if not (a.work / "forward-peaks/manifest.json").is_file():
+            shutil.rmtree(a.work / "forward-peaks/peaks.partial", ignore_errors=True)
+            for k in range(PEAK_LEASES):
+                record = history / f"peaks-{k}.json"
+                if record.is_file():
+                    job = json.loads(record.read_text()).get("job", "unknown")
+                    record.rename(history / f"peaks-{k}.failed-{job}.json")
+        raise
+    return total
 
 
 def run(a, history: Path) -> None:
@@ -105,24 +152,28 @@ def run(a, history: Path) -> None:
     history.mkdir(exist_ok=True)
     common = ["--work", a.work, "--data", a.data, "--prepared", a.prepared, "--model-run", a.run, "--workers", a.workers]
     warm = a.work / "forward-warm"
-    pack = ["--max-pack-gib", a.max_pack_gib, "--min-free-gb", a.min_free_gb]
+    pack = ["--stage", "--max-pack-gib", a.max_pack_gib, "--min-free-gb", a.min_free_gb] if a.stage else []
     stage(scoped("scripts.bench.refit_forward_scores", "warm", *common, *pack), warm)
-    # The staged pack (warm/native/blocks) is scratch of about 100 GB: it is removed once peaks has read it, and on
-    # any failure before that the whole warm stage goes with it (a rerun stages it again).
-    try:
-        packed = json.loads((warm / "manifest.json").read_text())["native"]
-        cap = round(48 + 1.4 * packed["blocks"])
-        if cap > 900:
-            raise ValueError("the forward donor export needs more than a 15-minute lease at current pack rates")
-        costs = {"fit": fit_forward(a, history)}
-        costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, common)
-    except BaseException:
-        if not (a.work / "forward-peaks/manifest.json").exists():
-            shutil.rmtree(warm, ignore_errors=True)
-        raise
-    finally:
-        shutil.rmtree(warm / "native/blocks", ignore_errors=True)
-    costs["readout"] = donor_phase(a, history, "readout", a.work / "forward-scores/manifest.json", 180, common)
+    native = json.loads((warm / "manifest.json").read_text())["native"]
+    peaks_done = (a.work / "forward-peaks/manifest.json").is_file
+    if native["mode"] == "stream":
+        costs = {"fit": fit_forward(a, history), "peaks": stream_peaks(a, history, native["blocks"], common)}
+    else:
+        # The staged pack (warm/native/blocks) is scratch of about 100 GB: it is removed once peaks has read it, and
+        # on any failure before that the whole warm stage goes with it (a rerun stages it again).
+        try:
+            cap = round(PEAK_SETUP_S + PEAK_BLOCK_S * native["blocks"])
+            if cap > 900:
+                raise ValueError("the staged forward export needs more than a 15-minute lease; stream it in leases")
+            costs = {"fit": fit_forward(a, history)}
+            costs["peaks"] = donor_phase(a, history, "peaks", peaks_done, cap, common, recover=True)
+        except BaseException:
+            if not peaks_done():
+                shutil.rmtree(warm, ignore_errors=True)
+            raise
+        finally:
+            shutil.rmtree(warm / "native/blocks", ignore_errors=True)
+    costs["readout"] = donor_phase(a, history, "readout", (a.work / "forward-scores/manifest.json").is_file, 180, common)
     stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4,
                  memory_max="12G"),
           a.work / "fit-stage2")
@@ -131,6 +182,7 @@ def run(a, history: Path) -> None:
 
 
 def main() -> None:
+    exit_on_sigterm()
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "work", "prepared", "run"):
         p.add_argument(f"--{name}", required=True, type=Path)
@@ -139,8 +191,10 @@ def main() -> None:
     p.add_argument("--fit-only", action="store_true", help="prepare the selected guarded forward checkpoint")
     p.add_argument("--fit-history", type=Path, help="reuse the existing guarded forward lease receipts")
     p.add_argument("--resident", type=Path, help="signed compact forward inputs for on-device expansion")
-    p.add_argument("--max-pack-gib", type=int, default=96, help="the warm stage's scratch pack budget")
-    p.add_argument("--min-free-gb", type=int, default=150, help="disk the scratch pack must leave free")
+    p.add_argument("--stage", action="store_true", help="stage the packed peaks input on disk (about 100 GB for the "
+                   "donor roster) and read it in one lease, instead of streaming it in PEAK_LEASES leases")
+    p.add_argument("--max-pack-gib", type=int, default=96, help="--stage: the scratch pack budget")
+    p.add_argument("--min-free-gb", type=int, default=150, help="--stage: disk the scratch pack must leave free")
     a = p.parse_args()
     for key, value in vars(a).items():
         if isinstance(value, Path):

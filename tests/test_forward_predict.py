@@ -191,27 +191,9 @@ def test_source_binding_covers_pooling_fragment_chemistry_and_condition_indices(
     assert all(len(digest) == 64 for digest in sources.values())
 
 
-@pytest.mark.gpu
-@pytest.mark.skipif(
-    os.environ.get("CASMI_PEAK_EXPORT_CUDA_TESTS") != "1",
-    reason="root must admit a queued CUDA lease explicitly",
-)
-@pytest.mark.parametrize("architecture", ["graph", "local"])
-def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architecture):
-    from dataclasses import asdict
-
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-    from casmi.device import amp_dtype
-    from casmi.forward.data import BatchShape, item_costs
-    from casmi.forward.local import LocalConfig
-    from casmi.forward.model import ForwardConfig
-    from casmi.forward.predict import _ScoreAndPeaks, forward_scores_with_peaks
-    from casmi.forward.score import candidate_store, forward_scores, load_model
-    from casmi.forward.train import TrainConfig, build_model, make_collator
-    from casmi.forward.transfer import PackedPeaks
+def toy_store(tmp_path):
     from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 
-    assert torch.cuda.is_available()
     store_path = tmp_path / "spectra"
     store_path.mkdir()
     np.save(
@@ -233,17 +215,94 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
             "high_res": [True, True, True],
         }
     ).write_parquet(store_path / "meta.parquet")
-    spectra = SpectrumStore(store_path)
-    cfg = TrainConfig(
+    return SpectrumStore(store_path)
+
+
+def toy_config(architecture="graph", pair_budget=1024):
+    from casmi.forward.local import LocalConfig
+    from casmi.forward.model import ForwardConfig
+    from casmi.forward.train import TrainConfig
+
+    return TrainConfig(
         architecture=architecture,
         model=ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=32, n_adducts=1),
         local=LocalConfig(d_atom=16, d_frag=16, d_cond=16, n_adducts=1),
         max_peaks=3,
         spectra_per_mol=1,
-        pair_budget=1024,
+        pair_budget=pair_budget,
         row_len=32,
         chunk_len=16,
     )
+
+
+def roster(n=24):
+    """Many small candidates over the toy store's three spectra: enough collation units for several parts."""
+    smiles = ["CCO", "CC", "CCC", "CCN", "CCCO", "OCCO", "CC(C)O", "CCOC"]
+    return pl.DataFrame({"qid": [97] * n, "ik14": [f"k{i:03d}" for i in range(n)],
+                         "smiles": [smiles[i % len(smiles)] + "C" * (i // len(smiles)) for i in range(n)]})
+
+
+def test_lease_slices_partition_the_parts_in_order():
+    from casmi.forward.predict import lease_parts
+
+    for parts in (0, 1, 2, 7, 768, 1178):
+        for n in (1, 2, 3, 5):
+            slices = [lease_parts(parts, (k, n)) for k in range(n)]
+            assert [i for r in slices for i in r] == list(range(parts))
+            assert max(map(len, slices)) - min(map(len, slices)) <= 1
+    for lease in ((2, 2), (-1, 2), (0, 0)):
+        with pytest.raises(ValueError, match="lease"):
+            lease_parts(10, lease)
+
+
+@pytest.mark.parametrize("shuffle_seed", [None, 0])
+def test_leased_live_collation_covers_every_acquisition_once(tmp_path, shuffle_seed):
+    from casmi.forward.predict import host_inputs
+    from casmi.forward.score import candidate_store
+
+    spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)
+    cands = roster()
+    queries = {97: [1, 0]}
+    records = candidate_store(cands["smiles"].to_list(), workers=1)
+    qids = validate_inputs(cands, queries, spectra)
+
+    def collect(lease):
+        out = tmp_path / f"plan-{shuffle_seed}-{lease}"
+        out.mkdir()
+        plan, loader = host_inputs(out, cands, qids, queries, spectra, cfg, records, 0,
+                                   shuffle_seed=shuffle_seed, lease=lease)
+        batches = list(loader)
+        return plan, np.concatenate([b["spectrum_position"].numpy() for b in batches]), batches
+
+    whole, positions, _ = collect(None)
+    assert whole.parts >= 3
+    assert np.array_equal(np.sort(positions), np.arange(int(whole.acquisitions.sum())))
+    leased = [collect((k, 3)) for k in range(3)]
+    assert {plan.parts for plan, _, _ in leased} == {whole.parts}
+    assert np.array_equal(np.sort(np.concatenate([p for _, p, _ in leased])), np.sort(positions))
+    if shuffle_seed is not None:
+        assert not np.array_equal(positions, np.sort(positions)), "the seeded order did not move any unit"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    os.environ.get("CASMI_PEAK_EXPORT_CUDA_TESTS") != "1",
+    reason="root must admit a queued CUDA lease explicitly",
+)
+@pytest.mark.parametrize("architecture", ["graph", "local"])
+def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architecture):
+    from dataclasses import asdict
+
+    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
+    from casmi.device import amp_dtype
+    from casmi.forward.data import BatchShape, item_costs
+    from casmi.forward.predict import _ScoreAndPeaks, forward_scores_with_peaks
+    from casmi.forward.score import candidate_store, forward_scores, load_model
+    from casmi.forward.train import build_model, make_collator
+    from casmi.forward.transfer import PackedPeaks
+
+    assert torch.cuda.is_available()
+    spectra, cfg = toy_store(tmp_path), toy_config(architecture)
     checkpoint = tmp_path / "model.pt"
     with torch.device("cuda"):
         model = build_model(cfg)
@@ -334,3 +393,47 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
     assert rejected["fwd_ll"].null_count() == 1
     null_layout = pl.read_parquet(tmp_path / "unsupported/cands.parquet")
     assert null_layout.schema["peak_off"] == pl.Int64 and null_layout["n_peaks"].null_count() == 1
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    os.environ.get("CASMI_PEAK_EXPORT_CUDA_TESTS") != "1",
+    reason="root must admit a queued CUDA lease explicitly",
+)
+def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path):
+    """The streamed protocol (seeded order, three leases resuming one `.partial`) publishes the same payload."""
+    from dataclasses import asdict
+
+    from casmi.forward.predict import forward_scores_with_peaks
+    from casmi.forward.train import build_model
+
+    spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)
+    checkpoint = tmp_path / "model.pt"
+    with torch.device("cuda"):
+        model = build_model(cfg)
+    torch.save({"config": asdict(cfg), "model": model.state_dict()}, checkpoint)
+    del model
+    cands, queries = roster(), {97: [1, 0]}
+    plain = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=tmp_path / "plain")
+    target = tmp_path / "leased"
+    with pytest.raises(ValueError, match="lease 1 of 3 has no matching export"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                  shuffle_seed=0, lease=(1, 3))
+    for k in range(2):
+        assert forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                         shuffle_seed=0, loader_workers=2, lease=(k, 3)) is None
+    with pytest.raises(ValueError, match="lease 1 of 3 has no matching export"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                  shuffle_seed=0, lease=(1, 3))
+    with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                  shuffle_seed=1, lease=(2, 3))
+    leased = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                       shuffle_seed=0, lease=(2, 3))
+    assert leased.equals(plain)
+    for name in ("dens.npy", "desc.npy", "w.npy", "cands.parquet", "queries.parquet"):
+        assert _file_hash(target / name) == _file_hash(tmp_path / "plain" / name), name
+    manifest = json.loads((target / "complete.json").read_text())
+    assert manifest["shuffle_seed"] == 0 and len(manifest["timing"]) == 3
+    assert sum(t["blocks"] for t in manifest["timing"]) >= 3
+    assert not (target.with_name("leased.partial")).exists()
