@@ -85,7 +85,6 @@ from casmi.holdout import STRUCTURES, held_out_keys
 from casmi.molstore import GROUPS, MolStore, _record_columns, mol_cache
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
-from casmi.structure import featurise
 from casmi.structure.digests import skeletons
 
 # What imports torch (`casmi.e2s.kpack`, `.data`, `casmi.forward.score`, `casmi.training`) is imported where it is
@@ -150,7 +149,7 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
         return (distinct.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")
                 .rename({"row": "idx"}))
     del found
-    idx = featurise.ensure(distinct, {"drawn": cache.graphs, "molstore": cache}, workers=workers)["molstore"]
+    idx = cache.rows(distinct, workers)
     log("featurised")
     return pl.DataFrame({"smiles": distinct, "idx": idx})
 

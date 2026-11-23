@@ -465,7 +465,7 @@ def _pwrite(fd: int, buf: np.ndarray, offset: int) -> None:
 @dataclass
 class Records:
     """Records held in memory as a `MolStore` holds them: every column's entries back to back, each group's row
-    offsets, and status. `append_records`' source; `molstore.featurise` yields the chunks it is made of."""
+    offsets, and status. `append_records`' source; `casmi.structure.featurise.records` yields the chunks it is made of."""
 
     values: dict[str, np.ndarray]
     offsets: dict[str, np.ndarray]
@@ -653,7 +653,7 @@ APPEND_BATCH = 1 << 28  # record bytes `append_records` holds before committing 
 def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]],
                    batch: int = APPEND_BATCH, threads: int = 4, block: int = GATHER_BLOCK, log=None) -> np.ndarray:
     """Appends records made in memory to the packed store at `out` (`_append`), in order, as rows `len(out)` on, and
-    returns those rows: `chunks` as `molstore.featurise` yields them, committed every `batch` bytes or so (an append
+    returns those rows: `chunks` as `casmi.structure.featurise.records` yields them, committed every `batch` bytes or so (an append
     that dies keeps the batches committed before it). Packed as `append_store` packs the same records, byte for byte.
     `log`: given the tallies (records, bytes, batches, seconds)."""
     t0 = time.monotonic()

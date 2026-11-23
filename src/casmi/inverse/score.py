@@ -224,7 +224,7 @@ class JointBlocks(Dataset):
                  fragment_alternatives: int = 0, *, mapped=None, prepare_windows: bool = True):
         if mapped is None:
             fp_c, g_c = fp_cache(), graph_cache()
-            rows = featurise.ensure(cands["smiles"], {"drawn": g_c.drawn, "fp": fp_c, "molgraph": g_c}, workers=20)
+            rows = featurise.ensure(cands["smiles"], {"fp": fp_c, "molgraph": g_c}, workers=20)
             self.fp_row, self.graph_row = rows["fp"], rows["molgraph"]
             self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
         else:
@@ -366,7 +366,7 @@ class JointScoringContext:
         self.spectra, self.device, self.capture = spectra, device, capture
         fp_c, g_c = fp_cache(), graph_cache()
         if mapped_rows is None:
-            rows = featurise.ensure(cands["smiles"], {"drawn": g_c.drawn, "fp": fp_c, "molgraph": g_c}, workers=20)
+            rows = featurise.ensure(cands["smiles"], {"fp": fp_c, "molgraph": g_c}, workers=20)
             self.fp_rows, self.graph_rows = rows["fp"], rows["molgraph"]
         else:
             self.fp_rows, self.graph_rows = mapped_rows

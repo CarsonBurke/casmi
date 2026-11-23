@@ -505,10 +505,11 @@ class CSRCache(KeyedStore):
     Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
     (int64 row offsets into the group's columns, n + 1 of them). Bytes beyond the index (an interrupted append) are
     truncated by the next append. `compute_chunk` (picklable) maps a chunk of SMILES to every column's entries,
-    concatenated in order, and each group's row lengths.
+    concatenated in order, and each group's row lengths; it is None for the shared structure stores, whose `rows` is
+    `casmi.structure.featurise.ensure` (every record of theirs made in one place, from one parse a structure).
     """
 
-    def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
+    def __init__(self, root: Path, compute_chunk: Callable | None, groups: Groups):
         super().__init__(root)
         self.compute_chunk = compute_chunk
         self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
@@ -526,26 +527,12 @@ class CSRCache(KeyedStore):
                 todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
                 if todo:
                     n = len(self)
-                    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
-                    if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128"}:
-                        from casmi.inverse.catalogue import plan
-
-                        workers = min(workers, 8)
-                        prepared = plan(self, todo, chunk, workers, Path(source))
-                    else:
-                        prepared = self.plan(todo, chunk, workers)
-                    self._append(todo, n, workers, chunk, commit_rows, *prepared)
+                    self._append(todo, n, workers, chunk, commit_rows)
                     found = pl.concat([found, pl.DataFrame({"smiles": todo, "row": np.arange(n, n + len(todo))},
                                                            schema=found.schema)])
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
         assert rows.null_count() == 0
         return rows.to_numpy()
-
-    def plan(self, smiles: list[str], chunk: int, workers: int) -> tuple[Callable | None, list | None]:
-        """How `rows` computes the records of `smiles` it appends: (compute, one task per chunk) as `extend` takes
-        them, or (None, None) for `compute_chunk` over the SMILES. A cache that derives its records from another
-        store's (`casmi.molstore.mol_cache`) resolves them here, once, and hands workers what to read."""
-        return None, None
 
     def extend(self, smiles: list[str], compute: Callable, tasks: list, chunk: int, workers: int = 20,
                commit_rows: int = 1 << 20) -> np.ndarray:

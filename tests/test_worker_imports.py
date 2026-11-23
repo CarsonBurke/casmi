@@ -6,22 +6,18 @@ import pickle
 import subprocess
 import sys
 
-import numpy as np
 import pytest
 
 from casmi import chem, graph_records, molgraph
 from casmi.cache import FingerprintCache
 from casmi.inverse import data, fingerprint
 
-TASKS = {"fp": (data._fp_chunk, {}), "molgraph": (molgraph._graph_chunk, {"idx_dtype": np.uint8, "val_dtype": None}),
-         "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
+TASKS = {"fp": (data._fp_chunk, {}), "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
 
 
-@pytest.mark.parametrize("name", [*TASKS, "drawn", "featurise"])
+@pytest.mark.parametrize("name", [*TASKS, "featurise"])
 def test_worker_task_imports_no_torch(name, tmp_path):
-    if name == "drawn":  # `GraphCache.plan`'s task, run by the pool as it is
-        task = molgraph._drawn_chunk
-    elif name == "featurise":  # `casmi.structure.featurise.ensure`'s task
+    if name == "featurise":  # every shared structure store's (`casmi.structure.featurise.ensure`'s) task
         from casmi.structure import featurise
 
         task = featurise._task
@@ -33,7 +29,6 @@ def test_worker_task_imports_no_torch(name, tmp_path):
     assert done.returncode == 0, f"unpickling {name}'s task imports torch"
 
 
-def test_moved_tasks_are_the_torch_free_modules():
-    assert molgraph._graph_chunk is graph_records._graph_chunk and molgraph.encode is graph_records.encode
-    assert molgraph._drawn_chunk is graph_records._drawn_chunk
-    assert data._fp_chunk is fingerprint._fp_chunk
+def test_moved_records_are_the_torch_free_modules():
+    assert molgraph.encode is graph_records.encode and molgraph.record_from_drawn is graph_records.record_from_drawn
+    assert data._fp_chunk is fingerprint._fp_chunk and data.fp_cache is fingerprint.fp_cache

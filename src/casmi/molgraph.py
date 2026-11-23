@@ -32,16 +32,15 @@ from casmi.forward.data import (
     SPD_MASKED,
     SPD_SELF,
 )
-from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout, its cache and its workers)
+from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout and its cache)
     BONDS_PER_TOKEN,
     EMPTY,
     HEADER,
     MAX_ATOMS,
     GraphCache,
-    _drawn_chunk,
-    _graph_chunk,
     encode,
     graph_cache,
+    record_from_drawn,
 )
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 

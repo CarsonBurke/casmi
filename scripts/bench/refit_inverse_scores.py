@@ -161,7 +161,8 @@ def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: 
         mz, inten = score.spectrum_peaks(spectra, int(sid), config["max_peaks"])
         mzs.append(mz[score.cross_top(inten, cfg.cross_peaks)])
     fp, graph = score.fp_cache(), score.graph_cache()
-    fp_rows, graph_rows = (cache.rows(cands["smiles"], workers=workers) for cache in (fp, graph))
+    rows = score.featurise.ensure(cands["smiles"], {"fp": fp, "molgraph": graph}, workers=workers)
+    fp_rows, graph_rows = rows["fp"], rows["molgraph"]
     generations = {"fp": fp.generation(), "graph": graph.generation()}
     mapped = fp_rows, graph_rows, score.FingerprintStore.cached(fp), score.GraphStore.cached(graph)
     ds = score.JointBlocks(cands, spans["lo"].to_numpy(), spans["hi"].to_numpy(), mzs, deltas,

@@ -1,4 +1,5 @@
-"""Read-only catalogue records for the original writable W1 cache append."""
+"""Kaggle's read-only catalogue of fp and molgraph records: `casmi.structure.featurise` copies a structure's records
+from it into the writable stores rather than computing them (`rows_of`, `interleave`)."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import numpy as np
 import rdkit
 from numba import njit
 
-from casmi.cache import KEY_ARRAYS, KeyIndex
+from casmi.cache import KEY_ARRAYS, KeyedStore, KeyIndex
 
 MANIFEST = "casmi-inverse-catalogue.json"
 FORMAT = "casmi.inverse-catalogue.v1"
@@ -20,7 +21,8 @@ ENV = "CASMI_INVERSE_CATALOGUE"
 PIN = "CASMI_INVERSE_CATALOGUE_SHA256"
 FP = "fp_morgan3-4096_ap2048_tt1024"
 GRAPH = "molgraph_a9_b3_max128"
-KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
+KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}  # the catalogue's stores by root name
+STORE_KINDS = {"fp": KINDS[FP], "molgraph": KINDS[GRAPH]}  # and by `casmi.structure.featurise` name
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
 # The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
@@ -132,8 +134,24 @@ def restore_order(parts, size, names):
     return values, {"off": length}
 
 
-def _catalogue_chunk(task):
-    root, digest, kind, rows, fallback, arg = task
+def rows_of(root: Path, smiles: list[str]) -> np.ndarray:
+    """Each of `smiles`' row in the catalogue at `root` (pinned by `PIN`), -1 where it holds none."""
+    _, index, arrays, _ = open_catalogue(root, os.environ[PIN])
+    rows = np.full(len(smiles), -1, np.int64)
+    for start in range(0, len(smiles), KeyedStore.LOOKUP_CHUNK):
+        pos, records = index.lookup(arrays, smiles[start:start + KeyedStore.LOOKUP_CHUNK])
+        if ((records < 0) | (records >= len(arrays["row"]))).any():
+            raise ValueError("inverse catalogue row outside the payload")
+        rows[start + pos] = records
+    return rows
+
+
+def interleave(store: str, rows: np.ndarray, values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]):
+    """A chunk of the `store`'s records (`fp` or `molgraph`) in order: the catalogue's at `rows` (>= 0) and, in
+    the others' places, the records made for them (`values`, `lengths`, in order), as `casmi.cache.CSRCache` takes
+    them."""
+    root, digest = Path(os.environ[ENV]), os.environ[PIN]
+    kind = STORE_KINDS[store]
     manifest, index, _, ends = open_catalogue(root, digest)
     which = np.searchsorted(ends, rows, side="right")
     parts = []
@@ -145,34 +163,10 @@ def _catalogue_chunk(task):
         if index.root.parent != root:
             parent /= archive_stem(shard // shards_per_archive(len(ends)))
         columns = shard_columns(parent / spec["path"], kind, spec["rows"])
-        offsets, lengths = spans(columns, rows[positions] - base)
-        parts.append((positions, columns, offsets, lengths))
-    missing = np.flatnonzero(rows < 0)
-    if len(missing):
-        values, lengths = fallback(arg)
-        lengths = lengths["off"]
-        parts.append((missing, values, np.cumsum(lengths) - lengths, lengths))
+        offsets, n = spans(columns, rows[positions] - base)
+        parts.append((positions, columns, offsets, n))
+    made = np.flatnonzero(rows < 0)
+    if len(made):
+        n = lengths["off"]
+        parts.append((made, values, np.cumsum(n) - n, n))
     return restore_order(parts, len(rows), kind[1:])
-
-
-def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
-    """A plan for the same sorted append slots, from catalogue hits and ordinary misses."""
-    digest = os.environ[PIN]
-    _, index, arrays, _ = open_catalogue(root, digest)
-    rows = np.full(len(smiles), -1, np.int64)
-    for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
-        pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
-        if ((records < 0) | (records >= len(arrays["row"]))).any():
-            raise ValueError("inverse catalogue row outside the payload")
-        rows[start + pos] = records
-    tasks = []
-    for start in range(0, len(smiles), chunk):
-        part = rows[start:start + chunk]
-        missing = [smiles[start + j] for j in np.flatnonzero(part < 0)]
-        compute, args = cache.plan(missing, chunk, workers) if missing else (None, None)
-        if compute is None:
-            compute, arg = cache.compute_chunk, missing
-        else:
-            arg, = args
-        tasks.append((root, digest, KINDS[cache.root.name], part, compute, arg))
-    return _catalogue_chunk, tasks

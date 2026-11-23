@@ -21,7 +21,7 @@ from casmi.structure import featurise
 class CachedCandidates:
     def __init__(self, candidates: pl.DataFrame):
         fp, graph = fp_cache(), graph_cache()
-        rows = featurise.ensure(candidates['smiles'], {"drawn": graph.drawn, "fp": fp, "molgraph": graph}, workers=20)
+        rows = featurise.ensure(candidates['smiles'], {"fp": fp, "molgraph": graph}, workers=20)
         self.fp_rows, self.graph_rows = rows["fp"], rows["molgraph"]
         self.fps, self.graphs = FingerprintStore.cached(fp), GraphStore.cached(graph)
         self.hashes = np.array([key_hash(k or '') for k in candidates['metric_key']], np.int64)

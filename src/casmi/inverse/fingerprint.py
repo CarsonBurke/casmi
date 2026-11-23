@@ -54,13 +54,27 @@ def fingerprint_mol(mol: Chem.Mol | None) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _fp_chunk(smiles: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The fingerprints of a chunk of SMILES as one CSR part: (indices, counts, row lengths)."""
+    """The fingerprints of a chunk of SMILES as one CSR part: (indices, counts, row lengths), for the training
+    tables' fingerprint stores (`casmi.inverse.data.build_fp_store`); the shared store's are `fp_cache`'s."""
     parts = [fingerprint(x) for x in smiles]
     return (np.concatenate([i for i, _ in parts]), np.concatenate([v for _, v in parts]),
             np.array([len(i) for i, _ in parts], np.int64))
 
 
-def fp_cache() -> FingerprintCache:
+class FpCache(FingerprintCache):
+    """The shared fingerprint store: its records are made by `casmi.structure.featurise` (`rows` is its `ensure`)."""
+
+    def __init__(self, root):
+        super().__init__(root, None)
+
+    def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
+        """Store row of every entry of `smiles`, appending the fingerprints it lacks."""
+        from casmi.structure import featurise
+
+        return featurise.store_rows(self, "fp", smiles, workers, chunk, commit_rows)
+
+
+def fp_cache() -> FpCache:
     """Candidate fingerprints, cached across runs; the name pins the fingerprint definition (count
     Morgan, atom-pair and topological-torsion generators and their sizes)."""
-    return FingerprintCache(CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
+    return FpCache(CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}")

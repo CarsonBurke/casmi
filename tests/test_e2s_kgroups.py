@@ -50,10 +50,9 @@ def _length_chunk(smiles: list[str]) -> tuple[dict, dict]:
 
 def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
     from casmi.molstore import GraphRecordCache, MolStore, process_smiles
-    from casmi.structure.graph import GROUPS
-    from casmi.structure.graph import _graph_chunk as drawn_chunk
+    from casmi.structure.graph import DrawnCache
 
-    drawn = CSRCache(tmp_path / "drawn", drawn_chunk, GROUPS)
+    drawn = DrawnCache(tmp_path / "drawn")
     cache = GraphRecordCache(tmp_path / "mols", drawn)
     (cco,) = cache.rows(pl.Series(["CCO"]), workers=1)
     monkeypatch.setattr(kgroups, "mol_cache", lambda: cache)

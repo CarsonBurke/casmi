@@ -461,7 +461,7 @@ def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | Non
             out_rows(ranges, dense.of_rows(cat))
             other.update(scan.filter(pl.col("cat_row") < 0).select(pl.col("smiles").unique()).collect()["smiles"].to_list())
         smiles = pl.Series("smiles", sorted(other), dtype=pl.String)
-        rows = featurise.ensure(smiles, ("drawn", "fp", "molgraph"), workers=workers)
+        rows = featurise.ensure(smiles, ("fp", "molgraph"), workers=workers)
         others = pl.DataFrame([smiles]).with_row_index("other").with_columns(
             fp_row=pl.Series(rows["fp"]), graph_row=pl.Series(rows["molgraph"]))
         stage_records(others["fp_row"].to_numpy(), others["graph_row"].to_numpy(), out / "other_records.npz")
