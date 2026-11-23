@@ -797,6 +797,11 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
 - crosshead's step pack duplicated 3.5x over epochs (104 GB); store distinct rows plus a per-step index (R).
 - Grad clip 1.0 fires every step in omni (pre-clip median 2.29 kin2, 4.34 m1) (M,
   x:2026-11-21_omni-scale_what-the-grad-clip-clips-zero-gpu-audit-and-the).
+- omni selects no checkpoint: the last step is read and served. 2026-11-22: in 16 ladder runs, on the fast
+  queries, the last read sat at or above the best earlier read in 11. In the other 5 it was within 1.7 SE below,
+  the most −.015 ± .009 on a culled control. So intermediate reads serve the autocull alone. Fast reads are now
+  made only with the cull (.25 and .5 epoch), and the S2/memo/probe pass (107–277 s of the last read) is opt-in
+  (`kg_reads`) (M, x:2026-11-22_omnirow_best-of-epoch).
 
 ---
 

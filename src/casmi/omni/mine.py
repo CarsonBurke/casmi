@@ -594,19 +594,24 @@ def edit_sample(g, info: list, pool: ServedPool, banned: np.ndarray, own: pl.Dat
             .with_columns((pl.col("part") // chunk).first().over("group")))
     raws, parts, done = [], [], 0
     for (_,), b in bags.partition_by("part", as_dict=True, maintain_order=True).items():
-        rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False)
+        rt = r.edit_routes_many(b["qid"].to_numpy(), exclude=pool.exclude, smiles=False, group=b["tgroup"].to_numpy())
         # A database product in the bag's window is a catalogue row, or one of a role no negative may hold; one
         # outside it (its record of another formula) serving shows as generated.
         listed = pl.col("cat_row").is_between(pl.col("w_start"), pl.col("w_stop"), closed="left")
-        t = (rt.select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
-                       is_truth="is_truth")
-             .join(b.select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop", owner="mol_id"),
-                   on="qid")
+        # Lazy: the join, filter and aggregate run as one plan, no route-sized intermediate frame between them.
+        t = (rt.lazy().select("qid", "product", "ik14", pgroup=pl.col("group").cast(pl.Int64), cat_row="cat_row",
+                              is_truth="is_truth")
+             .join(b.lazy().select(pl.col("qid").cast(pl.UInt32), "group", "tgroup", "w_start", "w_stop",
+                                   owner="mol_id"), on="qid")
              .filter((pl.col("pgroup") == pl.col("tgroup")) & ~listed & ~pl.col("is_truth"))
              # One row per (group, compound by InChIKey14), as serving collapses its pool; a compound reached from
-             # several members or spellings keeps its least (owner, product).
-             .sort("group", "ik14", "owner", "product")
-             .unique(["group", "ik14"], keep="first", maintain_order=True).drop("ik14").sort("group", "product"))
+             # several members or spellings keeps its least (owner, product): the minimum of the two packed in one
+             # integer, a hash aggregate (a sort of every route's columns peaked over 8 GB on m2's draw).
+             .select("group", "ik14", op=pl.col("owner").cast(pl.Int64) * 2**32 + pl.col("product").cast(pl.Int64))
+             .group_by("group", "ik14").agg(pl.col("op").min())
+             .select("group", owner=pl.col("op") // 2**32, product=(pl.col("op") % 2**32).cast(pl.UInt32))
+             .sort("group", "product").collect())
+        del rt
         raws.append(t.group_by("group").len())
         parts.append(t.with_columns(rk=pl.Series(rng.random(t.height))).sort("group", "rk")
                      .filter(pl.int_range(pl.len()).over("group") < k + k // 4).drop("rk"))

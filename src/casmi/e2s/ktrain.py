@@ -52,7 +52,6 @@ import hashlib
 import json
 import shutil
 import time
-from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -65,7 +64,14 @@ from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.cache import release_random
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedForward,
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
@@ -89,7 +95,15 @@ from casmi.e2s.kpack import (
     size_class,
     within,
 )
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
+from casmi.forward.model import (
+    INDEX_FIELDS,
+    LOGIT_CAP,
+    ForwardConfig,
+    ForwardModel,
+    PairHeading,
+    recorded_model,
+    scatter_lse,
+)
 from casmi.forward.train import hidden_matrices
 from casmi.kernels.match_lik import match_likelihood
 from casmi.kernels.pair_lse import pair_lse
@@ -136,6 +150,9 @@ class KConfig:
     n_heads: int = 0
     d_pair: int = 0
     attn_pool_heads: int = 0
+    # Attention residuals over the molecule encoder (`ForwardConfig.attn_res`), on top of the base config's (a run
+    # trains from scratch: the base's weights are read only by `prepare`). False keeps the base's.
+    attn_res: bool = False
     read_every: int = 1500
     # S2, memorisation, probes and the fp32 agreement (diagnostics: they gate nothing) at the multiples of
     # `full_read_every * read_every`, the boundary and the last step; S1's bf16 read (every gate and kill line) at
@@ -184,10 +201,10 @@ class KConfig:
             raise ValueError("d_pair must be a power of two >= 16")
 
     def model(self, base: ForwardConfig) -> ForwardConfig:
-        """fwd-v2's model config `base` with this run's size overrides."""
+        """fwd-v2's model config `base` with this run's size overrides (and `attn_res`)."""
         sizes = {k: getattr(self, k) for k in ("d_model", "n_layers", "n_heads", "d_pair", "attn_pool_heads")
                  if getattr(self, k)}
-        cfg = replace(base, **sizes)
+        cfg = replace(base, **sizes, **({"attn_res": True} if self.attn_res else {}))
         if cfg.d_model % cfg.n_heads:
             raise ValueError(f"n_heads {cfg.n_heads} must divide d_model {cfg.d_model}")
         if cfg.d_model % cfg.attn_pool_heads or cfg.d_model // cfg.attn_pool_heads > 64:
@@ -869,18 +886,6 @@ class StepBatches(IterableDataset):
 # --------------------------------------------------------------------------------------------------------- model
 
 
-_COMPILES: Counter = Counter()
-
-
-def compile_counted(model: nn.Module, mode: str):
-    """`compiled`, with room for every compile of the model's class in this process: each instance (a shape) is
-    another specialisation of one code object, and a process may compile several (a shape a bucket, bf16 and fp32
-    reads; a test runs several arms in one process). Two a compile: a graph's warm-up and capture may differ in
-    grad mode. Past that, an error rather than Dynamo's silent fall back to eager."""
-    _COMPILES[type(model)] += 1
-    return compiled(model, 2 * _COMPILES[type(model)], mode)
-
-
 MATCH_INFO = ("edges", "edge_overflow", "hit_overflow")  # the matching's counts, which a batch needs zero
 
 
@@ -1293,7 +1298,7 @@ class Reader:
 
     def _compiled(self, net: KNet, shape: KShape):
         read = KRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
     def _run(self, name: str, fwds: list[GraphedForward], batches: np.ndarray | None = None, glob_rows: np.ndarray | None = None):
         """Per key of read set `name` its log-likelihood (NaN outside `batches`, default all) by `fwds` (a graph a read
@@ -1707,7 +1712,8 @@ def train(cfg: KConfig) -> None:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the mle arm saw another NLL stream"
         mle_model = json.loads((mle_dir / "config.json").read_text())["model"]
-        assert mle_model == asdict(model_cfg), "the mle arm is another model: the reference must be this arm's size"
+        assert recorded_model(mle_model, type(model_cfg)) == asdict(model_cfg), \
+            "the mle arm is another model: the reference must be this arm's size"
         mle_reads = [json.loads(r) for r in (mle_dir / "reads.jsonl").read_text().splitlines()]
         assert set(cfg.read_steps()) <= {r["step"] for r in mle_reads}, "the mle arm has not read at every step this arm reads"
         # A full read compares S2 against the mle arm's S2 read at the same step.
@@ -1721,7 +1727,7 @@ def train(cfg: KConfig) -> None:
         schedule = ("steps", "phase_b", "read_every", "full_read_every")
         run_cfg = json.loads((out / "config.json").read_text())
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
-        assert run_cfg["model"] == asdict(model_cfg), "a resumed run keeps its model"
+        assert recorded_model(run_cfg["model"], type(model_cfg)) == asdict(model_cfg), "a resumed run keeps its model"
     else:
         (out / "reads").mkdir(parents=True)
         (out / "config.json").write_text(json.dumps(asdict(cfg) | {"train": {k: getattr(tcfg, k) for k in (
@@ -1771,7 +1777,7 @@ def train(cfg: KConfig) -> None:
             captured at its first use). The prior trains, and its average moves, where the shape has rank units."""
             if key not in graphs:
                 batch = StaticBatch(shape, device)
-                fwd = compile_counted(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
+                fwd = compile_static(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
                 opts = (f_opts, prior_opts if shape.units else [])
                 step = KStep(net, fwd, opts, emas if shape.units else emas[:1], batch, plan.nll_per_batch,
                              plan.units_per_batch, alpha, totals, pool)
@@ -1925,7 +1931,8 @@ def main() -> None:
             ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
     args = ap.parse_args()
     cfg = KConfig(**{f: getattr(args, f) for f in asdict(KConfig())})
-    use_expandable_segments()  # the process's allocator, before CUDA starts
+    use_expandable_segments()  # the process's allocator and device schedule, before CUDA starts
+    use_blocking_sync()
     if args.stage == "prepare":
         prepare(cfg)
     elif args.stage == "train":

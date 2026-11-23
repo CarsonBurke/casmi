@@ -93,6 +93,7 @@ def test_a_setting_naming_a_file_binds_its_identity(tmp_path, monkeypatch):
         acquire_target: str = ""
         lattice: bool = False
         emission: str = "rung1"
+        cull_reads: int = 0
 
         def edges_path(self):
             return tmp_path / "edges"
@@ -101,6 +102,7 @@ def test_a_setting_naming_a_file_binds_its_identity(tmp_path, monkeypatch):
             return []
 
     before = startup.binding(Cfg())
+    assert startup.binding(Cfg(cull_reads=2)) == before  # where the cull reads changes no staged input
     assert str((tmp_path / "hold.parquet").resolve()) in before["data"]
     (tmp_path / "hold.parquet").write_text("1")
     assert startup.binding(Cfg())["data"] != before["data"]

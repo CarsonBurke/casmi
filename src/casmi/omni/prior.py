@@ -19,10 +19,17 @@ softmax over metric keys (log-sum-exp over a key's rows).
 
 from __future__ import annotations
 
+import hashlib
+import inspect
+import json
+import os
+import shutil
+import sys
 from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 import torch
 from torch import nn
 
@@ -32,19 +39,118 @@ from casmi.omni.contracts import PRIOR_CLASSES
 __all__ = ["DecisionRule", "Prior", "ScalarPrior", "molecule_classes"]
 
 STRUCTURES = Path(__file__).resolve().parents[3] / "data/db/structures.parquet"
-def molecule_classes(ik14: pl.Series, path: Path = STRUCTURES) -> tuple[np.ndarray, np.ndarray]:
-    """Per molecule (its InChIKey14) its `PRIOR_CLASSES` index and literature count, from the structure database:
-    COCONUT or LOTUS members "natural"; other PubChem rows "pubchem_lit" (literature > 0) or "pubchem"; rows not
-    in the database "generated_one" (no depth is recorded with them: "generated_deep" has no rows)."""
-    want = pl.DataFrame({"ik14": ik14.unique()})
-    db = (pl.scan_parquet(path).select("ik14", "in_pubchem", "in_coconut", "in_lotus", "pc_literature")
-          .join(want.lazy(), on="ik14", how="semi").collect().unique("ik14"))
+CLASS_COLUMNS = ("ik14", "in_pubchem", "in_coconut", "in_lotus", "pc_literature")
+
+
+def _classes(frame: pl.DataFrame | pl.LazyFrame):
+    """A database frame's rows with their `PRIOR_CLASSES` index (`cls`) and literature count (`lit`)."""
     c = PRIOR_CLASSES.index
-    t = pl.DataFrame({"ik14": ik14}).join(db, on="ik14", how="left", maintain_order="left").with_columns(
+    return frame.with_columns(
         lit=pl.col("pc_literature").fill_null(0).cast(pl.Float32),
         cls=pl.when(pl.col("in_pubchem").is_null()).then(c("generated_one"))
         .when(pl.col("in_coconut") | pl.col("in_lotus")).then(c("natural"))
         .when(pl.col("pc_literature").fill_null(0) > 0).then(c("pubchem_lit")).otherwise(c("pubchem")).cast(pl.UInt8))
+
+
+def class_index_dir(path: Path = STRUCTURES) -> Path:
+    return path.with_name(path.stem + "_class_index")
+
+
+def _rules() -> str:
+    """A hash of what the index's values are computed by: the class names' order, the columns and `_classes`."""
+    text = json.dumps([PRIOR_CLASSES, CLASS_COLUMNS]) + inspect.getsource(_classes)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _keyed(ik14: pl.Expr) -> pl.Expr:
+    """Keys the index holds: 14 ASCII characters (every InChIKey14; the scan matches no other key either, as the
+    index refuses a database holding one)."""
+    return (ik14.str.len_bytes() == 14) & (ik14.str.len_chars() == 14)
+
+
+def build_class_index(path: Path = STRUCTURES) -> dict:
+    """The structure database's classes keyed by InChIKey14, sorted (`class_index_dir`: ik14.npy as S14, cls.npy,
+    lit.npy, and source.json naming the database file it was built from by size and mtime and the class rules by
+    `_rules`): what `molecule_classes` binary-searches in place of scanning the database (91M rows, ~8 s a call).
+    Null keys are left out (a join matches none); any other key that is not 14 ASCII characters refuses the build.
+    A key the database holds twice keeps its first row in file order, as any row (the scan's `unique`) is one of
+    them. Written to a fresh directory and renamed into place: a reader sees the old index or the new, whole.
+
+      python -m casmi.omni.prior index   # under cpujob"""
+    keys, cls_, lit = [], [], []  # by row group, as fixed-width arrays: a sort of 91M strings in polars takes >8 GB
+    pf = pq.ParquetFile(path)
+    for i in range(pf.num_row_groups):
+        t = _classes(pl.from_arrow(pf.read_row_group(i, columns=list(CLASS_COLUMNS)))
+                     .filter(pl.col("ik14").is_not_null()))
+        bad = t.filter(~_keyed(pl.col("ik14")))
+        if len(bad):
+            raise ValueError(f"database keys that are not 14 ASCII characters, e.g. {bad['ik14'].head(3).to_list()}")
+        keys.append(t["ik14"].to_numpy().astype("S14"))
+        cls_.append(t["cls"].to_numpy())
+        lit.append(t["lit"].to_numpy())
+    keys, cls_, lit = (np.concatenate(a) for a in (keys, cls_, lit))
+    order = np.argsort(keys, kind="stable")  # a key held twice: its first row in file order leads
+    keys = keys[order]
+    first = np.ones(len(keys), bool)
+    first[1:] = keys[1:] != keys[:-1]
+    take = order[first]
+    keys, cls_, lit = keys[first], cls_[take], lit[take]
+    del order, first, take
+    out = class_index_dir(path)
+    tmp = out.with_name(f"{out.name}.tmp{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    np.save(tmp / "ik14.npy", keys)
+    np.save(tmp / "cls.npy", cls_)
+    np.save(tmp / "lit.npy", lit)
+    st = path.stat()
+    rec = {"source": str(path.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "rules": _rules(),
+           "keys": len(keys)}
+    (tmp / "source.json").write_text(json.dumps(rec) + "\n")
+    old = out.with_name(f"{out.name}.old{os.getpid()}")
+    if out.exists():
+        out.rename(old)  # a reader's open maps stay valid: the files are unlinked, not rewritten
+    tmp.rename(out)
+    shutil.rmtree(old, ignore_errors=True)
+    return rec
+
+
+def _class_index(path: Path):
+    """`build_class_index`'s arrays (memory-mapped) when built from `path` as it is now under today's rules, else
+    None."""
+    d = class_index_dir(path)
+    try:
+        rec = json.loads((d / "source.json").read_text())
+    except FileNotFoundError:
+        return None
+    st = path.stat()
+    if (rec["size"], rec["mtime_ns"], rec.get("rules")) != (st.st_size, st.st_mtime_ns, _rules()):
+        return None
+    return tuple(np.load(d / f"{k}.npy", mmap_mode="r") for k in ("ik14", "cls", "lit"))
+
+
+def molecule_classes(ik14: pl.Series, path: Path = STRUCTURES) -> tuple[np.ndarray, np.ndarray]:
+    """Per molecule (its InChIKey14) its `PRIOR_CLASSES` index and literature count, from the structure database:
+    COCONUT or LOTUS members "natural"; other PubChem rows "pubchem_lit" (literature > 0) or "pubchem"; rows not
+    in the database "generated_one" (no depth is recorded with them: "generated_deep" has no rows). Read from the
+    database's sorted key index (`build_class_index`) when it is current, else by a scan of the database."""
+    index = _class_index(path)
+    if index is not None:
+        keys, cls_db, lit_db = index
+        frame = pl.DataFrame({"ik14": ik14}).select(k=pl.when(_keyed(pl.col("ik14"))).then(pl.col("ik14")))
+        u, inv = np.unique(frame["k"].fill_null("").to_numpy().astype("S14"), return_inverse=True)
+        hit = np.zeros(len(u), bool)
+        pos = np.zeros(len(u), np.int64)
+        if len(keys):
+            pos = np.minimum(np.searchsorted(keys, u), len(keys) - 1)
+            hit = (keys[pos] == u) & (u != b"")  # "": a null or a key the index cannot hold, never in it
+        cls_u = np.where(hit, cls_db[pos] if len(keys) else 0, PRIOR_CLASSES.index("generated_one")).astype(np.uint8)
+        lit_u = np.where(hit, lit_db[pos] if len(keys) else 0, 0).astype(np.float32)
+        return cls_u[inv], lit_u[inv]  # fresh arrays: callers relabel rows in place
+    want = pl.DataFrame({"ik14": ik14.unique()})
+    db = (pl.scan_parquet(path).select(CLASS_COLUMNS)
+          .join(want.lazy(), on="ik14", how="semi").collect().unique("ik14"))
+    t = _classes(pl.DataFrame({"ik14": ik14}).join(db, on="ik14", how="left", maintain_order="left"))
     return t["cls"].to_numpy(writable=True), t["lit"].to_numpy(writable=True)  # callers relabel rows in place
 
 
@@ -178,3 +284,9 @@ class DecisionRule(nn.Module):
         if own_ref is not None:
             score = score + own_ref
         return score
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["index"]:
+        raise SystemExit("usage: python -m casmi.omni.prior index")
+    print(json.dumps(build_class_index()))

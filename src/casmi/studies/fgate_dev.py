@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -61,7 +62,7 @@ def audit(sample: pl.DataFrame, cfg: TrainConfig, spectra: SpectrumStore, worker
     if not (np.isin(acquisitions, list(excluded_spectra)) | np.isin(spectra.mol_id[acquisitions], list(excluded))).all():
         raise ValueError("an e180 dev acquisition is not training-excluded")
     structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         keys = list(pool.map(metric_key, structures["smiles"].to_list(), chunksize=512))
     keyed = structures.with_columns(pl.Series("metric_key", keys, dtype=pl.String))
     equivalents = keyed.filter(pl.col("metric_key").is_in(sample["metric_key"].to_list()))

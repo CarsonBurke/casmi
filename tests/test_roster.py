@@ -180,6 +180,14 @@ def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
     withheld = r.edit_routes(2)
     assert withheld.filter(pl.col("product") == 0)["is_truth"].item()
     assert not withheld["in_catalogue"].any()
+    # `group`: a bag's routes into its own isomer group only, the same rows as filtering the full table after
+    np.save(d / "product_group.npy", np.array([0, 1, 0, 0], np.int32))
+    del r._edits
+    full = r.edit_routes_many([0, 2], smiles=False)
+    want = full.join(pl.DataFrame({"qid": pl.Series([0, 2], dtype=pl.UInt32), "g": [1, 0]}), on="qid").filter(
+        pl.col("group") == pl.col("g")).drop("g")
+    got = r.edit_routes_many([0, 2], smiles=False, group=[1, 0])
+    assert got.height and got.height < full.height and got.equals(want)
 
 
 def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
