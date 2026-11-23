@@ -37,6 +37,7 @@ WARM_FILES = ("mol-rows.npy", "labels.parquet", "query-weights.parquet")
 # Streamed peaks pack the collation units in this seeded order (`predict.host_inputs`): physical (query) order packs
 # alike neighbours and leaves blocks part full, 1,178 blocks for the donor roster against 768 shuffled.
 SHUFFLE_SEED = 0
+MIN_FREE = 150 * 10**9  # a staged pack never leaves the shared scratch disk with less free
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -
 
 
 def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
-                 workers: int, max_bytes: int, min_free: int) -> dict:
+                 workers: int, max_bytes: int, min_free: int = MIN_FREE) -> dict:
     out.mkdir()
     (out / "blocks").mkdir()
     queries = donors.acquisitions(spectra)
@@ -179,7 +180,7 @@ def plan_stream(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, record
     with tempfile.TemporaryDirectory(prefix=".plan.", dir=out) as scratch:
         plan, _ = predict.host_inputs(Path(scratch), cands, qids, queries, spectra, cfg, records, 0,
                                       shuffle_seed=SHUFFLE_SEED)
-    return {"mode": "stream", "blocks": plan.parts, "shuffle_seed": SHUFFLE_SEED,
+    return {"mode": "stream", "blocks": plan.parts, "shuffle_seed": SHUFFLE_SEED, "recipe": predict.host_recipe(cfg),
             "shape": asdict(plan.shape) if plan.shape else None, "packed_acquisitions": int(plan.acquisitions.sum()),
             "plan_s": time.monotonic() - started}
 
@@ -236,7 +237,8 @@ def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run:
         else:
             run = partial(predict.forward_scores_with_peaks, ckpt, donors.candidates, queries, spectra, workers,
                           peaks=path, records=(MolStore(cache), rows), shuffle_seed=native["shuffle_seed"],
-                          loader_workers=loader_workers, lease=lease)
+                          loader_workers=loader_workers, lease=lease,
+                          expected={"parts": native["blocks"], "recipe": native["recipe"]})
         source = {"stream": native}
     else:
         if lease is not None or loader_workers is not None:
@@ -333,7 +335,8 @@ def main() -> None:
     parser.add_argument("--stage", action="store_true", help="warm: stage the packed batches on disk for peaks to read "
                         "(about 100 GB for the donor roster) instead of streaming them from the live collation")
     parser.add_argument("--max-pack-gib", type=int, default=96, help="warm --stage: the pack's scratch budget")
-    parser.add_argument("--min-free-gb", type=int, default=150, help="warm --stage: disk the pack must leave free")
+    parser.add_argument("--min-free-gb", type=int, default=MIN_FREE // 10**9,
+                        help="warm --stage: disk the pack must leave free")
     parser.add_argument("--loader-workers", type=int, help="streamed peaks: the live collation's workers")
     parser.add_argument("--lease", type=lease_of, help="streamed peaks: export slice K of N (K/N, from 0)")
     args = parser.parse_args()

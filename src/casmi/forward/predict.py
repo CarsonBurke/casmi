@@ -443,6 +443,21 @@ class _ScoreAndPeaks(PeakExport):
         return self._tensor(batch)
 
 
+def _write_durably(path: Path, record: dict) -> None:
+    """Replace a JSON record atomically: written and synced beside it, renamed over it, the directory synced."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w") as stream:
+        stream.write(json.dumps(record, indent=2))
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.rename(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _durable_files(path: Path, names):
     for name in names:
         with (path / name).open("rb") as stream:
@@ -463,13 +478,15 @@ def forward_scores_with_peaks(
     shuffle_seed: int | None = None,
     loader_workers: int | None = None,
     lease: tuple[int, int] | None = None,
+    expected: dict | None = None,
 ) -> pl.DataFrame | None:
     """Return input-ordered current-main scalar scores and publish a complete W1 peak cache.
 
     Unsupported molecules have null scores and null candidate offsets/counts. Zero-observed-peak
     queries retain the model's scalar scores but an empty query layout (their readout is null).
     Existing complete exports may be reused only with identical inputs/code/runtime and payloads.
-    Incomplete `.partial` directories are deliberately refused, never resumed or silently replaced.
+    Incomplete `.partial` directories are deliberately refused, never silently replaced, and resumed only by the
+    next lease of the export that left them.
     `records` can provide a pre-bound molecule store. `staged` instead consumes prepared native batches
     and layouts without opening the source spectrum or molecule stores.
 
@@ -477,13 +494,16 @@ def forward_scores_with_peaks(
     the loader's default of min(workers, 2); `lease` (k, n) splits the export over n calls, each scoring the k-th
     slice of the parts. Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
     bindings, protocol and part count, leases in order), and only lease n - 1 validates and publishes; the others
-    return None. A lease that failed part way leaves a `.partial` that is refused, as any other.
+    return None. A lease marks itself running in `started.json` before it scores, so one that failed part way
+    leaves a `.partial` that every later lease refuses up front. `expected` ({"parts", "recipe"}), if given, is the
+    caller's expected packing, checked before any scoring.
     """
     started = time.monotonic()
     ckpt, peaks = Path(ckpt), Path(peaks)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
         raise ValueError("workers must be a nonnegative integer")
-    if staged is not None and (shuffle_seed is not None or loader_workers is not None or lease is not None):
+    if staged is not None and (shuffle_seed is not None or loader_workers is not None or lease is not None
+                               or expected is not None):
         raise ValueError("shuffled packing, loader workers and leases apply to live collation only")
     if lease is not None:
         lease_parts(0, lease)  # validates (k, n)
@@ -511,7 +531,8 @@ def forward_scores_with_peaks(
         started_record = json.loads((partial / "started.json").read_text()) if partial.exists() else None
         if (started_record is None or started_record["bindings"] != bindings
                 or started_record.get("protocol") != protocol
-                or started_record.get("done", []) != list(range(lease[0]))):
+                or started_record.get("done", []) != list(range(lease[0]))
+                or started_record.get("running") is not None):
             raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
     elif partial.exists():
         raise ValueError("incomplete peak export .partial exists; inspect it before using a new output path")
@@ -519,7 +540,7 @@ def forward_scores_with_peaks(
         peaks.parent.mkdir(parents=True, exist_ok=True)
         partial.mkdir()
         started_record = {"bindings": bindings, "protocol": protocol, "done": [], "leases": []}
-        (partial / "started.json").write_text(json.dumps(started_record, indent=2))
+        _write_durably(partial / "started.json", started_record)
     if staged is None:
         records = candidate_store(cands["smiles"].to_list(), workers) if records is None else records
         store, mol_rows = records
@@ -543,6 +564,11 @@ def forward_scores_with_peaks(
                                    shuffle_seed=shuffle_seed, lease=lease)
         if resuming and started_record.get("parts") != plan.parts:
             raise ValueError("the resumed export packs a different number of parts")
+        if expected is not None and (expected["parts"] != plan.parts or expected["recipe"] != host_recipe(cfg)):
+            raise ValueError("the live packing differs from the caller's plan")
+        if lease is not None:
+            started_record |= {"parts": plan.parts, "running": lease[0]}
+            _write_durably(partial / "started.json", started_record)
     else:
         loader_workers = 0
         plan, loader = _staged_inputs(staged, partial, header, len(cands), cfg)
@@ -606,12 +632,13 @@ def forward_scores_with_peaks(
         stored.flush()
     timing["seconds"] = time.monotonic() - started
     if lease is not None:
-        started_record |= {"parts": plan.parts, "done": [*started_record["done"], lease[0]],
+        # the slice is durable before the record that says so
+        _durable_files(partial, (*(n for n in outputs if n != "scores.parquet"), "written.npy",
+                                 "acquisition_written.npy", "spec_ll.npy", "spec_explained.npy"))
+        started_record |= {"running": None, "done": [*started_record["done"], lease[0]],
                            "leases": [*started_record["leases"], timing]}
-        (partial / "started.json").write_text(json.dumps(started_record, indent=2))
+        _write_durably(partial / "started.json", started_record)
         if lease[0] < lease[1] - 1:
-            _durable_files(partial, ("started.json", *(n for n in outputs if n != "scores.parquet"), "written.npy",
-                                     "acquisition_written.npy", "spec_ll.npy", "spec_explained.npy"))
             return None
     for a in range(0, len(density), 1 << 20):
         values = density[a : a + (1 << 20)]

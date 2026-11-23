@@ -266,20 +266,26 @@ def test_leased_live_collation_covers_every_acquisition_once(tmp_path, shuffle_s
     records = candidate_store(cands["smiles"].to_list(), workers=1)
     qids = validate_inputs(cands, queries, spectra)
 
-    def collect(lease):
-        out = tmp_path / f"plan-{shuffle_seed}-{lease}"
+    def collect(lease, seed=shuffle_seed):
+        out = tmp_path / f"plan-{seed}-{lease}-{len(list(tmp_path.glob('plan-*')))}"
         out.mkdir()
-        plan, loader = host_inputs(out, cands, qids, queries, spectra, cfg, records, 0,
-                                   shuffle_seed=shuffle_seed, lease=lease)
+        plan, loader = host_inputs(out, cands, qids, queries, spectra, cfg, records, 0, shuffle_seed=seed, lease=lease)
         batches = list(loader)
-        return plan, np.concatenate([b["spectrum_position"].numpy() for b in batches]), batches
+        positions = np.concatenate([b["spectrum_position"].numpy() for b in batches])
+        # where each acquisition's peaks land in the candidate-local export
+        bases = dict(zip(positions.tolist(), np.concatenate([b["base"].numpy() for b in batches]).tolist(),
+                         strict=True))
+        return plan, positions, bases
 
-    whole, positions, _ = collect(None)
-    assert whole.parts >= 3
+    reference, _, placed = collect(None, seed=None)
+    whole, positions, bases = collect(None)
+    assert whole.parts >= 3 and whole.shape == reference.shape
     assert np.array_equal(np.sort(positions), np.arange(int(whole.acquisitions.sum())))
+    assert bases == placed
     leased = [collect((k, 3)) for k in range(3)]
     assert {plan.parts for plan, _, _ in leased} == {whole.parts}
     assert np.array_equal(np.sort(np.concatenate([p for _, p, _ in leased])), np.sort(positions))
+    assert {k: v for _, _, b in leased for k, v in b.items()} == placed
     if shuffle_seed is not None:
         assert not np.array_equal(positions, np.sort(positions)), "the seeded order did not move any unit"
 
@@ -428,6 +434,14 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path):
     with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
         forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                   shuffle_seed=1, lease=(2, 3))
+    # a lease that died part way (its record still marks it running) is refused by the next, up front
+    started = target.with_name("leased.partial") / "started.json"
+    record = json.loads(started.read_text())
+    started.write_text(json.dumps(record | {"running": 2}))
+    with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                  shuffle_seed=0, lease=(2, 3))
+    started.write_text(json.dumps(record))
     leased = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                        shuffle_seed=0, lease=(2, 3))
     assert leased.equals(plain)

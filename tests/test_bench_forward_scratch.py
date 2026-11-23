@@ -23,7 +23,7 @@ def work(tmp_path, monkeypatch):
                 (output / "native/blocks/000000.pt").write_bytes(b"x")
                 native = {"mode": "staged", "blocks": 1}
             else:
-                native = {"mode": "stream", "blocks": 768, "shuffle_seed": 0}
+                native = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "plan_s": 100.0}
             (output / "manifest.json").write_text(json.dumps({"native": native}))
         else:
             output.mkdir(parents=True)
@@ -82,29 +82,97 @@ def test_streamed_peaks_run_in_ordered_leases_under_the_cap(work, monkeypatch):
     peaks = [c for c in calls if c[0] == "peaks"]
     assert [c[1] for c in peaks] == ["peaks-0", "peaks-1"]
     assert [c[3][:2] for c in peaks] == [("--lease", "0/2"), ("--lease", "1/2")]
-    assert all(c[2] == round(refit_forward_run.PEAK_SETUP_S + refit_forward_run.PEAK_BLOCK_S * 384) <= 900
-               for c in peaks)
+    # 48 s setup + the warm plan's 100 s + 384 blocks at 1.4 s
+    assert [c[2] for c in peaks] == [686, 686]
     assert [c[0] for c in calls] == ["peaks", "peaks", "readout"]
 
 
-def test_a_failed_lease_clears_the_partial_export_and_sets_its_receipts_aside(work, monkeypatch):
+def test_a_driver_stopped_mid_lease_leaves_the_export_for_its_rerun(work, monkeypatch):
     a, _ = work
-    history = a.work / "history"
+    partial = a.work / "forward-peaks/peaks.partial"
 
-    def phase(_a, _history, _phase, _done, _limit, _common, key="", **_):
-        (history / f"{key}.json").write_text(json.dumps({"job": 7 if key == "peaks-0" else 8}))
-        partial = a.work / "forward-peaks/peaks.partial"
+    def phase(*_, key="", **__):
         partial.mkdir(parents=True, exist_ok=True)
         if key == "peaks-1":
-            raise SystemExit(143)  # mlq's cancel, as the SIGTERM handler raises it
+            raise SystemExit(143)  # the driver's own SIGTERM, while lease 1's job runs on
         return 1.0
 
     monkeypatch.setattr(refit_forward_run, "donor_phase", phase)
+    monkeypatch.setattr(refit_forward_run, "job_live", lambda _: True)
     with pytest.raises(SystemExit):
-        refit_forward_run.run(a, history)
-    assert not (a.work / "forward-peaks/peaks.partial").exists()
-    assert sorted(p.name for p in history.glob("peaks-*")) == ["peaks-0.failed-7.json", "peaks-1.failed-8.json"]
-    assert (a.work / "forward-warm/manifest.json").is_file()
+        refit_forward_run.run(a, a.work / "history")
+    assert partial.exists() and (a.work / "forward-warm/manifest.json").is_file()
+
+
+def leases(tmp_path, monkeypatch, started, live=False):
+    history = tmp_path / "history"
+    history.mkdir()
+    for k, job in enumerate((7, 8)):
+        (history / f"peaks-{k}.json").write_text(json.dumps({"job": job}))
+    partial = tmp_path / "forward-peaks/peaks.partial"
+    partial.mkdir(parents=True)
+    if started is not None:
+        (partial / "started.json").write_text(started if isinstance(started, str) else json.dumps(started))
+    monkeypatch.setattr(refit_forward_run, "job_live", lambda _: live)
+    refit_forward_run.reconcile_leases(tmp_path, history)
+    return partial, sorted(p.name for p in history.iterdir())
+
+
+def test_a_lease_that_died_part_way_restarts_the_export(tmp_path, monkeypatch):
+    partial, names = leases(tmp_path, monkeypatch, {"done": [0], "running": 1})
+    assert not partial.exists() and names == ["peaks-0.failed-7.json", "peaks-1.failed-8.json"]
+
+
+def test_an_unreadable_lease_record_restarts_the_export(tmp_path, monkeypatch):
+    partial, names = leases(tmp_path, monkeypatch, '{"done": [0], "runn')
+    assert not partial.exists() and names == ["peaks-0.failed-7.json", "peaks-1.failed-8.json"]
+
+
+def test_a_lease_that_failed_before_scoring_is_retried_alone(tmp_path, monkeypatch):
+    partial, names = leases(tmp_path, monkeypatch, {"done": [0], "running": None})
+    assert partial.exists() and names == ["peaks-0.json", "peaks-1.failed-8.json"]
+
+
+def test_nothing_is_touched_while_a_lease_job_may_run(tmp_path, monkeypatch):
+    partial, names = leases(tmp_path, monkeypatch, {"done": [0], "running": 1}, live=True)
+    assert partial.exists() and names == ["peaks-0.json", "peaks-1.json"]
+
+
+def test_donor_phase_resubmits_under_a_fresh_key_and_recovers_on_a_gpu_lease(tmp_path, monkeypatch):
+    for name in ("fit-guided/shortlist.parquet", "best.pt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "peaks-1.failed-8.json").write_text("{}")
+    booked, raw = [], tmp_path / "forward-peaks/peaks/complete.json"
+
+    def book(record, argv):
+        booked.append((record.name, argv))
+        return 9 + len(booked)
+
+    def follow(job):
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_text("{}")  # the lease published its export, then died before the manifest
+        if job == 11:  # the recovery lease signs it
+            (tmp_path / "forward-peaks/manifest.json").write_text("{}")
+        return None
+
+    monkeypatch.setattr(refit_forward_run, "booked", book)
+    monkeypatch.setattr(refit_forward_run, "follow", follow)
+    monkeypatch.setattr(refit_forward_run, "scoped", lambda *args, **kw: [*args, kw])
+    monkeypatch.setattr(refit_forward_run, "lease_receipt", lambda job: {"job": job, "leased_gpu_s": 5.0})
+    monkeypatch.setattr(refit_forward_run.receipt, "write", lambda *_: None)
+    a = Namespace(work=tmp_path, run=tmp_path)
+    done = (tmp_path / "forward-peaks/manifest.json").is_file
+    assert refit_forward_run.donor_phase(a, history, "peaks", done, 600, [], key="peaks-1", recover=True,
+                                         extra=("--lease", "1/2")) == 5.0
+    (first, lease), (second, recovery) = booked
+    key = lambda argv: argv[argv.index("--idempotency-key") + 1]  # noqa: E731
+    assert first == "peaks-1.json" and key(lease).endswith("-retry1")
+    assert second == "peaks-1-recover1.json" and key(recovery).endswith("-recover1")
+    assert recovery[recovery.index("--time-limit") + 1] == f"{refit_forward_run.RECOVER_S}s"
+    assert recovery[recovery.index("--vram") + 1] != "0G"
 
 
 def test_lease_done_reads_the_partial_exports_record(tmp_path):

@@ -15,6 +15,7 @@ from scripts.bench.incumbent_drive import lease_receipt
 from scripts.bench.refit_evidence_run import (
     FORWARD_JOB,
     FORWARD_SCORE,
+    LIVE,
     REFIT_PRIORITY,
     ROOT,
     exit_on_sigterm,
@@ -29,8 +30,11 @@ TERMINAL = {"completed", "culled"}
 # A lease's limit is its setup (checkpoint, stores, the live plan) plus its blocks at the measured rate.
 PEAK_LEASES = 2
 PEAK_SETUP_S, PEAK_BLOCK_S = 48, 1.4
-# A streamed lease's host side: the scorer and LOADER_WORKERS collation workers (measured RSS, see `peak_job`).
+# A recovery lease re-signs a complete export (reuse, the host binding's hashes): no scoring.
+RECOVER_S = 300
+# A streamed lease's host side: the scorer and LOADER_WORKERS collation workers. MEASURED BELOW (measure.py).
 LOADER_WORKERS = 4
+STREAM_SCORE = {"memory_max": "4G", "vram": FORWARD_SCORE["vram"]}
 STREAM_JOB = FORWARD_JOB
 
 
@@ -77,7 +81,8 @@ def fit_forward(a, history: Path) -> float:
 
 
 def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *, key: str | None = None,
-                extra: tuple = (), job: dict = FORWARD_JOB, recover: bool = False) -> float:
+                extra: tuple = (), job: dict = FORWARD_JOB, score: dict = FORWARD_SCORE,
+                recover: bool = False) -> float:
     """One signed donor phase as an mlq GPU lease, receipted under `history/{key}.json`. `done()` says whether the
     phase's output exists; `recover` re-signs a complete peak export on the CPU when the lease died after it."""
     key = key or phase
@@ -94,7 +99,7 @@ def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *,
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
     attempt = len(list(history.glob(f"{key}.failed-*.json")))
-    command = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **FORWARD_SCORE)
+    command = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **score)
     args = submission(f"{name}-{shortlist[:16]}-{model[:16]}" + (f"-retry{attempt}" if attempt else ""), name, limit,
                       command, **job)
     number = booked(record, args)
@@ -102,8 +107,11 @@ def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *,
         result = follow(number)
         raw = a.work / "forward-peaks/peaks/complete.json"
         if recover and not done() and raw.is_file():
-            recovery = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra)
-            subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *recovery], cwd=ROOT, check=True)
+            # The export is complete and its manifest is not: re-sign it from the reused export. Its bindings name
+            # the GPU, so this is a short GPU lease of its own, not a CPU pass.
+            again = submission(f"{name}-{shortlist[:16]}-{model[:16]}-recover{attempt}", f"{name}-recover",
+                               RECOVER_S, command, **job)
+            follow(booked(history / f"{key}-recover{attempt}.json", again))
         if not done():
             result.check_returncode()
             raise RuntimeError(f"{key} exited without its signed output")
@@ -120,28 +128,53 @@ def lease_done(work: Path, k: int) -> bool:
     return started.is_file() and k in json.loads(started.read_text()).get("done", [])
 
 
-def stream_peaks(a, history: Path, blocks: int, common: list) -> float:
-    """The streamed export as PEAK_LEASES leases in order. A failed lease leaves a `.partial` that the export
-    refuses; it is removed, with the leases' receipts set aside, so a rerun starts the export again."""
-    total = 0.0
+def job_live(record: Path) -> bool:
+    """The receipted mlq job may still run (or be admitted): its files are not ours to remove."""
+    if not record.is_file():
+        return False
+    shown = subprocess.run(["mlq", "show", str(json.loads(record.read_text())["job"]), "--json"],
+                           capture_output=True, text=True, check=False)
+    return shown.returncode != 0 or json.loads(shown.stdout)["state"] in LIVE
+
+
+def reconcile_leases(work: Path, history: Path) -> None:
+    """Before the lease loop, settle what an earlier run left. Nothing is touched while a receipted lease job may
+    still run (the loop follows it). A `.partial` whose record is unreadable or marks a lease running was left by a
+    lease that died part way: it is removed and every lease receipt set aside, so the export starts again. A lease
+    whose job ended without its slice has its receipt (and its successors') set aside, so it is submitted again."""
+    records = [history / f"peaks-{k}.json" for k in range(PEAK_LEASES)]
+    if (work / "forward-peaks/manifest.json").is_file() or any(map(job_live, records)):
+        return
+    partial = work / "forward-peaks/peaks.partial"
     try:
-        for k in range(PEAK_LEASES):
-            size = (k + 1) * blocks // PEAK_LEASES - k * blocks // PEAK_LEASES
-            final = k == PEAK_LEASES - 1
-            done = ((lambda: (a.work / "forward-peaks/manifest.json").is_file()) if final
-                    else (lambda k=k: lease_done(a.work, k)))
-            total += donor_phase(a, history, "peaks", done, round(PEAK_SETUP_S + PEAK_BLOCK_S * size), common,
-                                 key=f"peaks-{k}", recover=final, job=STREAM_JOB,
-                                 extra=("--lease", f"{k}/{PEAK_LEASES}", "--loader-workers", LOADER_WORKERS))
-    except BaseException:
-        if not (a.work / "forward-peaks/manifest.json").is_file():
-            shutil.rmtree(a.work / "forward-peaks/peaks.partial", ignore_errors=True)
-            for k in range(PEAK_LEASES):
-                record = history / f"peaks-{k}.json"
-                if record.is_file():
-                    job = json.loads(record.read_text()).get("job", "unknown")
-                    record.rename(history / f"peaks-{k}.failed-{job}.json")
-        raise
+        started = json.loads((partial / "started.json").read_text()) if partial.exists() else {"running": None}
+    except (FileNotFoundError, json.JSONDecodeError):
+        started = {"running": "unknown"}
+    if started.get("running") is not None:
+        shutil.rmtree(partial)
+        first = 0
+    else:
+        first = next((k for k in range(PEAK_LEASES) if not lease_done(work, k)), PEAK_LEASES)
+    for record in records[first:]:
+        if record.is_file():
+            job = json.loads(record.read_text())["job"]
+            record.rename(record.with_name(f"{record.stem}.failed-{job}.json"))
+
+
+def stream_peaks(a, history: Path, native: dict, common: list) -> float:
+    """The streamed export as PEAK_LEASES leases in order, each a slice of the plan's blocks. A lease's limit is
+    its setup (PEAK_SETUP_S, plus the warm stage's measured plan, which every lease repeats) and its blocks."""
+    reconcile_leases(a.work, history)
+    blocks, total = native["blocks"], 0.0
+    for k in range(PEAK_LEASES):
+        size = (k + 1) * blocks // PEAK_LEASES - k * blocks // PEAK_LEASES
+        final = k == PEAK_LEASES - 1
+        done = ((lambda: (a.work / "forward-peaks/manifest.json").is_file()) if final
+                else (lambda k=k: lease_done(a.work, k)))
+        limit = round(PEAK_SETUP_S + native["plan_s"] + PEAK_BLOCK_S * size)
+        total += donor_phase(a, history, "peaks", done, limit, common, key=f"peaks-{k}", recover=final,
+                             job=STREAM_JOB, score=STREAM_SCORE,
+                             extra=("--lease", f"{k}/{PEAK_LEASES}", "--loader-workers", LOADER_WORKERS))
     return total
 
 
@@ -157,10 +190,11 @@ def run(a, history: Path) -> None:
     native = json.loads((warm / "manifest.json").read_text())["native"]
     peaks_done = (a.work / "forward-peaks/manifest.json").is_file
     if native["mode"] == "stream":
-        costs = {"fit": fit_forward(a, history), "peaks": stream_peaks(a, history, native["blocks"], common)}
+        costs = {"fit": fit_forward(a, history), "peaks": stream_peaks(a, history, native, common)}
     else:
         # The staged pack (warm/native/blocks) is scratch of about 100 GB: it is removed once peaks has read it, and
-        # on any failure before that the whole warm stage goes with it (a rerun stages it again).
+        # on any failure before that the whole warm stage goes with it (a rerun stages it again). Never while the
+        # peaks job may still read it: a driver stopped mid-lease leaves the pack for its rerun to follow.
         try:
             cap = round(PEAK_SETUP_S + PEAK_BLOCK_S * native["blocks"])
             if cap > 900:
@@ -168,11 +202,12 @@ def run(a, history: Path) -> None:
             costs = {"fit": fit_forward(a, history)}
             costs["peaks"] = donor_phase(a, history, "peaks", peaks_done, cap, common, recover=True)
         except BaseException:
-            if not peaks_done():
+            if not peaks_done() and not job_live(history / "peaks.json"):
                 shutil.rmtree(warm, ignore_errors=True)
             raise
         finally:
-            shutil.rmtree(warm / "native/blocks", ignore_errors=True)
+            if not job_live(history / "peaks.json"):
+                shutil.rmtree(warm / "native/blocks", ignore_errors=True)
     costs["readout"] = donor_phase(a, history, "readout", (a.work / "forward-scores/manifest.json").is_file, 180, common)
     stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4,
                  memory_max="12G"),

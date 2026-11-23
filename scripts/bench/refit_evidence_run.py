@@ -84,8 +84,22 @@ def exit_on_sigterm() -> None:
 
 
 def stage(command: list[str], out: Path) -> None:
-    if not (out / "manifest.json").is_file():
-        subprocess.run(command, cwd=ROOT, check=True)
+    """Run a CPU stage unless its output is signed. If the driver is stopped, the child gets SIGTERM (its own
+    cleanup runs), not subprocess.run's SIGKILL."""
+    if (out / "manifest.json").is_file():
+        return
+    with subprocess.Popen(command, cwd=ROOT) as child:
+        try:
+            code = child.wait()
+        except BaseException:
+            child.terminate()
+            try:
+                child.wait(120)
+            except subprocess.TimeoutExpired:
+                child.kill()
+            raise
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
 def submission(key: str, name: str, limit_s: int, command: list, *, memory: str, vram: int, cpus: int,
