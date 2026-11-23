@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from inverse_toys import SMILES, ToySpectra, fp_store
 from rdkit import Chem
 
 from casmi.chem import ELEMENTS, MONOISOTOPIC, PROTON, formula_vector, parse_formula
@@ -29,7 +30,6 @@ from casmi.inverse.data import (
     FingerprintStore,
     InverseShape,
     MolBatch,
-    build_fp_store,
     collate_fingerprints,
     collate_spectra,
     pack_first_fit,
@@ -48,7 +48,6 @@ from casmi.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_g
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
 from casmi.transformer import TransformerBlock
 
-SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC"]
 SMILES_FORMULAS = np.stack([formula_vector(parse_formula(f)) for f in
                             ("C2H6O", "C6H6O", "C2H4O2", "C2H7N", "C7H6O2", "C", "C6H14")])
 
@@ -62,9 +61,7 @@ def slot_formulas(rows: np.ndarray, slots: np.ndarray, spectra: int, per: int) -
 
 @pytest.fixture(scope="module")
 def store(tmp_path_factory) -> FingerprintStore:
-    out = tmp_path_factory.mktemp("fp")
-    build_fp_store(SMILES, out, workers=2, chunk=2)
-    return FingerprintStore.load(out)
+    return fp_store(tmp_path_factory.mktemp("fp"))
 
 
 @pytest.fixture(scope="module")
@@ -101,26 +98,6 @@ def test_dense_first_layer_matches_embedding_bag(store):
     assert x.shape == (len(SMILES), FP_DIM) and (x[5] == 0).all()
     params = {id(p) for p in hidden_matrices(model)}
     assert id(model.mol.fp_weight) not in params and id(model.spec.layers[0].qkv.weight) in params
-
-
-class ToySpectra:
-    def __init__(self, n: int, rng: np.random.Generator, max_len: int = 40):
-        counts = rng.integers(3, max_len, n)
-        self.peak_off = np.r_[0, np.cumsum(counts)]
-        self.mz = np.concatenate([np.sort(rng.uniform(50, 400, k)) for k in counts])
-        self.intensity = rng.uniform(0.01, 1, self.peak_off[-1]).astype(np.float32)
-        self.precursor_mz = rng.uniform(400, 500, n)
-        self.adduct_id = rng.integers(0, 3, n)
-        self.domain_id = rng.integers(0, 3, n).astype(np.int8)
-        self.lib_id = rng.integers(0, 3, n).astype(np.int8)
-        self.ce = np.full((n, MAX_CE_VALUES), np.nan, np.float32)
-        self.ce[::2, 0] = 30.0
-        # [M+H]+, [M-H]-, [M+Na]+
-        self.adducts = SimpleNamespace(charge=np.array([1, -1, 1]), carrier_mass=np.array([np.nan, np.nan, 22.98977]))
-
-    def peaks(self, s: int):
-        sl = slice(self.peak_off[s], self.peak_off[s + 1])
-        return self.mz[sl], self.intensity[sl]
 
 
 def test_pack_first_fit_decreasing():

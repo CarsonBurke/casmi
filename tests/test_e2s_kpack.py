@@ -239,6 +239,7 @@ def test_native_order_matches_unsorted_collator(setup, tmp_path):  # noqa: F811
         torch.testing.assert_close(rebuilt[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
 
 
+@pytest.mark.gpu  # torch.compile initialises CUDA, which a CPU run inside mlq refuses
 def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_path):  # noqa: F811
     source, spectra = setup
     pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
@@ -608,18 +609,18 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
-@pytest.mark.parametrize("gather", [{}, {"block": 1, "gap": 1, "request": 1, "threads": 3}, {"block": 600, "gap": 64, "request": 256}])
+@pytest.mark.parametrize("gather", [{}, {"block": 1, "threads": 3}, {"block": 600, "workers": 2}])
 def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather):
     """Packing some records then appending the rest (out of source order, one twice), in place, gives the store
-    packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also gathered
-    a record a block and a range a request, and through small gaps under a small request cap."""
+    packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also a
+    record a block, and blocks of several records on two processes."""
     store, _ = packed
     refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0), (store, 1)]
     pack_store(refs, tmp_path / "whole")
     pack_store(refs[:3], tmp_path / "grown")
     tally = []
     rows = append_store(tmp_path / "grown", store, [m for _, m in refs[3:]], **gather, log=tally.append)
-    assert tally[0]["records"] == len(refs) - 3 and tally[0]["read_bytes"] >= tally[0]["needed_bytes"] > 0
+    assert tally[0]["records"] == len(refs) - 3 and tally[0]["bytes"] > 0
     assert rows.tolist() == list(range(3, len(refs)))
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name

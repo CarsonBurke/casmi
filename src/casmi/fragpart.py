@@ -39,12 +39,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 from numba import njit
+
+from casmi import disk
 
 FORMAT = 1
 WIDE_ATOMS = 64
@@ -468,12 +469,12 @@ def _write(tmp: Path, out: Path, columns: dict, atoms: np.ndarray, producer: Pro
         same |= {"formula_off": "formula_off", "formula_mass": "formula_mass"}
     for name, source in same.items():
         if name in links:
-            _clone(links[name], tmp / f"{name}.npy")
+            disk.clone(links[name], tmp / f"{name}.npy", fallback=True)
         else:
             np.save(tmp / f"{name}.npy", np.asarray(columns[source]))
     for name, path in links.items():
         if name not in same and name not in PART_FILES:
-            _clone(path, tmp / f"{name}.npy")
+            disk.clone(path, tmp / f"{name}.npy", fallback=True)
     for name, text in files.items():
         if name == MANIFEST:
             raise ValueError(f"{MANIFEST} is the part's own")
@@ -543,11 +544,6 @@ def _write(tmp: Path, out: Path, columns: dict, atoms: np.ndarray, producer: Pro
     os.replace(tmp, out)
     _fsync(out.parent)
     return layout
-
-
-def _clone(src: Path, dst: Path) -> None:
-    """`dst` a copy of `src`: a reflink where the filesystem has them, else bytes."""
-    subprocess.run(["cp", "--reflink=auto", "--", str(src), str(dst)], check=True)
 
 
 def _alive(pid: int) -> bool:

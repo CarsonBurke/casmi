@@ -143,3 +143,49 @@ def test_a_prune_starts_once_a_period(tmp_path, monkeypatch):
     os.utime(tmp_path / cc.STAMP, (t, t))
     assert cc.maybe_prune(tmp_path, every=3600)
     assert len(started) == 2 and started[0][-3:] == [cc.__file__, "--root", str(tmp_path)]
+
+
+@pytest.mark.parametrize(("cpus", "mlq", "want"), [
+    ({0, 1, 2, 3}, None, 4),  # the affinity alone: Kaggle's 4, a cpuset
+    (set(range(24)), "2.5", 2),  # mlq's fractional grant is a quota over a wider cpuset
+    (set(range(24)), "0.5", 1),  # at least one
+    ({0, 1}, "8", 2),  # the cpuset bounds a larger declaration
+    (set(range(6)), "junk", 6),  # an unreadable value is no grant
+])
+def test_the_grant_is_the_tighter_of_affinity_and_mlqs(monkeypatch, cpus, mlq, want):
+    monkeypatch.setattr(cc.os, "sched_getaffinity", lambda pid: cpus)
+    monkeypatch.setenv("CASMI_THREADS", "1")  # a native pool's size, not a grant
+    if mlq is None:
+        monkeypatch.delenv("MLQ_CPUS", raising=False)
+    else:
+        monkeypatch.setenv("MLQ_CPUS", mlq)
+    assert cc.grant() == want
+
+
+@pytest.mark.parametrize(("asked", "want"), [(None, 4), ("", 4), ("1", 1), ("2", 2), ("8", 4), ("0", 4), ("x", 4)])
+def test_the_compile_pool_is_the_grant_or_fewer_where_asked(monkeypatch, asked, want):
+    import torch._inductor.config as config
+
+    monkeypatch.setattr(cc, "grant", lambda: 4)
+    monkeypatch.setattr(config, "compile_threads", 17)
+    if asked is None:
+        monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("TORCHINDUCTOR_COMPILE_THREADS", asked)
+    assert cc.size_compile_pool() == want
+    assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == str(want) and config.compile_threads == want
+
+
+@pytest.mark.parametrize("torch_first", [False, True])
+def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
+    """In a fresh interpreter, whichever of torch and casmi imports first: a job mlq granted 3 CPUs (and the pools
+    sized 8, as the venv's casmi_threads.pth does outside mlq; native pools at 1, as in the tests) compiles with 3
+    workers, and its children inherit 3."""
+    import subprocess
+    import sys
+
+    imports = "import torch._inductor.config as c; import casmi" if torch_first else "import casmi; import torch._inductor.config as c"
+    code = f"{imports}; import os; print(c.compile_threads, os.environ['TORCHINDUCTOR_COMPILE_THREADS'])"
+    env = os.environ | {"MLQ_CPUS": "3", "TORCHINDUCTOR_COMPILE_THREADS": "8", "CASMI_THREADS": "1"}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.split() == ["3", "3"]

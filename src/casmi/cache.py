@@ -222,6 +222,19 @@ def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP,
     return starts.tolist(), np.minimum(starts + chunk, np.repeat(end, pieces)).tolist()
 
 
+def pread_into(fd: int, buf, offset: int) -> None:
+    """Fills the writable buffer `buf` with `fd`'s bytes from `offset`: a read may return short (a mount's, or
+    Linux's 2 GiB cap on one read), so it reads until full. EOFError if the file ends first. Releases the GIL, so
+    a caller's threads keep many reads in flight (`page_spans` merges the ranges they read)."""
+    view = memoryview(buf).cast("B")
+    done = 0
+    while done < len(view):
+        got = os.preadv(fd, [view[done:]], offset + done)
+        if got == 0:
+            raise EOFError(f"fd {fd}: {len(view) - done} bytes short at {offset + done}")
+        done += got
+
+
 def key_hashes(keys: list[str]) -> np.ndarray:
     """(n, 2) uint64: the 128-bit BLAKE2b digest of each key's UTF-8 bytes, as (primary, check) halves. Stable across
     processes and library versions (unlike `pl.Expr.hash`), so it can be stored. Two keys share both halves with

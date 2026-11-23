@@ -157,12 +157,11 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
     rows = forward.rows(pl.Series(["CCO", "CCN"]), workers=1)
     store = MolStore(forward)
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
-        expected = process_smiles(smiles)
+        expected, got = process_smiles(smiles), store.record(row)  # a new store computes its fragment columns
         assert store.status[row] == expected.status
         for group, columns in FORWARD_GROUPS.items():
             if group is not None:
-                off = getattr(store, group)
                 for name in columns:
-                    np.testing.assert_array_equal(getattr(store, name)[off[row] : off[row + 1]], getattr(expected, name))
+                    np.testing.assert_array_equal(getattr(got, name), getattr(expected, name))
     assert len(asset) == 1
     assert not (mount / "lock").exists()

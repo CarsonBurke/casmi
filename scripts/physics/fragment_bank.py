@@ -14,12 +14,6 @@ import polars as pl
 from casmi import usage
 from casmi.receipt import file_digest
 
-RECORD_COLUMNS = (
-    ("formulas", "formula_off"), ("formula_mass", "formula_off"), ("atom_feat", "atom_off"),
-    ("bonds", "bond_off"), ("bond_feat", "bond_off"), ("frag_lo", "frag_off"), ("frag_hi", "frag_off"),
-    ("frag_formula", "frag_off"), ("frag_cuts", "frag_off"), ("frag_cut_bonds", "frag_off"),
-)
-
 
 def bind_views(roster):
     """Exact physical graph/scan requests in sorted graph order, plus each pair's view references."""
@@ -75,7 +69,6 @@ def extend_peak_basis(before, after):
 
 
 def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None, all_stored_peaks=False):
-    from casmi.cache import random_access, read_ahead
     from casmi.e2s.explain import scan_peaks
     from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
     from casmi.e2s.fragment_overflow import ExactFragmentStore
@@ -101,8 +94,6 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None,
         receipt["overflow_generation"], receipt["overflow_rows"]
     ) != (store.overflow.generation(), len(store.extra)):
         raise ValueError("Rebind the roster to the current depth-three extension")
-    for key, _ in RECORD_COLUMNS:
-        random_access(store._mapped[key])
     requests, pair_off, pair_view = bind_views(roster)
     scans, view_scan = np.unique(requests["spectrum_row"].to_numpy(), return_inverse=True)
     path = CORPUS / "spectra_store"
@@ -155,10 +146,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None,
         f_base = 0
         for g, (a, b) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
             if g % 256 == 0:
-                draws = atom_row[bounds[g:min(g + 256, len(bounds) - 1)]]
-                for name, index in RECORD_COLUMNS:
-                    offsets = getattr(store, index)
-                    read_ahead(store._mapped[name], offsets[draws], offsets[draws + 1])
+                store.read_ahead(atom_row[bounds[g:min(g + 256, len(bounds) - 1)]])
             if not real[view_scan[a:b]].any():
                 continue
             graph = None

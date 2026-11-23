@@ -183,10 +183,9 @@ class Verifier:
     """The world's verifier over in-memory drawn graphs: one compiled read per atom bucket, kept across rounds."""
 
     def __init__(self, run: Path, eps: float, spectra_dir: Path):
-        from casmi.one.ftrain import cap_compile_pool, read_fn
+        from casmi.one.ftrain import read_fn
         from casmi.one.fworld import world_model
 
-        cap_compile_pool()
         self.device = torch.device("cuda")
         torch.set_float32_matmul_precision("high")
         self.model, self.saved = world_model(run, self.device, eps)
