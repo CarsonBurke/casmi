@@ -212,7 +212,9 @@ def swap(root: Path, out: Path, workers: int, log=print) -> dict:
             raise SystemExit("the store's generation moved since verify: its rows are not the verified ones")
         n0, n = done["rows"][1], len(cache)
         hpath = root / "hydrogens.bin.partial"
-        if not hpath.is_file() or hpath.stat().st_size != done["hydrogens_bytes"]:
+        atoms = int(cache.columns()["atom_off"][n0])  # one byte per atom of the verified rows
+        sizes = {hpath.stat().st_size if hpath.is_file() else None, done.get("hydrogens_bytes", atoms)}
+        if sizes != {atoms}:
             raise SystemExit(f"{hpath} is not the file verify wrote: verify again")
         _hydrogens(root, hpath, (n0, n))
         tally, bad = verify_rows(root, hpath, n0, n, workers, log)
