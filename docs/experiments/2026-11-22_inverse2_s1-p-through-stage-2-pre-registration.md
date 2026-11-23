@@ -75,3 +75,22 @@ the serving cost go to kaggle. If it fails, S1-P stays a research result and v7'
 
 **Not in this read:** stage 1 and ranker_g also read the inverse (kaggle's first ask). Their refit is bench's W1 chain
 (`scripts/bench/refit_*`), a separate and larger job. Stage 2 is the cheap test of whether the columns are worth that.
+
+## Amendment (before any read): the stage-1 refit, registered with the full chain started
+
+The lead asked for the full chain in parallel, so the stage-1 refits run now, ahead of their own stage-2 read. Both are
+casmi.rank with S1-P's guided-pool scores in place of inv_v3_frag. Every other input and argument is v7's chain
+(data/tmp/guided/chain.sh RANKARGS): [A] on the unguided pool, [F] on the guided one. Script:
+data/tmp/inverse2_20261121/s1refit/refit.sh. Its read is casmi.studies.validation against v7's own stage-1 rankings
+(data/eval_v2{,g}/ranked_v3_frag_hn_nosid.parquet).
+
+Predictions, S1-P's refit minus v3_frag's, out of fold. The standalone read (np +.083 RR@25, e180 -.008, pub -.012)
+is diluted by the priors and analogs that carry stage 1:
+- headline (validation's rank_score diff): +.005 [-.010, +.020];
+- np C2 mrr: +.02 [-.01, +.05];
+- e180 C2 mrr: -.005 [-.020, +.010];
+- pub C2 mrr: -.005 [-.015, +.005].
+
+A refit noise floor of about .02 applies to every cell (bench), so only a cell beyond it counts. The shortlist and
+stage-2 rebuild on [F]'s ranking (the chain_sf precedent) goes ahead only if np C2 mrr is at or above +.01 and e180 C2
+is at or above -.015. CPU hours for each step are measured (/usr/bin/time) and recorded with the read.
