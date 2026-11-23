@@ -183,3 +183,17 @@ def test_a_cache_adds_rows_of_an_offsets_group_and_skips_those_held(tmp_path):
     rows = dict(store.found(pl.Series(["a", "b", "c", "d"])).iter_rows())
     got = {k: cols["v"][cols["off"][r]:cols["off"][r + 1]].tolist() for k, r in rows.items()}
     assert got == {"a": [1], "b": [2, 3], "c": [], "d": [4, 5, 6]}
+
+
+def test_a_truth_is_matched_by_metric_key_whatever_its_stereo_or_tautomer():
+    """A structure is the truth by metric key, never by SMILES: a product written without stereo (as a graph search
+    writes every product) is a stereo truth, its enantiomer is the truth, a tautomer is the truth."""
+    from casmi.chem import TruthMatch
+
+    stereo = TruthMatch("C[C@H](N)C(=O)O")
+    assert stereo("CC(N)C(=O)O") and stereo("C[C@@H](N)C(=O)O") and stereo("OC(=O)[C@@H](C)N")
+    assert not stereo("NCCC(=O)O") and not stereo(None) and not stereo("not a smiles")
+    assert stereo.drawings[0] == "CC(N)C(=O)O"  # stereo removed, the truth first
+    pyridone = TruthMatch("Oc1ccccn1")
+    assert pyridone("O=c1cccc[nH]1") and {"Oc1ccccn1", "O=c1cccc[nH]1"} <= set(pyridone.drawings)
+    assert not TruthMatch("not a smiles")("not a smiles") and TruthMatch("").drawings == []

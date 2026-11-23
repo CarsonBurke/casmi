@@ -104,3 +104,20 @@ def test_expand_matches_the_reference_switches(smiles):
         assert ok
         assert h == wl_hash(g.element, hh, b)
         assert s == fp_tanimoto(fingerprint(g.element, hh, b), target[0])
+
+
+def test_a_stereo_truth_is_a_candidate_of_its_stereo_free_graph_and_its_tautomers():
+    """The graph search's prefilter: a product's hash is the truth's where it is the truth drawn without stereo or
+    as one of its tautomers (`truth_hashes`), and the metric key then confirms it."""
+    from casmi.chem import TruthMatch
+    from casmi.generate.switch import truth_hashes
+
+    def h(smiles):
+        g = from_smiles(smiles)
+        return wl_hash(g.element, g.hs, g.bonds)
+
+    match = TruthMatch("C[C@H](O)C(=O)c1ccccn1")
+    th = truth_hashes(match)
+    assert h("CC(O)C(=O)c1ccccn1") in th and match(to_smiles(from_smiles("CC(O)C(=O)c1ccccn1")))
+    assert h("CC(O)=C(O)c1ccccn1") in th and match("CC(O)=C(O)c1ccccn1")  # the enol: a tautomer
+    assert h("OCCC(=O)c1ccccn1") not in th

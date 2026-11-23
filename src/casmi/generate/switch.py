@@ -24,7 +24,7 @@ import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.chem import ELEMENT_INDEX, ELEMENTS, TruthMatch
 
 H = -1  # the partner index of a hydrogen unit
 MAX_ORDER = 3
@@ -303,6 +303,13 @@ def wl_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rounds: int 
 
 
 FP_WORDS = 32  # 2048 bits
+
+
+def truth_hashes(match: TruthMatch) -> np.ndarray:
+    """`wl_hash` of each of a truth's drawings (`TruthMatch.drawings`) in the grammar: a product is a candidate for
+    the truth only where its hash is one of these, and is the truth where `match` confirms it (sorted, distinct)."""
+    gs = [g for g in map(from_smiles, match.drawings) if g is not None]
+    return np.unique(np.array([wl_hash(g.element, g.hs, g.bonds) for g in gs], np.uint64))
 
 
 @njit(cache=True)
