@@ -229,3 +229,24 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Both faults exit 0 with every row answered and the marker dropping the raising stage's share: p = .85.
   - ood anon peak 9–12 GiB (16: 8.2, 24: 8.9). Cap 14G.
   - Wall 60–90 min in all.
+
+### 2026-11-23 · stress chain cut to ood's edge cases (23787, replaces 23770) · registered before the run
+
+- **Why:** under the lead's 30-minute rule, 23770 would have run for about an hour: ood's 99 molecules, then two
+  fault runs.
+  - ood's 99 molecules alone would take 2,500–4,000 s, scaling from 16 molecules (860–1,070 s) and the risky cut's 24
+    (1,448 s).
+  - The fault runs check the kernel's fallbacks. Their unit tests cover these (test_kaggle_overlay_s2o, the fault
+    parametrisations), and the fallback code is unchanged since safe v7.
+- **The cut:** `data/tmp/kaggle_stress/ood-cases`, 37 molecules and 80 spectra, with 38 sample rows.
+  - It holds every injected case of `cases.json` and one molecule of each of the three adducts unseen in the
+    visible set.
+  - It is a commit run without a receipt (`NO_RECEIPT=1`), and any fallback fails it. It is not the pinned ood set,
+    so it writes no stress receipt.
+- **Bundle and job:** the next candidate (fast-safe, safe-nr, torch-site); MEM 12G, time limit 40 min.
+- **Predictions:**
+  - passes with no fallback: p = .75;
+  - 1,200–1,900 s;
+  - anon peak 8–9.5 GiB.
+  - A fallback, if one comes, is most likely on a null or huge precursor mass, or an out-of-vocabulary adduct, at
+    stage 2 or the writer.
