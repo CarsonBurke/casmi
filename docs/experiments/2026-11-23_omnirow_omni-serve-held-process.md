@@ -182,3 +182,38 @@ then map on call 1. Predictions:
 6. Peak anon is at most 9 GB: about 4 GB of server plus the 3.7 GB table, shared with the forked workers. The
    previous call's table is released before the next fill.
 7. The GPU test `family_reads_as_the_fitted_read` passes with its release check: a released reader pins no table.
+
+## 2026-11-23: the paired A/B read (mlq 24130, A/A control 24155)
+
+The GPU test `family_reads_as_the_fitted_read` passes, with its release check. The run used one held server, 2
+workers, and the fitted family. The warm-up call (12k rows) compiled for 65 s.
+
+| leg | call | table | count | read (loader wait) | graphs | total |
+|---|---|---|---|---|---|---|
+| A map (first) | 0 | - | 34.4 | 29.9 (28.1) | 23.9 (one fx miss) | 90.4 |
+| B table | 0 | 10.7 | 6.2 | 8.3 (0.0) | 0.3 | 27.4 |
+| B table (first) | 1 | 45.1 | 11.3 | 13.4 (0.25) | 0.1 | 71.6 |
+| A map | 1 | - | 113.1 | 144.6 (135.2) | 2.6 | 262.3 |
+
+Seconds. Peak anon 9.1 GB under the 12G cap (the A/A, call 0 alone, peaked at 5.3).
+
+**Against the predictions.**
+1. Fails as stated, and no effect of the table is in it. Channels differ by up to 1.1e-4 (call 0) and 1.9e-4
+   (call 1) in score and r_cell, 4.6e-5 and 5.3e-5 in ll, and about 1e-6 in the per-spectrum terms. The A/A control
+   (table both legs, call 0) differs by 1.05e-4 in score and 4.6e-5 in ll: the fp16 read is not deterministic from
+   run to run, and the table moves it by no more than that. The records themselves are byte-equal (24093).
+2. Holds. The table leg's count + read are 23% of the map leg's on call 0, where the map leg read a warm cache, and
+   10% on call 1, where the order favoured the map leg.
+3. Table legs hold (27-72 s; call 0 below the range). Map legs fail low: 90-262 s against 400-550. Both of the map
+   leg's passes waited on its loader for most of their time, but the host was quieter than in 23725 and call 0's
+   extents were warm.
+4. Holds: 10.7 s (call 0, warmed by its map leg) and 45.1 s (call 1, cold, first).
+5. Holds: loader wait 0.0004 of 8.3 s and 0.25 of 13.4 s of read.
+6. Fails narrowly: 9.1 GB against 9. The cap held, with reclaim at MemoryHigh.
+7. Holds.
+
+**Per call against the new floor.** On this full store, the floor of a held 200k-row call is a cold fill (18-45 s)
+plus about 15-25 s of GPU count and read. The table legs ran 27 s (warm) and 72 s (cold), at the floor. The rest of
+a cold call is the fill, which is bound by the store's extent layout: about 13x read amplification, one record in
+130 rows. Below this floor are a computed or hybrid store (maint's bench) and wider read concurrency (the 4-thread
+rule).
