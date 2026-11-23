@@ -25,7 +25,8 @@ against their splits:
 - omni kin2, m1 and their init (kin2 ema_16400) train under series-guard-v2: the truths, their corpus neighbours at
   Tanimoto ≥ .70 and their scaffolds are held out.
 - Caveat for the inverse: 1,001 of the 2,000 answers were trained as decoy negatives in f844f216 (514 hard, 107
-  foreign; inverse5's check). The inverse read is split by that flag.
+  foreign; inverse5's check). The inverse read is split by that flag. (Withdrawn 2026-11-22: these rows are not trained;
+  see the correction at the end.)
 
 So gen's 2–3 nats (z_np) and these numbers are on different panels. A like-for-like comparison needs a writer read
 on np-series.
@@ -219,7 +220,8 @@ m1+inv against m1 is the same within .02.
 **Agreement on rank 1, db, at nearest rival ≥ .8 (96 queries):** both .10, kin2 only .125, inv only .07, neither .70.
 At < .4, both reach .56 and neither .23.
 
-**f844f216's trained negatives.** 349 of the 500 truths were trained as one of its decoy, hard or foreign negatives.
+**f844f216's trained negatives** (withdrawn 2026-11-22: the flag doesn't mark trained negatives; see the correction at the
+end). 349 of the 500 truths were trained as one of its decoy, hard or foreign negatives.
 On them, db / inv reads 2.66 nats against 5.75 on the other 151. That split is formula size, not the inverse:
 - the flagged truths sit in larger formulas (mean stratum 2.5 against 0.9), with far smaller catalogues (median 61
   rivals against 1,482);
@@ -264,3 +266,28 @@ so every read split differently: pass 1 gave 2.65 and pass 2 gave 2.62 on the sa
 0, strata and qids sorted) gives **2.66** for db / kin2 (T = 0.92 and 1.00 on the two folds). Quote 2.66, not 2.62
 or 2.65. The spread between draws, about 0.04 nat, is the fold noise on this figure. Other softmax figures in this
 record carry the same noise, so read paired differences below about 0.05 nat as unresolved.
+
+## 2026-11-22: correction, the inverse's "trained negatives" were never trained (omnirow)
+
+gen-65 found this, and I checked it before writing it here. The caveat "1,001 of the 2,000 answers were trained as
+decoy negatives in f844f216" counted rows not set in f844's negative-mask files
+(`data/tmp/inverse2_20261121/npseries_nn/nearest_trained.json`). The training sampler applies a second filter
+before those masks.
+- `casmi.inverse.train`: `self.ok[source] = usable & ~np.isin(hashes[source], hashes[OWNER][held_out])` for the
+  decoy, hard and foreign tables (main `src/casmi/inverse/train.py:368`; the bench runtime snapshot
+  `data/tmp/bench_20261120/refit/inverse-prepared/runtime/src/casmi/inverse/train.py:352`).
+- `held_out` is `train_excluded_mols` (line 1005 there), and all 2,000 np-series truths are in it (this record,
+  above). So every decoy row carrying a panel truth's key is excluded from sampling.
+- f844's `config.json` has hard = 0 and foreign = 0, so those tables aren't sampled as pairwise negatives at all
+  (the same hash filter covers them anyway).
+- gen's recount with the filter (`data/tmp/gen_20261122/npclean/`) gives 0 trainable rows for decoys, hard and
+  foreign. That f844 ran this sampler is inferred: its config binds the negative-exclusion manifest that this code
+  path reads. I didn't rerun its training.
+
+**What changes.**
+- The "trained negatives" flag marks truths that have a row in a decoy table, not truths that were trained as
+  negatives. The 349/151 split read above (2.66 against 5.75 nats) is formula size, as that paragraph already found.
+- The conclusion "being trained as a negative did not measurably hurt the inverse" is withdrawn as moot: no truth was
+  so trained. With this, np-series is clean for f844 on both counts: no truth is a trained positive or a trained
+  negative.
+- No other number in this record changes.
