@@ -5,7 +5,7 @@ later stage to find; each read batch gathers its records from the cache itself (
 copy of them is written.
 
     python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
-        --work DIR --out C.parquet [--precision fp16] [--workers 4] [--shapes FAMILY.json]
+        --work DIR --out C.parquet [--precision fp16] [--workers 2] [--shapes FAMILY.json]
 
 The CLI is one call of `OmniServer`, the path held in a process (gen's beam holds one and calls it a round): the
 network on the GPU, its graphs compiled and captured once, its tables read in one shape family
@@ -82,16 +82,24 @@ def checked(t: pl.DataFrame, q: pl.DataFrame, spectra, names: tuple = ("the tabl
     return t, readable_queries(q, spectra, t.schema["qid"])
 
 
+# The host's rule (2026-11-23): no omni serve with more than 2 workers. Every worker maps the molecule store and
+# featurises on its own; a serve's declared memory covers all of them.
+MAX_WORKERS = 2
+
+
 class OmniServer:
     """omni's serve path held in one process: the network on the GPU, its read graphs compiled and captured once and
     kept, and its shape family (`casmi.omni.shapes`), so each `score` after the first pays its tables' pack, count
     and read and no compile, as long as the family holds them (a table that it does not hold grows it, compiling
     the shapes it changed alone). What gen's beam calls once a round and the CLI (`serve`) once. `shapes`: the
     family file (default the cache's for the network's read config); `workers`: the processes featurising records
-    and collating batches."""
+    and collating batches, at most `MAX_WORKERS`."""
 
     def __init__(self, ckpt: Path, store: Path, amp: torch.dtype = torch.float16, shapes: Path | None = None,
-                 workers: int = 4, device: torch.device | None = None, log=None):
+                 workers: int = 2, device: torch.device | None = None, log=None):
+        if not 1 <= workers <= MAX_WORKERS:
+            raise ValueError(f"omni serve runs 1 to {MAX_WORKERS} workers, not {workers}: each maps the molecule "
+                             "store and featurises on its own (gen's 6 took 18.8 GiB across 7 processes)")
         from casmi.omni import shapes as oshapes
         from casmi.omni import train as otrain
         from casmi.spectra import SpectrumStore
@@ -229,7 +237,7 @@ def main() -> None:
     ap.add_argument("--work", type=Path, required=True, help="a directory for the call's edge count")
     ap.add_argument("--out", type=Path, required=True, help="the channels parquet")
     ap.add_argument("--precision", choices=tuple(ev.PRECISIONS), default="fp16")
-    ap.add_argument("--workers", type=int, default=4, help="processes featurising the records")
+    ap.add_argument("--workers", type=int, default=2, help=f"processes featurising the records (at most {MAX_WORKERS})")
     ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.omni.shapes`; default the cache's)")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}

@@ -3,7 +3,7 @@ edges.npz): the shared molecule cache's lookup, the records' copy into packed/, 
 the reader's shape fit; and, apart, featurisation from cold (a fresh molecule cache) at several worker counts.
 
     python scripts/omni/serve_profile.py --src data/tmp/verifier_20261122/np500/table --queries 60 \
-        --work data/tmp/omnirow_20261123/serveprof [--cold 2000 --workers 1,8,16]
+        --work data/tmp/omnirow_20261123/serveprof [--cold 2000 --workers 1,2,4]
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def main() -> None:
     ap.add_argument("--queries", type=int, default=60)
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--cold", type=int, default=0)
-    ap.add_argument("--workers", default="1,8,16")
+    ap.add_argument("--workers", default="1,2,4")  # no pool above 4 (host rule)
     a = ap.parse_args()
 
     from casmi.e2s.kgroups import records
