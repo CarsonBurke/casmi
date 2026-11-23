@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
+from casmi import molstore
 from casmi.cache import CSRCache
 from casmi.e2s.kpack import GROUP_OF, append_store, gather_into, layout_of, pack_store
 from casmi.forward.score import candidate_store
@@ -284,12 +285,12 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     want_rows = [len(GRAPH_SMILES) + 2, *[GRAPH_SMILES.index(smiles[i]) for i in (0, 5, 5)], len(GRAPH_SMILES),
                  *[GRAPH_SMILES.index(s) for s in smiles]]
     pack_store([(ref, i) for i in want_rows], tmp_path / "want")
-    for workers in (1, 2):
-        pack_store([(store, i) for i in order], tmp_path / f"pack{workers}", chunk=3, workers=workers)
-        _same_files(tmp_path / "want", tmp_path / f"pack{workers}")
+    for threads in (1, 3):
+        pack_store([(store, i) for i in order], tmp_path / f"pack{threads}", chunk=3, threads=threads)
+        _same_files(tmp_path / "want", tmp_path / f"pack{threads}")
     pack_store([(store, i) for i in order[:2]], tmp_path / "grown")
     tally = []
-    append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, workers=2, log=tally.append)
+    append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, log=tally.append)
     assert tally[0]["records"] == len(order) - 2 and tally[0]["bytes"] > 0
     _same_files(tmp_path / "want", tmp_path / "grown")
 
@@ -297,13 +298,183 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
                                                                          mmap_mode="r").shape[1:]),
                           np.load(tmp_path / "want" / f"{name}.npy", mmap_mode="r").dtype) for name in GROUP_OF}
-    gather_into(store, order, out, offs)
-    for name in GROUP_OF:
-        want = np.load(tmp_path / "want" / f"{name}.npy")
-        assert out[name][: len(want)].tobytes() == want.tobytes(), name
-        assert not out[name][len(want):].any()  # nothing past the layout
+    for threads in (1, 3):
+        for x in out.values():
+            x[:] = 0
+        gather_into(store, order, out, offs, threads=threads)
+        for name in GROUP_OF:
+            want = np.load(tmp_path / "want" / f"{name}.npy")
+            assert out[name][: len(want)].tobytes() == want.tobytes(), (threads, name)
+            assert not out[name][len(want):].any()  # nothing past the layout
     with pytest.raises(ValueError, match="layout"):
         gather_into(store, order[::-1], out, offs)
+    for name in ("frag_lo", "atom_feat"):  # a short buffer is refused, not written past
+        short = out | {name: out[name][: int(offs[GROUP_OF[name]][-1]) - 5]}
+        with pytest.raises(ValueError, match="room"):
+            gather_into(store, order, short, offs)
+    with pytest.raises(ValueError, match="room"):
+        store.fill(order[:2], {n: x[:1] for n, x in out.items()}, {"frag_off": np.zeros(2, np.int64),
+                                                                  "formula_off": np.zeros(2, np.int64)})
+
+
+def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
+    """`read_ahead` computes a batch into the held records, which `record` serves; rows whose formula ranges are too
+    wide for the compiled key (all of them, with the key's limit at 1) are computed as `computed_record` does."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    rows = np.arange(len(smiles))
+    store.read_ahead(rows[::-1], threads=2)
+    for i in rows.tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    assert set(store._held) == set(rows.tolist()) and not store._pending
+    lengths = {g: getattr(store, g)[rows + 1] - getattr(store, g)[rows] for g in ("frag_off", "formula_off")}
+    at = {g: np.r_[0, np.cumsum(n)[:-1]] for g, n in lengths.items()}
+    want = molstore._computed_arrays(int(lengths["frag_off"].sum()), int(lengths["formula_off"].sum()))
+    store.fill(rows, want, at)
+    wide = {name: np.zeros_like(x) for name, x in want.items()}
+    store._fill(rows, wide, at["frag_off"], at["formula_off"], radix=1)
+    for name in COMPUTED:
+        assert wide[name].tobytes() == want[name].tobytes(), name
+
+
+def test_read_ahead_holds_copies_and_a_failed_batch_fails_only_its_bad_row(compacted, ref, monkeypatch):
+    """A held record owns its arrays (a view would keep its batch alive past eviction, unaccounted). A batch that
+    fails leaves its rows to be computed alone when read: each good one is served, the bad one raises its own
+    error."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    rows = np.arange(len(smiles))
+    store.read_ahead(rows, threads=1)
+    for i in rows[1:].tolist():  # row 0 computed by `read_ahead` itself: its graph columns are the map's
+        rec = store.record(i)
+        assert all(x.base is None for x in vars(rec).values() if isinstance(x, np.ndarray)), i
+    assert store._held_bytes == sum(molstore._record_bytes(r) for r in store._held.values())
+
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    store.record(0)  # loaded and checked: the batch below is the read-ahead thread's
+    bad, compute = int(rows[-1]), MolStore._fill
+
+    def failing(self, rows_, out, fa, ua, radix=molstore._RADIX):
+        if bad in rows_.tolist():
+            raise ValueError(f"row {bad} is bad")
+        return compute(self, rows_, out, fa, ua, radix)
+
+    monkeypatch.setattr(MolStore, "_fill", failing)
+    store.read_ahead(rows[1:], threads=1)
+    for i in rows[1:-1].tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    with pytest.raises(ValueError, match=f"row {bad} is bad"):
+        store.record(bad)
+    assert not store._pending
+
+
+def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded_before(compacted, ref, monkeypatch):
+    """A loader's worker shares the grant (one thread each), and the first `read_ahead` computes a record before any
+    thread does: a fork while the thread runs finds numba's compiler lock free."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    seen = []
+    hold = MolStore._hold
+    monkeypatch.setattr(MolStore, "_hold", lambda self, rows, threads: (seen.append(threads), hold(self, rows, threads))[1])
+    store.read_ahead(np.arange(len(smiles)))
+    assert 0 in store._held  # computed here, first
+    pid = os.fork()
+    if pid == 0:  # the child: its own state, one thread
+        code = 1
+        try:
+            store.record(1)
+            store.read_ahead(np.arange(len(smiles))[::-1])
+            ok = _record(store, 2) == _record(ref, GRAPH_SMILES.index(smiles[2]))
+            code = 0 if ok and store._shared and seen[-1] == 1 else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0 and not store._shared
+
+
+def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
+    """The read-ahead thread holds its store only while computing a batch: a store dropped is freed, held records
+    and all, and its thread ends."""
+    import gc
+    import threading
+    import weakref
+
+    root, smiles = compacted
+    refs, threads = [], []
+    for _ in range(3):
+        store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+        store.read_ahead(np.arange(len(smiles)), threads=1)
+        store.record(len(smiles) - 1)  # its batch done
+        refs.append(weakref.ref(store))
+        threads.append(next(t for t in threading.enumerate() if t.name == "molstore-ahead" and t.is_alive()
+                            and t not in threads))
+        del store
+    assert molstore._load_dispatchers.cache_info().currsize == 1  # before the first thread ran
+    gc.collect()
+    assert all(r() is None for r in refs)
+    for t in threads:
+        t.join(5)
+        assert not t.is_alive()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_read_ahead_thread_that_dies_fails_its_batches_and_is_started_again(compacted, ref, monkeypatch):
+    """A thread killed by a BaseException fails its batch and every queued one: their rows are computed alone when
+    read (no reader waits forever), released for the next `read_ahead`, which starts a thread again."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    store.record(0)
+    rows = np.arange(1, len(smiles))
+    hold, entered, release = MolStore._hold, __import__("threading").Event(), __import__("threading").Event()
+
+    def dying(self, rows_, threads):
+        entered.set()
+        release.wait(5)
+        raise SystemExit
+
+    monkeypatch.setattr(MolStore, "_hold", dying)
+    store.read_ahead(rows[:2], threads=1)
+    entered.wait(5)
+    store.read_ahead(rows[2:], threads=1)  # queued behind the dying batch
+    release.set()
+    for i in rows.tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    assert not store._pending and store._ahead is None
+    monkeypatch.setattr(MolStore, "_hold", hold)
+    store._held.clear()
+    store._held_bytes = 0
+    store.read_ahead(rows, threads=1)
+    store.record(int(rows[-1]))
+    assert set(rows.tolist()) <= set(store._held)
+
+
+def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, monkeypatch):
+    """Blocks read on `threads` threads, but no more computes run at once than the job's CPU grant."""
+    import threading
+    import time
+
+    from casmi.e2s import kpack
+
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    monkeypatch.setattr(kpack, "grant", lambda: 2)
+    records, lock, now, peak = MolStore.records, threading.Lock(), [0], [0]
+
+    def counted(self, *args, **kwargs):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        time.sleep(0.05)
+        try:
+            yield from records(self, *args, **kwargs)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(MolStore, "records", counted)
+    pack_store([(store, 0)], tmp_path / "grown")
+    append_store(tmp_path / "grown", store, np.arange(1, len(smiles)), block=1, threads=8)
+    assert 1 < peak[0] <= 2
 
 
 def _same_files(want: Path, got: Path) -> None:

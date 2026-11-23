@@ -3,7 +3,7 @@ date: 2026-11-22
 line: kaggle
 arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
 status: running
-result: v7 (e-m1:mk@300) pushed and passed every local gate (tier b 10.5 min, rank parity bit-equal); not yet scored (forecast .518 [.503,.535]; best public score so far .510); inverse-only token dev read B-A boardw +.128 [+.108,+.149]; probes B (inverse+omni qtof) and C (omni npft ema_1500) staged
+result: v7 (58747217) and probe B (58756070) failed the hidden scoring rerun on the writer's Dynamo recompile limit (reproduced, 23557); fixed by a process-wide recompile sum plus reader reuse (risky cut 24/24, base receipt 905d5c2f); safe v7 and safe v7-nopop pushed with stress waived (lead); best public score .510
 topics: release, kaggle-serving, board-probes, domain-token, speed
 parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
 ---
@@ -521,3 +521,416 @@ The checks instead, with their tolerances fixed now:
     configs differ in data and schedule only: npft arms, the `boost_r8` weights, cosine, and init from kin2's
     ema_2822, i.e. a 1,500-step fine-tune of kin2.
   - Lead's prediction, adopted: C − v7 = +.006 [−.002, +.012].
+
+### 2026-11-22 · v7 submitted (58747217); probes B and C pushed
+
+- **v7's commit run:** COMPLETE at 16:45. The submission was written at 13,937 s and the run ended at 14,075 s
+  (3.91 h), against a prediction of 3.9 h [3.4, 4.6] and the 5.6 h gate. It has 400 rows, all answered, with the
+  sample's columns.
+  - The T4 serving qualification after the submission failed on its hardware check ("select exactly one SM75 GPU
+    with CUDA_VISIBLE_DEVICES"). It runs after the submission is written and doesn't touch it. It is a defect in
+    the qualification runner's GPU selection on Kaggle's image, not yet looked into.
+  - Writer stage at 400 queries: 488 s to write.
+  - Log: `data/tmp/kaggle_20261122/v7_out/casmi-w1-writer.log`, for step 6's stage-2 profile.
+- **Submitted 16:46 as 58747217** with the forecast .518 [.503, .535] and the stage-1 frame caveat. The best public
+  score so far is .510; .518 is a forecast that nothing has yet scored. Predictions on record: the lead's .51–.53,
+  mine .52 [.50, .54].
+- **Probes, staged from v7's own tree** (branch `kaggle-v7-probes`, 512c8cd6: 0db699d6 with the frozen-W1 updates
+  from 90826586, as v7's overlay holds them, plus omni_store and the checkpoint override). Each staged overlay differs
+  from v7's (`casmi-overlay-s2o-nbl-mk-em1`) only as listed:
+  - B, `casmi-overlay-s2o-nbl-mk-em1-dom`: submit.py (omni_store, inert without its env), plus the
+    `casmi-token-qtof-full` marker. Kernel `casmi-arm-tok-qtof-full` v1. B is a measurement of which population the
+    board resembles, not a fix: the timstof token is the settled e180 shortcut.
+  - C, `casmi-overlay-s2o-nbl-mk-em1-npft`: the same submit.py, plus ema_1500.pt and omni.json in place of
+    ema_2822.pt. Kernel `casmi-arm-omni-npft` v1.
+  - The kernel file differs from v7's only in `token_env` (checked against `kaggle kernels pull` of v7).
+- **The fast overlay's step-2 e2e (23098)** matched v7's e2e on 9 of 16 submissions, not 16. In its stage-2 dump,
+  the GPU-only channels (forward, omni) differ on about 95% of rows. Step 2 doesn't touch them, so the e2e isn't
+  bit-reproducible run to run on this GPU. Stage-2 forest parity inside the run passed bit-equal (e2e_rank_parity).
+  The control is 23176: v7's own overlay, rerun.
+- **Quota:** v7 3.9 h, then B and C at about 3.9 h each, so about 11.7 T4-h this week. That is over the 8 h asked
+  before the fast path lands, though B and C were approved after that limit.
+
+### 2026-11-22 · the T4 qualification's two-GPU failure, fixed for the fast path
+
+- **Cause, inferred:** Kaggle's "T4" session for v7 held two T4s, so `torch.cuda.device_count()` was 2. Each arm's
+  `hardware()` then refused to run ("select exactly one SM75 GPU with CUDA_VISIBLE_DEVICES"). The device count
+  itself wasn't logged; v7's stage logs show one 14.6 GiB card in use.
+- **Fix:** `kaggle-qualfix` 5f5b9d81, in `scripts/serving_parity/t4_qualification.py`. With CUDA_VISIBLE_DEVICES
+  unset, every arm runs on device 0. `hardware()` still checks that the card is an SM75 T4, and the receipt
+  records the selection.
+- **Where it ships:** the fast path's restaged qualification dataset (`build_assets.py --qualification ...
+  --runner 5f5b9d81`). B, C and v7's dataset keep the old runner.
+- **Checks:** the file parses. It was not run on SM75 hardware, since this host has no T4. The next Kaggle run is
+  the first test.
+
+### 2026-11-22 · probe C's fix (a), and the next probe, v7-nopop · registered before the fits and the e2e
+
+**C's fix (a).** npft's checkpoint config has `init=''` alongside `warm_lr_mult` and `init_omni`. Omni's serving
+tree (94d89b8e) and main both reject it. The fix is a copy (`data/tmp/kaggle_20261122/npft_ckpt/ema_1500.pt`,
+`patch.py`) with `config.init` set to `init_omni` (omni-kin2 ema_2822) and every other field asserted equal.
+C's overlay was restaged with it (23334).
+- **Parity (23343, `npft_parity/`):** 26,074 rows, 64 queries, fp16. Side A, 94d89b8e on the patched copy (what C
+  serves), against side B, npchem 55f0ba48 (the tree npft was trained and read with) on the original:
+  - not bit-equal: score max |Δ| .030 against a mean |score| of 4.2, ll .007, r_cell .029;
+  - r_list and prior are bit-equal;
+  - top-1 is the same on 64/64 queries;
+  - per-query Spearman: median .999997, minimum .99998;
+  - 9.5% of rows change rank.
+  Side C (npchem on the patched copy) can't run: npchem rejects `init` together with `init_omni`, by design.
+- **Noise floor (23347):** B rerun as B2, the same tree and checkpoint. Prediction: B2 differs from B by about as
+  much as A does (fp16 nondeterminism on this GPU, as in 23098). If B2 is bit-equal to B, A−B is a code difference
+  and C does not ship until it is explained.
+- **e2e (23344):** the cold 16-molecule e2e of the restaged C overlay. Its receipt gates the push.
+- **Slot (lead):** S1-P's stage-2 read is negative (inverse2, `2026-11-22_inverse2_s1-p-through-stage-2...`), so C
+  takes the slot once 23347 and 23344 pass. v7-nopop waits for the quota reset.
+
+**v7-nopop (lead casmi-ce).** v7 exactly, with its stage-2 booster set replaced by e-m1 refit without the popularity
+and catalogue features. Paired with v7, it prices what those features are worth on the board, where dev can't: dev's
+NP truths come from the same catalogues (np/C2 provenance-only AUC .909). The lead narrowed inverse2's cut-1 set
+(45 features) before any fit: dropping mass error and list shape would read their loss as popularity's.
+- **Dropped, 28 of 184** (`lab.py` DROPS "nopop", branch `kaggle-v7-noprov` 31ad5b37 on omni-full f209e198):
+  - log_pc_literature, log_pc_patents, log_pc_synonyms, log_pc_n_cids;
+  - log_coconut_organisms, log_lotus_organisms;
+  - in_pubchem, in_coconut, in_lotus;
+  - prior_gap, prior_pct, prior_fgap, prior_fmax_gap, prior_fmean;
+  - formula_literature (PubChem literature summed per formula), formula_np (catalogue members per formula);
+  - log_seed_organisms, log_seed_literature, log_guided_seed_literature, seed_np_likeness (the generation seed's
+    catalogue annotations);
+  - np_likeness, pathway_0..6: COCONUT's annotations, null for a non-member (`rank.NP_DB`), so they encode
+    membership. These four groups are my reading of "anything else derived from citation or catalogue counts".
+- **Kept from cut 1's 45:** ppm, abs_ppm, query_mass, n_cands, n_formulas, spec_n, formula_share, formula_isomers,
+  formula_library, in_library, generated, guided, guided_kind, edit_kind, n_routes, guided_routes, guided_sim. Some
+  of these still carry membership: generation seeds are members only, and 76% of member truths are generated against
+  4.5% of non-members (`rank.NP_DB`). The probe prices the popularity and catalogue features given that generation
+  still sees them, not catalogue information as a whole.
+- **Build:**
+  - release fit `lab.py fit e-m1-nopop-r300:mk --release` (23354), on the same release prep, recipe and 300 rounds
+    as v7's e-m1:mk@300;
+  - control 23352 (`e-m1-r300:mk --release` in the same tree) must reproduce v7's shipped fold boosters
+    (`data/models/ranker_s2o_nbl_mk_em1_r300`) tree for tree, so the pair differs only in the 28 features;
+  - a dev fit (23355) for the dev read against e-m1:mk@300;
+  - `ship @300 --release`, an overlay staged as v7's from v7's tree, then a local e2e plus rank parity and the
+    receipt before any push.
+- **Predictions** (nopop minus v7, e-m1:mk@300, +2q, family bootstrap). Cut 1's dev read was boardw −.146 and np/C2
+  .943 → .749, with list shape, mass error and generation dropped too. Generation and in_library still carry part of
+  membership here.
+  - Dev: boardw −.06 [−.11, −.02]; np/C2 −.05 [−.12, −.01]; pub/C2 −.04 [−.08, −.01]; e180/C2 −.01 [−.03, +.01].
+  - Control: tree-for-tree equal to v7's shipped boosters (p ≈ .9; `_e-m1-rerun300` matched e-m1@300 on every row).
+  - Board: −.04 [−.10, +.01]. On deliberate degradations the dev-to-board slope is ~.7 (model.md §0.2: all-13 .78,
+    with probes .68). The board's members-first evidence (NP members last .010; PubChem-only last −.058 against W1)
+    says catalogue information matters there. Generation still carrying membership shrinks the loss.
+- **Reading:**
+  - board delta at or above −.01: popularity and catalogue features are worth nothing on the board beyond what
+    generation carries, and dev's loss is a catalogue artefact;
+  - near −.04 × (dev delta / −.06): the board rewards them as dev does, at the usual slope;
+  - below −.10: the board leans on them harder than dev.
+
+### 2026-11-22 · C's parity noise floor (23347): mostly fp16 noise, plus a small zero-mean code-path term
+
+B2 is a rerun of side B (npchem 55f0ba48, the original ema_1500), with the same tree, inputs and fp16.
+
+| pair | bit-equal | score max \|Δ\| | score mean \|Δ\| | rows whose rank moves |
+|---|---|---|---|---|
+| B2 vs B (floor) | no | .025 | .0012 | 7.0% |
+| A vs B | no | .030 | .0017 | 9.5% |
+| A vs B2 | no | .032 | .0015 | 8.9% |
+
+- **Decomposition:** A − mean(B, B2) has mean −4e-5 and sd .0024. A pure fp16 draw predicts .0018. corr(A−B, A−B2)
+  is .67, where pure noise predicts .50.
+- **Reading:** a zero-mean extra term of about .0015 sd on top of the run-to-run noise. That fits the two trees'
+  fp16 kernels differing (94d89b8e against 55f0ba48). The weights are asserted equal, and the patch touches only
+  `config.init`. Top-1 is the same on 64/64.
+- **Verdict:** a pass. The prediction (pure noise) was nearly right: the noise dominates, but it isn't all of it.
+  C's dev read (enveda-s1 +.028 ± .016) was made on npchem's tree, and this term is two orders below it.
+
+### 2026-11-22 · probe B submitted (58756070)
+
+- **Run:** `casmi-arm-tok-qtof-full` v1 COMPLETE in 12,985 s (3.6 T4-h). The log shows both switches engaged:
+  inverse and omni read every query spectrum under the qtof token/domain. The writer stage took 1,537 s.
+- **Output:** 400 rows, none blank. Top-1 differs from v7's on 39 of 400 (`data/tmp/kaggle_20261122/B_out`).
+- **T4 qualification:** failed with the known two-GPU error. B carries the old runner; the fix ships with the fast
+  path. The submission stands.
+- **Submitted** as 58756070, framed as a measurement of which population the board resembles, not a fix.
+  Predictions on record: B − v7 +.006 [−.004, +.016] (lead), +.008 [−.008, +.022] (kaggle).
+
+### 2026-11-22 · v7-nopop's control (23352): v7's stage 2 reproduced tree for tree
+
+The control ran `lab.py fit e-m1-r300:mk --release` on kaggle-v7-noprov 31ad5b37 (253 s of training). On all 5
+folds, its 300 trees are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`, the boosters v7 shipped. That
+is 1,500 of 1,500 trees, as predicted (p ≈ .9). The tree and release prep that fit nopop are v7's, so the only
+difference between the pair is the 28 dropped features.
+
+### 2026-11-22 · v7-nopop's dev read (23369): boardw −.059, members lose and non-members gain
+
+The read: `lab.py read e-m1-nopop-r300:mk@300 --ref e-m1:mk@300 --e180`, on the dev fit 23355 (+2q, family
+bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
+
+| cell | e-m1:mk@300 | nopop − e-m1:mk | prediction |
+|---|---|---|---|
+| boardw | .7693 | **−.0585 [−.0856, −.0394]** | −.06 [−.11, −.02] (hit) |
+| board14w | .7627 | −.0528 [−.0763, −.0350] | |
+| np/C2 (113) | .9430 | −.0828 [−.1231, −.0454] | −.05 [−.12, −.01] (inside, below point) |
+| pub/C2 (779) | .7940 | −.0828 [−.1034, −.0641] | −.04 [−.08, −.01] (**missed**, below) |
+| e180/C2 (536) | .9029 | −.0266 [−.0374, −.0162] | −.01 [−.03, +.01] (inside, low edge) |
+| np/C1 (40) | .9875 | −.0833 [−.150, −.025] | |
+| pub/C1 (136) | .7546 | −.0167 [−.054, +.018] | |
+| np/C3 (97) | .7636 | −.0262 [−.069, +.017] | |
+| pub/C3 (585) | .4897 | +.0153 [+.0012, +.0300] | |
+| e180/C3 (464) | .1998 | +.0066 [+.0009, +.0132] | |
+| np·member (153) / np·non (97) | .9546 / .7636 | −.0829 / −.0262 | |
+| pub·member (902) / pub·non (598) | .7948 / .4862 | −.0739 / **+.0148 [+.0014, +.0286]** | |
+
+- **Reading:** the 28 features carry the member queries (np·member and pub·member about −.08 each without them). On
+  non-members they cost a little: pub·non and pub/C3 gain .015 when the features are dropped.
+- **Cut 1 comparison:** the narrower drop keeps 40% of cut 1's loss (−.059 against −.146). The other 60% was mass
+  error, list shape and generation, as the lead said, so cut 1 would have mispriced popularity.
+- **Board prediction (registered, unchanged):** −.04 [−.10, +.01], which is about .7 × the dev read.
+- **What the pair can tell:** the dev read nets about −.08 on members against +.015 on non-members, so the board
+  delta mostly reads the board's catalogue-member share among the truths stage 2 decides.
+  - Near 0 or positive: the board's truths are mostly non-members.
+  - Near −.06: the board's member share is like dev's.
+
+### 2026-11-22 · probe C pushed (casmi-arm-omni-npft2 v1); v7-nopop shipped
+
+- **C's e2e (23344):** passed, receipt ee5642bd: 16/16 answered, and omni read `ema_1500.pt` from the npft overlay.
+  Against v7's e2e, all 16 submissions differ and 2 top-1s differ. The local T4 qualification fails as expected
+  (this host has no SM75).
+- **Upload:** a new version of `casmi-overlay-s2o-nbl-mk-em1-npft`, the restaged copy (release manifest d27f86c9).
+- **The guard's first check refused C.** Kaggle said the version was ready but still served the previous manifest.
+  A minute later the download matched, and the check passed. The guard failed closed, as designed. Its message now
+  says to retry before restaging.
+- **Pushed** with `push_arm.sh omni-npft2`, a new slug because v1's kernel was deleted. The kernel file is the
+  receipt's, b63cce30. Prediction on record: C − v7 +.006 [−.002, +.012].
+- **v7-nopop ship (23370):** `lab.py ship e-m1-nopop-r300:mk@300 data/models/ranker_s2o_nbl_mk_em1nopop_r300
+  --release`: 156 features, OOF parity 0.0. Next: stage the overlay from v7's tree, then e2e and rank parity and
+  the receipt. The push waits for the quota reset (lead).
+
+### 2026-11-22 · v7-nopop staged and its e2e passed (23381, receipt 8b7fc8a7)
+
+- **Staged** `data/kaggle/casmi-overlay-s2o-nbl-mk-em1-nopop` (23380), from `kaggle-v7-nopop-stage` 41ba21ee. That is
+  v7-probes 512c8cd6 with v7's own submit.py (0db699d6, sha e41a4877), so the overlay carries no omni_store.
+  - Against v7's overlay it differs only in `ranker_s2/` (five folds and contract.json) and the manifests.
+  - v7's local copy also holds `data/models/omni/data/cache`, written by an earlier local run. It is not in v7's
+    release manifest, so it was never uploaded.
+- **Cold 16-molecule e2e plus rank parity:** passed.
+  - 16/16 answered; against v7's e2e, 15 submissions and 3 top-1s differ.
+  - Rank parity against main's `casmi.rank` with `data/models/ranker_s2o_nbl_mk_em1nopop_r300`: 8,000 rows, 16
+    queries, bit-equal, 0 rank moves. The run's `ranked.parquet` is in the same order.
+- **Next:** the dataset `casmi-overlay-s2o-nbl-mk-em1-nopop` is uploading. The push (`push_arm.sh nopop --overlay
+  casmi-overlay-s2o-nbl-mk-em1-nopop`) waits for the quota reset (lead).
+
+### 2026-11-23 · v7 failed on the scoring rerun; C cancelled; the rerun fail-safe and the stress suite · registered before the stress runs
+
+- **v7 (58747217) scored nothing.** Kaggle's error_description says: "Your notebook hit an unhandled error while
+  rerunning your code. Note that the hidden dataset can be larger/smaller/different than the public dataset".
+  - The commit run on the visible 400 passed.
+  - .510 (58583159) passed its rerun with the same frozen `test_set.py`, so the hidden set parses there. v7's fault
+    is in code v7 changed: S2o's stage 2 (forward, omni, analogs, rank), guided, or the slot_fill writer.
+  - The fail-loud guards in that code raise on data unlike dev's:
+    - omni: unscored rows over .05, or queries with nothing read over .10;
+    - the writer: under .5 of queries read;
+    - any subprocess failure.
+    The kernel had no fallback by design ("there is no fallback file").
+- **Probe C cancelled** (lead): `casmi-arm-omni-npft2` deleted after about 1.5 T4-h, since it would fail the same
+  way. B (58756070) is still pending, and probably shares the failure.
+- **Fix, three parts (8551af67, 0059ccc5):**
+  1. **Hardening** (`casmi_w1_writer.harden`). Before test_set, the test is put into the grammar the frozen
+     pipeline reads: missing optional columns added; rows with no id, an unparsable adduct or no precursor dropped;
+     peak lists made whole; spectrum ids made unique. The visible set passes through unchanged (same path).
+     On the stress set, v7's unchanged test_set crashes (`parse_adduct(None).charge`). Hardened, it converts:
+     94 molecules, 85 queries.
+  2. **Fail-safe.**
+     - Each ranking level writes its submission as it is made: prior, stage 1, guided, stage 2.
+     - Guided, stage 2 and the writer each fall back to the level before them.
+     - A pipeline that dies anyway leaves the last level written.
+     - The kernel checks and repairs the file against the sample.
+     - A scoring rerun exits 0 silently with the best ranking reached and drops nothing.
+     - A commit run with any fallback fails, so a release that falls back on the visible set cannot be submitted.
+     - Probe-only marker: the `casmi-fallback-marker.json` dataset drops 20/40/60/80% of molecules (by sha256 of
+       their id) when the first stage to raise is the writer, stage 2, guided or stage 1. Around a .5 release that
+       reads as about .40/.29/.19/.05, far apart against board noise.
+     - Events go to `CASMI_LEDGER`; `CASMI_FAULT` injects faults for the check.
+  3. **Stress suite** (`stress_sets.py`, `stress_e2e.sh`). The receipt now requires both pinned sets on the exact
+     bundle:
+     - `ood`: 100 molecules. The ten adducts (all the np pool holds of the three the visible set lacks), 35 edge
+       cases, and no optional columns.
+     - `big`: 1,200 molecules, 3x visible, in the visible adduct mix.
+     The sets regenerate byte for byte (sha 1819a6ac, ddb7d977), from competition-train np and e180 only, never NIST.
+  - 146 tests pass (writer, overlay, receipt, assets).
+- **Safe v7** = v7's bytes with `submit.py` and `w1.py` replaced (`derive_bundle.py`; v7's submit.py plus exactly the
+  fail-safe hunks): `casmi-overlay-s2o-nbl-mk-em1-safe`, `casmi-writer-c2-slotfill-safe`.
+- **Runs:**
+  - 23458: v7 unchanged on October's hidden-like rehearsal set (398 molecules, the ten adducts plus v6n's edge
+    cases), to reproduce the error.
+  - 23476: safe v7 on ood, then faults stage2, guided and kill-writer on the 16 cut as reruns with the marker.
+  - 23477: safe v7 on big.
+  - Bottleneck: CPU featurisation, pinned to Kaggle's 4 CPUs on purpose so peak RAM is Kaggle's. 16 CPUs would run
+    about 3x faster, but the RAM would not be Kaggle's.
+- **Predictions:**
+  - 23458 fails: p = .6. If it fails: an omni guard .35, the writer's read floor .2, a crash elsewhere in stage 2
+    or the writer .45.
+  - ood passes with no fallback: p = .5; the most likely fallback is stage 2's omni guard.
+  - All three faults pass and are marked: p = .85.
+  - big: peak anon RAM 14 GiB [10, 22]; VRAM at the 13 GiB cap; wall 10 h [7, 14]. P(over Kaggle's 29 GiB) = .1.
+
+### 2026-11-23 · safe v7's base e2e passed (23479, receipt 4d63567c); its ranking matches v7's within v7's own noise
+
+- 16-molecule e2e on `casmi-overlay-s2o-nbl-mk-em1-safe` + `casmi-writer-c2-slotfill-safe`.
+  - Wall 958 s, anon peak 8.2 GiB.
+  - Ledger: `reached` prior, stage1, guided and stage2; `fell_back` empty; 16/16 answered.
+  - Rank parity bit-equal (8,000 rows, 0 queries differ). Receipt 4d63567c.
+  - Note: the run's T4 qualification fails at once, as in every local e2e (the two-GPU check).
+- Against v7's e2e, on `ranked.parquet`, the stage-2 ranking before the writer:
+
+  | pair | rows | score max abs diff | rows that differ | same top 25 | same top 1 |
+  |---|---|---|---|---|---|
+  | v7 vs v7's control (23176) | 253,660/253,660 | .114 | .7% | 9/16 | 16/16 |
+  | v7 vs safe | 253,660/253,660 | .106 | .5% | 13/16 | 16/16 |
+  | v7 vs nopop (for scale) | 253,660/253,660 | 2.77 | 100% | 0/16 | 15/16 |
+
+  Safe sits inside v7's run-to-run noise: the fail-safe changes no ranking when nothing falls back.
+  The final answers agree less: identical 6/16 (control 10/16), top 1 16/16. That gap is the writer's GPU
+  nondeterminism on contested slots, on one control pair.
+- Derived the same way: `casmi-overlay-s2o-nbl-mk-em1-nopop-safe` (nopop's submit.py is byte-identical to v7's).
+  Its receipts are queued after safe v7's stress results.
+- `build_assets --fallback-marker SLUG` stages the probe-only marker dataset (68f05b39). It is staged at
+  `data/kaggle/casmi-fallback-marker`, not uploaded.
+
+### 2026-11-23 · v7's rerun failure reproduced: the writer's A′ read hits dynamo's recompile limit (23557)
+
+- **Method.** The lead cancelled 23458, the full v7 on the 398 hidden-like set, about 1 h in. In its place:
+  - 23557 ran the unchanged v7 kernel as a scoring rerun on a 24-molecule cut of the hidden-like set
+    (`data/tmp/kaggle_stress/hidden-risky`, 101 spectra): every molecule with one of the four adducts the visible set
+    lacks, plus the empty spectrum.
+  - It failed in 1,005 s (anon peak 7.1 GiB). Predicted: a failure at p = .7, most likely in omni's guard or the
+    writer.
+- **Ruled out:**
+  - test_set: it parses the whole hidden-like 398 (23458's first 40 s).
+  - omni's adduct-vocabulary check: the test store's vocabulary is fixed (22 names) and equals the network's.
+  - omni's guards on this cut: 3 of 11,000 rows unscored, every query read.
+- **The cause.**
+  - Where: the writer stage, slot_fill's A′ likelihoods (`aligned/serve.py:501` → `aligned/score.py:556`, the CUDA-graph step's
+    compiled `forward`, `score.py:147`).
+  - Each new `owner` length (320, then 176, …) is a new static shape. The ninth hit
+    `torch._dynamo.config.recompile_limit` (8), which raises `Unsupported` / `FailOnRecompileLimitHit`. That raised a
+    CalledProcessError out of `compile_cache.py`, then out of w1.py, and then out of the kernel: Kaggle's "unhandled
+    error".
+  - The visible 400 and the 16 cut have fewer distinct batch shapes than 8, so this never showed locally.
+    Hidden-like data has more spellings per query (10,419 on one query here) and more varied shapes.
+- **Consequence for the fix.**
+  - Safe v7's writer fallback catches this: v7 would score at its stage-2 ranking, not blank, but without the writer's gain.
+  - The root fix belongs in the writer's reader: shape classes padded to a fixed set (`owner` bucketed, as omnirow's
+    omni size classes), or `mark_dynamic` on that dimension, and in either case no raise on the limit.
+  - It also wants a stress case: a query with many spellings and a wide spread of `owner` lengths.
+  - Next session: fix, rerun the 24 cut (about 17 min), then the stress receipts.
+- B (58756070, the same writer) will probably fail the same way.
+
+### 2026-11-24 · the writer fix: recompile accounting and one reader per pass (541ea13b) · registered before its runs
+
+- **Diagnosis, corrected.** The A′ read's `owner` lengths are already fixed buckets: `BUCKETS` 56×512, 88×320,
+  MAX_LEN×176, padded by `_pack`.
+  - The fault is `cuda_graph.compiled(model, variants=3)`. It set Dynamo's limit to `max(limit, 3)` for each
+    instance.
+  - But the limit counts per code object, so it is shared by every `Scorer` instance.
+  - `serve.likelihoods` built a new `ListReader` for each pass (writer prior, A′ rows, A′ written, candidates), so it
+    was 3 buckets × several differing instances. The ninth raised.
+- **Fix** (`kaggle/writer/frozen/71db2af0-recompile.patch`, against the frozen writer source 71db2af0):
+  1. `compiled` adds each instance's variants to a per-class sum, and the limit covers the sum. This backports
+     omni-scale's X2 accounting.
+  2. `serve.reader_of` keeps one `ListReader` per (writer, prior), reused by every pass, so passes no longer compile
+     and capture again. v7's T4 profile had four cold writer compiles of 70–96 s.
+- **Test:** four differing instances × three buckets = 12 specialisations of one code object, under
+  fail_on_recompile_limit_hit.
+  - The unpatched 71db2af0 raises `FailOnRecompileLimitHit`; the patched one compiles all 12.
+  - A second test checks that one reader is built per (writer, prior) across repeated passes.
+- **Agreement:**
+  - inverse2's scorefast owns the shared bucketing helper in casmi and keeps the per-class sum. Its >8 test is
+    instances × buckets.
+  - The reader reuse in main's `aligned/serve` will come as a design from scorefast to agree.
+- **Bundle:** `casmi-writer-c2-slotfill-safe` re-derived from the staged writer, replacing `w1.py` (fail-safe) and
+  the patch's two files. The old copy is kept as a sibling backup.
+- **Runs and predictions:**
+  - 23613: safe v7 on the 24-molecule risky cut, as a strict commit run, where any fallback fails it.
+    - Passes, all four levels, no fallback: p = .85.
+    - Writer stage wall 20–40% shorter than its cold compiles would allow.
+    - Recompile limit ends at 3 × readers (≤ 12).
+  - 23614: base e2e (16) and rank parity, a new receipt. Passes: p = .9. Answers within v7's noise.
+  - 23615, after 23613: ood plus three faults. Passes: p = .75 (ood is the first run of the ten adducts with no
+    optional columns on the fixed writer).
+  - 23616, after 23615: big, 3x.
+    - Bottleneck: CPU featurisation at 4 pinned CPUs, about 10 h [7, 14]. The pinning makes peak RAM Kaggle's.
+    - Peak anon 14 GiB [10, 22]; P(over 29 GiB) = .1.
+
+### 2026-11-24 · the fixed writer passes the risky cut (23613); the patch moved to the process-wide sum (5adaff67); big replaced by two shorter runs
+
+- **23613** ran safe v7 with the per-class-sum patch on the 24-molecule risky cut, as a strict commit run. It
+  **passed**:
+  - 24/24 answered; reached prior, stage1, guided and stage2; `fell_back` empty; exit 0.
+  - 1,448 s; anon peak 8.9 GiB.
+  - The unchanged v7 died here (23557) on the A′ read's ninth specialisation. This was predicted at p = .85.
+  - Reader reuse shows: the reused passes read in 0.44 s (writer, written structures) and 0.08 s (A′ written) of GPU,
+    against 48–63 s for each first, compiling pass.
+  - The four tracebacks in the log are the local T4 qualification, which always fails here.
+- **The patch changed** after omni-scale's red-team. A frame shared by several compiled classes (a Writer method
+  behind a graph break) collects every class's specialisations, so a per-class sum can still raise.
+  - Reproduced on the frozen tree: two classes each declaring 6, sharing a helper frame, raise at 8.
+  - The limit is now the sum of every declaration in the process. A new test covers the shared frame: unpatched and
+    per-class raise, the global sum passes.
+  - The limit only grows, so 23613's answers are the same under either sum.
+  - The writer bundle was re-derived with it (byte-checked against the patch) before any receipt.
+- **Make-fast finding:** the writer stage took 1,238 s of this run's 1,448 s for 24 queries. The reads account for
+  about 400 s (f0 211, writer prior 66, A′ rows 52, writer 54, written 27). The rest is CPU (spelling,
+  slot_fill distinct 14 s, …): it goes into the kernel profile.
+- **big (10 h) replaced**, at the lead's request, by:
+  - the writer stage alone on all 1,200 big queries, with prior-ranked top-500 shortlists from a test-only overlay
+    copy in prior mode (catalogue rows only, no generated products), measuring the crash class at 3x;
+  - a stratified 150 from big (all adducts, all 15 highest-mass molecules, the 12-spectrum max, the 1-spectrum min),
+    for a fit of peak RAM against size with the 16, 24 and 100 runs.
+  - The user asked for heavy runs to be serialised, so they run as one mlq chain: 23642 base → 23643 ood → 23644 big
+    writer-only → 23645 big150.
+  - Predictions: base passes p = .9; ood p = .75; big writer-only passes p = .85, writer peak RAM under 12 GiB;
+    big150 passes p = .8. The peak-RAM fit is linear within ±15%, extrapolating to under 16 GiB at 1,200.
+
+### 2026-11-23 · base receipt on the final writer bundle (23642, receipt 905d5c2f); the receipt's compile notes
+
+- **23642:** 16-molecule e2e on safe v7 with the process-wide-sum writer bundle.
+  - 1,065 s; anon peak 8.2 GiB.
+  - 16/16 answered; all four levels reached; no fallback.
+  - Rank parity bit-equal.
+  - Receipt 905d5c2f.
+- **Against v7's e2e:** identical answers 12/16 (v7's own control 10/16), top 1 16/16; stage-2 same top 25 10/16
+  (control 9/16). Within v7's run-to-run noise.
+- **Notes the receipt carries:**
+  - *No compile off the main thread.* The writer's only side thread is `TokenReader`'s one-worker prefetch, which packs
+    and pins batches (numpy and `pin_memory`) and compiles nothing. `serve` doesn't build a `TokenReader` at all.
+    The patch sets the limit once for the process and never restores it, so torch 2.10's process-global config
+    overrides can't race it either.
+  - *f0's compiles, as omni-scale noted.* The process-wide fail flag makes an f0 shape past the limit crash instead of
+    running eager.
+    - The flag was already set this way in 71db2af0, so v7's risk is unchanged; the patch only raises the limit.
+    - f0 would need more specialisations of one code object than the declared sum.
+    - Such a crash is a writer-stage error, so the w1 fallback catches it, at stage-2's ranking.
+    - The restage onto main's `_Budgeted` (5d4e46ae, on main at 41cb7a67) scopes both to the budgeted calls and drops
+      the patch.
+
+### 2026-11-23 · safe v7 and safe v7-nopop pushed on the fixed writer, stress waived · registered before the runs
+
+- **Directive (lead casmi-ce, delegated approval):** push now, without waiting for the ood and big receipts. Submit
+  (1) safe v7 and (2) safe v7-nopop, both on the fixed writer bundle. ood and big keep running in parallel.
+- **Bundles:**
+  - writer `casmi-writer-c2-slotfill-safe`: the staged slot_fill writer, with w1.py's fallbacks and the
+    process-wide-sum patch;
+  - overlays `casmi-overlay-s2o-nbl-mk-em1-safe` (base receipt 905d5c2f) and `-nopop-safe` (its base e2e, 23718, has
+    to pass before that push).
+- **The waiver:** `push_arm.sh … --waive-stress "lead: push before ood/big"`. The check names it and prints it in
+  the push log. The risky cut (23613: 24/24, no fallback) is the evidence in hand. Its 24 molecules hold the hidden
+  set's adducts and the longest lists.
+- **Predictions:**
+  - safe v7's scoring rerun completes and scores: p = .85. The residual risk is a hidden-set failure not on the
+    risky cut. Every stage now falls back, so an unhandled error is less likely than a fallback. Score
+    .515 [.500, .532]: the forecast .518 [.503, .535], less about .003 for the chance a stage falls back on the
+    hidden set.
+  - safe v7-nopop completes: p = .85, the same code. nopop − v7 −.04 [−.10, +.01], unchanged from the registered
+    board prediction.
+  - Both runs take 3.5–4.2 T4-h (v7 took 3.91 h; the fixed reader reuse saves passes but compiles nothing new).

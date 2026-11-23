@@ -91,6 +91,16 @@ FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
 # is read under by the inverse models (`inverse_store`).
 INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
 OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
+# The run's ledger, a JSON-lines file the kernel names (unset: none kept). Each line is an event:
+# - `reached`: a ranking level whose submission this process wrote (`interim`);
+# - `fell_back`: a stage that raised, replaced by the level before it (`fell_back`).
+# The kernel reads it to keep the best submission written and, on a probe that asks for it, to mark the score with
+# the stage that raised (kaggle/writer/casmi_w1_writer.py).
+LEDGER = "CASMI_LEDGER"
+# Fault injection for the kernel's local check of its fallbacks (scripts/kaggle/stress_e2e.sh): a comma-separated list
+# of stages (prior, stage1, guided, stage2, writer) that raise as they start, or with a `kill-` prefix die as an OOM
+# kill would (SIGKILL). Unset on Kaggle.
+FAULT = "CASMI_FAULT"
 
 
 def inverse_store(qstore: SpectrumStore) -> SpectrumStore:
@@ -239,7 +249,8 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
 
 def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataFrame, cands: pl.DataFrame,
                   inverse: dict[str | None, Path], unseen_lib: str, ranker: Path, work: Path, workers: int, ppm: float,
-                  guided_ranker: Path | None = None, guided_k: int = 20, guided_refs: int = 5) -> pl.DataFrame:
+                  guided_ranker: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
+                  checkpoint: Callable[[pl.DataFrame, str], None] | None = None) -> pl.DataFrame:
     """The candidate pool (sorted by qid, ik14) with every stage-1 evidence column and the ranker's `score`.
 
     With `guided_ranker`, stage 1 runs twice, as the eval's guided chain does (`casmi.generate.guided`;
@@ -247,7 +258,10 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataF
     `guided_refs` candidates, the `guided_k` database structures per (query, guided edit) most similar to
     them are seeded, and their products join the pool (`casmi.eval.pool.merge_guided`). Only the new rows
     are scored, the old ones keeping their evidence as `casmi.eval.extend` keeps theirs, and
-    `guided_ranker`, fit on the guided eval pool, ranks the grown pool. `masses`: (qid, query_mass)."""
+    `guided_ranker`, fit on the guided eval pool, ranks the grown pool. `masses`: (qid, query_mass).
+
+    With `checkpoint`, it is called with each ranking as it is made (`checkpoint(ranked, level)`: "stage1", then
+    "guided"), and a guided stage that raises leaves stage 1's ranking as the result (`fell_back`)."""
     done = stopwatch()
     gen = generate(masses, ppm, workers)
     pool = merge_generated(cands.with_columns(is_true=pl.lit(False)), gen, None, workers)
@@ -256,9 +270,30 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataF
     ranked = aligned(pool, evidence)
     ranked = ranked.with_columns(pl.Series("score", predict(ranker, ranked)))
     done("ranked")
+    if checkpoint is not None:
+        checkpoint(ranked, "stage1")
     if guided_ranker is None:
         return ranked
+    try:
+        grown = guided_scores(queries, qstore, pool, ranked, evidence, analogs, inverse, unseen_lib, guided_ranker,
+                              work, workers, ppm, guided_k, guided_refs, done)
+    except Exception as error:
+        if checkpoint is None:
+            raise
+        fell_back("guided", error)
+        return ranked
+    if checkpoint is not None:
+        checkpoint(grown, "guided")
+    return grown
 
+
+def guided_scores(queries: pl.DataFrame, qstore: SpectrumStore, pool: pl.DataFrame, ranked: pl.DataFrame,
+                  evidence: pl.DataFrame, analogs, inverse: dict[str | None, Path], unseen_lib: str,
+                  guided_ranker: Path, work: Path, workers: int, ppm: float, guided_k: int, guided_refs: int,
+                  done: Callable[[str], None]) -> pl.DataFrame:
+    """`ranker_scores`' guided stage: the pool grown by spectrum-guided generation from stage 1's `ranked`, its new
+    rows' evidence added, ranked by `guided_ranker`."""
+    injected("guided")
     refs = reference_smiles(ranked.lazy(), ranked.lazy(), guided_refs, "score")
     pool_masses = pool.group_by("qid").agg(pl.col("query_mass").first()).sort("qid")
     grown = merge_guided(pool, guided(pool_masses, refs, guided_k, ppm, workers), None, workers)
@@ -498,6 +533,58 @@ def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path,
     print(f"wrote {out}: {sub.height} rows, {(sub['smiles'] == FALLBACK).sum()} without an answer")
 
 
+# This module's own answer and write functions, which `interim` calls: `top_answers` and `write_submission` are
+# the seams a writer release hooks (its `w1.py`), and a level's submission is that level's ranking alone.
+ANSWER = (top_answers, write_submission)
+
+
+def note(event: str, stage: str, **detail: object) -> None:
+    """An event of `LEDGER`'s, appended to the file the kernel names (no file: nothing kept)."""
+    if path := os.environ.get(LEDGER):
+        with open(path, "a") as f:
+            f.write(json.dumps({"event": event, "stage": stage, "time": time.time(), **detail}) + "\n")
+
+
+def injected(stage: str) -> None:
+    """Raise, or die, at `stage`'s start if `FAULT` names it."""
+    faults = os.environ.get(FAULT, "").split(",")
+    if f"kill-{stage}" in faults:
+        import signal
+
+        print(f"FAULT: {stage} killed ({FAULT})", flush=True)
+        os.kill(os.getpid(), signal.SIGKILL)
+    if stage in faults:
+        raise RuntimeError(f"{stage}: injected fault ({FAULT})")
+
+
+def fell_back(stage: str, error: Exception) -> None:
+    """`stage` raised `error`: logged with its traceback and noted in `LEDGER`; the caller answers from the level
+    before it. The card is emptied of what the stage held, for the stages after it."""
+    import traceback
+
+    traceback.print_exception(error)
+    print(f"FALLBACK: {stage} raised {type(error).__name__}: {error}; answering from the level before it", flush=True)
+    note("fell_back", stage, error=f"{type(error).__name__}: {str(error)[:2000]}")
+    gc.collect()
+    if "torch" in sys.modules and sys.modules["torch"].cuda.is_initialized():
+        try:
+            sys.modules["torch"].cuda.empty_cache()
+        except Exception as cuda:  # a sticky CUDA error: the stages after this one run in their own processes
+            print(f"FALLBACK: the card could not be emptied ({cuda})", flush=True)
+
+
+def interim(cands: pl.DataFrame, level: str, queries: pl.DataFrame, sample: Path, out: Path, workers: int) -> None:
+    """The submission of ranking level `level` (`cands`' `score`), written to `out` and noted in `LEDGER`: if a later
+    stage raises, or this process dies, it stands. A level that cannot be written leaves the last one standing."""
+    answer, write = ANSWER
+    try:
+        write(answer(cands, "score", workers), queries, sample, out)
+    except Exception as error:
+        print(f"interim submission of {level} not written ({type(error).__name__}: {error})", flush=True)
+        return
+    note("reached", level)
+
+
 # What pandas' read_csv, the scorer's reader, takes for a missing value.
 PANDAS_NA = {"", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A",
              "NA", "NULL", "NaN", "None", "n/a", "nan", "null"}
@@ -580,18 +667,34 @@ def main() -> None:
     masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
     cands = build_candidates(masses, library_structures(), args.ppm)
     print(f"candidates: {cands.height} rows for {cands['qid'].n_unique()} of {queries.height} queries")
+    # The release (ranker mode, ungated) writes each ranking level's submission as it is made, and a stage after the
+    # first that raises leaves the level before it (`interim`, `fell_back`). A probe's answers are its cut alone.
+    safe = args.mode == "ranker" and args.gate_library is None
+    checkpoint = (lambda ranked, level: interim(ranked, level, queries, args.sample, args.out, args.workers)) if safe else None
     if args.mode in ("ranker", "novel-first"):
+        if checkpoint is not None:
+            checkpoint(cands.with_columns(prior_score().alias("score")), "prior")
+        injected("stage1")
         inverse = inverse_models(args.inverse)
         cands = ranker_scores(queries, qstore, masses, cands, inverse, args.unseen_lib, args.ranker, args.work, args.workers,
                               args.ppm, args.ranker_guided if args.ranker_guided.exists() else None, args.guided_k,
-                              args.guided_refs)
+                              args.guided_refs, checkpoint)
         if args.forward.exists():
-            cands = rerank(cands, queries, qstore, args.forward, args.ranker_s2, args.top, args.workers, args.work,
-                           dict(x.split("=", 1) for x in args.forward_lib_as),
-                           args.readout if args.readout.exists() else None,
-                           args.combined if args.combined.exists() else None, inverse.get(None), args.unseen_lib,
-                           args.critic if args.critic.exists() else None,
-                           args.omni if args.omni.exists() else None)
+            try:
+                injected("stage2")
+                cands = rerank(cands, queries, qstore, args.forward, args.ranker_s2, args.top, args.workers, args.work,
+                               dict(x.split("=", 1) for x in args.forward_lib_as),
+                               args.readout if args.readout.exists() else None,
+                               args.combined if args.combined.exists() else None, inverse.get(None), args.unseen_lib,
+                               args.critic if args.critic.exists() else None,
+                               args.omni if args.omni.exists() else None)
+            except Exception as error:
+                if checkpoint is None:
+                    raise
+                fell_back("stage2", error)
+            else:
+                if checkpoint is not None:
+                    checkpoint(cands, "stage2")
         else:
             print(f"no forward model at {args.forward}: stage 1 only", flush=True)
         if args.mode == "novel-first":

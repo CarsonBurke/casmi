@@ -1,0 +1,183 @@
+---
+date: 2026-11-23
+line: kaggle
+arm: make-fast-the-kernel-profile-and-design
+status: running
+result: profile measured on v7's T4 log (14,080 s; CPU featurisation 45%, CPU LightGBM 12%, GPU 25%); design registered at 1.4 T4-h [1.0, 2.0]; nothing implemented yet beyond step 2 (GPU forest, parity passed)
+topics: kaggle-serving, speed, release, compute-infra
+parent: 2026-11-22: kaggle, the e-m1:mk@300 release on the lean path (docs/experiments/2026-11-22_kaggle_the-e-m1-mk-300-release-on-the-lean-path-and-its.md)
+---
+### 2026-11-23 · make-fast: the 3.9 T4-h kernel, its profile and the fastest design · registered before any change
+
+The lead's make-fast phase (`data/tmp/lead/makefast/TARGETS.md`) targets two things:
+- this kernel: both T4s, no recompute, compile artefacts shipped in the dataset;
+- X4: one AOT compile/load module, and a triage of the gpufast branch.
+
+omnirow owns omni serving on `omni-serve-fast`. The kernel consumes it and doesn't duplicate it.
+
+## Profile (M): v7 on Kaggle's T4 x2, 4 vCPU, 400 queries
+
+The source is `data/tmp/kaggle_20261122/v7_out/casmi-w1-writer.log`. Every line carries the kernel's wall clock.
+A progress bar's line is stamped when the bar closes, so a bar's stage is the gap to the previous line. The total
+is 14,080 s.
+
+| stage | s | share | resource | what it is |
+|---|---|---|---|---|
+| startup, torch wheel install | 225 | 1.6% | IO/CPU | 29 wheels pip-installed each run |
+| test set, candidates | 101 | 0.7% | CPU | `build_candidates`: 4,588,463 DB/library rows |
+| generation (seeds, edits, identities) | 430 | 3.1% | CPU (RDKit) | 1,064,210 products, 962,793 unique |
+| **fp_morgan3-4096_ap2048_tt1024** | **1,457** | 10.3% | CPU | 5.60M pool rows, ~3,850 rows/s |
+| **molgraph_a9_b3_max128** | **1,956** | 13.9% | CPU | the same rows, ~2,860 rows/s |
+| inverse joint scores | 1,169 | 8.3% | GPU | 694 batches; the first, with compile, 66 s |
+| library features | 762 | 5.4% | CPU | |
+| analog features | 1,018 | 7.2% | CPU | morgan2-2048 of the pool is 761 of it |
+| **stage-1 LightGBM** | **802** | 5.7% | CPU | 5.60M rows, model files set to 16 threads on 4 CPUs |
+| **guided seeds** | **1,735** | 12.3% | CPU | morgan2 over about 33M window structures |
+| guided products, identities | 168 | 1.2% | CPU | 412,700 products |
+| guided pool: featurise + inverse | 350 | 2.5% | CPU+GPU | 366,067 new rows |
+| guided library + analog | 86 | 0.6% | CPU | |
+| **ranker_g LightGBM** | **940** | 6.7% | CPU | the whole 5.96M-row pool, ranked again |
+| stage 2: forward (molstore 180) + readout | 420 | 3.0% | CPU+GPU | 200k shortlist rows |
+| stage 2: omni | 480 | 3.4% | CPU+GPU | setup 55, graphs 225 (mostly compile, per omnirow), read 76 |
+| writer stage, with metric keys | 1,758 | 12.5% | GPU | compile: first batches 70, 74, 96, 95 s; write 488 s |
+| T4 qualification | 140 | 1.0% | GPU | fails at once on the two-GPU check; a working one would take longer |
+
+By resource:
+- CPU molecule featurisation, about 6,300 s (45%): fp, molgraph, morgan2 ×2, molstore, identities.
+- CPU LightGBM, 1,742 s (12%).
+- GPU, about 3,500 s (25%), of which compile is about 450 s.
+- One T4 is used, and that one sits idle about 75% of the time. The second T4 does nothing.
+
+The run is bound by CPU featurisation. 4 vCPUs is the hard ceiling, and featurisation already scales 3.6× on 4
+workers (measured 2026-11-22). The way out is to stop recomputing catalogue molecules, not to parallelise further.
+
+## Ceiling
+
+Almost every featurised row is a catalogue structure:
+- 82% of the pool rows (4.59M of 5.60M);
+- every guided-seed window structure.
+
+Their records depend only on the structure and the featuriser's code, not on the query. Computed once offline,
+they become a read on Kaggle. The irreducible runtime work is then:
+- featurising the ~1.4M generated and guided products;
+- the GPU forwards: inverse, forward, omni, writer;
+- generation itself;
+- the GBDT walks;
+- IO.
+
+## Design, with each step's predicted saving (s, on v7's 14,080)
+
+1. **Catalogue records offline** (`scripts/pipefast/build_inverse_catalogue.py`, whose reader is already in the
+   frozen tree's `inverse/catalogue.py` and wired into the kernel by `inverse_catalogue_env`).
+   - What it holds: fp_morgan3 and molgraph for all 91,048,415 catalogue structures, built *on the frozen W1 tree*
+     (its cache.py and molgraph.py, not main's).
+   - Extend the same layout to morgan2-2048. That serves analog features, library features and the guided seeds.
+   - Size: 75–125 GB expanded (census 2026-11-20). The catalogue is mass-ordered, so each query's 10 ppm window is a
+     contiguous read.
+   - Saves fp+molgraph about 2,650 of 3,413 (the generated 18% remain), morgan2 (analog) about 600, guided seeds
+     about 1,300, library about 400. **About 4,950.**
+   - Gate: catalogue records byte-equal to runtime-featurised records on a 20k sample, and rank parity on the e2e.
+2. **GPU forest + `num_threads` = affinity** (step 2, staged as `casmi-overlay-s2o-nbl-mk-em1-fast`).
+   - The in-run forest parity is bit-equal. Its e2e differs from v7's only within v7's own run-to-run noise
+     (control 23176: v7 against itself is 10/16 identical with 16/16 top-1; fast against v7 is 9/16 with 16/16).
+   - **About 1,650.**
+3. **Both T4s.**
+   - Inverse joint scoring of the pool, sharded across two GPU processes: about 580.
+   - The writer's buckets on two GPUs: about 600 of the 1,270 non-compile seconds.
+   - stage 2's forward and omni on separate GPUs concurrently: about 300.
+   - **About 1,450.**
+4. **Compile artefacts shipped (X4).** One AOT compile/load module, with SM75 artefacts built on a T4 and shipped in
+   the dataset, keyed by torch version and shape class. omnirow's fixed omni size classes make them hit.
+   - Removes the inverse first batch (66 s), the writer's four compiles (about 330 s) and omni's (about 150).
+   - **About 500.**
+5. **torch as an unpacked site-packages dataset**, on PYTHONPATH with no pip: **about 190.**
+6. **T4 qualification out of the release kernel** (its own kernel, run when serving code changes): **about 140**.
+   A working qualification would add minutes to every board read.
+
+Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so about 5 board reads a week in place of 2.
+- Steps 1 and 3 carry most of the uncertainty: Kaggle's mount read rate on about 4 GB of windows, and whether the
+  4 vCPUs feed two GPUs.
+- Order, by seconds saved per hour of work: 2 (ready), 5 and 6 (small), 1 (largest; the build is CPU-hours, then a
+  60–100 GB upload), 3, 4.
+- Every step is gated by rank parity and the receipt guard. Its e2e must agree with v7's within v7's own
+  run-to-run noise.
+
+### 2026-11-23 · now the line's top priority; steps 2 and 6 into the next push, step 1 to maint · registered before the e2e
+
+- **Priority (lead casmi-ce):** the user finds 4–5 h per board read unacceptable. Owners, working in parallel:
+  - kaggle: steps 2, 5 and 6 now, then step 3;
+  - maint: step 1, the catalogue records on the frozen W1 tree (brief:
+    `data/tmp/handoff_20261123/maint-step1.md`);
+  - omni-scale: step 4, after its W1 read.
+- **Step 6 (412ed98d):** the release kernel no longer attaches `casmi-t4-qualification`. `qualify` returns when its
+  manifest is absent, and a probe kernel can still attach it. Its defaults are now the safe writer and overlay, and
+  `local_e2e.sh`'s defaults now match the release kernel's (they had lacked `casmi-torch`).
+- **Step 2 on the safe code:** `casmi-overlay-s2o-nbl-mk-em1-fast-safe` = the fast overlay with the safe submit.py
+  (`derive_bundle.py`). The fast overlay's submit.py is v7's byte for byte, and the derived one equals safe v7's.
+  Beyond that, fast differs from v7 in `forest.py`, `rank.py`, `inverse/data.py` and `inverse/fingerprint.py` only.
+- **e2e 23727** on fast-safe, the safe writer and torch; no qualification. Predictions:
+  - passes, with rank parity bit-equal (the in-run forest check) and no fallback: p = .9;
+  - against safe v7's receipt run (23642), identical answers 8–13 of 16 and top-1 16/16 (v7's own noise: 10/16);
+  - local wall 1,065 s → 800–950 s. Locally the CPU LightGBM share is smaller than on the T4 host's 4 vCPUs, so
+    the local saving understates Kaggle's ~1,650 s.
+- **On Kaggle** (steps 2 + 6, when pushed): 14,080 → 12,100–12,600 s on the commit run. A scoring rerun never ran
+  the qualification, so it saves step 2 only.
+
+### 2026-11-23 · step 5 committed; the writer never raises on the recompile limit; one e2e pair for the next push · registered before the runs
+
+- **Step 5 (3e2c5117).** The torch runtime is staged as one tar of an installed site directory, with bytecode
+  compiled for the image's 3.12 (`build_assets.py --runtime casmi-torch-site`, staging job 23745). The kernel
+  streams the tar through tar and sha256 in one read and puts the site first on every interpreter's path by a `.pth`.
+  Bench (data/tmp/makefast5/bench.log): pip install of the 29 wheels 68 s locally (223 s on Kaggle), the tar unpack
+  6.9 s, import 3.2 s. The tar is 5.2 GB against 2.9 GB of wheels: the upload is larger, and Kaggle reads 2.3 GB
+  more from its mount. Prediction on Kaggle: −190 s [−150, −215].
+- **The writer's recompile limit, finished.** The lead asked for fixed owner shape classes and no raise on the
+  limit. The 2026-11-24 diagnosis in the release record holds on the frozen source (71db2af0):
+  - `_pack` writes every spelling into one of `BUCKETS`' three fixed buffers (rows × length constant, `owner` of
+    length rows), and a spelling past MAX_LEN is left unscored. So the compiled `Scorer` meets three shapes whatever
+    the lists. New test: 168 distinct spelling lengths over 20 queries and two formulas reach exactly 3 shapes, and
+    every readable spelling is packed.
+  - The ninth specialisation came from several reader instances against Dynamo's per-code-object limit, fixed by
+    the summed limit and one reader per (writer, prior) (5adaff67, 23613).
+  - What remained: the patch still set `fail_on_recompile_limit_hit = True`, so an undeclared specialisation would
+    still raise. The writer's fallback would then serve stage 2's ranking without the writer's gain.
+  - The patch no longer sets it. Past the summed limit a new shape runs eager under Dynamo's logged warning.
+    `Scorer`, `TokenScorer` and `Turn` compile without fullgraph, which raises regardless. f0 is AOT-compiled on a
+    fixed wire.
+  - New test: 12 distinct shapes against one declaration of 3. 71db2af0 raises at the ninth. The patched tree
+    compiles 8 and runs the last 4 eager, every output equal to eager.
+- **Bundle.** `casmi-writer-c2-slotfill-safe-nr` is derived from the uploaded `casmi-writer-c2-slotfill-safe`; only
+  `src/casmi/cuda_graph.py` changes, byte-equal to 71db2af0 plus the patch. It is not uploaded. `derive_bundle.py`
+  now makes its staging copy writable: a source mounted by a running e2e is read-only, and the derive failed on it.
+- **One e2e pair for the next push** replaces 23727 (fast-safe on the old writer and the wheel runtime). Its
+  candidate is steps 2 + 5 + 6 plus the no-raise writer: fast-safe overlay, assets, `-safe-nr` writer,
+  `casmi-torch-site`, no qualification. If the pair passes, 23727 would only have repeated part of it.
+  - **Base e2e (16), after 23745:**
+    - passes with no fallback and the in-run forest parity bit-equal: p = .85 (the site runtime's first run end to
+      end);
+    - against 23642: identical answers 8–13/16, top 1 16/16 (v7's own noise 10/16);
+    - wall 1,065 → 740–900 s (forest about −150, unpack about −60);
+    - anon peak 7.5–9.0 GiB (23642: 8.2);
+    - no "hit config.recompile_limit" in the log: p = .95.
+  - **Risky cut (24, hidden-like adducts, strict commit run), after the base:**
+    - 24/24, no fallback: p = .85;
+    - wall 1,448 → 1,200–1,400 s;
+    - anon 8.0–9.5 GiB (23613: 8.9);
+    - no limit warning: p = .9.
+  - **Analytic minimum.** Both runs are bound by CPU featurisation at 4 pinned CPUs. The GPU work is about 400 s of
+    writer reads plus about 300 s of cold compiles on the risky cut. That gap closes only with step 1 (catalogue
+    records) and X4 (shipped compile artefacts), not in this pair.
+- **On Kaggle** (steps 2 + 5 + 6, if pushed): 14,080 → 11,900–12,400 s on the commit run.
+- **Red-team of the no-raise patch** (an independent subagent, on the code):
+  - No defect found. On torch 2.14, with the flag off and no fullgraph, a limit hit runs `RUN_ONLY`: cached graphs
+    still serve, and a new shape runs eager. Nothing else in the process sets the flag or `error_on_graph_break`.
+  - Served sites:
+    - `Scorer`: three readers (c2 without and with prior, A′) × three buckets = 9 against a summed limit of 9. A
+      tenth would now run eager.
+    - F0's `fserve` read: plain compile, four fixed buckets.
+    - The decoder's `encode` and `fast_decode`: fullgraph, one or two fixed shapes each.
+  - An eager frame under CUDA-graph capture would run, by its reading: no host syncs in the writer's
+    encode/read/decode. Not run on a device.
+  - `_READERS` keeps c2's graphs alive into A′ and F0. Measured peak allocated: 2.2 GiB locally, 2.3 GiB on v7's
+    T4. Not a risk on a 15 GiB card.
+  - The fix only serves once the push names `casmi-writer-c2-slotfill-safe-nr` (`push_arm.sh --writer`).
