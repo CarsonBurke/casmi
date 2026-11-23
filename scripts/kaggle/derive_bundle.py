@@ -55,6 +55,8 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path) -
         # Reflinked where the filesystem can (btrfs here), so a 3 GB overlay costs no copy; symlinks followed, as a
         # release holds regular files only.
         subprocess.run(["cp", "-rL", "--reflink=auto", f"{source}/.", str(staging)], check=True)
+        # cp keeps modes, and a source mounted by a running local_e2e.sh is read-only for the run: the copy is ours.
+        subprocess.run(["chmod", "-R", "u+w", str(staging)], check=True)
         (staging / RELEASE).unlink()
         for rel, file in replace.items():
             (staging / rel).unlink()
