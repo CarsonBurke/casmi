@@ -81,7 +81,7 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
     match = TruthMatch(smiles)
     ts = skeleton_hash(g.element, g.hs, g.bonds)
     none = np.zeros((0, FP_WORDS), np.uint64)
-    rows, hashes, _ = expand(g.element, g.hs, g.bonds, none)
+    rows, hashes, _, _ = expand(g.element, g.hs, g.bonds, none)
     one = _sample(g, rows, hashes, per, match, ts, rng, set())
     two: set[str] = set()
     parents = list(one.values())

@@ -315,26 +315,7 @@ def test_control_trains_knets_two_sides_in_the_right_steps(toy):  # noqa: F811
     assert [k for k, _, _ in step_sets(ps, r.optimizers(tcfg), only)] == ["core"]
 
 
-def _kin_checkpoint(path, cfg, adducts, seed=1):
-    """A rung 2 kinetics checkpoint as `ktrain` writes it (`KNet`'s forward model under `f.`, its library weights
-    with it), from a Q-off kinetics omni model's S and E (perturbed: zero-initialised outputs would hide a miss)."""
-    from casmi.omni.model import OmniConfig, OmniModel
-
-    torch.manual_seed(seed)
-    src = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none"))
-    for p in src.parameters():
-        p.data.add_(0.02 * torch.randn_like(p))
-    f = {f"f.{k}": t for k, t in src.structure.encoder.state_dict().items()}
-    f |= {f"f.kinetics.{k}": t for k, t in src.structure.rows.state_dict().items()}
-    f |= {f"f.{k}": t for k, t in src.emission.state_dict().items()}
-    lib = {"f.cond.lib.weight": torch.randn(3, cfg.d_model), "f.acquisition.r_lib": torch.randn(3),
-           "f.acquisition.log_t_lib": torch.randn(3)}
-    torch.save({"model": f | lib, "weights": "ema", "step": 7, "config": {},
-                "model_config": dataclasses.asdict(cfg) | {"library": True, "head": "kinetics", "adducts": adducts}}, path)
-    return src
-
-
-def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path):
+def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path, kin_checkpoint):
     """`load_kinetics`: S's encoder and rows and E (with Q off, its own gate too) hold the checkpoint's weights; with
     Q on the checkpoint's gate is dropped and Q, R keep the draws a fresh model of the seed has; the library's weights
     are dropped in both. A stray key, a part's missing key, another trunk or other adducts refuse."""
@@ -346,7 +327,7 @@ def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path)
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=2, noise_gate="peak", noise_dim=16,
                         library=False)
     path = tmp_path / "ema_7.pt"
-    src = _kin_checkpoint(path, cfg, adducts)
+    src = kin_checkpoint(path, cfg, adducts)
     want = {**{f"structure.{k}": t for k, t in src.structure.state_dict().items()},
             **{f"emission.{k}": t for k, t in src.emission.state_dict().items()}}
 
@@ -381,8 +362,8 @@ def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path)
             load_kinetics(fresh(), tmp_path / "bad.pt")
 
 
-def _kin_run(tmp_path, cfg, adducts, step, steps=10, epoch=3):
-    """`_kin_checkpoint` at `step` in a rung 2 run directory: its config.json (steps, train fields) and plan.json."""
+def _kin_run(kin_checkpoint, tmp_path, cfg, adducts, step, steps=10, epoch=3):
+    """`kin_checkpoint` at `step` in a rung 2 run directory: its config.json (steps, train fields) and plan.json."""
     run = tmp_path / "kin"
     run.mkdir(exist_ok=True)
     train = {"lr": 4e-4, "muon_lr": 5e-3, "weight_decay": 0.05, "muon_wd": 0.05, "optimizer": "normuon",
@@ -390,13 +371,13 @@ def _kin_run(tmp_path, cfg, adducts, step, steps=10, epoch=3):
     (run / "config.json").write_text(json.dumps({"steps": steps, "train": train}))
     (run / "plan.json").write_text(json.dumps({"nll": {"steps_per_epoch_a": epoch}}))
     path = run / f"ema_{step}.pt"
-    _kin_checkpoint(path, cfg, adducts)
+    kin_checkpoint(path, cfg, adducts)
     ck = torch.load(path, weights_only=False)
     torch.save(ck | {"step": step}, path)
     return path, train
 
 
-def test_warm_start_groups_and_schedule(tmp_path):
+def test_warm_start_groups_and_schedule(tmp_path, kin_checkpoint):
     """The warm start's optimisers (`warm_optimizers`): every parameter `load_kinetics` fills sits in a group marked
     warm and based at the checkpoint's last rates (`kinetics_lr`: NorMuon's matrices at its muon_lr, the rest at its
     lr), every other (Q, R) in an unmarked group at the run's; `set_lrs` then gives the loaded groups
@@ -421,12 +402,12 @@ def test_warm_start_groups_and_schedule(tmp_path):
     adducts = ("[M+H]+", "[M-H]-")
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=2, noise_gate="peak", noise_dim=16,
                         library=False)
-    path, train = _kin_run(tmp_path, cfg, adducts, step=7)
+    path, train = _kin_run(kin_checkpoint, tmp_path, cfg, adducts, step=7)
     kin = kinetics_lr(path)
     scale = lr_at(6, 10, 3, TrainConfig(model=cfg, lr=train["lr"], min_lr_frac=train["min_lr_frac"])) / train["lr"]
     assert kin == pytest.approx({"lr": 4e-4 * scale, "muon_lr": 5e-3 * scale, "scale": scale})
     # A run's last checkpoint took its last step at the floor (min_lr_frac), as kin's ema_16400 did.
-    last = kinetics_lr(_kin_run(tmp_path, cfg, adducts, step=2000, steps=2000)[0])
+    last = kinetics_lr(_kin_run(kin_checkpoint, tmp_path, cfg, adducts, step=2000, steps=2000)[0])
     assert last["scale"] == pytest.approx(0.05, abs=1e-6) and last["lr"] == pytest.approx(2e-5, rel=1e-4)
 
     torch.manual_seed(0)

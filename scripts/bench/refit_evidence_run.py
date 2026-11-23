@@ -211,7 +211,7 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path)
     p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
-    p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
+    p.add_argument("--workers", type=int, default=2, choices=range(1, 5))  # the host's worker limit
     p.add_argument("--without-library", action="store_true")
     p.add_argument("--prepare-only", type=int, default=0, metavar="PARTS", help="stage bounded CPU inputs without a lease")
     a = p.parse_args()
