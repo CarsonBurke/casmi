@@ -217,7 +217,7 @@ def test_instances_of_one_class_share_the_recompile_limit_their_variants_sum_to(
             self.scale = scale
 
         def body(self, x):
-            return (x * self.scale).cumsum(0)
+            return x.flip(0) * self.scale  # one rounding (no fusable FMA): Inductor and eager agree bit for bit
 
         def _static_forward(self):
             return self.body, lambda batch, amp_dtype=None: None
