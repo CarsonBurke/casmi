@@ -12,6 +12,7 @@ from collections import OrderedDict
 import torch
 import torch.nn.functional as F
 
+from casmi.cuda_graph import compiled
 from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
 from casmi.device import inference_autocast_dtype, require_fp32_matmul
@@ -30,7 +31,7 @@ class DecodeWorkspace:
         self.graph_chunk = graph_chunk
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
         self.dtype = inference_autocast_dtype(memory.device, fp32=fp32)
-        self.project = torch.compile(self._project_memory, fullgraph=True)
+        self.project = compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None)
         with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None):
             cross = self.project(memory)
         shape = (width, model.config.heads, length, model.config.d // model.config.heads)
@@ -47,10 +48,10 @@ class DecodeWorkspace:
         if method == 'beam':
             self.archive_ids = torch.empty(length - 1, width, length, device=memory.device, dtype=torch.long)
             self.archive_scores = torch.empty(length - 1, width, device=memory.device, dtype=torch.float32)
-        self.forward = torch.compile(model.step, fullgraph=True)
-        self.probabilities = torch.compile(self._probabilities, fullgraph=True)
-        self.finish_sample = torch.compile(self._finish_sample, fullgraph=True)
-        self.finish_beam = torch.compile(self._finish_beam, fullgraph=True)
+        self.forward = compiled(model.step, variants=8, fullgraph=True, dynamic=None)
+        self.probabilities = compiled(self._probabilities, variants=8, fullgraph=True, dynamic=None)
+        self.finish_sample = compiled(self._finish_sample, variants=8, fullgraph=True, dynamic=None)
+        self.finish_beam = compiled(self._finish_beam, variants=8, fullgraph=True, dynamic=None)
         self.graph = None
         self.remainder_graph = None
 

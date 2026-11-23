@@ -41,8 +41,8 @@ def test_compiled_blocks_keep_the_state_dict_and_match_eager_gradients():
     net = Net()
     net.load_state_dict(eager.state_dict())
     keys = list(net.state_dict())
-    compile_blocks(net.blocks)
-    compile_blocks(net.blocks)  # idempotent
+    compile_blocks(net.blocks, variants=4)
+    compile_blocks(net.blocks, variants=4)  # idempotent
     assert list(net.state_dict()) == keys
     assert all(type(b).__name__ == "RegionalBlock" and isinstance(b, Block) for b in net.blocks)
     x = torch.randn(4, 8)
@@ -57,6 +57,6 @@ def test_compiled_blocks_keep_the_state_dict_and_match_eager_gradients():
     assert counters["stats"]["unique_graphs"] == 1
     assert any("compiler.disable" in k for k in counters["graph_break"])
     net2 = Net()
-    compile_blocks(net2.blocks)
+    compile_blocks(net2.blocks, variants=4)
     net2.load_state_dict(eager.state_dict())  # a checkpoint loads into regional blocks unchanged
 

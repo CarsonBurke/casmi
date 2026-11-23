@@ -25,23 +25,27 @@ from functools import cache
 
 import torch
 
+from casmi.cuda_graph import compiled
+
 
 @cache
-def _regional(cls: type[torch.nn.Module]) -> type[torch.nn.Module]:
+def _regional(cls: type[torch.nn.Module], variants: int) -> type[torch.nn.Module]:
     """`cls` whose `forward` is one compiled function of (module, inputs), hidden from an enclosing compile: tracing
     the caller breaks at it, and a call runs the compiled graph (the weights are its inputs, so one graph per shape
-    serves every block of the class)."""
-    compiled = torch.compile(cls.forward, dynamic=False)
+    serves every block of the class), at most `variants` of them (`casmi.cuda_graph.compiled`)."""
+    region = compiled(cls.forward, variants=variants)
 
     @torch.compiler.disable
     def forward(self, *args, **kwargs):
-        return compiled(self, *args, **kwargs)
+        return region(self, *args, **kwargs)
 
     return type(f"Regional{cls.__name__}", (cls,), {"forward": forward, "__module__": cls.__module__})
 
 
-def compile_blocks(blocks: Iterable[torch.nn.Module]) -> None:
-    """Compile each block alone behind a Dynamo boundary (module docstring). Idempotent."""
+def compile_blocks(blocks: Iterable[torch.nn.Module], *, variants: int) -> None:
+    """Compile each block alone behind a Dynamo boundary (module docstring). Idempotent. `variants`: the graphs a block
+    class may take, one per input shape, dtype and grad mode its caller runs (the caller's buckets, times train and
+    eval); past them a call is an error, not an eager step."""
     for block in blocks:
         if not type(block).__name__.startswith("Regional"):
-            block.__class__ = _regional(type(block))
+            block.__class__ = _regional(type(block), variants)

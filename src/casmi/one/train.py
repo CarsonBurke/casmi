@@ -35,6 +35,7 @@ import numpy as np
 import torch
 
 from casmi.checkpoint import save_atomic
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one.diffusion import Denoiser, levels
 from casmi.one.trunk import EVIDENCE, Condition, Graph, TrunkConfig
 from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
@@ -213,7 +214,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
                      start=step, holdout=ROOT / recipe.holdout)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, persistent_workers=False, multiprocessing_context="forkserver")
-    loss_fn = torch.compile(batch_loss, dynamic=False)
+    loss_fn = compile_fn(batch_loss, variants=8)  # over the recipe's buckets, at Dynamo's default limit
     reads = Reads(recipe, config)
     board = SummaryWriter(out / "tb")
     deadline = start + 60 * minutes

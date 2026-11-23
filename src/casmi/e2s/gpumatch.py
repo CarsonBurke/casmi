@@ -26,7 +26,7 @@ import torch
 
 from casmi.batchbuf import TORCH_DTYPES
 from casmi.chem import ELECTRON
-from casmi.cuda_graph import GraphedStep, StaticBatch
+from casmi.cuda_graph import GraphedStep, StaticBatch, compiled
 from casmi.e2s.kpack import SIZE_BITS, size_class
 from casmi.forward.data import (
     I_H,
@@ -475,7 +475,7 @@ class EdgeCount(GraphedStep):
         def count(v):
             return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
 
-        self.fn = torch.compile(count, dynamic=False, fullgraph=True)
+        self.fn = compiled(count, variants=2, fullgraph=True)  # this count's one StaticBatch
         self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
 

@@ -21,6 +21,8 @@ import functools
 
 import torch
 
+from casmi.cuda_graph import compiled
+
 NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5  # torch.optim.Muon / Keller Jordan's coefficients
 # Computed for 5 iterations, safety factor 2e-2, cushion 2 (modded-nanogpt).
 POLAR_EXPRESS = (
@@ -82,7 +84,7 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
 # The float hyperparameters are constants of a graph too: only the lr (a device tensor) may change between steps.
 # Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
 # Compiled on first use, not at import: serving imports this module through the training code it shares, and the
-# Kaggle image's torch (2.10) has no `recompile_limit` argument to `torch.compile`.
+# Kaggle image's torch (2.10) takes no per-region budget (`casmi.cuda_graph.compiled` falls back there).
 # `tuned`: the same graphs with every matmul benchmarked against Inductor's Triton GEMM templates and the fastest
 # kept. At the writer's stack shapes cuBLAS picks small-tile kernels that reach 0.4-56 TFLOP/s on these batched
 # (k, m, m) / (k, m, n) products; a Triton template reached 183 on bmm(16x512x2048, 16x2048x512) (job 21367).
@@ -90,8 +92,7 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
 # measured once per shape and kept in Inductor's on-disk autotune cache, so a later process (or snapshot) reuses it.
 @functools.cache
 def _compiled(update, tuned: bool = False):
-    mode = "max-autotune-no-cudagraphs" if tuned else None
-    return torch.compile(update, dynamic=False, fullgraph=True, recompile_limit=64, mode=mode)
+    return compiled(update, variants=64, fullgraph=True, mode="max-autotune-no-cudagraphs" if tuned else "default")
 
 
 class Muon(torch.optim.Optimizer):

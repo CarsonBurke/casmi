@@ -14,9 +14,16 @@ activations ever sit beside a captured pool.
 
 from __future__ import annotations
 
+import functools
+import importlib.util
+import inspect
+import itertools
 import os
+import threading
 import time
+import weakref
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Protocol
 
 import torch
@@ -88,51 +95,205 @@ class _GuardedStaticForward:
         return self._compiled(batch)
 
 
-# Specialisations declared by every `compile_static` in this process: Dynamo's recompile limit inside their calls
-# (`_Budgeted`). Dynamo counts specialisations per code object, so every instance of a class (a shape, a precision, a
-# rebuilt scorer), every subclass inheriting its forward and every frame they share adds to one count.
+# Whether this torch gives a `torch.compile` call its own recompile budget (`recompile_limit` with
+# `isolate_recompiles`, torch >= 2.11): each compiled region then counts only its own specialisations, including
+# those of every frame it reaches (a submodule's forward, a helper shared with another region, a graph break's
+# resume function). Kaggle's image (torch 2.10) has neither argument.
+_REGION_BUDGETS = {"recompile_limit", "isolate_recompiles"} <= set(inspect.signature(torch.compile).parameters)
+
+# Past its recompile limit a compiled region is an error, process-wide, not Dynamo's silent fall back to eager: every
+# casmi compile goes through `compiled` (tests/test_cuda_graph.py checks), so a region's limit is the variants its
+# site declares, and an undeclared `torch.compile` (a script's) fails at Dynamo's default of 8. A shape past the
+# declaration is a bug in the site's shape classes: an eager step at every later call (kaggle v7's writer went eager,
+# then died at the limit), and raising names it where it starts. Set at import: every compiling module imports this
+# one. A served kernel that must degrade instead of failing (the writer on a hidden rerun) sets CASMI_RECOMPILE_FAIL=0
+# before casmi starts: past a region's limit its calls then run eager, under Dynamo's logged warning, fullgraph
+# regions included (Dynamo raises past the limit of a fullgraph region whatever the flag, so `compiled` drops
+# fullgraph when the flag is off).
+def fail_past_limit(environ=os.environ) -> bool:
+    """Whether a compiled region fails past its recompile limit: yes unless CASMI_RECOMPILE_FAIL is "0"."""
+    return environ.get("CASMI_RECOMPILE_FAIL", "1") != "0"
+
+
+FAIL_PAST_LIMIT = fail_past_limit()
+torch._dynamo.config.fail_on_recompile_limit_hit = FAIL_PAST_LIMIT
+
+
+# One libdevice for the whole process, Triton's bundled one, fixed before anything compiles. A compile with
+# `emulate_precision_casts` (the fused EMA, `casmi.training`) switches the process to the CUDA toolkit's libdevice
+# from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache entry records
+# the libdevice it was built with: graphs compiled after the first fused update keyed differently from those before
+# it, so a process compiling them in another order (a precompile, a slice) missed their entries (gen's mfo-reg3, job
+# 21451: 253 entries rewritten, all keys equal, libdevice the only difference). Pinned, call order no longer decides
+# which libdevice a kernel calls. An explicit TRITON_LIBDEVICE_PATH is kept.
+def pin_libdevice(environ=os.environ) -> None:
+    """Sets TRITON_LIBDEVICE_PATH to Triton's bundled libdevice (the path its CUDA backend defaults to) unless set
+    or not a CUDA build. Found from Triton's package location alone: no Triton import, no driver call, so it is safe
+    before CUDA initialises (`use_expandable_segments`)."""
+    if torch.version.cuda is None or environ.get("TRITON_LIBDEVICE_PATH"):
+        return
+    spec = importlib.util.find_spec("triton")
+    if spec is None or not spec.submodule_search_locations:
+        return
+    path = Path(next(iter(spec.submodule_search_locations))) / "backends" / "nvidia" / "lib" / "libdevice.10.bc"
+    if path.is_file():
+        environ["TRITON_LIBDEVICE_PATH"] = str(path)
+
+
+pin_libdevice()
+
+# torch < 2.11 only: the specialisations every `compiled` call in this process has declared, Dynamo's recompile limit
+# inside their calls (`_Budgeted`).
 _DECLARED = 0
 
 
 class _Budgeted:
-    """A compiled callable whose calls run under the process's declared budget: Dynamo's recompile limit at the sum
-    of every `compile_static` declaration, and an error past it instead of the silent fall back to eager.
+    """torch < 2.11 only (`compiled`'s fallback, no per-region budget): a compiled callable whose calls run under the
+    process's declared budget, Dynamo's recompile limit at the sum of every `compiled` declaration, and an error past
+    it instead of the silent fall back to eager.
 
-    The sum, not this forward's own count: every frame Dynamo compiles inside the call takes the limit, the forward's
-    and those it reaches (a shared helper, a submodule's forward, a graph break's resume function), and a frame two
-    compiled classes reach takes specialisations from both. The sum bounds any frame reached only inside budgeted
-    calls, so a call never fails while every class keeps to its declaration, and a shape no declaration covers (an
-    unbucketed length) still fails, at the latest once the sum is spent. Scoped to these calls: any other
-    `torch.compile` in the process keeps Dynamo's defaults. (A frame a plain compile also runs can hit Dynamo's
-    default limit there and be marked to run cached graphs only; past that, its new shapes run eager even here.)"""
+    The sum, not this callable's own count: Dynamo counts specialisations per code object, and every frame compiled
+    inside the call takes the limit, the callable's and those it reaches (a shared helper, a submodule's forward, a
+    graph break's resume function). The sum bounds any frame reached only inside budgeted calls, so a call never
+    fails while every region keeps to its declaration, and a shape no declaration covers (an unbucketed length)
+    still fails, at the latest once the sum is spent. On torch 2.10 config overrides are process-wide, not per
+    thread: nothing may compile on a side thread during a call.
 
-    def __init__(self, compiled):
-        self._compiled = compiled
+    Called while Dynamo traces another region (`fragset._flex` inside a compiled model), it is its source, inlined
+    into the caller's graph as the plain `torch.compile` it replaces would be: Dynamo inlines only a compiled function,
+    and tracing this object's config writes would break the caller's graph (an error under fullgraph)."""
+
+    def __init__(self, compiled, source):
+        self._compiled, self._source = compiled, source
 
     def __call__(self, *args, **kwargs):
+        if torch.compiler.is_compiling():
+            return self._source(*args, **kwargs)
         # Set and restored directly: 4 us a call, where `config.patch` costs 79 (a compiled call's own is ~10).
         config = torch._dynamo.config
         held = config.recompile_limit, config.fail_on_recompile_limit_hit
-        config.recompile_limit, config.fail_on_recompile_limit_hit = max(held[0], _DECLARED), True
+        config.recompile_limit, config.fail_on_recompile_limit_hit = max(held[0], _DECLARED), FAIL_PAST_LIMIT
         try:
             return self._compiled(*args, **kwargs)
         finally:
             config.recompile_limit, config.fail_on_recompile_limit_hit = held
 
     def __getattr__(self, name):
-        if name == "_compiled":  # not yet set (a copy or unpickle in progress): no recursion
+        if name in ("_compiled", "_source"):  # not yet set (a copy or unpickle in progress): no recursion
             raise AttributeError(name)
         return getattr(self._compiled, name)
 
 
+def _site_code(fn: Callable):
+    """The code object Dynamo compiles first for `fn` (a module's `forward`, a method's or partial's function), whose
+    cache entries stand for its region's: None for a callable without one."""
+    if isinstance(fn, torch.nn.Module):
+        fn = type(fn).forward
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    fn = getattr(inspect.unwrap(fn), "__func__", fn)
+    return getattr(fn, "__code__", None)
+
+
+class _Region:
+    """A recompile region (`isolate_recompiles`) that compiled callables of one site share in turn: its id, and the
+    callables now compiled into it (weakly; the region is free once none is alive)."""
+
+    def __init__(self, rid: int):
+        self.rid, self.users = rid, weakref.WeakSet()
+
+
+# Regions per site (code, declaration), reused once free. Each `torch.compile(isolate_recompiles=True)` opens a new
+# region, and Dynamo keeps a region's cache entries on the code object for the life of the process, so a site that
+# compiles a new instance per call (`forward_scores`, `fast_decode`'s workspaces) would retrace at every call, leak
+# its entries, and fail at Dynamo's cap on a code object's entries over all regions (`accumulated_recompile_limit`,
+# 256). A new instance takes a free region of its site instead, where the instance before it left its entries: the
+# same shapes hit them, as instances of a plain `torch.compile` share one cache; instances alive together keep
+# regions of their own, each its own budget.
+_REGIONS: dict[tuple, list[_Region]] = {}
+_REGIONS_LOCK = threading.Lock()
+
+
+def _region_key(code, variants: int, mode: str, fullgraph: bool, dynamic, options: dict):
+    try:
+        frozen = tuple(sorted((k, tuple(sorted(v.items())) if isinstance(v, dict) else v) for k, v in options.items()))
+        key = (code, variants, mode, fullgraph, dynamic, frozen)
+        hash(key)
+    except TypeError:  # an unhashable option: a region of its own
+        return None
+    return key
+
+
+def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
+    """`torch.compile(fn, isolate_recompiles=True)` in a free region of `key`'s (a new one if none is free), its limit
+    `variants` beyond the entries the region's earlier callables left (each new call still has its whole declaration;
+    shapes they compiled are hits)."""
+    from torch._dynamo import eval_frame
+
+    def compile_(limit):
+        return torch.compile(fn, recompile_limit=limit, isolate_recompiles=True, **kw)
+
+    def rid_of(out):  # None for what is not a Dynamo region (a test's stand-in for torch.compile)
+        return getattr(getattr(out, "dynamo_ctx", out), "_isolate_recompiles_id", None)
+
+    if key is None:
+        return compile_(variants)
+    with _REGIONS_LOCK:
+        region = next((r for r in _REGIONS.get(key, ()) if not r.users), None)
+        if region is None:
+            out = compile_(variants)
+            if rid_of(out) is None:
+                return out
+            region = _Region(rid_of(out))
+            _REGIONS.setdefault(key, []).append(region)
+        else:
+            left = len(eval_frame._get_cache_entries_for_region(code, region.rid))
+            held = eval_frame._next_isolate_recompiles_id  # the id the new region's context takes, at its __init__
+            eval_frame._next_isolate_recompiles_id = itertools.repeat(region.rid)
+            try:
+                out = compile_(variants + left)
+            finally:
+                eval_frame._next_isolate_recompiles_id = held
+            if rid_of(out) != region.rid:
+                raise RuntimeError("torch.compile no longer takes its region id from eval_frame's counter")
+        region.users.add(out)
+    return out
+
+
+def compiled(fn: Callable, *, variants: int, mode: str = "default", fullgraph: bool = False,
+             dynamic: bool | None = False, **options):
+    """`fn` compiled by Inductor (`torch.compile`) with a recompile budget of its own: the one compile entry of casmi.
+
+    `variants`: the specialisations this compiled region may take, its call site's fixed shape classes (one per
+    static batch shape, gradient mode and dtype it is called with: a StaticBatch-fed forward is 2, its warm-up and
+    capture may differ in grad mode). A further specialisation is an error (`FailOnRecompileLimitHit`; see
+    `FAIL_PAST_LIMIT`), never Dynamo's silent fall back to eager: a shape outside the classes (an unbucketed length)
+    is a bug in the site, caught where it starts, not paid for as an eager step at every later call. On torch >= 2.11
+    the region counts only its own specialisations (isolated: another instance of the same class alive at once, or
+    another region through a shared helper, draws on its own budget), and an instance compiled after the last of its
+    site has died takes over that one's region and its compiled entries (`_REGIONS`); before 2.11, every region's
+    calls run under the sum of all declarations (`_Budgeted`)."""
+    if variants < 1:
+        raise ValueError(f"a compiled region takes at least one specialisation, not {variants}")
+    fullgraph = fullgraph and FAIL_PAST_LIMIT
+    if "options" in options and mode == "default":  # torch.compile takes a mode or Inductor options, not both
+        mode = None
+    if _REGION_BUDGETS:
+        code = _site_code(fn)
+        key = None if code is None else _region_key(code, variants, mode, fullgraph, dynamic, options)
+        return _compile_in_region(fn, code, key, variants, mode=mode, fullgraph=fullgraph, dynamic=dynamic, **options)
+    global _DECLARED
+    _DECLARED += variants
+    return _Budgeted(torch.compile(fn, mode=mode, fullgraph=fullgraph, dynamic=dynamic, **options), fn)
+
+
 def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: int = 2, fullgraph: bool = False,
                    graph_observer: Callable | None = None):
-    """Compile static tensor computation, retaining host admission outside tracing.
+    """Compile static tensor computation, retaining host admission outside tracing (`compiled`, under its budget).
 
     `variants`: the specialisations this instance may take (one per batch shape and gradient mode; two by default,
-    as a graph's warm-up and capture may differ in grad mode). The returned callable's calls run under Dynamo's
-    recompile limit at the sum of every declaration in the process (`_Budgeted`): past it a call is an error, never
-    Dynamo's silent fall back to eager. Neither setting changes for any other compile in the process.
+    as a graph's warm-up and capture may differ in grad mode). Past them a call is an error, never Dynamo's silent
+    fall back to eager (`compiled`).
 
     Models without the explicit hook retain the previous default route. Fullgraph
     admission is available only for an opted-in tensor body, never by skipping a
@@ -141,11 +302,9 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
     not mutate the graph or inputs; observing is not evidence of successful
     execution. This route requires fullgraph and the default compilation mode.
     """
-    global _DECLARED
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
     parts = _static_forward_parts(model)
-    _DECLARED += variants
     if graph_observer is not None:
         if not callable(graph_observer):
             raise TypeError("graph_observer must be callable")
@@ -154,9 +313,9 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
     if parts is None:
         if fullgraph:
             raise ValueError("fullgraph requires an explicit admitted tensor-body hook")
-        return _Budgeted(torch.compile(model, dynamic=False, mode=mode))
+        return compiled(model, variants=variants, mode=mode)
     tensor_forward, validate = parts
-    compile_options = dict(dynamic=False, mode=mode, fullgraph=fullgraph)
+    options = {}
     if graph_observer is not None:
         # Delegate to the same Torch Inductor wrapper used by torch.compile's
         # default backend, including its configuration handling. This internal
@@ -167,9 +326,9 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
             graph_observer(graph, example_inputs)
             return inductor(graph, example_inputs)
 
-        compile_options['backend'] = observed_inductor
-    compiled = _Budgeted(torch.compile(tensor_forward, **compile_options))
-    return _GuardedStaticForward(compiled, validate)
+        options["backend"] = observed_inductor
+    return _GuardedStaticForward(compiled(tensor_forward, variants=variants, mode=mode, fullgraph=fullgraph,
+                                          **options), validate)
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:

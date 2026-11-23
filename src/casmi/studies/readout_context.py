@@ -54,6 +54,7 @@ import torch
 from numba import njit, prange
 from torch import nn
 
+from casmi.cuda_graph import compiled
 from casmi.studies.fgate_standalone import paired_cells, rows, selected_queries, standalone
 from casmi.studies.p5 import PEAKS
 from casmi.studies.poe import FOLDS, QUERIES, ROOT, SHORT
@@ -319,8 +320,10 @@ class Fitter:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 return active(*features)
 
-        self.objective = torch.compile(objective, dynamic=True)
-        self.predict = torch.compile(predict, dynamic=True)
+        # One dynamic graph each; a chunk of one group specialises n_groups to 1 (Dynamo's 0/1 rule), and grad mode
+        # and divisibility guards may split it again: 8 each.
+        self.objective = compiled(objective, variants=8, dynamic=True)
+        self.predict = compiled(predict, variants=8, dynamic=True)
 
     def oof(self, rel, reach) -> tuple[list[dict], float]:
         """Five out-of-fold head states (fold f's head never saw fold f) and the fit seconds."""

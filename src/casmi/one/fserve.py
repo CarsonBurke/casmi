@@ -28,6 +28,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata, fread
 
 MAX_PEAKS, POWER = 128, 0.5  # fwd-v2's peak settings (runs/forward/v2/best.pt's config), as `fread.prepare` packs
@@ -120,7 +121,7 @@ def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int)
     stream = fread.Stream(work, jobs, wire=False)
     stream.molstore_rows = True  # instances name molecule-cache rows: `SortedRecords` over the shared store
     dtype = amp_dtype(device)
-    compiled = {k: torch.compile(read_fn, dynamic=False) for k in sorted({k for k, _ in jobs})}
+    compiled = {k: compile_fn(read_fn, variants=2) for k in sorted({k for k, _ in jobs})}  # a region per bucket shape
 
     def plain(bucket: int, batch: dict) -> tuple[dict, torch.Tensor]:
         inst = batch.pop("inst").to(device, non_blocking=True)

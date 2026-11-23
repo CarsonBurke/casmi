@@ -7,7 +7,6 @@ Configs passed here are duck-typed: they carry `lr`, `min_lr_frac`, `weight_deca
 
 from __future__ import annotations
 
-import functools
 import math
 import time
 from collections.abc import Iterable, Iterator
@@ -270,11 +269,13 @@ def _ema_update(params: list[torch.Tensor], avg: list[torch.Tensor], weight: tor
 # A compile with `emulate_precision_casts` switches the process from Triton's bundled libdevice to the CUDA
 # toolkit's from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache
 # entry records the libdevice it was built with: graphs compiled after the first fused update key differently from
-# those before it, so a process that compiles them in another order misses their entries. Pin
-# `TRITON_LIBDEVICE_PATH` before anything compiles where that order can differ.
-@functools.cache
+# those before it, so a process that compiles them in another order misses their entries.
+# The pin lives in `casmi.cuda_graph` (`pin_libdevice`, at import). One region per EMA: its parameter list is one
+# layout, its update one variant.
 def _ema_update_fused():
-    return torch.compile(_ema_update, dynamic=False, fullgraph=True, options={"emulate_precision_casts": True})
+    from casmi.cuda_graph import compiled
+
+    return compiled(_ema_update, variants=1, fullgraph=True, options={"emulate_precision_casts": True})
 
 
 def _parameter_order(model: torch.nn.Module, params, saved_model: dict) -> tuple[list[str], list[str]]:
@@ -333,11 +334,14 @@ class EMA:
         self.decay = decay
         self.n = torch.zeros((), device=params[0].device)
         self.fused = fused
+        self._update = None  # the fused update, compiled on first use
 
     @torch.no_grad()
     def update(self) -> None:
         d = torch.clamp((1 + self.n) / (10 + self.n), max=self.decay)
-        (_ema_update_fused() if self.fused else _ema_update)(self.params, self.avg, 1 - d)
+        if self.fused and self._update is None:
+            self._update = _ema_update_fused()
+        (self._update if self.fused else _ema_update)(self.params, self.avg, 1 - d)
         self.n += 1
 
     @contextmanager
