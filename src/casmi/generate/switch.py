@@ -315,16 +315,6 @@ def skeleton_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray) -> np.
 
 
 @njit(cache=True)
-def skeleton_hashes(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rows: np.ndarray) -> np.ndarray:
-    """`skeleton_hash` of each product of a graph, one switch per row of `rows` (as `expand` returns them)."""
-    out = np.empty(len(rows), np.uint64)
-    for i in range(len(rows)):
-        _, b, h = apply_switch(bonds, hs, rows[i, 3], rows[i, 4], rows[i, 5], rows[i, 6])
-        out[i] = skeleton_hash(element, h, b)
-    return out
-
-
-@njit(cache=True)
 def fingerprint(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, radius: int = 2) -> np.ndarray:
     """A Morgan-like hashed environment fingerprint (radius 2, 2048 bits as 32 uint64 words) over the same
     Kekulé-invariant colours as `wl_hash`: a cheap similarity for a beam's inner loop, not RDKit's Morgan."""
@@ -397,15 +387,18 @@ def _connected_adj(nbr: np.ndarray, deg: np.ndarray, seen: np.ndarray, stack: np
 @njit(cache=True)
 def expand(element, hs, bonds, targets):
     """Every valid 2-switch product of one graph: its switch rows (as `switches` lists them), each product's
-    `wl_hash` and its largest `fingerprint` Tanimoto to the rows of `targets` (k, FP_WORDS; none: zeros, and no
-    fingerprints are computed). Integer work only: each switch is applied in place on one working copy and undone,
-    connectivity is checked only when a bond is removed outright, and colours are refined over neighbour lists."""
+    `wl_hash`, its largest `fingerprint` Tanimoto to the rows of `targets` (k, FP_WORDS; none: zeros, and no
+    fingerprints are computed) and its `skeleton_hash`. Integer work only: each switch is applied in place on one
+    working copy and undone, connectivity is checked only when a bond is removed outright, and colours are refined
+    over neighbour lists. A switch that neither removes nor creates a heavy-atom bond (it moves hydrogens and bond
+    orders only) keeps the parent's skeleton, so only the others pay for a skeleton hash."""
     us = units(bonds, hs)
     m, n = len(us), len(hs)
     cap = max(2 * m * m, 1)
     out = np.empty((cap, 7), np.int32)
     hashes = np.empty(cap, np.uint64)
     sims = np.zeros(cap, np.float64)
+    skels = np.empty(cap, np.uint64)
     tb = bonds.copy()
     th = hs.copy()
     nbr0 = np.empty((n, MAX_DEGREE), np.int32)
@@ -418,6 +411,8 @@ def expand(element, hs, bonds, targets):
     fp = np.empty(FP_WORDS, np.uint64)
     seen = np.empty(n, np.bool_)
     stack = np.empty(n, np.int32)
+    bare = np.zeros_like(hs)  # `skeleton_hash`'s zeroed hydrogens
+    skel0 = _wl_hash(element, bare, nbr0, deg0, lab, new, 8)
     k = 0
     for p in range(m):
         a, b = us[p, 0], us[p, 1]
@@ -458,6 +453,7 @@ def expand(element, hs, bonds, targets):
                     nbr[:] = nbr0
                     deg[:] = deg0
                     lost = False
+                    linked = False
                     if B != H and tb[A, B] == 0:
                         _unlink(nbr, deg, A, B)
                         lost = True
@@ -466,8 +462,10 @@ def expand(element, hs, bonds, targets):
                         lost = True
                     if tb[A, C] == 1:
                         _link(nbr, deg, A, C)
+                        linked = True
                     if B != H and D != H and tb[B, D] == 1:
                         _link(nbr, deg, B, D)
+                        linked = True
                     if lost:  # only a lost bond can disconnect
                         ok = _connected_adj(nbr, deg, seen, stack)
                 if ok:
@@ -479,6 +477,7 @@ def expand(element, hs, bonds, targets):
                     out[k, 5] = C
                     out[k, 6] = D
                     hashes[k] = _wl_hash(element, th, nbr, deg, lab, new, 8)
+                    skels[k] = _wl_hash(element, bare, nbr, deg, lab, new, 8) if lost or linked else skel0
                     if len(targets):
                         _fingerprint(element, th, nbr, deg, lab, new, fp, 2)
                         best = 0.0
@@ -506,4 +505,4 @@ def expand(element, hs, bonds, targets):
                 else:
                     tb[A, B] += 1
                     tb[B, A] += 1
-    return out[:k], hashes[:k], sims[:k]
+    return out[:k], hashes[:k], sims[:k], skels[:k]

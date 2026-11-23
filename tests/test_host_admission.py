@@ -4,6 +4,7 @@ one for ever, or idles the card behind a share nobody holds."""
 import importlib.machinery
 import importlib.util
 import os
+import re
 import subprocess
 import threading
 import time
@@ -134,3 +135,55 @@ def test_unmeasured_resources_count_declarations_only():
 
 
 
+
+
+def test_more_workers_than_the_hosts_limit_need_the_leads_approval():
+    """The lead's rule of 2026-11-23: 4 workers or fewer; more only with an explicit OK."""
+    assert admission.over_limit("--threads", admission.MAX_WORKERS, None) is None
+    assert "--lead-approved" in admission.over_limit("--threads", admission.MAX_WORKERS + 1, None)
+    assert admission.over_limit("--cpus", 8, "quiet host, lead 14:10") is None
+
+
+def test_a_job_granted_more_cpus_than_the_limit_runs_on_the_limit():
+    """mlq may grant more (a direct --cpus 8, or the grant it doubles for a starved command): the job is narrowed to
+    MAX_WORKERS CPUs, which everything it execs inherits, with its grant and pools; an approved job keeps them."""
+    set_to = []
+    env = {"MLQ_CPUS": "8", "OMP_NUM_THREADS": "8", "POLARS_MAX_THREADS": "2", "OTHER": "8"}
+    granted = admission.clamp_cpus(env, getaffinity=lambda pid: set(range(8)),
+                                   setaffinity=lambda pid, cpus: set_to.append(list(cpus)))
+    assert granted == "8 CPUs, grant 8" and set_to == [[0, 1, 2, 3]]
+    assert env == {"MLQ_CPUS": "4", "OMP_NUM_THREADS": "4", "POLARS_MAX_THREADS": "2", "OTHER": "8"}
+    within = {"MLQ_CPUS": "2.5"}  # a fractional quota over a wide cpuset: narrowed CPUs, the quota kept
+    assert admission.clamp_cpus(within, getaffinity=lambda pid: set(range(24)), setaffinity=lambda *a: None)
+    assert within == {"MLQ_CPUS": "2.5"}
+    wide = {"MLQ_CPUS": "8"}  # a grant above the limit on a narrower cpuset still says the limit
+    assert admission.clamp_cpus(wide, getaffinity=lambda pid: {0}, setaffinity=lambda *a: 1 / 0) == "1 CPUs, grant 8"
+    assert wide == {"MLQ_CPUS": "4"}
+    small = {"MLQ_CPUS": "4"}
+    assert admission.clamp_cpus(small, getaffinity=lambda pid: {0, 1, 2, 3}, setaffinity=lambda *a: 1 / 0) is None
+    approved = {"MLQ_CPUS": "8", admission.APPROVAL: "lead ok"}
+    assert admission.clamp_cpus(approved, getaffinity=lambda pid: set(range(8)), setaffinity=lambda *a: 1 / 0) is None
+    assert approved["MLQ_CPUS"] == "8"
+
+
+def test_gpuscope_under_controlled_admission_runs_the_command_on_the_limit():
+    env = {"PATH": "/usr/bin:/bin", "MLQ_ADMISSION": "controlled", "MLQ_CPUS": "8", "OMP_NUM_THREADS": "8"}
+    out = subprocess.run([str(HOST / "gpuscope"), "--mem", "1G", "--vram", "0", "--", "python3", "-c",
+                          "import os; print(os.environ['MLQ_CPUS'], os.environ['OMP_NUM_THREADS'], "
+                          "len(os.sched_getaffinity(0)))"], env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    mlq_cpus, omp, cpus = out.stdout.split()
+    assert (mlq_cpus, omp) == ("4", "4") and int(cpus) <= admission.MAX_WORKERS
+    assert "worker limit" in out.stderr
+
+
+def test_no_script_submits_more_cpus_than_the_hosts_limit():
+    """A literal mlq `--cpus` above MAX_WORKERS in a script bypasses cpujob's and snap_submit's check (coupling_submit.sh
+    asked 12, the fcp and fragment-pooling submitters 8, until 2026-11-23)."""
+    root = HOST.parents[1]
+    pattern = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?(\d+(?:\.\d+)?)""")
+    wide = [f"{p.relative_to(root)}:{n}" for d in ("scripts", "src") for p in sorted((root / d).rglob("*"))
+            if p.is_file() and p.suffix in ("", ".py", ".sh") and p.name != "casmi_admission.py"
+            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1)
+            if any(float(m) > admission.MAX_WORKERS for m in pattern.findall(line))]
+    assert not wide, f"--cpus above {admission.MAX_WORKERS}: use cpujob or snap_submit, or get the lead's OK: {wide}"

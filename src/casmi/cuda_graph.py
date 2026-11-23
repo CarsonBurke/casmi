@@ -15,6 +15,7 @@ activations ever sit beside a captured pool.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import inspect
 import itertools
 import os
@@ -22,6 +23,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Protocol
 
 import torch
@@ -116,6 +118,30 @@ def fail_past_limit(environ=os.environ) -> bool:
 FAIL_PAST_LIMIT = fail_past_limit()
 torch._dynamo.config.fail_on_recompile_limit_hit = FAIL_PAST_LIMIT
 
+
+# One libdevice for the whole process, Triton's bundled one, fixed before anything compiles. A compile with
+# `emulate_precision_casts` (the fused EMA, `casmi.training`) switches the process to the CUDA toolkit's libdevice
+# from then on (`torch._inductor.runtime.compile_tasks._set_triton_libdevice_path`), and each FX cache entry records
+# the libdevice it was built with: graphs compiled after the first fused update keyed differently from those before
+# it, so a process compiling them in another order (a precompile, a slice) missed their entries (gen's mfo-reg3, job
+# 21451: 253 entries rewritten, all keys equal, libdevice the only difference). Pinned, call order no longer decides
+# which libdevice a kernel calls. An explicit TRITON_LIBDEVICE_PATH is kept.
+def pin_libdevice(environ=os.environ) -> None:
+    """Sets TRITON_LIBDEVICE_PATH to Triton's bundled libdevice (the path its CUDA backend defaults to) unless set
+    or not a CUDA build. Found from Triton's package location alone: no Triton import, no driver call, so it is safe
+    before CUDA initialises (`use_expandable_segments`)."""
+    if torch.version.cuda is None or environ.get("TRITON_LIBDEVICE_PATH"):
+        return
+    spec = importlib.util.find_spec("triton")
+    if spec is None or not spec.submodule_search_locations:
+        return
+    path = Path(next(iter(spec.submodule_search_locations))) / "backends" / "nvidia" / "lib" / "libdevice.10.bc"
+    if path.is_file():
+        environ["TRITON_LIBDEVICE_PATH"] = str(path)
+
+
+pin_libdevice()
+
 # torch < 2.11 only: the specialisations every `compiled` call in this process has declared, Dynamo's recompile limit
 # inside their calls (`_Budgeted`).
 _DECLARED = 0
@@ -190,7 +216,8 @@ _REGIONS_LOCK = threading.Lock()
 
 def _region_key(code, variants: int, mode: str, fullgraph: bool, dynamic, options: dict):
     try:
-        key = (code, variants, mode, fullgraph, dynamic, tuple(sorted(options.items())))
+        frozen = tuple(sorted((k, tuple(sorted(v.items())) if isinstance(v, dict) else v) for k, v in options.items()))
+        key = (code, variants, mode, fullgraph, dynamic, frozen)
         hash(key)
     except TypeError:  # an unhashable option: a region of its own
         return None
@@ -249,6 +276,8 @@ def compiled(fn: Callable, *, variants: int, mode: str = "default", fullgraph: b
     if variants < 1:
         raise ValueError(f"a compiled region takes at least one specialisation, not {variants}")
     fullgraph = fullgraph and FAIL_PAST_LIMIT
+    if "options" in options and mode == "default":  # torch.compile takes a mode or Inductor options, not both
+        mode = None
     if _REGION_BUDGETS:
         code = _site_code(fn)
         key = None if code is None else _region_key(code, variants, mode, fullgraph, dynamic, options)

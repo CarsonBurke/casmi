@@ -73,6 +73,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi import compile_cache
 from casmi.device import require_fp32_matmul
 from casmi.e2s import evaluate as e2s_eval
 from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
@@ -1075,6 +1076,7 @@ def main() -> None:
     ap.add_argument("--headline", action=argparse.BooleanOptionalAction, default=True,
                     help="report: also the headline (W1's view: about 9 GB resident to build when its cache is stale)")
     args = ap.parse_args()
+    args.workers = compile_cache.pool_size(args.workers)
     start = time.monotonic()
     if args.stage == "build":
         if args.panel is not None and (args.shortlist is None) == (args.roster is None):

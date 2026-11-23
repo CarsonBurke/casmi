@@ -319,7 +319,7 @@ def load_scores(spec: str, keys: pl.DataFrame | None = None, rows: np.ndarray | 
     """A score table given as `path` or `name=path` (`named_scores`). With `rows`, only those rows when the
     table holds the candidates `keys` (qid, ik14) in their order, as the score tables of a pool do."""
     name, _, path = spec.rpartition("=")
-    if rows is not None and not same_keys(pl.read_parquet(path, columns=KEYS), keys):
+    if rows is not None and not file_has_keys(Path(path), keys):
         rows = None
     return named_scores(read_rows(path, rows=rows), name or None)
 
@@ -331,6 +331,23 @@ def same_keys(a: pl.DataFrame, b: pl.DataFrame, block: int = 1 << 21) -> bool:
         return False
     ka, kb = a.select(KEYS), b.select(KEYS)
     return all(ka.slice(i, block).equals(kb.slice(i, block)) for i in range(0, a.height, block))
+
+
+def file_has_keys(path: Path, keys: pl.DataFrame, block: int = 1 << 20) -> bool:
+    """`same_keys` between the parquet table at `path` and `keys`, read a batch at a time and stopped at the first
+    difference: reading the table's keys whole held 41.5M ik14 strings (about 1.1 GB) for a check."""
+    import pyarrow.parquet as pq
+
+    f = pq.ParquetFile(path)
+    if f.metadata.num_rows != keys.height:
+        return False
+    kb, at = keys.select(KEYS), 0
+    for batch in f.iter_batches(batch_size=block, columns=KEYS):
+        part = pl.from_arrow(batch)
+        if not part.equals(kb.slice(at, part.height)):
+            return False
+        at += part.height
+    return at == keys.height
 
 
 def aligned(cands: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:

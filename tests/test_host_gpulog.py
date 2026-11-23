@@ -24,7 +24,7 @@ def test_gaps_are_not_idle_and_cpu_only_queues_are_not_gpu_work():
     s = gpulog.summarise(rows)
     assert s["gap"] == 32900 and s["awake"] == 40
     assert s["gpu_queued"] == 30 and s["idle_gpu_queued"] == 20
-    assert dict(s["idle_by"]) == {"GPU lease running; gate open": 10, "nothing running; gate jobs memory full": 10}
+    assert dict(s["idle_by"]) == {"jobs running; gate open": 10, "nothing running; gate jobs memory full": 10}
 
 
 def test_old_samples_without_queued_gpu_count_every_queued_job():

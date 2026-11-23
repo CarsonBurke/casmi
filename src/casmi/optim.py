@@ -85,9 +85,14 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
 # Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
 # Compiled on first use, not at import: serving imports this module through the training code it shares, and the
 # Kaggle image's torch (2.10) takes no per-region budget (`casmi.cuda_graph.compiled` falls back there).
+# `tuned`: the same graphs with every matmul benchmarked against Inductor's Triton GEMM templates and the fastest
+# kept. At the writer's stack shapes cuBLAS picks small-tile kernels that reach 0.4-56 TFLOP/s on these batched
+# (k, m, m) / (k, m, n) products; a Triton template reached 183 on bmm(16x512x2048, 16x2048x512) (job 21367).
+# Not bitwise: another kernel sums in another order (bf16 products, fp32 accumulation either way). The choice is
+# measured once per shape and kept in Inductor's on-disk autotune cache, so a later process (or snapshot) reuses it.
 @functools.cache
-def _compiled(update):
-    return compiled(update, variants=64, fullgraph=True)
+def _compiled(update, tuned: bool = False):
+    return compiled(update, variants=64, fullgraph=True, mode="max-autotune-no-cudagraphs" if tuned else "default")
 
 
 class Muon(torch.optim.Optimizer):
@@ -104,10 +109,28 @@ class Muon(torch.optim.Optimizer):
     A shape's stack is the group's weights of that shape that have a gradient. Its membership must not change
     between steps: the state rows belong to positions in the stack, so a weight without a gradient on one step
     (a head its loss skips) would shift every later weight onto another's momentum. `step` raises if it changes.
+
+    `stacked=True` stores each shape's weights, and their gradients, as rows of one standing (k, out, in) tensor
+    from construction on: every weight's `.data` and `.grad` become views of its shape's stacks, so a step updates
+    the stack in place instead of gathering the weights and gradients into new stacks and copying the weights back
+    (three passes over every hidden weight per step). The update is bitwise the same. Every weight of a group is in
+    its shape's stack, with a gradient (zeros until written) that must stay that view: write gradients in place
+    (`backward` accumulating, or `.grad.copy_`), and `zero_grad` zeroes the stacks. `step` raises if a weight's
+    `.grad` was replaced or dropped. Unlike the gathering step, a weight is stepped whether or not its loss wrote a
+    gradient (a zero gradient still moves it by momentum and weight decay), so a frozen weight (`requires_grad`
+    False) is refused, and so is a group added after construction. Build it after the model is on its device and
+    before anything holds a weight's old storage. A group's `blocks` applies to its standing stacks as to gathered ones (a (k, out, in) stack is
+    stepped as its (k * blocks, out / blocks, in) view).
+
+    `autotune=True` runs the update with autotuned matmuls (`_compiled(..., tuned=True)`): faster at the writer's shapes,
+    equal to rounding, not bitwise.
     """
 
     def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, weight_decay: float = 0.0,
-                 normuon: bool = False, beta2: float = 0.95, blocks: int = 1):
+                 normuon: bool = False, beta2: float = 0.95, blocks: int = 1, stacked: bool = False,
+                 autotune: bool = False):
+        self._normuon_step = _compiled(_normuon_update, autotune)
+        self._muon_step = _compiled(_muon_update, autotune)
         super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay, normuon=normuon, beta2=beta2,
                                       blocks=blocks))
         for group in self.param_groups:
@@ -118,6 +141,60 @@ class Muon(torch.optim.Optimizer):
                     raise ValueError(f"{group['blocks']} row blocks do not split a {tuple(p.shape)} weight")
             group["lr"] = torch.tensor(float(group["lr"]), device=group["params"][0].device)
         self._stacks: dict[tuple[int, torch.Size], tuple[int, ...]] = {}
+        # Per group, per shape: (weights, weight stack, gradient stack), when `stacked`.
+        self._standing: list[dict[torch.Size, tuple[list[torch.nn.Parameter], torch.Tensor, torch.Tensor]]] = []
+        if stacked:
+            with torch.no_grad():
+                for group in self.param_groups:
+                    by_shape: dict[torch.Size, list[torch.nn.Parameter]] = {}
+                    for p in group["params"]:
+                        if not p.requires_grad:
+                            raise ValueError(f"Muon(stacked=True) would step a frozen {tuple(p.shape)} weight: leave "
+                                             "it out of the hidden matrices")
+                        by_shape.setdefault(p.shape, []).append(p)
+                    standing = {}
+                    for shape, ps in by_shape.items():
+                        weights = torch.stack([p.detach() for p in ps])
+                        grads = torch.stack([p.grad if p.grad is not None else torch.zeros_like(p) for p in ps])
+                        for p, w, g in zip(ps, weights.unbind(0), grads.unbind(0), strict=True):
+                            p.data = w
+                            p.grad = g
+                        standing[shape] = (ps, weights, grads)
+                    self._standing.append(standing)
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        """As `torch.optim.Optimizer.zero_grad`; with `stacked`, the gradient stacks are zeroed whatever
+        `set_to_none` (the weights' `.grad` views stay)."""
+        if not self._standing:
+            return super().zero_grad(set_to_none)
+        with torch.no_grad():
+            torch._foreach_zero_([g for standing in self._standing for _, _, g in standing.values()])
+
+    @torch.no_grad()
+    def _step_standing(self, group, standing) -> None:
+        for shape, (ps, weights, grads) in standing.items():
+            for i, p in enumerate(ps):
+                if p.grad is None or p.grad.data_ptr() != grads[i].data_ptr() or p.data_ptr() != weights[i].data_ptr():
+                    raise RuntimeError(f"Muon(stacked=True): a {tuple(shape)} weight's .data or .grad is no longer "
+                                       "its stack's view (replaced, or set to None); write gradients in place")
+            state = self.state[ps[0]]
+            if not state:
+                state["momentum_buffer"] = torch.zeros_like(weights)
+                if group["normuon"]:
+                    state["second"] = torch.zeros(len(ps), shape[0], 1, device=weights.device, dtype=torch.float32)
+            self._update(group, shape, weights, state, grads)
+
+    def _update(self, group, shape: torch.Size, weights: torch.Tensor, state: dict, grads: torch.Tensor) -> None:
+        """One shape's update, in place on its (k, out, in) weight stack and its state."""
+        rows = shape[0] // group["blocks"]
+        scale = max(1.0, rows / shape[1]) ** 0.5
+        # (k, out, in) as (k * blocks, rows, in): views, so the steps update the stacks in place.
+        w, buf, g = (t.view(-1, rows, shape[1]) for t in (weights, state["momentum_buffer"], grads))
+        if group["normuon"]:
+            self._normuon_step(w, buf, state["second"].view(-1, rows, 1), g, group["lr"], group["momentum"],
+                               group["beta2"], scale, group["weight_decay"])
+        else:
+            self._muon_step(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -125,7 +202,12 @@ class Muon(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        for group in self.param_groups:
+        if self._standing and len(self._standing) != len(self.param_groups):
+            raise RuntimeError("Muon(stacked=True): a param group added after construction has no standing stacks")
+        for gi, group in enumerate(self.param_groups):
+            if self._standing:
+                self._step_standing(group, self._standing[gi])
+                continue
             by_shape: dict[torch.Size, list[torch.nn.Parameter]] = {}
             for p in group["params"]:
                 if p.grad is not None:
@@ -140,15 +222,7 @@ class Muon(torch.optim.Optimizer):
                     state["momentum_buffer"] = torch.zeros(len(ps), *shape, device=ps[0].device, dtype=ps[0].dtype)
                     if group["normuon"]:
                         state["second"] = torch.zeros(len(ps), shape[0], 1, device=ps[0].device, dtype=torch.float32)
-                rows = shape[0] // group["blocks"]
-                scale = max(1.0, rows / shape[1]) ** 0.5
                 stacked, grads = torch.stack(ps), torch.stack([p.grad for p in ps])
-                # (k, out, in) as (k * blocks, rows, in): views, so the steps update the stacks in place.
-                w, buf, g = (t.view(-1, rows, t.shape[-1]) for t in (stacked, state["momentum_buffer"], grads))
-                if group["normuon"]:
-                    _compiled(_normuon_update)(w, buf, state["second"].view(-1, rows, 1), g, group["lr"],
-                                               group["momentum"], group["beta2"], scale, group["weight_decay"])
-                else:
-                    _compiled(_muon_update)(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
+                self._update(group, shape, stacked, state, grads)
                 torch._foreach_copy_(ps, list(stacked.unbind(0)))
         return loss

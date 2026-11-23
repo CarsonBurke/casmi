@@ -233,7 +233,11 @@ def main() -> None:
         raise SystemExit("gpuscope: no command after --")
     if os.environ.get("MLQ_ADMISSION") == "controlled":
         # mlq admitted this job on its measured (or declared) VRAM and memory, in a capped scope of its own: a
-        # second ledger would only hold the lease while it waits. Run the command as it is.
+        # second ledger would only hold the lease while it waits. Run the command as it is, on the host's worker
+        # limit of CPUs unless the lead approved more (`admission.clamp_cpus`).
+        if (granted := admission.clamp_cpus(os.environ)) is not None:
+            print(f"gpuscope: granted {granted}; the job runs on {admission.MAX_WORKERS}, the host's worker limit "
+                  f"(snap_submit --lead-approved REASON lifts it)", file=sys.stderr, flush=True)
         os.execvp(cmd[0], cmd)
     uid = os.getuid()
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")

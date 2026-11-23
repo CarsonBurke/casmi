@@ -759,7 +759,7 @@ def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
     assert report["driver"] >= 12000
 
 
-DATA = Path("/home/marvin/Documents/repositories/casmi/data")
+DATA = Path(__file__).resolve().parents[1] / "data"  # the repository's (a worktree links it to the checkout's)
 V7_SRC = DATA / "kaggle/casmi-overlay-s2o-nbl-mk-em1/src"  # v7's tree, whose test_set.py is the frozen W1's
 VISIBLE = DATA / "raw/competition/test.parquet"
 ADDUCTS = DATA / "kaggle/assets/data/corpus/spectra_store/adducts.txt"

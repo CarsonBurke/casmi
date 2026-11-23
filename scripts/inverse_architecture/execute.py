@@ -145,9 +145,9 @@ def main() -> None:
             command = [
                 "mlq", "submit", "--json", "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
-                "--cpus", "8", "--time-limit", "29m", "--cwd", str(snapshot),
+                "--cpus", "4", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",
-                "--env", "POLARS_MAX_THREADS=8", "--env", "OMP_NUM_THREADS=4",
+                "--env", "POLARS_MAX_THREADS=4", "--env", "OMP_NUM_THREADS=4",
                 "--env", "PYTHONDONTWRITEBYTECODE=1",
                 "--", python, str(snapshot / "scripts/inverse_architecture/execute.py"),
                 str(args.experiment.resolve()), "--worker-config", arm["config"],

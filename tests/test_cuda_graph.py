@@ -441,3 +441,32 @@ def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
     assert cuda_graph.fail_past_limit({}) and cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "1"})
     assert not cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "0"})
     assert torch._dynamo.config.fail_on_recompile_limit_hit == cuda_graph.FAIL_PAST_LIMIT
+
+
+def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypatch):
+    """`pin_libdevice` (at import) fixes Triton's bundled libdevice before anything compiles, so the fused EMA's
+    `emulate_precision_casts` cannot switch later compiles to the toolkit's (FX cache keys record it); an explicit
+    TRITON_LIBDEVICE_PATH stays, and a CPU-only build sets nothing."""
+    from pathlib import Path
+
+    from casmi import cuda_graph
+
+    kept = {"TRITON_LIBDEVICE_PATH": "/given/libdevice.10.bc"}
+    cuda_graph.pin_libdevice(kept)
+    assert kept == {"TRITON_LIBDEVICE_PATH": "/given/libdevice.10.bc"}
+    monkeypatch.setattr(torch.version, "cuda", None)
+    cpu = {}
+    cuda_graph.pin_libdevice(cpu)
+    assert cpu == {}
+    monkeypatch.undo()
+    if torch.version.cuda is None:
+        return
+    env = {}
+    cuda_graph.pin_libdevice(env)
+    import triton
+
+    want = Path(triton.__file__).parent / "backends" / "nvidia" / "lib" / "libdevice.10.bc"
+    assert env == {"TRITON_LIBDEVICE_PATH": str(want)} and want.is_file()
+    import os
+
+    assert os.environ.get("TRITON_LIBDEVICE_PATH")  # this process's, pinned at import
