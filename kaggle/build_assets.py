@@ -1063,6 +1063,36 @@ def stage_runtime(slug: str, data_root: Path | None = None) -> None:
     publish(out, build)
 
 
+ISOMERS = "casmi-isomers.json"  # the kernel's marker (`casmi_w1_writer.ISOMERS`)
+ISOMERS_FILES = ("fp.npy", "db_to_row.npy", "meta.json")  # `casmi.generate.guided.catalogue_fingerprints` reads
+
+
+def stage_isomers(slug: str, data_root: Path | None = None) -> None:
+    """Stage the guided seeds' fingerprint catalogue `slug`: data/e2s/isomers's packed Morgan bits by database row,
+    as the frozen guided stage reads them in place of computing (kernel `mount_isomers`; maint's gate 23772 found
+    them byte-equal to the frozen `_morgan_chunk`). Refused unless they were built from the assets' database: the
+    frozen reader ignores them otherwise. The files are reflinked where the filesystem can."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("isomers slug must be a single dataset name other than assets")
+    data = ROOT / "data" if data_root is None else data_root
+    source = data / "e2s/isomers"
+    meta = json.loads((source / "meta.json").read_text())
+    db = "data/db/structures.parquet"
+    assets = json.loads((data / "kaggle/assets" / RELEASE).read_text())["files"][db]["sha256"]
+    if meta["database"]["sha256"] != assets:
+        raise ValueError(f"{source} was built from database {meta['database']['sha256'][:8]}, the assets hold {assets[:8]}")
+
+    def build(staging: Path) -> None:
+        for name in ISOMERS_FILES:
+            subprocess.run(["cp", "--reflink=auto", str(source / name), str(staging / name)], check=True)
+        _write_json(staging / ISOMERS, {"root": "data/e2s/isomers", "files": list(ISOMERS_FILES), "database": db,
+                                        "database_sha256": assets, "fingerprint": meta["fingerprint"]})
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(data / "kaggle" / slug, build)
+
+
 def writer_probes() -> dict:
     """The probes the writer entry point knows, from the entry point itself."""
     spec = importlib.util.spec_from_file_location("writer_entry", WRITER)
@@ -1118,6 +1148,7 @@ def main() -> None:
     ap.add_argument("--fallback-marker", metavar="SLUG",
                     help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
+    ap.add_argument("--isomers", metavar="SLUG", help="stage the guided seeds' fingerprint catalogue (data/e2s/isomers)")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
     ap.add_argument("--runner", help="qualification: the commit of scripts/serving_parity's runner")
@@ -1148,13 +1179,19 @@ def main() -> None:
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
-                                           or args.runtime or args.token_probe or args.fallback_marker):
+                                           or args.runtime or args.isomers or args.token_probe
+                                           or args.fallback_marker):
         ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --fallback-marker, "
-                 "--qualification or --runtime")
+                 "--qualification, --runtime or --isomers")
     if args.fallback_marker:
         if args.writer or args.overlay or args.probe_release or args.token_probe or args.qualification or args.runtime:
             ap.error("a fallback-marker dataset is staged on its own")
         stage_fallback_marker(args.fallback_marker, data_root=args.data_root)
+        return
+    if args.isomers:
+        if args.writer or args.overlay or args.probe_release or args.qualification or args.runtime:
+            ap.error("an isomers dataset is staged on its own")
+        stage_isomers(args.isomers, data_root=args.data_root)
         return
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:

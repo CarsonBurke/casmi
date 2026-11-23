@@ -7,6 +7,7 @@ from functools import cache, partial
 
 import torch
 
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.f0_runtime import package_path
 from casmi.one import fdata
 from casmi.one.fread_runtime import Values, guarded_raw, load_wire_archive, raw_on_wire
@@ -70,7 +71,7 @@ def functions(model, buckets, root, slot, cond, noise, *, required=True):
 
     @cache
     def fallback():
-        return torch.compile(lookup(model, slot), dynamic=False)
+        return compile_fn(lookup(model, slot), variants=2 * len(buckets))  # any bucket
 
     for k in sorted(buckets):
         path = archive_path(root, fdata.SHAPES[k], dim, slot.device)

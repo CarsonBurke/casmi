@@ -385,10 +385,102 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
         tree = ast.parse(open(submit.__file__).read())
         calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
         scored = [c for c in calls if c.func.id == "score_candidates"]
-        assert len(scored) == 3 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+        # (`scored_on_devices` reads it once, as `store`, for every part)
+        assert len(scored) == 3 and all(ast.unparse(c.args[4]) in ("inverse_store(qstore)", "store") for c in scored), \
             [ast.unparse(c) for c in scored]
         assert sum(c.func.id == "inverse_store" for c in calls) == 3
+        assigned = [ast.unparse(a) for a in ast.walk(tree) if isinstance(a, ast.Assign)]
+        assert "store = inverse_store(qstore)" in assigned
         print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+SPLIT = """
+    import contextlib, os, threading
+    import numpy as np
+    import polars as pl
+    import torch
+    import casmi.inverse.data, casmi.inverse.score, casmi.molgraph
+    from casmi import submit
+
+    # Two GPUs as `scored_on_devices` sees them; each part's scoring records its thread and device.
+    torch.cuda.device_count = lambda: 2
+    torch.cuda.device = lambda d: contextlib.nullcontext()
+    torch.cuda.empty_cache = lambda: None
+    submit.inverse_store = lambda q: q
+    calls, filled = [], []
+
+    class Cache:
+        def rows(self, smiles):
+            filled.append((threading.current_thread().name, len(smiles)))
+            return np.arange(len(smiles))
+
+    casmi.inverse.data.fp_cache = casmi.molgraph.graph_cache = Cache
+    casmi.inverse.score.load_inverse = lambda ckpt, device, lib: (object(), {})
+
+    def score_candidates(model, cfg, cands, queries, store, device, workers):
+        assert cands["qid"].is_sorted()
+        calls.append((threading.current_thread().name, str(device), cands.height, workers))
+        if os.environ.get("FAIL") == str(device) and threading.current_thread().name != "MainThread":
+            raise RuntimeError("CUDA out of memory")
+        return cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+
+    casmi.inverse.score.score_candidates = score_candidates
+    # 40 queries, query q with 1 + q % 3 spectra and 1,000 + 97 q candidates
+    queries = pl.DataFrame({"qid": range(40), "spectra": [list(range(1 + q % 3)) for q in range(40)]})
+    sizes = [1000 + 97 * q for q in range(40)]
+    cands = pl.DataFrame({"qid": np.repeat(np.arange(40), sizes),
+                          "ik14": [f"K{i % 9973:0{1 + i % 5}d}" for i in range(sum(sizes))]})
+    cands = cands.with_columns(smiles=pl.col("ik14"), formula=pl.col("ik14"))
+"""
+
+
+def test_query_parts_are_runs_of_whole_queries_of_about_equal_cost(tree):
+    done = run(tree, SPLIT + """
+    for n in (1, 2, 3, 7):
+        parts = submit.query_parts(cands, queries, n)
+        assert len(parts) == n and pl.concat(parts).equals(cands)
+        assert all(not set(a["qid"]) & set(b["qid"]) for a, b in zip(parts, parts[1:]))
+        cost = [p.join(queries, on="qid").select((1 + pl.col("spectra").list.len()).sum()).item() for p in parts]
+        biggest = max(sizes[q] * (2 + q % 3) for q in range(40))  # a part is off by at most its edge query
+        assert max(cost) - min(cost) <= 2 * biggest, (n, cost)
+    # more parts than queries: one query each
+    few = cands.filter(pl.col("qid") < 3)
+    assert [p["qid"].unique().to_list() for p in submit.query_parts(few, queries, 8)] == [[0], [1], [2]]
+    print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+@pytest.mark.parametrize("fail", [None, "cuda:1"])
+def test_inverse_scores_split_across_gpus_are_the_unsplit_ones_in_order(tree, fail):
+    done = run(tree, SPLIT + f"""
+    if {fail!r}:
+        os.environ["FAIL"] = {fail!r}
+    whole = submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
+    assert whole.select("qid", "ik14").equals(cands.select("qid", "ik14"))
+    split = [c for c in calls if c[0] != "MainThread"]
+    # the caches filled once, in this thread, before any part reads them
+    assert filled == [("MainThread", cands.height)] * 2, filled
+    assert sorted(c[1] for c in split) == ["cuda:0", "cuda:1"] and all(c[3] == 2 for c in split), split
+    assert sum(c[2] for c in split) == cands.height
+    if {fail!r}:  # a part failed: everything scored again unsplit on the first GPU, with every worker
+        assert calls[-1] == ("MainThread", "cuda:0", cands.height, 4), calls
+    else:
+        assert all(c[0] != "MainThread" for c in calls)
+    expect = cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+    assert whole.equals(expect)
+    # a pool under SPLIT_ROWS, or one GPU, is scored whole in this thread
+    calls.clear()
+    small = cands.head(submit.SPLIT_ROWS - 1)
+    submit.scored_on_devices("ckpt", "unknown", small, queries, None, 4)
+    torch.cuda.device_count = lambda: 1
+    submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
+    assert calls == [("MainThread", "cuda:0", small.height, 4), ("MainThread", "cuda:0", cands.height, 4)], calls
+    print("ok")
     """)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().endswith("ok")

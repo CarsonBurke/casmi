@@ -201,6 +201,77 @@ def stopwatch() -> Callable[[str], None]:
     return done
 
 
+INVERSE_DEVICES = "CASMI_INVERSE_DEVICES"  # parts the pool's inverse scores split into, one per GPU; default the GPUs
+SPLIT_ROWS = 1 << 16  # fewer candidates are not split: a few blocks, and the second GPU's compile would cost more
+
+
+def query_parts(cands: pl.DataFrame, queries: pl.DataFrame, n: int) -> list[pl.DataFrame]:
+    """`cands` (sorted by qid) in at most `n` runs of whole queries of about equal cost, in order: a candidate costs
+    its molecule's tower call and one cross-head call per spectrum of its query."""
+    spectra = queries.select("qid", pl.col("spectra").list.len().alias("spectra"))
+    per = (cands.group_by("qid", maintain_order=True).len()
+           .join(spectra, on="qid", how="left", maintain_order="left").fill_null(0))
+    rows = per["len"].to_numpy()
+    cost = np.cumsum(rows * (1 + per["spectra"].to_numpy()))
+    last = np.minimum(np.searchsorted(cost, np.arange(1, n) * cost[-1] / n, side="left"), per.height - 1)
+    edges = np.unique(np.r_[0, np.cumsum(rows)[last], cands.height])
+    return [cands.slice(a, b - a) for a, b in zip(edges[:-1], edges[1:], strict=True)]
+
+
+def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
+                      workers: int) -> pl.DataFrame:
+    """`score_candidates` of `cands` (qid, ik14, smiles, formula; sorted by qid), split (`query_parts`) across the
+    GPUs (`INVERSE_DEVICES` parts, round robin over them), each part's thread scoring its run of whole queries with
+    its own copy of the model and a share of `workers`; rows in `cands`' order. A candidate's scores are its own
+    (its molecule against its query's spectra), so the split changes none. The molecule caches are filled first, in
+    this thread and on every CPU, so the parts only read them. A failed split is scored again unsplit on the first
+    GPU (on Kaggle a T4 alone scores the pool in v7's time)."""
+    import threading
+
+    import torch
+
+    from casmi.inverse.data import fp_cache
+    from casmi.inverse.score import load_inverse, score_candidates
+    from casmi.molgraph import graph_cache
+
+    def scored(part: pl.DataFrame, device: torch.device, workers: int) -> pl.DataFrame:
+        with torch.cuda.device(device):
+            model, cfg = load_inverse(ckpt, device, unseen_lib)
+            try:
+                return score_candidates(model, cfg, part, queries, store, device, workers=workers)
+            finally:
+                del model
+                torch.cuda.empty_cache()
+
+    store = inverse_store(qstore)
+    gpus = torch.cuda.device_count()
+    n = int(os.environ.get(INVERSE_DEVICES) or gpus or 1)
+    parts = query_parts(cands, queries, n) if n > 1 and cands.height >= SPLIT_ROWS else [cands]
+    if len(parts) == 1:
+        return scored(cands, torch.device("cuda", 0), workers)
+    fp_cache().rows(cands["smiles"])
+    graph_cache().rows(cands["smiles"])
+    devices = [torch.device("cuda", k % gpus) for k in range(len(parts))]
+    print(f"inverse scores: parts of {[p.height for p in parts]} candidates on {[str(d) for d in devices]}", flush=True)
+    results: list = [None] * len(parts)
+
+    def score(k: int) -> None:
+        try:
+            results[k] = scored(parts[k], devices[k], max(1, workers // len(parts)))
+        except BaseException as error:  # noqa: BLE001 - the caller's thread decides
+            results[k] = error
+
+    threads = [threading.Thread(target=score, args=(k,), name=f"inverse-{k}") for k in range(len(parts))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if failed := [r for r in results if isinstance(r, BaseException)]:
+        print(f"inverse scores: the split failed ({failed[0]!r}); scoring unsplit", flush=True)
+        return scored(cands, torch.device("cuda", 0), workers)
+    return pl.concat(results)
+
+
 def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, inverse: dict[str | None, Path],
                     unseen_lib: str, work: Path, workers: int, done: Callable[[str], None],
                     analogs: pl.DataFrame | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -209,18 +280,10 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
     those read. A search `analogs` of the same queries is reused: its features of a candidate depend on that
     candidate alone (as `casmi.analogs --reuse-analogs` extends a pool's). Without one, it runs and is written
     to `work`, with each analog's best spectrum, for stage 2's per-peak evidence."""
-    import torch
-
-    from casmi.inverse.score import load_inverse, score_candidates
-
-    device = torch.device("cuda")
     tables = []
     for name, ckpt in inverse.items():
-        model, cfg = load_inverse(ckpt, device, unseen_lib)
-        tables.append(named_scores(score_candidates(model, cfg, pool.select("qid", "ik14", "smiles", "formula"), queries,
-                                                    inverse_store(qstore), device, workers=workers), name))
-        del model
-        torch.cuda.empty_cache()
+        tables.append(named_scores(scored_on_devices(ckpt, unseen_lib, pool.select("qid", "ik14", "smiles", "formula"),
+                                                     queries, qstore, workers), name))
         done(f"inverse scores ({name or 'primary'}: {ckpt.name}), {pool.height} candidates")
 
     corpus = SpectrumStore()

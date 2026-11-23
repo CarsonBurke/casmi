@@ -9,25 +9,34 @@ from __future__ import annotations
 
 import argparse
 import copy
-import multiprocessing as mp
+import math
+import os
 import time
-from collections import deque
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
+from casmi.batchbuf import layout, views
+from casmi.batchring import TIMELINE, BatchRing, primed
+from casmi.cuda_graph import (
+    GraphedForward,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.data.domains import DOMAINS
 from casmi.device import amp_dtype
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
-from casmi.inverse.atom_masks import pack_atom_masks
+from casmi.inverse.atom_masks import ATOM_MASK_BYTES
 from casmi.inverse.data import (
     FingerprintStore,
     InverseShape,
@@ -41,8 +50,8 @@ from casmi.inverse.data import (
 )
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
-    alternatives,
     fragment_windows,
+    match_alternatives,
     match_fragment_windows,
     match_fragments,
     molecule_fragments,
@@ -89,7 +98,7 @@ def embed_rows(model, fps: FingerprintStore, rows: np.ndarray, device) -> torch.
     """Float32 embeddings of these store rows (gathered in this order)."""
     out = []
     for a in range(0, len(rows), MOL_CHUNK):
-        with torch.autocast("cuda", dtype=amp_dtype()):
+        with torch.autocast("cuda", dtype=amp_dtype(device)):
             out.append(model.mol(**fps.gather(rows[a : a + MOL_CHUNK]).to(device)).float())
     return torch.cat(out)
 
@@ -102,24 +111,31 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     out = []
     for a in range(0, len(ids), chunk):
         b = {k: v.to(device) for k, v in collate_spectra(spectra, ids[a : a + chunk].tolist(), max_peaks, row_len).items()}
-        with torch.autocast("cuda", dtype=amp_dtype()):
+        with torch.autocast("cuda", dtype=amp_dtype(device)):
             out.append(model.spec(b).float())
     return torch.cat(out)
 
 
+def cpu_grant() -> int:
+    """The CPUs this process may run on (an mlq job's grant): the most worker processes or threads it starts."""
+    return len(os.sched_getaffinity(0))
+
+
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                     device, block: int = 262144, workers: int = 16, *, threaded_prefetch: bool = False) -> pl.DataFrame:
+                     device, block: int = 262144, workers: int | None = None) -> pl.DataFrame:
     """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity (`inv_*`)
     and, with a cross head, of its logits (`xe_*`); `cands` has qid, ik14 and smiles (and formula, for
     the graph tower).
 
     Candidates (sorted by qid) are scored in blocks of whole queries; molecule embeddings are computed
     per block and never held for the whole table (tens of millions x d_embed would not fit).
-    Fingerprints come from the cross-run cache (`fp_cache`).
+    Fingerprints come from the cross-run cache (`fp_cache`). `workers`: collation processes (default: the CPUs this
+    process may run on, its job's grant, at most MAX_WORKERS).
     """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
+    workers = min(cpu_grant(), MAX_WORKERS) if workers is None else workers
     if model.cfg.mol_tower == "graph":
-        return score_joint(model, cfg, cands, queries, spectra, device, workers, threaded_prefetch=threaded_prefetch)
+        return score_joint(model, cfg, cands, queries, spectra, device, workers)
     cache = fp_cache()
     cand_mol = cache.rows(cands["smiles"])
     fps = FingerprintStore.cached(cache)
@@ -165,6 +181,16 @@ GRAPH_ROW_LEN = 136
 MOL_ENTRIES = MOL_CHUNK * 320
 PAIR_CHUNK = 4096
 BLOCK_CANDS = 16384
+# Cross-head chunks per collated pair part: ~15 MB of fragment evidence at 64 cross peaks, about a tower batch's
+# 11 MiB, so parts are of one size and a block is collated by many workers at once.
+PART_PAIR_CHUNKS = 2
+# Blocks planned (and collated by one ring) at a time: a table is planned window by window, the next while the
+# current one is scored, so the plans held stay bounded (~40 B per candidate of the window) and a block's cache rows
+# are read for its plan shortly before its parts read them again, not a whole table earlier.
+WINDOW_BLOCKS = 16
+# Collation workers by default: outside an mlq job the grant is the whole host, and each worker holds two pinned
+# ring slots of up to ~16 MB.
+MAX_WORKERS = 16
 
 
 TOWER_SHAPE = InverseShape(spectra=1, rows=1, row_len=8, peaks=1, mols=MOL_CHUNK + 1, entries=MOL_ENTRIES, ce_values=1,
@@ -203,11 +229,67 @@ def molecule_chunks(shape: InverseShape, fps: FingerprintStore, graphs: GraphSto
     return [(collate_chunk(shape, fps, graphs, fp_rows[a:b], graph_rows[a:b]), b - a) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
 
 
-class JointBlocks(Dataset):
+TOWER, PAIRS = 0, 1
+
+
+class Part(NamedTuple):
+    """One collated part of a block (`JointBlocks`): a tower batch of its molecules lo:hi (`TOWER`), or the fragment
+    evidence of its pairs lo:hi (`PAIRS`). The block's first part (a tower batch) also carries the block's fields:
+    its candidates (`cand`), each one's molecule (`cand_mol`, of the block's `mols` distinct ones) and pair count
+    (`cand_pairs`). Its `pairs` pairs' candidates, spectra and annotations (`pair_cand`, `pair_spec`,
+    `pair_ann`) as per-candidate fields to rebuild them from (`pair_indices`): each candidate's first spectrum
+    (`cand_spec_lo`) and, with a cross head, formula (`cand_formula`; a store of whole blocks, `block_parts`, gives
+    `pair_ann` itself)."""
+
+    block: int
+    kind: int
+    lo: int
+    hi: int
+    first: bool
+    last: bool
+    mols: int
+    pairs: int
+
+
+def pair_indices(cand_pairs: np.ndarray, cand_spec_lo: np.ndarray, lo: int = 0,
+                 hi: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """A block's pairs lo:hi (default: all), candidate by candidate (each candidate's spectra in order): each pair's
+    candidate (a row of the block) and spectrum, from each candidate's pair count and first spectrum."""
+    ends = np.cumsum(cand_pairs)
+    k = np.arange(lo, int(ends[-1]) if hi is None else hi)
+    pair_cand = np.searchsorted(ends, k, side="right")
+    return pair_cand, cand_spec_lo[pair_cand] + k - (ends - cand_pairs)[pair_cand]
+
+
+def device_pair_indices(cand_pairs: torch.Tensor, cand_spec_lo: torch.Tensor,
+                        pairs: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """`pair_indices` of a whole block on its device (no host sync: `pairs` is its pair count)."""
+    rows = torch.arange(len(cand_pairs), device=cand_pairs.device)
+    pair_cand = torch.repeat_interleave(rows, cand_pairs, output_size=pairs)
+    starts = torch.cumsum(cand_pairs, 0) - cand_pairs
+    k = torch.arange(pairs, device=cand_pairs.device)
+    return pair_cand, cand_spec_lo[pair_cand] + k - starts[pair_cand]
+
+
+@dataclass
+class BlockPlan:
+    """A block's candidates (rows of `cands`, in cache order), its distinct molecules (graph-cache rows `uniq`, their
+    fingerprint rows `fp_rows`), each candidate's molecule (`cand_mol`, into `uniq`) and spectrum count (`n_spec`),
+    and the tower batches of `uniq` (`chunk_plan` boundaries)."""
+
+    cand: np.ndarray
+    uniq: np.ndarray
+    fp_rows: np.ndarray
+    cand_mol: np.ndarray
+    n_spec: np.ndarray
+    bounds: np.ndarray
+
+
+class JointBlocks:
     """Candidates in blocks of BLOCK_CANDS rows, taken in graph-cache order (`order`): the caches are
     tens of GB, and a block of whole queries would read its molecules from all over them (a page
     fault each), while a cache-ordered block reads a contiguous stretch and meets each structure
-    shared by several queries once. An item holds a block's candidates (`cand`, rows of `cands`), its
+    shared by several queries once. A block holds its candidates (`cand`, rows of `cands`), its
     distinct molecules as collated tower batches and its (spectrum, candidate) pairs, candidate by
     candidate. Candidate i's spectra are rows spec_lo[i] .. spec_hi[i] - 1 of `spec_mz`, `spec_deltas`
     and `spec_prec` (their cross peaks' m/z, ion deltas and precursor m/z).
@@ -216,7 +298,14 @@ class JointBlocks(Dataset):
     against the candidate's formula: one per distinct (spectrum, formula), all computed up front into
     `ann` (keys, 1 + cross_peaks, N_ANN), which pairs index (`pair_ann`). With `fragment_cuts`, each
     pair also has its fragment evidence (`casmi.inverse.fragments`, as `InverseShape.collate` gives it
-    in training)."""
+    in training).
+
+    Scoring collates blocks in parts (`Part`, `parts`): each tower batch, then each range of PART_PAIR_CHUNKS
+    cross-head chunks of the block's pairs, so the heaviest block (the large molecules at one end of the cache: 24 s
+    on one core, of the np500 gate's first 100 queries) is collated by many workers at once. Every block is planned
+    up front (`plan`), so every part's flat layout (`casmi.batchbuf`) and size are known before any is collated,
+    and forked workers write the parts in place into page-locked ring slots (`uploads`). `self[i]` is block i
+    collated whole, here."""
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
                  spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
@@ -228,6 +317,8 @@ class JointBlocks(Dataset):
             self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
         else:
             self.fp_row, self.graph_row, self.fps, self.graphs = mapped
+        if fragment_alternatives and not 1 <= fragment_alternatives <= np.iinfo(np.int16).max:
+            raise ValueError("alternative capacity must fit positive int16")
         self.order = np.argsort(self.graph_row, kind="stable")
         self.spec_lo, self.spec_hi = spec_lo.astype(np.int64), spec_hi.astype(np.int64)
         self.spec_deltas = spec_deltas
@@ -253,88 +344,253 @@ class JointBlocks(Dataset):
                           self.query_n - 1, spec_deltas, key_spec, key_formula, self.ann)
         self.shape = TOWER_SHAPE
         self.blocks = [(a, min(a + BLOCK_CANDS, cands.height)) for a in range(0, cands.height, BLOCK_CANDS)]
+        self.windows = [range(a, min(a + WINDOW_BLOCKS, len(self.blocks)))
+                        for a in range(0, len(self.blocks), WINDOW_BLOCKS)]
+        # Planned so far: each window's parts (`planned`, indices into `parts`), every part's layout and size, and the
+        # plans of the blocks not yet scored (`plans`: a window's go once its ring ends).
+        self.plans: dict[int, BlockPlan] = {}
+        self.planned: dict[int, range] = {}
+        self.parts: list[Part] = []
+        self.layouts: list[tuple[dict, int]] = []
+        self.warmed = False
 
     def __len__(self) -> int:
         return len(self.blocks)
 
-    def __getitem__(self, i: int) -> dict:
+    @property
+    def evidence(self) -> bool:
+        """Whether pairs carry fragment evidence (collated in `PAIRS` parts): with fragment cuts and a cross head."""
+        return bool(self.fragment_cuts and self.cross_peaks)
+
+    def plan(self, window: int, threads: int = 1) -> range:
+        """Window `window`'s blocks' distinct molecules and tower batches (`BlockPlan`), on `threads` threads (they
+        wait on reads of the caches), and so their parts (appended to `parts`) and layouts; once. Returns the parts'
+        indices. The first plan then runs each compiled function a part's collation calls on one molecule and one
+        pair, so forked workers inherit them compiled and loaded."""
+        if window in self.planned:
+            return self.planned[window]
+        blocks = self.windows[window]
+        with ThreadPoolExecutor(max(1, min(threads, len(blocks), cpu_grant()))) as pool:
+            plans = list(pool.map(self._plan, blocks))
+        lo = len(self.parts)
+        for i, p in zip(blocks, plans, strict=True):
+            self.plans[i] = p
+            for part in self._parts(i, p):
+                self.parts.append(part)
+                self.layouts.append(layout(self._fields(part, p)))
+        if plans and not self.warmed:
+            self._warm(plans[0])
+            self.warmed = True
+        self.planned[window] = range(lo, len(self.parts))
+        return self.planned[window]
+
+    def _plan(self, i: int) -> BlockPlan:
         lo, hi = self.blocks[i]
         cand = self.order[lo:hi]
         # Distinct molecules in cache order (sequential reads of the memory-mapped caches).
         uniq, first, cand_mol = np.unique(self.graph_row[cand], return_index=True, return_inverse=True)
-        chunks = molecule_chunks(self.shape, self.fps, self.graphs, self.fp_row[cand][first], uniq)
-        n_spec = self.spec_hi[cand] - self.spec_lo[cand]
-        pair_cand = np.repeat(np.arange(len(cand)), n_spec)
-        pair_spec = self.spec_lo[cand][pair_cand] + np.arange(len(pair_cand)) - np.repeat(np.cumsum(n_spec) - n_spec, n_spec)
-        item = {"index": i, "cand": torch.from_numpy(cand), "chunks": chunks, "cand_mol": torch.from_numpy(cand_mol),
+        fp_rows = self.fp_row[cand][first]
+        bounds = chunk_plan(self.shape, self.graphs.atoms(uniq) + 1, self.fps.lengths(fp_rows))
+        return BlockPlan(cand, uniq, fp_rows, cand_mol.reshape(-1).astype(np.int64),
+                         self.spec_hi[cand] - self.spec_lo[cand], bounds)
+
+    def _parts(self, i: int, p: BlockPlan) -> list[Part]:
+        """Block i's parts: its tower batches, then (with evidence) its pairs in ranges of PART_PAIR_CHUNKS chunks."""
+        P, n_mols, k = int(p.n_spec.sum()), len(p.uniq), len(p.bounds) - 1
+        per = PART_PAIR_CHUNKS * PAIR_CHUNK
+        ranges = [(a, min(a + per, P)) for a in range(0, P, per)] if self.evidence else []
+        return ([Part(i, TOWER, int(p.bounds[r]), int(p.bounds[r + 1]), r == 0, r == k - 1 and not ranges, n_mols, P)
+                 for r in range(k)]
+                + [Part(i, PAIRS, a, b, False, r == len(ranges) - 1, n_mols, P) for r, (a, b) in enumerate(ranges)])
+
+    def _pairs(self, p: BlockPlan, lo: int = 0, hi: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """The block's pairs lo:hi (`pair_indices`): each one's candidate (into `cand`) and spectrum."""
+        return pair_indices(p.n_spec, self.spec_lo[p.cand], lo, hi)
+
+    def pair_ann(self, cand: np.ndarray, pair_cand: np.ndarray, pair_spec: np.ndarray) -> np.ndarray:
+        """Each pair's annotation row (of `ann`): its spectrum's against its candidate's formula."""
+        return np.searchsorted(self.key_code, pair_spec * self.n_formulas + self.formula_id[cand][pair_cand])
+
+    def _evidence_fields(self, pairs: int) -> dict:
+        P, L = pairs, 1 + self.cross_peaks
+        out = {"frag": (np.uint8, (P, L)), "fmask": (np.int64, (P, L, 2)), "fstat": (np.float32, (P, L, N_FRAGMENT_STATS))}
+        if self.fragment_alternatives:
+            A = self.fragment_alternatives
+            out |= {"alt_query": (np.int16, (P, A)), "alt_code": (np.uint8, (P, A)),
+                    "alt_mask": (np.uint8, (P, A, ATOM_MASK_BYTES)), "alt_error": (np.float32, (P, A))}
+        return out
+
+    def _fields(self, part: Part, p: BlockPlan) -> dict:
+        """The part's flat fields (`casmi.batchbuf.layout`)."""
+        if part.kind == PAIRS:
+            return self._evidence_fields(part.hi - part.lo)
+        out = {"chunk": (np.uint8, (TOWER_SHAPE.layout()[1],))}
+        if part.first:  # per candidate, not per pair: a part's size is bounded by the block's candidates
+            n = len(p.cand)
+            out |= {"cand": (np.int64, (n,)), "cand_mol": (np.int64, (n,)), "cand_pairs": (np.int64, (n,)),
+                    "cand_spec_lo": (np.int64, (n,))}
+            if self.cross_peaks:
+                out["cand_formula"] = (np.int64, (n,))
+        return out
+
+    def fill(self, j: int, buf: np.ndarray) -> None:
+        """Part j collated into `buf` (zeroed, its layout's bytes: a ring slot)."""
+        part = self.parts[j]
+        self._fill(part, self.plans[part.block], views(buf, self.layouts[j][0]))
+
+    def _fill(self, part: Part, p: BlockPlan, v: dict) -> None:
+        if part.kind == TOWER:
+            a, b = part.lo, part.hi
+            collate_chunk(self.shape, self.fps, self.graphs, p.fp_rows[a:b], p.uniq[a:b], out=v["chunk"])
+            if part.first:
+                v["cand"][:], v["cand_mol"][:], v["cand_pairs"][:] = p.cand, p.cand_mol, p.n_spec
+                v["cand_spec_lo"][:] = self.spec_lo[p.cand]
+                if self.cross_peaks:
+                    v["cand_formula"][:] = self.formula_id[p.cand]
+            return
+        pair_cand, pair_spec = self._pairs(p, part.lo, part.hi)
+        self._evidence(p, p.cand_mol[pair_cand], pair_spec, v)
+
+    def _evidence(self, p: BlockPlan, pair_mol: np.ndarray, pair_spec: np.ndarray, v: dict) -> None:
+        """Fragment evidence of these pairs (their molecules into `p.uniq`) into the zeroed views `v`
+        (`_evidence_fields`), from the fragments of their own molecules (each molecule's are its own alone)."""
+        local, pair_mol = np.unique(pair_mol, return_inverse=True)
+        pair_mol = pair_mol.reshape(-1).astype(np.int64)
+        frags = molecule_fragments(*self.graphs.gather(p.uniq[local]), self.fragment_cuts)
+        code, mask, stat = v["frag"], v["fmask"].view(np.uint64), v["fstat"]
+        if self.match_windows is None:
+            match_fragments(*frags, pair_mol, pair_spec, self.query_mz, self.query_n, self.spec_deltas, code, mask, stat)
+        else:
+            match_fragment_windows(*frags, pair_mol, pair_spec, self.query_n, *self.match_windows, code, mask, stat)
+        if self.fragment_alternatives:
+            P, A = len(pair_mol), self.fragment_alternatives
+            v["alt_query"][:] = -1  # no explanation (`alternative_buffers`)
+            match_alternatives(*frags, pair_mol, pair_spec, self.query_mz, self.query_n, self.spec_deltas,
+                               v["alt_query"], v["alt_code"], v["alt_mask"].view(np.uint64).reshape(P, A, 2),
+                               v["alt_error"], np.zeros((P, 1 + self.cross_peaks), np.int32))
+
+    def _warm(self, p: BlockPlan) -> None:
+        collate_chunk(self.shape, self.fps, self.graphs, p.fp_rows[:1], p.uniq[:1],
+                      out=np.zeros(TOWER_SHAPE.layout()[1], np.uint8))
+        if self.fragment_cuts:
+            lay, nbytes = layout(self._evidence_fields(1))
+            pair_cand, pair_spec = self._pairs(p, 0, 1)
+            self._evidence(p, p.cand_mol[pair_cand], pair_spec, views(np.zeros(nbytes, np.uint8), lay))
+
+    def item(self, j: int, buf: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Part j's fields: views of its flat buffer `buf` (host or device)."""
+        return views(buf, self.layouts[j][0])
+
+    def _collate(self, part: Part, p: BlockPlan) -> dict[str, torch.Tensor]:
+        """A part collated here, in a buffer of its own."""
+        lay, nbytes = layout(self._fields(part, p))
+        buf = np.zeros(nbytes, np.uint8)
+        self._fill(part, p, views(buf, lay))
+        return views(torch.from_numpy(buf), lay)
+
+    def __getitem__(self, i: int) -> dict:
+        """Block i collated whole, here (planned alone): `index`, `cand`, `cand_mol`, `pair_cand`, `pair_spec` (and
+        `pair_ann`), `chunks` (collated tower batches with their molecule counts) and the evidence (`frag`, `fmask`,
+        `fstat`; `alternatives`: query, code, mask, error)."""
+        p = self._plan(i)
+        parts = [(part, self._collate(part, p)) for part in self._parts(i, p)]
+        pair_cand, pair_spec = self._pairs(p)
+        item = {"index": i, "chunks": [(f["chunk"], part.hi - part.lo) for part, f in parts if part.kind == TOWER],
+                "cand": torch.from_numpy(p.cand), "cand_mol": torch.from_numpy(p.cand_mol),
                 "pair_cand": torch.from_numpy(pair_cand), "pair_spec": torch.from_numpy(pair_spec)}
         if self.cross_peaks:
-            code = pair_spec * self.n_formulas + self.formula_id[cand][pair_cand]
-            item["pair_ann"] = torch.from_numpy(np.searchsorted(self.key_code, code))
-        if self.fragment_cuts:
-            frags = molecule_fragments(*self.graphs.gather(uniq), self.fragment_cuts)
-            code = np.zeros((len(pair_cand), 1 + self.cross_peaks), np.uint8)
-            mask = np.zeros((len(pair_cand), 1 + self.cross_peaks, 2), np.uint64)
-            stat = np.zeros((len(pair_cand), 1 + self.cross_peaks, N_FRAGMENT_STATS), np.float32)
-            if self.match_windows is None:
-                match_fragments(*frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n, self.spec_deltas,
-                                code, mask, stat)
-            else:
-                match_fragment_windows(*frags, cand_mol[pair_cand], pair_spec, self.query_n, *self.match_windows,
-                                       code, mask, stat)
-            item |= {"frag": torch.from_numpy(code), "fmask": torch.from_numpy(mask.view(np.int64)),
-                     "fstat": torch.from_numpy(stat)}
-            if self.fragment_alternatives:
-                alt = alternatives(frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n,
-                                   self.spec_deltas, self.fragment_alternatives)
-                alt["mask"] = pack_atom_masks(alt["mask"])
-                item["alternatives"] = {k: torch.from_numpy(v) for k, v in alt.items()}
+            item["pair_ann"] = torch.from_numpy(self.pair_ann(p.cand, pair_cand, pair_spec))
+        if not self.fragment_cuts:
+            return item
+        if self.evidence:
+            evidence = [f for part, f in parts if part.kind == PAIRS]
+            fields = {k: torch.cat([f[k] for f in evidence]) for k in evidence[0]}
+        else:  # no cross head: the precursor's evidence alone, which scoring never collates
+            lay, nbytes = layout(self._evidence_fields(len(item["pair_cand"])))
+            fields = views(torch.zeros(nbytes, dtype=torch.uint8), lay)
+            self._evidence(p, p.cand_mol[pair_cand], pair_spec, {k: t.numpy() for k, t in fields.items()})
+        item |= {k: fields[k] for k in ("frag", "fmask", "fstat")}
+        if self.fragment_alternatives:
+            item["alternatives"] = {k[4:]: t for k, t in fields.items() if k.startswith("alt_")}
         return item
 
+    def uploads(self, workers: int, device: torch.device) -> Iterator[tuple[Part, dict, dict]]:
+        """(part, host fields, device fields) of every part, in order: window by window (`WINDOW_BLOCKS`), collated by
+        up to `workers` forked processes (no more than the window's parts or the CPUs this process may run on) into
+        page-locked ring slots and copied in on a copy stream (`casmi.batchring.BatchRing.uploads`, whose lifetimes
+        the fields have). The first window is planned and its ring started now, so the workers collate while the
+        caller does other work; each next window is planned on a thread while the current one is scored, and its
+        ring starts once the current window's last block begins, so its first parts are ready when that block ends.
+        Closing it stops them. `waited`: the seconds its consumer waited for parts; `timeline`: each part's, in
+        order (`BatchRing.timeline`), for the parts its rings reached."""
+        return primed(self._uploads(max(1, workers), torch.device(device)))
 
-_WORKER_STORES = None
+    def _ring(self, window: int, workers: int, device: torch.device):
+        parts = self.plan(window, workers)
+        sizes = np.array([self.layouts[j][1] for j in parts], np.int64)
+        ring = BatchRing(sizes, lambda j, buf, lo=parts.start: self.fill(lo + j, buf),
+                         max(1, min(workers, len(parts), cpu_grant())), device)
+        return parts, ring, ring.uploads()
 
-
-def block_items(blocks: JointBlocks, workers: int, *, threaded: bool):
-    """Collate independent host blocks ahead of scoring and hand them off in cache order."""
-    if workers < 0:
-        raise ValueError("inverse collation workers must be nonnegative")
-    if not threaded:
-        yield from DataLoader(blocks, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None)
-        return
-    if workers == 0 or len(blocks) < 2:
-        yield from (blocks[i] for i in range(len(blocks)))
-        return
-
-    workers = min(workers, len(blocks), 8)
-    indices = iter(range(len(blocks)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = deque(pool.submit(blocks.__getitem__, i) for i in islice(indices, workers))
+    def _uploads(self, workers: int, device: torch.device):
+        self.waited, self.timeline = 0.0, {k: np.zeros(0) for k in TIMELINE}
+        rings = [self._ring(0, workers, device)] if self.windows else []
+        planner = ThreadPoolExecutor(1)
         try:
-            while pending:
-                item = pending.popleft().result()
-                if (index := next(indices, None)) is not None:
-                    pending.append(pool.submit(blocks.__getitem__, index))
-                yield item
+            yield None
+            for k, window in enumerate(self.windows):
+                parts, ring, items = rings[0]
+                ahead = planner.submit(self.plan, k + 1, workers) if k + 1 < len(self.windows) else None
+                try:
+                    for j, host, buf in items:
+                        g = parts.start + j
+                        part = self.parts[g]
+                        if ahead is not None and part.first and part.block == window[-1]:
+                            ahead.result()  # planned: no thread runs while the next ring forks
+                            rings.append(self._ring(k + 1, workers, device))
+                            ahead = None
+                        yield part, self.item(g, host), self.item(g, buf)
+                finally:
+                    items.close()
+                    self.waited += ring.waited
+                    self.timeline = {k: np.concatenate([self.timeline[k], v]) for k, v in ring.timeline().items()}
+                if ahead is not None:
+                    ahead.result()
+                    rings.append(self._ring(k + 1, workers, device))
+                rings.pop(0)
+                for i in window:  # scored: its plans are no longer read (a forked ring has its own copy)
+                    del self.plans[i]
         finally:
-            for future in pending:
-                future.cancel()
+            for _, _, items in rings:
+                items.close()
+            planner.shutdown(cancel_futures=True)
 
 
-def _joint_worker_init(fp_c, g_c):
-    global _WORKER_STORES
-    _WORKER_STORES = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
-
-
-def _joint_worker_item(plan, index):
-    blocks = object.__new__(JointBlocks)
-    blocks.__dict__.update(plan)
-    blocks.fps, blocks.graphs = _WORKER_STORES
-    started, cpu_started = time.perf_counter(), time.process_time()
-    item = blocks[index]
-    item["collation_seconds"] = time.perf_counter()-started
-    item["collation_cpu_seconds"] = time.process_time()-cpu_started
-    return item
+def block_parts(blocks, device) -> Iterator[tuple[Part, dict, dict]]:
+    """The parts (`JointBlocks.uploads`) of blocks collated whole (`blocks[i]`, as `JointBlocks.__getitem__` gives
+    them; a store of collated blocks), each field copied to `device`. The first part carries the block's `pair_ann`
+    in place of `cand_formula`: a store need not keep the annotation keys to rebuild it."""
+    per = PART_PAIR_CHUNKS * PAIR_CHUNK
+    for i in range(len(blocks)):
+        item = blocks[i]
+        P, n_mols = len(item["pair_cand"]), sum(int(c) for _, c in item["chunks"])
+        ranges = [(a, min(a + per, P)) for a in range(0, P, per)] if "frag" in item and "pair_ann" in item else []
+        a = 0
+        for r, (chunk, c) in enumerate(item["chunks"]):
+            fields = {"chunk": chunk}
+            if r == 0:
+                fields |= {k: item[k] for k in ("cand", "cand_mol", "pair_ann") if k in item}
+                fields["cand_pairs"] = torch.bincount(item["pair_cand"], minlength=len(item["cand"]))
+                fields["cand_spec_lo"] = item["pair_spec"][torch.cumsum(fields["cand_pairs"], 0) - fields["cand_pairs"]]
+            part = Part(i, TOWER, a, a + int(c), r == 0, r == len(item["chunks"]) - 1 and not ranges, n_mols, P)
+            yield part, fields, {k: t.to(device, non_blocking=True) for k, t in fields.items()}
+            a += int(c)
+        evidence = {k: item[k] for k in ("frag", "fmask", "fstat") if k in item}
+        evidence |= {f"alt_{k}": t for k, t in item.get("alternatives", {}).items() if k != "count"}
+        for r, (lo, hi) in enumerate(ranges):
+            fields = {k: t[lo:hi] for k, t in evidence.items()}
+            yield (Part(i, PAIRS, lo, hi, False, r == len(ranges) - 1, n_mols, P), fields,
+                   {k: t.to(device, non_blocking=True) for k, t in fields.items()})
 
 
 @dataclass
@@ -344,25 +600,27 @@ class PreparedJointChunk:
     queries: pl.DataFrame
     blocks: JointBlocks
     spec_ids: np.ndarray
-    items: list
+    items: Iterator  # its parts' started uploads (`JointBlocks.uploads`)
     preparation_seconds: float
     consumed: bool = False
 
 
 class JointScoringContext:
-    """One cache mapping and CPU worker pool for a bounded stream of chunks.
+    """One cache mapping for a bounded stream of chunks.
 
-    At most two prepared chunks may be live: the current chunk and one lookahead.
-    Workers reopen immutable cache mappings once; task payloads never pickle cache
-    arrays. GPU states remain bounded by BLOCK_CANDS and retain Float32 precision.
+    At most two prepared chunks may be live: the current chunk and one lookahead, whose parts start
+    collating (`JointBlocks.uploads`) when it is prepared. Collation workers are forked: they inherit
+    the cache mappings and the chunk's arrays, and nothing is pickled. GPU states remain bounded by
+    BLOCK_CANDS and retain Float32 precision.
     """
 
     def __init__(self, model, cfg, cands, spectra, device, workers=2, capture=True, *, mapped_rows=None, max_candidates=16384, max_spectra=2048):
         started = time.perf_counter()
         self.model, self.cfg, self.cands = model, copy.deepcopy(cfg), cands
-        self.dtype = amp_dtype()
+        self.dtype = amp_dtype(device)
         self.max_candidates, self.max_spectra = max_candidates, max_spectra
         self.spectra, self.device, self.capture = spectra, device, capture
+        self.workers = max(1, workers)
         fp_c, g_c = fp_cache(), graph_cache()
         if mapped_rows is None:
             self.fp_rows, self.graph_rows = fp_c.rows(cands["smiles"]), g_c.rows(cands["smiles"])
@@ -376,11 +634,8 @@ class JointScoringContext:
             raise ValueError("precomputed cache rows exceed the available cache stores")
         # Full-population unique counts belong to the separately timed cache prep.
         self.unique_graphs = len(np.unique(self.graph_rows)) if mapped_rows is None else None
-        self.pool = (ProcessPoolExecutor(max_workers=min(workers, 2), mp_context=mp.get_context("forkserver"),
-                                         initializer=_joint_worker_init, initargs=(fp_c, g_c)) if workers else None)
         self.pending = []
         self.closed = False
-        self.buffers = {}
         self.last_timings = {}
         self.setup_seconds = time.perf_counter() - started
 
@@ -391,8 +646,10 @@ class JointScoringContext:
         self.close()
 
     def close(self):
-        if self.pool is not None:
-            self.pool.shutdown(wait=True, cancel_futures=True)
+        """Stops every prepared chunk's collation."""
+        for prepared in self.pending:
+            prepared.items.close()
+        self.pending = []
         self.closed = True
 
     def prepare(self, candidate_rows, queries):
@@ -429,12 +686,11 @@ class JointScoringContext:
         blocks = JointBlocks(cands, spans["lo"].to_numpy(), spans["hi"].to_numpy(), mzs, deltas,
                              self.spectra.precursor_mz[ids], cross, self.model.cfg.fragment_cuts,
                              self.model.cfg.fragment_alternatives,
-                             mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs),
-                             prepare_windows=self.pool is None)
-        plan = {k: v for k, v in blocks.__dict__.items() if k not in ("fps", "graphs", "ann")}
-        items = ([self.pool.submit(_joint_worker_item, plan, i) for i in range(len(blocks))]
-                 if self.pool is not None else [])
-        prepared = PreparedJointChunk(self, cands, queries, blocks, ids, items, time.perf_counter()-started)
+                             mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs))
+        # A lookahead's ring runs beside the current chunk's: each takes half the grant, so the two never exceed it.
+        workers = max(1, min(self.workers, cpu_grant() // 2))
+        prepared = PreparedJointChunk(self, cands, queries, blocks, ids, blocks.uploads(workers, self.device),
+                                      time.perf_counter()-started)
         self.pending.append(prepared)
         return prepared
 
@@ -450,19 +706,152 @@ class JointScoringContext:
                                prepared=prepared, context=self, reduce=reduce)
         finally:
             prepared.consumed = True
+            prepared.items.close()
 
-    def buffer(self, name, shape, dtype=torch.float32):
-        buf = self.buffers.get(name)
-        if buf is None or buf.shape[0] < shape[0]:
-            buf = self.buffers[name] = torch.empty(shape, device=self.device, dtype=dtype)
-        return buf[:shape[0]]
+
+class TensorShape:
+    """Static tensors of these dtypes and shapes (`specs`) as one flat buffer (`casmi.cuda_graph.Shape`): a captured
+    call's inputs that are not an `InverseShape` batch."""
+
+    def __init__(self, specs: dict[str, tuple[torch.dtype, tuple[int, ...]]]):
+        self.specs = specs
+        self.lay, self.nbytes = layout({k: (np.uint8, (math.prod(s) * d.itemsize,)) for k, (d, s) in specs.items()})
+
+    def layout(self) -> tuple[dict, int]:
+        return self.lay, self.nbytes
+
+    def views(self, buf: torch.Tensor) -> dict[str, torch.Tensor]:
+        raw = views(buf, self.lay)
+        return {k: raw[k].view(d).view(s) for k, (d, s) in self.specs.items()}
+
+
+class _Body(torch.nn.Module):
+    """A scoring call's tensor body over the model (`body`: one dict of tensors in), compiled once per instance
+    (`casmi.cuda_graph.compile_static`'s `_static_forward` protocol: its inputs come from scoring's own collation, so
+    there is no host check to admit them). Its mode is the scored model's own: a captured forward's eval toggle
+    (`GraphedForward`) sets this module's flag alone, so scoring leaves the model in the mode it found it
+    (`load_inverse`: eval)."""
+
+    def __init__(self, model: InverseModel, dtype: torch.dtype):
+        super().__init__()
+        self.model, self.dtype = model, dtype
+        self.training = False
+
+    def train(self, mode: bool = True):
+        self.training = mode
+        return self
+
+    def _static_forward(self):
+        return self.body, lambda batch, amp_dtype=None: None
+
+
+class TowerBody(_Body):
+    def body(self, batch):
+        with torch.autocast("cuda", dtype=self.dtype):
+            emb, states, valid = self.model.molecules(batch)
+        return emb.float(), states, valid
+
+
+class PairBody(_Body):
+    """The cross head's logits (and with `return_state` its final states) of a pair batch: the gathered query states
+    `qs`, query counts `x_len`, annotations `ann`, tower states `kv` and their validity `kv_valid`, and the fragment
+    evidence (`frag`, `fstat`, `fmask`; alternatives as `alt_*`) when the model has it."""
+
+    def __init__(self, model: InverseModel, dtype: torch.dtype, return_state: bool):
+        super().__init__(model, dtype)
+        self.return_state = return_state
+
+    def body(self, b):
+        cross = self.model.cross
+        atoms = fragment_atoms(b["fmask"]) if "fmask" in b else None
+        alt = {k[4:]: v for k, v in b.items() if k.startswith("alt_")} or None
+        with torch.autocast("cuda", dtype=self.dtype):
+            x = cross.queries(b["qs"], b["ann"], b.get("frag"), b.get("fstat"))
+            x_valid = torch.arange(b["qs"].shape[1], device=b["qs"].device) < b["x_len"][:, None]
+            return cross(x, x_valid, b["kv"], b["kv_valid"], atoms, alt, return_state=self.return_state)
+
+
+class SpectrumBody(_Body):
+    def body(self, batch):
+        with torch.autocast("cuda", dtype=self.dtype):
+            return self.model.spec.encode(batch)
+
+
+class JointFunctions:
+    """Scoring's compiled calls for one model, autocast dtype and pair output (`return_state`).
+
+    `molecules(buf)`: (float32 embeddings, states, validity) of a collated tower batch (`TOWER_SHAPE`'s flat buffer).
+    `pairs(sources)`: the cross head (`PairBody`) on the pair batch whose input k is table[index], for each k:
+    (table, index). `spectrum(packed)`: (embeddings, token states) of `pack_spectra`'s arrays. With `capture` each
+    is a CUDA graph over a static batch (`casmi.cuda_graph.GraphedForward`), captured on its second call and
+    replayed after; the three share one memory pool (they never replay concurrently), and the pair inputs are
+    gathered straight into the graph's (no copy in). A captured call's outputs are static tensors of the shared
+    pool: valid until any of the three graphs replays, so a caller copies what it keeps before the next call."""
+
+    def __init__(self, model: InverseModel, dtype: torch.dtype, return_state: bool, capture: bool):
+        self.model, self.dtype, self.capture = model, dtype, capture
+        self.bodies = {"molecules": TowerBody(model, dtype)}
+        if model.cross is not None:
+            self.bodies["pairs"] = PairBody(model, dtype, return_state)
+        if capture:
+            self.bodies["spectrum"] = SpectrumBody(model, dtype)
+        # Each body sees one static shape (TOWER_SHAPE, PAIR_CHUNK pairs, `encode_query_spectra`'s chunk), and its
+        # graph's warm-up and capture may differ in grad mode: two specialisations each.
+        shapes = 1
+        self.compiled = {k: compile_static(body, variants=2 * shapes, fullgraph=True) for k, body in self.bodies.items()}
+        self.graphs: dict[str, tuple[GraphedForward, dict | None]] = {}
+        self.pool = torch.cuda.graph_pool_handle() if capture else None
+
+    def _graph(self, name: str, shape, specs: dict | None = None) -> GraphedForward:
+        if name not in self.graphs:
+            batch = StaticBatch(shape, next(self.model.parameters()).device)
+            self.graphs[name] = GraphedForward(self.bodies[name], self.compiled[name], batch, self.dtype,
+                                               pool=lambda: self.pool), specs
+        graph, made = self.graphs[name]
+        if made != specs:
+            raise ValueError(f"the captured {name} call's inputs changed: {made}, then {specs}")
+        return graph
+
+    def molecules(self, buf: torch.Tensor):
+        if not self.capture:
+            return self.compiled["molecules"](TOWER_SHAPE.views(buf))
+        return self._graph("molecules", TOWER_SHAPE)(buf)
+
+    def pairs(self, sources: dict[str, tuple[torch.Tensor, torch.Tensor]]):
+        if not self.capture:
+            return self.compiled["pairs"]({k: t[i] for k, (t, i) in sources.items()})
+        specs = {k: (t.dtype, (len(i), *t.shape[1:])) for k, (t, i) in sources.items()}
+        graph = self._graph("pairs", TensorShape(specs), specs)
+        for k, (t, i) in sources.items():
+            torch.index_select(t, 0, i, out=graph.batch.views[k])
+        return graph(None)
+
+    def spectrum(self, packed: dict[str, np.ndarray]):
+        tensors = {k: torch.from_numpy(v) for k, v in packed.items()}
+        specs = {k: (t.dtype, tuple(t.shape)) for k, t in tensors.items()}
+        shape = TensorShape(specs)
+        host = torch.empty(shape.nbytes, dtype=torch.uint8)  # pageable: the copy in has read it once it returns
+        for k, v in shape.views(host).items():
+            v.copy_(tensors[k])
+        return self._graph("spectrum", shape, specs)(host)
+
+
+def joint_functions(model: InverseModel, dtype, return_state: bool, capture: bool) -> JointFunctions:
+    """The model's `JointFunctions`, made once per (dtype, return_state, capture) and reused across calls."""
+    cache = model.__dict__.setdefault("_joint_functions", {})
+    key = (dtype, return_state, capture)
+    if key not in cache:
+        cache[key] = JointFunctions(model, dtype, return_state, capture)
+    return cache[key]
 
 
 @torch.no_grad()
 def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int, device,
-                         chunk: int = 1024, encoder=None, context=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[np.ndarray]]:
+                         chunk: int = 1024, encoder=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[np.ndarray]]:
     """Per spectrum: float32 embedding, the encoder states of its cross queries (condition token, then
-    `cross_top` peaks; padded with the condition token), their count and the queried peaks' m/z."""
+    `cross_top` peaks; padded with the condition token), their count and the queried peaks' m/z. `encoder`: a
+    captured encoder of `pack_spectra`'s arrays (`JointFunctions.spectrum`), on chunks padded to `chunk` spectra
+    (one static shape); None: the eager encoder."""
     Q = model.cfg.cross_peaks if model.cross is not None else 0
     row_len = -(-(1 + max_peaks) // 8) * 8
     embs, states, lens, mzs = [], [], [], []
@@ -470,26 +859,18 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
         part = ids[a : a + chunk].tolist()
         if encoder is None:
             b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
+            with torch.autocast("cuda", dtype=amp_dtype(device)):
+                emb, tokens = model.spec.encode(b)
+            embs.append(emb.float())
+            spec_tok = b["spec_tok"][:len(part)].cpu().numpy() if Q else None
         else:
             padded = part + [part[-1]] * (chunk - len(part))
             packed = pack_spectra(spectra, padded, max_peaks, row_len, rows=chunk)
-            b = {}
-            for k, value in packed.items():
-                tensor = torch.from_numpy(value)
-                if context is None:
-                    b[k] = tensor.to(device)
-                else:
-                    b[k] = context.buffer("spectrum_"+k, tensor.shape, tensor.dtype)
-                    b[k].copy_(tensor)
-
-            torch.compiler.cudagraph_mark_step_begin()
-        with torch.autocast("cuda", dtype=amp_dtype()):
-            emb, tokens = model.spec.encode(b) if encoder is None else encoder(b)
-        embs.append(emb[:len(part)].float().clone() if encoder is not None else emb.float())
+            emb, tokens = encoder(packed)
+            embs.append(emb[:len(part)].float().clone())
+            spec_tok = packed["spec_tok"][:len(part)]
         if not Q:
             continue
-        spec_tok = (packed["spec_tok"][:len(part)] if encoder is not None else
-                    b["spec_tok"][:len(part)].cpu().numpy())
         x_tok = np.repeat(spec_tok[:, None], 1 + Q, 1)
         for k, s in enumerate(part):
             m, inten = spectrum_peaks(spectra, s, max_peaks)
@@ -503,61 +884,35 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
     return torch.cat(embs), torch.cat(states), torch.tensor(lens, device=device, dtype=torch.int16), mzs
 
 
-def joint_functions(model: InverseModel, dtype, return_state: bool, capture: bool):
-    """Reuse compiled callables across bounded extraction chunks."""
-    key = (dtype, return_state, capture)
-    cache = getattr(model, "_joint_functions", None)
-    if cache is None:
-        cache = model._joint_functions = {}
-    if key in cache:
-        return cache[key]
-    mode = "reduce-overhead" if capture else "default"
-
-    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
-    def molecules(batch):
-        with torch.autocast("cuda", dtype=dtype):
-            emb, states, valid = model.molecules(batch)
-        return emb.float(), states, valid
-
-    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
-    def pair_logits(qs, x_len, ann, kv, kv_valid, frag=None, fstat=None, fmask=None, alt=None):
-        atoms = None if fmask is None else fragment_atoms(fmask)
-        with torch.autocast("cuda", dtype=dtype):
-            x = model.cross.queries(qs, ann, frag, fstat)
-            x_valid = torch.arange(qs.shape[1], device=qs.device) < x_len[:, None]
-            return model.cross(x, x_valid, kv, kv_valid, atoms, alt, return_state=return_state)
-
-    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
-    def spectrum(batch):
-        with torch.autocast("cuda", dtype=dtype):
-            return model.spec.encode(batch)
-
-    cache[key] = molecules, pair_logits, spectrum
-    return cache[key]
-
-
 @torch.no_grad()
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
-                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False,
+                prepared=None, context=None, reduce: bool = True,
                 domains: tuple[str, ...] | None = None) -> pl.DataFrame | None:
-    """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
-    (spectrum, candidate) pair of a block scored by the retrieval score and the cross head.
+    """`score_candidates` for the graph tower: block by block (`JointBlocks`), the block's distinct molecules embedded
+    and every (spectrum, candidate) pair of it scored by the retrieval score and the cross head. Blocks are collated
+    in parts by `workers` forked processes (at least one), each part uploaded beside the previous one's kernels
+    (`JointBlocks.uploads`); a prepared chunk brings its own (`prepared.items`, as `JointBlocks.uploads` or
+    `block_parts` yields them).
 
     With `domains`, every pair is scored once per acquisition domain the spectra are conditioned as ("": each
     spectrum's own; `SpectrumEncoder.condition_domain_as`), sharing the domain-free work (collation and the molecule
     tower); the columns are suffixed by the domain ("own" for ""), and the model's conditioning is restored after.
 
-    Optional pair_sink receives individual evidence before reductions. Extraction resumes can use
-    pair_skip(item, spec_ids) to skip completed blocks; returned reductions then cover only processed
-    pairs and must not be used as full candidate scores.
+    Optional pair_sink receives individual evidence before reductions, a block at a time. Extraction resumes can use
+    pair_skip(item, spec_ids) to skip completed blocks (`item`: the block's `cand`, `pair_cand` and `pair_spec`, on
+    the host); returned reductions then cover only processed pairs and must not be used as full candidate scores.
+    A candidate's pairs all lie in one block, so its mean and max are reduced there in a fixed order: the columns are
+    repeatable bit for bit.
     """
     if pair_skip is not None and pair_sink is None:
         raise ValueError("block skipping is only valid for a resumable evidence sink")
     if domains is not None and (pair_sink is not None or not reduce or not domains):
         raise ValueError("domain-conditioned scoring reduces to columns; it has no pair sink")
+    device = torch.device(device)
     cross = model.cross is not None
-    molecules, pair_logits, encoder = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
+    capture = capture and device.type == "cuda"  # CUDA graphs: on the CPU the compiled calls run as they are
+    fns = joint_functions(model, context.dtype if context else amp_dtype(device), pair_sink is not None, capture)
     started = time.perf_counter()
     gpu_intervals = {"spectrum": [], "molecule": [], "pair": []}
     def begin_phase(name):
@@ -588,130 +943,132 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                              spectra.precursor_mz[spec_ids],
                              model.cfg.cross_peaks if cross else 0, model.cfg.fragment_cuts,
                              model.cfg.fragment_alternatives)
+        items = blocks.uploads(max(workers, 1), device)  # collating while the spectra are encoded
     else:
-        blocks, spec_ids = prepared.blocks, prepared.spec_ids
-    phase_start = begin_phase("spectrum")
-    if domains is None:
-        tags = ("",)
-        encoded = [encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
-                                        encoder=encoder if capture else None, context=context)[:3]]
-    else:
-        tags = tuple(f"_{d or 'own'}" for d in domains)
-        assert len(set(tags)) == len(tags), "each domain once"
-        served = model.spec.domain_as.clone()
-        encoded = []
-        try:
-            for d in domains:
-                model.spec.condition_domain_as(d)
-                encoded.append(encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
-                                                    encoder=encoder if capture else None, context=context)[:3])
-        finally:
-            model.spec.domain_as.copy_(served)
-    end_phase("spectrum", phase_start)
+        blocks, spec_ids, items = prepared.blocks, prepared.spec_ids, prepared.items
+    with closing(items):
+        encoder = fns.spectrum if capture else None
+        phase_start = begin_phase("spectrum")
+        if domains is None:
+            tags = ("",)
+            encoded = [encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device, encoder=encoder)[:3]]
+        else:
+            tags = tuple(f"_{d or 'own'}" for d in domains)
+            assert len(set(tags)) == len(tags), "each domain once"
+            served = model.spec.domain_as.clone()
+            encoded = []
+            try:
+                for d in domains:
+                    model.spec.condition_domain_as(d)
+                    encoded.append(encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                                        encoder=encoder)[:3])
+            finally:
+                model.spec.domain_as.copy_(served)
+        end_phase("spectrum", phase_start)
 
-    scale = model.scale().item()
-    n = cands.height
-    kinds = tuple(k + t for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",)))
-    sums = {k: torch.zeros(n, device=device) for k in kinds} if reduce else {}
-    maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds} if reduce else {}
-    count = torch.zeros(n, device=device) if reduce else None
-    shape = blocks.shape
-    graph_d = model.cfg.graph_d
-    # Keep the full-shape buffers pageable and the handoff bounded.
-    wait_seconds = sink_seconds = collation_seconds = collation_cpu_seconds = 0.0
-    n_pairs = 0
-    if prepared is None:
-        loader = block_items(blocks, workers, threaded=threaded_prefetch)
-    else:
-        def ready_items():
-            nonlocal wait_seconds
-            for i in range(len(blocks)):
-                t = time.perf_counter()
-                item = prepared.items[i].result() if prepared.items else blocks[i]
-                wait_seconds += time.perf_counter()-t
-                yield item
-        loader = ready_items()
-    ann = torch.from_numpy(blocks.ann).to(device) if cross else None
-    with closing(loader):
-        for item in tqdm(loader, total=len(blocks), desc="joint scores"):
-            collation_seconds += item.get("collation_seconds", 0.0)
-            collation_cpu_seconds += item.get("collation_cpu_seconds", 0.0)
-            if pair_skip is not None and pair_skip(item, spec_ids):
-                continue
-            n_mols = sum(c for _, c in item["chunks"])
-            emb = (context.buffer("emb", (n_mols, model.cfg.d_embed)) if context else
-                   torch.empty(n_mols, model.cfg.d_embed, device=device))
-            states = ((context.buffer("states", (n_mols, TOWER_TOKENS, graph_d)) if context else
-                       torch.empty(n_mols, TOWER_TOKENS, graph_d, device=device)) if cross else None)
-            valid = ((context.buffer("valid", (n_mols, TOWER_TOKENS), torch.bool) if context else
-                      torch.empty(n_mols, TOWER_TOKENS, device=device, dtype=torch.bool)) if cross else None)
-            a = 0
-            phase_start = begin_phase("molecule")
-            for buf, c in item["chunks"]:
-                if capture:
-                    torch.compiler.cudagraph_mark_step_begin()
-                if context is None:
-                    device_buf = buf.to(device, non_blocking=True)
-                else:
-                    device_buf = context.buffer("molecule_input", buf.shape, buf.dtype)
-                    device_buf.copy_(buf)
-                e, st, va = molecules(shape.views(device_buf))
-                emb[a : a + c] = e[:c]
-                if cross:
-                    states[a : a + c], valid[a : a + c] = st[:c], va[:c]
-                a += c
-            end_phase("molecule", phase_start)
-            phase_start = begin_phase("pair")
-            cand_mol = item["cand_mol"].to(device)
-            pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
-            n_pairs += len(pc)
-            mol = cand_mol[pc]
-            scores = {}
-            if cross:
-                pa = item["pair_ann"].to(device)
-                frag = fstat = fmask = None
-                if model.cfg.fragment_cuts:
-                    frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
-                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
-            for tag, (spec_emb, spec_q, spec_len) in zip(tags, encoded):
-                scores["inv" + tag] = scale * (emb[mol] * spec_emb[ps]).sum(-1)
-                if not cross:
-                    continue
-                xe = torch.empty(len(pc), device=device)
-                final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
-                for b in range(0, len(pc), PAIR_CHUNK):
-                    idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
-                    m, s = mol[idx], ps[idx]
-                    evidence = () if frag is None else (frag[idx], fstat[idx], fmask[idx])
-                    if capture:
-                        torch.compiler.cudagraph_mark_step_begin()
-                    result = pair_logits(spec_q[s], spec_len[s], ann[pa[idx]], states[m], valid[m],
-                                         *evidence, alt={k: v[idx] for k, v in alt.items()} if alt else None)
+        scale = model.scale().item()
+        n = cands.height
+        kinds = tuple(k + t for t in tags for k in (("inv", "xe", "joint") if cross else ("inv",)))
+        sums = {k: torch.zeros(n, device=device) for k in kinds} if reduce else {}
+        maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds} if reduce else {}
+        count = torch.zeros(n, device=device) if reduce else None
+        graph_d = model.cfg.graph_d
+        sink_seconds = 0.0
+        n_pairs = 0
+        ann = torch.from_numpy(blocks.ann).to(device) if cross else None
+        # The annotation keys, to find each pair's annotation row (`JointBlocks.pair_ann`) where a part has no rows.
+        key_code = torch.from_numpy(blocks.key_code).to(device) if cross and hasattr(blocks, "key_code") else None
+        block = None  # the current block's state on the device, from its first part to its last
+
+        def cross_chunks(lo: int, hi: int, evidence: dict) -> None:
+            """The cross head on the block's pairs lo:hi, in chunks of PAIR_CHUNK from lo (the block's last chunk
+            padded with its last pair), with these pairs' fragment fields (`evidence`, rows from lo)."""
+            P, mol, ps, pa = block["pairs"], block["mol"], block["pair_spec"], block.get("pair_ann")
+            for b in range(lo, hi, PAIR_CHUNK):
+                idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=P - 1)
+                m, s, local = mol[idx], ps[idx], idx - lo
+                for tag, (_, spec_q, spec_len) in zip(tags, encoded, strict=True):
+                    result = fns.pairs({"qs": (spec_q, s), "x_len": (spec_len, s), "ann": (ann, pa[idx]),
+                                        "kv": (block["states"], m), "kv_valid": (block["valid"], m)}
+                                       | {k: (v, local) for k, v in evidence.items()})
                     if pair_sink is not None:
                         result, state = result
-                        final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
-                    xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
-                scores["xe" + tag] = xe
-                # the sum the training validation selects by (val_sum_mrr)
-                scores["joint" + tag] = scores["inv" + tag] + xe
-            dest = item["cand"].to(device)[pc]
+                        block["final_state"][b : b + PAIR_CHUNK] = state[: P - b]
+                    block["xe" + tag][b : b + PAIR_CHUNK] = result[: P - b]
+
+        for part, host, item in tqdm(items, desc="joint score parts"):
+            if part.first:
+                block, skip = None, False
+                if pair_skip is not None:
+                    pair_cand, pair_spec = pair_indices(host["cand_pairs"].numpy(), host["cand_spec_lo"].numpy())
+                    skip = pair_skip({"cand": host["cand"], "pair_cand": torch.from_numpy(pair_cand),
+                                      "pair_spec": torch.from_numpy(pair_spec)}, spec_ids)
+                if not skip:
+                    # The part's buffers are reused two parts on: the block keeps its own copies (or derivations).
+                    block = {k: item[k].clone() for k in ("cand", "cand_mol", "cand_pairs", "pair_ann") if k in item}
+                    block["pairs"] = part.pairs
+                    block["pair_cand"], block["pair_spec"] = device_pair_indices(item["cand_pairs"],
+                                                                                 item["cand_spec_lo"], part.pairs)
+                    if cross and "pair_ann" not in block:
+                        code = block["pair_spec"] * blocks.n_formulas + item["cand_formula"][block["pair_cand"]]
+                        block["pair_ann"] = torch.searchsorted(key_code, code)
+                    block["mol"] = block["cand_mol"][block["pair_cand"]]
+                    block["emb"] = torch.empty(part.mols, model.cfg.d_embed, device=device)
+                    if cross:
+                        block["states"] = torch.empty(part.mols, TOWER_TOKENS, graph_d, device=device)
+                        block["valid"] = torch.empty(part.mols, TOWER_TOKENS, device=device, dtype=torch.bool)
+                        block |= {"xe" + t: torch.empty(part.pairs, device=device) for t in tags}
+                        if pair_sink is not None:
+                            block["final_state"] = torch.empty(part.pairs, graph_d, device=device)
+            if block is None:
+                continue
+            if part.kind == TOWER:
+                phase_start = begin_phase("molecule")
+                a, b, c = part.lo, part.hi, part.hi - part.lo
+                e, st, va = fns.molecules(item["chunk"])
+                block["emb"][a:b] = e[:c]
+                if cross:
+                    block["states"][a:b], block["valid"][a:b] = st[:c], va[:c]
+                end_phase("molecule", phase_start)
+            else:
+                phase_start = begin_phase("pair")
+                cross_chunks(part.lo, part.hi, {k: v for k, v in item.items() if k in ("frag", "fstat", "fmask")
+                                                or k.startswith("alt_")})
+                end_phase("pair", phase_start)
+            if not part.last:
+                continue
+            phase_start = begin_phase("pair")
+            if cross and part.kind == TOWER:  # no fragment evidence: the cross head runs on the whole block here
+                if model.cfg.fragment_cuts and model.cfg.cross_peaks:  # a store of blocks without the evidence the model reads
+                    raise ValueError(f"block {part.block} has no fragment evidence, which the model's cross head reads")
+                cross_chunks(0, part.pairs, {})
+            mol, ps = block["mol"], block["pair_spec"]
+            scores = {}
+            for tag, (spec_emb, _, _) in zip(tags, encoded, strict=True):
+                scores["inv" + tag] = scale * (block["emb"][mol] * spec_emb[ps]).sum(-1)
+                if cross:
+                    scores["xe" + tag] = block["xe" + tag]
+                    # the sum the training validation selects by (val_sum_mrr)
+                    scores["joint" + tag] = scores["inv" + tag] + scores["xe" + tag]
+            n_pairs += part.pairs
+            cand = block["cand"]
             end_phase("pair", phase_start)
             if pair_sink is not None:
                 sink_start = time.perf_counter()
-                pair_sink(dest, torch.as_tensor(spec_ids, device=device)[ps], scores, final_state)
+                pair_sink(cand[block["pair_cand"]], torch.as_tensor(spec_ids, device=device)[ps], scores,
+                          block.get("final_state"))
                 sink_seconds += time.perf_counter()-sink_start
-            if not reduce:
-                continue
-            count.index_add_(0, dest, torch.ones_like(scores["inv" + tags[0]]))
-            for k, v in scores.items():
-                sums[k].index_add_(0, dest, v)
-                maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
+            if reduce:
+                lengths = block["cand_pairs"]
+                count[cand] = lengths.to(count.dtype)
+                for k, v in scores.items():
+                    sums[k][cand] = torch.segment_reduce(v, "sum", lengths=lengths, unsafe=True)
+                    maxs[k][cand] = torch.segment_reduce(v, "max", lengths=lengths, unsafe=True)
+            block = None
     if context is not None:
         torch.cuda.synchronize(device)
         context.last_timings = {"prepare_seconds": prepared.preparation_seconds,
-                                "loader_wait_seconds": wait_seconds, "sink_seconds": sink_seconds,
-                                "collation_worker_seconds": collation_seconds,
-                                "collation_worker_cpu_seconds": collation_cpu_seconds,
+                                "loader_wait_seconds": blocks.waited, "sink_seconds": sink_seconds,
                                 "candidate_rows": n, "spectrum_rows": len(spec_ids), "pairs": n_pairs,
                                 "distinct_graphs": len(np.unique(blocks.graph_row)),
                                 "total_seconds": time.perf_counter()-started,
@@ -736,17 +1093,19 @@ def main() -> None:
                     help="condition spectra of training libraries as their library (eval queries only; the test cannot)")
     ap.add_argument("--domain", choices=("", *DOMAINS), default=None,
                     help='condition spectra as this acquisition domain ("": their own; default: the model\'s serve_domain)')
-    ap.add_argument("--threaded-prefetch", action="store_true", help="use bounded CPU threads for graph batch collation")
+    ap.add_argument("--threaded-prefetch", action="store_true",
+                    help="ignored: graph batches are collated in worker processes (kept for existing command lines)")
     args = ap.parse_args()
     if args.domain is not None and args.own_library:
         ap.error("--domain conditions test spectra; --own-library keeps every spectrum's own conditioning")
+    use_expandable_segments()
+    use_blocking_sync()
     device = torch.device("cuda")
     model, cfg = load_inverse(args.ckpt, device, args.unseen_lib, args.own_library, args.domain)
     columns = ["qid", "ik14", "smiles"] + (["formula"] if cfg["model"].get("mol_tower") == "graph" else [])
     cands = pl.read_parquet(args.candidates, columns=columns)
     queries = read_queries(args.queries)
-    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), device,
-                           threaded_prefetch=args.threaded_prefetch)
+    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), device)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 

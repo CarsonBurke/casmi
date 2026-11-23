@@ -38,6 +38,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi import compile_cache
 from casmi.omni import evaluate as ev
 
 # fwd-v2's spectrum handling (`casmi.e2s.kgroups.FWD_V2`'s config), which every omni network was trained and
@@ -82,24 +83,19 @@ def checked(t: pl.DataFrame, q: pl.DataFrame, spectra, names: tuple = ("the tabl
     return t, readable_queries(q, spectra, t.schema["qid"])
 
 
-# The host's rule (2026-11-23): no omni serve with more than 2 workers. Every worker maps the molecule store and
-# featurises on its own; a serve's declared memory covers all of them.
-MAX_WORKERS = 2
-
-
 class OmniServer:
     """omni's serve path held in one process: the network on the GPU, its read graphs compiled and captured once and
     kept, and its shape family (`casmi.omni.shapes`), so each `score` after the first pays its tables' pack, count
     and read and no compile, as long as the family holds them (a table that it does not hold grows it, compiling
     the shapes it changed alone). What gen's beam calls once a round and the CLI (`serve`) once. `shapes`: the
     family file (default the cache's for the network's read config); `workers`: the processes featurising records
-    and collating batches, at most `MAX_WORKERS`."""
+    and collating batches (`compile_cache.pool_size`)."""
 
     def __init__(self, ckpt: Path, store: Path, amp: torch.dtype = torch.float16, shapes: Path | None = None,
-                 workers: int = 2, device: torch.device | None = None, log=None):
-        if not 1 <= workers <= MAX_WORKERS:
-            raise ValueError(f"omni serve runs 1 to {MAX_WORKERS} workers, not {workers}: each maps the molecule "
-                             "store and featurises on its own (gen's 6 took 18.8 GiB across 7 processes)")
+                 workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None):
+        # The host's rule: at most the CPU grant, and `SERVE_WORKERS` in an mlq job without the lead's approval (each
+        # worker maps the molecule store and collates on its own: gen's 6 took 18.8 GiB across 7 processes).
+        workers = compile_cache.pool_size(workers, most=compile_cache.SERVE_WORKERS)
         from casmi.omni import shapes as oshapes
         from casmi.omni import train as otrain
         from casmi.spectra import SpectrumStore
@@ -237,7 +233,9 @@ def main() -> None:
     ap.add_argument("--work", type=Path, required=True, help="a directory for the call's edge count")
     ap.add_argument("--out", type=Path, required=True, help="the channels parquet")
     ap.add_argument("--precision", choices=tuple(ev.PRECISIONS), default="fp16")
-    ap.add_argument("--workers", type=int, default=2, help=f"processes featurising the records (at most {MAX_WORKERS})")
+    ap.add_argument("--workers", type=int, default=compile_cache.SERVE_WORKERS,
+                    help="processes featurising the records: at most the CPU grant, and "
+                         f"{compile_cache.SERVE_WORKERS} without the lead's approval (CASMI_LEAD_APPROVED)")
     ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.omni.shapes`; default the cache's)")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}

@@ -55,8 +55,8 @@ def launch(manifest, readiness):
                 else:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
                     response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{stage}-{ordinal}',
                         '--idempotency-key', f'{api.digest(out / "manifest.json")}:{stage}:{ordinal}',
-                        '--cpus', '8', '--time-limit', '29m', '--cwd', str(cwd),
-                        '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=8',
+                        '--cpus', '4', '--time-limit', '29m', '--cwd', str(cwd),
+                        '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=4',
                         '--env', 'OMP_NUM_THREADS=4', '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2',
                         '--env', 'PYTHONUNBUFFERED=1', '--', manifest['python'], *arguments],
                         check=True, capture_output=True, text=True)
@@ -66,7 +66,7 @@ def launch(manifest, readiness):
             print(json.dumps({'stage': stage, **entry}), flush=True)
             if 'exit_code' not in entry:
                 if cpu:
-                    env = {**os.environ, 'PYTHONPATH': str(cwd / 'src'), 'POLARS_MAX_THREADS': '8',
+                    env = {**os.environ, 'PYTHONPATH': str(cwd / 'src'), 'POLARS_MAX_THREADS': '4',
                         'OMP_NUM_THREADS': '4', 'OPENBLAS_NUM_THREADS': '1', 'CUDA_VISIBLE_DEVICES': '', 'PYTHONUNBUFFERED': '1'}
                     with Path(entry['stdout']).open('a') as stdout, Path(entry['stderr']).open('a') as stderr:
                         entry['exit_code'] = subprocess.run(['systemd-run', '--user', '--scope', '-q', '--unit', entry['unit'],

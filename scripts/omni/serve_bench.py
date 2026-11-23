@@ -42,7 +42,7 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--calls", type=int, default=4)
     ap.add_argument("--work", type=Path, required=True)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=2)  # compile_cache.SERVE_WORKERS
     ap.add_argument("--before", type=int, default=0, help="calls to time through the CLI at --before-src")
     ap.add_argument("--before-src", type=Path)
     a = ap.parse_args()
