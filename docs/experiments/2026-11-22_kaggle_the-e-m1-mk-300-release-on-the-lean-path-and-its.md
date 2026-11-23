@@ -660,3 +660,33 @@ The control ran `lab.py fit e-m1-r300:mk --release` on kaggle-v7-noprov 31ad5b37
 folds, its 300 trees are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`, the boosters v7 shipped. That
 is 1,500 of 1,500 trees, as predicted (p ≈ .9). The tree and release prep that fit nopop are v7's, so the only
 difference between the pair is the 28 dropped features.
+
+### 2026-11-22 · v7-nopop's dev read (23369): boardw −.059, members lose and non-members gain
+
+The read: `lab.py read e-m1-nopop-r300:mk@300 --ref e-m1:mk@300 --e180`, on the dev fit 23355 (+2q, family
+bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
+
+| cell | e-m1:mk@300 | nopop − e-m1:mk | prediction |
+|---|---|---|---|
+| boardw | .7693 | **−.0585 [−.0856, −.0394]** | −.06 [−.11, −.02] (hit) |
+| board14w | .7627 | −.0528 [−.0763, −.0350] | |
+| np/C2 (113) | .9430 | −.0828 [−.1231, −.0454] | −.05 [−.12, −.01] (inside, below point) |
+| pub/C2 (779) | .7940 | −.0828 [−.1034, −.0641] | −.04 [−.08, −.01] (**missed**, below) |
+| e180/C2 (536) | .9029 | −.0266 [−.0374, −.0162] | −.01 [−.03, +.01] (inside, low edge) |
+| np/C1 (40) | .9875 | −.0833 [−.150, −.025] | |
+| pub/C1 (136) | .7546 | −.0167 [−.054, +.018] | |
+| np/C3 (97) | .7636 | −.0262 [−.069, +.017] | |
+| pub/C3 (585) | .4897 | +.0153 [+.0012, +.0300] | |
+| e180/C3 (464) | .1998 | +.0066 [+.0009, +.0132] | |
+| np·member (153) / np·non (97) | .9546 / .7636 | −.0829 / −.0262 | |
+| pub·member (902) / pub·non (598) | .7948 / .4862 | −.0739 / **+.0148 [+.0014, +.0286]** | |
+
+- **Reading:** the 28 features carry the member queries (np·member and pub·member about −.08 each without them). On
+  non-members they cost a little: pub·non and pub/C3 gain .015 when the features are dropped.
+- **Cut 1 comparison:** the narrower drop keeps 40% of cut 1's loss (−.059 against −.146). The other 60% was mass
+  error, list shape and generation, as the lead said, so cut 1 would have mispriced popularity.
+- **Board prediction (registered, unchanged):** −.04 [−.10, +.01], which is about .7 × the dev read.
+- **What the pair can tell:** the dev read nets about −.08 on members against +.015 on non-members, so the board
+  delta mostly reads the board's catalogue-member share among the truths stage 2 decides.
+  - Near 0 or positive: the board's truths are mostly non-members.
+  - Near −.06: the board's member share is like dev's.
