@@ -116,7 +116,7 @@ def test_a_mount_without_a_release_manifest_has_no_identity(receipt, tmp_path):
         receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], {"bare": bare}))
 
 
-def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_path, monkeypatch):
+def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_path, monkeypatch, capsys):
     """After v7 (58747217): a bundle's e2e receipt is not enough; each stress set must have passed on it too, and a
     stress receipt is written only for the set's pinned test set."""
     import hashlib
@@ -139,6 +139,10 @@ def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_p
     assert receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="ood")).name == f"{base.stem}.ood.json"
     with pytest.raises(SystemExit, match="has not passed stress set\\(s\\) big"):
         receipt.check(meta, kernel)
+    monkeypatch.setenv("STRESS_WAIVED", "lead approved the push before big finished")
+    assert receipt.check(meta, kernel) == base.stem  # a waiver names its reason and the sets it skips
+    assert "WAIVED stress set(s) big" in capsys.readouterr().out
+    monkeypatch.delenv("STRESS_WAIVED")
     monkeypatch.setenv("STRESS_SET", "big")
     receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="big"))
     assert receipt.check(meta, kernel) == base.stem

@@ -135,10 +135,13 @@ def check(metadata: Path, kernel_file: Path) -> str:
     r = json.loads(receipt.read_text())
     print(f"bundle_receipt: bundle {ident[:16]} passed its local e2e at {r['passed']} ({r['scratch']})", flush=True)
     missing = [name for name in STRESS if not (RECEIPTS / f"{ident}.{name}.json").is_file()]
-    if missing:
+    waived = os.environ.get("STRESS_WAIVED")
+    if missing and waived:
+        print(f"bundle_receipt: WAIVED stress set(s) {', '.join(missing)} for bundle {ident[:16]}: {waived}", flush=True)
+    elif missing:
         raise SystemExit(f"bundle_receipt: bundle {ident[:16]} has not passed stress set(s) {', '.join(missing)}: "
                          f"run scripts/kaggle/stress_e2e.sh on it first")
-    for name in STRESS:
+    for name in (n for n in STRESS if n not in missing):
         stressed = json.loads((RECEIPTS / f"{ident}.{name}.json").read_text())
         print(f"bundle_receipt: bundle {ident[:16]} passed stress set {name} at {stressed['passed']}", flush=True)
     return ident
