@@ -34,9 +34,10 @@ SPANS = "mirror-spans.npy"
 # Kaggle's input mount (gcsfuse, measured by marvintmb/casmi-io-probe) serves one read at a time: one thread reads
 # 32-64 MiB requests at 104-165 MB/s, 4-16 concurrent ones 2.4-2.8 MB/s in all. So the mirror reads on one thread,
 # in offset order, in requests of MIRROR_REQUEST bytes, and reads through a gap of up to MIRROR_GAP between two spans
-# rather than open another request.
+# rather than open another request. 32 MiB is the best gap of maint's request model on the e2e, visible and hidden-like
+# span sets (data/tmp/maint_20261123/catalogue/span_requests.json: break-even 30-60 MB; 64 MiB and more read worse).
 MIRROR_REQUEST = 64 << 20
-MIRROR_GAP = 8 << 20
+MIRROR_GAP = 32 << 20
 
 
 def shards_per_archive(count: int) -> int:
@@ -297,14 +298,17 @@ def coalesced(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
 
 def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], request: int, gap: int) -> int:
     """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), on one thread
-    in offset order, `coalesced` by `gap`, in reads of at most `request` bytes; returns the bytes copied."""
+    in offset order, `coalesced` by `gap`, in reads of at most `request` bytes; returns the bytes copied. With no
+    ranges `source` is not opened."""
     size = source.stat().st_size
-    src, dst = os.open(source, os.O_RDONLY), os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    reads = coalesced(ranges, gap)
+    dst = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    src = os.open(source, os.O_RDONLY) if reads else -1
     try:
         os.ftruncate(dst, size)
-        buffer = memoryview(bytearray(min(request, size) or 1))
+        buffer = memoryview(bytearray(min(request, size) or 1)) if reads else None
         copied = 0
-        for start, stop in coalesced(ranges, gap):
+        for start, stop in reads:
             for a in range(start, stop, request):
                 piece = buffer[:min(stop, a + request) - a]
                 _pread(src, piece, a)
@@ -312,7 +316,8 @@ def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]],
                 copied += len(piece)
         return copied
     finally:
-        os.close(src)
+        if src >= 0:
+            os.close(src)
         os.close(dst)
 
 
@@ -323,7 +328,8 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, requ
     query's mass window is one), read on one thread in offset order, in large requests (`_copy_ranges`): the mount
     serves one read at a time and reads scattered pages at a small fraction of its sequential rate. Offsets, keys and
     the manifest are copied whole, payloads as files of their full size with holes outside the spans (and the gaps
-    read through), which `plan` never reads (`SPANS`: a hit outside is a miss).
+    read through), which `plan` never reads (`SPANS`: a hit outside is a miss). A shard no span reaches is read not
+    at all, its files all holes: `plan` turns its rows to misses, so `_catalogue_chunk` never opens its columns.
     Built beside `destination` and renamed into place, so a partial mirror is never opened. Returns tallies."""
     manifest, _, _, ends = open_catalogue(source, digest)
     spans = np.asarray(spans, np.int64).reshape(-1, 2)
@@ -335,18 +341,25 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, requ
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(parents=True)
     copied = whole = 0
+    shard_of = {s["path"]: i for i, s in enumerate(manifest["shards"])}
+    starts = np.concatenate([[0], ends[:-1]])
+    reached = np.zeros(len(ends), bool)  # shards holding a row of some span
+    for a, b in spans:
+        reached[np.searchsorted(ends, a, side="right"):np.searchsorted(ends, b - 1, side="right") + 1] = True
     # Offsets first: a payload's spans are read off the local copy of its offsets.
     for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
         path = Path(name)
         src, dst = payload[path.parts[0]] / path, partial / path
         dst.parent.mkdir(parents=True, exist_ok=True)
         size = src.stat().st_size
-        shard = next((i for i, s in enumerate(manifest["shards"]) if s["path"] == path.parts[0]), None)
-        if shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
+        shard = shard_of.get(path.parts[0])
+        if shard is not None and not reached[shard]:
+            ranges = []  # a shard no span reaches: a hole of its size, never opened by `plan`
+        elif shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
             ranges = [(0, size)]  # keys, offsets, receipts: whole
             whole += size
         else:
-            base = int(ends[shard - 1]) if shard else 0
+            base = int(starts[shard])
             rows = manifest["shards"][shard]["rows"]
             off = np.load(partial / path.parts[0] / f"{path.name.split('_')[0]}_off.npy", mmap_mode="r")
             item = np.load(src, mmap_mode="r")

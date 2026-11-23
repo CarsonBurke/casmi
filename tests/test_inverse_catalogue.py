@@ -37,10 +37,11 @@ def graphs(names):
     return idx.astype(np.uint8), None, length
 
 
-@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored", "mirrored-through"])
+@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored", "mirrored-through", "mirrored-one-shard"])
 def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, layout):
     """The mounted catalogue's records fill the writable cache as computing them would. A mirror (`mirror`) holds
-    only its spans' records, holes elsewhere: a hit outside them is computed, so the bytes are the same."""
+    only its spans' records, holes elsewhere: a hit outside them is computed, so the bytes are the same. A shard no
+    span reaches is never read when mirrored nor opened when planned."""
     expanded = layout == "expanded"
     release = tmp_path / "release"
     release.mkdir()
@@ -75,6 +76,7 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         for path in packed.glob("*.zip"):
             with ZipFile(path) as archive:
                 archive.extractall(release / path.stem)
+    one_shard = layout == "mirrored-one-shard"  # row 3 ("ddd") only: shard-0 untouched
     if layout.startswith("mirrored"):  # rows 0 ("bbb") and 3 ("ddd"), one in each shard
         reads = []
         with monkeypatch.context() as context:
@@ -82,18 +84,26 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
             context.setattr(catalogue, "_pread", lambda fd, buffer, at: (
                 reads.append((os.readlink(f"/proc/self/fd/{fd}"), at, len(buffer))), pread(fd, buffer, at)))
             through = layout == "mirrored-through"  # gaps read through: the same answers, fewer requests
-            tally = mirror(release, tmp_path / "local", pin, np.array([[0, 1], [3, 4]]), request=3,
-                           gap=1 << 20 if through else 0)
-        assert tally["rows"] == 2 and tally["spans"] == 2
+            tally = mirror(release, tmp_path / "local", pin, np.array([[3, 4]] if one_shard else [[0, 1], [3, 4]]),
+                           request=3, gap=1 << 20 if through else 0)
+        assert tally["rows"] == tally["spans"] == (1 if one_shard else 2)
         # one file at a time, each in rising offsets, no request over `request`
         files = [f for f, _, _ in reads]
         assert all(f not in files[:i] or files[i - 1] == f for i, f in enumerate(files)), files  # a file at a time
         for name in set(files):
             mine = [(at, n) for f, at, n in reads if f == name]
             assert all(a + n <= b for (a, n), (b, _) in zip(mine, mine[1:], strict=False)) and all(n <= 3 for _, n in mine)
+        if one_shard:
+            assert not any("/shard-0/" in f for f in files) and any("/shard-2/" in f for f in files)
+            for f in (release / "shard-0").iterdir():  # holes of the shard's sizes: the manifest's receipts still hold
+                local = tmp_path / "local/shard-0" / f.name
+                assert local.stat().st_size == f.stat().st_size and not local.read_bytes().strip(b"\0")
         release = tmp_path / "local"
-        if not through:
+        if not through and not one_shard:
             assert not np.load(release / "shard-0/fp_idx.npy")[3:].any()  # "c" left a hole
+    opened = []
+    open_columns = catalogue.shard_columns.__wrapped__
+    monkeypatch.setattr(catalogue, "shard_columns", lambda path, *a: (opened.append(path.name), open_columns(path, *a))[1])
 
     for name, kwargs in ((FP, {"fingerprint_chunk": fingerprints}),
                          (GRAPH, {"fingerprint_chunk": graphs, "idx_dtype": np.uint8, "val_dtype": None})):
@@ -110,6 +120,7 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
             assert mounted.index().collect().equals(normal.index().collect())
             for key, arr in normal.columns().items():
                 np.testing.assert_array_equal(arr, mounted.columns()[key])
+    assert ("shard-0" not in opened) if one_shard else ("shard-0" in opened)
 
     with pytest.raises(ValueError, match="digest mismatch"):
         open_catalogue(release, "bad-pin")
