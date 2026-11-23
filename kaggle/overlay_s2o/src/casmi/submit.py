@@ -224,21 +224,24 @@ def query_parts(cands: pl.DataFrame, queries: pl.DataFrame, n: int) -> list[pl.D
 
 
 def visible_gpus() -> list[str]:
-    """The GPUs this process may use, as `CUDA_VISIBLE_DEVICES` names them (as CUDA reads it: up to its first entry
-    that names no device), counted by NVML: counting through the CUDA runtime would start this process's own use of
-    the devices before the parts have them. One GPU ("0") when none can be counted."""
+    """The GPUs this process may use, as `CUDA_VISIBLE_DEVICES` names them, counted by NVML: counting through the
+    CUDA runtime would start this process's own use of the devices before the parts have them. The names are read
+    as CUDA reads them, up to the first entry that names no device or repeats one, and NVML's count caps them. None
+    when NVML counts none (e.g. an empty or "-1" `CUDA_VISIBLE_DEVICES`). When NVML cannot count, only the first
+    is kept, so the pool is not split on a guess."""
     import torch
 
     n = torch.cuda.device_count() if torch.cuda.is_initialized() else torch.cuda._device_count_nvml()
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is None:
-        return [str(i) for i in range(max(n, 1))]
-    names = []
-    for v in (v.strip() for v in visible.split(",")):
-        if not (v.isdigit() or v.startswith(("GPU-", "MIG-"))):
-            break
-        names.append(v)
-    return names[:n] if n > 0 and names else names[:1] or ["0"]
+        names = [str(i) for i in range(max(n, 1))]
+    else:
+        names = []
+        for v in (v.strip() for v in visible.split(",")):
+            if not (v.isdigit() or v.startswith(("GPU-", "MIG-"))) or v in names:
+                break
+            names.append(v)
+    return names[:n] if n >= 0 else names[:1]
 
 
 def score_part() -> None:
@@ -249,7 +252,11 @@ def score_part() -> None:
     import ctypes
     import signal
 
-    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    # PR_SET_PDEATHSIG: SIGKILL when the thread that started this process ends (`scored_on_devices` runs on submit's
+    # main thread, so in effect when the parent ends); not inherited by this part's own workers, whose session the
+    # parent kills whole instead
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL):
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
     if str(os.getppid()) != os.environ.get(PART_PARENT):  # the parent died before the line above
         raise SystemExit("the parent of this inverse part is gone")
     import torch
@@ -274,9 +281,15 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     batch its part packs it in. Nothing compiled or on a device is shared between the parts or with this process,
     which starts no GPU work until they have ended (an earlier stage's cached blocks are released first). A part
     that fails, however (out of memory, a sticky CUDA error, not all done at `PART_TIMEOUT_S`), stops the others,
-    and so does anything this process meets while splitting; the pool is then scored again unsplit here on the
-    first GPU (on Kaggle a T4 alone scores it in v7's time). The molecule caches are filled first, here and on
-    every CPU, so the parts only read them. A pool under `SPLIT_ROWS`, or one part, is scored here as v7 did."""
+    and so does anything this process meets while splitting. Each part runs in a session of its own, which is
+    killed whole, its workers included. The pool is then scored again unsplit here, on the first GPU that no
+    part outlived its kill on (on Kaggle a T4 alone scores it in v7's time). The molecule caches are filled first,
+    here and on every CPU, so the parts only read them. A pool under `SPLIT_ROWS`, fewer than two parts, or no GPU
+    to split over is scored here, as v7 did.
+
+    The parts die with the thread that starts them (PR_SET_PDEATHSIG follows the parent thread), so this runs on
+    a thread that outlives them: submit's main thread."""
+    import signal
     import tempfile
 
     import torch
@@ -285,8 +298,8 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     from casmi.inverse.score import load_inverse, score_candidates
     from casmi.molgraph import graph_cache
 
-    def unsplit() -> pl.DataFrame:
-        device = torch.device("cuda", 0)
+    def unsplit(index: int = 0) -> pl.DataFrame:
+        device = torch.device("cuda", index)
         model, cfg = load_inverse(ckpt, device, unseen_lib)
         try:
             return score_candidates(model, cfg, cands, queries, inverse_store(qstore), device, workers=workers)
@@ -294,22 +307,29 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
             del model
             torch.cuda.empty_cache()
 
-    gpus = visible_gpus()
-    n = int(os.environ.get(INVERSE_DEVICES) or len(gpus))
-    parts = query_parts(cands, queries, n) if n > 1 and cands.height >= SPLIT_ROWS else [cands]
-    if len(parts) == 1:
-        return unsplit()
-    fp_cache().rows(cands["smiles"])
-    graph_cache().rows(cands["smiles"])
-    devices = [gpus[k % len(gpus)] for k in range(len(parts))]
-    print(f"inverse scores: parts of {[p.height for p in parts]} candidates on GPUs {devices}", flush=True)
-    if torch.cuda.is_initialized():  # an earlier stage's (the GPU forest's): its cached blocks go to the parts
-        torch.cuda.empty_cache()
-    share = str(max(1, workers // len(parts)))
-    processes, failed = [], []
-    try:
+    gpus: list[str] = []
+    failed: list[str] = []
+    survivors: set[str] = set()  # GPUs a part still runs on after its kill and the wait for it
+
+    def split() -> pl.DataFrame | None:
+        """The pool scored in parts, or None when it is not split or a part failed (then `failed` says why)."""
+        gpus.extend(visible_gpus())
+        n = int(os.environ.get(INVERSE_DEVICES) or len(gpus))
+        if n < 2 or not gpus or cands.height < SPLIT_ROWS:
+            return None
+        parts = query_parts(cands, queries, n)
+        if len(parts) < 2:
+            return None
+        fp_cache().rows(cands["smiles"])
+        graph_cache().rows(cands["smiles"])
+        devices = [gpus[k % len(gpus)] for k in range(len(parts))]
+        print(f"inverse scores: parts of {[p.height for p in parts]} candidates on GPUs {devices}", flush=True)
+        if torch.cuda.is_initialized():  # an earlier stage's (the GPU forest's): its cached blocks go to the parts
+            torch.cuda.empty_cache()
+        share = str(max(1, workers // len(parts)))
         work.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".inverse-parts-", dir=work) as scratch:
+        processes: list[subprocess.Popen] = []
+        with tempfile.TemporaryDirectory(prefix=".inverse-parts-", dir=work, ignore_cleanup_errors=True) as scratch:
             scratch = Path(scratch)
             try:
                 queries.write_parquet(scratch / "queries.parquet")
@@ -319,7 +339,7 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
                         [sys.executable, "-c", PART, str(ckpt), unseen_lib, str(scratch / f"{k}.parquet"),
                          str(scratch / "queries.parquet"), str(qstore.path), share, str(scratch / f"{k}.out.parquet")],
                         env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu, "TORCHINDUCTOR_COMPILE_THREADS": share,
-                             PART_PARENT: str(os.getpid())}))
+                             PART_PARENT: str(os.getpid())}, start_new_session=True))
                 deadline = time.monotonic() + PART_TIMEOUT_S
                 while None in (codes := [p.poll() for p in processes]):  # every part polled, each round
                     if any(codes):
@@ -328,20 +348,32 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
                         failed.append(f"parts not all done in {PART_TIMEOUT_S} s")
                         break
                     time.sleep(1)
-                failed += [f"part {k} exited {p.returncode}" for k, p in enumerate(processes) if p.returncode]
+                failed.extend(f"part {k} exited {p.returncode}" for k, p in enumerate(processes) if p.returncode)
                 if not failed:
                     return pl.concat([pl.read_parquet(scratch / f"{k}.out.parquet") for k in range(len(parts))])
             finally:
-                for p in processes:
-                    if p.poll() is None:
-                        p.kill()
-                for p in processes:
-                    with contextlib.suppress(subprocess.TimeoutExpired):  # one stuck in the driver is left behind
+                for p in processes:  # each part's session: the part and every worker it started
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                for p, gpu in zip(processes, devices, strict=False):
+                    try:
                         p.wait(timeout=60)
+                    except subprocess.TimeoutExpired:  # stuck in the driver: left behind, and its GPU avoided
+                        survivors.add(gpu)
+                        failed.append(f"a part on GPU {gpu} outlived its kill")
+        return None
+
+    try:
+        if (scores := split()) is not None:
+            return scores
     except Exception as error:  # noqa: BLE001 - the split only saves time; the pool is scored unsplit
         failed.append(f"{type(error).__name__}: {error}")
-    print(f"inverse scores: the split failed ({'; '.join(failed)}); scoring unsplit", flush=True)
-    return unsplit()
+    if not failed:
+        return unsplit()
+    free = [k for k, gpu in enumerate(gpus) if gpu not in survivors]
+    index = free[0] if free else 0
+    print(f"inverse scores: the split failed ({'; '.join(failed)}); scoring unsplit on GPU {index}", flush=True)
+    return unsplit(index)
 
 
 def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, inverse: dict[str | None, Path],

@@ -410,3 +410,13 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Scores match the unsplit ones up to the float rounding of each part's batches. They are not bit-equal, so
     parity is checked on the rank, as for every other change.
   - The threaded split (57f65a48) is deleted in the same change (f9fa2c74 plus its hardening).
+  - After review, three more cases also fall back: a failure before any part starts (counting the parts, filling
+    the caches), a part outliving its kill, and a scratch cleanup that fails (that one no longer discards a good
+    result).
+    - Each part runs in its own session, killed whole, because its workers do not inherit PR_SET_PDEATHSIG.
+    - A GPU that a part outlived its kill on is skipped for the fallback.
+    - `visible_gpus` returns none for an empty or "-1" `CUDA_VISIBLE_DEVICES`, stops at a duplicate entry, and keeps
+      one GPU when NVML cannot count.
+    - With fewer than two parts, or no GPU, the pool is scored unsplit.
+    - A first test (the any()-over-poll() bug) and a mutant that dropped the session kill both failed under the
+      tests, so the tests detect these faults.
