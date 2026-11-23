@@ -143,3 +143,27 @@ What this changes for gate 1:
   stays as written.
 - The bag arms are read against ctrl (matched steps). f844's 1.30 bar at the full run is now harder: a bag arm must
   make up S1-P's -.2 before it can clear it.
+
+## Amendment (the lead, after the reference read, before the probes or any arm): the full-length bar, re-registered
+
+The registered .65 was for gate 1, a bag arm against ctrl at matched steps. That probability stays. The bar that
+ships an arm to gate 2 is the lead's absolute bar at full length: the arm's full run minus f844f216 on np500, with a
+paired 95% interval above 0.
+
+S1-P full sits at -.22 (se .04) against f844f216. A bag arm's full run must therefore gain about +.30 over S1-P's
+recipe before its paired interval clears 0, if the arm's se is like S1-P's.
+
+Predictions:
+- P(peaks full clears 1.30) = .22. This is the chance its bag gain, measured short against ctrl, holds at least +.30
+  at full length.
+- P(cond full clears 1.30) = .08.
+- P(at least one clears 1.30) = .25. The two arms are correlated, so this is less than their sum.
+- If an arm passes gate 1 short, its full-run minus S1-P full is about 1.0x its short gain over ctrl [0.5x, 1.5x].
+
+Decision, set by the lead:
+- If no arm clears 1.30 at full length, or none passes gate 1 short, no further inverse arms are opened.
+- In that case the line answers one question in a single page: why omni reads ~2.9 nats of spectrum and every inverse
+  ~1.1-1.3. Is it the architecture (scoring a spectrum against each candidate, or embedding to a fingerprint), the
+  objective, or the data?
+- That answer decides whether the inverse keeps a spectral role, or becomes the chemistry prior and proposal source
+  while spectral effort moves to omni.
