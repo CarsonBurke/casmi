@@ -200,9 +200,19 @@ def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
 ])
 def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsys, asked, most, approved, want):
     monkeypatch.setattr(cc, "grant", lambda: 4)
+    monkeypatch.setenv("MLQ_JOB_ID", "7")
     if approved:
         monkeypatch.setenv(cc.APPROVAL, "lead ok")
     else:
         monkeypatch.delenv(cc.APPROVAL, raising=False)
     assert cc.pool_size(asked, most) == want
     assert ("workers asked" in capsys.readouterr().err) == (want < asked)
+
+
+
+def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):
+    """Kaggle runs omni.serve --workers 4 on its own 4 CPUs: the host's serve limit is not its."""
+    monkeypatch.setattr(cc, "grant", lambda: 4)
+    monkeypatch.delenv("MLQ_JOB_ID", raising=False)
+    monkeypatch.delenv(cc.APPROVAL, raising=False)
+    assert cc.pool_size(4, most=cc.SERVE_WORKERS) == 4

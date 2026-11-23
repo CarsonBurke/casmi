@@ -239,13 +239,19 @@ def precheck(name: str, cmd: list[str], snap: Path, memory_max: str, mib: float,
 
 
 def take(opts: list[str], flag: str, default=None):
-    """Remove `flag VALUE` from `opts` (so it isn't passed to mlq) and return VALUE, or `default` if absent."""
-    if flag not in opts:
-        return default
-    i = opts.index(flag)
-    value = opts[i + 1]
-    del opts[i : i + 2]
-    return value
+    """Remove `flag VALUE` or `flag=VALUE` from `opts` (so it isn't passed to mlq) and return VALUE, or `default` if
+    absent."""
+    for i, o in enumerate(opts):
+        if o.startswith(f"{flag}="):
+            del opts[i]
+            return o.split("=", 1)[1]
+        if o == flag:
+            if i + 1 == len(opts):
+                raise SystemExit(f"snap_submit: {flag} takes a value")
+            value = opts[i + 1]
+            del opts[i : i + 2]
+            return value
+    return default
 
 
 def submit(argv: list[str]) -> None:
@@ -265,13 +271,14 @@ def submit(argv: list[str]) -> None:
     # The host's worker limit (scripts/host/casmi_admission.py): more than MAX_WORKERS CPUs needs the lead's OK, which
     # reaches the job as APPROVAL; gpuscope narrows a job without it to MAX_WORKERS whatever mlq grants.
     approved = take(opts, "--lead-approved")
-    if "--cpus" in opts:
+    if (given := take(opts, "--cpus")) is not None:
         try:
-            cpus = float(opts[opts.index("--cpus") + 1])
-        except (IndexError, ValueError):
+            cpus = float(given)
+        except ValueError:
             raise SystemExit("snap_submit: --cpus takes a number of CPUs") from None
         if (refused := check.admission.over_limit("--cpus", cpus, approved)) is not None:
             raise SystemExit(f"snap_submit: {refused}")
+        opts += ["--cpus", given]
     try:
         check.mib(memory_max), check.vram_gib(vram)
     except argparse.ArgumentTypeError as e:

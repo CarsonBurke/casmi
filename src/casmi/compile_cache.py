@@ -107,10 +107,10 @@ SERVE_WORKERS = 2
 
 def pool_size(asked: int, most: int | None = None) -> int:
     """A worker pool's size: `asked`, at most the job's `grant` (which gpuscope and cpujob hold to the host's worker
-    limit without the lead's approval) and, without that approval, at most `most`; at least 1. Says on stderr when it
+    limit without the lead's approval) and, in an mlq job without that approval, at most `most`; at least 1. Says on stderr when it
     is fewer than asked: a pool wider than its CPUs only multiplies the job's memory, all of it under one cap."""
     n = min(asked, grant())
-    if most is not None and not os.environ.get(APPROVAL):
+    if most is not None and "MLQ_JOB_ID" in os.environ and not os.environ.get(APPROVAL):  # the host's rule, not Kaggle's
         n = min(n, most)
     n = max(1, n)
     if n < asked:

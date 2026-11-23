@@ -234,11 +234,14 @@ def test_more_cpus_than_the_hosts_limit_need_the_leads_approval(snap, monkeypatc
 
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
-    with pytest.raises(SystemExit, match="--lead-approved"):
-        snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--", "true"])
+    for cpus in (["--cpus", "6"], ["--cpus=6"]):
+        with pytest.raises(SystemExit, match="--lead-approved"):
+            snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", *cpus, "--", "true"])
+    with pytest.raises(SystemExit, match="takes a value"):
+        snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--lead-approved", "--", "true"])
     assert not seen
     snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "4", "--", "true"])
-    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--lead-approved", "lead ok", "--",
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--lead-approved=lead ok", "--",
                  "true"])
     approval = snap.gpuscope().admission.APPROVAL
     assert f"{approval}=lead ok" not in seen[0] and f"{approval}=lead ok" in seen[1]
