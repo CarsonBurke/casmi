@@ -115,3 +115,25 @@ def test_a_venv_another_run_holds_exits_busy_at_once(mirror):
         with pytest.raises(SystemExit) as busy, preflight.hold_venv():
             pass
     assert busy.value.code == preflight.BUSY
+
+
+def test_a_site_runtime_is_unpacked_once_by_its_receipts_digest(tmp_path, monkeypatch):
+    import io
+    import json
+    import tarfile
+
+    runtime = tmp_path / "casmi-torch-site"
+    runtime.mkdir()
+    with tarfile.open(runtime / "torch-site.bin", "w") as tar:
+        info = tarfile.TarInfo("torch/__init__.py")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"x=1\n"))
+    (runtime / preflight.RUNTIME).write_text(json.dumps({"site": "torch-site.bin", "packages": {}}))
+    (runtime / "casmi-release.json").write_text("{}")
+    monkeypatch.setattr(preflight, "RUNTIMES", tmp_path / "runtimes")
+    verified = []
+    target = preflight.unpacked("python-unused", runtime, lambda root, what: verified.append(what))
+    assert (target / "torch/__init__.py").read_bytes() == b"x=1\n" and verified == ["casmi-torch-site"]
+    assert preflight.unpacked("python-unused", runtime, lambda root, what: verified.append(what)) == target
+    assert verified == ["casmi-torch-site"]  # cached: neither verified nor unpacked again
+    assert sorted(p.name for p in (tmp_path / "runtimes").iterdir()) == sorted([target.name, ".lock"])  # no scratch

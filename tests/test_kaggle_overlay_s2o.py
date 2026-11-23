@@ -355,7 +355,7 @@ def test_omni_reads_a_relabelled_copy_of_the_store_under_omni_domain(tree, tmp_p
         print("ok")
     """)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "ok"
+    assert done.stdout.splitlines()[-1] == "ok" and "read under the qtof domain" in done.stdout
 
 
 def test_the_inverse_alone_reads_a_token_probes_domain(tree):
@@ -385,10 +385,102 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
         tree = ast.parse(open(submit.__file__).read())
         calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
         scored = [c for c in calls if c.func.id == "score_candidates"]
-        assert len(scored) == 3 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+        # (`scored_on_devices` reads it once, as `store`, for every part)
+        assert len(scored) == 3 and all(ast.unparse(c.args[4]) in ("inverse_store(qstore)", "store") for c in scored), \
             [ast.unparse(c) for c in scored]
         assert sum(c.func.id == "inverse_store" for c in calls) == 3
+        assigned = [ast.unparse(a) for a in ast.walk(tree) if isinstance(a, ast.Assign)]
+        assert "store = inverse_store(qstore)" in assigned
         print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+SPLIT = """
+    import contextlib, os, threading
+    import numpy as np
+    import polars as pl
+    import torch
+    import casmi.inverse.data, casmi.inverse.score, casmi.molgraph
+    from casmi import submit
+
+    # Two GPUs as `scored_on_devices` sees them; each part's scoring records its thread and device.
+    torch.cuda.device_count = lambda: 2
+    torch.cuda.device = lambda d: contextlib.nullcontext()
+    torch.cuda.empty_cache = lambda: None
+    submit.inverse_store = lambda q: q
+    calls, filled = [], []
+
+    class Cache:
+        def rows(self, smiles):
+            filled.append((threading.current_thread().name, len(smiles)))
+            return np.arange(len(smiles))
+
+    casmi.inverse.data.fp_cache = casmi.molgraph.graph_cache = Cache
+    casmi.inverse.score.load_inverse = lambda ckpt, device, lib: (object(), {})
+
+    def score_candidates(model, cfg, cands, queries, store, device, workers):
+        assert cands["qid"].is_sorted()
+        calls.append((threading.current_thread().name, str(device), cands.height, workers))
+        if os.environ.get("FAIL") == str(device) and threading.current_thread().name != "MainThread":
+            raise RuntimeError("CUDA out of memory")
+        return cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+
+    casmi.inverse.score.score_candidates = score_candidates
+    # 40 queries, query q with 1 + q % 3 spectra and 1,000 + 97 q candidates
+    queries = pl.DataFrame({"qid": range(40), "spectra": [list(range(1 + q % 3)) for q in range(40)]})
+    sizes = [1000 + 97 * q for q in range(40)]
+    cands = pl.DataFrame({"qid": np.repeat(np.arange(40), sizes),
+                          "ik14": [f"K{i % 9973:0{1 + i % 5}d}" for i in range(sum(sizes))]})
+    cands = cands.with_columns(smiles=pl.col("ik14"), formula=pl.col("ik14"))
+"""
+
+
+def test_query_parts_are_runs_of_whole_queries_of_about_equal_cost(tree):
+    done = run(tree, SPLIT + """
+    for n in (1, 2, 3, 7):
+        parts = submit.query_parts(cands, queries, n)
+        assert len(parts) == n and pl.concat(parts).equals(cands)
+        assert all(not set(a["qid"]) & set(b["qid"]) for a, b in zip(parts, parts[1:]))
+        cost = [p.join(queries, on="qid").select((1 + pl.col("spectra").list.len()).sum()).item() for p in parts]
+        biggest = max(sizes[q] * (2 + q % 3) for q in range(40))  # a part is off by at most its edge query
+        assert max(cost) - min(cost) <= 2 * biggest, (n, cost)
+    # more parts than queries: one query each
+    few = cands.filter(pl.col("qid") < 3)
+    assert [p["qid"].unique().to_list() for p in submit.query_parts(few, queries, 8)] == [[0], [1], [2]]
+    print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+@pytest.mark.parametrize("fail", [None, "cuda:1"])
+def test_inverse_scores_split_across_gpus_are_the_unsplit_ones_in_order(tree, fail):
+    done = run(tree, SPLIT + f"""
+    if {fail!r}:
+        os.environ["FAIL"] = {fail!r}
+    whole = submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
+    assert whole.select("qid", "ik14").equals(cands.select("qid", "ik14"))
+    split = [c for c in calls if c[0] != "MainThread"]
+    # the caches filled once, in this thread, before any part reads them
+    assert filled == [("MainThread", cands.height)] * 2, filled
+    assert sorted(c[1] for c in split) == ["cuda:0", "cuda:1"] and all(c[3] == 2 for c in split), split
+    assert sum(c[2] for c in split) == cands.height
+    if {fail!r}:  # a part failed: everything scored again unsplit on the first GPU, with every worker
+        assert calls[-1] == ("MainThread", "cuda:0", cands.height, 4), calls
+    else:
+        assert all(c[0] != "MainThread" for c in calls)
+    expect = cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+    assert whole.equals(expect)
+    # a pool under SPLIT_ROWS, or one GPU, is scored whole in this thread
+    calls.clear()
+    small = cands.head(submit.SPLIT_ROWS - 1)
+    submit.scored_on_devices("ckpt", "unknown", small, queries, None, 4)
+    torch.cuda.device_count = lambda: 1
+    submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
+    assert calls == [("MainThread", "cuda:0", small.height, 4), ("MainThread", "cuda:0", cands.height, 4)], calls
+    print("ok")
     """)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().endswith("ok")
@@ -425,3 +517,89 @@ def test_the_inverse_only_mode_ranks_by_inv_mean_with_unscored_rows_last(tree):
     """)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().endswith("ok")
+
+
+# The release's ranking levels with every stage's work stubbed: two queries, three candidates each, each level
+# preferring another candidate (prior: "a"/"d", stage 1: "b"/"e", guided: "c"/"f", stage 2: back to "a"/"d").
+LEVELS = """
+import json, os, sys
+from pathlib import Path
+import numpy as np
+import polars as pl
+from casmi import submit
+
+work = Path(sys.argv[1])
+cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1], "ik14": list("ABCDEF"), "smiles": list("abcdef"),
+                      "prior": [3.0, 2, 1, 3, 2, 1], "s1": [1.0, 3, 2, 1, 3, 2], "g": [1.0, 2, 3, 1, 2, 3],
+                      "s2": [3.0, 1, 2, 3, 1, 2], "query_mass": [1.0] * 3 + [2.0] * 3})
+submit.read_queries = lambda path: pl.DataFrame({"qid": [0, 1], "molecule_id": ["m0", "m1"], "spectra": [[0], [1]]})
+submit.SpectrumStore = lambda *a: type("Store", (), {"meta": pl.DataFrame({"adduct": ["[M+H]+"] * 2, "precursor_mz": [1.0, 2]})})()
+submit.query_masses = lambda queries, meta: pl.DataFrame({"qid": [0, 1], "query_mass": [1.0, 2]})
+submit.build_candidates = lambda masses, library, ppm: cands
+submit.library_structures = lambda: None
+submit.prior_score = lambda: pl.col("prior")
+submit.inverse_models = lambda specs: {None: Path("inverse.pt")}
+submit.dedupe_tautomers = lambda short, score, workers: short
+submit.generate = lambda masses, ppm, workers: None
+submit.merge_generated = lambda pool, gen, x, workers: pool.with_columns(generated=pl.lit(False))
+submit.stage1_evidence = lambda pool, *a, **k: (pool.select("qid", "ik14"), None)
+submit.aligned = lambda pool, evidence: pool
+submit.predict = lambda ranker, table: table["g" if Path(ranker).name == "ranker_g" else "s1"].to_numpy()
+submit.reference_smiles = lambda *a: None
+submit.guided = lambda *a: None
+submit.merge_guided = lambda pool, *a: pool.with_columns(guided=pl.lit(False))
+submit.rerank = lambda pool, *a: pool.with_columns(score=pl.col("s2"))
+for name in ("ranker", "ranker_g", "ranker_s2"):
+    (work / name).mkdir(parents=True, exist_ok=True)
+    (work / name / "fold0.txt").touch()
+(work / "forward.pt").touch()
+(work / "sample.csv").write_text("molecule_id,smiles\\nm0,CCO\\nm1,CCO\\nm2,CCO\\n")
+sys.argv = ["submit", "--mode", "ranker", "--test", str(work), "--sample", str(work / "sample.csv"),
+            "--out", str(work / "submission.csv"), "--ranker", str(work / "ranker"),
+            "--ranker-guided", str(work / "ranker_g"), "--ranker-s2", str(work / "ranker_s2"),
+            "--forward", str(work / "forward.pt"), "--omni", str(work / "none"), "--critic", str(work / "none"),
+            "--readout", str(work / "none"), "--combined", str(work / "none"), "--workers", "1"]
+submit.main()
+"""
+
+
+@pytest.mark.parametrize(("fault", "fell", "heads"), [
+    ("", [], ("a", "d")),
+    ("stage2", ["stage2"], ("c", "f")),
+    ("guided", ["guided"], ("a", "d")),
+    ("guided,stage2", ["guided", "stage2"], ("b", "e")),
+])
+def test_a_stage_that_raises_leaves_the_level_before_it_and_each_level_is_written_as_made(tree, tmp_path, fault, fell,
+                                                                                          heads):
+    ledger = tmp_path / "ledger.jsonl"
+    done = subprocess.run([PY, "-c", textwrap.dedent(LEVELS), str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_LEDGER": str(ledger), "CASMI_FAULT": fault})
+    assert done.returncode == 0, done.stderr
+    rows = [line.split(",") for line in (tmp_path / "submission.csv").read_text().splitlines()[1:]]
+    assert [(m, s.split(";")[0]) for m, s in rows] == [("m0", heads[0]), ("m1", heads[1]), ("m2", "CCO")]
+    events = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert [e["stage"] for e in events if e["event"] == "fell_back"] == fell
+    assert [e["stage"] for e in events if e["event"] == "reached"] == [
+        s for s in ("prior", "stage1", "guided", "stage2") if s not in fell]
+    for stage in fell:
+        assert f"FALLBACK: {stage} raised RuntimeError: {stage}: injected fault" in done.stdout
+
+
+def test_a_stage_that_kills_its_process_leaves_the_last_level_written(tree, tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    done = subprocess.run([PY, "-c", textwrap.dedent(LEVELS), str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_LEDGER": str(ledger), "CASMI_FAULT": "kill-stage2"})
+    assert done.returncode == -9
+    assert [json.loads(line)["stage"] for line in ledger.read_text().splitlines()] == ["prior", "stage1", "guided"]
+    assert (tmp_path / "submission.csv").read_text().splitlines()[1].startswith("m0,c;")
+
+
+def test_a_probe_mode_raises_where_the_release_falls_back(tree, tmp_path):
+    body = textwrap.dedent(LEVELS).replace('"--mode", "ranker"', '"--mode", "novel-first"').replace(
+        "submit.main()", "submit.known = lambda: pl.lit(True)\nsubmit.main()")
+    done = subprocess.run([PY, "-c", body, str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_FAULT": "stage2"})
+    assert done.returncode != 0 and "stage2: injected fault" in done.stderr

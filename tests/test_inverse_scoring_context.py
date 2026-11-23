@@ -421,3 +421,28 @@ def test_dynamic_part_claims_score_bitwise_as_the_static_deal(monkeypatch):
             assert (first["filled"][1:4] < first["filled"][0]).all()  # the workers filled parts out of order
     for got in runs[1:]:
         assert_same_scores(got, runs[0])
+
+
+def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
+    """The kaggle overlay scores a pool's parts on one thread per GPU (`submit.py`'s split), so each thread's rings
+    fork while the other thread scores. Each still scores bit for bit as it does alone."""
+    import threading
+
+    cands, run = eager_scoring(monkeypatch)
+    want = run(2)
+    got, errors = [None, None], []
+
+    def one(k):
+        try:
+            got[k] = run(2)
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=one, args=(k,)) for k in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not errors and not any(t.is_alive() for t in threads)
+    for g in got:
+        assert_same_scores(g, want)

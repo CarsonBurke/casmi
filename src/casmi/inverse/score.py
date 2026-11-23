@@ -98,7 +98,7 @@ def embed_rows(model, fps: FingerprintStore, rows: np.ndarray, device) -> torch.
     """Float32 embeddings of these store rows (gathered in this order)."""
     out = []
     for a in range(0, len(rows), MOL_CHUNK):
-        with torch.autocast("cuda", dtype=amp_dtype()):
+        with torch.autocast("cuda", dtype=amp_dtype(device)):
             out.append(model.mol(**fps.gather(rows[a : a + MOL_CHUNK]).to(device)).float())
     return torch.cat(out)
 
@@ -111,7 +111,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     out = []
     for a in range(0, len(ids), chunk):
         b = {k: v.to(device) for k, v in collate_spectra(spectra, ids[a : a + chunk].tolist(), max_peaks, row_len).items()}
-        with torch.autocast("cuda", dtype=amp_dtype()):
+        with torch.autocast("cuda", dtype=amp_dtype(device)):
             out.append(model.spec(b).float())
     return torch.cat(out)
 
@@ -617,7 +617,7 @@ class JointScoringContext:
     def __init__(self, model, cfg, cands, spectra, device, workers=2, capture=True, *, mapped_rows=None, max_candidates=16384, max_spectra=2048):
         started = time.perf_counter()
         self.model, self.cfg, self.cands = model, copy.deepcopy(cfg), cands
-        self.dtype = amp_dtype()
+        self.dtype = amp_dtype(device)
         self.max_candidates, self.max_spectra = max_candidates, max_spectra
         self.spectra, self.device, self.capture = spectra, device, capture
         self.workers = max(1, workers)
@@ -859,7 +859,7 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
         part = ids[a : a + chunk].tolist()
         if encoder is None:
             b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
-            with torch.autocast("cuda", dtype=amp_dtype()):
+            with torch.autocast("cuda", dtype=amp_dtype(device)):
                 emb, tokens = model.spec.encode(b)
             embs.append(emb.float())
             spec_tok = b["spec_tok"][:len(part)].cpu().numpy() if Q else None
@@ -912,7 +912,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     device = torch.device(device)
     cross = model.cross is not None
     capture = capture and device.type == "cuda"  # CUDA graphs: on the CPU the compiled calls run as they are
-    fns = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
+    fns = joint_functions(model, context.dtype if context else amp_dtype(device), pair_sink is not None, capture)
     started = time.perf_counter()
     gpu_intervals = {"spectrum": [], "molecule": [], "pair": []}
     def begin_phase(name):

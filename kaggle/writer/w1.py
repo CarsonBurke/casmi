@@ -15,8 +15,11 @@ release's.
 query's best `KEPT` rows before and after (`ranked.parquet`, `answers.parquet`), the stage's report (`report.json`)
 and what the writer wrote (`written.parquet`).
 
-A failure of the stage fails the run, and so does a stage that read under `MIN_READ` of the queries: a file of the
-frozen ranking alone would score as that release does and say nothing of the writer.
+A stage that raises, or reads under `MIN_READ` of the queries, is replaced by the frozen release's ranking: the
+answers are that ranking's, and the stage's failure is logged and noted in the run's ledger (`CASMI_LEDGER`, the
+kernel's; `casmi.submit.LEDGER`). The kernel keeps the run's submission, and on a probe that asks for it marks the
+score with the stage that raised; a commit run with a fallback fails, so a release whose writer fails on the visible
+test never reaches the board as the writer's.
 
 `--probe NAME` (`PROBES`; the kernel takes it from a probe dataset, `casmi-probe.json`) makes the run a leaderboard
 probe: the answers are the stage's, cut so that the public score reads one property of the hidden set rather than
@@ -46,15 +49,20 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import polars as pl
 
+LEDGER = "CASMI_LEDGER"  # the kernel's ledger of the run's levels and fallbacks (`casmi.submit.LEDGER`'s format)
 KEYS = ["qid", "ik14"]
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 KEPT = 500
+SHARDS = "CASMI_WRITER_SHARDS"  # the writer stage's processes, its queries split among them; default one per GPU
+# A query's decode (512 draws: 1.2 GPU-s on v7's T4) costs about as much as reading this many of its rows (0.5 ms each).
+QUERY_ROWS = 2000
 NP_MEMBER = pl.col("in_coconut") | pl.col("in_lotus")
 # Probe name -> (kind, ranking rows with the property, whether the probe keeps those lacking it instead) for masks,
 # (kind, answers kept) for truncations.
@@ -84,25 +92,114 @@ def best(t: pl.DataFrame, n: int) -> pl.DataFrame:
     return t.filter(pl.col("score").rank("ordinal", descending=True).over("qid") <= n)
 
 
+def shards(cands: pl.DataFrame, n: int) -> list[list]:
+    """The queries of `cands` in at most `n` groups of about equal cost (a query's rows plus `QUERY_ROWS`), each query
+    whole in one: the costliest first, each to the group with the least so far."""
+    groups, loads = [[] for _ in range(n)], [0] * n
+    for qid, rows in cands.group_by("qid").len().sort(["len", "qid"], descending=[True, False]).iter_rows():
+        k = min(range(n), key=loads.__getitem__)
+        groups[k].append(qid)
+        loads[k] += rows + QUERY_ROWS
+    return [g for g in groups if g]
+
+
+def devices(n: int) -> list[str | None]:
+    """The device each of `n` stage processes sees (`CUDA_VISIBLE_DEVICES`), round robin over this one's; None: all."""
+    import torch
+
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    ids = [d for d in visible.split(",") if d] if visible else [str(i) for i in range(torch.cuda.device_count())]
+    return [ids[k % len(ids)] for k in range(n)] if n > 1 and ids else [None] * n
+
+
+def relay(stream, prefix: str) -> None:
+    for line in stream:
+        print(prefix + line, end="", flush=True)
+
+
+def serve_all(parts: list[tuple[Path, Path]], args: argparse.Namespace) -> None:
+    """`casmi.aligned.serve` of each (ranked, work) of `parts` as its own process, all at once, on its own device
+    (`devices`), the workers split among them; their lines are relayed prefixed with the part. Any part that fails
+    stops the rest and raises."""
+    compiler = args.release / "compile_cache.py"
+    serve = [compiler, args.release] if compiler.is_file() else ["-m", "casmi.aligned.serve"]
+    env = {**os.environ, "PYTHONPATH": str(args.source)}
+    workers = max(1, args.workers // len(parts))
+    procs, relays = [], []
+    for k, ((ranked, work), device) in enumerate(zip(parts, devices(len(parts)), strict=True)):
+        command = [sys.executable, *serve, "--ranked", ranked, "--test", args.test, *stage_arguments(args.release),
+                   "--work", work, "--workers", str(workers), "--out", work / "answers.parquet"]
+        if len(parts) == 1:
+            procs.append(subprocess.Popen(command, cwd=args.source.parent, env=env))
+            continue
+        print(f"writer stage: part {k}, {pl.scan_parquet(ranked).select(pl.col('qid').n_unique()).collect().item()} "
+              f"queries, device {device}, {workers} workers", flush=True)
+        own = env if device is None else {**env, "CUDA_VISIBLE_DEVICES": device}
+        procs.append(subprocess.Popen(command, cwd=args.source.parent, env=own, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, bufsize=1))
+        relays.append(threading.Thread(target=relay, args=(procs[-1].stdout, f"[writer {k}] "), daemon=True))
+        relays[-1].start()
+    try:
+        while any(p.poll() is None for p in procs):
+            if failed := next((p for p in procs if p.returncode not in (None, 0)), None):
+                raise subprocess.CalledProcessError(failed.returncode, failed.args)
+            time.sleep(1)
+        if failed := next((p for p in procs if p.returncode != 0), None):
+            raise subprocess.CalledProcessError(failed.returncode, failed.args)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        for t in relays:
+            t.join()
+
+
+def merged(reports: list[dict], queries: list[int]) -> dict:
+    """One report of the parts' (`shards`), with the shares the run's guard reads taken over all their queries."""
+    if len(reports) == 1:
+        return reports[0]
+    out: dict = {"shards": reports, "queries": sum(queries)}
+    if all("read_share_of_queries" in r for r in reports):
+        out["read_share_of_queries"] = sum(r["read_share_of_queries"] * q for r, q in zip(reports, queries, strict=True)) / sum(queries)
+    if all("written" in r for r in reports):
+        out["written"] = {"decoded_queries": sum(r["written"]["decoded_queries"] for r in reports)}
+    return out
+
+
 def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
-    """The table the answers are taken from (qid, ik14, smiles, score), of the release's final ranking `cands`."""
+    """The table the answers are taken from (qid, ik14, smiles, score), of the release's final ranking `cands`. The
+    stage runs as one process per GPU (`SHARDS`), each on its share of the queries (`shards`): every step of it is a
+    query's own (its decode seeded by its qid, its reads and fusions within it), so the split changes no answer."""
     import torch
 
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "answers.parquet"
-    cands.select(*KEYS, "smiles", "formula", "score", *(c for c in FLAGS if c in cands.columns)).write_parquet(ranked)
+    columns = [*KEYS, "smiles", "formula", "score", *(c for c in FLAGS if c in cands.columns)]
+    cands.select(columns).write_parquet(ranked)
     print(f"writer stage: {cands.height} rows of {cands['qid'].n_unique()} queries", flush=True)
     if torch.cuda.is_initialized():  # the stage's process needs the card this one has finished with
         gc.collect()
         torch.cuda.empty_cache()
         free, total = torch.cuda.mem_get_info()
         print(f"writer stage: GPU {free / 2**30:.1f} of {total / 2**30:.1f} GiB free", flush=True)
-    compiler = args.release / "compile_cache.py"
-    serve = [compiler, args.release] if compiler.is_file() else ["-m", "casmi.aligned.serve"]
-    subprocess.run([sys.executable, *serve, "--ranked", ranked, "--test", args.test, *stage_arguments(args.release),
-                    "--work", args.work, "--workers", str(args.workers), "--out", out],
-                   check=True, cwd=args.source.parent, env={**os.environ, "PYTHONPATH": str(args.source)})
+    groups = shards(cands, int(os.environ.get(SHARDS) or torch.cuda.device_count() or 1))
+    if len(groups) <= 1:
+        parts = [(ranked, args.work)]
+    else:
+        parts = [(args.work / f"part{k}" / "ranked.parquet", args.work / f"part{k}") for k in range(len(groups))]
+        for (path, work), qids in zip(parts, groups, strict=True):
+            work.mkdir(parents=True, exist_ok=True)
+            cands.filter(pl.col("qid").is_in(qids)).select(columns).write_parquet(path)
+    serve_all(parts, args)
+    if len(parts) > 1:
+        pl.concat([pl.read_parquet(work / "answers.parquet") for _, work in parts]).write_parquet(out)
+        written = [work / "written.parquet" for _, work in parts if (work / "written.parquet").exists()]
+        if written:
+            pl.concat([pl.read_parquet(w) for w in written]).write_parquet(args.work / "written.parquet")
+        report = merged([json.loads((work / "report.json").read_text()) for _, work in parts], [len(g) for g in groups])
+        (args.work / "report.json").write_text(json.dumps(report, indent=1) + "\n")
     report = json.loads((args.work / "report.json").read_text())
     queries = cands["qid"].n_unique()
     read = min(share for share in (report.get("read_share_of_queries"),
@@ -122,6 +219,18 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
                 shutil.copy(args.work / name, args.keep / name)
     print(f"writer stage: {time.monotonic() - start:.0f} s", flush=True)
     return answers
+
+
+def fell_back(stage: str, error: Exception) -> None:
+    """`stage` raised `error`: logged with its traceback and noted in the ledger; the caller answers without it."""
+    import traceback
+
+    traceback.print_exception(error)
+    print(f"FALLBACK: {stage} raised {type(error).__name__}: {error}; answering from the level before it", flush=True)
+    if path := os.environ.get(LEDGER):
+        with open(path, "a") as f:
+            f.write(json.dumps({"event": "fell_back", "stage": stage, "time": time.time(),
+                                "error": f"{type(error).__name__}: {str(error)[:2000]}"}) + "\n")
 
 
 def identified(chosen: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
@@ -222,7 +331,16 @@ def main() -> None:
     def top_answers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
         if args.keep is not None:
             plain.append(answers(cands, score, workers))
-        table = staged(cands, args)
+        try:
+            faults = os.environ.get("CASMI_FAULT", "").split(",")  # `casmi.submit.FAULT`'s injection, for the writer
+            if "kill-writer" in faults:
+                os.kill(os.getpid(), 9)
+            if "writer" in faults:
+                raise RuntimeError("writer: injected fault (CASMI_FAULT)")
+            table = staged(cands, args)
+        except Exception as error:
+            fell_back("writer", error)
+            table = cands
         chosen = answers(table, score, workers)
         return chosen if probe is None else probed(chosen, table, cands, probe, args.test)
 
