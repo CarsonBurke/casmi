@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Queue the rest of one arm's chain behind its Stage 1: submit.sh ARM [--after-success JOB ...]
 # (priority 1, 15-minute jobs; Stage-1 resumed across attempts). mlq's controlled admission sizes concurrency.
-# TODO(mlq): no --memory/--vram: nothing records these stages' peaks; declare them from a measured run
+# MEMORY (the stages' measured peak plus 25%, e.g. MEMORY=6G) is every stage's --memory, and required: mlq caps and
+# charges a job given none at its 24G default, which holds the host's admission.
 set -euo pipefail
+: "${MEMORY:?declare MEMORY, the stages' measured peak plus 25% (e.g. MEMORY=6G)}"
 M=/home/marvin/Documents/repositories/casmi; cd "$M"
 ARM=$1; shift
 R="bash scripts/chain_sf/run.sh"
 sub() { local name=$1; shift
-  mlq submit --json --name "casmi-chain-sf-$name-$ARM" --priority 1 --time-limit 15m --cwd "$M" "$@" \
+  mlq submit --json --name "casmi-chain-sf-$name-$ARM" --priority 1 --time-limit 15m --memory "$MEMORY" --cwd "$M" "$@" \
     | .venv/bin/python -c 'import json,sys;print(json.load(sys.stdin)["id"])'; }
 if [ "$ARM" = ctl ]; then s1=$(sub link1 "$@" -- $R link1 ctl)
 else s1=$(sub stage1 --max-attempts 4 --retry-delay 30s "$@" -- $R stage1 "$ARM"); fi

@@ -2,7 +2,7 @@
 isomers with frozen forward v2 (BF16 autocast, compiled encode/head), exporting per-peak likelihood terms for every
 unit and fragment-level prior/posterior masses with fragment descriptors for the true molecules.
 
-    mlq submit ... -- uv run python -m scripts.weight_space.p2_fwd_iso [--K 16]
+    mlq submit --memory SIZE ... -- uv run python -m scripts.weight_space.p2_fwd_iso [--K 16]
 
 Outputs data/tmp/weight_space_20261108/phase2/fwd/iso/: units.parquet, unit_out.npz, peaks.npz, pairs.npz,
 spec_items.npz, cond.npz, summary.json.

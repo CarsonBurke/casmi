@@ -167,8 +167,10 @@ def test_a_job_granted_more_cpus_than_the_limit_runs_on_the_limit():
 
 
 def test_gpuscope_under_controlled_admission_runs_the_command_on_the_limit():
+    if (cap := admission.own_cap()) is None:
+        pytest.skip("not in a capped scope (the suite runs in a cpujob)")
     env = {"PATH": "/usr/bin:/bin", "MLQ_ADMISSION": "controlled", "MLQ_CPUS": "8", "OMP_NUM_THREADS": "8"}
-    out = subprocess.run([str(HOST / "gpuscope"), "--mem", "1G", "--vram", "0", "--", "python3", "-c",
+    out = subprocess.run([str(HOST / "gpuscope"), "--mem", f"{cap // 2 ** 20}M", "--vram", "0", "--", "python3", "-c",
                           "import os; print(os.environ['MLQ_CPUS'], os.environ['OMP_NUM_THREADS'], "
                           "len(os.sched_getaffinity(0)))"], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
@@ -187,3 +189,64 @@ def test_no_script_submits_more_cpus_than_the_hosts_limit():
             for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1)
             if any(float(m) > admission.MAX_WORKERS for m in pattern.findall(line))]
     assert not wide, f"--cpus above {admission.MAX_WORKERS}: use cpujob or snap_submit, or get the lead's OK: {wide}"
+
+
+
+def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
+    """23741's family queued `mlq submit -- gpuscope --mem 4G ...`: gpuscope's --mem was no admission, and mlqd capped
+    and charged the job its 24G default."""
+    assert admission.undeclared(4096, 4 * 2 ** 30) is None
+    assert admission.undeclared(4096, int(4.5 * 2 ** 30)) is None  # a margin over the command's own cap
+    assert admission.undeclared(4096, 20 * 2 ** 30) is None  # declared to mlq, if generously: mlq's to charge
+    assert admission.undeclared(24 * 1024, 24 * 2 ** 30) is None  # a job that declares mlq's default itself
+    assert "--memory" in admission.undeclared(4096, 24 * 2 ** 30)
+    assert "--memory" in admission.undeclared(4096, None)
+    (tmp_path / "memory.max").write_text("max\n")
+    assert admission.own_cap(tmp_path) is None
+    (tmp_path / "memory.max").write_text("1073741824\n")
+    assert admission.own_cap(tmp_path) == 2 ** 30
+
+
+SUBMIT_PASSES_THROUGH = {  # their mlq options come from the caller, who must declare --memory (checked there)
+    "scripts/bench/incumbent_budget.py": "refuses a submit command without --memory",
+    "scripts/omni/snap_submit.py": "--memory-max is required and becomes --memory",
+    "scripts/e2s/submit.sh": "refuses options without --memory",
+}
+
+
+def _mlq_submits(path: Path):
+    """The mlq submit commands in `path`: each Python list holding "mlq", "submit" (with its source), and each shell
+    command line (continuations joined) that runs `mlq submit`."""
+    import ast
+
+    text = path.read_text(errors="replace")
+    if path.suffix == ".py" or text.startswith("#!/usr/bin/env -S python") or text.startswith("#!/usr/bin/env python"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return
+        for node in ast.walk(tree):
+            if isinstance(node, ast.List):
+                consts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+                if consts[:2] == ["mlq", "submit"]:
+                    yield ast.get_source_segment(text, node) or ""
+    elif path.suffix == ".sh":
+        for line in re.sub(r"\\\n", " ", text).splitlines():
+            if re.search(r"(^|[\s$(])mlq submit\b", line) and not line.lstrip().startswith("#"):
+                yield line
+
+
+def test_every_mlq_submit_declares_memory():
+    """mlqd caps and charges a job given no --memory at its 24G default (config.toml), which holds every start behind
+    it on a host with 11-18G available."""
+    root = HOST.parents[1]
+    bare, seen = [], 0
+    for d in ("scripts", "src"):
+        for p in sorted((root / d).rglob("*")):
+            rel = str(p.relative_to(root))
+            if p.is_file() and p.suffix in ("", ".py", ".sh") and rel not in SUBMIT_PASSES_THROUGH:
+                cmds = list(_mlq_submits(p))
+                seen += len(cmds)
+                bare += [rel for cmd in cmds if "--memory" not in cmd]
+    assert seen >= 12, f"the scan found only {seen} mlq submit commands: it has stopped reading them"
+    assert not bare, f"mlq submit without --memory: {sorted(set(bare))}"
