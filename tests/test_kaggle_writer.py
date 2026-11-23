@@ -41,7 +41,7 @@ def main():
 
 # A writer stage whose answers' table is the ranking reversed within each query and one written structure a query.
 SERVE = """
-import argparse, json
+import argparse, json, os
 from pathlib import Path
 import polars as pl
 
@@ -57,10 +57,12 @@ t = pl.read_parquet(args.ranked)
 assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
-pl.concat([out, new]).head(ROWS(out.height + 2)).write_parquet(args.out)
+new = new.filter(pl.col("qid").is_in(t["qid"].unique().implode()))  # a part of the queries writes for its own
+pl.concat([out, new]).head(ROWS(out.height + new.height)).write_parquet(args.out)
 new.write_parquet(args.work / "written.parquet")
 (args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
-                                                   "written": {"decoded_queries": 2}}))
+                                                   "written": {"decoded_queries": new.height}, "workers": args.workers,
+                                                   "device": os.environ.get("CUDA_VISIBLE_DEVICES")}))
 """
 
 
@@ -112,6 +114,43 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
     assert pl.read_parquet(root / "keep/answers.parquet").height == 7
     assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
+
+
+@pytest.mark.slow(reason="runs the seam three times as subprocesses (one whole, two parts), about 4 CPU-s")
+def test_the_stage_split_into_parts_answers_as_one_process_does(trees, monkeypatch):
+    root, run = trees
+    assert run("lambda n: n").returncode == 0
+    whole = pl.read_csv(root / "submission.csv").rows()
+    monkeypatch.setenv("CASMI_WRITER_SHARDS", "2")
+    done = run("lambda n: n", "--keep", str(root / "keep"), env=True)
+    assert done.returncode == 0, done.stderr
+    assert pl.read_csv(root / "submission.csv").rows() == whole == [(0, "w;c"), (1, "f;e")]
+    assert "writer stage: part 0, 1 queries" in done.stdout and "writer stage: part 1, 1 queries" in done.stdout
+    report = json.loads((root / "keep/report.json").read_text())
+    assert report["queries"] == 2 and report["written"] == {"decoded_queries": 2} and len(report["shards"]) == 2
+    assert report["read_share_of_queries"] == 1.0
+    assert len({r["workers"] for r in report["shards"]}) == 1  # the workers split evenly between the parts
+    assert pl.read_parquet(root / "keep/written.parquet").sort("qid")["ik14"].to_list() == ["W0", "W1"]
+
+
+def test_a_part_that_fails_fails_the_stage_and_the_release_answers_from_its_ranking(trees, monkeypatch):
+    root, run = trees
+    monkeypatch.setenv("CASMI_WRITER_SHARDS", "2")
+    done = run("lambda n: n", read=0.4, env=True)  # each part reads under MIN_READ: the merged share is too
+    assert done.returncode == 0, done.stderr
+    assert "FALLBACK: writer raised" in done.stdout
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "a;b"), (1, "e;f")]
+
+
+def test_queries_split_into_parts_of_about_equal_cost(trees):
+    spec = importlib.util.spec_from_file_location("w1", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    cands = pl.DataFrame({"qid": [0] * 5000 + [1] * 100 + [2] * 100 + [3] * 3000})
+    groups = w1.shards(cands, 2)
+    assert sorted(q for g in groups for q in g) == [0, 1, 2, 3] and groups == [[0, 2], [3, 1]]
+    assert w1.shards(cands.filter(pl.col("qid") == 0), 2) == [[0]]  # one query: one part
+    assert w1.merged([{"a": 1}], [3]) == {"a": 1}
 
 
 def test_without_keep_only_the_submission_is_written(trees):
