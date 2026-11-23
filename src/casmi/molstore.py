@@ -389,10 +389,14 @@ SAME_RECORDS = {
     # row's computed record equal to its stored one, every column (scripts/maint/compact_molstore.py verify)
     "ae6f155d4a53": "b370d7adc364",
     # (fastfeat) `_stored_columns` and `_hydrogens` gone: every record is made by `casmi.structure.featurise` from
-    # drawn graphs (`record_from_graph`, now in the digest with `clipped` and the drawn featuriser's): equal to the store's full records on 811 sampled real structures (807 from
-    # the drawn store's rows), the compact columns to the full records' on 3,723, 0 wrong
-    # (data/tmp/gen_20261122/fastfeat/gate, job 23911)
+    # drawn graphs (`record_from_graph`, now in the digest with `clipped` and the drawn featuriser's): equal to the
+    # store's full records on 811 sampled real structures (807 from the drawn store's rows), the compact columns to
+    # the full records' on 3,723, 0 wrong (data/tmp/gen_20261122/fastfeat/gate, job 23911)
     "eabf3207076a": "b370d7adc364",
+    # (fastfeat) the drawn graphs a parse gives read from RDKit's pickles (`casmi.structure.pickled`), the drawn
+    # digest with them: equal to the store's full records on 6,649 sampled real structures (6,644 from the drawn
+    # store's rows), 0 wrong (data/tmp/gen_20261122/fastfeat/gate, job 24089)
+    "8bfe9e55ecc3": "b370d7adc364",
 }
 
 

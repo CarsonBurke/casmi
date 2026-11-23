@@ -95,12 +95,19 @@ SAME_RECORDS = {
     # `drawn_graph`'s: equal to the store's rows on 3,253 sampled real structures, 0 wrong
     # (data/tmp/gen_20261122/fastfeat/gate, job 23911)
     "93b392b73dce": "387346d8e26b",
+    # (fastfeat) a parse's drawn graphs read from RDKit's pickles in numba (`casmi.structure.pickled`, now in the
+    # digest): equal to the store's rows on 32,395 sampled real structures, and to `drawn_graph` on 32,866, 0
+    # wrong (data/tmp/gen_20261122/fastfeat/gate, job 24089)
+    "8ab37bf2f1e1": "387346d8e26b",
 }
 
 
 def _featuriser_digest() -> str:
-    """Identity of the record: its code, the element and hybridisation tables and the layout."""
-    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns)]
+    """Identity of the record: its code (`drawn_graph` and the numba reader that makes its records from RDKit's
+    pickles, `casmi.structure.pickled`), the element and hybridisation tables and the layout."""
+    from casmi.structure import pickled
+
+    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns, pickled)]
     return hashlib.sha1("\n".join([*code, repr((ELEMENTS, _HYB, MAX_ATOMS, GROUPS))]).encode()).hexdigest()[:12]
 
 

@@ -163,6 +163,40 @@ def test_derived_records_come_from_the_drawn_store_without_a_parse(tmp_path, mon
     _holds_references(stores, rows, asked)
 
 
+def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeypatch):
+    """One chunk of every source: graphs from the drawn store (some of them parsed for their fingerprints alone),
+    fp and molgraph records the catalogue holds (interleaved by it, not made), and structures parsed for all.
+    Each store gets its own records of exactly the structures it asked, in order, and only those are parsed."""
+    from casmi.inverse import catalogue
+
+    stores = _stores(tmp_path, True)
+    smiles = CASES[:20]
+    featurise.ensure(smiles[:10], {"drawn": stores["drawn"]}, workers=1)
+    drawn_rows = featurise._rows(pl.Series(smiles), stores["drawn"].found(pl.Series(smiles)))
+    assert (drawn_rows[:10] >= 0).all() and (drawn_rows[10:] < 0).all()
+    copied = featurise.BIT["fp"] | featurise.BIT["molgraph"]
+    cat = np.full(len(smiles), -1, np.int64)
+    cat[[3, 12]] = (0, 1)  # one with a stored graph, one without
+    need = np.full(len(smiles), featurise.DERIVED | featurise.BIT["fp"], np.uint8)
+    need[10:] |= featurise.BIT["drawn"]
+    interleaved = {}
+
+    def interleave(name, rows, values, lengths):  # the made records alone, and the catalogue rows asked
+        interleaved[name] = rows
+        return values, lengths
+
+    monkeypatch.setattr(catalogue, "interleave", interleave)
+    parsed = []
+    real = featurise.Chem.MolFromSmiles
+    monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or real(s))
+    out = featurise._make(smiles, need, drawn_rows, str(stores["drawn"].root), catalogue=(cat, copied))
+    made_here = [s for i, s in enumerate(smiles) if cat[i] < 0]
+    assert parsed == [s for i, s in enumerate(smiles) if cat[i] < 0 or i >= 10]
+    np.testing.assert_array_equal(interleaved["fp"], cat)
+    for name, want in (("fp", made_here), ("molgraph", made_here), ("molstore", smiles), ("drawn", smiles[10:])):
+        _same(out[name], _reference(name, want), name)
+
+
 def test_each_stores_own_rows_is_ensure_of_it(tmp_path):
     """A store's `rows` appends its own records through `ensure`: the drawn store's whenever it is not a mount, a
     derived store's filling the drawn store only once it holds its database rows."""

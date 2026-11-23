@@ -42,10 +42,10 @@ from rdkit import Chem, RDLogger
 from casmi.cache import Appender, CSRCache, _imap_tasks
 from casmi.compile_cache import grant
 from casmi.graph_records import record_from_drawn
-from casmi.inverse.fingerprint import fingerprint_mol
 from casmi.molstore import STORED_GROUPS, _empty_record, record_from_graph
 from casmi.molstore import _columns as record_columns
-from casmi.structure.graph import EMPTY, HS, _columns, clipped, drawn_graph
+from casmi.structure import pickled
+from casmi.structure.graph import EMPTY, HS, _columns, clipped
 
 STORES = ("drawn", "fp", "molgraph", "molstore")
 BIT = {"drawn": 1, "fp": 2, "molgraph": 4, "molstore": 8}  # the stores a structure's records are made for
@@ -125,19 +125,27 @@ def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None
     rows = np.full(len(smiles), -1, np.int64) if drawn_rows is None else drawn_rows
     cat, copied = (np.full(len(smiles), -1, np.int64), 0) if catalogue is None else catalogue
     cols = _drawn_columns(drawn_root, int(rows.max())) if len(rows) and rows.max() >= 0 else None
+    made = [bits & ~copied if c >= 0 else bits for bits, c in zip(need.tolist(), cat.tolist(), strict=True)]
+    # what this worker makes, not copies; a structure is parsed for its fingerprint or a graph the store lacks,
+    # and the parsed ones' graphs and fingerprints are read from their pickles in one call
+    drawn_new = [bool(b & GRAPH) and r < 0 for b, r in zip(made, rows.tolist(), strict=True)]
+    parse = [bool(b & BIT["fp"]) or d for b, d in zip(made, drawn_new, strict=True)]
+    mols = [Chem.MolFromSmiles(s) for s, p in zip(smiles, parse, strict=True) if p]
+    parsed_graphs, parsed_fps = pickled.records(mols, drawn=[d for d, p in zip(drawn_new, parse, strict=True) if p],
+                                                fp=any(b & BIT["fp"] for b in made))
     graphs, fps, graph_recs, mol_recs, mol_hs = [], [], [], [], []
-    for s, bits, row, c in zip(smiles, need.tolist(), rows.tolist(), cat.tolist(), strict=True):
-        made = bits & ~copied if c >= 0 else bits  # what this worker makes, not copies
-        graph = made & GRAPH
-        mol = Chem.MolFromSmiles(s) if made & BIT["fp"] or (graph and row < 0) else None
-        g = (_stored(cols, row) if row >= 0 else drawn_graph(mol)) if graph else EMPTY
-        if made & BIT["fp"]:
-            fps.append(fingerprint_mol(mol))
-        if made & BIT["drawn"]:
+    j = -1  # the structure's place among the parsed
+    for bits, row, p in zip(made, rows.tolist(), parse, strict=True):
+        j += p
+        graph = bits & GRAPH
+        g = (_stored(cols, row) if row >= 0 else parsed_graphs[j]) if graph else EMPTY
+        if bits & BIT["fp"]:
+            fps.append(parsed_fps[j])
+        if bits & BIT["drawn"]:
             graphs.append(g)
-        if made & BIT["molgraph"]:
+        if bits & BIT["molgraph"]:
             graph_recs.append(record_from_drawn(*g))
-        if made & BIT["molstore"]:
+        if bits & BIT["molstore"]:
             atoms, bonds, feats = g
             rec = record_from_graph(clipped(atoms), bonds, feats, atoms[:, HS]) if len(atoms) else _empty_record()
             mol_recs.append(rec)
