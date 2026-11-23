@@ -52,7 +52,9 @@ def main() -> None:
         "spec_id",
         pl.col("molecule_id").replace_strict(mol_index, return_dtype=pl.UInt32).alias("mol_id"),
         pl.lit(PROXY_LIB).alias("lib"),
-        pl.col("instrument_type").map_elements(instrument_domain, return_dtype=pl.String).alias("domain"),
+        # skip_nulls=False: `instrument_domain` maps a null instrument to "unknown", which map_elements would skip
+        pl.col("instrument_type").map_elements(instrument_domain, return_dtype=pl.String, skip_nulls=False)
+        .alias("domain"),
         pl.col("instrument_type").alias("instrument"),
         pl.lit(True).alias("high_res"),
         "adduct",

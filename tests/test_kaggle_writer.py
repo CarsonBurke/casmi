@@ -836,6 +836,90 @@ def test_harden_makes_a_hidden_like_test_set_one_the_frozen_test_set_reads(kerne
     assert t.filter(pl.col("spectrum_id").is_in(untouched["spectrum_id"].implode())).select(untouched.columns).equals(untouched)
 
 
+FIXED = Path(__file__).resolve().parents[1] / "kaggle/overlay_s2o/src/casmi"  # the null-safe store, test set and encoder
+OOD = DATA / "tmp/kaggle_stress/ood/test.parquet"  # `scripts/kaggle/stress_sets.py`'s injected cases, where built
+ENCODE = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np, polars as pl, torch
+from casmi.data.domains import DOMAINS
+from casmi.inverse.model import InverseConfig, SpectrumEncoder
+from casmi.inverse.score import embed_spectra, encode_query_spectra
+from casmi.spectra import LIBS, SpectrumStore
+
+torch.manual_seed(0)
+store = SpectrumStore(Path(sys.argv[1]))
+queries = pl.read_parquet(Path(sys.argv[1]).parent / "queries.parquet")
+ids = np.arange(len(store))
+report = {"spectra": len(store), "queries": queries.height,
+          "ids_in_tables": bool((store.adduct_id >= -1).all() and (store.adduct_id < len(store.adducts)).all()
+                                and (store.lib_id >= 0).all() and (store.lib_id < len(LIBS)).all()
+                                and (store.domain_id >= 0).all() and (store.domain_id < len(DOMAINS)).all())}
+for adducts in (len(store.adducts), 2):  # the trained table, then one too small for the store's vocabulary
+    cfg = InverseConfig(d_model=16, n_layers=1, n_heads=2, d_embed=8, n_fourier=4, n_adducts=adducts)
+    model = SimpleNamespace(spec=SpectrumEncoder(cfg).eval(), cfg=cfg, cross=None)
+    emb = embed_spectra(model, store, ids, 64, torch.device("cpu"), chunk=7)
+    query = encode_query_spectra(model, store, ids, 64, torch.device("cpu"), chunk=7)[0]
+    report[f"finite_{adducts}"] = bool(torch.isfinite(emb).all() and torch.isfinite(query).all()) and emb.shape[0] == len(ids)
+print(json.dumps(report))
+"""
+
+
+def fixed_tree(kernel) -> None:
+    for name in ("spectra.py", "data/test_set.py", "inverse/score.py"):
+        (kernel.TREE / "src/casmi" / name).write_bytes((FIXED / name).read_bytes())
+
+
+def encode(kernel) -> tuple[dict, str]:
+    run = subprocess.run([sys.executable, "-c", ENCODE, kernel.TREE / "data/test/spectra_store"], cwd=kernel.TREE,
+                         capture_output=True, text=True,
+                         env={"PYTHONPATH": str(kernel.TREE / "src"), "PATH": os.environ["PATH"], "NUMBA_DISABLE_JIT": "1"})
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout.strip().splitlines()[-1]), run.stdout
+
+
+@pytest.mark.slow(reason="converts a test set and encodes it in subprocesses")
+@needs_v7
+@pytest.mark.parametrize("column", list(SCHEMA_COLUMNS := (
+    "molecule_id", "spectrum_id", "ms2_mzs", "ms2_normalized_intensities", "base_peak_intensity", "adduct",
+    "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_orig", "collision_energy_ev",
+    "collision_energy_orig_units")))
+def test_a_null_in_any_test_column_reaches_the_encoder_as_ids_inside_its_tables(kernel, tmp_path, column):
+    """Every input column of the test parquet null in some rows (one of each three): hardened, converted by the fixed
+    test set and read by the fixed store, every spectrum encodes on the CPU (where an out-of-range gather raises
+    instead of asserting on a device) to finite embeddings, under the trained adduct table and one too small for it;
+    the ids the store holds are inside the encoder's tables. v7's frozen code turned a null instrument into a null
+    domain id (INT_MIN on the device: the ood cut's lost stage 1)."""
+    assert list(kernel.SCHEMA) == list(SCHEMA_COLUMNS)
+    fixed_tree(kernel)
+    rows = pl.read_parquet(VISIBLE).sort("spectrum_id").head(24)
+    nulled = rows.with_columns(pl.when(pl.int_range(pl.len()) % 3 == 0).then(None).otherwise(pl.col(column)).alias(column))
+    test = tmp_path / "nulled.parquet"
+    nulled.write_parquet(test)
+    done = convert(kernel, kernel.harden(test, kernel.TREE / "hardened/test.parquet"))
+    assert done.returncode == 0, done.stderr
+    report, _ = encode(kernel)
+    assert report["ids_in_tables"] and report["finite_2"] and report[f"finite_{len(ADDUCTS.read_text().split())}"]
+    assert report["spectra"] == {"molecule_id": 16, "adduct": 16, "precursor_mz": 16}.get(column, 24)  # harden's drops
+    meta = pl.read_parquet(kernel.TREE / "data/test/spectra_store/meta.parquet")
+    assert meta.select(pl.col("adduct_id", "lib_id", "domain_id").null_count()).row(0) == (0, 0, 0)
+    if column == "instrument_type":
+        assert meta["domain"].null_count() == 0 and (meta["domain"] == "unknown").sum() == 8
+
+
+@pytest.mark.slow(reason="converts a test set and encodes it in subprocesses")
+@needs_v7
+@pytest.mark.skipif(not OOD.is_file(), reason="the ood stress set is not built here")
+def test_the_ood_stress_cases_encode_with_ids_inside_the_tables(kernel):
+    fixed_tree(kernel)
+    done = convert(kernel, kernel.harden(OOD, kernel.TREE / "hardened/test.parquet"))
+    assert done.returncode == 0, done.stderr
+    report, out = encode(kernel)
+    assert report["ids_in_tables"] and all(v for k, v in report.items() if k.startswith("finite"))
+    assert "take -1" in out  # the too-small adduct table's clamp, logged per spectrum
+
+
 def stage(kernel, sample: list[str], answers: dict[str, str] | None, events: list[dict]) -> tuple[Path, Path, Path]:
     out, sample_file, ledger = kernel.WORK / "submission.csv", kernel.INPUT / "sample_submission.csv", kernel.TREE / "ledger.jsonl"
     for p in (out, sample_file, ledger):
@@ -991,12 +1075,12 @@ import json, os
 from pathlib import Path
 import numpy as np
 
-def mirror(source, destination, digest, spans, threads=8):
+def mirror(source, destination, digest, spans):
     if os.environ.get("MIRROR_FAILS"):
         raise OSError("mount gone")
     destination.mkdir(parents=True)
     np.save(destination / "spans.npy", spans)
-    (destination / "call.json").write_text(json.dumps([str(source), digest, threads]))
+    (destination / "call.json").write_text(json.dumps([str(source), digest]))
     return {"bytes": 1000, "spans": len(spans), "rows": int((spans[:, 1] - spans[:, 0]).sum())}
 """,
 }
@@ -1029,7 +1113,7 @@ def test_the_inverse_catalogue_is_mirrored_by_its_queries_mass_windows_before_th
     dest = bootstrap.TREE / "data/inverse-catalogue"
     assert ready == {**env, "CASMI_INVERSE_CATALOGUE": str(dest)}
     assert np.load(dest / "spans.npy").tolist() == [[3, 8], [12, 13]]
-    assert json.loads((dest / "call.json").read_text()) == ["/kaggle/input/catalogue", "pin", bootstrap.MIRROR_THREADS]
+    assert json.loads((dest / "call.json").read_text()) == ["/kaggle/input/catalogue", "pin"]
     assert "inverse catalogue mirror LOADED" in capsys.readouterr().out
 
 

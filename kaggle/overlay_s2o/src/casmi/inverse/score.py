@@ -16,6 +16,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
+from casmi.data.domains import DOMAIN_INDEX
 from casmi.device import amp_dtype
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
 from casmi.inverse.data import (
@@ -33,7 +34,7 @@ from casmi.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragm
 from casmi.joint.model import is_joint, load_joint
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.queries import read_queries
-from casmi.spectra import SpectrumStore
+from casmi.spectra import LIB_INDEX, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -68,6 +69,37 @@ def embed_rows(model, fps: FingerprintStore, rows: np.ndarray, device) -> torch.
     return torch.cat(out)
 
 
+def query_batch(model: InverseModel, spectra: SpectrumStore, ids: list[int], max_peaks: int,
+                row_len: int) -> dict[str, torch.Tensor]:
+    """`collate_spectra` with every index the spectrum encoder gathers with checked on the host against this model's
+    tables, before the batch reaches a device (where one out of range is a device-side assert that poisons the
+    context, and the stage is lost whole): an adduct the model has no row for is its "other" adduct (-1), a domain or
+    library past its table the unknown one, each logged with its spectrum; a token-to-spectrum map out of range
+    is a packing bug, raised."""
+    b = collate_spectra(spectra, ids, max_peaks, row_len)
+    enc = model.spec
+    n = len(ids)
+    tables = [("adduct_id", -1, enc.adduct.num_embeddings - 1, -1)]
+    if getattr(enc, "domain", None) is not None:
+        tables.append(("domain_id", 0, enc.domain.num_embeddings, DOMAIN_INDEX["unknown"]))
+    if getattr(enc, "lib", None) is not None:
+        tables.append(("lib_id", 0, min(enc.lib.num_embeddings, len(enc.lib_seen)), LIB_INDEX["unknown"]))
+    for key, low, high, default in tables:
+        v = b[key]
+        bad = (v < low) | (v >= high)
+        if bad.any():
+            rows = bad.nonzero().flatten().tolist()
+            print(f"inverse encoder: {len(rows)} spectra with {key} outside [{low}, {high}) take {default}: "
+                  + ", ".join(f"{ids[r]}={int(v[r])}" for r in rows), flush=True)
+            b[key] = torch.where(bad, default, v)
+    tok, cond = b["tok_spec"], b["spec_tok"]
+    if (tok < -1).any() or (tok >= n).any() or (cond < 0).any() or (cond >= tok.numel()).any() \
+            or not torch.isfinite(b["precursor_mz"]).all():
+        raise ValueError(f"inverse encoder: a packed batch of {n} spectra maps a token or a condition out of range, "
+                         "or has a non-finite precursor")
+    return b
+
+
 @torch.no_grad()
 def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int, device, chunk: int = 1024) -> torch.Tensor:
     """Float32 embeddings of these spectra, packed into token rows of one full spectrum (embeddings do
@@ -75,7 +107,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     row_len = -(-(1 + max_peaks) // 8) * 8
     out = []
     for a in range(0, len(ids), chunk):
-        b = {k: v.to(device) for k, v in collate_spectra(spectra, ids[a : a + chunk].tolist(), max_peaks, row_len).items()}
+        b = {k: v.to(device) for k, v in query_batch(model, spectra, ids[a : a + chunk].tolist(), max_peaks, row_len).items()}
         with torch.autocast("cuda", dtype=amp_dtype()):
             out.append(model.spec(b).float())
     return torch.cat(out)
@@ -275,7 +307,7 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
     embs, states, lens, mzs = [], [], [], []
     for a in range(0, len(ids), chunk):
         part = ids[a : a + chunk].tolist()
-        b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
+        b = {k: v.to(device) for k, v in query_batch(model, spectra, part, max_peaks, row_len).items()}
         with torch.autocast("cuda", dtype=amp_dtype()):
             emb, tokens = model.spec.encode(b)
         embs.append(emb.float())

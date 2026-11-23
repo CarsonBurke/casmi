@@ -9,7 +9,7 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from casmi.chem import adduct_carrier, formula_mass, parse_adduct
-from casmi.data.domains import DOMAIN_INDEX
+from casmi.data.domains import DOMAIN_INDEX, DOMAINS
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "data/corpus"
@@ -86,9 +86,12 @@ def build_spectrum_store(
     table = meta.select(
         "spec_id", "mol_id", "lib", "domain", "high_res", "adduct", "mode", "precursor_mz", "ppm", "n_peaks",
     ).with_columns(
+        # A null or unlisted value takes its table's unknown entry (`replace_strict`'s default covers nulls too): a
+        # null left here would be NaN in `to_numpy` and a wild index after an int cast (the ood cut's null
+        # instrument, 2026-11-23: a device-side assert in the spectrum encoder, stage 1 lost whole).
         adduct_id=pl.col("adduct").replace_strict(index, default=-1).cast(pl.Int16),
-        lib_id=pl.col("lib").replace_strict(LIB_INDEX).cast(pl.Int8),
-        domain_id=pl.col("domain").replace_strict(DOMAIN_INDEX).cast(pl.Int8),
+        lib_id=pl.col("lib").replace_strict(LIB_INDEX, default=LIB_INDEX["unknown"]).cast(pl.Int8),
+        domain_id=pl.col("domain").replace_strict(DOMAIN_INDEX, default=DOMAIN_INDEX["unknown"]).cast(pl.Int8),
     )
     table.write_parquet(out / "meta.parquet")
     np.save(out / "ce.npy", ce_arr)
@@ -105,10 +108,30 @@ class SpectrumStore:
         self.adducts = AdductVocab((self.path / "adducts.txt").read_text().split("\n"))
         self.mol_id = self.meta["mol_id"].to_numpy()
         self.precursor_mz = self.meta["precursor_mz"].to_numpy()
-        self.adduct_id = self.meta["adduct_id"].to_numpy()
-        self.lib_id = self.meta["lib_id"].to_numpy()
-        self.domain_id = self.meta["domain_id"].to_numpy()
+        self.adduct_id = self._table_ids("adduct_id", len(self.adducts), -1, np.int16, low=-1)
+        self.lib_id = self._table_ids("lib_id", len(LIBS), LIB_INDEX["unknown"], np.int8)
+        self.domain_id = self._table_ids("domain_id", len(DOMAINS), DOMAIN_INDEX["unknown"], np.int8)
         self.high_res = self.meta["high_res"].to_numpy()
+        n = len(self.mol_id)
+        if not (len(self.peak_off) == n + 1 and self.peak_off[0] == 0 and self.peak_off[-1] == len(self.mz) == len(self.intensity)
+                and (np.diff(self.peak_off) >= 0).all() and len(self.ce) == n):
+            raise ValueError(f"spectrum store {self.path}: peak offsets or collision energies do not match its {n} spectra")
+
+    def _table_ids(self, column: str, size: int, default: int, dtype, low: int = 0) -> np.ndarray:
+        """`column` as ids into a table of `size` rows, checked on the host before any device gathers with them: a null
+        or one outside [low, size) takes `default` (the table's unknown entry), each such spectrum logged. A store
+        built by `build_spectrum_store` has none; one built before its unknown defaults (a null instrument's domain
+        was a null id, INT_MIN once cast: the ood cut's device-side assert, 2026-11-23) would."""
+        given = self.meta[column].cast(pl.Int64, strict=False)
+        ids = given.fill_null(default).to_numpy(writable=True)
+        bad = given.is_null().to_numpy() | (ids < low) | (ids >= size)
+        if bad.any():
+            rows = np.flatnonzero(bad)
+            print(f"spectrum store {self.path}: {len(rows)} spectra with {column} outside [{low}, {size}) or null take "
+                  f"{default}: " + ", ".join(f"{int(self.meta['spec_id'][int(r)])}={self.meta[column][int(r)]}" for r in rows),
+                  flush=True)
+            ids[bad] = default
+        return ids.astype(dtype)
 
     def __len__(self) -> int:
         return len(self.mol_id)
