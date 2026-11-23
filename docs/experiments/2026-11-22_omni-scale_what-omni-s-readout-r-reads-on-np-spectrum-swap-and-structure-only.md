@@ -167,3 +167,44 @@ spectra; medians are shown with 90% intervals.
     p(structure | spectrum).
 - **P4 is not independent evidence.** R and ll are built from the same edges, so a candidate with more explained
   peaks raises both. "R amplifies ll" should read "R and ll move with the same edge evidence on NP".
+
+## 2026-11-22 · addition (lead 734d0ef4): omni's mass tolerance, and the peak overlap at 3 and 5 ppm
+**omni's matching** (code and the kin2 checkpoint):
+- Edges are admitted within 30 ppm or 0.003 Da, whichever is wider, for every instrument in training and serving
+  (`casmi.forward.data.MATCH_PPM`/`MATCH_ABS`, used by `forward.kinetics` and `omni.lattice`).
+- Each edge is then scored by a learned per-domain Gaussian on its mass error, sigma = sqrt((s_ppm·m·1e-6)² + s_abs²)
+  (`forward/kinetics.py:633`). kin2's learned values (`ema_2822.pt`):
+
+| domain | s_ppm | s_abs (Da) | sigma at m/z 200 | offset, + / − mode (ppm) |
+|---|---|---|---|---|
+| timstof | 2.01 | .00073 | ≈ 4.2 ppm | +.32 / +3.35 |
+| qtof | 9.78 | .00049 | ≈ 10 ppm | −2.02 / −.39 |
+| orbitrap | 1.74 | .00025 | ≈ 2.3 ppm | −2.84 / −.50 |
+| itft | 1.88 | .00028 | ≈ 2.4 ppm | −.35 / +.10 |
+
+- So omni already reads mass accuracy, per instrument, through dmz (the −dmz²/2 term and R's edge scalars).
+  The 10 ppm used in steps 1 and 2 and the peak overlap was coarser than omni's timstof model, not finer.
+- **Step 2's lattice excess can't separate the truth from its rival at any tolerance.** The two share a formula, so
+  they share the subformula lattice. Only skeleton-specific ≤ 3-cut fragments can separate them.
+
+**Peak overlap on W1 np at 3 ppm / .0007 Da and 5 ppm / .001 Da** (registered; `rprobe/peaks_tol.py`; medians with
+90% intervals):
+
+| tolerance | set | n | both | Jaccard | exclusive | net (truth-only − rival-only), median; mean | net > 0, among those with any exclusive |
+|---|---|---|---|---|---|---|---|
+| 3 ppm | misses | 171 | .23 | .97 [.95, 1.00] | .009 | .000; −.009 | .42 (92) |
+| 3 ppm | hits | 45 | .33 | 1.00 | .000 | .000; +.006 | .53 (19) |
+| 5 ppm | misses | 171 | .35 | .96 [.94, .98] | .015 | .000; −.012 | .45 (103) |
+| 5 ppm | hits | 45 | .45 | 1.00 | .000 | .000; +.004 | .50 (20) |
+| 10 ppm | misses | 171 | .61 | .95 [.94, .96] | .029 | .000; −.017 | .44 (118) |
+
+- **Calls.**
+  - Jaccard at 3 ppm was predicted at .85 [.75, .92] and read .97: falsified high, so the sets converge further.
+  - The exclusive share, predicted .04, read .009: low.
+  - The net, predicted .000, read .000: held.
+  - The rule's lever branch (net ≥ +.03, net > 0 on ≥ .60) is not met.
+- **Tightening drops chance matches from both sets equally.** The shared share falls from .61 to .23 and the
+  exclusive share from .029 to .009. The peaks the truth explains alone don't survive tightening any better than
+  the rival's do.
+- **Per-instrument tolerance is not a lever on W1 np.** omni already models tolerance per instrument, and tighter
+  matching doesn't separate the truth from the rival.
