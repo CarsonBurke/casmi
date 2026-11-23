@@ -559,7 +559,9 @@ def test_backward_has_no_scatter_from_the_layout_gathers(monkeypatch):
     """Q's AOT backward graph holds no scatter from the sequence assembly, rotate or the token and peak reads: what
     is left is z[qi], a many-to-one read (a query's latent to each of its slots) of a few rows. The plain-indexing
     reference shows that the check catches the scatters (one per gather: two for the assembly, two per block for
-    rotate plus one for its key tokens, two for the heads)."""
+    rotate plus one for its key tokens, two for the heads). On the host: no device visible, as Dynamo saves CUDA's
+    RNG state around each frame it compiles when one is (initialising CUDA in a test without the gpu mark)."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     v, shape = toy_layouts()[0]
     layers = 2
     (left,) = scatters(perturbed(layers=layers).train(), v, shape)
