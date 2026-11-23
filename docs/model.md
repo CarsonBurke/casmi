@@ -260,11 +260,16 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
     f844f216's config doesn't load in v7's frozen InverseConfig).
 - omni m1: domain swap np C2+C3 top-1 diff-in-diff +.039 [−.005,+.087], pub qtof −.029; m1 learned a timsTOF label
   reading that kin2 lacks (M, x:2026-11-21_omni-scale_m1-audit-is-the-np-loss-carried-by-the-instrument).
-  **Superseded 2026-11-22** by the paired re-check on the unmerged omni-scale branch
-  (`.worktrees/omni-scale/docs/experiments/2026-11-22_omni-scale_step-0-which-of-the-domain-token-s-routes-carries.md`):
-  np DiD +.058 [+.010,+.101]; m1 holds e180 under the relabel (−.005), so for omni the record calls the timsTOF label
-  *miscalibration*, not an e180 chemistry prior, and m2's domain arm is token dropout plus a density-fitted
-  floor/detect. That diverges from the lead's fix below (see contradictions).
+  **Superseded 2026-11-22** by the paired re-check
+  (x:2026-11-22_omni-scale_step-0-which-of-the-domain-token-s-routes-carries): np DiD +.058 [+.010,+.101]; m1 holds
+  e180 under the relabel (−.005), so for omni the timsTOF label is *miscalibration*, not an e180 chemistry prior
+  (token dropout withdrawn in that record's reconciliation section).
+- 2026-11-22: omni carries no candidate-level e180 chemistry prior on any channel measured. The e180-member gap of
+  the per-candidate shift is, in SD units: the token (m1 np −.031, e180 +.023; kin2 −.028, +.038), the raw peak count
+  (≤ .007) and the CE list (+.036, +.028). All are under the registered .15 bar, with R² ≤ .012, against the
+  inverse's +.75. So the physics-keyed retrain is stopped (M,
+  x:2026-11-22_omni-scale_physics-keyed-omni-retrain-no-domain-token). omni's NP R is spectrum-grounded, not a
+  structure prior (M, x:2026-11-22_omni-scale_what-omni-s-readout-r-reads-on-np-spectrum-swap-and-structure-only).
 - AUDIT item: token on 178,443 of 178,483 timsTOF lists says "e180 owner" (M, AUDIT).
 - npchem recond read (22946): omni np-example known render −.150 ± .024, render-qtof −.138, qtof −.002; e180 C2
   qtof −.011, render −.084. qtof is not a lever for omni; the render route is closed for omni
