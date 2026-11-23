@@ -122,3 +122,62 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     the local saving understates Kaggle's ~1,650 s.
 - **On Kaggle** (steps 2 + 6, when pushed): 14,080 → 12,100–12,600 s on the commit run. A scoring rerun never ran
   the qualification, so it saves step 2 only.
+
+### 2026-11-23 · step 5 committed; the writer never raises on the recompile limit; one e2e pair for the next push · registered before the runs
+
+- **Step 5 (3e2c5117).** The torch runtime is staged as one tar of an installed site directory, with bytecode
+  compiled for the image's 3.12 (`build_assets.py --runtime casmi-torch-site`, staging job 23745). The kernel
+  streams the tar through tar and sha256 in one read and puts the site first on every interpreter's path by a `.pth`.
+  Bench (data/tmp/makefast5/bench.log): pip install of the 29 wheels 68 s locally (223 s on Kaggle), the tar unpack
+  6.9 s, import 3.2 s. The tar is 5.2 GB against 2.9 GB of wheels: the upload is larger, and Kaggle reads 2.3 GB
+  more from its mount. Prediction on Kaggle: −190 s [−150, −215].
+- **The writer's recompile limit, finished.** The lead asked for fixed owner shape classes and no raise on the
+  limit. The 2026-11-24 diagnosis in the release record holds on the frozen source (71db2af0):
+  - `_pack` writes every spelling into one of `BUCKETS`' three fixed buffers (rows × length constant, `owner` of
+    length rows), and a spelling past MAX_LEN is left unscored. So the compiled `Scorer` meets three shapes whatever
+    the lists. New test: 168 distinct spelling lengths over 20 queries and two formulas reach exactly 3 shapes, and
+    every readable spelling is packed.
+  - The ninth specialisation came from several reader instances against Dynamo's per-code-object limit, fixed by
+    the summed limit and one reader per (writer, prior) (5adaff67, 23613).
+  - What remained: the patch still set `fail_on_recompile_limit_hit = True`, so an undeclared specialisation would
+    still raise. The writer's fallback would then serve stage 2's ranking without the writer's gain.
+  - The patch no longer sets it. Past the summed limit a new shape runs eager under Dynamo's logged warning.
+    `Scorer`, `TokenScorer` and `Turn` compile without fullgraph, which raises regardless. f0 is AOT-compiled on a
+    fixed wire.
+  - New test: 12 distinct shapes against one declaration of 3. 71db2af0 raises at the ninth. The patched tree
+    compiles 8 and runs the last 4 eager, every output equal to eager.
+- **Bundle.** `casmi-writer-c2-slotfill-safe-nr` is derived from the uploaded `casmi-writer-c2-slotfill-safe`; only
+  `src/casmi/cuda_graph.py` changes, byte-equal to 71db2af0 plus the patch. It is not uploaded. `derive_bundle.py`
+  now makes its staging copy writable: a source mounted by a running e2e is read-only, and the derive failed on it.
+- **One e2e pair for the next push** replaces 23727 (fast-safe on the old writer and the wheel runtime). Its
+  candidate is steps 2 + 5 + 6 plus the no-raise writer: fast-safe overlay, assets, `-safe-nr` writer,
+  `casmi-torch-site`, no qualification. If the pair passes, 23727 would only have repeated part of it.
+  - **Base e2e (16), after 23745:**
+    - passes with no fallback and the in-run forest parity bit-equal: p = .85 (the site runtime's first run end to
+      end);
+    - against 23642: identical answers 8–13/16, top 1 16/16 (v7's own noise 10/16);
+    - wall 1,065 → 740–900 s (forest about −150, unpack about −60);
+    - anon peak 7.5–9.0 GiB (23642: 8.2);
+    - no "hit config.recompile_limit" in the log: p = .95.
+  - **Risky cut (24, hidden-like adducts, strict commit run), after the base:**
+    - 24/24, no fallback: p = .85;
+    - wall 1,448 → 1,200–1,400 s;
+    - anon 8.0–9.5 GiB (23613: 8.9);
+    - no limit warning: p = .9.
+  - **Analytic minimum.** Both runs are bound by CPU featurisation at 4 pinned CPUs. The GPU work is about 400 s of
+    writer reads plus about 300 s of cold compiles on the risky cut. That gap closes only with step 1 (catalogue
+    records) and X4 (shipped compile artefacts), not in this pair.
+- **On Kaggle** (steps 2 + 5 + 6, if pushed): 14,080 → 11,900–12,400 s on the commit run.
+- **Red-team of the no-raise patch** (an independent subagent, on the code):
+  - No defect found. On torch 2.14, with the flag off and no fullgraph, a limit hit runs `RUN_ONLY`: cached graphs
+    still serve, and a new shape runs eager. Nothing else in the process sets the flag or `error_on_graph_break`.
+  - Served sites:
+    - `Scorer`: three readers (c2 without and with prior, A′) × three buckets = 9 against a summed limit of 9. A
+      tenth would now run eager.
+    - F0's `fserve` read: plain compile, four fixed buckets.
+    - The decoder's `encode` and `fast_decode`: fullgraph, one or two fixed shapes each.
+  - An eager frame under CUDA-graph capture would run, by its reading: no host syncs in the writer's
+    encode/read/decode. Not run on a device.
+  - `_READERS` keeps c2's graphs alive into A′ and F0. Measured peak allocated: 2.2 GiB locally, 2.3 GiB on v7's
+    T4. Not a risk on a 15 GiB card.
+  - The fix only serves once the push names `casmi-writer-c2-slotfill-safe-nr` (`push_arm.sh --writer`).

@@ -52,7 +52,7 @@ index 84f5785..5e9c164 100644
                 "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process()}
      return empty.select(KEYS).join(out, on=KEYS, how="left", maintain_order="left"), report
 diff --git a/src/casmi/cuda_graph.py b/src/casmi/cuda_graph.py
-index cad7c55..d9f97db 100644
+index cad7c55..10fdc43 100644
 --- a/src/casmi/cuda_graph.py
 +++ b/src/casmi/cuda_graph.py
 @@ -16,6 +16,7 @@ from __future__ import annotations
@@ -63,7 +63,7 @@ index cad7c55..d9f97db 100644
  from collections.abc import Callable, Iterable
  from typing import Protocol
  
-@@ -111,12 +112,21 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph:
+@@ -111,13 +112,22 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph:
  
  
  
@@ -79,13 +79,15 @@ index cad7c55..d9f97db 100644
 -    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
 -    error."""
 -    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
+-    torch._dynamo.config.fail_on_recompile_limit_hit = True
 +    gradient mode). They are added to every earlier declaration in the process, and Dynamo's limit (per code object)
-+    rises to cover the sum: any frame, a class's own forward or one its forwards share, takes at most that many. Past
-+    it a call would otherwise run uncompiled without a word; here that is an error. (Kaggle backport of omni-scale's
-+    X2 accounting: a limit of `variants` alone raised on the ninth specialisation once a third instance compiled
-+    every bucket, v7's hidden-rerun failure.)"""
++    rises to cover the sum: any frame, a class's own forward or one its forwards share, takes at most that many.
++    Past it a new shape runs eager under Dynamo's logged warning ("hit config.recompile_limit"): slower, never an
++    error, since a raise here costs the whole writer stage on a scoring rerun no one can watch. (Kaggle backport of
++    omni-scale's X2 accounting: a limit of `variants` alone, with the hard failure 71db2af0 set, raised on the ninth
++    specialisation once a third instance compiled every bucket, v7's hidden-rerun failure.)"""
 +    _VARIANTS[type(model)] += variants
 +    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, sum(_VARIANTS.values()))
-     torch._dynamo.config.fail_on_recompile_limit_hit = True
      return compile_static(model, mode)
+ 
  

@@ -1,7 +1,8 @@
 """The frozen writer's source (commit 71db2af0, served by every slot_fill writer release) and the Kaggle patch to it,
 `kaggle/writer/frozen/71db2af0-recompile.patch`: Dynamo's recompile limit summed over every compiled instance of a
-class, and one `ListReader` per (writer, prior) reused across passes. Without them v7's writer raised on the hidden
-set's ninth specialisation of `Scorer.forward` (release record, 2026-11-23)."""
+class, one `ListReader` per (writer, prior) reused across passes, and no hard failure past the limit (a new shape runs
+eager). Without them v7's writer raised on the hidden set's ninth specialisation of `Scorer.forward` (release record,
+2026-11-23)."""
 
 from __future__ import annotations
 
@@ -135,3 +136,73 @@ print(len(built))
 
 def test_each_writer_and_prior_has_one_reader_across_passes(trees):
     assert _run(trees[True], READERS) == "3"
+
+
+# The served writer's A′ and writer reads (`ListReader`): spellings of every length the vocabulary allows, from
+# queries of many sizes and two formulas, as the hidden set's lists are (10,419 spellings on one query). `_pack` puts
+# each into one of `BUCKETS`' fixed buffers, so whatever the lists, the compiled `Scorer` meets three shapes; a
+# spelling past MAX_LEN is left unscored, never a fourth shape.
+SHAPE_CLASSES = """
+import numpy as np, types
+from casmi.aligned.pack import MAX_LEN
+from casmi.aligned.score import BUCKETS, ScoreShape, _pack
+from casmi.aligned.writer import WriterConfig
+rng = np.random.default_rng(0)
+config = WriterConfig()
+lengths = np.r_[np.arange(3, MAX_LEN + 9), rng.integers(3, MAX_LEN + 1, 4000)]
+off = np.r_[0, np.cumsum(lengths)].astype(np.int64)
+store = types.SimpleNamespace(off=off, tok=rng.integers(1, 52, off[-1]).astype(np.uint8))
+spectra = 40
+peaks = rng.integers(0, 30, spectra)
+peak_off = np.r_[0, np.cumsum(peaks)].astype(np.int64)
+pack = types.SimpleNamespace(peak_off=peak_off, p_mz=rng.uniform(50, 500, peak_off[-1]).astype(np.float32),
+                             p_w=rng.uniform(0, 1, peak_off[-1]).astype(np.float32),
+                             s_adduct=np.zeros(spectra, np.int64), s_ce=np.full((spectra, 8), 30.0, np.float32),
+                             s_pmz=rng.uniform(200, 600, spectra).astype(np.float32),
+                             adduct_deltas=np.zeros((32, 2)), vocab=types.SimpleNamespace(pad=0))
+edges = np.r_[0, np.sort(rng.choice(np.arange(1, len(lengths)), 19, replace=False)), len(lengths)]
+queries = [rng.choice(spectra, rng.integers(1, 4), replace=False) for _ in range(20)]
+formulas = np.array([[10, 12, 0, 2] + [0] * 12, [9, 14, 1, 2] + [0] * 12], np.int64)
+hypothesis = rng.integers(0, 2, len(lengths))
+expected = {b: ScoreShape(BUCKETS[b], config).layout()[1] for b in range(len(BUCKETS))}
+seen, packed = set(), 0
+for b, buf, records in _pack(pack, config, store, np.arange(len(lengths)), edges, queries, formulas, hypothesis):
+    assert buf.shape == (expected[b],), (b, buf.shape)
+    assert lengths[records].max() <= BUCKETS[b].length and len(records) <= BUCKETS[b].rows
+    seen.add((b, buf.shape)); packed += len(records)
+print(len(np.unique(lengths)), len(seen), packed, int((lengths <= MAX_LEN).sum()))
+"""
+
+
+@pytest.mark.slow(reason="imports the frozen writer's score module (torch, numba) in a fresh process, about 5 CPU-s")
+def test_the_writers_reads_pack_any_spelling_lengths_into_three_fixed_shapes(trees):
+    distinct, shapes, packed, readable = map(int, _run(trees[True], SHAPE_CLASSES).split())
+    assert distinct > 8 and shapes == 3 and packed == readable
+
+
+# More distinct shapes than any declaration, so the summed limit is hit: v7's tree raised there, the patched one runs
+# the rest eager (Dynamo logs it). The eager backend makes "the same answers" trivial here; what this shows is the
+# flag. The fullgraph sites (the decoder's encode, fast_decode) raise past their limit whatever the flag, but each
+# meets one or two fixed shapes. CUDA-graph capture of an eager frame is not covered (no device in tests).
+PAST_THE_LIMIT = """
+import torch, torch.nn as nn
+_compile = torch.compile
+torch.compile = lambda m, **k: _compile(m, backend="eager", dynamic=k.get("dynamic"), fullgraph=k.get("fullgraph", False))
+from casmi.cuda_graph import compiled
+torch.manual_seed(0)
+body = nn.Linear(4, 3)
+forward = compiled(body, variants=3)
+try:
+    for rows in range(1, 13):
+        x = torch.randn(rows, 4)
+        assert torch.equal(forward(x), body(x))
+    print("ok", torch._dynamo.config.recompile_limit, torch._dynamo.utils.counters["stats"]["unique_graphs"])
+except Exception as error:
+    print("raised", type(error).__name__)
+"""
+
+
+@pytest.mark.slow(reason="imports torch and traces with Dynamo in two fresh processes, about 5 CPU-s")
+def test_past_the_summed_limit_a_plain_compiled_frame_runs_eager_instead_of_raising(trees):
+    assert _run(trees[False], PAST_THE_LIMIT) == "raised FailOnRecompileLimitHit"  # 71db2af0's hard failure
+    assert _run(trees[True], PAST_THE_LIMIT) == "ok 8 8"  # eight compiled, the last four eager
