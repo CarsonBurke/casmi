@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: featurisation-and-generator-cost-changes-before-s0
 status: legacy
-result: unknown
+result: decision to graph rows as the store drawing, not canonical tautomer: 0.26-0.39 vs 6.1-8.4 ms/row (7-10 vs 150-210 core-h for the full pack), graphs identical for 93.6%; generator row builder 0.62 -> 0.113 CPU-s per owner
+topics: speed, generation
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10508 at b2b89c7b
 ---

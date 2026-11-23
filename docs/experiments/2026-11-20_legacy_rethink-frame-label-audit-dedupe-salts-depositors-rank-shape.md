@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: rethink-frame-label-audit-dedupe-salts-depositors-rank-shape
 status: legacy
-result: unknown
+result: eval sound: label audit 7 rows on 5 queries, dedupe <=.001, no salt loss; hidden hit@25 about .62; T1 2x2 assignment writer inter .93 pub/.95 np, but >=.7 Tanimoto writer .77 (F .69); lookup .64-.69 by library alone
+topics: eval-protocol, shortcut-leakage, popularity, writer
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12240 at b2b89c7b
 ---

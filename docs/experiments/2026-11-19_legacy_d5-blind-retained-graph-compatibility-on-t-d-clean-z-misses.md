@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: d5-blind-retained-graph-compatibility-on-t-d-clean-z-misses
 status: legacy
-result: unknown
+result: hard-mask completion stops: strict support at 40% removal F .195, A .115 vs gate .38 overall/.30 NP; relaxed F .395; implies only +.0035 to +.0142 gross MRR at rank five
+topics: generation, editsearch-guided
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16631 at b2b89c7b
 ---

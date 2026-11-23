@@ -32,6 +32,14 @@ merges cleanly, and the generated index (docs/experiments/README.md: regenerate 
 `python -m casmi.records index`, also to resolve a conflict in it) is the place to read across them.
 ABLATIONS.md keeps only what is shared: the current state, the queue and the plan.
 
+**Read before you propose, assign or claim.** Every record's `result:` states its measured finding in one
+line, and its `topics:` tag it (vocabulary: `records.TOPICS`; `check` rejects others). Before you register an
+experiment, brief an agent, or assert what is known, run `python -m casmi.records find TERM...` (or
+`--topic TAG`), which searches the records, the lead's notes, docs/ and the advisors' reports. Cite what you
+found, or say that nothing was found. A finding re-derived because no one searched is wasted compute. A
+record whose read is final sets `result:` to the measured headline (numbers, CI, panel) at once, not
+`unknown`.
+
 ## Data rules
 
 * Disallowed: NIST (and NIST-derived private spectra) and proprietary/closed vendor libraries. Never use them.

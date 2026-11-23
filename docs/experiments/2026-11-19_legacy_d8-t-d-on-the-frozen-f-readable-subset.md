@@ -3,7 +3,8 @@ date: 2026-11-19
 line: legacy
 arm: d8-t-d-on-the-frozen-f-readable-subset
 status: legacy
-result: unknown
+result: T-D on 110 of the 322 F-readable misses: F-prefix 4 raw keys -> 3 credited vs fresh A 4 -> 1; mean RR@25 .00622 vs .00909; fixed F prefixes stay below their gate
+topics: generation, forward-model
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16767 at b2b89c7b
 ---

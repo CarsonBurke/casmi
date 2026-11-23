@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: the-np-multi-truth-split-is-multi-drawing
 status: legacy
-result: unknown
+result: np C2 multi-truth split is multi-drawing: best-drawing rule inflates np C2 (omni .276 -> .231 canonical, ~.045; served ranker ~.027); multi-truth confound withdrawn
+topics: metric-key, eval-protocol, omni
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26889 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: ideation-probe-7-transform-constrained-test-networking
 status: legacy
-result: unknown
+result: transform-constrained networking of the visible Enveda proxy misses the 20% gate: at cosine .60 19/400 queries (4.75%) linked, 11 edges; eval 370/2,750 linked with 279/289 composition edges correct
+topics: data-sources, e180, retrieval-recall
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16129 at b2b89c7b
 ---

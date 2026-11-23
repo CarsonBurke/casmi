@@ -982,3 +982,34 @@ def test_a_heading_written_over_another_lines_deleted_text_is_the_writers(repo, 
     commit(repo, LOG + ARM + kept + third + "\nThird addendum.\n", "npchem's third addendum")
     finish(repo)
     assert holding(repo, "Third addendum.") == holding(repo, "Third result.") == holding(repo, "A third arm") != [REC_ARM]
+
+
+def test_find_ranks_a_header_match_first_filters_by_topic_and_searches_the_notes(tmp_path):
+    d = tmp_path / records.DIR
+    d.mkdir(parents=True)
+
+    def rec(name, result, topics, body):
+        date, line, arm = records.NAME.match(name).groups()
+        (d / name).write_text(records.header({"date": date, "line": line, "arm": arm, "status": "completed",
+                                              "result": result, "topics": topics}) + body)
+
+    rec("2026-11-20_a_token.md", "timstof token is an e180 prior", "domain-token", "## token\n\nqtof +.138\n")
+    rec("2026-11-21_b_other.md", "ranker read", "ranker-gbdt", "## other\n\nmentions the timstof token once\n")
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs/lead.md").write_text("# Lead\n\n## Crux\n\nthe timstof token is settled\n")
+    hits = records.find(["timstof", "token"], root=tmp_path)
+    assert [h.path for h in hits][0] == f"{records.DIR}/2026-11-20_a_token.md"
+    assert {h.path for h in hits} == {f"{records.DIR}/2026-11-20_a_token.md", f"{records.DIR}/2026-11-21_b_other.md",
+                                      "docs/lead.md"}
+    assert next(h for h in hits if h.path == "docs/lead.md").head == "(note) Crux"
+    assert [h.path for h in records.find([], topic="ranker-gbdt", root=tmp_path)] == [
+        f"{records.DIR}/2026-11-21_b_other.md"]
+
+
+def test_check_rejects_a_topic_outside_the_vocabulary(repo):
+    cut(repo)
+    name = next(n for n in records.records(repo))
+    path = repo / records.DIR / name
+    path.write_text(path.read_text().replace("result:", "topics: no-such-tag\nresult:", 1))
+    records.index()
+    assert any("no-such-tag" in p for p in records.problems(repo))

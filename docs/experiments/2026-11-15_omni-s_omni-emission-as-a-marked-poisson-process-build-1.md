@@ -3,7 +3,8 @@ date: 2026-11-15
 line: omni-s
 arm: omni-emission-as-a-marked-poisson-process-build-1
 status: legacy
-result: unknown
+result: omni Poisson emission loses to kinetics: sel@9000 .660 vs .703, paired -.0435 +- .0093; step 1.23x slower; first reading of comp as per spectrum was wrong
+topics: omni, forward-model
 moved_from: ABLATIONS.md line 13256 at b2b89c7b
 ---
 ## 2026-11-15: omni emission as a marked Poisson process, build 1 (agent omni-s; jobs 20789, 20791, 20792; `runs/omni/ladder/emission-{poisson,kinetics}-9k/`; predictions `runs/omni/ladder/emission-poisson.bench.predictions.json`, `emission-9k.predictions.json`; scratch `data/tmp/poisson_20261115/`)

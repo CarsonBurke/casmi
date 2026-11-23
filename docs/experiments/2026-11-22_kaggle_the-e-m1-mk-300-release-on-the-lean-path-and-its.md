@@ -1,0 +1,523 @@
+---
+date: 2026-11-22
+line: kaggle
+arm: the-e-m1-mk-300-release-on-the-lean-path-and-its
+status: running
+result: v7 (e-m1:mk@300) pushed and passed every local gate (tier b 10.5 min, rank parity bit-equal); not yet scored (forecast .518 [.503,.535]; best public score so far .510); inverse-only token dev read B-A boardw +.128 [+.108,+.149]; probes B (inverse+omni qtof) and C (omni npft ema_1500) staged
+topics: release, kaggle-serving, board-probes, domain-token, speed
+parent: 2026-11-21: crosshead, a peak x atom cross readout over omni's explanations (agent crosshead; brief: the lead's crosshead brief, archscout REPORT.md §3 rank 3; design `docs/crosshead-design-2026-11-21.md`; code `src/casmi/omni/crosshead.py`; runs `runs/omni/crosshead/`; scratch `data/tmp/crosshead_20261121/`)
+---
+### 2026-11-22 · kaggle: the e-m1:mk@300 release on the lean path, and its token probe · registered before the e2e runs
+
+The lead's decisions (b7278aa6): rerun the mirror e2e on the lean path. If it passes and the T4 probe kernel is clean,
+submit e-m1:mk@300. The token probe comes next.
+
+**What changed since 22848/22920** (65138892):
+- **Overlay `casmi-overlay-s2o-nbl-mk-em1`.** It holds S2o-nbL-mk's e-m1 boosters at 300 rounds
+  (data/models/ranker_s2o_nbl_mk_em1_r300) on the frozen v10-guided W1 copy, with omni at 94d89b8e. It also carries
+  astra's prebuilt signed entropy reference (2.0 GB), so the kernel mounts the analog index instead of building it.
+  - The reference was pinned to the frozen analogs.py. The served file is S2o's patch, which changes only the
+    feature side (`_feature_chunk`, `analog_features` and new helpers).
+  - The binding now checks the served file: `search_equivalent` holds when no search-side definition, import or
+    other top-level statement changed and nothing was rebound. The header records which definitions differ.
+- **Stage predict.** `rank.predict` scores whole-query chunks of 2^19 rows. A 400-query Kaggle pool's stage-1
+  feature frame and float matrix (about 2 × 3.1 GB) become a chunk's.
+  - It is exact: every feature is row-wise or per query/formula. The test checks chunk sizes 1-333 against the
+    whole table, bit for bit.
+  - The test caught a crash that would have been the first one on Kaggle: `Series.rle()` has no `.height`.
+- **sm_75.** All 406 Inductor kernels and 412 configs that a 2.14 omni serve generated compile for sm_75 (no bf16).
+  That includes the three split-scan, no-x-dim cumsums, the class 2.10 failed on (`scripts/kaggle/sm75_compile.py`,
+  52 s, 0.51 GB). What Inductor writes on a 40-SM T4 is still the T4 probe kernel's to show.
+
+**e2e (registered before it runs).**
+- Setup: the mirror venv, 16 molecules, cold caches, 4 workers, under gpuscope at pri 2.
+- Mounts: em1 overlay, assets, writer c2-slotfill, qualification, casmi-torch.
+- Pass criteria, each required:
+  - the submission is written;
+  - the run mounts the reference: no analog-index build line, and `index_ready` passes on the mounted index;
+  - omni serve compiles and joins its channels under 2.14.1+cu130;
+  - the S2o-nbL-mk rerank, the writer's slot_fill and the qualification all run.
+- Predictions:
+  - it passes;
+  - the total is under 25 minutes;
+  - host anon peak under 10 GB (22848 reached 16 GB at 8 workers while building the index);
+  - VRAM under 10 GiB, mean power under 150 W.
+- It can't fill the card: a 16-molecule gate is short CPU stages with GPU bursts, and the scale run is Kaggle's.
+- What it can't show: full-scale memory and time (400 queries), and the T4's own codegen.
+
+**Release (if the e2e passes and the T4 probe is clean).**
+- Kernel `marvintmb/casmi-w1-writer` with the em1 overlay in place of casmi-overlay-s2o-nbl.
+- Board forecast (lead): **.518 [.503, .535]**, written into the submission description. The score is read against it.
+- **T4 probe kernel (`casmi-torch-probe` v1): clean.**
+  - On 2× Tesla T4 (sm_75, driver CUDA 13.0), the runtime installed torch 2.14.1+cu130 with every pin met. It took
+    197 s on Kaggle, against 32 s locally; the import took 9.7 s.
+  - omni's compiled edge count compiles cold in 7.6 s (0.02 s warm) and equals the eager count; the matmul is close.
+  - The only warning is "Not enough SMs to use max_autotune_gemm mode", which is harmless: Inductor falls back to
+    its default GEMMs.
+- **Ranker parity (`nbl_parity.py ranker --release em1_mk`)**: bit-exact on 400 whole dev queries (199,903 rows),
+  and `null_disagree` is 0. It compares the staged em1 overlay's `casmi.rank`, which carries the chunked predict, both
+  with the managed boosters and with the overlay's own copy, against omni-full's `score_served` (parity table
+  d28ea13c, 300-tree em1 boosters). 11 s, 1.05 GB.
+- **Hold (lead, via omni-full).** Submission waits for the lead's explicit go after omni-full's same-code re-check of
+  the RC's +.032.
+  - **The re-check is in (omni-full 6e8db429, `data/tmp/omnifull_20261120/read_rc.json`).** CPU e-m1:mk, deterministic,
+    against e-inc@600, family folds, +2q:
+    - @300: boardw **+.037 [+.022, +.055]**, board14w +.033. The guard passes, though its binding cell is pub/C1
+      −.013 (n=136, CI [−.050, +.020]) against a −.015 limit, only .002 inside it. e180 C2 is +.004.
+    - @1500: boardw +.035, and the guard fails on pub/C1 −.026.
+    - The CUDA read of g-m1:mk@300 had +.032 [+.017, +.048]. boardw agrees within the noise; the binding cell moves
+      from np/C1 to pub/C1.
+    - Today's code reproduces mk's prep bit for bit and e-m1's OOF exactly. mk's own share against e-m1@300 is
+      +.006 [−.005, +.019].
+  - The shipped boosters are the ones read. In the overlay, `data/models/ranker_s2/` fold0–4.txt and contract.json
+    are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`. The fit-side json files aren't shipped.
+  - The forecast stays the lead's .518 [.503, .535]. The CPU read's +.005 over the CUDA one sits well inside the CI,
+    and the go remains the lead's.
+  - **Go (lead, c115874f), conditional on two checks.** When both pass, the submit goes without another ask.
+    - **Ranks match dev.** The local e2e on the shipped bundles (22943, replacing the cancelled 22920) must reproduce
+      the dev ranks exactly. The kernel's own stage-2 rows, rescored with the dev path (`score_served`, the managed
+      r300 boosters), must give identical per-query ranks.
+    - **Wall-time headroom.** The projected private-set wall time needs 30% headroom under the 9 h limit. The
+      projection is the full T4 commit run × 1.12, the top of v4's scoring-to-commit ratio (3.4–3.7 h against
+      3.32 h). Pass means ≤ 6.3 h, i.e. a commit run ≤ 5.6 h.
+    - Predictions before it lands: the lead's .51–.53; mine **.52 [.50, .54]**.
+    - **How the rank check is read (registered before 22943 starts).** The kernel keeps its stage-2 table in memory,
+      so `scripts/kaggle/e2e_dump/casmi_e2e_dump.py` dumps it.
+      - It is loaded from a `.pth` in the mirror venv for this one run and removed after. It acts only under
+        local_e2e, and it changes nothing in the bundles.
+      - It wraps `casmi.submit.predict` on `ranker_s2` and writes the rows plus the returned scores.
+      - `scripts/kaggle/e2e_rank_parity.py` rescores them with main's `casmi.rank` and the managed r300 boosters.
+        omni-full's rank.py is byte-identical to main's.
+      - Pass: bit-equal scores, nulls in the same rows, 0 rank differences, and the run's own pre-writer W1
+        ranking (`tree/writer/work/ranked.parquet`) ordering the shortlist as the dump does.
+      - Self-test on 20 dev queries: the identical copy passes, bit-equal with 0 rank differences; a 1e-9
+        perturbation of one score fails `bit_equal`.
+      - Prediction: it passes, since the overlay's chunked predict was already bit-exact on 199,903 dev rows.
+- **Gate added by the lead (golden-path 1.4).** Before the submission, a T4 commit run of the exact release bundle
+  must finish end to end, with every stage timed and the total under about 6 h of the 9 h limit. v5 crashed on a
+  T4 after 2.84 h.
+  - The commit run answers the whole visible test: the writer release sets no `commit_queries`.
+  - That kernel version is the one submitted.
+  - If it runs over 6 h, the dominating stage goes to the lead before any submission.
+
+**Token probe, amended by the lead (b7278aa6): an inverse-only pair instead of the release under qtof.**
+- The pair:
+  - Submission A ranks every query's database and library candidates (`build_candidates`, the list the prior probes
+    rank) by the served inverse's `inv_mean` alone, under the timstof token, the board's own.
+  - Submission B is the same under qtof.
+  - Neither uses a prior, membership, generation, ranker or writer. Both are cut at 25.
+- Why a pair: it is a paired read on the same hidden molecules. If the hidden set is NP-like, the delta should be
+  about .1 or more, which resolves where a stack-level +.015 can't. No ranker fit to one token sits in between.
+- Code:
+  - `casmi.submit --mode inverse` (`inverse_only`) in S2o's served submit.py.
+  - The kernel runs that mode directly when a `casmi-token-probe.json` dataset is attached (`casmi-token-timstof`,
+    `casmi-token-qtof`).
+  - `INVERSE_DOMAIN` hands the inverse a store view with every spectrum under the token.
+- **Dev read first** (`scripts/kaggle/invonly_rescore.py`, mlq, registered before it runs):
+  - v3_frag over the dev pool's 22.0M known rows (the 2,749 queries' build_candidates lists), under timstof and qtof.
+  - Parity: timstof must reproduce the stored stage-1 `inv_mean` on np and e180 (their own token) to float noise:
+    median |Δ| ≤ .005, as the 22716 own-parity read.
+  - Predicted standalone RR@25 deltas (qtof − timstof): np +.08 to +.15, e180 −.07 to −.12, pub +.04 to +.09.
+  - Levels: below 22716's shortlist levels (np own .065, e180 .249, pub-timstof .089), since a full pool has about
+    8,000 rows a query against the shortlist's 500.
+  - Cost: two tokens over 22M rows, sharing the molecule tower, about 15-25 GPU-min from 22716's rate. Host anon
+    under 10 GB in blocks of 200 queries; declared 12G. Mean power under 300 W: the pair head saturates the card
+    on 8,000-row queries.
+- The board predictions for A and B (boardw and board14w mixes under obscurity weights, which reproduce the board's
+  prior-only probe) are registered from this read before either is submitted. Order: the release first, then A and
+  B.
+
+
+### 2026-11-22 · feature-level checks the lead asked for (c3eff26c), registered before they run
+
+The rank parity covers the boosters and the scoring given the kernel's rows, not the rows themselves. An exact
+served-vs-dev frame diff isn't possible on this bundle:
+- dev's stage-2 frame exists only for dev queries, built under leave-one-out exclusions;
+- the frozen overlay's submit has no `--exclusions`. Run on dev queries, it would match a query's own spectra and
+  retrieve its absent truth, so its frame differs from dev's by design;
+- no exact served-vs-dev frame receipt exists for W1. The 2026-11-09 held-out rehearsal was A3's, with 86% RR
+  agreement.
+
+The checks instead, with their tolerances fixed now:
+- **(a) The RC's only frame-changing piece, the prebuilt entropy reference.** Against the 2026-11-21 e2e on the same
+  16 molecules (22848: same frozen W1 tree and assets, index built at runtime):
+  - the candidate set (qid, ik14 of W1's pool: `tree/writer/work/ranked.parquet`) must be identical;
+  - every stage-1 analog feature (`tree/data/test/work/analogs.parquet`) must be bit-equal. No GPU feature enters
+    either, so tolerance 0.
+  - Prediction: both identical.
+- **(b) omni channels served against dev** (`omni_hook_parity.py`). Run on the em1 e2e's own tree (omni 94d89b8e,
+  `ema_2822.pt`, fp16) over 120 dev queries' stage-1 top-500 rows, against omni-kin2's archived channels. The
+  unregistered 2c227bf receipt was taken on an older tree, so it isn't cited. Pass:
+  - identical scored-row sets, `spec_n` equal;
+  - per channel Spearman ≥ .9999 and max |Δ| ≤ .5 (fp16 serve against the archive's precision);
+  - omni_total top-1 agreement ≥ .95 of queries.
+  - Prediction: it passes near the 2c227bf numbers (Spearman ≥ .99995, max |Δ| ≈ .33, top-1 .975).
+- **anb_*:** cited. `nbl_parity analogs_mk` showed the overlay's analogs.py, byte-identical in em1, reproducing
+  dev's anb_mk on dev rows.
+- **Not covered:** served stage-1 (W1 retrieval and features) against eval's. That is the .510 release's path,
+  unchanged in this RC.
+
+### 2026-11-22 · lead (5aa980ca): (a) and (b) after the e2e; (c) skipped for this RC, with a caveat
+
+- (c) is skipped: the .510 board read is the end-to-end test of the unchanged served stage-1 path.
+- **The caveat, which goes in the submission description:** the +.037 was measured on eval stage-1 frames. A public
+  score below the forecast band (.503) would point first at served-vs-eval stage-1 divergence. Then (c), run with
+  `--exclusions` in a rehearsal copy and never in the shipped tree, is the first diagnostic.
+
+### 2026-11-22 · e2e 22943: OOM at its 12 GiB cap in stage 1; requeued pinned to 4 CPUs at 16 GiB
+
+- **Result: failed, as the registration didn't predict.**
+  - Admitted after 1,605 s. The kernel OOM killer stopped it after 18 min of running (2 h 37 min of CPU, about 8.6
+    cores), during stage 1's fingerprint featurisation (`fp_morgan3-4096`, 0 of 59 chunks).
+  - Anon peak 11.8 GiB, 98% of the 12 GiB declared. VRAM peak 1.1 GiB.
+  - The registered "host anon peak under 10 GB" is falsified: the peak is at least 12 GiB.
+  - Earlier e2e runs on these 16 molecules passed this stage in about 2 min under the old wrapper (`CPUQuota=400%`,
+    16G cap).
+- **Fix (e25ab66f).** local_e2e.sh pins the kernel to 4 CPUs (`taskset`, the last 4 of its affinity), as Kaggle's 4
+  vCPUs are, so every pool that sizes itself from the affinity sees 4.
+- **Rerun:** 16 GiB host, 12 GiB VRAM, max-parallel 8, pri 2, with the stage-2 dump hook still installed.
+- **Predictions:**
+  - it passes;
+  - anon peak 8–14 GiB;
+  - total under 25 min of running;
+  - VRAM under 10 GiB.
+- Kaggle's T4 machine has about 29 GB of RAM, so a 12–16 GiB stage 1 is not a Kaggle risk at 16 molecules. The full
+  T4 commit run on 400 molecules times it at scale.
+
+### 2026-11-22 · lead (ed2a8d0f): the T4 commit run goes now, in parallel with 22956; correction; assets version
+
+- **Plan.** The full T4 commit run of the em1 bundle goes to Kaggle now, without waiting for local e2e 22956. The
+  submit is gated on that run: total time under 5.6 h, outputs valid, and checks (a) and (b) on whichever dump lands
+  first. If 22956 shows a problem first, the commit run is cancelled. Otherwise the submit goes as soon as the commit
+  run passes.
+- **Correction to the (a) registration.** The reference run for the candidate/analog diff is the 2026-11-21 13:26
+  s2o-nbl e2e (`data/tmp/kaggle_20261121/e2e/tree`), not 22848. Its stage 1 is the same served path on the same 16
+  molecules, so the tolerances stand unchanged.
+- **Kaggle's `casmi-assets` was stale.** Its latest version was the 2026-10-02 one the .510 release ran on: it has no
+  `casmi-release.json` and a different DB file. The em1 overlay's entropy binding pins `assets_sha256` =
+  185c70f5a69bc9b3…, the local `data/kaggle/assets/casmi-release.json` (2026-11-07). Pushing the kernel against the
+  old version would have raised at `mount_entropy_reference`.
+  - The fix is a new version uploaded from the local assets. These are the assets the e2e runs on and preflight
+    passes.
+  - The other four sources' `casmi-release.json` on Kaggle are byte-identical to the e2e's copies: writer 301acf33,
+    qualification 127b7d26, overlay b4dd2467, torch 8ed3ad6a.
+
+### 2026-11-22 · state at the night's wrap-up (lead b7278aa6), about 09:00 UTC
+
+**Running, and left to run overnight (all already approved):**
+- **The Kaggle T4 commit run**, `marvintmb/casmi-w1-writer` version 6, pushed at 08:51 UTC and queued at the last check.
+  It runs on the em1 overlay and the new casmi-assets version (`casmi-release.json` sha 185c70f5…, verified after
+  download).
+  - It decides the submit: total time under 5.6 h, outputs valid, and checks (a) and (b) on whichever dump lands
+    first.
+  - Prediction: it passes, with a commit time of 3.0–4.5 h.
+- **Local e2e 22956**: em1, pinned to 4 CPUs, 16 GiB host, 12 GiB VRAM. It was still in gpuscope admission after
+  45 min.
+  - It decides parity checks (a) and (b), and the stage-2 rank parity (`scripts/kaggle/e2e_rank_parity.py`). If it
+    shows a problem, the commit run is cancelled.
+  - Predictions as registered above: it passes; anon peak 8–14 GiB; under 25 min of running; VRAM under 10 GiB.
+  - The dump hook (`casmi_e2e_dump.py` and `zz_casmi_e2e_dump.pth` in `data/kaggle_env/venv` site-packages) stays
+    installed until 22956 ends. It acts only when CASMI_TREE and CASMI_WORK are set. Remove both afterwards.
+- **Rescore 22944** (inverse-only, `data/tmp/kaggle_20261122/invonly`): 11 of 14 blocks were done.
+  - It decides the token-probe board predictions (A = timstof, B = qtof, ranked by inv_mean alone, cut at 25). Both
+    are registered from its dev read (`invonly_read.py` under cpujob) before either submission.
+
+**Next steps, in order:**
+1. When 22956 ends: remove the hook, run `e2e_rank_parity.py` on the e2e dir, and run check (a) (ranked.parquet
+   (qid, ik14) sets and work/analogs.parquet against `data/tmp/kaggle_20261121/e2e/tree`).
+2. Queue (b), `omni_hook_parity` on the em1 tree. Record the measured anon peak, VRAM and mean W.
+3. When the commit run completes inside its gates: `kaggle competitions submit -c
+   enveda-CASMI26-molecule-id-mass-spectra -k marvintmb/casmi-w1-writer -v 6 -f submission.csv`.
+   - The description gives the forecast .518 [.503, .535] and the stage-1 caveat above.
+   - Send the lead one line, then report the public score against .51–.53 (lead) and .52 [.50, .54] (mine).
+4. Then: the 22944 read and the token-probe registrations; the inverse-only score_joint path (awaiting the lead's
+   answer on whether it goes into the probes); landing perf-serve, then telling maint; LightGBM num_threads in the
+   next RC.
+
+**Notes:**
+- The Kaggle CLI's stored access token doesn't auto-refresh. Prefix each command with
+  `KAGGLE_API_TOKEN=$(kaggle auth print-access-token | tail -1)`.
+- Held: 22921 (servecut control) until the bundle is out; 58699964 resubmits only if Kaggle shows it failed.
+
+### 2026-11-22 · 22944 finished after the wrap-up
+
+- **Rescore 22944 succeeded.**
+  - Exit 0. 6,629 s of wall time, 2,708 s of it waiting for admission. CPU time 3,402 s.
+  - Anon peak 9.4 GiB of 12 GiB declared.
+  - VRAM peak 24.3 GiB, 202% of the 12 GiB declared. A rerun declares `--vram 26`.
+  - The max-abs parity deltas are at the end of `data/tmp/kaggle_20261122/invonly/run.log`. They are not yet judged
+    against a registered tolerance.
+- **Next.** Run `invonly_read.py` under cpujob, then register the A/B token-probe predictions. This was not started
+  tonight, given the wrap-up.
+
+### 2026-11-22 · the T4 commit run (v6) failed in stage 1: KeyError 'g_bond'; cause, fix, and the next run's predictions
+
+- **Result: failed.** casmi-w1-writer v6 errored after 4,103 s, at the first inverse batch (`joint scores` 0/694).
+  Nothing was submitted. Up to that point its stages timed as v5's did: pool 971 s, fingerprints 21.5 min, graphs
+  29 min. Local e2e 22956 never ran: the desktop was suspended from 02:14 to 10:45. It was cancelled after that,
+  since it would have run the same bundle.
+- **Cause.** `build_assets.py` copied `FROZEN_W1_UPDATES` from the live tree at staging time.
+  - The live `molgraph.py` had moved to device-built graph pairs (f268987a, 11-21), so `reset_graphs` writes
+    `g_bond`/`g_bond_pos`.
+  - The frozen `inverse/data.py` still lays out the host-built `g_pair`.
+  - The S2o-nbL overlay (staged 11-20, molgraph 80aef414) was consistent and passed its e2e. The mk and e-m1
+    overlays (molgraph 1310043b) were not.
+  - Staging from current main (e22f00a7, which adds b8b86027's patched `inverse/data.py` and `graph_records.py`)
+    fails the same way. I checked this on a staged tree.
+- **Fix (90826586).** The eight updates are checked-in copies under `kaggle/frozen_w1_updates/`: a49464dd's, which
+  is byte-identical to all eight the S2o-nbL overlay shipped, plus 5e02714d's worker cap in `CSRCache.rows`. Main's
+  servefast S2o patch (GPU forest `rank.predict`, block features) stays out of this RC, because it changes the
+  stage 2 the rank parity verified.
+- **Guards:**
+  - Preflight runs per-tree interface smokes (3484a84b). W1's collates an empty inverse tower batch. It fails on the
+    v6 tree in 29 s and passes on S2o-nbL.
+  - `kaggle/bundle_smoke.py` is a step of every frozen-W1 staging, so a failing bundle is never published. It
+    assembles the kernel's tree from the staged overlay and assets, converts 2 test molecules, and builds their
+    candidates (24 a query). It then runs each inverse checkpoint through `score_candidates` on CPU (caches,
+    collate, forward) at a small static batch shape, and both stages' boosters on `rank.features`. Missing
+    evidence is zero, so the boosters step checks loading and scoring, not values.
+  - Its first run, on the v6 bundle, reproduced `KeyError: 'g_bond'` in 26 s, through the same frames as Kaggle
+    (`JointBlocks` → `tower_batches` → `collate` → `reset_graphs`).
+  - At the T4 shape its forward took ~8 GB of CPU memory: the restage OOM'd at its 8 GB cap. Hence the small shape.
+- **Predictions, before the restage:**
+  - The smoke passes on S2o-nbL and on the restaged e-m1 in under 3 min, at an anon peak under 3 GB.
+  - The local e2e (16 molecules, 4 CPUs) passes and the rank parity is bit-exact.
+  - The next T4 commit run passes, with a commit wall of 3.9 h [3.4, 4.6]. That is v5's 10,843 s to stage 2's omni
+    call, less ~10 min for the mounted analog index, plus omni, stage 2 and the writer (~0.8–1.4 h). The projected
+    private run is ×1.12, 4.4 h [3.8, 5.2], under the 5.6 h commit gate.
+
+### 2026-11-22 · the restage: the smoke and preflight pass; e2e 22989 queued; the overlay re-uploading
+
+- **The smoke's memory prediction failed at first.** At the T4's static shapes, the smoke took 10.5 GB (S2o-nbL,
+  80 s), all of it in `score_candidates`: graph rows, molecule slots and the cross head's 4,096-pair chunks, padded
+  whatever the candidates. At small shapes, the same code takes 1.5 GB and 16–28 s (c23ad0e2 and the fix after it).
+  It passes on S2o-nbL and on the restaged e-m1, and it fails on v6's e-m1 with g_bond.
+- **The restaged e-m1** (with `--entropy-reference`; a restage without it dropped the binding and was discarded)
+  differs from v6's bundle in exactly `molgraph.py` (now the frozen 80aef414), `cache.py` (frozen plus the cap) and
+  its release manifest. Its header, including `entropy_reference`, is identical.
+- **Preflight passes.** No failures, including "W1: inverse tower batch collates".
+- **Local e2e 22989** runs the same command as 22956, with a 2 h limit: 22956's 1 h counted 76 min of GPU admission.
+  Predictions as registered for 22956: it passes; anon peak 8–14 GiB; under 25 min of running; VRAM under 10 GiB;
+  the rank parity is bit-exact.
+
+### 2026-11-22 · e2e 22989 passed; rank parity and (a) pass; casmi-w1-writer v7 pushed (12:49 MST)
+
+- **22989: passed.** Submission written at 583 s of kernel time; 1,013 s wall, including 419 s of gpuscope
+  admission. One stage-2 dump (`stage2/3196196-0.parquet`, 8,000 rows of 16 queries).
+  - Anon peak 8.4 GiB, inside the predicted 8–14 GiB. memory.peak 10.7 GiB with page cache.
+  - VRAM peak 12.5 GiB, above the 12 declared. The registered "VRAM under 10 GiB" is falsified. Future declarations
+    use 13.
+  - Running time about 10 min, under the predicted 25.
+  - The T4 qualification failed locally as expected (the card isn't SM75); the submission stands.
+- **Stage-2 rank parity (`e2e_rank_parity.py`): pass.** 8,000 rows: bit-equal scores (max |Δ| 0), 0 rows or queries
+  ranked differently; the run's ranked.parquet order matches on all 8,000 rows. As predicted.
+- **(a): pass, as predicted.** Against `data/tmp/kaggle_20261121/e2e/tree`:
+  - W1's candidate set: 253,660 (qid, ik14) pairs, identical;
+  - `analogs.parquet` (400 × 4): every column bit-equal.
+- **(b) omni_hook_parity:** not run before the push. The stage-2 rank parity above covers the served stage-2 scoring
+  given its own omni channels, but not those channels against dev's. It stays open.
+- **Pushed:** casmi-w1-writer v7 on the em1 overlay at 33dffa86.
+  - Prediction, registered before: T4 commit 3.9 h [3.4, 4.6]; private ×1.12 = 4.4 h [3.8, 5.2].
+  - The submit goes when the run passes: total < 5.6 h, valid outputs.
+
+### 2026-11-22 · tier (b)'s first run, to measure it (registered before the run)
+
+- **What runs:** `tiered_check.sh b` on the em1 bundle v7 shipped, with 40 molecules (the 16 e2e molecules plus 24
+  more, 132 spectra). This first run is cold: no tree cache or compile cache yet. Declared 13G host and 13 GiB VRAM.
+  These come from 22989's 8.4 GiB anon and 12.5 GiB VRAM, with the host raised for 2.5× the molecules.
+- **Predictions:**
+  - it passes, and the stage-2 rank parity is bit-exact;
+  - running time cold 15 min [10, 25];
+  - a warm rerun 9 min [6, 14]. The molecule and inductor caches save stage 1's featurisation and omni's
+    compile, and the writer is about 4 min either way;
+  - anon peak 10 GiB [8.5, 12.5];
+  - VRAM about 12.5 GiB, since the static shapes don't scale with molecules.
+
+### 2026-11-22 · tier (b) 23005: the make-fast submit note (lead via casmi-ce), written after its submit
+
+- **The bottleneck, from 22989's log** (the same pipeline at 16 molecules): 594 s running, 1,028 s of CPU, so
+  1.7 of the 4 pinned cores on average. The GPU held 12.5 GiB but sat idle most of the run.
+  - Fixed costs dominate, not throughput:
+    - the writer stage's 196 s includes 75 s of cold inductor compile (two buckets' first batch, 38.7 + 36.5 s);
+    - stage 1's inverse includes its compile;
+    - omni's 115 s is 97 s of single-process CPU graph building.
+  - So the run is compile-bound and CPU-latency-bound, at about 43% of the 4 cores it is pinned to and well under
+    the GPU's ceiling.
+- **The changes:**
+  - Tier (b) is warm by design. Its first run was going to be cold, so I seeded 22989's inductor and Triton caches
+    into `kaggle_tiered/b` while it waited for admission. That saves about 75 s or more of compile. The molecule
+    cache fills on this run and carries over.
+- **What can't be fixed here:**
+  - The 4-core pin mirrors Kaggle's 4 vCPUs. Lifting it would mismeasure the served path.
+  - omni's graph build is the served code under test. Speeding it up is a perf-serve change.
+- **The wait:** 23005 waited more than 10 min of gpuscope admission behind 5 older GPU jobs. It declares 13 GiB of
+  VRAM, which is the measured peak, so it can't be declared lower.
+- **The amended prediction:** with warm compile caches, the first run is 11 min [7, 18] of running. The warm-rerun
+  prediction stands at 9 min.
+
+### 2026-11-22 · the inverse-only token pair's dev read (invonly_read.py on 22944); A/B board predictions
+
+- **Parity** (timstof against the stored stage-1 `inv_mean`, on np and e180, which are under their own token):
+  median |Δ| is .0031 on np and .0024 on e180, both ≤ .005. Pass. pub isn't held to it, since its stored scores are
+  under a different token.
+- **Cost:** 7 s of wall time and a 4.84 GB anon peak, declared 5G. The first attempt, declared 10G, waited more than
+  30 min for cpujob admission and was killed before it started: all wait, no work.
+- **Standalone RR@25 deltas (B qtof − A timstof), with family-bootstrap 90% intervals:**
+
+  | pool | n | A | B | B − A | ci90 | registered |
+  |---|---|---|---|---|---|---|
+  | np | 250 | .109 | .235 | +.127 | [+.096, +.157] | +.08 to +.15: in |
+  | e180 | 1,000 | .354 | .222 | −.132 | [−.147, −.117] | −.07 to −.12: just past it |
+  | pub | 1,499 | .143 | .240 | +.097 | [+.084, +.110] | +.04 to +.09: just past it |
+  | boardw | | .149 | .277 | +.128 | [+.108, +.149] | |
+  | board14w | | .197 | .281 | +.085 | [+.067, +.103] | |
+
+  - The signs and ordering are as predicted. Two of the three magnitudes fall just outside their ranges, both on
+    the larger side.
+- **The level prediction is falsified.** I registered levels below 22716's shortlist levels (np .065, e180 .249,
+  pub-timstof .089). Every level is above them instead, e.g. np A .109 and e180 A .354. A full pool of about 8,000
+  rows a query should not score above its own 500-row shortlist under the same scorer. Either 22716's levels used
+  a different head, cut or truth handling, or this read differs from them.
+  - This is unexplained, and it must be reconciled before A and B are submitted. The paired delta is more robust
+    to it than the levels are.
+- **Board predictions for A and B** (registered before either is submitted; the release goes first):
+  - A (timstof): .17 [.11, .25].
+  - B (qtof): .27 [.19, .34].
+  - B − A: +.10 [+.04, +.15]. This spans boardw and board14w, widened for dev-to-board transfer.
+- **What would decide the question:**
+  - B − A ≥ +.05 reads the hidden set as NP- or pub-like, which favours qtof.
+  - B − A ≤ 0 reads it as e180-like.
+  - Between those, the pair is inconclusive.
+
+**The level anomaly, explained (same day).** It is not a metric bug. The two frames hold different candidates.
+- **The metric is the same.** The canonical `casmi.metric.grouped_rr`, run on this read's rows, reproduces
+  `invonly_read.rr_at` (e180 timstof .354 both ways). The scores have no NaNs. Only 38 rivals in 37 queries tie the
+  truth within `TIE_RTOL`.
+- **The frames differ.** 54.0% of 22716's (qid, ik14) shortlist rows lie outside this read's known pool, the
+  database and library `build_candidates` lists: 741,028 of 1,371,319 rows, in every query. Those rows are the
+  generated structures.
+  - They are the hardest rivals: the stage-1 ranker kept them in its top 500.
+  - They also carry the truths the known pool lacks. 22716's bench has a truth in 94% of e180 queries and 99.6% of
+    np, against 52% and 61% here.
+- **The decomposition, e180 timstof:**
+  - this read's known pool: .354;
+  - the same scores on the shortlist's known rows only: .371 (fewer rivals, so higher, as the registration reasoned);
+  - the whole shortlist with its generated rows: .249.
+- **The registration's error was its premise.** It assumed the shortlist is a subset of the full pool, which holds
+  for known rows only.
+- **For the token pair this read is the right frame.** Submissions A and B rank exactly the known
+  `build_candidates` lists. So the A/B board predictions above stand. A novel truth scores 0 in both arms, which
+  shrinks the board's B − A by the share of novel truths: already in the mixes' levels, not an extra correction.
+
+### 2026-11-22 · tier (b) resubmitted as 23022 under mlq's resource-aware admission; its run is fully warm
+
+- The lead cancelled 23005, which had only waited in gpuscope, and resubmitted it unchanged as 23022, declaring
+  `--memory 13G --vram 13G` to mlq.
+- Before it started, I also seeded 22989's molecule cache (`tree/data/cache`, 554 MB, the same bundle) into
+  `kaggle_tiered/b`.
+  - Without it, `local_e2e.sh`'s WARM=1 would have treated the directory as cold and wiped the compile caches seeded
+    earlier.
+  - So 23022 is tier (b)'s steady state: compile caches warm, the 16 base molecules cached, the 24 others not.
+- **Prediction:** 9 min [6, 14] of running, the warm figure. Anon 10 GiB [8.5, 12.5]. VRAM about 12.5 GiB.
+  Rank parity bit-exact.
+- **Merged main into kaggle** (88b3b493):
+  - servefast's stage-2 `predict` (GPU forest, `feature_blocks`) in the S2o overlay replaces my `query_chunks`.
+  - `FROZEN_W1_UPDATES` stays the 8 vendored files. graph_records.py and morgan_rows.py wait for the next restage.
+  - The shipped v7 bundle is unaffected: it was staged and uploaded before the merge.
+
+### 2026-11-22 · the token pair runs beside v7 (the lead: launch it now if the quota allows); registered before the push
+
+- **How it runs:** each arm is its own kernel (`scripts/kaggle/push_token_probe.sh`: `casmi-token-probe-timstof`,
+  `-qtof`). Each carries v7's code and datasets plus the token dataset. They are not versions of casmi-w1-writer,
+  so v7's commit run is untouched.
+  - Same overlay and inverse weights as v7. `--mode inverse` ranks the database and library candidates by
+    `inv_mean`. No generation, ranker or writer.
+- **Quota.** The CLI doesn't expose what remains. This week's use from my kernels is about 9 T4-h (v5 3.0, v6 1.1,
+  v7 about 4, probes about 1). Against a standard 30 h, about 21 h remain, so both arms fit.
+- **Runtime predictions,** from v5's stage-1 profile restricted to known rows (82% of the pool):
+  - startup and torch install 250 s; candidates 45 s;
+  - fp_morgan3 + molgraph over 4.59M known rows about 2,560 s (CPU);
+  - joint scores about 960 s (GPU);
+  - total per arm 1.1 h [0.9, 1.5].
+  - If Kaggle doesn't run a second GPU session beside v7, an arm queues, and this records that.
+- **Outputs valid:** 400 rows, 25 answers each, `qualify` as the release's.
+- **The board predictions stand as registered:** A .17 [.11, .25], B .27 [.19, .34], B − A +.10 [+.04, +.15].
+  - inverse2-4a predicts B − A +.04 to +.06. Their outcome map for S1's retrain (≥ +.03, +.01 to +.03, |Δ| < .01,
+    ≤ −.01) decides S1's arms.
+
+### 2026-11-22 · the fast path, step 2: GPU forest + thread cap + torch-free fingerprint workers (registered before its e2e)
+
+- **The lead approved the plan.** Order by T4-s saved per hour of work: 2, then 1+4 as one precomputed
+  per-InChIKey feature dataset, then 3, then 5. Stage 2 waits for v7's log. The quota cap is 8 T4-h this week
+  until the fast path lands.
+- **Staged:** `data/kaggle/casmi-overlay-s2o-nbl-mk-em1-fast`, with the same arguments as v7's overlay, from this
+  branch after the main merge. Against v7's overlay it differs in exactly four files:
+  - `rank.py`: main's predict, with blocks, the GPU forest and `num_threads` = the affinity;
+  - `forest.py`: new;
+  - `inverse/data.py` + `inverse/fingerprint.py`: b8b86027's torch-free fingerprint workers.
+  - The header differs only in its patch digests. Smoke passed: 15 s, 1.36 GB. Staging took 42 s.
+- **Parity gate:** a cold 16-molecule local e2e of this bundle on the GPU, against 22989 (v7's bundle, same
+  molecules). Predictions:
+  - `submission.csv` identical (top-25, bit-exact);
+  - stage-1 `ranked.parquet` scores and inverse columns bit-equal on all rows;
+  - the stage-2 dump's rank parity bit-exact.
+  - casmi.forest claims bit-equality with LightGBM. If its float sums differ in the last ulp, ties could reorder.
+    I give that 15%, and would read it on the score diff before calling the gate failed.
+- **Throughput, also checked:** FingerprintCache.rows with workers 1 vs 4, pinned to 4 CPUs locally. v5's T4
+  featurised 4,200 rows/s with 4 workers. One local core does 13,300 fingerprints/s. If the T4's vCPUs are about
+  3× slower, the pool is not scaling there.
+
+### 2026-11-22 · the token pair is held for 23080; the featurisation-scaling check
+
+- **The pair is held.** Kaggle allows 2 batch GPU sessions in all, queued ones included. v7 running plus arm A
+  queued filled both, so arm B's push was refused ("Maximum batch GPU session count of 2 reached").
+  - Then the lead held the probe until omni-scale's 23080 reads. If forcing qtof everywhere is net positive on
+    the board mix, the pair becomes (A) the current stack against (B) inverse and omni both served as qtof.
+  - Arm A's kernel was deleted while still queued, so it spent no quota. `push_token_probe.sh` recreates either
+    arm in one command if the inverse-only pair goes ahead.
+- **Featurisation scaling** (the lead asked whether generated-row featurisation uses all 4 vCPUs). Measured on
+  the real FingerprintCache.rows, pinned to 4 CPUs, on 60k distinct SMILES from 22989's pool:
+  - 1 worker: 3,522 rows/s;
+  - 4 workers: 12,577 rows/s, a 3.6× scaling.
+  - On the database head's smaller molecules the rates are 12,666 and 35,405 (2.8×).
+  - The pool scales. Workers are `min(affinity, 8)`, so 4 on Kaggle.
+  - v5's T4 rate on the same featuriser, 3,700 rows/s, is what 4 hyperthreaded Kaggle vCPUs give at about half
+    this machine's per-core speed. That per-core ratio is inferred, not measured on Kaggle.
+  - So there is no free ~3× here. The saving has to come from precomputing the catalogue side (step 1+4).
+
+### 2026-11-22 · tier (b) 23022: passed in 10.5 min of running
+
+- **Result: passed.** Rank parity passed. The submission was written at 620 s, and 628 s ran in all. The wall was
+  4,531 s, of which 3,903 s was waiting inside the old gpuscope ledger while mlq charged the declaration. That was
+  a switchover anomaly, reported to the lead.
+- **Against the predictions:**
+  - running: 9 min [6, 14] predicted, 10.5 min measured;
+  - anon peak: 10 GiB [8.5, 12.5] predicted, 8.0 GiB measured, below the range;
+  - VRAM: 12.9 GiB, uncapped, so not necessarily need.
+- **Where the time went:**
+  - stage 1 and the guided pass: 303 s, on 40 molecules;
+  - stage 2: 168 s, with omni's graph build at 97 s, the same as at 16 molecules;
+  - the writer stage: 99 s. With the warm compile cache its first batches took 3.7 and 2.5 s, against 38.7 and
+    36.5 s cold, so 196 s became 99 s.
+- **Declarations set** in tiered_check.sh: tier (b) 10G host (1.25 × 8.0), and 13 GiB VRAM for (b) and (c).
+- **Next:** cap the e2e at the T4's 15 GiB inside the job and record each stage's VRAM peak, so mlq is declared
+  real use rather than allocator growth.
+
+### 2026-11-22 · probes B and C: registered before either runs
+
+- **B** = v7's full stack with inverse and omni both served as qtof (`casmi-token-probe.json`
+  `{"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}`; omni reads a relabelled copy of the test
+  store, `submit.omni_store`). A = v7. Nothing else changes.
+  - Lead's prediction: B − A = +.006 [−.004, +.016].
+  - Mine: +.008 [−.008, +.022]. Omni forced to qtof measured +.021 [+.004, +.039] on the board mix (23080), and
+    most of that came from omni's calibration rows. The inverse half is unmeasured inside the full stack: both
+    rankers were trained on native-domain inverse features, so a qtof read shifts their inputs. The inverse-only
+    read (+.10 on the board prediction) doesn't transfer to the stack, where the inverse is one feature group
+    among many. I shrink the omni gain for the eval-to-board step and give the inverse half a mean near zero
+    with a wide spread. That is why my interval is wider than the lead's.
+- **C** = v7 with omni-kin2 (`ema_2822.pt`) replaced by `runs/omni/npft/all-r8/ema_1500.pt`, native domains.
+  - The checkpoint is served by the same loader with no code change. Both checkpoints have the same keys and
+    the same 236 parameters at the same shapes. `model_config`, `omni` and `weights` are equal. The training
+    configs differ in data and schedule only: npft arms, the `boost_r8` weights, cosine, and init from kin2's
+    ema_2822, i.e. a 1,500-step fine-tune of kin2.
+  - Lead's prediction, adopted: C − v7 = +.006 [−.002, +.012].

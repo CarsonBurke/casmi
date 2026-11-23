@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: probes-p-a-p-b-on-w1-and-e2s-t4-timing
 status: legacy
-result: unknown
+result: leaderboard probes on W1: P-A top-1 only .417, P-B ranks 26-50 .012 (under .02 bar): hidden loss is truths absent from lists, not ranked low; E2S on 2xT4 fp16 517 s, serving ~9 min vs 9 h limit, CPU-bound
+topics: board-probes, kaggle-serving, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10854 at b2b89c7b
 ---

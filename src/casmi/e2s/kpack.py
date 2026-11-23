@@ -50,6 +50,7 @@ from casmi.forward.data import (
     N_PEAK_FEATURES,
     BatchOverflow,
     BatchShape,
+    pack_rows,
     peak_features,
     shortest_paths,
 )
@@ -248,8 +249,10 @@ class _Layout:
 PACK_THREADS = 32
 
 
-def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS) -> None:
-    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass
+def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS, *,
+               sort_formulas: bool = True) -> None:
+    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass unless
+    `sort_formulas` is false (then in the source's order, as the forward model's native batches read them)
     (`_pack_into`, on `threads` threads). The requested row order is preserved; refs from one store must share one
     instance (`_Layout`)."""
     out.mkdir(parents=True, exist_ok=True)
@@ -259,20 +262,21 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, t
     np.save(out / "status.npy", lay.status)
     arrays = {name: np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (rows, *shape))
               for name, (dtype, shape, rows) in lay.columns().items()}
-    _pack_into(arrays, lay, chunk, threads)
+    _pack_into(arrays, lay, chunk, threads, sort_formulas=sort_formulas)
     for v in arrays.values():
         v.flush()
-    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": True}) + "\n")
+    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": sort_formulas}) + "\n")
 
 
 TRANSFORMED = ("formulas", "formula_mass", "frag_formula", "code")  # the columns `_finish_block` writes
 GROUP_OF = {name: g for g, cols in GROUPS.items() if g is not None for name in cols} | {"code": CODE_GROUP}
 
 
-def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads: int = PACK_THREADS) -> None:
+def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads: int = PACK_THREADS, *,
+               sort_formulas: bool = True) -> None:
     """Writes `lay`'s records into `arrays` (every column, entry 0 on). Per chunk, prefetch the source ranges, copy
-    each column in source order into its destination slices, then sort the formulas by (molecule, mass) and write
-    the pair codes.
+    each column in source order into its destination slices, then sort the formulas by (molecule, mass) (unless
+    `sort_formulas` is false) and write the pair codes.
 
     The copies run on `threads` threads (the copy releases the GIL), each over a run of the chunk's source rows:
     records drawn from a large store (the shared molecule cache) sit on pages scattered across it, each copy
@@ -321,18 +325,20 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
                                                src_rows[run], dst_off[dst_rows[run]], width))
             for _ in pool.map(lambda c: _copy_packed_rows(*c), copies):  # disjoint destinations
                 pass
-            for name, x in _finish_block(part, lay, c0, c1).items():
+            for name, x in _finish_block(part, lay, c0, c1, sort_formulas).items():
                 arrays[name][offs[GROUP_OF[name]][c0]:offs[GROUP_OF[name]][c1]] = x
 
 
-def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int) -> dict[str, np.ndarray]:
+def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int,
+                  sort_formulas: bool = True) -> dict[str, np.ndarray]:
     """Records c0:c1's packed columns that are not copies of the source's (`TRANSFORMED`), from `part`, their
-    copied columns: formulas by (molecule, mass), stable, with the fragments' formula indices following, and the
-    pair codes."""
+    copied columns: formulas by (molecule, mass), stable, with the fragments' formula indices following (or as the
+    source holds them, `sort_formulas` false), and the pair codes."""
     offs = lay.offs
     frag_formula = np.array(part["frag_formula"])
-    order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
-                           offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"], frag_formula)
+    order = (_sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
+                            offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"], frag_formula)
+             if sort_formulas else slice(None))
     code = np.empty(int(offs[CODE_GROUP][c1] - offs[CODE_GROUP][c0]), np.uint8)
     _pair_codes(lay.sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0],
                 part["bonds"], part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
@@ -595,7 +601,10 @@ def _append(out: Path, lay: _Layout, part: Callable[[int, int], dict[str, np.nda
     columns from `part(c0, c1)`, the transformed ones finished (`_finish_block`), every column written into room
     grown at the end of its file (`_open_tail`), on `threads` threads. Synced, the columns' headers claim it, then
     the molecule-level arrays (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and
-    an append that died before it is rolled back first (`roll_back`). Returns the rows appended."""
+    an append that died before it is rolled back first (`roll_back`). Returns the rows appended. A store packed
+    with its formulas in the source's order (`pack_store`'s `sort_formulas`) is refused: appends sort them."""
+    if not json.loads((out / "packed.json").read_text())["formulas_sorted_by_mass"]:
+        raise ValueError(f"{out}: its formulas are in the source's order; appends pack them sorted by mass")
     n = roll_back(out)
     tails = {name: _open_tail(out / f"{name}.npy", r) for name, (_, _, r) in lay.columns().items()}
     files = {name: os.open(out / f"{name}.npy", os.O_RDWR) for name in tails}
@@ -960,10 +969,11 @@ class PackedStore(MolStore):
     directly fails on the name rather than reading a narrower dtype; readers go through `column_copies` (the
     collators), `fragments`, `formula_table` and `formula_counts`, byte for byte (in values) the full store's."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, sort_formulas: bool = True):
         path = Path(path)
         meta = json.loads((path / "packed.json").read_text())
-        assert meta["formulas_sorted_by_mass"]
+        if meta["formulas_sorted_by_mass"] != sort_formulas:
+            raise ValueError(f"{path}: the packed store uses a different formula order")
         self.path = path
         if not meta.get("compact"):
             super().__init__(path)
@@ -1597,12 +1607,13 @@ class RaggedCollator:
     SMALL = ("n", "m_tok0", "m_atoms", "m_bonds", "m_formulas", "m_frags", "m_slot0", "chunk_row", "s_peaks",
              "i_mol", "i_spec")
 
-    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape):
+    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape, *, native_placement: bool = False):
         if shape.peak_feats not in (0, N_PEAK_FEATURES):
             raise ValueError(f"batch shape has {shape.peak_feats} peak feature columns, not {N_PEAK_FEATURES}")
         if shape.peak_feats and spectra.feat is None:
             raise ValueError("the shape carries peak features; build PackedSpectra with features=True")
         self.store, self.spectra, self.shape = store, spectra, shape
+        self.native_placement = native_placement
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         # Copies over ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
@@ -1648,7 +1659,8 @@ class RaggedCollator:
                                  ("pairs", nf[im].sum(), shape.pairs - 1), ("instance peaks", npk[isp].sum(), shape.peaks - 1)):
             if total > cap:
                 raise BatchOverflow(name)
-        row, off = first_fit(na + 1, L, shape.rows)  # as `pack_instances` placed them: molecules in arrival order
+        place = pack_rows if self.native_placement else first_fit
+        row, off = place(na + 1, L, shape.rows)
         if (row < 0).any():
             raise BatchOverflow("token rows")
 

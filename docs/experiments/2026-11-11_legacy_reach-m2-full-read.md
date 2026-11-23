@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: reach-m2-full-read
 status: legacy
-result: unknown
+result: M2 full (1,146 C3 queries): rate-ordered reach@300 pub absent .55, e180 absent .45, np .78 via library analog seeds; on e180-like truths generation newly reaches .34, np/pub loss is rank; reach .86 at Tanimoto >.8 vs .28 at <=.5
+topics: generation, c3-absent-truth
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10532 at b2b89c7b
 ---

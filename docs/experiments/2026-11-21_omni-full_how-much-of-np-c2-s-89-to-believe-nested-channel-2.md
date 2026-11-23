@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: omni-full
 arm: how-much-of-np-c2-s-89-to-believe-nested-channel-2
-status: legacy
-result: unknown
+status: completed
+result: NP C2 .891 (S2o-lm +2q): clean/spectrum-clean channels give about .70 (N3 raw .697); PRIOR +.160 and c2 +.034 (overlapping) are the discounted .19-.22; on NP forward/omni/analogues add +.001 over INV+FORM, on e180 +.233
+topics: omni, np-chemistry, catalogue-prior, dev-panels
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 25792 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: catalogue-deletion-and-known-first-probe-scope
 status: legacy
-result: unknown
+result: (interpretation) C3 split deletes truth-matching catalogue rows so all 382 simulated C3 crossing edges came from catalogue identities; W1 .484 vs known-first .474 public gap mixes losses and gains
+topics: c3-absent-truth, eval-protocol
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18334 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: the-readout-architecture-test-after-the-guided-fix
 status: legacy
-result: unknown
+result: omni-centred readout A1 trails stage2_q on mix -.025 [-.037,-.014]; best is S2o (stage2 inputs + OMNI, +2q) +.005 [-.003,+.012], noise; prior is additive on pub/np, interaction on e180
+topics: omni, ranker-gbdt, catalogue-prior
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26001 at b2b89c7b
 ---

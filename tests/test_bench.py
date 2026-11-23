@@ -8,8 +8,9 @@ import pytest
 import casmi.bench as bench
 from casmi import receipt
 from casmi.bench import Bench, build
-from casmi.bench.__main__ import paired_intervals, query_rr
+from casmi.bench.__main__ import paired_intervals, query_rr, summarize
 from casmi.bench.build import take_rows
+from casmi.bench.membership import classify
 
 
 def test_project_raw_rows_in_source_order(tmp_path: Path):
@@ -80,6 +81,27 @@ def test_projected_rr_preserves_ties_empty_queries_and_unscored_truth():
     np.testing.assert_array_equal(scored, [True, False, False])
 
 
+def test_membership_uses_owner_aliases_and_preserves_bench_strata(tmp_path):
+    queries = pl.DataFrame({"qid": [2, 0, 1], "mol_id": [4, 3, 5], "truth_key": ["X", "Y", "Z"]})
+    owners = tmp_path / "owners.parquet"
+    pl.DataFrame({"mol_id": [3, 4, 5], "key": ["Y", "X", "Z"],
+                  "train_ik14s": [["A", "B"], ["A"], []]}).write_parquet(owners)
+    db = tmp_path / "db.parquet"
+    pl.DataFrame({"ik14": ["A", "B", "X"], "in_coconut": [False, False, True],
+                  "in_lotus": [False, True, False]}).write_parquet(db)
+    members = classify(queries, owners, db)
+    assert members["qid"].to_list() == [2, 0, 1]
+    assert members["np_member"].to_list() == [False, True, False]
+    rows = members.with_columns(panel=pl.lit("historical"), stratum=pl.Series(["pub/C2", "pub/C2", "e180/C2"]),
+                                scorer=pl.Series([0., 1., .5]), truth_retrieved=pl.lit(True),
+                                scorer_truth_scored=pl.lit(True))
+    summary = summarize(rows, ("scorer",), 4)
+    assert {(x["stratum"], x["np_member"]): x["rr"] for x in summary} == {
+        ("pub/C2", None): .5, ("pub/C2", True): 1., ("pub/C2", False): 0.,
+        ("e180/C2", None): .5, ("e180/C2", False): .5,
+    }
+
+
 def test_cleaned_peaks_take_each_querys_richest_spectrum_and_count_no_spectra_as_zero():
     # three scans: query 0 holds scans 0 and 1, query 1 none, query 2 scan 2
     mz = np.array([50.0, 80.0, 120.0, 99.5, 60.0, 60.01, 150.0])
@@ -96,8 +118,6 @@ def test_cleaned_peaks_take_each_querys_richest_spectrum_and_count_no_spectra_as
 
 
 def test_summary_reports_peak_strata_beside_the_panel_and_its_strata():
-    from casmi.bench.__main__ import summarize
-
     per_query = pl.DataFrame({
         "panel": ["p"] * 4, "stratum": ["a", "a", "b", "b"], "peaks": ["single", "multi", "multi", "multi"],
         "truth_retrieved": [True] * 4, "scorer": [1.0, .5, 0.0, 1.0], "inc": [0.0, .5, 0.0, .5],

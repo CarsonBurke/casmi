@@ -16,11 +16,15 @@ clipping, optimisers, EMA) runs as one CUDA graph (casmi.cuda_graph), as does th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
 import time
 import uuid
+from bisect import bisect_right
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -174,6 +178,9 @@ class InverseTrainConfig:
     min_peaks: int = 2
     high_res_only: bool = True
     workers: int = 12
+    staged_batches: str = ""  # signed, losslessly compressed contrastive training inputs
+    staged_selection_sha256: str = ""  # manifest of fixed native selection inputs under staged_batches
+    staged_ema_epochs: list[int] = field(default_factory=list)  # selected epoch numbers for staged EMA-only selection
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -199,7 +206,8 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
-                      "npx_spectra_per_mol": 0}
+                      "npx_spectra_per_mol": 0, "staged_batches": "", "staged_selection_sha256": "",
+                      "staged_ema_epochs": []}
 
 
 def canonical_objective_config(config: dict | None):
@@ -225,6 +233,14 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         raise ValueError("cross-only mined decoys are not implemented for the supervised objectives")
     if cfg.objective not in ("contrastive", "lists"):
         raise ValueError(f"unknown objective {cfg.objective}")
+    if cfg.staged_batches and (cfg.objective != "contrastive" or cfg.refresh_steps):
+        raise ValueError("staged inputs require statically sampled contrastive batches")
+    if cfg.staged_selection_sha256 and (not cfg.staged_batches or cfg.ranking_manifest or cfg.npx_spectra_per_mol):
+        raise ValueError("staged selection requires a signed native isomer read")
+    if cfg.staged_ema_epochs and (not cfg.staged_selection_sha256 or cfg.ema_epochs <= 0 or cfg.init_model
+            or any(not isinstance(epoch, int) or isinstance(epoch, bool) or not 1 <= epoch <= cfg.epochs
+                   for epoch in cfg.staged_ema_epochs)):
+        raise ValueError("EMA-only selection requires a signed native selection cache and valid whole epochs")
     if cfg.objective == "lists":
         if supervised_enabled(cfg) or cfg.hard or cfg.mined or cfg.foreign:
             raise ValueError("the list objective samples its own rivals; contrastive options do not apply")
@@ -307,7 +323,7 @@ class MoleculeData:
     Structures in `held_out` (mol ids: validation and evaluation-query structures) are never trained as
     decoys of any kind (by metric key): as negatives they would be trained as wrong answers, depressing exactly the
     scores the validation and the evaluation measure (a hidden-test truth is a decoy only by chance).
-    Validation ranks against them all the same (`train=False`)."""
+    Validation ranks against them unless a signed selection mask withholds them (`train=False`)."""
 
     def __init__(self, held_out: np.ndarray, graphs: bool, negative_exclusions: str | Path | None = None,
                  enabled_sources: tuple[int, ...] = (OWNER, DECOY, FOREIGN, HARD)):
@@ -352,14 +368,19 @@ class MoleculeData:
         self.ok = {source: self.usable[source] & ~np.isin(self.hashes[source], self.hashes[OWNER][held_out])
                    for source in EXCLUSION_NAMES}
         self.decoy_ok, self.foreign_ok, self.hard_ok = self.ok[DECOY], self.ok[FOREIGN], self.ok[HARD]
+        self.selection_ok = self.usable.copy()
         if negative_exclusions:
-            from casmi.inverse.provenance import negative_exclusion_masks
+            from casmi.inverse.provenance import negative_masks_and_selection
             names = {source: name for source, name in EXCLUSION_NAMES.items() if source in enabled}
-            masks = negative_exclusion_masks(ROOT, Path(negative_exclusions), held_out,
-                                             {name: len(self.ok[source]) for source, name in names.items()},
-                                             {name: TABLES[source] for source, name in names.items()})
+            masks, selection = negative_masks_and_selection(
+                ROOT, Path(negative_exclusions), held_out,
+                {name: len(self.ok[source]) for source, name in names.items()},
+                {name: TABLES[source] for source, name in names.items()},
+            )
             for source, name in names.items():
                 self.ok[source] &= ~masks[name]
+                if name in selection:
+                    self.selection_ok[source] = self.usable[source] & ~selection[name]
         self.graphs = store if graphs else None
 
     def _load_owned(self, source: int, enabled: bool, n: int) -> None:
@@ -385,10 +406,9 @@ class MoleculeData:
 
     def decoy_rows(self, m: int, train: bool = True) -> np.ndarray:
         """Same-formula decoy rows of structure m (another metric key); for training, never a held-out
-        structure, while validation ranks against every one (other held-out isomers are among the
-        hardest competitors)."""
+        structure. Validation uses its own exclusions when the manifest supplies them."""
         rows = np.arange(self.lo[m], self.hi[m])
-        ok = self.ok[DECOY] if train else self.usable[DECOY]
+        ok = self.ok[DECOY] if train else self.selection_ok[DECOY]
         return rows[(self.hashes[DECOY][rows] != self.hashes[OWNER][m]) & ok[rows]]
 
     def owned_rows(self, source: int, m: int, train: bool = True, same_formula: bool = False) -> np.ndarray:
@@ -397,7 +417,7 @@ class MoleculeData:
         `same_formula`, only those of m's formula."""
         lo, hi, order = self.owned[source]
         rows = np.arange(lo[m], hi[m]) if order is None else order[lo[m] : hi[m]]
-        keep = (self.ok[source] if train else self.usable[source])[rows]
+        keep = (self.ok[source] if train else self.selection_ok[source])[rows]
         keep &= self.hashes[source][rows] != self.hashes[OWNER][m]
         if same_formula:
             keep &= self.same_formula[source][rows]
@@ -455,6 +475,70 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
                         formula_metadata=bool(cfg.iso_infonce_weight or cfg.sigreg_weight))
 
 
+def staged_batch_recipe(cfg: InverseTrainConfig) -> dict:
+    """The native batch recipe apart from input delivery settings."""
+    recipe = asdict(cfg)
+    for key in ("workers", "staged_batches", "staged_selection_sha256", "staged_ema_epochs",
+                "session_eval_reserve_minutes"):
+        recipe.pop(key)
+    return recipe
+
+
+class StagedContrastiveInputs:
+    """Read the native flat buffers produced before a GPU lease."""
+
+    def __init__(self, directory: Path, cfg: InverseTrainConfig, shape: InverseShape, binding: dict,
+                 steps_per_epoch: int):
+        self.directory = directory
+        encoded = (directory / "manifest.json").read_bytes()
+        manifest = json.loads(encoded)
+        self.digest = hashlib.sha256(encoded).hexdigest()
+        self.start, self.stop = manifest["start_step"], manifest["stop_step"]
+        self.target = manifest.get("target_stop_step", self.stop)
+        self.steps_per_epoch = steps_per_epoch
+        self.batch_bytes = shape.layout()[1]
+        expected = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": self.batch_bytes,
+                    "binding": binding, "recipe": staged_batch_recipe(cfg), "steps_per_epoch": steps_per_epoch}
+        manifest["recipe"].pop("session_eval_reserve_minutes", None)
+        if any(manifest.get(key) != value for key, value in expected.items()):
+            raise ValueError("staged inputs describe a different training recipe, split or shape")
+        self.files = manifest["outputs"]
+        if not 0 <= self.start < self.stop <= self.target or set(self.files) != {
+            f"{i:08d}.lz4" for i in range(self.start, self.stop)
+        }:
+            raise ValueError("staged inputs have missing or extra batch indices")
+
+    def read(self, step: int) -> torch.Tensor:
+        import pyarrow as pa
+
+        from casmi.inverse.provenance import file_stat
+
+        name = f"{step:08d}.lz4"
+        if name not in self.files:
+            raise ValueError(f"staged input is missing for update {step}")
+        recorded = self.files[name]
+        relative = Path(recorded.get("path", name))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"staged input path leaves the spool: {relative}")
+        path = self.directory / relative
+        if file_stat(path) != recorded["stat"]:
+            raise ValueError(f"staged input changed: {path}")
+        compressed = path.read_bytes()
+        decoded = pa.decompress(compressed, decompressed_size=self.batch_bytes, codec="lz4")
+        return torch.frombuffer(decoded, dtype=torch.uint8)
+
+    def batches(self, start: int, stop: int, workers: int):
+        """Read in order with bounded background decoding in the trainer process."""
+        width = min(max(workers, 1), 2)
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            pending = deque(pool.submit(self.read, i) for i in range(start, min(start + width, stop)))
+            for i in range(start, stop):
+                buffer = pending.popleft().result()
+                if i + width < stop:
+                    pending.append(pool.submit(self.read, i + width))
+                yield {"index": i % self.steps_per_epoch, "buf": buffer}
+
+
 class ContrastiveBatches(IterableDataset):
     """Shuffles training molecules each epoch into batches of `batch_mols`, each molecule with one
     sampled spectrum and up to `decoys` sampled same-formula decoys (`mined` of them its mined decoys, `hard`
@@ -477,6 +561,7 @@ class ContrastiveBatches(IterableDataset):
         self.epoch = 0
         self.skip = 0
         self.stop: int | None = None
+        self.staged: StagedContrastiveInputs | None = None
         self._order: tuple[int, np.ndarray] | None = None
 
     def __len__(self) -> int:
@@ -521,7 +606,7 @@ class ContrastiveBatches(IterableDataset):
             d = self.mols.decoy_rows(m)
             d = d[~np.isin(hashes[DECOY][d], np.r_[hashes[HARD][h], taken])]
             d = rng.choice(d, min(cfg.decoys - len(h) - len(g), len(d)), replace=False)
-            f = self.mols.foreign_rows(m)
+            f = self.mols.foreign_rows(m) if cfg.foreign else np.zeros(0, np.int64)
             f = f[~np.isin(hashes[FOREIGN][f], taken)]
             f = rng.choice(f, min(cfg.foreign, len(f)), replace=False)
             n = len(g) + len(h) + len(d)
@@ -773,6 +858,14 @@ class IsomerEval:
                 self.unit_specs.append(np.arange(k, end))
         self.units = np.array(units, np.int64)
         self.plans = self._plan()
+        self.staged: StagedContrastiveInputs | None = None
+
+    def staged_binding(self, split: dict) -> dict:
+        digest = hashlib.sha256()
+        for values in (self.specs, self.cand_src, self.cand_row, self.units, *self.plans):
+            digest.update(str((values.shape, values.dtype.str)).encode())
+            digest.update(np.ascontiguousarray(values))
+        return {"split": split, "selection_plan": digest.hexdigest()}
 
     def _lead(self, k: int, owner: np.ndarray) -> int:
         """The first spectrum of spectrum k's structure."""
@@ -849,7 +942,10 @@ class IsomerEval:
         bi = torch.empty(n, device=device)
         cross = torch.empty(n, device=device) if self.shape.cross_peaks else None
         C = self.C
-        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
+        if self.staged is None:
+            loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
+        else:
+            loader = self.staged.batches(0, len(self), self.workers)
         for item in loader:
             plan = self.plans[item["index"]]
             units = self.units[plan]
@@ -990,6 +1086,67 @@ def write_run_state(run: Path, status: str, step: int, total: int, best: float, 
     temporary.replace(run / "run_state.json")
 
 
+def training_input(cfg: InverseTrainConfig) -> tuple[SpectrumStore, MoleculeData, np.ndarray, np.ndarray]:
+    """Load exactly the measured populations and candidate views used by training and model selection."""
+    spectra = SpectrumStore()
+    splits = ROOT / cfg.splits
+    if cfg.negative_exclusions:
+        from casmi.inverse.provenance import verify_corrected_splits
+
+        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
+    held_out = np.load(splits / "train_excluded_mols.npy")
+    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
+                        enabled_sources=enabled_training_sources(cfg))
+    usable = usable_spectra(spectra, mols, cfg)
+    train = usable & ~np.isin(spectra.mol_id, held_out)
+    train[np.load(splits / "train_excluded_spectra.npy")] = False
+    val = np.load(splits / "val_spectra.npy")
+    return spectra, mols, train, val[usable[val]]
+
+
+def training_checkpoint(model, opts, hook, ema, cfg, shape, binding, progress) -> dict:
+    return {
+        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
+        "ema": ema.state_dict() if ema is not None else None, "rng_cpu": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state() if next(model.parameters()).is_cuda else None,
+        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, **progress,
+    }
+
+
+def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, binding) -> dict:
+    """Restore the complete training cursor after checking the recipe, packing and physical split."""
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    previous = canonical_objective_config(state.get("config"))
+    # ContrastiveBatches assigns its fixed per-index RNG stream independently
+    # of the worker count. Prefetch concurrency can change when resuming.
+    if previous is not None and cfg.objective == "contrastive":
+        previous["workers"] = cfg.workers
+        previous["staged_batches"] = cfg.staged_batches
+        if not previous["staged_selection_sha256"]:
+            previous["staged_selection_sha256"] = cfg.staged_selection_sha256
+        if cfg.staged_ema_epochs and not previous["staged_ema_epochs"]:
+            previous["staged_ema_epochs"] = cfg.staged_ema_epochs
+        if cfg.staged_selection_sha256:
+            previous["session_eval_reserve_minutes"] = cfg.session_eval_reserve_minutes
+    if previous != asdict(cfg):
+        raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
+    if state.get("shape") != shape.record():
+        raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
+    if changed := binding_changes(state, binding):
+        raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
+    model.load_state_dict(state["model"])
+    for opt, s in zip(opts, state["opt"], strict=True):
+        opt.load_state_dict(s)
+    device_lrs(opts)
+    if ema is not None:
+        ema.load_state_dict(state["ema"])
+    hook.load_state_dict(state["hook"])
+    torch.set_rng_state(state["rng_cpu"])
+    if next(model.parameters()).is_cuda:
+        torch.cuda.set_rng_state(state["rng_cuda"])
+    return {k: state[k] for k in ("step", "best", "epoch", "in_epoch", "attempt") if k in state}
+
+
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg = parse_config(InverseTrainConfig(), argv)
@@ -1005,20 +1162,8 @@ def main(argv: list[str] | None = None) -> None:
     run = ROOT / cfg.run_dir
     run.mkdir(parents=True, exist_ok=True)
 
-    spectra = SpectrumStore()
+    spectra, mols, train, val = training_input(cfg)
     cfg.model.n_adducts = len(spectra.adducts)
-    splits = ROOT / cfg.splits
-    if cfg.negative_exclusions:
-        from casmi.inverse.provenance import verify_corrected_splits
-        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
-    held_out = np.load(splits / "train_excluded_mols.npy")
-    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
-    ok = usable_spectra(spectra, mols, cfg)
-    train = ok.copy()
-    train[np.isin(spectra.mol_id, held_out)] = False
-    train[np.load(splits / "train_excluded_spectra.npy")] = False
-    val = validation_spectra(spectra, mols, cfg)
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
@@ -1039,6 +1184,8 @@ def main(argv: list[str] | None = None) -> None:
         isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
     npx_eval = None
     if cfg.npx_spectra_per_mol:
+        held_out = np.load(ROOT / cfg.splits / "train_excluded_mols.npy")
+        ok = usable_spectra(spectra, mols, cfg)
         npx = ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out)
         npx_eval = IsomerEval(np.flatnonzero(npx), spectra.mol_id, mols, spectra, shape, cfg.npx_spectra_per_mol,
                               cfg.workers, prefix="npx")
@@ -1099,6 +1246,8 @@ def main(argv: list[str] | None = None) -> None:
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
+    eval_steps = sorted({e * steps_per_epoch for e in cfg.staged_ema_epochs} | {total}) \
+        if cfg.staged_ema_epochs else [*range(eval_every, total, eval_every), total]
     cross = cfg.model.cross_layers > 0
     metrics_spec = {cfg.select: MetricSpec("max", 0.003)}
     if not cfg.ranking_manifest:
@@ -1112,30 +1261,36 @@ def main(argv: list[str] | None = None) -> None:
     attempt = uuid.uuid4().hex  # a fresh start's; a resumed run continues its checkpoint's
     ckpt = run / "last.pt"
     if ckpt.exists():
-        state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if canonical_objective_config(state.get("config")) != asdict(cfg):
-            raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
-        if state.get("shape") != shape.record():
-            raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
-        if changed := binding_changes(state, binding):
-            raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
-        model.load_state_dict(state["model"])
-        for opt, s in zip(opts, state["opt"], strict=True):
-            opt.load_state_dict(s)
-        device_lrs(opts)
-        if ema is not None:
-            ema.load_state_dict(state["ema"])
-        hook.load_state_dict(state["hook"])
-        step, best, ds.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
-        attempt = state.get("attempt", attempt)
-        torch.set_rng_state(state["rng_cpu"])
-        torch.cuda.set_rng_state(state["rng_cuda"])
-    checkpointer = Checkpointer(ckpt, lambda: {
-        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
-        "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
-        "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, "attempt": attempt},
-        cfg.checkpoint_minutes)
+        cursor = restore_training_checkpoint(ckpt, model, opts, hook, ema, cfg, shape, binding)
+        step, best, ds.epoch, in_epoch = cursor["step"], cursor["best"], cursor["epoch"], cursor["in_epoch"]
+        attempt = cursor.get("attempt", attempt)
+    if cfg.staged_batches:
+        ds.staged = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
+        if ds.staged.target != total or (step < total and not ds.staged.start <= step < ds.staged.stop):
+            raise ValueError("the staged prefix must contain the next durable update and bind the complete schedule")
+        print(f"staged inverse inputs [{ds.staged.start}, {ds.staged.stop}) {ds.staged.digest}", flush=True)
+        if cfg.staged_selection_sha256:
+            selection = ds.staged.directory / "selection"
+            isomer_eval.staged = StagedContrastiveInputs(selection, cfg, shape, isomer_eval.staged_binding(binding),
+                                                       len(isomer_eval))
+            if (isomer_eval.staged.digest != cfg.staged_selection_sha256
+                    or (isomer_eval.staged.start, isomer_eval.staged.stop) != (0, len(isomer_eval))):
+                raise ValueError("staged selection differs from the sealed complete native isomer read")
+            print(f"staged inverse selection {len(isomer_eval)} {isomer_eval.staged.digest}", flush=True)
+        if cfg.staged_ema_epochs:
+            max_evaluations = hook.state_dict()["evaluations"] + len(eval_steps) - bisect_right(eval_steps, step)
+            if max_evaluations >= cfg.cull_warmup + cfg.cull_patience:
+                raise ValueError("EMA-only selection cannot bypass an active cull decision")
+            if math.isfinite(best):
+                saved_best = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
+                if (saved_best["weights"] != "ema" or not 0 < saved_best["step"] <= step
+                        or saved_best["selection_value"] != best or binding_changes(saved_best, binding)):
+                    raise ValueError("EMA-only selection requires a matching earlier best EMA checkpoint")
+                del saved_best
+    checkpointer = Checkpointer(
+        ckpt, lambda: training_checkpoint(model, opts, hook, ema, cfg, shape, binding,
+                                          {"step": step, "best": best, "epoch": ds.epoch,
+                                           "in_epoch": in_epoch, "attempt": attempt}), cfg.checkpoint_minutes)
 
     forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
     fwd = compile_static(forward_model, cfg.compile_mode)
@@ -1229,6 +1384,19 @@ def main(argv: list[str] | None = None) -> None:
         ds.rivals = list_objective.Rivals.latest(run, attempt, step)
     t0 = time.time()
     while step < total:
+        next_selection = eval_steps[bisect_right(eval_steps, step)]
+        if cfg.staged_batches and step == ds.staged.stop:
+            previous_stage = ds.staged
+            following_stage = StagedContrastiveInputs(ROOT / cfg.staged_batches, cfg, shape, binding, steps_per_epoch)
+            if (following_stage.start != previous_stage.start or following_stage.target != total
+                    or following_stage.stop < previous_stage.stop
+                    or any(following_stage.files.get(k) != v for k, v in previous_stage.files.items())):
+                raise ValueError("an already published staged input changed")
+            if following_stage.stop == previous_stage.stop:
+                pause(f"session paused at staged input boundary {step}/{total}")
+                return
+            ds.staged = following_stage
+            print(f"extended staged inverse inputs to {ds.staged.stop} {ds.staged.digest}", flush=True)
         if refresh and (ds.rivals is None or step % refresh == 0 and ds.rivals.step != step):
             if cfg.session_minutes > 0 and step > 0 and \
                     time.monotonic() - session_start + 60 * cfg.session_eval_reserve_minutes >= 60 * cfg.session_minutes:
@@ -1247,12 +1415,16 @@ def main(argv: list[str] | None = None) -> None:
             ds.epoch += 1
             in_epoch = 0
         ds.skip = in_epoch
-        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
+        ds.stop = in_epoch + min(next_selection - step, steps_per_epoch - in_epoch,
                                  refresh - step % refresh if refresh else total)
-        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
-                            **({"prefetch_factor": 2} if cfg.workers else {}))
+        if cfg.staged_batches:
+            ds.stop = min(ds.stop, in_epoch + ds.staged.stop - step)
+            loader = ds.staged.batches(step, step + ds.stop - ds.skip, cfg.workers)
+        else:
+            loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
+                                **({"prefetch_factor": 2} if cfg.workers else {}))
         for item in loader:
-            next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
+            next_evaluates = step + 1 == next_selection
             elapsed = time.monotonic() - session_start
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
             if cfg.session_minutes > 0 and step > 0 and elapsed + reserve >= 60 * cfg.session_minutes:
@@ -1291,7 +1463,7 @@ def main(argv: list[str] | None = None) -> None:
                           + f" {100 * cfg.batch_mols / dt:.0f} spectra/s "
                           f"{100 / dt:.1f} steps/s", flush=True)
                 t0 = time.time()
-            evaluating = step % eval_every == 0 or step == total
+            evaluating = step == next_selection
             if not evaluating:
                 checkpointer.maybe_save()
                 if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
@@ -1303,21 +1475,25 @@ def main(argv: list[str] | None = None) -> None:
                     return
         # Exhausting the bounded iterator shuts down its worker pool before any
         # raw/EMA evaluation creates a new pool, including at the final batch.
-        evaluating = step % eval_every == 0 or step == total
+        evaluating = step == next_selection
+        decision = None
         if evaluating:
-            metrics = evaluate()
-            candidates = [selected(metrics, "raw")]
+            metrics, candidates = {}, []
+            if not cfg.staged_ema_epochs:
+                metrics = evaluate()
+                candidates.append(selected(metrics, "raw"))
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
                     candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
             record(metrics)
-            decision = hook(**{k: metrics[k] for k in metrics_spec})
+            if not cfg.staged_ema_epochs:
+                decision = hook(**{k: metrics[k] for k in metrics_spec})
             keep_best(candidates)
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
-        if evaluating and decision.should_cull:
+        if decision is not None and decision.should_cull:
             print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
             checkpointer.close()
             write_run_state(run, "culled", step, total, best, decision.reason)

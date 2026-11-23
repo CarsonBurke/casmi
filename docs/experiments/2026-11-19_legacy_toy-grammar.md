@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-grammar
-status: legacy
-result: unknown
+status: completed
+result: one-exchange grammar reaches .447 of post-2017 NPs but median closure 2.3M pairs: MRR .013-.017 over closure, best clean .065 within P4's top 1,000; enumerate-then-rank fails; holder known gives .49
+topics: toy, generation, np-chemistry
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11766 at b2b89c7b
 ---

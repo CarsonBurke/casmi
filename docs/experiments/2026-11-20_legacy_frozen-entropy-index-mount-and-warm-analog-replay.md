@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-entropy-index-mount-and-warm-analog-replay
 status: legacy
-result: unknown
+result: staged entropy index mounted read-only reproduces all 1,000 archived analog rows exactly (search 10.44 s); library matching only 6.60 s cold/.405 s warm on 58,716 pairs, 1.83 s with restored Numba cache
+topics: speed, kaggle-serving, library-matching
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18908 at b2b89c7b
 ---

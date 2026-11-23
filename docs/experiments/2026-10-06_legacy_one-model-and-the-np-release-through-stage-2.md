@@ -2,8 +2,9 @@
 date: 2026-10-06
 line: legacy
 arm: one-model-and-the-np-release-through-stage-2
-status: legacy
-result: unknown
+status: completed
+result: np release through stage 2 +0.017 offline (CI +.004..+.032) but LB .454 vs .465 after Kaggle's rescore (.442 vs .466 as read on 10-07); omni/edge scorers and v6 critic tie the readout chain (v6 dev502 .5878 vs base .5885)
+topics: omni, np-chemistry, shortcut-leakage
 moved_from: ABLATIONS.md line 1640 at b2b89c7b
 ---
 ### One model (critic v5, v6) and the np release, through stage 2 (2026-10-06)
@@ -79,3 +80,16 @@ v6 at stage 2, 502 dev queries (`data/tmp/v4/queries_dev502.parquet`, `data/tmp/
 pool 7, forward 6) and Kaggle then reruns it on the hidden test. The kernel now recognises the placeholder by a
 hash of its rows and copies the sample submission (`CASMI_FULL=1` forces the full run), halving a submission.
 
+
+### 2026-11-22 · correction: v3frag_npv_s2's public score is now .454; Kaggle rescored it after 10-07
+
+- On 10-07, Kaggle's own listing gave 56897735 a public score of 0.442 (`data/tmp/v6n/submissions_latest.json`,
+  written 10-07 16:41), and this record took its number from there.
+- By 11-09, Kaggle's listing (`data/tmp/lb_history_20261109.csv`) showed **0.454** for it, and still does
+  (`kaggle competitions submissions`, 2026-11-22). In the same window v3frag_s2 (56816780) moved from 0.466 to 0.465.
+- So the board was rescored between 10-07 and 11-09. Both numbers are genuine Kaggle readings, from before and
+  after the rescore. **Use .454.**
+- The rescore moved npv_s2 by +.012 and v3frag_s2 by −.001, so it was not uniform across submissions. The cause is
+  not recorded here.
+- Corrected against the current board: npv_s2 .454 against v3frag_s2 .465, so the np release still lost on the
+  board, by .011 rather than .024.

@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-v3-set-additive-poe-route-free-result
 status: legacy
-result: unknown
+result: v3_add: route-free +.0111 [+.0032,+.0188] headline, LB +.0110 [+.0016,+.0200]; full +.0018 [-.0060,+.0091]; qualifies the family under the frozen rule but no resolved full-protocol gain
+topics: forward-model, decision-layer-2q
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7688 at b2b89c7b
 ---

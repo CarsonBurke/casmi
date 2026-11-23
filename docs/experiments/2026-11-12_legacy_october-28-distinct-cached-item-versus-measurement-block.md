@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: october-28-distinct-cached-item-versus-measurement-block
 status: legacy
-result: unknown
+result: pre-registration only: v2/v3 item-allocation x noise-gate/mass-calibration hybrids on 2130 pairs; run MLQ15358 failed with no result, see 2026-11-12_legacy_november-1-failed-factor-swap-recovery-and-convex-blend.md
+topics: forward-model, eval-protocol
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6732 at b2b89c7b
 ---

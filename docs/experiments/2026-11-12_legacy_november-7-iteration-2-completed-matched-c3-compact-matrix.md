@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-iteration-2-completed-matched-c3-compact-matrix
 status: legacy
-result: unknown
+result: matched C3 restored-readout vs control: headline +.0154 [+.0081,+.0239] full, pub/C3 +.0718 [+.0465,+.0987], LB +.0061; equal-score ensemble +.0059 full / +.0100 route-free headline; compact recipe no gain over same-ridge control
+topics: generation, decision-layer-2q, c3-absent-truth
 parent: Weight-first checkpoint reading, 2026-11-07
 moved_from: ABLATIONS.md line 8510 at b2b89c7b
 ---

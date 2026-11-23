@@ -2,8 +2,9 @@
 date: 2026-10-03
 line: legacy
 arm: joint-inverse-scoring-throughput
-status: legacy
-result: unknown
+status: completed
+result: eval-pool scoring (37.7M rows) 55-75 min -> ~27 min est. (1.43 blocks/s) via cache-order packing, one-shot annotation, XOR-label fragment enumeration (k=2 1.62 s -> 0.11 s); MRR@25 .3568 vs .3579; training not faster
+topics: speed, inverse
 moved_from: ABLATIONS.md line 2435 at b2b89c7b
 ---
 ### Joint inverse scoring throughput (engineering, 2026-10-03)

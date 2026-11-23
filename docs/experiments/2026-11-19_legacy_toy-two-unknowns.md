@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-two-unknowns
-status: legacy
-result: unknown
+status: completed
+result: two linked unknown spectra: up-to-eight top-1 .603 at scale, true-minus-swapped RR@25 +.001; W1 .919 vs joint .725 on 239 endpoints; matched-peak readout not incorporated
+topics: toy, library-matching
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11250 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: which-510-decisions-the-reciprocal-isomer-objective-covers
 status: legacy
-result: unknown
+result: perfect handling of 307 exchangeable of 341 historical C2 midrank truths adds .08708 native RR; W1 and c2 both prefer the wrong head in 169; H1 stage-2 RR@25 .38518, final .36967; F0 override net -.03903 C2
+topics: decision-layer-2q, c3-absent-truth, popularity
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19252 at b2b89c7b
 ---

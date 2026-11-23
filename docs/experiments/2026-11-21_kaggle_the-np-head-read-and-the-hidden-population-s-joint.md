@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: the-np-head-read-and-the-hidden-population-s-joint
-status: legacy
-result: unknown
+status: completed
+result: np_head board read .390 (F .765); hidden-board posterior: e180-like share .14 [.078,.228]; absent share a .20-.27; present-truth RR_p .56-.62 vs eval .78-.89 (25-35% harder); absent headroom .14-.21
+topics: board-probes, prior-shift, eval-protocol
 moved_from: ABLATIONS.md line 23668 at b2b89c7b
 ---
 ### 2026-11-21 · kaggle: the np_head read and the hidden population's joint posterior · CPU only

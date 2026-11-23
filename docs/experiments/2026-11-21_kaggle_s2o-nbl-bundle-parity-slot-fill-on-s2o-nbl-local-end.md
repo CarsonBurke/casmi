@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: kaggle
 arm: s2o-nbl-bundle-parity-slot-fill-on-s2o-nbl-local-end
-status: legacy
-result: unknown
+status: completed
+result: S2o-nbL bundle serves bit-exact (1.37M analog rows, 199,903 ranker rows); slot_fill +.0098 [+.0055,+.0142]; local e2e 22546 ok in 614 s; omni128 fp16 gate misses mrr25 (-.0093 vs reference); 5.1% self-analog rows keep self-match
+topics: kaggle-serving, writer, metric-key
 parent: 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 moved_from: ABLATIONS.md line 24522 at b2b89c7b
 ---

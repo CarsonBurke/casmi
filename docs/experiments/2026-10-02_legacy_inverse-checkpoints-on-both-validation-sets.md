@@ -2,8 +2,9 @@
 date: 2026-10-02
 line: legacy
 arm: inverse-checkpoints-on-both-validation-sets
-status: legacy
-result: unknown
+status: completed
+result: v2 val is harder than v1 val, not v2 models worse: on v1 val MRR base .594, v2 .582, recipe .609, NorMuon .625, mlr005 .641; rising CE is mostly overconfidence; last ckpt 0.02-0.06 below best
+topics: inverse, checkpoints-ema, dev-panels
 moved_from: ABLATIONS.md line 2564 at b2b89c7b
 ---
 ### Inverse checkpoints on both validation sets (11154, 2026-10-02)

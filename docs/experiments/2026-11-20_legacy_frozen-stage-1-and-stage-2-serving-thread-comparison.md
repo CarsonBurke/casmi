@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-stage-1-and-stage-2-serving-thread-comparison
 status: legacy
-result: unknown
+result: three frozen LightGBM passes on 40 queries, bit-identical at 1/6/8 threads: total prediction wall 71.98 s -> 14.54 s at 6 threads (13.22 at 8); six threads beat the warm writer launcher
+topics: speed, kaggle-serving, ranker-gbdt
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18786 at b2b89c7b
 ---

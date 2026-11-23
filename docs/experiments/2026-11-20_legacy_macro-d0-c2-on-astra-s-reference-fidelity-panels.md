@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: macro-d0-c2-on-astra-s-reference-fidelity-panels
 status: legacy
-result: unknown
+result: c2 on reference-fidelity panels: far cross-collection raw pair error .059 (one contest, pregabalin), pmi .097; near raw .179 vs measured .344; pmi never better than raw; all in-sample (89.7% exposed); inconclusive
+topics: forward-model, library-matching
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 15987 at b2b89c7b
 ---

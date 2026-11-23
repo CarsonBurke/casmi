@@ -2,8 +2,9 @@
 date: 2026-10-07
 line: legacy
 arm: operational-run-and-submission-audit
-status: legacy
-result: unknown
+status: completed
+result: v3frag_npv_s2 public .454 after Kaggle's rescore (.442 when read on 10-07; best submitted v3frag_s2 .465, was .466); V7 check OOM, no checkpoint; v6n offline 0.5209 vs matched 0.5052 (+.0158, CI +.0065..+.0265) but +.005 vs submitted boosters (unconfirmed)
+topics: kaggle-serving, omni, compute-infra
 moved_from: ABLATIONS.md line 1601 at b2b89c7b
 ---
 ### Operational run and submission audit (2026-10-07)
@@ -45,3 +46,16 @@ public MRR 0.442; the best submitted reference remains `v3frag_s2` (56816780), 0
   22:35 UTC. Full companion version 1 also remains running. No new leaderboard score yet.
   Do not rerun the old `submit_v6n.sh`, which targets version 1; use the watcher for this published run.
 
+
+### 2026-11-22 · correction: v3frag_npv_s2's public score is now .454; Kaggle rescored it after 10-07
+
+- On 10-07, Kaggle's own listing gave 56897735 a public score of 0.442 (`data/tmp/v6n/submissions_latest.json`,
+  written 10-07 16:41), and this record took its number from there.
+- By 11-09, Kaggle's listing (`data/tmp/lb_history_20261109.csv`) showed **0.454** for it, and still does
+  (`kaggle competitions submissions`, 2026-11-22). In the same window v3frag_s2 (56816780) moved from 0.466 to 0.465.
+- So the board was rescored between 10-07 and 11-09. Both numbers are genuine Kaggle readings, from before and
+  after the rescore. **Use .454.**
+- The rescore moved npv_s2 by +.012 and v3frag_s2 by −.001, so it was not uniform across submissions. The cause is
+  not recorded here.
+- Corrected against the current board: npv_s2 .454 against v3frag_s2 .465, so the np release still lost on the
+  board, by .011 rather than .024.

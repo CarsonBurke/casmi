@@ -476,12 +476,15 @@ def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
         b.save_model(out / f"fold{i}.txt")
 
 
-def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
+def predict(model_dir: Path, cands: pl.DataFrame, block_rows: int = 1 << 17) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
     eval queries; averaging them is a bagged ensemble). Features are built a block of whole queries at a time
     (`feature_blocks`; they are query-relative, so blocks are exact), so the full pool's feature matrix is never
     held. With a GPU, the trees are walked there (`casmi.forest`, bit for bit LightGBM's predictions); without one,
-    by LightGBM on the CPUs this process may use."""
+    by LightGBM on the CPUs this process may use.
+
+    `feature_blocks` cuts blocks at query starts, so it needs each query's rows contiguous. A pool is built that way;
+    a table whose queries are not is scored as one block, since no blocking keeps such a query whole."""
     import torch
 
     from casmi import forest
@@ -502,7 +505,8 @@ def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
     # The model files carry their training's num_threads (16), which on Kaggle's 4 CPUs oversubscribes OpenMP.
     threads = len(os.sched_getaffinity(0))
     out = np.empty(cands.height)
-    for rows, _, m in feature_blocks(cands, expected):
+    contiguous = cands["qid"].rle_id().n_unique() == cands["qid"].n_unique()
+    for rows, _, m in feature_blocks(cands, expected, size=block_rows if contiguous else max(cands.height, 1)):
         if gpu:
             out[rows] = np.mean(forest.predict_folds(models, m), 0)
         else:

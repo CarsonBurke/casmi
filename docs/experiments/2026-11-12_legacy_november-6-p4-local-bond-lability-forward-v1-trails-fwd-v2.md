@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-6-p4-local-bond-lability-forward-v1-trails-fwd-v2
 status: legacy
-result: unknown
+result: P4 local bond-lability forward v1 culled at step 2960: ranking macro MRR@25 .131 vs fwd-v2 control .238 (val_ll -1.805 vs -1.405); underfits, ~5x cheaper per step
+topics: forward-model, architecture
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6817 at b2b89c7b
 ---

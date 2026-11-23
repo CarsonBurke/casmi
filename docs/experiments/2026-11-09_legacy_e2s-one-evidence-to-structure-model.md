@@ -3,7 +3,8 @@ date: 2026-11-09
 line: legacy
 arm: e2s-one-evidence-to-structure-model
 status: legacy
-result: unknown
+result: pre-registration only: E2S single evidence-to-structure model; stage-1 predicted standalone RR@25 .44 (.36-.52) vs readout .459, fwd_ll .398; stage-2 generator predicted .35 vs grammar .275; read in 2026-11-10_legacy_e2s-t1-scored-result.md
+topics: architecture, forward-model, generation
 moved_from: ABLATIONS.md line 9800 at b2b89c7b
 ---
 ## 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)

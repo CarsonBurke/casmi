@@ -3,7 +3,8 @@ date: 2026-11-11
 line: legacy
 arm: e2s-judge-arm-jd-result
 status: legacy
-result: unknown
+result: judge arm JD same-formula RR@25 .174 (.168 all), equal to J .174, below joint_mean .242 and gf_ll_80 .286; judge arms not continued as standalone scores
+topics: neural-ranker, forward-model
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10222 at b2b89c7b
 ---

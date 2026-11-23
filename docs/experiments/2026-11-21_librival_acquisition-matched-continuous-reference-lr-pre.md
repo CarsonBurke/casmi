@@ -3,7 +3,8 @@ date: 2026-11-21
 line: librival
 arm: acquisition-matched-continuous-reference-lr-pre
 status: legacy
-result: unknown
+result: pre-registration only: acquisition-matched continuous reference LR replacing LIB in S2o-nbL; predicts LR - LIB fused all rows NP C2 .000 to +.020, pub C2 +.000 to +.018; C1 gate lower bound >= -.015; read in librival matched-ranker record
+topics: library-matching, neural-ranker, ranker-gbdt
 parent: 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 moved_from: ABLATIONS.md line 28153 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: macro-next-external-confirmation-panel
 status: legacy
-result: unknown
+result: Enveda-180 Zenodo external set frozen as the confirmation panel: 110 unexposed keys on 109 formulas (450 spectra, MDE ~.022-.033); CASMI 2016/2017 spent (97-100% in training libraries); no open panel tests NP transport
+topics: dev-panels, eval-protocol, data-sources
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 19382 at b2b89c7b
 ---

@@ -3,7 +3,8 @@ date: 2026-11-21
 line: ranker
 arm: the-release-rung-for-e-m1-read
 status: legacy
-result: unknown
+result: e-m1 release rung: boardw +.0317 [+.018,+.048] at @300 (guard PASS), flat to 1000; @800 fails pub/C1 -.0154; np/C3 +.190, pub/C3 +.111; lead chose @300; board estimate ~.518 (.503-.535)
+topics: release, ranker-gbdt, training-recipe
 moved_from: ABLATIONS.md line 31242 at b2b89c7b
 ---
 ### 2026-11-21 · ranker: the release rung for e-m1 (omni-full's bundle, 75976049) · read

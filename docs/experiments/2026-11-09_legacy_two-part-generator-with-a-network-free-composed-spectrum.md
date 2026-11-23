@@ -2,8 +2,9 @@
 date: 2026-11-09
 line: legacy
 arm: two-part-generator-with-a-network-free-composed-spectrum
-status: legacy
-result: unknown
+status: completed
+result: two-part generator + parameter-free composed-spectrum ranker on e180 C3: any-acyclic-bond reached .915, MRR@25 .370 on reached, .338 all (n 435); pub .102, np .045 all; per-energy intensity signatures +.105 C3 (2.3 SE); a constant DB prior +.117 on e180 mix
+topics: generation, c3-absent-truth
 moved_from: ABLATIONS.md line 9352 at b2b89c7b
 ---
 ## 2026-11-09: two-part generator with a network-free composed-spectrum ranker (completed probe, CPU only)

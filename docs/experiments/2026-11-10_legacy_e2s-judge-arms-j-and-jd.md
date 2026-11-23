@@ -3,7 +3,8 @@ date: 2026-11-10
 line: legacy
 arm: e2s-judge-arms-j-and-jd
 status: legacy
-result: unknown
+result: pre-registration only: E2S judge arms J and JD (np/pub C2/C3 macro vs fwd_ll .257, gf_ll_80 .286; lead predicts J .10-.20); read in 2026-11-10_legacy_e2s-judge-arm-j-result.md
+topics: architecture, speed
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 10109 at b2b89c7b
 ---

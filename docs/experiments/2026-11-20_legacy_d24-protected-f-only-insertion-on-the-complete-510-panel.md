@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d24-protected-f-only-insertion-on-the-complete-510-panel
 status: legacy
-result: unknown
+result: pre-registration only: F0-only insertion at rank two of first 16 new edit keys, gate +.002 native net RR vs .510; bounds +.006144 best subset, -.025226 if wrong everywhere; read in d25-protected-editing-completed
+topics: editsearch-guided, decision-layer-2q
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 18400 at b2b89c7b
 ---

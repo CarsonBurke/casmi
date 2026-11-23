@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: d2-generation-and-judgement-headroom-by-population
-status: legacy
-result: unknown
+status: completed
+result: headroom bounds: new keys possible at fixed formula clean z 564/688, e180 C3 absent 29/353; perfect fixed-formula generation at rank five +.0525 headline clean-z-like, +.00526 e180-like
+topics: generation, c3-absent-truth
 parent: 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
 moved_from: ABLATIONS.md line 12633 at b2b89c7b
 ---

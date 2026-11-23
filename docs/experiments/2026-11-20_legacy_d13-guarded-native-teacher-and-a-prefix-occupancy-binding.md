@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: d13-guarded-native-teacher-and-a-prefix-occupancy-binding
 status: legacy
-result: unknown
+result: pre-registration only: guarded teacher requests for 76 bags (152 scan pairs, 1,520 F views) and A prefix occupancy; read in d14 (rollout 21964: 38,912 draws, no head fitted)
+topics: inverse, generation
 parent: Frozen f0 read latency
 moved_from: ABLATIONS.md line 16918 at b2b89c7b
 ---

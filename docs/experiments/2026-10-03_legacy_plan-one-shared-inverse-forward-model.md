@@ -2,8 +2,9 @@
 date: 2026-10-03
 line: legacy
 arm: plan-one-shared-inverse-forward-model
-status: legacy
-result: unknown
+status: completed
+result: forward signal adds +0.045 headline in stage 2 (CI +.025..+.065, mostly C3); shared joint models trail standalone fwd-v2 pipeline (stage 2 .494-.498 vs .516); v6 critic np MRR@25 .347 vs readout2 .269
+topics: omni, forward-model, ranker-gbdt
 moved_from: ABLATIONS.md line 2902 at b2b89c7b
 ---
 ### Plan: one shared inverse–forward model (2026-10-03)

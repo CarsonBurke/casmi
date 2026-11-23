@@ -2,8 +2,9 @@
 date: 2026-11-20
 line: omni-scale
 arm: the-count-only-collator-parity-and-a-b-gpu-cpu
-status: legacy
-result: unknown
+status: completed
+result: count-only collator gives exact edge-count parity (0 mismatches, W1 149,666,222 edges) and count_pass 2.87x faster on kgroups (61.6k to 176.8k inst/s), 7.18x on W1 (13.7k to 98.0k)
+topics: speed, omni
 parent: 2026-11-20: omni-scale, is omni under-trained or under-sized? (agent omni-scale; brief `docs/briefs/2026-11-20/common.md`; code `src/casmi/omni/{train,mine}.py`; runs `runs/omni/ladder/omni-{long,w}`, `runs/e2s/ktrain/kin2-w`; scratch `data/tmp/omniscale_20261120/`)
 moved_from: ABLATIONS.md line 22500 at b2b89c7b
 ---

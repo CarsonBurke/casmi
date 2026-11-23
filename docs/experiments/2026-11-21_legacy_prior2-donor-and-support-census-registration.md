@@ -2,8 +2,9 @@
 date: 2026-11-21
 line: legacy
 arm: prior2-donor-and-support-census-registration
-status: legacy
-result: unknown
+status: completed
+result: prior2 donor prior: NP-series RR@25 popularity .397, NP-first .455, plant .193, measurement .127; bench v3 NP known .836/.848/.112/.085 (popularity/NP-first/plant/measurement); plant NLL -.495 nat vs uniform but top-choice weak
+topics: catalogue-prior, popularity, np-chemistry
 parent: 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
 moved_from: ABLATIONS.md line 29831 at b2b89c7b
 ---

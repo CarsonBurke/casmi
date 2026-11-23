@@ -3,7 +3,8 @@ date: 2026-10-27
 line: legacy
 arm: october-27-utc-bounded-primary-packing-census-timed-out-no
 status: legacy
-result: unknown
+result: bounded primary packing census (MLQ 15181) timed out after 56.272 s at exit 2 before raw-m/z payloads or N bounds; cause not attributed (fsync unmeasured); no neural admission
+topics: compute-infra, forward-model
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 6595 at b2b89c7b
 ---

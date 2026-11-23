@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: h1-stage-transfer-on-complete-shortlists-and-rank-crossing
 status: legacy
-result: unknown
+result: H1: stage two preserves 23/41 true firsts vs 813/885 historical (expected 90% vs observed 56.1%); of 35 H1 survivors out of top 25, 17 never reached top 25; tying forward scores .38518 -> .25560 MRR
+topics: dev-panels, instrument-shift, neural-ranker
 parent: One native frozen F execution path
 moved_from: ABLATIONS.md line 20864 at b2b89c7b
 ---

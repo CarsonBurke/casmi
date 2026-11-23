@@ -3,11 +3,11 @@
 import hashlib
 import importlib.util
 import json
-import time
 import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import polars as pl
@@ -254,6 +254,22 @@ def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstra
         bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": pin}, overlay, assets)
 
 
+def test_a_token_probe_sets_the_domains_on_an_s2o_overlay_only(bootstrap, tmp_path):
+    assert bootstrap.TOKEN_PROBE == "casmi-token-probe.json"  # the name build_assets stages
+    s2o = {"mode": "ranker", "stage2_omni": {}}
+    marker = tmp_path / bootstrap.TOKEN_PROBE
+    marker.write_text(json.dumps({"inverse_domain": "qtof"}))
+    assert bootstrap.token_env(marker, s2o) == (False, {"CASMI_INVERSE_DOMAIN": "qtof"})
+    with pytest.raises(ValueError, match="needs an S2o overlay"):
+        bootstrap.token_env(marker, {"mode": "ranker"})
+    marker.write_text(json.dumps({"inverse_domain": "qtof", "omni_domain": "qtof", "stack": "full"}))
+    assert bootstrap.token_env(marker, s2o) == (True, {"CASMI_INVERSE_DOMAIN": "qtof", "CASMI_OMNI_DOMAIN": "qtof"})
+    for bad in ({"inverse_domain": "qtof", "omni_domain": "qtof"}, {"inverse_domain": "qtof", "stack": "all"}):
+        marker.write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="stack"):
+            bootstrap.token_env(marker, s2o)
+
+
 @pytest.mark.parametrize("compiler_mode", ["none", "restore", "export"])
 def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, monkeypatch, compiler_mode):
     for bundle, marker in (
@@ -268,6 +284,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
     if compiler_mode != "none":
         (bootstrap.INPUT / "writer/compile_cache.py").touch()
@@ -311,6 +328,7 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     if case == "rerun":
         monkeypatch.setenv(bootstrap.RERUN, "Batch")
     calls = []
@@ -340,6 +358,7 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     calls = []
     monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
     if check:
@@ -349,6 +368,35 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
     bootstrap.main()
     entry = calls[-1][:calls[-1].index("--")]
     assert entry[entry.index("--probe") + 1] == "top1"
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_a_token_probe_ranks_by_the_inverse_alone_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
+    for bundle, marker, content in (("competition", "test.parquet", {}), ("assets", "casmi-assets.json", {}),
+                                    ("overlay", "casmi-overlay.json", {"mode": "ranker", "stage2_omni": {}}),
+                                    ("writer", "casmi-writer.json", {"arguments": {}}),
+                                    ("token", bootstrap.TOKEN_PROBE, {"inverse_domain": "qtof"}),
+                                    *((("check", "casmi-ranked.json", {}),) if check else ())):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs)))
+    if check:
+        with pytest.raises(ValueError, match="writes none"):
+            bootstrap.main()
+        return
+    bootstrap.main()
+    # The inverse alone ranks the answers: the overlay's submit in its inverse mode, not the writer's entry point.
+    args, kwargs = calls[-1]
+    assert args[1:3] == ["-m", "casmi.submit"] and args[args.index("--mode") + 1] == "inverse"
+    assert kwargs["env"]["CASMI_INVERSE_DOMAIN"] == "qtof" and kwargs["env"]["PYTHONPATH"] == str(bootstrap.TREE / "src")
+    assert not any("w1.py" in str(a) for args, _ in calls for a in args)
+    assert all("CASMI_INVERSE_DOMAIN" not in kw.get("env", {}) for _, kw in calls[:-1])
 
 
 @pytest.mark.parametrize("case", ["passes", "fails", "overruns", "rerun", "late", "unverified"])
@@ -485,3 +533,103 @@ def test_the_writer_reports_values_are_found_at_any_depth(bootstrap):
     report = {"rows": 3, "slot_fill": {"f0": {"spectra_unknown_adduct": 2}, "variants": [{"spectra_unknown_adduct": 0}]}}
     assert list(bootstrap.reported(report, "spectra_unknown_adduct")) == [2, 0]
     assert list(bootstrap.reported({"rows": 3}, "spectra_unknown_adduct")) == []
+
+
+def runtime_report(torch="2.14.1+cu130", arch=("sm_75", "sm_120"), capability=(7, 5), imported=None, **packages):
+    return json.dumps({"packages": {"torch": torch, "triton": "3.8.0", **packages}, "torch": imported or torch,
+                       "torch_file": "/site/torch/__init__.py", "import_s": 7.0, "cuda": "13.0",
+                       "arch": list(arch), "driver": 13000,
+                       "devices": [{"name": "Tesla T4", "capability": list(capability)}]})
+
+
+@pytest.fixture
+def runtime(bootstrap, monkeypatch):
+    """An attached runtime dataset and a stubbed interpreter: `calls` gets each command, `report` is what the
+    post-install check prints."""
+    root = bootstrap.INPUT / "casmi-torch"
+    (root / "wheels").mkdir(parents=True)
+    (root / bootstrap.RUNTIME).write_text(json.dumps({
+        "packages": {"torch": "2.14.1+cu130", "triton": "3.8.0", "sympy": "1.14.0"},
+        "wheels": ["sympy-1.14.0-py3-none-any.whl", "torch-2.14.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl"]}))
+    verified = []
+    monkeypatch.setattr(bootstrap, "verify", lambda root, what: verified.append(what))
+    calls, state = [], {"report": runtime_report(sympy="1.14.0")}
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=state["report"] if "-c" in args else "")
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", run)
+    return root, calls, state, verified
+
+
+def test_an_attached_runtime_is_verified_installed_over_the_image_and_checked_in_a_fresh_interpreter(bootstrap, runtime):
+    root, calls, _, verified = runtime
+    bootstrap.install_runtime()
+    install, check = calls
+    assert verified == ["torch runtime"]
+    assert install[-2:] == [str(root / "wheels/sympy-1.14.0-py3-none-any.whl"),
+                            str(root / "wheels/torch-2.14.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl")]
+    assert {"--no-index", "--no-deps"} <= set(install)
+    assert set(json.loads(check[-1])) == {"torch", "triton", "sympy"}
+
+
+def test_a_runtime_whose_install_did_not_take_fails_the_run(bootstrap, runtime):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(torch="2.10.0+cu128", sympy="1.14.0")
+    with pytest.raises(ValueError, match="did not take.*torch"):
+        bootstrap.install_runtime()
+
+
+@pytest.mark.parametrize("arch, fails", [(("sm_80", "sm_90"), True), (("sm_80", "compute_70"), False),
+                                         (("sm_75",), False)])
+def test_a_torch_without_kernels_for_the_device_fails_the_run(bootstrap, runtime, arch, fails):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(arch=arch, sympy="1.14.0")
+    if fails:
+        with pytest.raises(ValueError, match="no kernels for Tesla T4"):
+            bootstrap.install_runtime()
+    else:
+        bootstrap.install_runtime()
+
+
+def test_a_torch_imported_from_elsewhere_than_the_runtimes_install_fails_the_run(bootstrap, runtime):
+    _, _, state, _ = runtime
+    state["report"] = runtime_report(imported="2.10.0+cu128", sympy="1.14.0")
+    with pytest.raises(ValueError, match=r"torch \(imported\)"):
+        bootstrap.install_runtime()
+
+
+def test_without_the_runtime_the_run_fails_before_installing_anything(bootstrap, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    with pytest.raises(FileNotFoundError, match="casmi-torch.json"):
+        bootstrap.install_runtime()
+    assert calls == []
+
+
+def test_the_writer_kernel_attaches_the_runtime_dataset():
+    metadata = json.loads((BOOTSTRAP.parent / "kernel-metadata.json").read_text())
+    assert "marvintmb/casmi-torch" in metadata["dataset_sources"]
+
+
+def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
+    names = ["torch", "triton", "sympy"]
+    run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(names)], capture_output=True,
+                         text=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout.strip().splitlines()[-1])
+    assert set(report["packages"]) == set(names) and report["devices"] == [] and report["driver"] is None
+    assert report["arch"] and report["cuda"] and report["torch"] == report["packages"]["torch"]
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(os.environ.get("CUDA_VISIBLE_DEVICES") == "", reason="devices hidden outside mlq (tests/conftest.py)")
+def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
+    """The report's GPU-only paths (device properties, the driver API's version), which a CPU run never reaches."""
+    run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(["torch"])], capture_output=True,
+                         text=True)
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout.strip().splitlines()[-1])
+    assert report["devices"] and all(len(d["capability"]) == 2 for d in report["devices"])
+    assert report["driver"] >= 12000

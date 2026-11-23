@@ -3,7 +3,8 @@ date: 2026-11-20
 line: legacy
 arm: frozen-f0-checkout-only-merge
 status: legacy
-result: unknown
+result: trunk merge (b3a1478) f0 reader replays 43,076 views, median error 0, max 1.43e-6 nats vs integrated checkout; 8.80 s vs 9.72 s, no new package payload
+topics: compute-infra, speed
 moved_from: ABLATIONS.md line 17813 at b2b89c7b
 ---
 ## Frozen-f0 checkout-only merge

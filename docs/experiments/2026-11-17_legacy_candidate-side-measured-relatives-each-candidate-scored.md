@@ -3,7 +3,8 @@ date: 2026-11-17
 line: legacy
 arm: candidate-side-measured-relatives-each-candidate-scored
 status: legacy
-result: unknown
+result: candidate-side measured relatives refuted: +.03 to +.045 nominal over fused W1+writer but the swap control removes only ~13%; most of the gain is a library-membership (own) artefact, +.039
+topics: analogs, shortcut-leakage, library-matching
 parent: 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
 moved_from: ABLATIONS.md line 13896 at b2b89c7b
 ---

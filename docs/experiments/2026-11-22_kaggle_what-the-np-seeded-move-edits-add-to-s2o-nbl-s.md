@@ -3,7 +3,8 @@ date: 2026-11-22
 line: kaggle
 arm: what-the-np-seeded-move-edits-add-to-s2o-nbl-s
 status: legacy
-result: unknown
+result: dropping unguided move edits' own rows (2.1% of shortlist, 16.8% of pool, 14 truths) changes RR by <=+.0009 in every stratum; edits are rivals at stage 2; proposal: drop at next stage-1 refit to save ~10-19 min T4
+topics: kaggle-serving, generation, speed
 moved_from: ABLATIONS.md line 30641 at b2b89c7b
 ---
 ### 2026-11-22 · kaggle: what the NP-seeded (unguided) move edits add to S2o-nbL's answers (lead's low-priority audit, d619e16c) · CPU only

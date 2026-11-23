@@ -3,7 +3,8 @@ date: 2026-10-16
 line: legacy
 arm: targeted-source-closure-and-saved-prefix-failure-audit
 status: legacy
-result: unknown
+result: no finding recorded: 80/80 target source proofs closed; saved-prefix audit finds 2,422 hydrogen-only formula mismatches of 12,686 outcomes, which do not explain truth failure (no H-repair gain)
+topics: generation, data-sources
 moved_from: ABLATIONS.md line 5562 at b2b89c7b
 ---
 ### 2026-10-16 — Targeted source closure and saved-prefix failure audit

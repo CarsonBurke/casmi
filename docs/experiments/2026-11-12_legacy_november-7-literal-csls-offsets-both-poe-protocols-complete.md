@@ -3,7 +3,8 @@ date: 2026-11-12
 line: legacy
 arm: november-7-literal-csls-offsets-both-poe-protocols-complete
 status: legacy
-result: unknown
+result: literal CSLS offsets add nothing: full headline -.00005 [-.0029,+.0040], route-free +.0025 [-.0018,+.0074]; unpromoted
+topics: decision-layer-2q, neural-ranker
 parent: 2026-10-19: D control completed; selected-pair structure specificity
 moved_from: ABLATIONS.md line 7344 at b2b89c7b
 ---

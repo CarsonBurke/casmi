@@ -3,7 +3,8 @@ date: 2026-11-20
 line: omni-full
 arm: an-omni-centred-readout-in-place-of-stage-2
 status: legacy
-result: unknown
+result: omni-centred readout vs stage2_q on stage 2's rows (strict held-out): A1 -.025 mix [-.037,-.014] (C3 +.058, C1 -.074); A4 at board mix (A4h) -.001 vs stage2_q; class weights only slide the C3 vs C1/C2 point; libmatch LLR S2o-lm +.007 [-.001,+.015]
+topics: omni, ranker-gbdt, decision-layer-2q, prior-shift
 moved_from: ABLATIONS.md line 25247 at b2b89c7b
 ---
 ## 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)

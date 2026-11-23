@@ -2,8 +2,9 @@
 date: 2026-11-19
 line: legacy
 arm: toy-prior
-status: legacy
-result: unknown
+status: completed
+result: structure-only prior without popularity: NP-vs-NP at chance once matched (AUC .48-.56); catalogue-neighbour support best vs non-catalogue rivals (.88 L) but .41 on novel clean z; writer A q anti-informative (.31)
+topics: toy, catalogue-prior, popularity
 parent: 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
 moved_from: ABLATIONS.md line 11677 at b2b89c7b
 ---

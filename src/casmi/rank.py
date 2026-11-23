@@ -76,6 +76,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, process_time
 
 import lightgbm as lgb
@@ -501,7 +502,13 @@ def as_non_np(cands: pl.DataFrame) -> pl.DataFrame:
 def member_truth_queries(cands: pl.DataFrame) -> np.ndarray:
     """Queries with a true structure in PubChem and COCONUT or LOTUS: those `as_non_np` changes."""
     member = (pl.col("in_coconut") | pl.col("in_lotus")).fill_null(False) & pl.col("in_pubchem").fill_null(False)
-    return np.unique(cands.filter(pl.col("is_true") & member)["qid"].to_numpy())
+    return np.unique(cands.select(pl.col("qid").filter(pl.col("is_true") & member)).to_series().to_numpy())
+
+
+def query_bounds(qids: np.ndarray, size: int = 1 << 17) -> np.ndarray:
+    """Complete-query block boundaries for candidates sorted by qid."""
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
+    return np.r_[starts[np.unique(starts // size, return_index=True)[1]], len(qids)]
 
 
 def feature_blocks(cands: pl.DataFrame, names: list[str], select: np.ndarray | None = None, size: int = 1 << 17):
@@ -509,9 +516,7 @@ def feature_blocks(cands: pl.DataFrame, names: list[str], select: np.ndarray | N
     (a mask of whole queries; None: all), about `size` rows of `cands` (sorted by qid) at a time. Features
     are query-relative, so blocks are exact, and the full feature table of a large pool (~100 float columns
     per candidate) is never held at once; polars also computes them fastest in blocks of about this size."""
-    q = cands["qid"].to_numpy()
-    starts = np.flatnonzero(np.r_[True, q[1:] != q[:-1]])
-    bounds = np.r_[starts[np.unique(starts // size, return_index=True)[1]], len(q)]
+    bounds = query_bounds(cands["qid"].to_numpy(), size)
     for a, b in zip(bounds[:-1], bounds[1:], strict=True):
         rows, block = np.arange(a, b), cands.slice(a, b - a)
         if select is not None:
@@ -733,12 +738,20 @@ def folds_of(qids: np.ndarray, fold_map: pl.DataFrame, folds: int) -> np.ndarray
         raise ValueError("a fold map needs one row per query")
     if fold_map["fold"].min() < 0 or fold_map["fold"].max() >= folds or fold_map["fold"].n_unique() != folds:
         raise ValueError(f"the fold map's folds are not 0..{folds - 1}")
-    uq, qi = np.unique(qids, return_inverse=True)
+    sorted_ids = len(qids) == 0 or (qids[1:] >= qids[:-1]).all()
+    if sorted_ids:
+        starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]]) if len(qids) else np.empty(0, np.intp)
+        uq = qids[starts]
+    else:
+        uq, qi = np.unique(qids, return_inverse=True)
     fold = (pl.DataFrame({"qid": uq}).cast({"qid": fold_map["qid"].dtype})
             .join(fold_map.select("qid", "fold"), on="qid", how="left", maintain_order="left")["fold"])
     if fold.null_count():
         raise ValueError(f"{fold.null_count()} queries are missing from the fold map")
-    return fold.to_numpy().astype(np.int64)[qi]
+    values = fold.to_numpy().astype(np.int64)
+    if sorted_ids:
+        return np.repeat(values, np.diff(np.r_[starts, len(qids)]))
+    return values[qi]
 
 
 def read_fold_map(path: Path) -> pl.DataFrame:
@@ -784,7 +797,9 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             train_folds: tuple[int, ...] | None = None,
             factorize: Factorization | None = None,
             query_scale: pl.DataFrame | None = None,
-            device: str = "cpu", dataset_cache: Path | None = None) -> list[lgb.Booster | None]:
+            device: str = "cpu", dataset_cache: Path | None = None,
+            scratch: Path | None = None,
+            sample_out: Path | None = None) -> list[lgb.Booster | None]:
     """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
@@ -808,6 +823,9 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     as it describes (`factorized_constraints`). `query_scale` (qid, scale) multiplies those queries' weights (a
     reweighting the caller normalises; queries it leaves out keep theirs). `device` and `dataset_cache`: see the
     module docstring (speed); a CUDA fit's receipt must say so.
+    With `scratch`, store the sampled matrices on disk and construct and train one fold at a time.
+    LightGBM receives the same contiguous rows in the same order.
+    With `sample_out`, publish sampled rows for a separate training process (`fit_sampled`, on the CPU).
     """
     wall, cpu = monotonic(), process_time()
     if folds < 2 or rounds < 1:
@@ -849,8 +867,10 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             if q in w:
                 w[q] *= k
     # Per query (`uq`, `qi` its index per row): fold, weight, whether trained on, whether its truth is a member.
-    uq, qi = np.unique(qids, return_inverse=True)
-    fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
+    uq = qids[starts]
+    qi = np.repeat(np.arange(len(uq), dtype=np.int32), np.diff(np.r_[starts, len(qids)]))
+    fold = query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds)
     weight = np.array([w.get(q, 0.0) for q in uq.tolist()])
     trained = np.isin(uq, list(w)) & (np.bincount(qi, label == 1, len(uq)) > 0)
     member = np.isin(uq, member_truth_queries(cands))
@@ -860,18 +880,29 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     keep = trained[qi]
     if max_neg is not None:
         # Random rank of each negative within its query; keep the first max_neg.
-        r = np.random.default_rng(seed).random(len(qids))
-        neg_rank = pl.DataFrame({"q": qids, "r": r}).select(pl.col("r").rank("ordinal").over("q"))["r"].to_numpy()
-        sampled = neg_rank <= max_neg
-        if hard_neg:
-            hard = cands.select(pl.col(hard_by).rank("ordinal", descending=True).over("qid"))[hard_by].to_numpy()
-            sampled |= hard <= hard_neg
-        keep &= (label == 1) | sampled
+        rng = np.random.default_rng(seed)
+        bounds = query_bounds(qids)
+        for a, b in zip(bounds[:-1], bounds[1:], strict=True):
+            random = pl.DataFrame({"q": qids[a:b], "r": rng.random(b - a)})
+            sampled = random.select(pl.col("r").rank("ordinal").over("q")).to_series().to_numpy() <= max_neg
+            if hard_neg:
+                hard = cands.slice(a, b - a).select(pl.col(hard_by).rank("ordinal", descending=True).over("qid"))
+                sampled |= hard.to_series().to_numpy() <= hard_neg
+            keep[a:b] &= (label[a:b] == 1) | sampled
 
-    # The training rows, and those of the cleared copies, gathered from the features of their full queries.
+    # Gather training rows and cleared copies from the features of their full queries.
     train_rows, aug_rows = np.flatnonzero(keep), np.flatnonzero(keep & copied[qi])
-    x = np.empty((len(train_rows), len(names)), np.float32)
-    aug_x = np.empty((len(aug_rows), len(names)), np.float32)
+    temp = TemporaryDirectory(prefix=".rank-matrices-", dir=scratch) if scratch is not None or sample_out is not None else None
+
+    def matrix(name: str, length: int) -> np.ndarray:
+        shape = (length, len(names))
+        if temp is None or length == 0:
+            return np.empty(shape, dtype=np.float32)
+        return np.lib.format.open_memmap(Path(temp.name) / name, dtype=np.float32, mode="w+", shape=shape)
+
+    x = matrix("original.npy", len(train_rows))
+    aug_x = matrix("cleared.npy", len(aug_rows))
+    progress(f"sampled {len(x)} rows and {len(aug_x)} cleared copies, candidates {cands.estimated_size('gb'):.2f} GB")
     n = n_aug = 0
     for rows, block, m in feature_blocks(cands, names, trained[qi]):
         xk = m[keep[rows]]
@@ -887,40 +918,141 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
 
     # The binning parameters of every fold's set (`boost_folds` sets the threads per fold).
     fold_params = {**params, "num_threads": max(1, params["num_threads"] // folds)}
+    train_folds_for_row, aug_folds_for_row = fold[qi[train_rows]], fold[qi[aug_rows]]
+    del fold
+    if sample_out is not None:
+        if artifact is None or temp is None:
+            raise ValueError("sampled matrices require the bound ranker artifact")
+        if device != "cpu" or dataset_cache is not None:
+            raise ValueError("sampled matrices are trained by `fit_sampled`, on the CPU and without a dataset cache")
+        stage = Path(temp.name)
+        for name, feature, rows, q_offset, weights, source_folds in (
+            ("original", x, train_rows, 0, weight, train_folds_for_row),
+            ("cleared", aug_x, aug_rows, NON_NP_QID, weight_copy, aug_folds_for_row),
+        ):
+            if isinstance(feature, np.memmap):
+                feature.flush()
+            else:
+                np.save(stage / f"{name}.npy", feature, allow_pickle=False)
+            np.savez(stage / f"{name}-rows.npz", label=label[rows],
+                     qid=qids[rows].astype(np.int64) + q_offset, weight=weights[qi[rows]], fold=source_folds)
+        del x, aug_x, feature
+        from casmi.receipt import file_digest
+
+        write(stage / "manifest.json", {"contract": file_digest(artifact.path / "contract.json"),
+                                         "rounds": rounds, "params": fold_params,
+                                         "outputs": {p.name: file_digest(p) for p in stage.iterdir()}})
+        if sample_out.exists():
+            raise FileExistsError(sample_out)
+        stage.rename(sample_out)
+        temp.cleanup()
+        return boosters
+
     # The sets' content key: the gathered matrices once, then each fold's rows (`cached_dataset`).
     content = [] if dataset_cache is None else [hashlib.blake2b(m.data, digest_size=20).digest() for m in (x, aug_x)]
     content += [json.dumps(names), json.dumps([c for c in CATEGORICAL if c in names])]
-    datasets = {}
-    for f in pending:
-        tr, aug = fold[train_rows] != f, fold[aug_rows] != f
-        fold_label = np.concatenate([label[train_rows[tr]], label[aug_rows[aug]]])
-        fold_qids = np.concatenate([qids[train_rows[tr]].astype(np.int64), qids[aug_rows[aug]].astype(np.int64) + NON_NP_QID])
-        fold_weight = np.concatenate([weight[qi[train_rows[tr]]], weight_copy[qi[aug_rows[aug]]]])
-        ds = cached_dataset(
-            dataset_cache, [*content, np.flatnonzero(tr).tobytes(), np.flatnonzero(aug).tobytes(), fold_qids.tobytes(),
-                            fold_label.tobytes()],
-            lambda p, x=x, aug_x=aug_x, tr=tr, aug=aug, fold_label=fold_label, fold_qids=fold_qids,
-            fold_weight=fold_weight: _dataset(np.concatenate([x[tr], aug_x[aug]]), names, fold_label, fold_qids,
-                                              fold_weight, p),
-            fold_params, fold_label, fold_weight)
-        datasets[f] = lambda ds=ds: ds
-    del x, aug_x
-    progress("training datasets constructed")
+
+    def fit_dataset(f: int) -> lgb.Dataset:
+        tr = np.flatnonzero(train_folds_for_row != f)
+        aug = np.flatnonzero(aug_folds_for_row != f)
+        rows, added = train_rows[tr], aug_rows[aug]
+        fold_label = np.concatenate([label[rows], label[added]])
+        fold_qids = np.concatenate([qids[rows].astype(np.int64), qids[added].astype(np.int64) + NON_NP_QID])
+        fold_weight = np.concatenate([weight[qi[rows]], weight_copy[qi[added]]])
+
+        def build(p: dict) -> lgb.Dataset:
+            if temp is None:
+                return _dataset(np.concatenate([x[tr], aug_x[aug]]), names, fold_label, fold_qids, fold_weight, p)
+            values = matrix("fold.npy", len(tr) + len(aug))
+            start = 0
+            for source, selected in ((x, tr), (aug_x, aug)):
+                for step in range(0, len(selected), 1 << 16):
+                    chunk = selected[step:step + (1 << 16)]
+                    values[start:start + len(chunk)] = source[chunk]
+                    start += len(chunk)
+            values.flush()
+            dataset = _dataset(values, names, fold_label, fold_qids, fold_weight, p)
+            del values
+            (Path(temp.name) / "fold.npy").unlink(missing_ok=True)
+            return dataset
+
+        return cached_dataset(dataset_cache, [*content, tr.tobytes(), aug.tobytes(), fold_qids.tobytes(),
+                                              fold_label.tobytes()], build, fold_params, fold_label, fold_weight)
 
     def done(f: int, booster: lgb.Booster) -> None:
         if artifact is not None:
             artifact.save_fold(f, booster)
         progress(f"fold {f} complete" + (" and saved" if artifact is not None else ""))
 
-    boosters_by_fold = boost_folds(datasets, params, rounds, folds, device=device, done=done, progress=progress)
-    for f, booster in boosters_by_fold.items():
-        boosters[f] = booster
+    def boost(datasets: dict) -> None:
+        for f, booster in boost_folds(datasets, params, rounds, folds, device=device, done=done,
+                                      progress=progress).items():
+            boosters[f] = booster
+
+    if temp is None:
+        built = {f: fit_dataset(f) for f in pending}
+        datasets = {f: (lambda ds=ds: ds) for f, ds in built.items()}
+        del built
+        del x, aug_x
+        progress("training datasets constructed")
+        boost(datasets)
+    else:
+        with temp:
+            for f in pending:
+                progress(f"constructing dataset for fold {f}")
+                boost({f: lambda f=f: fit_dataset(f)})
+            del x, aug_x
     if artifact is not None and all(b is not None for b in boosters):
         artifact.complete()
         progress("inference ensemble complete")
     else:
         progress(f"folds {pending} trained; ensemble incomplete")
     return boosters
+
+
+def fit_sampled(samples: Path, artifact: RankerArtifact) -> None:
+    """Construct and train the pending LightGBM folds concurrently, each from its own on-disk matrix, without the
+    candidate frame resident. Each fold keeps the sampled thread share (`fit_boosters`' `num_threads // folds`), so
+    the boosters are a sequential fit's, as on the in-memory path."""
+    from casmi.receipt import file_digest
+
+    spec = json.loads((samples / "manifest.json").read_text())
+    if spec["contract"] != file_digest(artifact.path / "contract.json"):
+        raise ValueError("sampled ranker rows belong to another fit")
+    for name, digest in spec["outputs"].items():
+        if file_digest(samples / name) != digest:
+            raise ValueError(f"sampled ranker input changed: {name}")
+    x, cleared = (np.load(samples / f"{name}.npy", mmap_mode="r") for name in ("original", "cleared"))
+    with np.load(samples / "original-rows.npz") as a, np.load(samples / "cleared-rows.npz") as b:
+        originals, copies = [{name: f[name] for name in f.files} for f in (a, b)]
+    pending = [fold for fold in range(artifact.folds) if artifact.load_fold(fold) is None]
+    print(f"ranker saved samples: {len(x)} original and {len(cleared)} cleared, {artifact.folds} folds, "
+          f"pending {pending}", flush=True)
+
+    def fit(fold: int) -> None:
+        sels = [np.flatnonzero(meta["fold"] != fold) for meta in (originals, copies)]
+        with TemporaryDirectory(dir=samples.parent, prefix=".rank-fold-") as temp:
+            values = np.lib.format.open_memmap(Path(temp) / "values.npy", dtype=np.float32, mode="w+",
+                                               shape=(sum(map(len, sels)), len(artifact.features)))
+            start = 0
+            for source, selection in zip((x, cleared), sels, strict=True):
+                for offset in range(0, len(selection), 1 << 16):
+                    slab = selection[offset:offset + (1 << 16)]
+                    values[start:start + len(slab)] = source[slab]
+                    start += len(slab)
+            columns = {name: np.concatenate([meta[name][sel] for meta, sel in zip((originals, copies), sels, strict=True)])
+                       for name in ("label", "qid", "weight")}
+            dataset = _dataset(values, artifact.features, columns["label"], columns["qid"], columns["weight"],
+                               spec["params"])
+            del columns, values
+        print(f"ranker fold {fold} dataset constructed", flush=True)
+        artifact.save_fold(fold, lgb.train(spec["params"], dataset, num_boost_round=spec["rounds"]))
+        print(f"ranker fold {fold} complete and saved", flush=True)
+
+    if pending:
+        with ThreadPoolExecutor(len(pending)) as pool:
+            list(pool.map(fit, pending))  # LightGBM releases the GIL; a fold's error is raised here
+    artifact.complete()
 
 
 def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0,
@@ -936,8 +1068,11 @@ def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0
     if any(b.feature_name() != names for b in boosters):
         raise ValueError("ranker folds have inconsistent features")
     qids = cands["qid"].to_numpy()
-    uq, qi = np.unique(qids, return_inverse=True)
-    fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]]) if len(qids) else np.empty(0, np.intp)
+    uq = qids[starts]
+    counts = np.diff(np.r_[starts, len(qids)])
+    qi = np.repeat(np.arange(len(uq), dtype=np.int32), counts)
+    fold = query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds)
     member = np.isin(uq, member_truth_queries(cands))
     cleared = [n for n in np_features(cands) if n in names]
     num_threads = PARAMS["num_threads"] if num_threads is None else num_threads
@@ -946,7 +1081,7 @@ def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0
     def score(rows: np.ndarray, m: np.ndarray, out: np.ndarray) -> None:
         """The feature rows `m` (of `rows`) scored by the booster of their query's held-out fold."""
         for f in range(folds):
-            sel = fold[rows] == f
+            sel = fold[qi[rows]] == f
             if sel.any():
                 out[rows[sel]] = boosters[f].predict(m[sel], num_threads=num_threads)
 

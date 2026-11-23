@@ -3,7 +3,8 @@ date: 2026-11-21
 line: omni-full
 arm: why-omni-is-weak-on-np-chemistry-or-acquisition-2
 status: legacy
-result: unknown
+result: omni weak on NP is chemistry not acquisition: e180 at np's acquisition .751 vs np .276; within-pub instrument/CE moves <.10; NN coverage closes <1/4; nn_e180 is largely NP-likeness
+topics: omni, np-chemistry, instrument-shift
 parent: 2026-11-20: omni-full, an omni-centred readout in place of stage 2 (agent omni-full; branch omni-full off omni2 775258a; code `scripts/omni/readout.py`, `scripts/omni/interactions.py`, `casmi.omni.evaluate` channels and `build --all-formulas`; scratch `data/tmp/omnifull_20261120/`)
 moved_from: ABLATIONS.md line 26450 at b2b89c7b
 ---
