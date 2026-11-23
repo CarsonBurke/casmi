@@ -19,7 +19,7 @@ mlq submit --json --name "casmi-inverse2-s1-$name" --priority 2 --max-parallel-r
   --time-limit "$limit" --env XDG_RUNTIME_DIR=/run/user/$uid --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus -- \
   $ROOT/scripts/host/gpuscope --mem 4G -- \
   env PYTHONPATH=$RT/src:$ROOT/.worktrees/bench POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
-  NUMBA_NUM_THREADS=2 TORCHINDUCTOR_COMPILE_THREADS=2 TORCHINDUCTOR_CACHE_DIR=$CC/inductor TRITON_CACHE_DIR=$CC/triton \
+  NUMBA_NUM_THREADS=2 \
   NUMBA_CACHE_DIR=$CC/numba \
   $ROOT/.venv/bin/python $WT/scripts/inverse2/s1_read.py "${opts[@]}" read --data $ROOT/data --pack "$pack" \
   --checkpoint "$checkpoint" --out "$out" "${next[@]}"
