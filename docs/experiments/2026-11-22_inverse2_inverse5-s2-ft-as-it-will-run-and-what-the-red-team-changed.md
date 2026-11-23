@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: inverse2
 arm: inverse5-s2-ft-as-it-will-run-and-what-the-red-team-changed
-status: running
+status: stopped
 result: S2-ft as run: 11 arms, leak check PASS; recipe probe 23002: no continuation keeps internal val (step-1,000 EMA x1 .7758, x4 .7748 vs .7854), ema-x4 chosen; explained_share < .6 filter removes 51.2% NP-member spectra vs 16.9% kept; 18 GiB cap OOMed, resubmitted as 23120; no fold read yet
 topics: inverse, training-recipe, np-chemistry, checkpoints-ema
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
@@ -285,3 +285,11 @@ run_arms.sh).
   snapshot 8d49f1231d17 (clean, 49b897c2).
   - The predictions in (a) and (b) are unchanged.
   - The failed control run dir was moved aside unread.
+
+#### Stopped (inverse5, 2026-11-22)
+
+S2-ft fine-tunes f844f216, a tokened model, and its ema-x4 arm never fit the card. 23120 was charged 25.8 G of
+VRAM against the card's 24.7 G, so mlq could never run it. The lead's read is that S1-P supersedes it: the
+token-free retrain gains np113 +.118 over its tokened twin with no e180 cost
+(x:2026-11-22_inverse2_s1-domain-decoupling-pre-registration). So 23120 and its VRAM probe 23187 are cancelled
+before start, and no S2-ft arm is read. If NP fine-tuning comes back, it starts from S1-P.

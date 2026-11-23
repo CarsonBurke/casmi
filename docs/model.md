@@ -54,7 +54,7 @@ the submission description or the cited record. All (M) unless marked.
 | 10-04 | 56816780 | v3frag_s2 | .5164 | calibrated .420 | .465 |
 | 10-04 | 56828469 | jepa | .5041 | | .451 |
 | 10-05 | 56848339 | s2_readout | .5217 | | .458 |
-| 10-07 | 56897735 | v3frag_npv_s2 | | | .454 (records say .442, see contradictions) |
+| 10-07 | 56897735 | v3frag_npv_s2 | | | .454 (Kaggle listed .442 on 10-07 and .454 by 11-09: a rescore; x:2026-10-07_legacy_operational-run-and-submission-audit) |
 | 10-08 | 56924226 | v6n | | | blank score; description: "failed on the hidden rerun (likely placeholder check)" |
 | 10-08 | 56964234 | v6n resubmit | +.0052 vs base (A2/EVAL.md) | | .434 |
 | 10-08 | 56972319 | **W1 guided** | .5415 | .467 | **.484** |
@@ -77,12 +77,14 @@ the submission description or the cited record. All (M) unless marked.
 | 11-22 | 58699964 | rows_library (probe) | | .148/.171/.199 for hidden C1 .16/.20/.25 | .157 |
 | 11-22 | (Kaggle run) | v5 = S2o-nbL | +.0239 (posterior mix) | .516 [.49,.55] | failed on Kaggle (torch 2.10 lacks `recompile_limit`, ~10,600 s; x:2026-11-22_kaggle_v5-s-failure-on-kaggle-the-restaged-bundle-and-a-pre) |
 | 11-22 | (Kaggle run) | v6 | | | ERROR after ~69 min, `KeyError g_bond` (R, HO/lead-notes-for-successors.md) |
-| pending | | e-m1:mk@300 release candidate | +.03744 vs e-inc (A2/EVAL.md:52); +.037 [+.022,+.055] own recipe (R, HO/lead-notes) | .52 [.50,.54] (R, HO/lead-notes); the .518 (.503-.535) in x:2026-11-21_ranker_the-release-rung-for-e-m1-read is for the stack *without* mk (boardw +.0317) | **not scored** |
+| 11-22 | 58747217 | e-m1:mk@300 release, casmi-w1-writer v7 (T4 3.91 h) | +.03744 vs e-inc (A2/EVAL.md:52); +.037 [+.022,+.055] own recipe (R, HO/lead-notes) | .52 [.50,.54] (R, HO/lead-notes); the .518 (.503-.535) in x:2026-11-21_ranker_the-release-rung-for-e-m1-read is for the stack *without* mk (boardw +.0317); submitted with .518 [.503,.535] | failed the scoring rerun: unhandled error on the hidden set, no score (fix and stress suite: x:2026-11-22_kaggle_the-e-m1-mk-300-release-on-the-lean-path-and-its) |
+| 11-22 | 58756070 | probe B: v7 with inverse and omni served as qtof (casmi-arm-tok-qtof-full v1, T4 3.6 h; top-1 differs from v7 on 39/400) | omni-forced qtof +.021 [+.004,+.039] board mix (23080) | B − v7 +.006 [−.004,+.016] (lead), +.008 [−.008,+.022] (kaggle) | failed the scoring rerun with v7's error (the writer's recompile limit; same code), no score |
+| 11-22 | (Kaggle run) | probe C: v7 with omni npft all-r8 ema_1500 (casmi-arm-omni-npft) | enveda-s1 +.028 ± .016 | C − v7 +.006 [−.002,+.012] | v1 failed on omni's config validation (~2 T4-h, kernel deleted); fix (a), a patched-init copy, passed parity and its e2e receipt (ee5642bd); pushed as casmi-arm-omni-npft2 v1, then cancelled (kernel deleted after about 1.5 T4-h) once v7 failed its rerun (x:2026-11-22_kaggle_the-e-m1-mk-300-release-on-the-lean-path-and-its) |
 
 **The best public score is .510 (58583159). There is no .518 on the board** (M, Kaggle CLI 2026-11-22). .518 is the
 ranker's forecast for e-m1@300 without mk. `HO/LEAD-STATE.md` says "Public board .518"; that line is wrong.
 
-The rows_library .157 read (58699964) is not yet in any record (M, Kaggle CLI). Record it under board-probes.
+The rows_library .157 read (58699964) is recorded in x:2026-11-20_kaggle_board-probes-for-the-hidden-population-cpu-only.
 
 ### 0.2 Offline versus board: how much offline overpredicts
 
@@ -811,7 +813,7 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
    Kaggle; LEAD-STATE should be corrected.
 2. **v3frag_npv_s2: .454 (Kaggle) vs .442 (x:2026-10-06_legacy_one-model-and-the-np-release-through-stage-2,
    x:2026-10-07_legacy_operational-run-and-submission-audit).** Probably a Kaggle rescoring: the same records give
-   v3frag_s2 .466 where Kaggle now shows .465 (operational-audit record line 13). Not confirmed.
+   v3frag_s2 .466 where Kaggle now shows .465 (operational-audit record line 13). **Settled 2026-11-22:** Kaggle's own listing read .442 on 10-07 (data/tmp/v6n/submissions_latest.json) and .454 by 11-09 (data/tmp/lb_history_20261109.csv), so the board was rescored; .454 is current, and both records carry the correction.
 3. **e-m1 gain and forecast.** Mostly resolved: +.0317 boardw and the .518 forecast are for e-m1@300 *without* mk
    (release-rung record line 30); e-m1:mk@300 is +.03744 (A2/EVAL.md:52) / +.037 own recipe (HO/lead-notes);
    +.031 [+.001,+.066] is the masked-writer read. Still open: no record gives a board forecast for the mk candidate.
