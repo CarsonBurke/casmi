@@ -3,8 +3,8 @@ date: 2026-11-23
 line: maint
 arm: kaggle-offline-catalogue
 status: running
-result: unknown
-topics: [kaggle-serving, speed]
+result: part A gated: isomers Morgan store byte-equal to the frozen featuriser on 2.05M rows (0 mismatches); staged at data/kaggle/casmi-isomers-morgan2, manifest 6c84bee1
+topics: kaggle-serving, speed
 ---
 
 ## 2026-11-23: kaggle-offline-catalogue (maint)
