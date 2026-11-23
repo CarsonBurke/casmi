@@ -1,4 +1,5 @@
-"""CPU checks for persistent scorer preparation; no model executes here."""
+"""CPU checks for persistent scorer preparation, part collation and scoring's order (a toy model, eager)."""
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -159,6 +160,10 @@ def toy_blocks(monkeypatch, alternatives=0, **chunks):
     for name, value in ({"MOL_CHUNK": 1, "MOL_ENTRIES": 2048, "GRAPH_ROWS": 2, "PAIR_CHUNK": 1, "BLOCK_CANDS": 3}
                         | chunks).items():
         monkeypatch.setattr(score, name, value)
+    # The tower batch the shrunk constants describe (the module's is built from them at import): one molecule a
+    # batch, so a block has several tower parts, and a toy model's eager tower runs on a few slots, not 4,097.
+    monkeypatch.setattr(score, "TOWER_SHAPE", dataclasses.replace(
+        score.TOWER_SHAPE, mols=score.MOL_CHUNK + 1, entries=score.MOL_ENTRIES, graph_rows=score.GRAPH_ROWS))
     return model, spectra, cands, queries
 
 
