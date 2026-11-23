@@ -61,6 +61,7 @@ def make_inverse_optimizers(model: InverseModel, cfg) -> list[torch.optim.Optimi
     encoder = fingerprint_encoder(model)
     encoder.fp_bit_dropout = cfg.fp_bit_dropout
     lr_scale, blocks = muon_parity(model) if cfg.muon_parity else ({}, {})
-    opts = make_optimizers(model, hidden_matrices(model), cfg, lr_scale=lr_scale, blocks=blocks)
+    opts = make_optimizers(model, hidden_matrices(model, getattr(cfg, "adam_io", False)), cfg, lr_scale=lr_scale,
+                           blocks=blocks)
     override_fingerprint_decay(opts[1], encoder.fp_weight, cfg.fp_weight_decay)
     return opts

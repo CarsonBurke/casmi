@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +25,6 @@ from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 from scripts.bench.refit_evidence_run import (
-    COMPILER_ENV,
     INVERSE_TRAIN_JOB,
     follow,
     scoped,
@@ -47,8 +45,7 @@ def status(run: Path) -> dict:
 def run_slice(prepared: Path, out: Path) -> None:
     with usage.Scope(whole=True) as scope:
         code = subprocess.run([sys.executable, "-m", "scripts.bench.refit_inverse", "train",
-                               "--prepared", str(prepared)], cwd=ROOT, check=False,
-                               env=os.environ | COMPILER_ENV).returncode
+                               "--prepared", str(prepared)], cwd=ROOT, check=False).returncode
     receipt.write(out, {"exit": code, "scope": scope.report()})
     raise SystemExit(code)
 

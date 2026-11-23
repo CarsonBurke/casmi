@@ -455,8 +455,7 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
 def execute(prepared: Path, phase: str, out: Path | None = None, resume_workers: int | None = None) -> None:
     binding = check_prepared(prepared, require_whole_source=phase == "train")
     env = {**os.environ, "PYTHONPATH": str(prepared / "runtime/src"), "POLARS_MAX_THREADS": "2",
-           "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
-           "TORCHINDUCTOR_COMPILE_THREADS": "2"}
+           "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
     if phase == "preflight":
         env["CUDA_VISIBLE_DEVICES"] = ""
         args = [str(Path(__file__).resolve()), "_probe", "--prepared", str(prepared), "--out", str(out)]

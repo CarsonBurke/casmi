@@ -141,14 +141,12 @@ def lists_of(p):
 def molecule_side(stages, frames, out):
     from casmi.cache import random_access
     from casmi.e2s.fragment_overflow import ExactFragmentStore
-    from casmi.molstore import mol_cache
-    from scripts.physics.fragment_bank import RECORD_COLUMNS
+    from casmi.molstore import COMPUTED, mol_cache
 
     cache = mol_cache()
     store = ExactFragmentStore(cache)
-    for name, _ in RECORD_COLUMNS:
-        random_access(store._mapped[name])
-        if store.columns is not None and name in store.columns:
+    if store.columns is not None:  # the depth-three extension's; the base store's are advised by its read_ahead
+        for name in COMPUTED:
             random_access(store.columns[name])
     row_maps = []
     for stage, frame in zip(stages, frames, strict=True):
@@ -166,7 +164,12 @@ def molecule_side(stages, frames, out):
     physical, inverse = np.unique(np.concatenate(row_maps), return_inverse=True)
     if not np.isin(store.status[physical], [0, 1]).all():
         raise ValueError("The molecule-side control requires registered fragment rows")
-    features = np.stack([molecule_summary(store, row) for row in physical])
+    features = []
+    for k in range(0, len(physical), 4096):
+        block = physical[k:k + 4096]
+        store.read_ahead(block)
+        features.extend(molecule_summary(store, row) for row in block)
+    features = np.stack(features)
     np.savez(out / "molecule_summary.npz", row=physical, features=features)
     parts = np.split(inverse, np.cumsum([len(frame) for frame in frames[:-1]]))
     return [features[rows] for rows in parts]

@@ -10,7 +10,6 @@ import numpy as np
 import torch
 
 from casmi.one import fread_fixed
-from casmi.one.ftrain import cap_compile_pool
 
 
 def prepare_replay(out, source):
@@ -30,7 +29,6 @@ def build(source, staging):
         raise FileNotFoundError(source / "acquisition.pt")
     native.OUT = source
     torch.set_num_threads(fread_fixed.THREADS)
-    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     model, saved = native.fread.load(native.RUN, device)

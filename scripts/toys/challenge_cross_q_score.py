@@ -427,9 +427,9 @@ def direct_controls(model, z, pairs, row_ids, tokens, device):
     import torch
     from casmi.aligned.score import BUCKETS, SLOTS, Scorer
 
-    from casmi.cuda_graph import compiled
+    from casmi.cuda_graph import compile_static
 
-    native = compiled(Scorer(model, prior=False), variants=12)
+    native = compile_static(Scorer(model, prior=False), variants=12)
     starts = pairs["token_start"].fill_null(0).to_numpy()
     n = pairs["n_tokens"].fill_null(0).to_numpy().astype(np.int64)
     b_of = np.searchsorted([b.length for b in BUCKETS], n[row_ids])
@@ -467,7 +467,7 @@ def score(phase):
     import torch
     from casmi.aligned.score import BUCKETS, SLOTS, _cuda
 
-    from casmi.cuda_graph import compiled
+    from casmi.cuda_graph import compile_static
 
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(DATA / "cache/torchinductor_q_aprime"))
@@ -501,8 +501,8 @@ def score(phase):
     del state
     assert torch.cuda.is_bf16_supported()
     torch.cuda.reset_peak_memory_stats()
-    encode = compiled(model.encode, variants=6)
-    forward = compiled(model.read, variants=12)
+    encode = compile_static(model.encode, variants=6)
+    forward = compile_static(model.read, variants=12)
     config = model.config
     formula_cache = torch.empty(
         (SUBGROUP, z["formula"].shape[-1]), dtype=torch.from_numpy(z["formula"]).dtype, device=device

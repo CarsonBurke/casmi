@@ -204,6 +204,43 @@ def metric_key(smiles: str) -> str | None:
         return None
 
 
+def truth_tautomers(smiles: str) -> list[Chem.Mol]:
+    """The truth and every tautomer the metric key's enumerator reaches from it, all stereo removed (the truth
+    first): drawings of the truth's key, though not every drawing of it (the enumeration is not symmetric and stops at
+    its transform limit; `TruthMatch` decides identity). Empty where RDKit cannot read it."""
+    mol = Chem.MolFromSmiles(smiles) if smiles else None
+    if mol is None:
+        return []
+    Chem.RemoveStereochemistry(mol)
+    try:
+        return [mol, *_TAUTOMER.Enumerate(mol)]
+    except (ValueError, RuntimeError):
+        return [mol]
+
+
+class TruthMatch:
+    """Whether a structure is a query's truth: the one hit test for every reach, rank and exclusion that compares
+    structures with a truth. A structure is the truth exactly when its `metric_key` is the truth's (stereo-free,
+    tautomer-canonical), never by SMILES or full InChIKey: a product written without stereo is the truth drawn with
+    it, and a tautomer of the truth is the truth.
+
+    A key costs 13-36 ms: a search prefilters by what every drawing of the truth shares, its heavy-atom skeleton
+    (`casmi.generate.switch.skeleton_hash`), not by an enumeration of the truth's tautomers (RDKit's enumeration is
+    not symmetric and stops at its transform limit: a drawing it misses can still carry the truth's key). Keys are
+    cached per instance."""
+
+    def __init__(self, truth: str):
+        self.key = metric_key(truth) if truth else None
+        self._keys: dict[str, str | None] = {}
+
+    def __call__(self, smiles: str | None) -> bool:
+        if self.key is None or not smiles:
+            return False
+        if smiles not in self._keys:
+            self._keys[smiles] = metric_key(smiles)
+        return self._keys[smiles] == self.key
+
+
 KEY = np.dtype("S14")  # a metric key as stored: ASCII, b"" where `metric_key` gives none
 
 
@@ -731,7 +768,7 @@ def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) 
     if workers <= 1 or len(smiles) <= chunk:
         return _morgan_chunk(smiles)
     parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]
-    with ProcessPoolExecutor(workers) as ex:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as ex:
         return np.concatenate(list(ex.map(_morgan_chunk, parts)))
 
 

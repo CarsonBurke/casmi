@@ -109,12 +109,11 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
 def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[np.ndarray, dict]:
     """Every instance's log-likelihood (instances.npz order; NaN where its record is unusable)."""
     from casmi.device import amp_dtype
-    from casmi.one.fread_runtime import batch_loader, instance_arrays
     from casmi.molstore import MolStore, mol_cache
-    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
+    from casmi.one.fread_runtime import batch_loader, instance_arrays
+    from casmi.one.ftrain import read_fn, to_device
 
     tic = time.monotonic()
-    cap_compile_pool()
     torch.set_float32_matmul_precision("high")
     (rows,) = instance_arrays(work / "instances.npz", "row")
     jobs = fread.chunks(np.asarray(rows), np.asarray(MolStore(mol_cache()).atom_off))
