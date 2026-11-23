@@ -1043,3 +1043,43 @@ def test_fp32_listwise_read_shares_cross_projection_without_changing_gradients()
     expected_grad, = torch.autograd.grad(expected, memory)
     assert expected_grad.abs().sum().item() > 0
     torch.testing.assert_close(actual_grad, expected_grad)
+
+
+@pytest.mark.gpu
+def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monkeypatch):
+    """`Served.reader` compiles the writer's `Scorer` once per (prior, fp32) and every later pass reuses it (kaggle
+    v7 made one a pass: a cold compile each, and the class's recompile count grew past Dynamo's limit). Two passes
+    of one plan through the cached reader equal a reader of their own, bit for bit; its batch count runs across them
+    (`likelihoods` reports a pass's difference)."""
+    from casmi.aligned import score, serve
+
+    monkeypatch.setattr(score, "BUCKETS", (ScoreBucket(8, 4), ScoreBucket(16, 4)))
+    c = small_config()
+    device = torch.device("cuda")
+    model = randomised(Writer(c, VOCAB)).to(device)
+    n = len(pack.sp_off) - 1
+    store = SimpleNamespace(sp=np.arange(n + 1), canonical=np.ones(n, bool), tok=pack.sp_tok, off=np.asarray(pack.sp_off),
+                            vocab=VOCAB.tokens)
+    cand, bounds = np.array([0, 1, 2, 3, 0, 2, 1]), np.array([0, 4, 6, 7])
+    formula = np.asarray(pack.m_formula)[[0, 1, 0, 1, 0, 0, 2]]
+
+    def read(reader):
+        plan = score.plan(pack, c, store, cand, bounds, [np.array([0, 1]), np.array([4]), None], formula, False)
+        return reader.read(plan)
+
+    served = serve.Served(model, VOCAB, device, 0, pack, {})
+    reader, other = served.reader(True), served.reader(False)
+    assert other is not reader
+    made = []  # compiles after the two readers' (`compile_static`): none
+    static = score.compile_static
+    monkeypatch.setattr(score, "compile_static", lambda *a, **kw: made.append(a) or static(*a, **kw))
+    passes = [read(served.reader(True)) for _ in range(3)]  # a capture on the second, replays on the third
+    assert served.reader(True) is reader and served.reader(False) is other
+    assert made == []
+    alone = read(score.ListReader(model, device, prior=True))
+    for got in passes:
+        assert got.keys() == alone.keys()
+        for k in got:
+            np.testing.assert_array_equal(got[k], alone[k], err_msg=k)
+    batches = score.plan(pack, c, store, cand, bounds, [np.array([0, 1]), np.array([4]), None], formula, False).batches
+    assert reader.batches == 3 * sum(1 for _ in batches)

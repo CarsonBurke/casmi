@@ -310,7 +310,7 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
         blocks = PackedBlocks(pack, saved, prefetch)
         blocks.stats = []
         blocks.pair_chunk = score.PAIR_CHUNK
-        prepared = SimpleNamespace(blocks=blocks, spec_ids=spec_ids, items=[])
+        prepared = SimpleNamespace(blocks=blocks, spec_ids=spec_ids, items=score.block_parts(blocks, device))
         eager = torch.compiler.set_stance("force_eager") if device.type == "cpu" else nullcontext()
         trace_file = out / "inverse.trace.json.gz"
         if trace:

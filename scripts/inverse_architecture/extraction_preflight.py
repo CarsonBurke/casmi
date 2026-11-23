@@ -305,7 +305,6 @@ def main():
             if context is not None:
                 context.close()
             if context is not None:
-                context.buffers.clear()
                 context.model = None
             model._joint_functions.clear()
             del context, model
