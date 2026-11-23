@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -321,10 +322,14 @@ def test_a_store_held_records_bound_and_a_moved_computation_fails_the_canary(com
     canary["records"][next(iter(canary["records"]))] = "0" * 16
     path.write_text(json.dumps(canary))
     try:
-        with pytest.raises(RuntimeError, match="canary"):
-            MolStore(CSRCache(root / "store", None, STORED_GROUPS)).fragments(0)
+        moved = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+        for _ in range(2):  # and stays failed: no read after the first is served
+            with pytest.raises(RuntimeError, match="canary"):
+                moved.fragments(0)
     finally:
         path.write_text(kept)
+    with pytest.raises(ValueError, match="read-only"):  # a held record is every reader's: not to be written
+        store.fragments(3)[0][0] = 1
     assert store.atoms(0).shape[1] == COLUMNS["atom_feat"][1][0]  # graph columns need no computation
 
 
@@ -352,10 +357,48 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     _full_store(root, smiles)
     compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
     compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
-    GraphRecordCache(root, CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)).rows(pl.Series(MORE), workers=1)
+    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    GraphRecordCache(root, graphs).rows(pl.Series(MORE[:2]), workers=1)
+    stale = GraphRecordCache(root, graphs)  # opened compact, appending after the rollback
     compact.rollback(root, tmp_path / "out", log=lambda _: None)
-    assert stored_groups(root) is GROUPS and not (root / "hydrogens.bin").exists()
+    assert stored_groups(root) is GROUPS and (root / "hydrogens.bin").is_dir()
+    with pytest.raises(RuntimeError, match="layout changed"):
+        stale.rows(pl.Series(MORE[2:]), workers=1)
+    GraphRecordCache(root, graphs).rows(pl.Series(MORE[2:]), workers=1)
     want = _full_store(tmp_path / "want", smiles)
-    want.rows(pl.Series(MORE), workers=1)
+    want.rows(pl.Series(MORE[:2]), workers=1)
+    want.rows(pl.Series(MORE[2:]), workers=1)
     for name in [*COLUMNS, *(g for g in GROUPS if g)]:
         assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), name
+
+    compact.verify(root, tmp_path / "again", workers=1, log=lambda _: None)  # a rolled-back store compacts again
+    compact.swap(root, tmp_path / "again", workers=1, log=lambda _: None)
+    assert stored_groups(root) is STORED_GROUPS and (root / "hydrogens.bin").is_file()
+
+
+def test_a_stopped_swap_and_a_stopped_rollback_finish_on_a_rerun(tmp_path):
+    smiles = sorted(GRAPH_SMILES[:8])
+    root, out = tmp_path / "store", tmp_path / "out"
+    _full_store(root, smiles)
+    ref = MolStore(CSRCache(root, None, GROUPS))
+    want = [_record(ref, i) for i in range(len(smiles))]
+    compact.verify(root, out, workers=1, log=lambda _: None)
+    compact.swap(root, out, workers=1, log=lambda _: None)
+    late = COMPUTED[-1]  # as a swap stopped after the layout switched, before its last rename
+    (root / f"{late}.bin").rmdir()
+    os.replace(out / "rollback" / f"{late}.bin", root / f"{late}.bin")
+    store = MolStore(CSRCache(root, None, STORED_GROUPS))  # readable meanwhile
+    assert [_record(store, i) for i in range(len(smiles))] == want
+    assert compact.swap(root, out, workers=1, log=lambda _: None)["finished"]
+    assert (root / f"{late}.bin").is_dir() and (out / "rollback" / f"{late}.bin").is_file()
+
+    hydrogens = (root / "hydrogens.bin").read_bytes()
+    compact.rollback(root, out, log=lambda _: None)  # as a rollback stopped before its last rename (frag_lo's)
+    os.replace(root / "frag_lo.bin", out / "rollback" / "frag_lo.bin")
+    (root / "frag_lo.bin").mkdir()
+    (root / "hydrogens.bin").rmdir()
+    (root / "hydrogens.bin").write_bytes(hydrogens)
+    assert stored_groups(root) is STORED_GROUPS
+    compact.rollback(root, out, log=lambda _: None)
+    store = MolStore(CSRCache(root, None, GROUPS))
+    assert stored_groups(root) is GROUPS and [_record(store, i) for i in range(len(smiles))] == want

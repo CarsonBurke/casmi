@@ -20,6 +20,8 @@ import inspect
 import json
 import math
 import multiprocessing as mp
+import multiprocessing.pool
+import os
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -373,6 +375,14 @@ class GraphRecordCache(CSRCache):
         self.computed = groups is STORED_GROUPS  # records computed when read (`STORED_GROUPS`)
         self.graphs = graphs
 
+    def _append(self, *args, **kwargs) -> None:
+        """`CSRCache._append`, under the lock, refusing a store whose layout moved since this cache was opened (a
+        compaction, `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would
+        leave the new one's columns short."""
+        if stored_groups(self.root) is not (STORED_GROUPS if self.computed else GROUPS):
+            raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
+        super()._append(*args, **kwargs)
+
     def plan(self, smiles: list[str], chunk: int, workers: int, full: bool = False):
         """`CSRCache.plan`: the records of `smiles`, as this store appends them, or every column of them (`full`,
         `featurise`'s)."""
@@ -464,11 +474,31 @@ class MolStore:
         for name, array in arrays.items():
             setattr(self, name, np.asarray(array))
         self._random = False  # whether the kernel was told the reads are random (`read_ahead`)
+        self._checked = not self.computed  # the canary (`check_canary`), on the first record computed
+        self._canary_error: RuntimeError | None = None
+        self._process_state()
+
+    def _process_state(self) -> None:
+        """This process's own held records, lock and pools: a store forked into a child (a loader's worker) gets
+        fresh ones there (`_own`), not its parent's (a lock held by a parent's thread, pools whose handler threads
+        stayed behind)."""
+        self._pid = os.getpid()
         self._held: OrderedDict[int, MolRecord] = OrderedDict()
         self._held_bytes = 0
         self._lock = threading.Lock()
-        self._pool = None  # `records`' worker processes, kept from the first call that uses more than one
-        self._checked = not self.computed  # the canary (`check_canary`), on the first record computed
+        self._pools: dict[int, mp.pool.Pool] = {}  # `records`' worker processes by count, each kept once started
+
+    def _own(self) -> None:
+        if self._pid != os.getpid():
+            self._process_state()
+
+    def close(self) -> None:
+        """Stops `records`' worker processes (otherwise they stop with the interpreter)."""
+        self._own()
+        with self._lock:
+            pools, self._pools = list(self._pools.values()), {}
+        for pool in pools:
+            pool.terminate()
 
     def __getattr__(self, name: str):  # only for names not set: a computed store's fragment and formula columns
         if name in COMPUTED and self.__dict__.get("computed"):
@@ -479,14 +509,15 @@ class MolStore:
     def __len__(self) -> int:
         return len(self.status)
 
-    def __getstate__(self) -> dict:  # a pickled store (a loader worker's) keeps no held records, lock or pool
+    def __getstate__(self) -> dict:  # a pickled store (a loader worker's) keeps no held records, lock or pools
         state = self.__dict__.copy()
-        state.update(_held=OrderedDict(), _held_bytes=0, _lock=None, _pool=None)
+        for name in ("_held", "_held_bytes", "_lock", "_pools", "_pid"):
+            state.pop(name, None)
         return state
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        self._lock = threading.Lock()
+        self._process_state()
 
     def read_ahead(self, mols: np.ndarray) -> None:
         """Starts reading these molecules' records into the page cache (`casmi.cache.read_ahead`): call it
@@ -532,6 +563,7 @@ class MolStore:
     def record(self, i: int) -> MolRecord:
         """Molecule i's whole record: as stored, or computed (`computed_record`; held, `HELD_BYTES`)."""
         i = int(i)
+        self._own()
         if not self.computed:
             a, b, f, u = (slice(off[i], off[i + 1]) for off in (self.atom_off, self.bond_off, self.frag_off, self.formula_off))
             return MolRecord(int(self.status[i]), self.atom_feat[a], self.bonds[b], self.bond_feat[b], self.frag_lo[f],
@@ -543,6 +575,9 @@ class MolStore:
                 self._held.move_to_end(i)
                 return held
         rec = self._compute(i)
+        for x in vars(rec).values():  # shared by every reader of the row, as a map's slice is: not to be written
+            if isinstance(x, np.ndarray):
+                x.flags.writeable = False
         size = _record_bytes(rec)
         with self._lock:
             if i not in self._held:
@@ -557,18 +592,24 @@ class MolStore:
         (`record_digest`): a numba, numpy or BLAS change (formula_mass is a matrix product) that moved a computed
         record fails here, before any reader uses one. Nothing for a store without the file (one built
         compact)."""
-        self._checked = True
-        path = None if self.root is None else self.root / "canary.json"
-        if path is None or not path.is_file():
-            return
-        for row, want in json.loads(path.read_text())["records"].items():
-            got = record_digest(self._compute(int(row)))
-            if got != want:
-                raise RuntimeError(f"{self.root}: row {row}'s computed record is {got}, the store's canary {want}: "
-                                   "the computation moved (numba, numpy or BLAS?); its records are not the stored ones")
+        with _CANARY_LOCK:
+            if self._canary_error is not None:
+                raise self._canary_error
+            if self._checked:
+                return
+            path = None if self.root is None else self.root / "canary.json"
+            if path is not None and path.is_file():
+                for row, want in json.loads(path.read_text())["records"].items():
+                    got = record_digest(self._compute(int(row), checked=True))
+                    if got != want:
+                        self._canary_error = RuntimeError(
+                            f"{self.root}: row {row}'s computed record is {got}, the store's canary {want}: the "
+                            "computation moved (numba, numpy or BLAS?); its records are not the stored ones")
+                        raise self._canary_error
+            self._checked = True
 
-    def _compute(self, i: int) -> MolRecord:
-        if not self._checked:
+    def _compute(self, i: int, checked: bool = False) -> MolRecord:
+        if not (checked or self._checked):
             self.check_canary()
         a = slice(self.atom_off[i], self.atom_off[i + 1])
         b = slice(self.bond_off[i], self.bond_off[i + 1])
@@ -590,16 +631,15 @@ class MolStore:
                 yield _columns([self.record(i) for i in t.tolist()])
             return
         work = [(str(self.root), t) for t in tasks]
-        if workers <= 1 or len(work) <= 1 and self._pool is None:
+        self._own()
+        if workers <= 1 or len(work) <= 1 and workers not in self._pools:
             yield from map(_computed_columns, work)
             return
-        if self._pool is None or self._pool._processes != workers:
-            with self._lock:
-                if self._pool is None or self._pool._processes != workers:
-                    if self._pool is not None:
-                        self._pool.terminate()
-                    self._pool = mp.get_context("forkserver").Pool(workers)
-        yield from self._pool.imap(_computed_columns, work)
+        with self._lock:
+            pool = self._pools.get(workers)
+            if pool is None:
+                pool = self._pools[workers] = mp.get_context("forkserver").Pool(workers)
+        yield from pool.imap(_computed_columns, work)
 
 
 def record_digest(rec: MolRecord) -> str:
@@ -618,6 +658,7 @@ def _record_bytes(rec: MolRecord) -> int:
                                   rec.formulas, rec.formula_mass)) + 512
 
 
+_CANARY_LOCK = threading.RLock()  # one canary check at a time in a process: a reader waits for its verdict
 _STORES: dict[str, MolStore] = {}  # per worker: the computed stores it reads, by root
 
 

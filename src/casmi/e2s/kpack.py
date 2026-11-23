@@ -347,6 +347,7 @@ def gather_into(store: MolStore, rows: np.ndarray, out: dict[str, np.ndarray], o
     codes. `offs`: `layout_of(store, rows)`, which a caller holding it passes to spare recomputing. Computed in the
     calling process (about 0.3 ms a record for a computed store, `MolStore.record`), so it is safe from any number
     of threads or processes; a caller's workers are its parallelism."""
+    _refuse_compact_source(store)
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     if offs is not None and any(not np.array_equal(offs[g], o) for g, o in lay.offs.items()):
@@ -533,6 +534,14 @@ def _refuse_compact(path: Path) -> None:
         raise ValueError(f"{path} is a compact store: append to, or permute, the full store it was compacted from")
 
 
+def _refuse_compact_source(store: MolStore) -> None:
+    """Raises for a compact packed store (`compact_store`) as a source of full records (`append_store`,
+    `gather_into`): its columns are another layout's. Before anything is written."""
+    if getattr(store, "part", None) is not None:
+        raise ValueError(f"{store.path} is a compact store: append from, or gather from, the full store it was "
+                         "compacted from")
+
+
 def roll_back(out: Path) -> int:
     """Returns the packed store at `out` to the rows its status holds (`append_store` grows status last: the
     commit point), cutting every column and offset array an append that died part way grew past them; returns
@@ -604,6 +613,7 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     of the rows it had. `log`: given the tallies (records, bytes, seconds)."""
     t0 = time.monotonic()
     _refuse_compact(out)
+    _refuse_compact_source(store)
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     made = [0]

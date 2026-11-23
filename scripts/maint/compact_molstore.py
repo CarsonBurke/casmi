@@ -22,12 +22,19 @@ A reader that mapped the old files keeps its view (the files live on, moved). Mo
 the old columns' space comes back when `DIR/rollback/` is deleted.
 
 rollback: under the lock, appends the computed records of rows committed since the swap to the moved files, moves
-them back, removes the directories and `hydrogens.bin` and `canary.json`: the store as `GROUPS` holds it.
+them back (`frag_lo.bin` last, which switches the layout back), removes `canary.json` and leaves a directory at
+`hydrogens.bin` (so a process that opened the compact store fails to append to it): the store as `GROUPS` holds it.
+Its records are computed, so run it with the numpy and numba of the swap (`DIR/rollback/compacted.json`).
+
+swap and rollback are reruns of themselves: one stopped part way (a crash, a kill) finishes on a second run. Each
+step leaves the store readable: the layout switches with one rename (`frag_lo.bin`), and the columns of the other
+layout are whole on either side of it.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
 import mmap
 import os
@@ -39,7 +46,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.cache import CSRCache, _fsync_dir, _imap_tasks, locked
+from casmi.cache import CSRCache, _fsync_dir, _imap_tasks, locked, write_durable
 from casmi.molstore import (
     COLUMNS,
     COMPUTED,
@@ -60,6 +67,8 @@ def _hydrogens(root: Path, path: Path, rows: tuple[int, int]) -> None:
     """Appends the hydrogens column of rows [rows[0], rows[1]) to `path` (which holds the rows before them)."""
     cols = CSRCache(root, None, GROUPS).columns()
     a0, a1 = int(cols["atom_off"][rows[0]]), int(cols["atom_off"][rows[1]])
+    if a0 and (not path.is_file() or path.stat().st_size < a0):
+        raise SystemExit(f"{path} holds fewer than the {a0} atoms of the rows before row {rows[0]}: verify again")
     with open(path, "r+b" if path.exists() else "wb") as f:
         f.truncate(a0)
         f.seek(a0)
@@ -81,7 +90,8 @@ def _verify(task: tuple[str, str, int, int]) -> dict:
     key = (root, hpath)
     if key not in _OPEN or len(_OPEN[key][0]["status"]) < r1:
         cols = CSRCache(Path(root), None, GROUPS).columns()
-        hyd = np.memmap(hpath, np.int8, "r", shape=(int(cols["atom_off"][-1]),))
+        hyd = np.memmap(hpath, np.int8, "r", shape=(os.path.getsize(hpath),))
+        assert len(hyd) >= int(cols["atom_off"][r1]), f"{hpath} is shorter than the rows it is to verify"
         fds = {name: os.open(Path(root) / f"{name}.bin", os.O_RDONLY) for name in COLUMNS}
         _OPEN[key] = (cols, hyd, fds)
     cols, hyd, fds = _OPEN[key]
@@ -145,6 +155,7 @@ def verify(root: Path, out: Path, workers: int, log=print) -> dict:
     """`verify` above: the rows committed now. Returns the tallies (also `out/verify.json`)."""
     assert stored_groups(root) is GROUPS, f"{root} is compact already"
     out.mkdir(parents=True, exist_ok=True)
+    (out / "verify.json").unlink(missing_ok=True)  # a swap only ever follows a verify that finished
     n = len(CSRCache(root, None, GROUPS))
     hpath = root / "hydrogens.bin.partial"
     t0 = time.monotonic()
@@ -153,9 +164,32 @@ def verify(root: Path, out: Path, workers: int, log=print) -> dict:
     tally, bad = verify_rows(root, hpath, 0, n, workers, log)
     _write_exceptions(out, bad)
     tally |= {"store": str(root), "generation": CSRCache(root, None, GROUPS).generation(),
-              "total_seconds": round(time.monotonic() - t0, 1)}
-    (out / "verify.json").write_text(json.dumps(tally, indent=1) + "\n")
+              "hydrogens_bytes": hpath.stat().st_size, "total_seconds": round(time.monotonic() - t0, 1)}
+    write_durable(json.dumps(tally, indent=1) + "\n", out / "verify.json")
     return tally
+
+
+def _versions() -> dict:
+    """What computes the records (`molstore.computed_record`): the canary is checked against it."""
+    return {m: importlib.metadata.version(m) for m in ("numpy", "numba")}
+
+
+def _tombstone(path: Path) -> None:
+    """A directory at `path`, where code from before a layout change would open or append to a column file."""
+    path.mkdir(exist_ok=True)
+
+
+def _finish_swap(root: Path, rollback: Path) -> None:
+    """The renames of `swap`, from wherever a stopped one left them: each moved column has a directory in its place."""
+    for name in ["frag_lo", *(c for c in COMPUTED if c != "frag_lo")]:  # frag_lo first: the layout switches with it
+        if (root / f"{name}.bin").is_file():
+            assert not (rollback / f"{name}.bin").exists(), f"{name}.bin is on both sides"
+            os.replace(root / f"{name}.bin", rollback / f"{name}.bin")
+        _tombstone(root / f"{name}.bin")
+    _fsync_dir(root)
+    _fsync_dir(rollback)
+    assert stored_groups(root) is STORED_GROUPS
+    MolStore(CSRCache(root, None, STORED_GROUPS)).check_canary()
 
 
 def swap(root: Path, out: Path, workers: int, log=print) -> dict:
@@ -165,12 +199,21 @@ def swap(root: Path, out: Path, workers: int, log=print) -> dict:
         raise SystemExit(f"{done['exceptions']} rows differ (exceptions.parquet): not swapped")
     rollback = out / "rollback"
     with locked(root / "lock"):
+        if (rollback / "compacted.json").is_file() and (root / "hydrogens.bin").is_file():  # a stopped swap: finish it
+            meta = json.loads((rollback / "compacted.json").read_text())
+            _finish_swap(root, rollback)
+            log({"finished": "a stopped swap", "rows_at_swap": meta["rows_at_swap"]})
+            tally = {"rows_at_swap": meta["rows_at_swap"], "finished": True}
+            write_durable(json.dumps(tally, indent=1) + "\n", out / "swap.json")
+            return tally
         assert stored_groups(root) is GROUPS, f"{root} is compact already"
         cache = CSRCache(root, None, GROUPS)
         if cache.generation() != done["generation"]:
             raise SystemExit("the store's generation moved since verify: its rows are not the verified ones")
         n0, n = done["rows"][1], len(cache)
         hpath = root / "hydrogens.bin.partial"
+        if not hpath.is_file() or hpath.stat().st_size != done["hydrogens_bytes"]:
+            raise SystemExit(f"{hpath} is not the file verify wrote: verify again")
         _hydrogens(root, hpath, (n0, n))
         tally, bad = verify_rows(root, hpath, n0, n, workers, log)
         if bad:
@@ -183,22 +226,17 @@ def swap(root: Path, out: Path, workers: int, log=print) -> dict:
         widest = usable[np.argsort(np.diff(store.frag_off)[usable])[-4:]]
         rows = sorted(set(picks.tolist()) | set(widest.tolist()) | set(np.flatnonzero(status == 1)[:4].tolist()))
         canary = {"records": {str(r): record_digest(store.record(r)) for r in rows}, "rows_at_swap": n}
-        (root / "canary.json").write_text(json.dumps(canary, indent=1) + "\n")
+        write_durable(json.dumps(canary, indent=1) + "\n", root / "canary.json")
         rollback.mkdir(parents=True, exist_ok=False)
-        (rollback / "compacted.json").write_text(json.dumps({"store": str(root), "rows_at_swap": n,
-                                                             "generation": cache.generation()}) + "\n")
-        _fsync_dir(rollback)
-        os.replace(hpath, root / "hydrogens.bin")
-        for name in ["frag_lo", *(c for c in COMPUTED if c != "frag_lo")]:  # frag_lo first: the layout switches with it
-            os.replace(root / f"{name}.bin", rollback / f"{name}.bin")
-            (root / f"{name}.bin").mkdir()
-        _fsync_dir(root)
-        _fsync_dir(rollback)
-        assert stored_groups(root) is STORED_GROUPS
-        after = MolStore(CSRCache(root, None, STORED_GROUPS))
-        after.check_canary()
+        write_durable(json.dumps({"store": str(root), "rows_at_swap": n, "generation": cache.generation(),
+                                  "versions": _versions()}) + "\n", rollback / "compacted.json")
+        _fsync_dir(rollback.parent)
+        if (root / "hydrogens.bin").is_dir():  # a rolled-back store's tombstone
+            (root / "hydrogens.bin").rmdir()
+        os.replace(hpath, root / "hydrogens.bin")  # unread until frag_lo.bin moves
+        _finish_swap(root, rollback)
     tally |= {"rows_at_swap": n, "canary_rows": len(rows)}
-    (out / "swap.json").write_text(json.dumps(tally, indent=1) + "\n")
+    write_durable(json.dumps(tally, indent=1) + "\n", out / "swap.json")
     return tally
 
 
@@ -206,14 +244,23 @@ def rollback(root: Path, out: Path, log=print) -> dict:
     """`rollback` above."""
     moved = out / "rollback"
     meta = json.loads((moved / "compacted.json").read_text())
+    if meta.get("versions", _versions()) != _versions():
+        raise SystemExit(f"the swap computed records with {meta['versions']}, this is {_versions()}: roll back with those")
     with locked(root / "lock"):
-        assert stored_groups(root) is STORED_GROUPS, f"{root} holds its full records"
-        cache = CSRCache(root, None, STORED_GROUPS)
-        store, n0, n = MolStore(cache), meta["rows_at_swap"], len(cache)
+        if stored_groups(root) is GROUPS:  # a stopped rollback, past its layout switch: finish it
+            assert not any((moved / f"{c}.bin").exists() for c in COMPUTED), f"{moved} still holds columns"
+            n = n0 = len(CSRCache(root, None, GROUPS))
+        else:
+            cache = CSRCache(root, None, STORED_GROUPS)
+            store, n0, n = MolStore(cache), meta["rows_at_swap"], len(cache)
         group_of = {name: g for g, names in GROUPS.items() for name in names}
-        if n > n0:  # the rows appended since, computed, onto the moved files
+
+        def where(name: str) -> Path:  # a stopped rollback may have moved some back
+            return root / f"{name}.bin" if (root / f"{name}.bin").is_file() else moved / f"{name}.bin"
+
+        if n > n0:  # the rows appended since the swap, computed, onto the moved files
             with ExitStack() as stack:
-                files = {name: stack.enter_context(open(moved / f"{name}.bin", "r+b")) for name in COMPUTED}
+                files = {name: stack.enter_context(open(where(name), "r+b")) for name in COMPUTED}
                 for name, f in files.items():
                     dtype, shape = COLUMNS[name]
                     width = np.dtype(dtype).itemsize * int(np.prod(shape, dtype=np.int64))
@@ -225,10 +272,16 @@ def rollback(root: Path, out: Path, log=print) -> dict:
                 for f in files.values():
                     f.flush()
                     os.fsync(f.fileno())
-        for name in COMPUTED:
-            (root / f"{name}.bin").rmdir()
-            os.replace(moved / f"{name}.bin", root / f"{name}.bin")
-        (root / "hydrogens.bin").unlink()
+        for name in [*(c for c in COMPUTED if c != "frag_lo"), "frag_lo"]:  # frag_lo last: the layout switches with it
+            if (moved / f"{name}.bin").is_file():
+                if (root / f"{name}.bin").is_dir():
+                    (root / f"{name}.bin").rmdir()
+                os.replace(moved / f"{name}.bin", root / f"{name}.bin")
+        _fsync_dir(root)
+        assert stored_groups(root) is GROUPS
+        if (root / "hydrogens.bin").is_file():
+            (root / "hydrogens.bin").unlink()
+        _tombstone(root / "hydrogens.bin")  # a process holding the compact layout fails to append, not corrupts
         (root / "canary.json").unlink(missing_ok=True)
         _fsync_dir(root)
     log({"rolled_back": str(root), "rows": n, "recomputed": n - n0})
