@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -530,7 +531,8 @@ class Arm:
     constrain: str | None = None  # "prior_additive" or "routes_additive" (`constraints`)
     fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
     device: str = "cpu"  # "cuda": LightGBM's CUDA learner (`CUDA_WHEEL`); its arms are named g-* (`ARMS`)
-    # "gbdt" (LightGBM, `rounds` boosting rounds) or "set" (`setrank`: the listwise set transformer on the GPU, `net`
+    # "gbdt" (LightGBM, `rounds` boosting rounds), "xgb" (XGBoost's GPU hist as LightGBM's twin, `casmi.xgbrank`,
+    # `rounds` rounds; its arms are named x-*) or "set" (`setrank`: the listwise set transformer on the GPU, `net`
     # overriding `setrank.Net`'s fields; its ladder is in epochs; its arms are named n-*)
     learner: str = "gbdt"
     net: dict = field(default_factory=dict)
@@ -721,6 +723,14 @@ ARMS |= {"_g-m1-perfold": replace(ARMS["g-m1"], rounds=300)}
 ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
          "e-unw": Arm(folds="family", pools=E180, wscale="ones")}
 
+# XGBoost twins (TARGETS.md, the ranker's make-fast item: boosting is ~80% of a CPU fit): every e180-setup arm without
+# constraints, named x-* for e-*, on XGBoost's GPU hist with the LightGBM recipe mapped onto it (`casmi.xgbrank`: the
+# same objective and leaf values; no row-count leaf bound, other bins and subsampling draws). Deterministic run to run
+# (diag/makefast/gpu_price.json), so unlike g-* a single fit reads against its e-* twin; parity is read before any x-*
+# arm stands in for its twin (docs/experiments/2026-11-23_ranker_x-m1-mk.md).
+ARMS |= {"x" + k[1:]: replace(v, learner="xgb") for k, v in list(ARMS.items())
+         if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"}
+
 # The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
 # against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
 # (layers 0: each row scored alone, by the same encoder, loss and schedule), which isolates what list context adds.
@@ -832,6 +842,15 @@ CUDA_ROUND_S, CUDA_FOLD_S, E180_ROWS, HOST_S = 0.027, 6.0, 1.5, 120.0
 # fold's fixed cost (encoding, compile, scoring). Predicted before the first fit; replace with the measured ones.
 SET_EPOCH_S, SET_FOLD_S = 1.5, 40.0
 
+# The XGBoost learner's costs (diag/makefast/gpu_price.json, e-m1:mk fold 0: 1.11M rows with e180 and copies, 184
+# features): seconds per round on the GPU, and a fold's fixed cost (its rows gathered on the card, the quantile sketch,
+# the model saved, its held-out rows scored at every rung; predicted, not yet measured).
+XGB_ROUND_S, XGB_FOLD_S = 0.011, 8.0
+# The packages an x-* job runs with beside the lab's LightGBM build (queue.sh, from `lab.py plan`): XGBoost, and CuPy,
+# the array type XGBoost takes device data in (the rows are gathered on the card by torch and handed over without a
+# copy).
+XGB_WITH = ("xgboost==3.4.1", "cupy-cuda13x==14.2.0")
+
 
 def predicted_wall(arm: Arm) -> float:
     """A GPU fit's predicted wall seconds (its mlq --time-limit is twice this); a CPU fit's is not queued on mlq."""
@@ -840,6 +859,8 @@ def predicted_wall(arm: Arm) -> float:
         net = replace(setrank.Net(), **arm.net)
         return HOST_S + FOLDS * (SET_FOLD_S + net.epochs * SET_EPOCH_S)
     rows = E180_ROWS if "e180" in arm.pools else 1.0
+    if arm.learner == "xgb":  # measured on the e180 setup's rows
+        return HOST_S + FOLDS * (XGB_FOLD_S + arm.rounds * XGB_ROUND_S * rows / E180_ROWS)
     return HOST_S + FOLDS * (CUDA_FOLD_S + arm.rounds * CUDA_ROUND_S * rows)
 
 
@@ -934,7 +955,7 @@ def fit(name: str) -> None:
     with usage.Scope(whole=True) as scope:
         t = training(arm)
         ladder = t.ladder()
-        oof, learner = (fit_set if arm.learner == "set" else fit_gbdt)(name, t, out, ladder, t0)
+        oof, learner = {"set": fit_set, "xgb": fit_xgb}.get(arm.learner, fit_gbdt)(name, t, out, ladder, t0)
     np.save(out / "oof.npy", oof)
     q, fold_q, trained_q, weight_q = t.q, t.fold_q, t.trained_q, t.weight_q
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
@@ -952,7 +973,7 @@ def fit(name: str) -> None:
 def bin_sets(name: str) -> None:
     """A LightGBM arm's binned sets, built on the CPU (under cpujob) ahead of its GPU fit."""
     arm = arm_of(name)
-    assert arm.learner != "set", f"{name}: the set ranker reads no binned sets"
+    assert arm.learner == "gbdt", f"{name}: only LightGBM arms read binned sets"
     with usage.Scope(whole=True) as scope:
         fit_gbdt(name, training(arm), LAB / "arms" / name, [], time.time(), bin_only=True)
     print(json.dumps({"arm": name, "binned": True, "usage": scope.report()}, default=str), flush=True)
@@ -1074,6 +1095,169 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
     print(f"{name}: OOF ladder scored in {time.time() - ts:.1f}s ({'gpu' if forests else 'cpu'})", flush=True)
     return oof, {"lightgbm": {"version": lgb.__version__, "build": lightgbm_build(), "device": arm.device},
                  "oof_s": time.time() - ts}
+
+
+class DeviceMemoryPeak:
+    """This process's peak device memory as the driver counts it (nvidia-smi's per-process used memory: allocations,
+    allocator pools and the CUDA context), sampled every `every` seconds on a thread while the block runs."""
+
+    def __init__(self, every: float = 0.25):
+        import threading
+
+        self.every, self.peak_mib, self._stop = every, 0, threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _sample(self) -> int:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True).stdout
+        pid = str(os.getpid())
+        return sum(int(m) for p_, m in (line.split(", ") for line in out.splitlines() if ", " in line) if p_ == pid)
+
+    def _run(self):
+        while not self._stop.is_set():
+            self.peak_mib = max(self.peak_mib, self._sample())
+            self._stop.wait(self.every)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join()
+        self.peak_mib = max(self.peak_mib, self._sample())
+
+
+def fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
+            device: str = "cuda") -> tuple[np.ndarray, dict]:
+    """`_fit_xgb`, with this process's device memory peak (nvidia-smi's count) logged on the GPU."""
+    if device != "cuda":
+        return _fit_xgb(name, t, out, ladder, t0, device)
+    with DeviceMemoryPeak() as peak:
+        oof, learner = _fit_xgb(name, t, out, ladder, t0, device)
+    learner["xgb"]["vram_peak_mib"] = peak.peak_mib
+    print(f"{name}: device memory peak {peak.peak_mib} MiB", flush=True)
+    return oof, learner
+
+
+def _fit_xgb(name: str, t: Training, out: Path, ladder: list[int], t0: float,
+            device: str = "cuda") -> tuple[np.ndarray, dict]:
+    """XGBoost models per fold (`casmi.xgbrank`: the arm's LightGBM recipe mapped onto XGBoost's hist learner), saved
+    as fold<f>.ubj, and their out-of-fold scores at every rung of `ladder`, in fit_gbdt's format. The same rows,
+    copies, labels, per-query weights, feature view and folds as fit_gbdt; the categorical features as XGBoost
+    categoricals. Folds train one after another on `device`: every trained row of the arm's view is put on the card
+    once, and each fold's rows are gathered there into its quantile sketch (one per fold, as LightGBM bins each fold
+    from its own rows). Each fold's held-out rows are scored by the saved model, reloaded, at every rung."""
+    import xgboost as xgb
+
+    from casmi import xgbrank
+
+    arm, names = t.arm, t.names
+    if arm.objective != "lambdarank" or arm.constrain is not None:
+        raise ValueError(f"{name}: the XGBoost twin covers LightGBM's lambdarank without constraints")
+    lgb_params = {**rank.PARAMS, "seed": 0, **arm.params}
+    view = functools.partial(feature_view, names=names, view=arm.features)
+    view_names = view(np.zeros((1, len(names)), np.float32))[1]
+    types = xgbrank.feature_types(view_names, rank.CATEGORICAL)
+    qid_t, aug_index = t.qid_t, t.aug_index
+    if device == "cuda":
+        import cupy
+        import torch
+
+        dev = torch.device("cuda")
+
+        def put(blocks, n: int):  # `n` rows of host blocks into one preallocated device matrix
+            a, s = None, 0
+            for b in blocks:
+                if a is None:
+                    a = torch.empty((n, b.shape[1]), dtype=torch.float32, device=dev)
+                a[s:s + len(b)].copy_(torch.from_numpy(b))
+                s += len(b)
+            assert s == n
+            return a
+
+        def take(a, pos):
+            return a.index_select(0, torch.from_numpy(pos).to(dev))
+
+        feed = cupy.asarray  # the array type XGBoost reads device data in; shares the tensor's memory
+
+        def free():
+            cupy.get_default_memory_pool().free_all_blocks()  # XGBoost's predictions are returned in CuPy's pool
+            torch.cuda.empty_cache()
+    else:
+        def put(blocks, n: int):
+            a = np.concatenate(list(blocks))
+            assert len(a) == n
+            return a
+
+        def take(a, pos):
+            return a[pos]
+
+        def feed(a):
+            return a
+
+        def free():
+            pass
+
+    def rows(x, idx: np.ndarray):  # the arm's view of rows `idx` of a (memory-mapped) matrix, in chunks
+        for s in range(0, len(idx), 1 << 17):
+            yield np.ascontiguousarray(view(np.asarray(x[idx[s:s + (1 << 17)]]))[0])
+
+    # Every row any fold trains on, resident once: the trained queries' rows, then their kept copies.
+    used_t, used_a = np.flatnonzero(t.keep_t), np.flatnonzero(t.aug_keep)
+    ts = time.time()
+    resident = put(itertools.chain(rows(t.x_train(), used_t), rows(t.x_aug(), used_a)), len(used_t) + len(used_a))
+    free()
+    log: dict = {"xgboost": xgb.__version__, "device": device, "resident_s": time.time() - ts, "folds": []}
+    X_full = t.x_full()
+    qid_f = t.rows_full["qid"].to_numpy()
+    fold_f = t.fold_q[qid_f]
+    oof = np.full((len(ladder), len(qid_f)), np.nan, np.float32)
+    for f in range(FOLDS):
+        tf = time.time()
+        tr, ag = t.fold_rows(f)
+        qids = np.concatenate([qid_t[tr], qid_t[aug_index[ag]] + rank.NON_NP_QID])
+        label = np.concatenate([t.label_t[tr], t.label_t[aug_index[ag]]])
+        weight = np.concatenate([t.weight_orig_q[qid_t[tr]], t.weight_copy_q[qid_t[aug_index[ag]]]])
+        group_w = xgbrank.group_weights(qids, weight)
+        params, notes = xgbrank.params_from_lightgbm(lgb_params, group_w, qids=qids, label=label, device=device,
+                                                     threads=THREADS)
+        pos = np.concatenate([np.searchsorted(used_t, tr), len(used_t) + np.searchsorted(used_a, ag)])
+        x = take(resident, pos)
+        dtrain = xgb.QuantileDMatrix(feed(x), label=label, qid=qids, weight=group_w, feature_names=view_names,
+                                     feature_types=types, enable_categorical=True, max_bin=params["max_bin"],
+                                     missing=np.nan, nthread=THREADS)
+        del x
+        free()  # the gathered rows, before boosting allocates
+        build_s = time.time() - tf
+        booster = xgb.train(params, dtrain, num_boost_round=arm.rounds)
+        booster.save_model(str(out / f"fold{f}.ubj"))
+        del booster, dtrain
+        free()
+        train_s = time.time() - tf - build_s
+        print(f"{name}: fold {f} trained ({time.time() - t0:.0f}s: sketch {build_s:.1f}s, boost {train_s:.1f}s)",
+              flush=True)
+        # The held-out rows scored by the model as saved
+        booster = xgb.Booster(model_file=str(out / f"fold{f}.ubj"))
+        booster.set_param({"device": device, "nthread": THREADS})
+        held = np.flatnonzero(fold_f == f)
+        for s in range(0, len(held), 1 << 18):
+            part = held[s:s + (1 << 18)]
+            xh = put(rows(X_full, part), len(part))
+            oof[:, part] = xgbrank.predict_ladder(booster, feed(xh), ladder)
+            del xh
+        del booster
+        free()
+        log["folds"].append({"rows": len(label), "groups": len(group_w), "build_s": build_s, "train_s": train_s,
+                             "wall_s": time.time() - tf, **notes} | ({} if f else {"params": params}))
+    del resident
+    free()
+    assert not np.isnan(oof).any(), "every shortlist row is scored by its held-out fold"
+    if device == "cuda":
+        import torch
+        log["torch_peak_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30  # torch's share (resident rows, gathers)
+    print(f"{name}: folds trained and scored in {time.time() - t0:.0f}s", flush=True)
+    return oof, {"xgb": log}
 
 
 def fit_set(name: str, t: Training, out: Path, ladder: list[int], t0: float) -> tuple[np.ndarray, dict]:
@@ -1373,19 +1557,20 @@ def cuda_rerun() -> dict[str, dict[str, float]]:
     return out | {m: {"+2q": abs(v[f"vs {ref}+2q"][spec + "+2q"][0])} for m, v in r["mixes"].items()}
 
 
-GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600"}  # the incumbent recipe with e180 in training, per learner:
+GUARD_REFS = {"cpu": "e-inc@600", "cuda": "g-inc@600", "xgb": "x-inc@600"}  # the incumbent recipe with e180 in training, per learner:
 # the guard gates against it (lead, 2654bacc)
 TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported as a transfer diagnostic, not a gate
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
 
 
 def gate_of(spec: str) -> str:
-    """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: LightGBM arms the incumbent on their own
-    learner ("cpu" or "cuda"), set-ranker arms the CPU incumbent (e-inc: the recipe they must beat); a bag mixing them
-    is refused. omni-full's S2o-nbL is a CPU fit."""
+    """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: GBDT arms the incumbent on their own learner
+    ("cpu" or "cuda" for LightGBM, "xgb" for XGBoost), set-ranker arms the CPU incumbent (e-inc: the recipe they must
+    beat); a bag mixing them is refused. omni-full's S2o-nbL is a CPU fit."""
     if spec == "S2o-nbL":
         return "cpu"
-    found = {"cpu" if arm_of(a).learner == "set" else arm_of(a).device for a in spec.partition("@")[0].split("&")}
+    kind = {"set": lambda a: "cpu", "xgb": lambda a: "xgb", "gbdt": lambda a: a.device}
+    found = {kind[arm_of(a).learner](arm_of(a)) for a in spec.partition("@")[0].split("&")}
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
     return found.pop()
@@ -1546,10 +1731,11 @@ def main() -> None:
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
-    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh: mlq --time-limit)
+    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s> <packages|->" (queue.sh)
         for name in args.arms:
             arm = arm_of(name)
-            print("cuda" if arm.learner == "set" else arm.device, round(predicted_wall(arm)))
+            print("cuda" if arm.learner != "gbdt" else arm.device, round(predicted_wall(arm)),
+                  ",".join(XGB_WITH) if arm.learner == "xgb" else "-")
     elif args.stage == "curve":
         c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):
