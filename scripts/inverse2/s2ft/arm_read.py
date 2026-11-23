@@ -72,19 +72,22 @@ class Scorer:
         import casmi.inverse.score as score
 
         torch = self.torch
+        from dataclasses import asdict
+
+        from casmi.inverse.model import InverseConfig
+        from casmi.inverse.train import RECIPE_FIELDS
+
         state = torch.load(path, map_location="cpu", weights_only=False)
+        # architecture only: older checkpoints omit newer fields, which their defaults fill
+        shape = lambda c: ({k: v for k, v in asdict(InverseConfig(**c["model"])).items()  # noqa: E731
+                            if k not in RECIPE_FIELDS}, c["max_peaks"])
+        if self.model is not None and shape(state["config"]) != shape(self.cfg):
+            # another architecture (a physics-conditioned model after a domain one): a model of its own, compiled anew
+            self.model = self.cfg = None
+            torch.cuda.empty_cache()
         if self.model is None:
             self.model, self.cfg = score.load_inverse(path, self.device, "unknown")
         else:
-            from dataclasses import asdict
-
-            from casmi.inverse.model import InverseConfig
-            from casmi.inverse.train import RECIPE_FIELDS
-
-            # architecture only: older checkpoints omit newer fields, which their defaults fill
-            shape = lambda m: {k: v for k, v in asdict(InverseConfig(**m)).items() if k not in RECIPE_FIELDS}  # noqa: E731
-            assert shape(state["config"]["model"]) == shape(self.cfg["model"]) \
-                and state["config"]["max_peaks"] == self.cfg["max_peaks"], f"{path}: another model shape than the scorer's"
             self.model.load_state_dict(state["model"])
             self._condition(self.model)
         info = {"path": str(path), "step": state.get("step"), "weights": state.get("weights", "raw")}

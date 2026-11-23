@@ -27,8 +27,9 @@ RUNS = Path("/home/marvin/Documents/repositories/casmi/runs/inverse")
 # best.pt: each run's selected weights (S1-A selected EMA-only at epochs 5 and 7, S1-P over raw and EMA at every
 # epoch, so the selected pair is not like for like); -final: the EMA at the last step, the same procedure for both
 # (the registered second verdict: no arm ships if the two verdicts differ)
-CHECKPOINTS = {"f844": F844, "s1-a": RUNS / "inverse2-s1-a/best.pt", "s1-p": RUNS / "inverse2-s1-p/best.pt",
-               "s1-a-final": RUNS / "inverse2-s1-a/ema-step6685.pt", "s1-p-final": RUNS / "inverse2-s1-p/ema-step6685.pt"}
+# (ordered so the scorer builds one model per architecture: the domain-conditioned three, then the physics two)
+CHECKPOINTS = {"f844": F844, "s1-a": RUNS / "inverse2-s1-a/best.pt", "s1-a-final": RUNS / "inverse2-s1-a/ema-step6685.pt",
+               "s1-p": RUNS / "inverse2-s1-p/best.pt", "s1-p-final": RUNS / "inverse2-s1-p/ema-step6685.pt"}
 # bench's own f844f216 e180 scores through this read's labels and per-query RR (red-team, CPU): .7944
 BENCH_E517, E517_TOL = 0.7944, 0.005
 BANDS = ((0, 16, "<16"), (16, 26, "16-25"), (26, 10_000, ">25"))
@@ -47,6 +48,19 @@ def parity(lab: pl.DataFrame, f844: pl.DataFrame) -> dict:
     j = ours.join(theirs.select("qid", pl.col("joint_mean_own").alias("bench")), on="qid", validate="1:1")
     return {"ours": round(float(j["joint_mean_own"].mean()), 4), "bench": round(float(j["bench"].mean()), 4),
             "queries_differing": int((j["joint_mean_own"] - j["bench"]).abs().gt(1e-9).sum())}
+
+
+def gate(out: Path) -> None:
+    """f844f216 under this read must reproduce bench's: np113 (S2-ft's parity) and e517 (.7944)."""
+    lab = arm_read.labels(SCOPES)
+    f844 = pl.read_parquet(out / "f844.parquet")
+    p = parity(lab, f844)
+    print(json.dumps({"parity": p}), flush=True)
+    assert abs(p["ours"] - p["bench"]) <= PARITY and p["queries_differing"] <= PARITY_QUERIES, p
+    e = arm_read.per_query(lab, f844).filter(pl.col("scope") == "e517")
+    e517 = round(float(e["joint_mean_own"].mean()), 4)
+    print(json.dumps({"parity_e517": {"ours": e517, "bench": BENCH_E517}}), flush=True)
+    assert abs(e517 - BENCH_E517) <= E517_TOL, f"our e517 read of f844f216 is not bench's: {e517}"
 
 
 def read(out: Path, names: list[str]) -> dict:
@@ -94,16 +108,9 @@ if __name__ == "__main__":
     for name, path in picks.items():
         # best.pt holds the weights its run's selection kept (raw or EMA), so it is scored as stored
         print(json.dumps({"scored": name, **scorer.score(Path(path), False, out / f"{name}.parquet")}), flush=True)
+        if name == "f844":
+            gate(out)  # before any other checkpoint is scored
     names = list(picks)
-    if "f844" in names:
-        p = parity(arm_read.labels(SCOPES), pl.read_parquet(out / "f844.parquet"))
-        print(json.dumps({"parity": p}), flush=True)
-        assert abs(p["ours"] - p["bench"]) <= PARITY and p["queries_differing"] <= PARITY_QUERIES, p
-        lab = arm_read.labels(SCOPES)
-        e = arm_read.per_query(lab, pl.read_parquet(out / "f844.parquet")).filter(pl.col("scope") == "e517")
-        e517 = round(float(e["joint_mean_own"].mean()), 4)
-        print(json.dumps({"parity_e517": {"ours": e517, "bench": BENCH_E517}}), flush=True)
-        assert abs(e517 - BENCH_E517) <= E517_TOL, f"our e517 read of f844f216 is not bench's: {e517}"
     report = read(out, names)
     (out / "read.tmp").write_text(json.dumps(report, indent=1))
     (out / "read.tmp").replace(out / "read.json")
