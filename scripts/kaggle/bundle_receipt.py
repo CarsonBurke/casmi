@@ -111,7 +111,9 @@ def check(metadata: Path, kernel_file: Path) -> str:
                             f"{', '.join(diff + (['kernel'] if r['kernel'] != sha256(kernel_file) else [])) or 'nothing'}")
         raise SystemExit(f"bundle_receipt: no passing local e2e for bundle {ident[:16]} "
                          f"({', '.join(sorted(datasets))} as uploaded, and this kernel). Run local_e2e.sh on it first."
-                         + ("\nreceipts over the same datasets:\n" + "\n".join(near) if near else ""))
+                         + ("\nreceipts over the same datasets:\n" + "\n".join(near) if near else "")
+                         + "\nA dataset version uploaded minutes ago can still download as its previous version after "
+                           "`kaggle datasets status` says ready (C's overlay, 2026-11-22): retry before restaging.")
     r = json.loads(receipt.read_text())
     print(f"bundle_receipt: bundle {ident[:16]} passed its local e2e at {r['passed']} ({r['scratch']})", flush=True)
     return ident

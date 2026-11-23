@@ -690,3 +690,18 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   delta mostly reads the board's catalogue-member share among the truths stage 2 decides.
   - Near 0 or positive: the board's truths are mostly non-members.
   - Near −.06: the board's member share is like dev's.
+
+### 2026-11-22 · probe C pushed (casmi-arm-omni-npft2 v1); v7-nopop shipped
+
+- **C's e2e (23344):** passed, receipt ee5642bd: 16/16 answered, and omni read `ema_1500.pt` from the npft overlay.
+  Against v7's e2e, all 16 submissions differ and 2 top-1s differ. The local T4 qualification fails as expected
+  (this host has no SM75).
+- **Upload:** a new version of `casmi-overlay-s2o-nbl-mk-em1-npft`, the restaged copy (release manifest d27f86c9).
+- **The guard's first check refused C.** Kaggle said the version was ready but still served the previous manifest.
+  A minute later the download matched, and the check passed. The guard failed closed, as designed. Its message now
+  says to retry before restaging.
+- **Pushed** with `push_arm.sh omni-npft2`, a new slug because v1's kernel was deleted. The kernel file is the
+  receipt's, b63cce30. Prediction on record: C − v7 +.006 [−.002, +.012].
+- **v7-nopop ship (23370):** `lab.py ship e-m1-nopop-r300:mk@300 data/models/ranker_s2o_nbl_mk_em1nopop_r300
+  --release`: 156 features, OOF parity 0.0. Next: stage the overlay from v7's tree, then e2e and rank parity and
+  the receipt. The push waits for the quota reset (lead).
