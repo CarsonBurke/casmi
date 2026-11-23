@@ -527,14 +527,24 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
 # ------------------------------------------------------------------------------------------------------- GPU
 
 
+def _eager(loss: torch.nn.Module):
+    """A static loss as `compile_static` serves it (host admission before its tensor body, every call), uncompiled."""
+    from casmi.cuda_graph import _GuardedStaticForward, _static_forward_parts
+
+    parts = _static_forward_parts(loss)
+    return loss if parts is None else _GuardedStaticForward(*parts)
+
+
 @pytest.mark.gpu
 def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     """`OmniStep` with every switch off against `KStep`, from the same weights, with the real optimisers (NorMuon,
     AdamW, the prior's AdamW) and averages: captured steps on a combined batch, then on an NLL-only batch (the prior
-    and its average frozen), deterministic kernels. The weights, the averages and the totals agree bitwise."""
+    and its average frozen), deterministic kernels. The weights, the averages and the totals agree bitwise. The losses
+    run eager under capture (`_eager`): the pairing is the steps' logic. The trainer's compiled loss is
+    `test_omni_model_with_readout_on_the_gpu`'s; four compiles here cost most of this test's 44 s warm."""
     import torch._inductor.config
 
-    from casmi.cuda_graph import StaticBatch, compile_static
+    from casmi.cuda_graph import StaticBatch
     from casmi.e2s.ktrain import TOTALS as K_TOTALS
     from casmi.e2s.ktrain import KCollator, KLoss, KShape, KStep
     from casmi.forward.train import TrainConfig
@@ -557,9 +567,9 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     f_opts, p_opts = net.optimizers(tcfg)
     k_emas = [EMA(list(net.f.parameters()), 0.9), EMA(list(net.prior.parameters()), 0.9)]
     k_alpha = torch.tensor(0.3, device=dev)
-    ka = KStep(net, compile_static(KLoss(net, shape, 4)), (f_opts, p_opts), k_emas, StaticBatch(shape, dev), 3.0, 3.0,
+    ka = KStep(net, _eager(KLoss(net, shape, 4)), (f_opts, p_opts), k_emas, StaticBatch(shape, dev), 3.0, 3.0,
                k_alpha, warmup=1)
-    kb = KStep(net, compile_static(KLoss(net, nll_shape, 4)), (f_opts, []), k_emas[:1], StaticBatch(nll_shape, dev), 3.0,
+    kb = KStep(net, _eager(KLoss(net, nll_shape, 4)), (f_opts, []), k_emas[:1], StaticBatch(nll_shape, dev), 3.0,
                3.0, k_alpha, warmup=1, pool=lambda: ka.graph_pool())
 
     ps, sets = omni.param_sets(), omni.optimizers(tcfg)
@@ -569,10 +579,10 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
     o_alpha = torch.tensor(0.3, device=dev)
     os_, on_ = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(nll_shape))
     norms = GradNorms.of(omni, ps)  # per-step norm rows beside the totals: the step stays KStep's bitwise
-    oa = OmniStep(compile_static(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
+    oa = OmniStep(_eager(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
                   [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8),
                   warmup=1)
-    ob = OmniStep(compile_static(OmniLoss(omni, on_, 4)), [("core", sets["core"], params["core"])], [o_emas["core"]],
+    ob = OmniStep(_eager(OmniLoss(omni, on_, 4)), [("core", sets["core"], params["core"])], [o_emas["core"]],
                   StaticBatch(on_, dev), 3.0, 3.0, o_alpha, totals=Totals(dev, norms, 8), warmup=1,
                   pool=lambda: oa.graph_pool())
 
@@ -718,12 +728,15 @@ def _toy_base(kdirs):  # noqa: F811
 
 
 @pytest.mark.gpu
-def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic):  # noqa: F811
+def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic, monkeypatch):  # noqa: F811
     """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
     instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
     (other batches, other reduction orders). Its full S1 read also scores the window rows under donor spectra (the
-    instance reads leave them NaN), which no swap rival set holds."""
+    instance reads leave them NaN), which no swap rival set holds. Both read eager under capture (`_eager`): the
+    layouts are the claim. Compiled reads run in `test_the_whole_model_reads_fast_then_full_and_culls` (slow)."""
     from casmi.omni import train as otrain
+
+    monkeypatch.setattr(otrain, "compile_counted", lambda read, mode="default": _eager(read))
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
@@ -800,9 +813,14 @@ def _culled(root: Path, cfg: OConfig, name: str) -> None:
 
 @pytest.mark.gpu
 def test_a_whole_model_run_reads_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
-    """The default sibling of `test_the_whole_model_reads_fast_then_full_and_culls` (slow): one compiled, captured
-    whole-model run that trains, reads fast against the base read, culls, reads full where it stops and fits the
-    scalar prior there (`_culled`)."""
+    """The default sibling of `test_the_whole_model_reads_fast_then_full_and_culls` (slow): one whole-model run, its
+    steps and reads captured but eager (`_eager`), that trains, reads fast against the base read, culls, reads full
+    where it stops and fits the scalar prior there (`_culled`). The trainer's compiled loss is
+    `test_omni_model_with_readout_on_the_gpu`'s (the kinetics emission with Q and R, the recipe that trains); the
+    compiled run is the slow sibling's."""
+    from casmi.omni import train as otrain
+
+    monkeypatch.setattr(otrain, "compile_counted", lambda m, mode="default": _eager(m))
     root, cfg = _whole(kdirs, monkeypatch)
     _culled(root, cfg, "omni_cull")
 

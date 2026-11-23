@@ -382,6 +382,8 @@ def test_flex_attention_equals_the_dense_path():
 
 
 @needs_cuda
+@pytest.mark.slow(reason="~14 s warm, its fullgraph compile: production compiles Q only inside the loss and the "
+                  "reads (compile_counted, not fullgraph), which test_omni_model_with_readout_on_the_gpu covers")
 def test_compiled_and_captured_equals_eager():
     """Q compiled (fullgraph, static shapes) and replayed from a CUDA graph equals eager Q, on the captured batch and
     on another batch copied into its inputs; bf16 autocast stays within bf16's error of fp32."""
@@ -431,6 +433,9 @@ def test_compiled_and_captured_equals_eager():
         for f, x, y in zip(ref2._fields, half, ref2, strict=True):
             if f == "gate_cap":  # a monitor: float64 sums, whose counts may move with bf16's rounding near a threshold
                 assert x.dtype == torch.float64 and x[0] == y[0], f
+                continue
+            if not y.is_floating_point():  # J's index outputs (peak_query, peak_valid): autocast leaves them exact
+                assert x.dtype == y.dtype and torch.equal(x, y), f
                 continue
             assert x.dtype == torch.float32, f
             torch.testing.assert_close(x, y, atol=5e-2, rtol=5e-2, msg=f)
