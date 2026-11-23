@@ -33,7 +33,8 @@ folds = stratified_folds(ql)
 
 
 def get(path: Path, col: str, name: str) -> pl.DataFrame:
-    return pl.read_parquet(path, columns=[*KEY, col]).with_columns(pl.col("qid").cast(pl.UInt32)).rename({col: name})
+    return (pl.read_parquet(path, columns=[*KEY, col])
+            .with_columns(pl.col("qid").cast(pl.UInt32), pl.col(col).cast(pl.Float64)).rename({col: name}))
 
 
 # verifier -> read -> (path, column)
@@ -47,7 +48,8 @@ t = rows
 for v, reads in SRC.items():
     for r, (p, c) in reads.items():
         t = t.join(get(p, c, f"{v}|{r}"), on=KEY, how="left", validate="1:1")
-missing = {c: t[c].null_count() for c in t.columns if t[c].null_count()}
+missing = {c: t[c].null_count() for c in t.columns
+           if t[c].null_count() | (t[c].dtype == pl.Float64 and t[c].is_nan().any())}
 assert not missing, f"unscored rows: {missing}"
 
 cols = {}
@@ -104,9 +106,11 @@ for v in SRC:
          .join(pm, on="qid").join(pr, on="qid")
          .with_columns(spectrum=pl.col("right") - pl.col("perm"),
                        spectrum_soft=pl.col("right_soft") - pl.col("perm_soft"),
-                       spectrum_raw=pl.col("right_raw") - pl.col("perm_raw"),
-                       # one bag as a single partner, raw: the onepager's read with a serving-like partner
-                       spectrum_raw_bag0=pl.col("right_raw") - perm_raw.filter(pl.col("k") == 0).sort("qid")["info"]))
+                       spectrum_raw=pl.col("right_raw") - pl.col("perm_raw")))
+    # one bag as a single partner, raw: the onepager's read with a serving-like partner (joined, not positional)
+    b0 = perm_raw.filter(pl.col("k") == 0).select("qid", b0="info")
+    q = q.join(b0, on="qid", validate="1:1").with_columns(
+        spectrum_raw_bag0=pl.col("right_raw") - pl.col("b0")).drop("b0")
     per[v] = (q.sort("qid"), perm_c, perm_raw)
 for k in fus:
     per[f"fuse|{k}"] = (read(f"fuse|{k}").sort("qid"), None, None)
@@ -150,7 +154,9 @@ p1d = pv[X]["spectrum"]
 out["pred"]["1a_soft_right_xeC_minus_kin2"] = p1a | {"hit": abs(p1a["mean"]) <= 0.15}
 out["pred"]["1a_secondary_vs_kin2_centred"] = paired(X, KIN, "right_soft")
 out["pred"]["1b_rank1_xeC"] = p1b | {"hit": p1b["share"] >= 0.40}
-out["pred"]["1c_perm_pooled_median_xeC"] = p1c | {"hit": 0.5 <= p1c["median"] <= 0.7,
+# 1c re-registered (PREREG amendment, before any score): against omni's same definition, kin2's centred P_k
+out["pred"]["1c_perm_pooled_median_xeC"] = p1c | {"hit": abs(p1c["median"] - pv[KIN]["perm_pooled"]["median"]) <= 0.1,
+                                                  "draft_band_0.5_0.7": 0.5 <= p1c["median"] <= 0.7,
                                                   "omni_same_def": pv[KIN]["perm_pooled"],
                                                   "omni_raw_bags": pv[KIN]["perm_raw_pooled"],
                                                   "per_query_mean_median": pv[X]["perm"]["median"]}
@@ -209,7 +215,15 @@ pl.concat([per[v][0].with_columns(verifier=pl.lit(v)) for v in SRC], how="diagon
 
 
 def fmt(d):
-    return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items() if not isinstance(v, (dict, list))}
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out[k] = fmt(v) if any(isinstance(x, dict) for x in v.values()) else {
+                x: round(y, 3) if isinstance(y, float) else y for x, y in v.items()
+                if x in ("mean", "se", "median", "lo", "hi", "share", "diff", "hit")}
+        elif not isinstance(v, list):
+            out[k] = round(v, 3) if isinstance(v, float) else v
+    return out
 
 
 for k, v in out["pred"].items():

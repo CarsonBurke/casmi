@@ -126,3 +126,23 @@ mean ± 1.96 se for paired differences, a bootstrap 95% interval for medians, an
 - kin2, 9 tables over 2.7M cells: about 15 min.
 
 There are no smoke runs. If the GPU cost would much exceed 1.5 h, bags are cut, not queries.
+
+## Amendment (2026-11-22, before any score of this experiment existed; f844 job 23429 still queued)
+
+A review of `read.py` against a synthetic null found:
+
+- **1c is re-registered.** Leave-one-out centring makes P_k's rank near uniform for any score whose spectral part is
+  noise against the wrong bag, so its pooled median sits near ln 2 ≈ 0.69 by construction. The synthetic null gave
+  0.654 [0.56, 0.77]. Against the draft's 0.5-0.7 band, the decision would fall on noise. The 0.53 the draft quotes
+  is also kin2's raw permuted read, prior included, not a centred one.
+  - New hit rule: |median pooled info(P_k), centred xe − the same for kin2| ≤ 0.1, omni's same definition.
+  - The draft's band result is reported beside it.
+  - 1c stays weakly informative either way.
+- **1d's baseline differs from the onepager's.** The baseline subtracted is the mean info of LOO-centred P_k, about
+  1 nat of chance. The onepager subtracted the raw permuted read, which includes the prior. The 2.92 comparison is
+  therefore across definitions, and kin2's same-definition value is reported beside it. The rule is unchanged.
+- **Bug fixes, with no definitions changed:**
+  - `spectrum_raw_bag0` was assigned by position into a frame that was not qid-ordered. It is now joined on qid.
+  - NaN scores now count as unscored in the completeness check.
+  - Score columns are cast to Float64.
+  - The console summary prints the nested hit flags.
