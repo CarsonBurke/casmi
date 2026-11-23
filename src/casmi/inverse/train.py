@@ -240,6 +240,15 @@ class InverseTrainConfig:
     # part files, each batch's few peaks and annotations gathered by the host (True), or on the GPU, which costs the
     # step ~4.5 GB of device memory (S0's shape no longer fits a 32 GB card).
     spectra_on_host: bool = True
+    # Where the molecule side lives (`casmi.inverse.collate.MoleculeStore`): on the GPU (False: every candidate's
+    # fingerprint entries, graph records and fragments, 8.2 GiB of the S1 control's 15.4 GiB peak), or in the parts'
+    # memory maps (True), each batch's molecules gathered by the host into the plan's upload. The batches are the same
+    # byte for byte either way. True saves device memory, not host memory: the parts (8.3 GiB at S1) must then stay in
+    # the page cache, which a job's memory cap is charged for. Under host memory pressure the kernel reclaims them
+    # (host-wide, whatever the job's cap) and each batch's gather degrades to random 4 KiB reads from disk: measured
+    # 2-5 s a batch of 4096 molecules from the 0.8 GiB owner part, 7-10 s from the 7.5 GiB decoy part, against
+    # ~0.25 s of CPU, on a loaded host (2026-11-23). Opt in only where the parts stay cached.
+    molecules_on_host: bool = False
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -277,7 +286,7 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "cull_from_epoch": 2, "schedule": "cosine", "decay_epochs": 0.0, "adam_io": False,
                       "scalar_lr_mult": 1.0}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
-PLACEMENT = ("spectra_on_host",)
+PLACEMENT = ("spectra_on_host", "molecules_on_host")
 
 
 def canonical_objective_config(config: dict | None):
@@ -678,18 +687,18 @@ class ContrastiveBatches:
 
     def batches(self, collator, start: int, stop: int):
         """(index, batch) of batches start..stop-1, each planned and collated by `collator` as it is asked for (while
-        the previous step runs), its spectra announced a batch earlier (`DeviceCollator.read_ahead`)."""
+        the previous step runs), its spectra and molecules announced a batch earlier (`DeviceCollator.read_ahead`)."""
         return ((b, buf) for b, buf, _ in self.keyed_batches(collator, start, stop))
 
     def keyed_batches(self, collator, start: int, stop: int):
         """`batches`, each with its plan's `casmi.input_digest.plan_key`."""
         upcoming = self.plan(start) if start < stop else None
         if upcoming is not None:
-            collator.read_ahead(upcoming[1])
+            collator.read_ahead(upcoming[1], upcoming[2:4])
         for b in range(start, stop):
             planned, upcoming = upcoming, self.plan(b + 1) if b + 1 < stop else None
             if upcoming is not None:
-                collator.read_ahead(upcoming[1])
+                collator.read_ahead(upcoming[1], upcoming[2:4])
             buf = self.build(collator, *planned)
             yield b, buf, plan_key(self.epoch, b, planned)
 
@@ -1011,11 +1020,12 @@ def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeD
 
 def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
                  device: torch.device) -> tuple[SpectrumSide, MoleculeStore]:
-    """The run's batch stores (`store_parts`) loaded for device collation: spectra on the GPU, or in pinned host
-    memory with `spectra_on_host`, and molecules on the GPU."""
+    """The run's batch stores (`store_parts`) loaded for device collation: spectra and molecules each on the GPU, or
+    in their parts' memory maps with `spectra_on_host` and `molecules_on_host`."""
     spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
     side = SpectrumSide(spectrum_part, len(spectra.precursor_mz), device, cfg.spectra_on_host)
-    return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device)
+    return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device,
+                               cfg.molecules_on_host)
 
 
 def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes,
@@ -1275,13 +1285,17 @@ class IsomerEval:
         return [k for k, sources in ISOMER_SETS.items() if k != "val_sf" or {MINED, GENERATED} <= loaded]
 
     def _announced(self):
-        """`batches` in this process: each batch's spectra announced a batch before it is collated
+        """`batches` in this process: each batch's spectra and candidates announced a batch before it is collated
         (`DeviceCollator.read_ahead`)."""
+        def announce(plan):
+            idx = np.concatenate([np.arange(a, b) for _, a, b in self.units[plan]])
+            self.collator.read_ahead(self.specs[self._rows(plan)[0]], (self.cand_src[idx], self.cand_row[idx]))
+
         for i in range(len(self.plans)):
             if i == 0:
-                self.collator.read_ahead(self.specs[self._rows(self.plans[0])[0]])
+                announce(self.plans[0])
             if i + 1 < len(self.plans):
-                self.collator.read_ahead(self.specs[self._rows(self.plans[i + 1])[0]])
+                announce(self.plans[i + 1])
             yield i, self.batch(i)
 
     @torch.no_grad()
@@ -1567,8 +1581,10 @@ def main(argv: list[str] | None = None) -> None:
                                  acquisition_population(spectra))
         shape = ds.shape
     collator = DeviceCollator(shape, spectra, side, store, device)
-    print(f"batch stores on the GPU in {time.time() - t_store:.0f}s: molecules {store.nbytes() / 2**30:.2f} GiB, "
-          f"spectra {side.nbytes() / 2**30:.2f} GiB ({'host' if cfg.spectra_on_host else 'device'})", flush=True)
+    where = lambda on_host: "host" if on_host else "device"  # noqa: E731
+    print(f"batch stores loaded in {time.time() - t_store:.0f}s, on the GPU: molecules {store.nbytes() / 2**30:.2f} GiB "
+          f"({where(cfg.molecules_on_host)}), spectra {side.nbytes() / 2**30:.2f} GiB ({where(cfg.spectra_on_host)})",
+          flush=True)
     if cfg.ranking_manifest:
         from casmi.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
