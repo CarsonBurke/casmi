@@ -16,7 +16,7 @@ import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.cache import CSRCache
+from casmi.cache import CACHE, CSRCache, FingerprintCache
 from casmi.chem import ELEMENT_INDEX
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
 
@@ -37,6 +37,18 @@ def encode(smiles: str) -> np.ndarray:
     n, m = mol.GetNumAtoms(), len(bonds)
     return np.concatenate([np.array([n, m & 0xFF, m >> 8], np.uint8), atom_features(mol).astype(np.uint8).ravel(),
                            bonds.astype(np.uint8).ravel(), bfeat.astype(np.uint8).ravel()])
+
+
+def record_from_drawn(atoms: np.ndarray, bonds: np.ndarray, feats: np.ndarray) -> np.ndarray:
+    """`encode`'s record of the structure whose drawn graph (`casmi.structure.graph.drawn_graph`) this is: the
+    same parse's atoms clipped as `atom_features` clips them, without RDKit."""
+    from casmi.structure.graph import clipped
+
+    n, m = len(atoms), len(bonds)
+    if n == 0:
+        return EMPTY
+    return np.concatenate([np.array([n, m & 0xFF, m >> 8], np.uint8), clipped(atoms).astype(np.uint8).ravel(),
+                           bonds.astype(np.uint8).ravel(), feats.astype(np.uint8).ravel()])
 
 
 def _graph_chunk(smiles: list[str]) -> tuple[np.ndarray, None, np.ndarray]:
@@ -109,3 +121,40 @@ def _pack_drawn(rows, atom, atom_off, bond, bond_feat, bond_off, hydrogens, char
             records[at : at + N_BOND_FEAT] = bond_feat[b]
             at += N_BOND_FEAT
     return records, lengths
+
+
+class GraphCache(FingerprintCache):
+    """Legacy inverse records, packed from the shared drawn graphs once the database build is available."""
+
+    def __init__(self, root: Path, drawn: CSRCache):
+        super().__init__(root, _graph_chunk, idx_dtype=np.uint8, val_dtype=None)
+        self.drawn = drawn
+
+    def plan(self, smiles: list[str], chunk: int, workers: int):
+        database = self.drawn.root / "database.json"
+        if not database.is_file():
+            return None, None
+        import polars as pl  # here, not at import: the record workers import this module
+
+        names = pl.Series("smiles", smiles, dtype=pl.String)
+        if database.is_symlink():
+            # Kaggle mounts each shipped file through a symlink to read-only input.
+            rows = (names.to_frame().join(self.drawn.found(names), on="smiles", how="left", maintain_order="left")
+                    ["row"].fill_null(-1).to_numpy())
+        else:
+            rows = self.drawn.rows(names, workers)
+        tasks = []
+        for i in range(0, len(rows), chunk):
+            part = rows[i : i + chunk]
+            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
+            tasks.append((self.drawn.root, part, missing))
+        return _drawn_chunk, tasks
+
+
+def graph_cache(cache_root: Path | None = None) -> GraphCache:
+    """Graph records cached across runs; the name pins the record layout and the feature definitions."""
+    from casmi.structure.graph import graph_cache as drawn_cache
+
+    root = CACHE if cache_root is None else cache_root / CACHE.name
+    drawn = drawn_cache() if cache_root is None else drawn_cache(cache_root)
+    return GraphCache(root / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", drawn)

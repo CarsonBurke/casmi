@@ -18,13 +18,11 @@ shortest paths are a few batched matrix products instead of a BFS per molecule o
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import torch
 from numba import njit
 
-from casmi.cache import CACHE, CSRCache, FingerprintCache
+from casmi.cache import FingerprintCache
 from casmi.forward.data import (
     MAX_SPD,
     N_BOND_CODES,
@@ -34,53 +32,18 @@ from casmi.forward.data import (
     SPD_MASKED,
     SPD_SELF,
 )
-from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout and its workers)
+from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout, its cache and its workers)
     BONDS_PER_TOKEN,
     EMPTY,
     HEADER,
     MAX_ATOMS,
+    GraphCache,
     _drawn_chunk,
     _graph_chunk,
     encode,
+    graph_cache,
 )
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
-
-
-class GraphCache(FingerprintCache):
-    """Legacy inverse records, packed from the shared drawn graphs once the database build is available."""
-
-    def __init__(self, root: Path, drawn: CSRCache):
-        super().__init__(root, _graph_chunk, idx_dtype=np.uint8, val_dtype=None)
-        self.drawn = drawn
-
-    def plan(self, smiles: list[str], chunk: int, workers: int):
-        database = self.drawn.root / "database.json"
-        if not database.is_file():
-            return None, None
-        import polars as pl
-
-        names = pl.Series("smiles", smiles, dtype=pl.String)
-        if database.is_symlink():
-            # Kaggle mounts each shipped file through a symlink to read-only input.
-            rows = (names.to_frame().join(self.drawn.found(names), on="smiles", how="left", maintain_order="left")
-                    ["row"].fill_null(-1).to_numpy())
-        else:
-            rows = self.drawn.rows(names, workers)
-        tasks = []
-        for i in range(0, len(rows), chunk):
-            part = rows[i : i + chunk]
-            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
-            tasks.append((self.drawn.root, part, missing))
-        return _drawn_chunk, tasks
-
-
-def graph_cache(cache_root: Path | None = None) -> GraphCache:
-    """Graph records cached across runs; the name pins the record layout and the feature definitions."""
-    from casmi.structure.graph import graph_cache as drawn_cache
-
-    root = CACHE if cache_root is None else cache_root / CACHE.name
-    drawn = drawn_cache() if cache_root is None else drawn_cache(cache_root)
-    return GraphCache(root / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", drawn)
 
 
 class GraphStore:
