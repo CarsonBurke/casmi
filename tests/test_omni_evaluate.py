@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import gc
 import json
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -757,6 +759,20 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
                 assert np.isfinite(got[ids]).all()
                 np.testing.assert_allclose(got[ids], want[dtype, name][ids], rtol=tol, atol=tol)
             assert all(h == held[0] for h in held) and len(held[0]) <= len(big.chunks)  # one set of graphs
+            # Released between calls (`OmniServer`'s), a reader pins none of its tables; the next reads as before.
+            probe = table(whole)
+            ref = weakref.ref(probe["table"][0])
+            reader.retable(probe, inp.hits, big)
+            reader.graphs(run.net, run.pool, dtype)
+            reader("table")
+            del probe
+            reader.release()
+            gc.collect()
+            assert ref() is None and reader._held == held[0]
+            reader.retable(table(whole), inp.hits, big)
+            reader.graphs(run.net, run.pool, dtype)
+            np.testing.assert_allclose(reader("table")["score"][np.unique(cell[whole])],
+                                       want[dtype, "whole"][np.unique(cell[whole])], rtol=tol, atol=tol)
     finally:
         torch.set_float32_matmul_precision(prec)
     rs = table(whole)["table"][0]

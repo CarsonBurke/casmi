@@ -82,18 +82,28 @@ def main() -> None:
     out["server_init_s"] = time.monotonic() - t0
     if a.ab:
         legs = []
+        # A warm-up call (a few queries of the first, table on) compiles and captures the count and read graphs and
+        # fits whatever the family lacks, so no leg below pays for them.
+        first = calls[int(a.ab.split(",")[0])]
+        warm = first.filter(pl.col("qid").is_in(first["qid"].unique(maintain_order=True)[:4].implode()))
+        c0 = time.monotonic()
+        server.score(warm, q, a.work / "warmup")
+        legs.append({"warmup": warm.height} | server.last | {"total_s": time.monotonic() - c0})
+        print(json.dumps(legs[-1], default=float), flush=True)
         for k, i in enumerate(int(x) for x in a.ab.split(",")):
             got = {}
             for table in ((False, True) if k % 2 == 0 else (True, False)):
                 server.table = table
                 c0 = time.monotonic()
-                got[table] = server.score(calls[i], q, a.work / f"ab{i}{'BA'[table]}")
+                got[table] = server.score(calls[i], q, a.work / f"ab{i}{'AB'[table]}")
                 legs.append({"call": i, "table": table} | server.last | {"total_s": time.monotonic() - c0})
                 print(json.dumps(legs[-1], default=float), flush=True)
-            equal = got[False].equals(got[True])
+            equal = got[False].equals(got[True])  # nulls equal nulls (channels hold no NaN: `ev.channels`)
             num = [c for c, d in got[False].schema.items() if d.is_numeric()]
-            diff = max((float((got[False][c] - got[True][c]).abs().max() or 0.0) for c in num), default=0.0)
-            legs.append({"call": i, "channels_equal": equal, "max_abs_diff": diff})
+            gap = lambda c, g=got: (g[False][c].cast(pl.Float64) - g[True][c].cast(pl.Float64)).abs()  # noqa: E731
+            diff = {c: (float(gap(c).max() or 0.0), int(gap(c).is_nan().sum()),
+                        int((got[False][c].is_null() != got[True][c].is_null()).sum())) for c in num}
+            legs.append({"call": i, "channels_equal": equal, "max_abs_diff_nan_nullmismatch": diff})
             print(json.dumps(legs[-1]), flush=True)
         out["ab"] = legs
         out["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30

@@ -470,6 +470,13 @@ class TableReader(otrain.QueryLayout):
         # The last tables' graphs and collators index the last ladder: none is read until `graphs` binds the new one.
         self.amp = self.fp32 = self.qcollate = None
 
+    def release(self) -> None:
+        """Drops the tables (their read sets, cost tables, raw peak counts and collators), keeping the family and
+        the graphs held for its shapes: a held reader between calls pins no call's records (`OmniServer`'s table
+        is GiBs), and the next `retable` binds new ones."""
+        self.qsets, self.cts, self.raw_peaks = {}, {}, None
+        self.amp = self.fp32 = self.qcollate = None
+
     def raw_peaks_of(self, name: str) -> np.ndarray | None:
         return None if self.raw_peaks is None else self.raw_peaks[name]
 

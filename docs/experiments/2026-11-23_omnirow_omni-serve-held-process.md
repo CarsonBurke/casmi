@@ -118,3 +118,67 @@ What this changes:
   2. Compute once for count and read together: halves the work, but needs the count's batches to keep their records
      until the read, about 9 GiB on disk a call.
   3. Device batch building removes the forked collators (the host's 2-worker rule). It does not move this floor.
+
+## 2026-11-23: the shared record table (devbatch step 1)
+
+**Correction to the sizing above.** The shared molecule cache that serve reads is a full store (`GROUPS`: stored
+fragments and formulas, 26.75M rows, about 800 GB). Its compaction to the computed layout stopped at
+`hydrogens.bin.partial` (11:00). So the 2.45 ms a record of cpujob 24013 was reading stored records at random from
+compressed 128 KiB extents. It was not computation: the floor of a held call is I/O, the cost a table read once in
+row order targets.
+
+**Built (d26cc416).** `casmi.e2s.graphtable`:
+- `csr_window`: CSR rows ascending, read ahead in coalesced spans (`casmi.cache.read_ahead`) a few pieces before
+  their copy, the copy split into pieces by bytes on at most 4 threads (`kpack._copy_rows`).
+- `molstore_window`: a `MolStore` of its source's layout in memory. A full store's window holds every record column;
+  a computed store's holds its graph columns.
+- `window_bytes`: the pinned bytes, from the offsets alone, before any fill.
+
+`OmniServer.score` fills one table a call over the call's distinct rows, sorted, and gathers every count and read
+batch from it. With `table=False`, batches read the map as before.
+
+**Measured (cpujob 24093, np500 calls 0-1, cold store, 4 threads).**
+
+| call | molecules | pinned | a molecule | fill | resident before |
+|---|---|---|---|---|---|
+| 0 | 203,572 | 2.77 GB | 13.6 KB | 83.5 s | 0% |
+| 1 | 202,730 | 3.67 GB | 18.1 KB | 84.8 s | 17% |
+
+Gathering a 20k sample of call 1's records (packed, formula sort and pair codes included): 0.105 ms a record from the
+table on 1 thread, 0.075 on 4. From the map: 2.30 and 0.88. The records were byte-equal across all four.
+
+**The fill without and with random advice.** Without it (24093), the fill read about 33 MB/s of useful bytes,
+in about 280k 256 KiB requests a call. Each fault's own kernel read-ahead read megabytes of compressed extents
+around it that no row needed. Advising the source maps random during the fill (`random_access`, as the red-team
+asked) leaves the requests as the reads. Cold halves of calls 0-3 then filled at 64-428 MB/s (cpujobs 24118,
+24122). Call 0 took 18 s in all, against 84 s before.
+
+The rate depends on the store region and on record size: lower store rows ran 64-107 MB/s (321 for call 3's large
+records), upper ones 257-428. It does not depend on who asks. A dedicated thread asking 8 pieces ahead measured
+107, 321, 257 and 428 MB/s, against 64, 81, 350 and 313 inline, with region confounded. That is no demonstrated
+win, so it was dropped.
+
+**The new floor of a held 200k-row call, on this store.** The cold fill (about 18-45 s) plus the GPU's count and
+read (about 35 s): about 55-80 s. With the call's extents in page cache, about 40 s. On a computed store (if maint's
+compaction or hybrid lands), the floor becomes computing fragments at 4 threads, which maint's size-class bench
+prices.
+
+**Red-team fixes before the A/B.**
+- The held reader released its tables after each call (`TableReader.release`). Before this, the last call's table
+  stayed pinned and overlapped the next fill: 2x the table at peak.
+- Window arrays are read-only.
+- The source is advised random during the fill.
+- The bench gained a warm-up call, so compile and fitting are no leg's. Its labels are A = map, B = table, and its
+  diffs are cast to Float64.
+
+**Pre-registered: the paired A/B (serve_bench --ab 0,1).** One held server, its family started from 23725's
+fitted `family.json`, 2 workers. A warm-up call (4 queries) comes first, then ABBA: map then table on call 0, table
+then map on call 1. Predictions:
+1. Each call's channels are equal under both legs, bitwise.
+2. On the same call, the table leg's count + read take at most 25% of the map leg's.
+3. A table leg takes 40-120 s. A map leg takes 400-550 s (2.3 ms a record from the map, twice, on 2 workers).
+4. The table stage takes 3-45 s: at most the cold fill, less where the other leg warmed the cache.
+5. The read's loader wait is under 20% of the read in table legs.
+6. Peak anon is at most 9 GB: about 4 GB of server plus the 3.7 GB table, shared with the forked workers. The
+   previous call's table is released before the next fill.
+7. The GPU test `family_reads_as_the_fitted_read` passes with its release check: a released reader pins no table.

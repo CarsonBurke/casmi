@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from casmi.cache import read_ahead
+from casmi.cache import random_access, read_ahead
 from casmi.e2s.kpack import _copy_rows
 from casmi.molstore import MolStore
 
@@ -53,7 +53,10 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
     `rows` may be in any order with repeats, but a window's reads are ascending runs only if `rows` is: the
     caller's sorted, distinct candidates. Pieces of about `piece` bytes over every column are copied on `threads`
     threads by the compiled copy (`kpack._copy_rows`: adjacent rows one run, the GIL released). The kernel is asked
-    for each piece's pages `threads` pieces before its copy, so `threads` pieces of reads are in flight."""
+    for each piece's pages `threads` pieces before its copy, so `threads` pieces of reads are in flight. Each map is
+    advised random first (`random_access`): the spans asked for are the reads, and a fault's own read-ahead around
+    them reads extents no row needs (np500's call 0, cold: 84 s without the advice, 18 s with it; a thread of its own
+    asking 8 pieces ahead won nothing measurable, cpujobs 24093, 24118, 24122)."""
     rows = np.asarray(rows, np.int64)
     if len(rows) and (rows.min() < 0 or any(rows.max() >= len(off) - 1 for _, off in columns.values())):
         raise IndexError("a window's rows are beyond its columns' offsets")
@@ -67,6 +70,9 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
         flat[name] = np.asarray(x).reshape(-1)  # a plain view of the map: what the compiled copy reads
         nbytes += n * width[name] * x.dtype.itemsize
     work = pieces(nbytes, piece)
+    for x, _ in columns.values():
+        random_access(x)
+    lead = max(threads, 1)
 
     def ask(k: int) -> None:
         if k < len(work):
@@ -75,13 +81,13 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
                 read_ahead(x, off[rows[a:b]], off[rows[a:b] + 1])
 
     def copy(k: int) -> None:
-        ask(k + max(threads, 1))
+        ask(k + lead)
         a, b = work[k]
         for name, (_, off) in columns.items():
             dst = out[name].reshape(-1)[offs[name][a] * width[name] : offs[name][b] * width[name]]
             _copy_rows(dst, flat[name], np.asarray(off, np.int64), rows[a:b], width[name])
 
-    for k in range(max(threads, 1)):
+    for k in range(lead):
         ask(k)
     if threads <= 1 or len(work) <= 1:
         for k in range(len(work)):
@@ -134,6 +140,8 @@ def molstore_window(store: MolStore, rows: np.ndarray, *, threads: int = THREADS
     window.root = None
     window.computed = store.computed
     window._groups = store._groups
+    for array in arrays.values():  # shared with forked collators, and read-only as a map is
+        array.setflags(write=False)
     window._mapped = arrays
     for name, array in arrays.items():
         setattr(window, name, array)

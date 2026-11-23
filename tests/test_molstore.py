@@ -336,7 +336,7 @@ def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, co
     assert window.computed is computed and window._groups is store._groups
     assert len(window) == len(rows) and window._checked
     assert set(window._mapped) == set(store._mapped)
-    assert all(type(x) is np.ndarray for x in window._mapped.values())  # copies, not maps
+    assert all(type(x) is np.ndarray and not x.flags.writeable for x in window._mapped.values())  # copies, read-only
     assert pinned_bytes(window) == sum(x.nbytes for x in window._mapped.values()) > 0
     assert window_bytes(store, rows) == pinned_bytes(window)
     for k, i in enumerate(rows.tolist()):

@@ -206,8 +206,10 @@ class OmniServer:
                 channels = ev.channels(p.t, rs.i_cell, r)
                 lap("read")
                 layout, waited = self.reader.layout, r["loader_wait_s"]
-            finally:  # a failed call leaves no stale count behind
+            finally:  # a failed call leaves no stale count behind, and no table held until the next
                 edges.unlink(missing_ok=True)
+                if self.reader is not None:
+                    self.reader.release()
         if not channels.select(ev.KEYS).equals(t.select(ev.KEYS)):
             raise AssertionError("the channels' rows are not the table's, in its order")
         self.calls += 1
