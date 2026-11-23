@@ -148,6 +148,18 @@ problem, not a style problem.
   representative sample.
 - Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's record is
   written, keeping only what the record cites.
+- Keep data in order at the source; nothing deletes it on a schedule. A change that builds a new version of a
+  product or a store deletes the version it supersedes, in the same change, once nothing still reads it. A run
+  that needs its own copy of a tree clones it: `python -m casmi.disk clone SRC DST` (`casmi.disk.clone`) shares
+  extents on btrfs and fails where it can't. `--keep-times` keeps a cache's generation, for a frozen copy that is
+  only read. Don't copy a tree byte for byte on data/'s filesystem.
+- `python -m casmi.disk report` shows what is left: data/tmp by line and the entries nothing references,
+  data/cache's stores (current, superseded, named by code, or garbage) and the products, each with what references
+  it. `python -m casmi.disk gc PATH... [--do]` deletes the named paths whole, after checking that nothing keeps
+  them and nothing in them changed in the last 12 h. It checks live, queued and recently failed mlq jobs (their
+  arguments, environments and the scripts they run), open files and processes' command lines, code on main, in a
+  worktree or in a live job's snapshot, `.keep` files, citations in docs/ and in notes under data/tmp, and
+  symlinks. Deletions are logged to `data/tmp/disk_gc/log.jsonl`.
 
 # Speed is everyone's job
 

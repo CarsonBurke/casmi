@@ -80,6 +80,29 @@ def test_negative_masks_bound_to_owner_ids_and_table_bytes(tmp_path):
         negative_exclusion_masks(tmp_path, path, np.array([2, 7]), {'decoys': 3})
 
 
+def test_selection_masks_are_separate_and_optional(tmp_path):
+    """A source's `selection_exclusion_mask` is read beside its training mask, verified the same way; a source
+    without one has none (validation then ranks against every usable row)."""
+    import json
+
+    import numpy as np
+
+    from casmi.inverse.provenance import file_digest, negative_masks_and_selection
+    path = exclusion_fixture(tmp_path)
+    training, selection = negative_masks_and_selection(tmp_path, path, np.array([2, 7]), {'decoys': 3})
+    assert training['decoys'].tolist() == [False, True, False] and selection == {}
+    np.save(tmp_path / 'selection.npy', np.array([True, False, False]))
+    manifest = json.loads(path.read_text())
+    manifest['sources']['decoys']['selection_exclusion_mask'] = {'path': 'selection.npy',
+                                                                 'sha256': file_digest(tmp_path / 'selection.npy')}
+    path.write_text(json.dumps(manifest))
+    training, selection = negative_masks_and_selection(tmp_path, path, np.array([2, 7]), {'decoys': 3})
+    assert training['decoys'].tolist() == [False, True, False] and selection['decoys'].tolist() == [True, False, False]
+    np.save(tmp_path / 'selection.npy', np.array([True, True, False]))
+    with pytest.raises(ValueError, match='decoys/selection_exclusion_mask'):
+        negative_masks_and_selection(tmp_path, path, np.array([2, 7]), {'decoys': 3})
+
+
 def test_negative_masks_reject_nonboolean_masks(tmp_path):
     import json
 

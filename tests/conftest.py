@@ -82,6 +82,8 @@ os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 if GPU_HIDDEN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    # Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is decorated).
+    os.environ.setdefault("TRITON_INTERPRET", "1")
 
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")

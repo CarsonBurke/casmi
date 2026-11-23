@@ -10,6 +10,7 @@ import torch
 
 from casmi.forward.ranking import ranking_metrics, resolve, sha256
 from casmi.inverse.annotate import formula_counts
+from casmi.inverse.collate import HostCollator
 from casmi.inverse.data import FingerprintStore, MolBatch, fp_cache, key_hash
 from casmi.inverse.train import IsomerEval
 from casmi.molgraph import GraphStore, graph_cache
@@ -29,6 +30,9 @@ class CachedCandidates:
 
     def atoms(self, src, rows):
         return self.graphs.atoms(self.graph_rows[rows])
+
+    def molecule_hashes(self, src, rows):
+        return self.hashes[rows]
 
     def batch(self, src, rows, slots):
         return MolBatch(self.fps.gather(self.fp_rows[rows]), slots, self.hashes[rows], self.graphs,
@@ -52,7 +56,9 @@ class ShortlistEval(IsomerEval):
         self.queries = pl.read_parquet(resolve(manifest['inputs']['dev_queries']['path']))
         self.candidates = pl.read_parquet(resolve(manifest['inputs']['dev_candidates']['path']))
         self.mols = CachedCandidates(self.candidates)
-        self.spectra, self.shape, self.workers = spectra, shape, workers
+        # Candidates of the fingerprint and graph caches, outside the batch stores: collated on the host.
+        self.collator, self.shape, self.prefix = HostCollator(shape, spectra, self.mols), shape, ""
+        self.workers = workers  # collated on the host by loader processes (`IsomerEval.batches`)
         specs, rows = [], []
         self.owner = []
         for qid, acquisitions in self.queries.select('qid', 'spectra').iter_rows():
@@ -83,6 +89,9 @@ class ShortlistEval(IsomerEval):
         # Deployment conditions all acquisitions as the unknown library. Preserve
         # buffer storage for both captured graphs and restore training conditioning.
         encoder = forward.model.spec
+        if not encoder.redirectable:  # no library conditioning: every acquisition is served as it is trained
+            bi, cross = self.scores(forward, scale, device)
+            return self._metrics(bi, cross)
         if encoder.unseen_lib.item() != LIB_INDEX["unknown"]:
             raise ValueError("shortlist selection requires deployed unknown-library conditioning")
         seen = encoder.lib_seen.clone()
@@ -91,6 +100,9 @@ class ShortlistEval(IsomerEval):
             bi, cross = self.scores(forward, scale, device)
         finally:
             encoder.lib_seen.copy_(seen)
+        return self._metrics(bi, cross)
+
+    def _metrics(self, bi: torch.Tensor, cross: torch.Tensor | None) -> dict:
         joint = (bi if cross is None else bi + cross).cpu().numpy()
         sums = np.bincount(self.owner, weights=joint, minlength=len(self.candidates))
         counts = np.bincount(self.owner, minlength=len(self.candidates))
