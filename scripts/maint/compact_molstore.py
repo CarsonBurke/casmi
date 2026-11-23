@@ -57,7 +57,9 @@ from casmi.molstore import (
     STORED_GROUPS,
     MolStore,
     _columns,
+    _computed_arrays,
     computed_record,
+    fill_computed,
     record_digest,
     stored_groups,
 )
@@ -88,7 +90,9 @@ _OPEN: dict = {}
 
 def _verify(task: tuple[str, str, int, int]) -> dict:
     """Rows [r0, r1) of the store at `root`: each row whose computed record (from its stored graph columns, the
-    hydrogens at `hpath` and its status) differs from its stored one in any column or row length."""
+    hydrogens at `hpath` and its status) differs from its stored one in any column or row length. Computed as a
+    reader computes it (`molstore.fill_computed`); a chunk with a row whose counts differ is computed again a
+    record at a time (`computed_record`), to name its rows."""
     root, hpath, r0, r1 = task
     key = (root, hpath)
     if key not in _OPEN or len(_OPEN[key][0]["status"]) < r1:
@@ -99,11 +103,21 @@ def _verify(task: tuple[str, str, int, int]) -> dict:
         _OPEN[key] = (cols, hyd, fds)
     cols, hyd, fds = _OPEN[key]
     ao, bo, fo, uo = (cols[g] for g in ("atom_off", "bond_off", "frag_off", "formula_off"))
-    recs = []
-    for i in range(r0, r1):
-        a, b = slice(ao[i], ao[i + 1]), slice(bo[i], bo[i + 1])
-        recs.append(computed_record(cols["atom_feat"][a], cols["bonds"][b], cols["bond_feat"][b], hyd[a], cols["status"][i]))
-    values, lengths = _columns(recs)
+    rows = np.arange(r0, r1, dtype=np.int64)
+    lengths = {g: np.diff(np.asarray(cols[g][r0:r1 + 1])) for g in GROUPS if g is not None}
+    values = _computed_arrays(int(lengths["frag_off"].sum()), int(lengths["formula_off"].sum()))
+    compared = COMPUTED  # the graph columns and status are the stored ones
+    try:
+        fill_computed(cols | {"hydrogens": hyd}, rows, values, np.r_[0, np.cumsum(lengths["frag_off"])[:-1]],
+                      np.r_[0, np.cumsum(lengths["formula_off"])[:-1]], root)
+    except ValueError:  # a row's counts differ: which, a record at a time
+        recs = []
+        for i in range(r0, r1):
+            a, b = slice(ao[i], ao[i + 1]), slice(bo[i], bo[i + 1])
+            recs.append(computed_record(cols["atom_feat"][a], cols["bonds"][b], cols["bond_feat"][b], hyd[a],
+                                        cols["status"][i]))
+        values, lengths = _columns(recs)
+        compared = list(COLUMNS)
     group_of = {name: g for g, names in GROUPS.items() for name in names}
     bad, why = set(), {}
     for g, n in lengths.items():
@@ -112,8 +126,8 @@ def _verify(task: tuple[str, str, int, int]) -> dict:
             bad.add(r0 + int(j))
             why.setdefault(r0 + int(j), []).append(g)
     if not bad:  # every row's lengths agree: compare each column of the chunk whole, then row by row where it differs
-        for name, (dtype, _) in COLUMNS.items():
-            g = group_of[name]
+        for name in compared:
+            dtype, g = COLUMNS[name][0], group_of[name]
             lo, hi = (r0, r1) if g is None else (int(cols[g][r0]), int(cols[g][r1]))
             stored = np.asarray(cols[name][lo:hi])
             if stored.tobytes() != np.ascontiguousarray(values[name], dtype).tobytes():
@@ -312,7 +326,7 @@ def rollback(root: Path, out: Path, log=print) -> dict:
                     width = np.dtype(dtype).itemsize * int(np.prod(shape, dtype=np.int64))
                     f.truncate(int(getattr(store, group_of[name])[n0]) * width)
                     f.seek(0, os.SEEK_END)
-                for values, _ in store.records(np.arange(n0, n), workers=1):
+                for values, _ in store.records(np.arange(n0, n), threads=1):
                     for name, f in files.items():
                         f.write(np.ascontiguousarray(values[name], COLUMNS[name][0]).tobytes())
                 for f in files.values():

@@ -247,3 +247,29 @@ def test_device_params():
         device_params({**PARAMS, "monotone_constraints": [0, 1]}, "cuda")
     with pytest.raises(ValueError):
         device_params(PARAMS, "gpu")
+
+
+@pytest.mark.gpu
+def test_gpu_scoring_equals_lightgbms(tmp_path):
+    """score_oof and predict on the GPU (`casmi.forest`) give LightGBM's CPU scores bit for bit."""
+    from casmi import rank
+
+    cands, queries = _pool()
+    boosters = rank.fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None, non_np_share=0.3)
+    cands = cands.sort("qid")
+    for a, b in zip(rank.score_oof(cands, boosters), rank.score_oof(cands, boosters, device="cuda"), strict=True):
+        np.testing.assert_array_equal(a, b)
+    rank.save_boosters(boosters, tmp_path / "model", {"test": True})
+    held = np.random.default_rng(1).integers(-1, 3, cands.height)
+    for h in (None, held):
+        np.testing.assert_array_equal(rank.predict(tmp_path / "model", cands, h),
+                                      rank.predict(tmp_path / "model", cands, h, device="cuda"))
+
+
+def test_scoring_refuses_an_unknown_device():
+    from casmi import rank
+
+    cands, queries = _pool(n_q=20)
+    boosters = rank.fit_boosters(cands, queries, folds=2, rounds=2, max_neg=None)
+    with pytest.raises(ValueError, match="device"):
+        rank.score_oof(cands.sort("qid"), boosters, device="gpu")
