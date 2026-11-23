@@ -361,3 +361,42 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
       - A hit reuses run 1's autotuned configurations, so bit-equality with a cold run is not expected.
   - Locally `local_e2e.sh` sets `TORCHINDUCTOR_CACHE_DIR`, so the tree roots are not exercised there. Only Kaggle
     runs them.
+
+### 2026-11-23 · the threaded split fails in Inductor; the candidate goes without it (fast-safe + isomers)
+
+- **The split failed in base e2e 23818** (fast-split, `CASMI_INVERSE_DEVICES=2`, both parts on the one local GPU):
+  - Part 1 scored its 14 batches.
+  - Part 0 failed on its first batch with `AssertionError('load_kernel() must be called before run()')` from
+    Inductor's static Triton launcher (`torch/_inductor/runtime/static_triton_launcher.py:396`).
+  - The fallback rescored unsplit, as designed, so the run went on. The registered "no split failed" (p = .85)
+    missed.
+- **Reading.** Two threads in one process run one compiled function. A Triton kernel object is shared between them,
+  and one thread launched it before the other's lazy `load_kernel` had bound it.
+- **Two T4s are worse, and the local GPU cannot show it.**
+  - Kernels are shared by source across the per-device output modules.
+  - A kernel is device-agnostic only when its compile metadata names no device (`triton_heuristics.py:3051`).
+  - So on two devices a kernel loaded for cuda:0 may be launched on cuda:1.
+  - Possible outcomes:
+    - the same assertion, then the fallback, costing a lost first batch;
+    - a sticky CUDA error, after which the unsplit fallback on cuda:0 fails too, and stage 1 falls back to the
+      prior's level.
+  - The host has one GPU. Only a Kaggle T4×2 run could show which.
+- **Decision.**
+  - The split overlay is not pushed. The candidate is the fast-safe overlay with the isomers store, and the kernel
+    metadata now names it.
+  - 23819 and 23820 (fast-split) are cancelled. Re-queued on fast-safe + isomers, same kernel snapshot ceac9717:
+    - base 23903 (DUMP=1, with rank parity);
+    - risky 23904;
+    - ood-cases 23905.
+  - Predictions are as registered for 23818, 23819 and 23820, without the split's:
+    - base passes p = .85; isomers LOADED before guided p = .9; rank parity p = .95;
+    - base 750–950 s;
+    - risky 24/24 with no fallback p = .9, 1,250–1,500 s.
+  - 23818's own isomers path held: LOADED at 106 s, 23.6 GB in 82 s (287 MB/s locally), before the guided stage
+    at 242 s. The guided seeds read 1,326,898 window structures in 4 s.
+- **The split, redone without threads.** One process per device, each pinned by `CASMI_VISIBLE_DEVICES`/
+  `CUDA_VISIBLE_DEVICES` to its own GPU, scoring its runs of whole queries into a part file that the parent
+  concatenates in order.
+  - Nothing compiled is shared, and the local forced split (two processes on one GPU) runs the same code as two T4s.
+  - Cost per extra process: a torch import (7 s), a model load and its own compile, which X4's harvested caches
+    also cover.

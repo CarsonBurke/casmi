@@ -10,7 +10,7 @@
   "enable_internet": false,
   "dataset_sources": [
     "marvintmb/casmi-assets",
-    "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-split",
+    "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe",
     "marvintmb/casmi-writer-c2-slotfill-safe-nr",
     "marvintmb/casmi-torch-site",
     "marvintmb/casmi-isomers-morgan2"
