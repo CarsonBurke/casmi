@@ -239,6 +239,7 @@ def test_native_order_matches_unsorted_collator(setup, tmp_path):  # noqa: F811
         torch.testing.assert_close(rebuilt[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
 
 
+@pytest.mark.gpu  # torch.compile initialises CUDA, which a CPU run inside mlq refuses
 def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_path):  # noqa: F811
     source, spectra = setup
     pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
