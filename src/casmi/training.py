@@ -131,7 +131,11 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
-    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged."""
+    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged.
+
+    Parameters marked `scalar` (`casmi.transformer.scalar`: gains and residual weights) take their own AdamW group
+    at `cfg.scalar_lr_mult` (default 1) times the lr, betas (.9, .99) and no decay, as modded-nanogpt's scalars: a
+    scalar's every step is a large change of the function, which the slower second moment smooths."""
     if cfg.optimizer not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
     lr_scale = lr_scale or {}
@@ -153,7 +157,12 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
         for p in ps:
             split.setdefault((k, blocks.get(id(p), 1)), []).append(p)
     muon_groups = [{"params": ps, "lr": cfg.muon_lr * k, "blocks": b} for (k, b), ps in split.items()]
+    scalars = [p for p in rest if getattr(p, "scalar", False)]
+    rest = [p for p in rest if not getattr(p, "scalar", False)]
     adam_groups = [g | {"lr": cfg.lr * k} for k, ps in by_scale(rest).items() for g in param_groups(ps, model, cfg.weight_decay)]
+    if scalars:
+        adam_groups.append({"params": scalars, "lr": cfg.lr * getattr(cfg, "scalar_lr_mult", 1.0), "weight_decay": 0.0,
+                            "betas": (0.9, 0.99)})
     opts = []
     if muon_groups:
         opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd))

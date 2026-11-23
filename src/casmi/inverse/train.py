@@ -37,6 +37,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -84,6 +85,7 @@ from casmi.spectra import LIB_INDEX, LIBS, MAX_CE_VALUES, SpectrumStore
 from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
+    SCHEDULES,
     GradNorms,
     device_lrs,
     eligible_spectra,
@@ -125,6 +127,15 @@ class InverseTrainConfig:
     ema_epochs: float = 0.5
     warmup_epochs: float = 2.0
     min_lr_frac: float = 0.05
+    # The decay after warm-up (`casmi.training.lr_at`): "cosine" over every later step, or "wsd", the lr held until
+    # the last `decay_epochs`, then 1 - sqrt of their elapsed share down to min_lr_frac.
+    schedule: str = "cosine"
+    decay_epochs: float = 0.0
+    # Optimiser groups (modded-nanogpt's split): with adam_io the input projections and the embedding outputs
+    # (`casmi.inverse.model.io_matrices`) step in AdamW instead of Muon; scalar gains and residual weights
+    # (`casmi.transformer.scalar`) step at scalar_lr_mult times lr in their own AdamW group.
+    adam_io: bool = False
+    scalar_lr_mult: float = 1.0
     max_grad_norm: float = 1.0  # the global gradient norm is clipped to this; inf: no clipping
     eval_every_epochs: float = 1.0
     # Epoch selection: evaluate the raw and the EMA weights at the ends of these whole epochs and at the last step
@@ -263,7 +274,8 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "ema_eval_epochs": [], "matched_negatives": 0,
                       "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0,
                       "max_grad_norm": 1.0, "muon_parity": False, "cull_reference": "", "cull_margin": 0.01,
-                      "cull_from_epoch": 2}
+                      "cull_from_epoch": 2, "schedule": "cosine", "decay_epochs": 0.0, "adam_io": False,
+                      "scalar_lr_mult": 1.0}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
 PLACEMENT = ("spectra_on_host",)
 
@@ -291,6 +303,12 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
     if not isinstance(cfg.max_grad_norm, int | float) or isinstance(cfg.max_grad_norm, bool) \
             or not cfg.max_grad_norm > 0:
         raise ValueError("max_grad_norm must be positive (no clipping: Infinity in a JSON config)")
+    if cfg.schedule not in SCHEDULES:
+        raise ValueError(f"unknown schedule {cfg.schedule}; one of {SCHEDULES}")
+    if cfg.schedule == "wsd" and not 0 < cfg.decay_epochs <= cfg.epochs - cfg.warmup_epochs:
+        raise ValueError("a wsd schedule decays over 0 < decay_epochs <= epochs - warmup_epochs")
+    if not cfg.scalar_lr_mult > 0:
+        raise ValueError("scalar_lr_mult must be positive")
     if cfg.fp_bit_dropout >= 1:
         raise ValueError("fp_bit_dropout must be less than one")
     if not isinstance(cfg.csls_topk, int) or isinstance(cfg.csls_topk, bool) or cfg.csls_topk < 0:
@@ -1630,6 +1648,8 @@ def main(argv: list[str] | None = None) -> None:
     opts = make_inverse_optimizers(model, cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
+    schedule = SimpleNamespace(lr=cfg.lr, min_lr_frac=cfg.min_lr_frac, schedule=cfg.schedule,
+                               decay=round(cfg.decay_epochs * steps_per_epoch))
     epoch_selection = bool(cfg.ema_selection_epochs)
     eval_steps = evaluation_steps(cfg, steps_per_epoch, total)
     cross = cfg.model.cross_layers > 0
@@ -1823,7 +1843,7 @@ def main(argv: list[str] | None = None) -> None:
                 # to its pool (the evaluation capture then reuses that pool).
                 eval_forward(buf)
                 torch.cuda.empty_cache()
-            scale = lr_at(step, total, warmup, cfg) / cfg.lr
+            scale = lr_at(step, total, warmup, schedule) / cfg.lr
             set_lr_scale(opts, scale)
             train_step(buf)
             inputs.index(key)
