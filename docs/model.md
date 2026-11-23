@@ -806,6 +806,11 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
    dropout (HO/lead-notes:35-36); omni-scale's step-0 record chooses token dropout plus a density-fitted floor for m2
    and calls m1's token effect miscalibration, not a chemistry prior. The inverse record calls its effect a structure
    prior. Unresolved whether omni and the inverse have different mechanisms or one line is wrong.
+   **Resolved for omni 2026-11-22:** omni-scale withdrew dropout. At the candidate level, omni's token has no e180
+   chemistry axis (gap ≤ .04 SD against the inverse's +.75; 0a and 0b in
+   x:2026-11-22_omni-scale_physics-keyed-omni-retrain-no-domain-token), and its qtof change in R is spectrum-specific,
+   not a common shift (x:2026-11-22_omni-scale_what-omni-s-readout-r-reads-on-np-spectrum-swap-and-structure-only).
+   The two models have different mechanisms; neither line is wrong.
 12. **Writer pack size: 2,453 eval truths (AUDIT item 6) vs 1,599 dev C1/C2 truths (gen record line 18,
    HO/lead-notes).** Possibly different scopes (eval vs dev C1/C2). Unresolved.
 13. **Physics-only conditioning (HO/lead-notes REVISED fix) vs "physical inputs can't stop a score finding the
