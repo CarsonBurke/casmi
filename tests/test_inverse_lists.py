@@ -153,7 +153,7 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
     assert np.allclose(anchor_weights(np.arange(10), cfg, np.zeros(0, np.int64), tmp_path), 0.1)
 
 
-def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
+def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
     from casmi.inverse.collate import HostCollator
@@ -203,6 +203,12 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
         assert np.allclose(bi.numpy(), expect, atol=1e-4)
         assert (ev.cand_src[ev.first] == OWNER).all() and (ev.cand_src == DECOY).sum() == 30 * 40
         results[name] = bi
+        # the per-spectrum reciprocal ranks a paired read between runs takes: their mean is the logged MRR
+        metrics = ev(forward, 1.0, "cpu")
+        ev.save_ranks(tmp_path / f"{name}.npz")
+        per = np.load(tmp_path / f"{name}.npz")
+        assert (per["spectrum"] == ev.specs).all() and len(per["val_isomer_rr"]) == len(ev.specs)
+        assert np.isclose(per["val_isomer_rr"].mean(), metrics["val_isomer_mrr"])
     assert torch.allclose(results["own"], results["shared"])
 
 
