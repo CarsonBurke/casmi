@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-domain-decoupling-pre-registration
-status: running
+status: completed
 result: S1-P (token-free) - S1-A, np113 +.118 [+.070,+.163], e517 -.002 [-.020,+.015] (final EMA +.105 / -.008, verdicts agree); S1-P own vs f844 served qtof np113 -.028 [-.084,+.030] with no e180 cost (qtof swap -.127); S1-A reproduces f844f216 (+.016 / +.002); PF closed at its fold gate
 topics: domain-token, inverse, training-recipe, shortcut-leakage
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (agent inverse2; brief `docs/briefs/2026-11-21/new-lines.md` "inverse2"; code `scripts/inverse2/`; scratch `data/tmp/inverse2_20261121/`)
