@@ -133,7 +133,7 @@ class InverseTrainConfig:
     decay_epochs: float = 0.0
     # Optimiser groups (modded-nanogpt's split): with adam_io the input projections and the embedding outputs
     # (`casmi.inverse.model.io_matrices`) step in AdamW instead of Muon; scalar gains and residual weights
-    # (`casmi.transformer.scalar`) step at scalar_lr_mult times lr in their own AdamW group.
+    # (parameters with `p.scalar = True`) step at scalar_lr_mult times lr in their own AdamW group.
     adam_io: bool = False
     scalar_lr_mult: float = 1.0
     max_grad_norm: float = 1.0  # the global gradient norm is clipped to this; inf: no clipping

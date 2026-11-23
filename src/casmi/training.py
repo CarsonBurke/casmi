@@ -133,7 +133,7 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
     inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged.
 
-    Parameters marked `scalar` (`casmi.transformer.scalar`: gains and residual weights) take their own AdamW group
+    Parameters with a true `scalar` attribute (`p.scalar = True`: gains and residual weights) take their own AdamW group
     at `cfg.scalar_lr_mult` (default 1) times the lr, betas (.9, .99) and no decay, as modded-nanogpt's scalars: a
     scalar's every step is a large change of the function, which the slower second moment smooths."""
     if cfg.optimizer not in OPTIMIZERS:
