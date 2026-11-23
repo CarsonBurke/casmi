@@ -130,10 +130,10 @@ def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFram
     Candidates (sorted by qid) are scored in blocks of whole queries; molecule embeddings are computed
     per block and never held for the whole table (tens of millions x d_embed would not fit).
     Fingerprints come from the cross-run cache (`fp_cache`). `workers`: collation processes (default: the CPUs this
-    process may run on, its job's grant).
+    process may run on, its job's grant, at most MAX_WORKERS).
     """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
-    workers = cpu_grant() if workers is None else workers
+    workers = min(cpu_grant(), MAX_WORKERS) if workers is None else workers
     if model.cfg.mol_tower == "graph":
         return score_joint(model, cfg, cands, queries, spectra, device, workers)
     cache = fp_cache()
@@ -184,6 +184,13 @@ BLOCK_CANDS = 16384
 # Cross-head chunks per collated pair part: ~15 MB of fragment evidence at 64 cross peaks, about a tower batch's
 # 11 MiB, so parts are of one size and a block is collated by many workers at once.
 PART_PAIR_CHUNKS = 2
+# Blocks planned (and collated by one ring) at a time: a table is planned window by window, the next while the
+# current one is scored, so the plans held stay bounded (~40 B per candidate of the window) and a block's cache rows
+# are read for its plan shortly before its parts read them again, not a whole table earlier.
+WINDOW_BLOCKS = 16
+# Collation workers by default: outside an mlq job the grant is the whole host, and each worker holds two pinned
+# ring slots of up to ~16 MB.
+MAX_WORKERS = 16
 
 
 TOWER_SHAPE = InverseShape(spectra=1, rows=1, row_len=8, peaks=1, mols=MOL_CHUNK + 1, entries=MOL_ENTRIES, ce_values=1,
@@ -337,7 +344,15 @@ class JointBlocks:
                           self.query_n - 1, spec_deltas, key_spec, key_formula, self.ann)
         self.shape = TOWER_SHAPE
         self.blocks = [(a, min(a + BLOCK_CANDS, cands.height)) for a in range(0, cands.height, BLOCK_CANDS)]
-        self.plans: list[BlockPlan] | None = None
+        self.windows = [range(a, min(a + WINDOW_BLOCKS, len(self.blocks)))
+                        for a in range(0, len(self.blocks), WINDOW_BLOCKS)]
+        # Planned so far: each window's parts (`planned`, indices into `parts`), every part's layout and size, and the
+        # plans of the blocks not yet scored (`plans`: a window's go once its ring ends).
+        self.plans: dict[int, BlockPlan] = {}
+        self.planned: dict[int, range] = {}
+        self.parts: list[Part] = []
+        self.layouts: list[tuple[dict, int]] = []
+        self.warmed = False
 
     def __len__(self) -> int:
         return len(self.blocks)
@@ -347,19 +362,27 @@ class JointBlocks:
         """Whether pairs carry fragment evidence (collated in `PAIRS` parts): with fragment cuts and a cross head."""
         return bool(self.fragment_cuts and self.cross_peaks)
 
-    def plan(self, threads: int = 1) -> None:
-        """Every block's distinct molecules and tower batches (`BlockPlan`), on `threads` threads (they wait on reads
-        of the caches), and so every part (`parts`) and its layout; once. Then each compiled function a part's
-        collation calls runs here on one molecule and one pair, so forked workers inherit them compiled and loaded."""
-        if getattr(self, "plans", None) is not None:
-            return
-        with ThreadPoolExecutor(max(1, min(threads, cpu_grant()))) as pool:
-            self.plans = list(pool.map(self._plan, range(len(self.blocks))))
-        self.parts = [part for i, p in enumerate(self.plans) for part in self._parts(i, p)]
-        self.layouts = [layout(self._fields(part, self.plans[part.block])) for part in self.parts]
-        self.sizes = np.array([nbytes for _, nbytes in self.layouts], np.int64)
-        if self.plans:
-            self._warm()
+    def plan(self, window: int, threads: int = 1) -> range:
+        """Window `window`'s blocks' distinct molecules and tower batches (`BlockPlan`), on `threads` threads (they
+        wait on reads of the caches), and so their parts (appended to `parts`) and layouts; once. Returns the parts'
+        indices. The first plan then runs each compiled function a part's collation calls on one molecule and one
+        pair, so forked workers inherit them compiled and loaded."""
+        if window in self.planned:
+            return self.planned[window]
+        blocks = self.windows[window]
+        with ThreadPoolExecutor(max(1, min(threads, len(blocks), cpu_grant()))) as pool:
+            plans = list(pool.map(self._plan, blocks))
+        lo = len(self.parts)
+        for i, p in zip(blocks, plans, strict=True):
+            self.plans[i] = p
+            for part in self._parts(i, p):
+                self.parts.append(part)
+                self.layouts.append(layout(self._fields(part, p)))
+        if plans and not self.warmed:
+            self._warm(plans[0])
+            self.warmed = True
+        self.planned[window] = range(lo, len(self.parts))
+        return self.planned[window]
 
     def _plan(self, i: int) -> BlockPlan:
         lo, hi = self.blocks[i]
@@ -411,7 +434,7 @@ class JointBlocks:
         return out
 
     def fill(self, j: int, buf: np.ndarray) -> None:
-        """Part j collated into `buf` (zeroed, `sizes[j]` bytes: a ring slot)."""
+        """Part j collated into `buf` (zeroed, its layout's bytes: a ring slot)."""
         part = self.parts[j]
         self._fill(part, self.plans[part.block], views(buf, self.layouts[j][0]))
 
@@ -446,8 +469,7 @@ class JointBlocks:
                                v["alt_query"], v["alt_code"], v["alt_mask"].view(np.uint64).reshape(P, A, 2),
                                v["alt_error"], np.zeros((P, 1 + self.cross_peaks), np.int32))
 
-    def _warm(self) -> None:
-        p = self.plans[0]
+    def _warm(self, p: BlockPlan) -> None:
         collate_chunk(self.shape, self.fps, self.graphs, p.fp_rows[:1], p.uniq[:1],
                       out=np.zeros(TOWER_SHAPE.layout()[1], np.uint8))
         if self.fragment_cuts:
@@ -493,24 +515,53 @@ class JointBlocks:
         return item
 
     def uploads(self, workers: int, device: torch.device) -> Iterator[tuple[Part, dict, dict]]:
-        """(part, host fields, device fields) of every part, in order: collated by up to `workers` forked processes
-        (no more than the parts or the CPUs this process may run on) into page-locked ring slots and copied in on a
-        copy stream (`casmi.batchring.BatchRing.uploads`, whose lifetimes the fields have). Started now, so the
-        workers collate while the caller does other work; closing it stops them. `waited`: the seconds its
-        consumer waited for them."""
-        self.plan(workers)
-        w = max(1, min(workers, len(self.parts), cpu_grant()))
-        return primed(self._uploads(BatchRing(self.sizes, self.fill, w, torch.device(device))))
+        """(part, host fields, device fields) of every part, in order: window by window (`WINDOW_BLOCKS`), collated by
+        up to `workers` forked processes (no more than the window's parts or the CPUs this process may run on) into
+        page-locked ring slots and copied in on a copy stream (`casmi.batchring.BatchRing.uploads`, whose lifetimes
+        the fields have). The first window is planned and its ring started now, so the workers collate while the
+        caller does other work; each next window is planned on a thread while the current one is scored, and its
+        ring starts once the current window's last block begins, so its first parts are ready when that block ends.
+        Closing it stops them. `waited`: the seconds its consumer waited for parts."""
+        return primed(self._uploads(max(1, workers), torch.device(device)))
 
-    def _uploads(self, ring: BatchRing):
-        items = ring.uploads()
+    def _ring(self, window: int, workers: int, device: torch.device):
+        parts = self.plan(window, workers)
+        sizes = np.array([self.layouts[j][1] for j in parts], np.int64)
+        ring = BatchRing(sizes, lambda j, buf, lo=parts.start: self.fill(lo + j, buf),
+                         max(1, min(workers, len(parts), cpu_grant())), device)
+        return parts, ring, ring.uploads()
+
+    def _uploads(self, workers: int, device: torch.device):
+        self.waited = 0.0
+        rings = [self._ring(0, workers, device)] if self.windows else []
+        planner = ThreadPoolExecutor(1)
         try:
             yield None
-            for j, host, buf in items:
-                yield self.parts[j], self.item(j, host), self.item(j, buf)
+            for k, window in enumerate(self.windows):
+                parts, ring, items = rings[0]
+                ahead = planner.submit(self.plan, k + 1, workers) if k + 1 < len(self.windows) else None
+                try:
+                    for j, host, buf in items:
+                        g = parts.start + j
+                        part = self.parts[g]
+                        if ahead is not None and part.first and part.block == window[-1]:
+                            ahead.result()  # planned: no thread runs while the next ring forks
+                            rings.append(self._ring(k + 1, workers, device))
+                            ahead = None
+                        yield part, self.item(g, host), self.item(g, buf)
+                finally:
+                    items.close()
+                    self.waited += ring.waited
+                if ahead is not None:
+                    ahead.result()
+                    rings.append(self._ring(k + 1, workers, device))
+                rings.pop(0)
+                for i in window:  # scored: its plans are no longer read (a forked ring has its own copy)
+                    del self.plans[i]
         finally:
-            items.close()
-            self.waited = ring.waited
+            for _, _, items in rings:
+                items.close()
+            planner.shutdown(cancel_futures=True)
 
 
 def block_parts(blocks, device) -> Iterator[tuple[Part, dict, dict]]:
@@ -858,6 +909,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
         raise ValueError("domain-conditioned scoring reduces to columns; it has no pair sink")
     device = torch.device(device)
     cross = model.cross is not None
+    capture = capture and device.type == "cuda"  # CUDA graphs: on the CPU the compiled calls run as they are
     fns = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
     started = time.perf_counter()
     gpu_intervals = {"spectrum": [], "molecule": [], "pair": []}
@@ -942,8 +994,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                         block["final_state"][b : b + PAIR_CHUNK] = state[: P - b]
                     block["xe" + tag][b : b + PAIR_CHUNK] = result[: P - b]
 
-        for part, host, item in tqdm(items, total=len(blocks.parts) if hasattr(blocks, "parts") else None,
-                                     desc="joint scores"):
+        for part, host, item in tqdm(items, desc="joint score parts"):
             if part.first:
                 block, skip = None, False
                 if pair_skip is not None:
@@ -986,6 +1037,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                 continue
             phase_start = begin_phase("pair")
             if cross and part.kind == TOWER:  # no fragment evidence: the cross head runs on the whole block here
+                if model.cfg.fragment_cuts and model.cfg.cross_peaks:  # a store of blocks without the evidence the model reads
+                    raise ValueError(f"block {part.block} has no fragment evidence, which the model's cross head reads")
                 cross_chunks(0, part.pairs, {})
             mol, ps = block["mol"], block["pair_spec"]
             scores = {}
