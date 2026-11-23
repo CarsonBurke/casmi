@@ -232,7 +232,9 @@ class InverseTrainConfig:
     # Where the molecule side lives (`casmi.inverse.collate.MoleculeStore`): on the GPU (False: every candidate's
     # fingerprint entries, graph records and fragments, 8.2 GiB of the S1 control's 15.4 GiB peak), or in the parts'
     # memory maps (True), each batch's molecules gathered by the host into the plan's upload. The batches are the same
-    # byte for byte either way.
+    # byte for byte either way. True saves device memory, not host memory: the parts (8.3 GiB at S1) must then stay in
+    # the page cache, which a job's memory cap is charged for, or each batch's gather reads them from disk at random
+    # (measured: ~9 s a batch of 4096 molecules from the 7.5 GiB decoy part in a 4 GiB cgroup, read-ahead on).
     molecules_on_host: bool = False
     seed: int = 0
     compile_mode: str = "default"

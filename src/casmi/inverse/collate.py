@@ -79,7 +79,8 @@ class MoleculeStore:
     molecule (`uid`, -1: not held) and the offsets and lengths the plan needs (fingerprint entries, records, atoms,
     bonds, fragments). On the host the collator gathers a batch's molecules into batch-local arrays (`gather`) that
     its plan uploads with the spectra's values, the offsets rebased onto them, so the device stages read the same
-    values at other indices and write the same batch."""
+    values at other indices and write the same batch. On the host the values cost page cache instead of device
+    memory: gathers are fast only while the parts stay cached (`InverseTrainConfig.molecules_on_host`)."""
 
     VALUES = ("fp_idx", "fp_val", "g_data", "f_lo", "f_cuts", "f_hi")
 
