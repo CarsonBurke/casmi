@@ -4,12 +4,14 @@ from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.generate.switch import (
+    FP_WORDS,
     Graph,
     apply_switch,
     expand,
     fingerprint,
     fp_tanimoto,
     from_smiles,
+    skeleton_hash,
     switches,
     to_smiles,
     units,
@@ -84,8 +86,8 @@ def test_wl_hash_and_fingerprint_ignore_kekule_form():
 def test_expand_finds_a_one_switch_target():
     seed, target = from_smiles("CCCCO"), from_smiles("CCC(C)O")
     # same atom order (C C C C O) in both, so the target is a graph on the seed's atoms
-    rows, hashes, sims = expand(seed.element, seed.hs, seed.bonds,
-                                fingerprint(target.element, target.hs, target.bonds)[None])
+    rows, hashes, sims, _ = expand(seed.element, seed.hs, seed.bonds,
+                                   fingerprint(target.element, target.hs, target.bonds)[None])
     hit = hashes == wl_hash(target.element, target.hs, target.bonds)
     assert hit.any()
     assert np.allclose(sims[hit], 1.0)
@@ -96,14 +98,15 @@ def test_expand_finds_a_one_switch_target():
 def test_expand_matches_the_reference_switches(smiles):
     g = from_smiles(smiles)
     target = fingerprint(*(lambda t: (t.element, t.hs, t.bonds))(from_smiles("CCOC(=O)c1ccccc1N")))[None]
-    rows, hashes, sims = expand(g.element, g.hs, g.bonds, target)
+    rows, hashes, sims, skels = expand(g.element, g.hs, g.bonds, target)
     ref = switches(g.bonds, g.hs, units(g.bonds, g.hs))
     assert np.array_equal(rows, ref)
-    for r, h, s in zip(rows, hashes, sims, strict=True):
+    for r, h, s, k in zip(rows, hashes, sims, skels, strict=True):
         ok, b, hh = apply_switch(g.bonds, g.hs, *r[3:])
         assert ok
         assert h == wl_hash(g.element, hh, b)
         assert s == fp_tanimoto(fingerprint(g.element, hh, b), target[0])
+        assert k == skeleton_hash(g.element, hh, b)
 
 
 def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key():
@@ -111,7 +114,6 @@ def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key()
     enumeration from the truth does not reach (guanosine's C5-H form), share the truth's skeleton hash, and the metric
     key then confirms them; a constitutional isomer is off the skeleton."""
     from casmi.chem import TruthMatch
-    from casmi.generate.switch import skeleton_hash, skeleton_hashes
 
     def sk(smiles):
         g = from_smiles(smiles)
@@ -123,6 +125,31 @@ def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key()
         assert sk(same) == sk(truth) and match(same)
     assert sk("C[C@H](O)C(=O)c1ccccn1") == sk("CC(O)=C(O)c1ccccn1") != sk("OCCC(=O)c1ccccn1")
     g = from_smiles("CC(O)C(=O)c1ccccn1")
-    rows = switches(g.bonds, g.hs, units(g.bonds, g.hs))
+    rows, _, _, skels = expand(g.element, g.hs, g.bonds, np.zeros((0, FP_WORDS), np.uint64))
     want = [skeleton_hash(g.element, h, b) for _, b, h in (apply_switch(g.bonds, g.hs, *r[3:]) for r in rows)]
-    np.testing.assert_array_equal(skeleton_hashes(g.element, g.hs, g.bonds, rows), np.array(want, np.uint64))
+    np.testing.assert_array_equal(skels, np.array(want, np.uint64))
+    assert (skels == sk("CC(O)C(=O)c1ccccn1")).any() and (skels != sk("CC(O)C(=O)c1ccccn1")).any()
+
+
+def test_expand_skeletons_on_toy_graphs():
+    """`expand`'s skeleton hash, against `skeleton_hash` of each applied switch: the parent's wherever a switch keeps
+    every heavy-atom bond (enol to keto moves a hydrogen and two bond orders), and a fresh one where it makes or
+    breaks a bond (propanol's re-pairings reach other skeletons)."""
+    none = np.zeros((0, FP_WORDS), np.uint64)
+    enol, keto = from_smiles("C=CO"), from_smiles("CC=O")
+    parent = skeleton_hash(enol.element, enol.hs, enol.bonds)
+    assert parent == skeleton_hash(keto.element, keto.hs, keto.bonds)
+    rows, _, _, skels = expand(enol.element, enol.hs, enol.bonds, none)
+    kept = 0
+    for r, k in zip(rows, skels, strict=True):
+        _, b, h = apply_switch(enol.bonds, enol.hs, *r[3:])
+        assert k == skeleton_hash(enol.element, h, b)
+        if np.array_equal(b > 0, enol.bonds > 0):
+            assert k == parent
+            kept += 1
+    assert 0 < kept < len(rows)
+    g = from_smiles("CCCO")
+    rows, _, _, skels = expand(g.element, g.hs, g.bonds, none)
+    want = [skeleton_hash(g.element, h, b) for _, b, h in (apply_switch(g.bonds, g.hs, *r[3:]) for r in rows)]
+    np.testing.assert_array_equal(skels, np.array(want, np.uint64))
+    assert len(set(skels.tolist())) > 1
