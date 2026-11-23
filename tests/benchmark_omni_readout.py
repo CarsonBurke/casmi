@@ -27,9 +27,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.cuda_graph import compile_static  # noqa: E402
 from casmi.e2s.gpumatch import count_edges, expand  # noqa: E402
 from casmi.e2s.kpack import INST_COSTS, Costs, PackedSpectra, PackedStore, RaggedShape  # noqa: E402
-from casmi.e2s.ktrain import FWD_V2, GROUPS, CostTables, Groups, compile_counted, held_groups  # noqa: E402
+from casmi.e2s.ktrain import FWD_V2, GROUPS, CostTables, Groups, held_groups  # noqa: E402
 from casmi.forward.model import INDEX_FIELDS  # noqa: E402
 from casmi.forward.score import load_model  # noqa: E402
 from casmi.omni import data as odata  # noqa: E402
@@ -148,7 +149,7 @@ def main():
 
     # Whole step, R on against R off.
     for name, net in nets.items():
-        fwd = compile_counted(OmniLoss(net, shape, hits), "default")
+        fwd = compile_static(OmniLoss(net, shape, hits), "default")
 
         def step(fwd=fwd):
             with amp():

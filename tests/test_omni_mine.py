@@ -547,10 +547,12 @@ class _EditRoster:
     def __init__(self):
         self.routed, self.calls = [], []
 
-    def edit_routes_many(self, qids, exclude, smiles):
+    def edit_routes_many(self, qids, exclude, smiles, group=None):
         self.routed += list(qids)
         self.calls.append(sorted(int(q) for q in qids))
-        rows = [(q, *r) for q in qids for r in self.ROUTES.get(int(q), [])]
+        # `group`: the bag's own isomer group only, as the roster's (`test_roster`'s check of it)
+        want = dict(zip((int(q) for q in qids), group, strict=True)) if group is not None else {}
+        rows = [(q, *r) for q in qids for r in self.ROUTES.get(int(q), []) if int(q) not in want or r[2] == want[int(q)]]
         return pl.DataFrame(rows, schema={"qid": pl.UInt32, "product": pl.Int64, "ik14": pl.String, "group": pl.Int32,
                                           "cat_row": pl.Int64, "is_truth": pl.Boolean}, orient="row")
 

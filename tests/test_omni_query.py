@@ -361,9 +361,15 @@ def to(v, dev):
 @needs_cuda
 def test_flex_attention_equals_the_dense_path():
     """On CUDA Q attends with flex attention under run block masks; on the CPU densely. Many queries (several blocks,
-    a spectrum longer than a block, queries straddling blocks): fp32 outputs and gradients agree."""
+    a spectrum longer than a block, queries straddling blocks): fp32 outputs and gradients agree. Twelve queries
+    hold that (about 40 blocks); the dense reference's cost grows with the square of the token count (40 queries:
+    10 s of CPU, 0.65 s at twelve)."""
+    from casmi.forward.fragset import BLOCK
+
     rng = np.random.default_rng(8)
-    queries = random_queries(rng, 40, max_spectra=6, max_peaks=400)
+    queries = random_queries(rng, 12, max_spectra=6, max_peaks=300)
+    sizes = [len(s["mz"]) for q in queries for s in q]
+    assert max(sizes) > BLOCK and (sum(sizes) + len(queries)) // BLOCK >= 8
     v, shape = pack(queries)
     net = perturbed()
     net.train()
@@ -383,7 +389,7 @@ def test_flex_attention_equals_the_dense_path():
 
 @needs_cuda
 @pytest.mark.slow(reason="~14 s warm, its fullgraph compile: production compiles Q only inside the loss and the "
-                  "reads (compile_counted, not fullgraph), which test_omni_model_with_readout_on_the_gpu covers")
+                  "reads (compile_static, not fullgraph), which test_omni_model_with_readout_on_the_gpu covers")
 def test_compiled_and_captured_equals_eager():
     """Q compiled (fullgraph, static shapes) and replayed from a CUDA graph equals eager Q, on the captured batch and
     on another batch copied into its inputs; bf16 autocast stays within bf16's error of fp32."""
@@ -553,7 +559,9 @@ def test_backward_has_no_scatter_from_the_layout_gathers(monkeypatch):
     """Q's AOT backward graph holds no scatter from the sequence assembly, rotate or the token and peak reads: what
     is left is z[qi], a many-to-one read (a query's latent to each of its slots) of a few rows. The plain-indexing
     reference shows that the check catches the scatters (one per gather: two for the assembly, two per block for
-    rotate plus one for its key tokens, two for the heads)."""
+    rotate plus one for its key tokens, two for the heads). On the host: no device visible, as Dynamo saves CUDA's
+    RNG state around each frame it compiles when one is (initialising CUDA in a test without the gpu mark)."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     v, shape = toy_layouts()[0]
     layers = 2
     (left,) = scatters(perturbed(layers=layers).train(), v, shape)
