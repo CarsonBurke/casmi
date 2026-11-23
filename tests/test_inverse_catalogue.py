@@ -111,7 +111,9 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
             new = {n: c.rows(series, workers=1, chunk=2) for n, c in mounted.items()}
             lacking = {s for s in query if s not in held}
             assert set(parsed) <= lacking and len(parsed) <= 2 * len(lacking)  # each store parses only its misses
+            parsed.clear()
             both = featurise.ensure(series, together, workers=1, chunk=2)
+            assert set(parsed) <= lacking and len(parsed) <= len(lacking)  # one parse a miss, for both stores
         for n in normal:
             np.testing.assert_array_equal(old[n], new[n])
             np.testing.assert_array_equal(old[n], both[n])

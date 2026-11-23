@@ -228,11 +228,12 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
     found = {name: c.found(want) for name, c in cs.items()}
     lacking = [n for n in cs if len(found[n]) < len(want) and (n != "drawn" or drawn_written)]
     if lacking:
-        todo = sorted(set().union(*(set(want.to_list()) - set(found[n]["smiles"].to_list()) for n in lacking)))
+        todo = (pl.concat([want.to_frame("smiles").join(found[n].select("smiles"), on="smiles", how="anti")
+                           for n in lacking]).unique()["smiles"].sort().to_list())  # UTF-8 byte order: Python's
         targets = {n: cs[n] for n in lacking}
         if drawn_written and any(BIT[n] & DERIVED for n in lacking):
             targets["drawn"] = drawn
-        workers = max(1, min(workers, grant()))  # with `held`, its size: the window's
+        workers = held._processes if held is not None else max(1, min(workers, grant()))  # the window's size
         full = "molstore" in targets and molstore_full(cs["molstore"])
         with ExitStack() as stack:  # each chunk written to every store as it comes, while the pool computes on
             outs = {n: stack.enter_context(targets[n].appending(todo, commit_rows, workers)) for n in _lock_order(targets)}
@@ -257,7 +258,10 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
                 for n, (values, lengths) in r.items():
                     outs[n].write([s for s, b in zip(part, bits, strict=True) if b & BIT[n]], values, lengths)
         found |= {n: cs[n].found(want) for n in lacking}
-    return {name: _rows(names, f, missing_ok=name == "drawn" and not drawn_written) for name, f in found.items()}
+    # a drawn store read but not written (a mount, or before its database rows) may lack rows; asked for its own
+    # rows (`write_drawn`), it may not: a mount lacking a structure fails rather than hand back -1
+    return {name: _rows(names, f, missing_ok=name == "drawn" and not drawn_written and not write_drawn)
+            for name, f in found.items()}
 
 
 def _catalogue(targets: dict[str, CSRCache], todo: list[str]) -> tuple[np.ndarray, int] | None:

@@ -220,6 +220,10 @@ def test_a_mounted_drawn_store_is_read_not_written(tmp_path):
     rows = featurise.ensure(["CCO", "CC#N"], stores, workers=1)
     assert rows["drawn"].tolist() == [0, -1] and len(stores["drawn"]) == 1 and len(stores["fp"]) == 2
     _holds_references(stores, rows, ["CCO", "CC#N"])
+    assert stores["drawn"].rows(pl.Series(["CCO"]), workers=1).tolist() == [0]
+    with pytest.raises(AssertionError, match="rows missing"):  # its own rows: a mount lacking one fails, never -1
+        stores["drawn"].rows(pl.Series(["CCO", "CCCl"]), workers=1)
+    assert len(stores["drawn"]) == 1
 
 
 def test_a_molstore_whose_layout_moved_is_never_appended_to(tmp_path):

@@ -183,6 +183,8 @@ def interleave(store: str, rows: np.ndarray, values: dict[str, np.ndarray], leng
 
 def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
     """Whether each of `rows` lies in one of `spans`, sorted disjoint [start, stop) intervals."""
+    if not len(spans):  # a mirror of no rows holds none
+        return np.zeros(len(rows), bool)
     at = np.searchsorted(spans[:, 0], rows, side="right") - 1
     return (at >= 0) & (rows < spans[np.maximum(at, 0), 1])
 

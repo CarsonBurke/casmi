@@ -389,10 +389,10 @@ SAME_RECORDS = {
     # row's computed record equal to its stored one, every column (scripts/maint/compact_molstore.py verify)
     "ae6f155d4a53": "b370d7adc364",
     # (fastfeat) `_stored_columns` and `_hydrogens` gone: every record is made by `casmi.structure.featurise` from
-    # drawn graphs (`record_from_graph`): equal to the store's full records on 811 sampled real structures (807 from
+    # drawn graphs (`record_from_graph`, now in the digest with `clipped` and the drawn featuriser's): equal to the store's full records on 811 sampled real structures (807 from
     # the drawn store's rows), the compact columns to the full records' on 3,723, 0 wrong
     # (data/tmp/gen_20261122/fastfeat/gate, job 23911)
-    "64b78e537b11": "b370d7adc364",
+    "eabf3207076a": "b370d7adc364",
 }
 
 
@@ -408,9 +408,12 @@ def _featuriser_digest() -> str:
     featurising code (all of `casmi.fragments`, this module's record functions), the element table and
     the record layout. Changing any of it names a new shared store, so a stale one is never read (the
     old one is left for deletion)."""
+    from casmi.structure import graph  # the shared store's records are `record_from_graph` of its drawn graphs
+
     sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
-               computed_record, _graph_of, _fragment_record, _columns]
+               computed_record, _graph_of, _fragment_record, _columns, record_from_graph, graph.clipped]
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in sources]
+    code.append(graph._featuriser_digest())
     tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, STORED_GROUPS, MAX_K, MAX_FRAGMENTS))
     return hashlib.sha1("\n".join([*code, tables]).encode()).hexdigest()[:12]
 
