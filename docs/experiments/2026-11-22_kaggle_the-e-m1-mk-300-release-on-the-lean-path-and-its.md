@@ -948,3 +948,22 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
 - The bundle's datasets are uploaded; the push (`push_arm.sh … --waive-stress`) waits on the lead.
 - The writer that never raises (`-safe-nr`, make-fast record) is not in this receipt. It would need its own upload
   and e2e.
+
+### 2026-11-23 · safe v7-nopop pushed (casmi-arm-nopop-safe v1)
+
+- **Authority:** the user delegated Kaggle pushes to the lead, and the lead authorised this push. The quota allowed
+  it: 5 submissions a day, 1 used so far today (UTC), and the release kernel (safe v7) is queued.
+- **Push:**
+  ```
+  push_arm.sh nopop-safe --overlay casmi-overlay-s2o-nbl-mk-em1-nopop-safe --writer casmi-writer-c2-slotfill-safe
+    --waive-stress "lead: …" casmi-t4-qualification
+  ```
+  - Kernel 92d13329: the step-5 kernel, which 23718 ran.
+  - Datasets: assets, the nopop-safe overlay, the writer `-safe`, casmi-torch, and casmi-t4-qualification. This is
+    23718's exact bundle; the receipt check confirmed f0b04f7b against the uploaded manifests.
+  - Stress was waived, as for safe v7.
+- **Predictions:** as registered above (2554c8c2).
+  - Completes: p = .85.
+  - 3.5–4.2 T4-h.
+  - nopop − v7 −.04 [−.10, +.01].
+- **Submission:** the kernel is submitted once its commit run completes. The submission id goes here then.
