@@ -201,3 +201,18 @@ adjacent windows) normalises for the card's other load.
   Step time (copy + replay, pairs normalised): module +4% [0, +10], nested +1% [-2, +4].
 - Decision rule: adopt a variant only if its cold saving times the share of jobs that start cold (about half) is more
   than its step cost over a 6,685-step run. Each 1% of step time is about 15 s a run.
+
+## 2026-11-22: S1-P (23088) measured; GPU tests pass
+- GPU tests 23175 (snapshot 5b77382eb783, invfast fc77d019): 31 passed, 2 skipped. 23087 had failed at exec because
+  the command used a relative `.venv/bin/python`, and snapshots have no .venv. The command is mine, from 23045.
+- S1-P on b541074be1f3 (S1-A's code; condition "physics", no library or domain embeddings), run dir
+  runs/inverse/inverse2-s1-p, best.pt = EMA .7750.
+  - Against its prediction: the first logged eval (step 955) came 4.3 min after start (predicted at most 8). The run
+    took 1,461 s, 24.4 min (predicted about 30). Anon peak 5.1 GiB, memory.peak 7.6 GiB with page cache, 12,535
+    reclaims at MemoryHigh (no stall). VRAM 24.1 G, as S1-A's (bench 22966: peak allocated 22.40 GiB).
+  - Val, best over every epoch (raw and EMA), against S1-A: mix .7750 against .7892, -.014 (against S1-A's selected
+    .7838, -.009). By library: enveda-180 -.005, gnps -.011, mona -.014, pluskal -.021, riken -.028, spectraverse
+    -.031, massbank -.037. msdial is +.112, but on a tiny set (its fit MRR is exactly .25), so it carries no weight.
+  - Taking away library and domain conditioning costs .005 to .037 on every in-distribution library. The registered
+    reads (np113 +.04 [-.02, +.10], e180 -.03 [-.06, .00]) are inverse's pack read and are still pending. Val e180's
+    -.005 sits inside the e180 interval.
