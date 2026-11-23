@@ -243,6 +243,21 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
   inverse.
 - The timstof token raises e180-like structures by +0.75 SD on np candidates (amide, aromatic up; stereocentres
   down) and generalises rather than memorises (R, lead-notes red-team summary).
+- **2026-11-22: the token-free inverse S1-P** (condition "physics": no domain or library embedding; precursor m/z,
+  adduct and CE only) against its tokened twin S1-A, same data and recipe (M,
+  x:2026-11-22_inverse2_s1-domain-decoupling-pre-registration):
+  - np113 +.118 [+.070,+.163]; e517 (e180) −.002 [−.020,+.015]. The final-EMA verdict agrees.
+  - That is about 70% of the qtof swap's np113 gain, with none of its e180 cost (qtof −.127).
+  - On the dev shortlist, inv_mean alone, S1-P minus the served v3_frag: np +.083 [+.055,+.111], e180 −.008, pub
+    −.012 (M, x:2026-11-22_inverse2_s1-p-through-stage-2-pre-registration).
+  - **Residual route: peak density.** Under a CE swap to 30 eV neither model moves (all shifts < .03). Under peak
+    truncation (top 30 peaks, 1% floor) on e517, S1-P lifts NP-member rivals by +.15 raw z (+.19 against bulk) and
+    lowers e180-train rivals by −.04. S1-A, whose token still carries the Enveda prior, lifts e180-train by +.10.
+    So S1-P reads peak density as an acquisition cue, at the scale of the token swap's NP-member shift. Any
+    successor (the next bag model, a peak-count dropout arm) should be checked against this top30 intervention
+    (`scripts/inverse2/s1read/intervene.py`).
+  - **Correction (2026-11-22):** v7 serves W1's v3_frag under the own token, not f844f216 (the v7 overlay manifest;
+    f844f216's config doesn't load in v7's frozen InverseConfig).
 - omni m1: domain swap np C2+C3 top-1 diff-in-diff +.039 [−.005,+.087], pub qtof −.029; m1 learned a timsTOF label
   reading that kin2 lacks (M, x:2026-11-21_omni-scale_m1-audit-is-the-np-loss-carried-by-the-instrument).
   **Superseded 2026-11-22** by the paired re-check on the unmerged omni-scale branch
@@ -269,6 +284,8 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
 - **No conditioning input in any line may encode dataset, library or source identity** (R, HO/LEAD-STATE.md).
   MoE routing likewise (shelved).
 - Expect np up and e180 down after the fix; judge e180 against an honest reference, not the shortcut-inflated one.
+  **2026-11-22:** measured: np up, and e180 held, not down (S1-P above). The physical inputs did not hand the prior
+  back through CE. Peak density carries part of it (I, from the top30 intervention).
 - The token served on the board is worth roughly .10-.16 on NP spectra and .13 on e180 (R, lead-notes). Which way
   the board leans is a high-leverage unknown (section 4).
 
