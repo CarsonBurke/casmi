@@ -123,7 +123,14 @@ def main() -> None:
         setattr(owner, name, wrapper)
 
     timed(score.JointBlocks, "__init__", "blocks_init_seconds")
-    if hasattr(score.JointBlocks, "plan"):
+    if "window" in inspect.signature(score.JointBlocks.plan).parameters:  # the first window's plan is on the critical path; the others overlap
+        plan = score.JointBlocks._first_plan = score.JointBlocks._ahead_plan = score.JointBlocks.plan
+        timed(score.JointBlocks, "_first_plan", "blocks_plan_seconds")
+        timed(score.JointBlocks, "_ahead_plan", "blocks_plan_ahead_seconds")
+        score.JointBlocks.plan = lambda self, window, *a, **k: (
+            self._first_plan(window, *a, **k) if window == 0 and window not in self.planned
+            else self._ahead_plan(window, *a, **k) if window not in self.planned else plan(self, window, *a, **k))
+    elif hasattr(score.JointBlocks, "plan"):
         timed(score.JointBlocks, "plan", "blocks_plan_seconds")
     timed(score, "encode_query_spectra", "encode_spectra_seconds")
     if args.static_ring:
