@@ -16,6 +16,7 @@ late (when it asks for j + 2), so the wait never drains the device queue.
 
 from __future__ import annotations
 
+import gc
 import mmap
 import multiprocessing as mp
 import time
@@ -76,8 +77,60 @@ class BatchRing:
             raise SystemExit(1) from None
 
     def __iter__(self) -> Iterator[tuple[int, torch.Tensor]]:
+        """The items, the workers started (and the slots pinned) now, not at the first request: a ring made and
+        iterated ahead of its use (a lookahead) collates meanwhile. Closing the iterator (or dropping it) stops them."""
+        return primed(self._run())
+
+    def uploads(self) -> Iterator[tuple[int, torch.Tensor, torch.Tensor]]:
+        """(j, host buffer, device buffer) of every item, started now as `__iter__`. With a CUDA device, item j's
+        bytes are copied on a copy stream into one of two device buffers of the slot stride, and the current stream
+        waits for that copy only: the copy of item j + 1, issued when it is asked for (after the consumer queued
+        item j's work), runs beside item j's kernels. Buffer j mod 2 takes item j + 2 once the work queued on the
+        current stream by the time item j + 1 was asked for has run (a device-side wait), so all device work on
+        item j must be queued (on the current stream) before item j + 1 is asked for. A host slot goes back once its
+        copy has run, not the consumer's kernels: the host buffer is for the host to read, until the item after next
+        is asked for. On the CPU the device buffer is the host buffer."""
+        return primed(self._uploads())
+
+    def _uploads(self):
+        if self.device.type != "cuda":
+            items = iter(self)
+            try:
+                yield None
+                for j, buf in items:
+                    yield j, buf, buf
+            finally:
+                items.close()
+            return
+        copy = torch.cuda.Stream(self.device)
+        items = primed(self._run(copy))  # a slot is free once its copy has run
+        try:
+            dev = [torch.empty(self.stride, dtype=torch.uint8, device=self.device) for _ in range(2)]
+            copy.wait_stream(torch.cuda.current_stream(self.device))  # the buffers' allocation
+            freed: list[torch.cuda.Event | None] = [None, None]
+            yield None
+            last = None
+            for j, buf in items:
+                if last is not None:  # the consumer has queued item `last`'s work: its buffer is free after it
+                    freed[last % 2] = record(self.device)
+                k = j % 2
+                if freed[k] is not None:
+                    copy.wait_event(freed[k])
+                with torch.cuda.stream(copy):
+                    out = dev[k][: len(buf)]
+                    out.copy_(buf, non_blocking=True)
+                torch.cuda.current_stream(self.device).wait_stream(copy)
+                yield j, buf, out
+                last = j
+        finally:
+            items.close()
+
+    def _run(self, stream: torch.cuda.Stream | None = None):
+        """The items (`__iter__`); a slot goes back once the work queued on `stream` (default: the current stream)
+        when the item after it was asked for has run."""
         n = len(self.sizes)
         if not n:
+            yield None
             return
         ctx = mp.get_context("fork")
         region = mmap.mmap(-1, self.slots * self.stride)  # anonymous and shared: the forked workers write into it
@@ -91,17 +144,22 @@ class BatchRing:
         tensor = torch.from_numpy(pool)
         pending: list[tuple[int, torch.cuda.Event | None]] = []  # yielded items not yet released, oldest first
         try:
-            for p in procs:
-                p.start()
+            gc.freeze()  # the children's collector then never writes to (so copies) the parent's object pages
+            try:
+                for p in procs:
+                    p.start()
+            finally:
+                gc.unfreeze()
             if cuda:  # after the fork: CUDA marks page-locked ranges not to be inherited by a child
                 with torch.cuda.device(self.device):
                     check(torch.cuda.cudart().cudaHostRegister(pool.ctypes.data, pool.nbytes, 0), "cudaHostRegister")
                 pinned = True
+            yield None  # started
             for j in range(n):
                 # Before waiting: the item before last goes back (its device work done), so while the consumer
                 # waits it holds one slot, and two suffice for progress.
                 if pending:  # the previous item's device work is queued by now
-                    pending[-1] = (pending[-1][0], record(self.device) if cuda else None)
+                    pending[-1] = (pending[-1][0], record(self.device, stream) if cuda else None)
                 while len(pending) > 1:
                     release(*pending.pop(0), free, self.slots)
                 s = j % self.slots
@@ -115,7 +173,7 @@ class BatchRing:
                 yield j, tensor[s, : self.sizes[j]]
                 pending.append((j, None))
             if pending:
-                pending[-1] = (pending[-1][0], record(self.device) if cuda else None)
+                pending[-1] = (pending[-1][0], record(self.device, stream) if cuda else None)
             for item in pending:
                 release(*item, free, self.slots)
             for p in procs:
@@ -135,9 +193,16 @@ class BatchRing:
             # The map itself goes with its last view (a caller may still hold a yielded buffer).
 
 
-def record(device: torch.device) -> torch.cuda.Event:
+def primed(gen):
+    """A generator run to its first yield (its setup done), which it marks with None."""
+    if next(gen) is not None:  # not an assert: under -O the generator would not start
+        raise RuntimeError("a primed generator yields None first")
+    return gen
+
+
+def record(device: torch.device, stream: torch.cuda.Stream | None = None) -> torch.cuda.Event:
     event = torch.cuda.Event()
-    event.record(torch.cuda.current_stream(device))
+    event.record(torch.cuda.current_stream(device) if stream is None else stream)
     return event
 
 
