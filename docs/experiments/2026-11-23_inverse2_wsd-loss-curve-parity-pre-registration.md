@@ -30,8 +30,8 @@ molecules on the host), and the second at the first's measured peak. Neither is 
 1. np500 fusion: gate 1's primary as in scripts/inverse2/s1b/gate1.py. Fused softmax nats of z(kin2) + z(NP_Score)
    + z(arm joint_mean), wsd minus cos paired per query, compare(): median with a 95 % bootstrap, mean +- se.
 2. Paired validation per spectrum: proxy's implementation, one for the line. The trainer saves
-   run/val_ranks/ema-step{total}.npz (inverse-proxy c3c05e3d + 0690def4 + 3ebf4d3e, which must be in both
-   arms' code: via inverse-proxy's merge or a cherry-pick), and `proxy.py valpair wsd.npz cos.npz OUT_JSON`
+   run/val_ranks/ema-step{total}.npz (branch val-ranks b9dc697e, trainer only, which must be in both arms'
+   code: via its merge to main or a merge into the run branch), and `proxy.py valpair wsd.npz cos.npz OUT_JSON`
    (scripts/inverse2/proxy/proxy.py `paired_validation`)
    computes val_sum_rr and val_mixed_sum_rr (about 13.4k
    spectra, 3.4k structures), wsd minus cos on the same spectra, with a 95 % interval resampling structures.
