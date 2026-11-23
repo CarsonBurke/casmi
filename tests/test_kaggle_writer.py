@@ -83,7 +83,8 @@ def trees(tmp_path):
     release.mkdir()
     (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
 
-    def run(rows: str, *extra: str, read: float = 1.0, compiler: bool = False) -> subprocess.CompletedProcess:
+    def run(rows: str, *extra: str, read: float = 1.0, compiler: bool = False,
+            env: bool = False) -> subprocess.CompletedProcess:
         body = f"ROWS = {rows}\nREAD = {read}\n" + SERVE
         if compiler:
             (release / "compile_cache.py").write_bytes(W1.with_name("compile_cache.py").read_bytes())
@@ -93,7 +94,8 @@ def trees(tmp_path):
         return subprocess.run(
             [sys.executable, W1, "--release", release, "--source", writer, "--test", test, "--work", tmp_path / "work", *extra,
              "--", "--out", tmp_path / "submission.csv"],
-            env={"PYTHONPATH": str(frozen)}, capture_output=True, text=True)
+            env={**({k: v for k, v in os.environ.items() if k.startswith("CASMI_")} if env else {}),
+                 "PYTHONPATH": str(frozen)}, capture_output=True, text=True)
 
     return tmp_path, run
 
@@ -194,24 +196,23 @@ def test_an_unknown_probe_fails_the_run(trees):
     assert not (root / "submission.csv").exists()
 
 
-def test_a_stage_without_a_table_fails_the_run(trees):
+@pytest.mark.parametrize(("rows", "read", "fault", "error"), [
+    ("lambda n: 0", 1.0, "", "no table to take answers from"),
+    ("lambda n: 1 / 0", 1.0, "", "CalledProcessError"),
+    ("lambda n: n", 0.4, "", "read only 0.40 of the queries"),
+    ("lambda n: n", 1.0, "writer", "injected fault"),
+])
+def test_a_stage_that_fails_leaves_the_frozen_ranking_and_notes_it(trees, monkeypatch, rows, read, fault, error):
+    """Whatever the writer stage does wrong, the answers are the frozen release's ranking, the run exits 0, and the
+    kernel's ledger says the writer fell back and why."""
     root, run = trees
-    done = run("lambda n: 0")
-    assert done.returncode != 0 and "no table to take answers from" in done.stderr
-    assert not (root / "submission.csv").exists()
-
-
-def test_a_failed_stage_fails_the_run(trees):
-    root, run = trees
-    done = run("lambda n: 1 / 0")
-    assert done.returncode != 0 and not (root / "submission.csv").exists()
-
-
-def test_a_stage_that_read_few_queries_fails_the_run(trees):
-    root, run = trees
-    done = run("lambda n: n", read=0.4)
-    assert done.returncode != 0 and "read only 0.40 of the queries" in done.stderr
-    assert not (root / "submission.csv").exists()
+    monkeypatch.setenv("CASMI_LEDGER", str(root / "ledger.jsonl"))
+    monkeypatch.setenv("CASMI_FAULT", fault)
+    done = run(rows, read=read, env=True)
+    assert done.returncode == 0, done.stderr
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "a;b"), (1, "e;f")]
+    [event] = [json.loads(line) for line in (root / "ledger.jsonl").read_text().splitlines()]
+    assert event["event"] == "fell_back" and event["stage"] == "writer" and error in event["error"]
 
 
 @pytest.fixture
@@ -221,6 +222,8 @@ def bootstrap(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("writer_bootstrap", BOOTSTRAP)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # These tests' test sets are stubs of the columns they check; `harden` is tested on real ones below.
+    monkeypatch.setattr(module, "harden", lambda test, out: test)
     return module
 
 
@@ -633,3 +636,166 @@ def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
     report = json.loads(run.stdout.strip().splitlines()[-1])
     assert report["devices"] and all(len(d["capability"]) == 2 for d in report["devices"])
     assert report["driver"] >= 12000
+
+
+DATA = Path("/home/marvin/Documents/repositories/casmi/data")
+V7_SRC = DATA / "kaggle/casmi-overlay-s2o-nbl-mk-em1/src"  # v7's tree, whose test_set.py is the frozen W1's
+VISIBLE = DATA / "raw/competition/test.parquet"
+ADDUCTS = DATA / "kaggle/assets/data/corpus/spectra_store/adducts.txt"
+needs_v7 = pytest.mark.skipif(not (V7_SRC.is_dir() and VISIBLE.is_file() and ADDUCTS.is_file()),
+                              reason="v7's staged overlay or the competition files are not here")
+
+
+@pytest.fixture
+def kernel(tmp_path, monkeypatch):
+    """The kernel module over a tree holding v7's source (copied: its file-relative root is the tree) and the
+    corpus's adduct vocabulary, which is all `casmi.data.test_set` reads of it."""
+    for name in ("INPUT", "WORK", "TREE"):
+        monkeypatch.setenv(f"CASMI_{name}", str(tmp_path / name.lower()))
+    spec = importlib.util.spec_from_file_location("writer_kernel", BOOTSTRAP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if V7_SRC.is_dir():
+        import shutil
+
+        shutil.copytree(V7_SRC, module.TREE / "src", ignore=shutil.ignore_patterns("__pycache__"))
+        (module.TREE / "data/corpus/spectra_store").mkdir(parents=True)
+        (module.TREE / "data/corpus/spectra_store/adducts.txt").symlink_to(ADDUCTS)
+    yield module
+    for name in [m for m in sys.modules if m == "casmi" or m.startswith("casmi.")]:
+        del sys.modules[name]  # harden imported the tree's casmi.chem; the rest of the suite imports the repository's
+
+
+def convert(kernel, test: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "casmi.data.test_set", "--src", test, "--out", kernel.TREE / "data/test"],
+                          cwd=kernel.TREE, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(kernel.TREE / "src"), "PATH": os.environ["PATH"], "NUMBA_DISABLE_JIT": "1"})
+
+
+@needs_v7
+def test_harden_leaves_a_test_set_the_pipeline_reads_as_given(kernel):
+    """The visible placeholder is used as given (same path, so a reduced commit run's digest pin still holds)."""
+    assert kernel.harden(VISIBLE, kernel.TREE / "hardened/test.parquet") == VISIBLE
+    assert not (kernel.TREE / "hardened").exists()
+
+
+@needs_v7
+def test_harden_makes_a_hidden_like_test_set_one_the_frozen_test_set_reads(kernel, tmp_path):
+    """The cases that stop v7's frozen `casmi.data.test_set` (an adduct it cannot parse, a null one) or misalign
+    its peaks (unequal lists), with the rest of the stress cases (`scripts/kaggle/stress_sets.py`): hardened, the
+    set converts, every readable molecule is a query, and each kept spectrum keeps its own peaks."""
+    rows = pl.read_parquet(VISIBLE).sort("spectrum_id").head(12)
+    first = rows["ms2_mzs"][0]
+    cases = [
+        {"adduct": "Unknown"}, {"adduct": None}, {"adduct": ""}, {"precursor_mz": None},
+        {"ms2_mzs": None, "ms2_normalized_intensities": None},
+        {"ms2_normalized_intensities": [*rows["ms2_normalized_intensities"][5], 0.5]},
+        {"ms2_mzs": [first[0], None, *first[1:]], "ms2_normalized_intensities": [1.0, 0.5, *[0.1] * (len(first) - 1)]},
+        {"spectrum_id": rows["spectrum_id"][0]}, {"molecule_id": None},
+    ]
+    broken = pl.concat([rows.slice(i, 1).with_columns(**{k: pl.lit(v, rows.schema[k]) for k, v in case.items()})
+                        for i, case in enumerate(cases)] + [rows.slice(len(cases))]).drop("base_peak_intensity")
+    test = tmp_path / "broken.parquet"
+    broken.write_parquet(test)
+    unhardened = convert(kernel, test)
+    assert unhardened.returncode != 0  # v7's rerun would stop here (a null id; then the adducts' charge)
+    hardened = kernel.harden(test, kernel.TREE / "hardened/test.parquet")
+    assert hardened == kernel.TREE / "hardened/test.parquet"
+    done = convert(kernel, hardened)
+    assert done.returncode == 0, done.stderr
+    t = pl.read_parquet(hardened)
+    assert t.columns[:12] == list(kernel.SCHEMA) and t["base_peak_intensity"].is_null().all()
+    assert t.height == len(rows) - 5  # the three adducts, the precursor and the molecule id
+    assert t["spectrum_id"].n_unique() == t.height
+    whole = t.filter(pl.col("ms2_mzs").list.len() == pl.col("ms2_normalized_intensities").list.len())
+    assert whole.height == t.height
+    holed = t.filter(pl.col("spectrum_id") == rows["spectrum_id"][6])
+    assert holed["ms2_mzs"][0].to_list() == first.to_list()  # the null pair removed, the rest kept in order
+    untouched = rows.slice(len(cases)).drop("base_peak_intensity")
+    assert t.filter(pl.col("spectrum_id").is_in(untouched["spectrum_id"].implode())).select(untouched.columns).equals(untouched)
+
+
+def stage(kernel, sample: list[str], answers: dict[str, str] | None, events: list[dict]) -> tuple[Path, Path, Path]:
+    out, sample_file, ledger = kernel.WORK / "submission.csv", kernel.INPUT / "sample_submission.csv", kernel.TREE / "ledger.jsonl"
+    for p in (out, sample_file, ledger):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    sample_file.write_text("molecule_id,smiles\n" + "".join(f"{m},CCO\n" for m in sample))
+    if answers is not None:
+        out.write_text("molecule_id,smiles\n" + "".join(f"{m},{s}\n" for m, s in answers.items()))
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in events) + '{"event": "fell_ba')  # a line cut by a kill
+    return out, sample_file, ledger
+
+
+def test_secure_answers_every_sample_row_once_with_the_given_answer_where_valid(kernel):
+    ids = [f"m{i}" for i in range(6)]
+    given = {"m0": "C;CC", "m1": "", "m2": "NA", "m3": ";".join(["C"] * 26), "x": "C", "m5": "CC;;N"}
+    out, sample, ledger = stage(kernel, ids, given, [{"event": "reached", "stage": "stage1"}])
+    report = kernel.secure(out, sample, ledger, marked=True)
+    rows = [line.split(",") for line in out.read_text().splitlines()]
+    assert rows == [["molecule_id", "smiles"], ["m0", "C;CC"], ["m1", "CCO"], ["m2", "CCO"], ["m3", "CCO"],
+                    ["m4", "CCO"], ["m5", "CC;N"]]
+    assert report == {"rows": 6, "answered": 2, "fell_back": [], "reached": ["stage1"]}  # no fallback: no mark
+
+
+def test_secure_writes_every_molecule_the_fallback_when_no_level_was_written(kernel):
+    out, sample, ledger = stage(kernel, ["a", "b"], None, [{"event": "raised", "stage": "pipeline"}])
+    assert kernel.secure(out, sample, ledger, marked=True)["fell_back"] == ["pipeline"]
+    assert out.read_text() == "molecule_id,smiles\na,CCO\nb,CCO\n"
+
+
+@pytest.mark.parametrize(("first", "marked", "dropped"), [
+    ("writer", True, 20), ("stage2", True, 40), ("guided", True, 60), ("stage1", True, 80), ("stage2", False, 0),
+])
+def test_a_marked_probe_drops_the_first_raising_stages_share_by_molecule_hash(kernel, first, marked, dropped):
+    ids = [f"m{i:03d}" for i in range(100)]
+    events = [{"event": "fell_back", "stage": first}, {"event": "fell_back", "stage": "writer"}]
+    out, sample, ledger = stage(kernel, ids, dict.fromkeys(ids, "C"), events)
+    report = kernel.secure(out, sample, ledger, marked=marked)
+    rows = dict(line.split(",") for line in out.read_text().splitlines()[1:])
+    lost = {m for m, s in rows.items() if s == "CCO"}
+    assert len(lost) == dropped and report.get("marked", {}).get("share", 0) * 100 == dropped
+    order = sorted(ids, key=lambda m: hashlib.sha256(m.encode()).hexdigest())
+    assert lost == set(order[:dropped])  # the same molecules on every run, a smaller mark's inside a larger one's
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+@pytest.mark.parametrize("dies", ["w1", "test_set", "none"])
+def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fails(kernel, monkeypatch, rerun, dies):
+    """The pipeline dies after writing stage 1's level (or before any): the rerun exits 0 with stage 1's answers
+    (or every molecule the fallback), and notes the stage it died in; the commit run writes the same and fails."""
+    for bundle, marker, content in (("assets", "casmi-assets.json", {}), ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
+                                    ("writer", "casmi-writer.json", {"arguments": {}})):
+        (kernel.INPUT / bundle).mkdir(parents=True)
+        (kernel.INPUT / bundle / marker).write_text(json.dumps(content))
+        (kernel.INPUT / bundle / "src").mkdir()
+    competition = kernel.INPUT / "competition"
+    competition.mkdir()
+    pl.read_parquet(VISIBLE).head(0).write_parquet(competition / "test.parquet") if VISIBLE.is_file() else None
+    (competition / "sample_submission.csv").write_text("molecule_id,smiles\nm0,CCO\nm1,CCO\n")
+    monkeypatch.setattr(kernel, "verify", lambda writer: None)
+    monkeypatch.setattr(kernel, "install_runtime", lambda: None)
+    monkeypatch.setattr(kernel, "harden", lambda test, out: test)
+    monkeypatch.setattr(kernel.shutil, "copytree", lambda *a, **k: None)
+    if rerun:
+        monkeypatch.setenv(kernel.RERUN, "Batch")
+
+    def run(args, **kwargs):
+        if "casmi.data.test_set" in args and dies == "test_set":
+            raise subprocess.CalledProcessError(1, args)
+        if any("w1.py" in str(a) for a in args):
+            ledger = Path(kwargs["env"][kernel.LEDGER])
+            ledger.write_text(json.dumps({"event": "reached", "stage": "stage1"}) + "\n")
+            (kernel.WORK / "submission.csv").write_text("molecule_id,smiles\nm0,C;CC\nm1,N\n")
+            if dies == "w1":
+                raise subprocess.CalledProcessError(-9, args)
+    monkeypatch.setattr(kernel.subprocess, "run", run)
+    kernel.WORK.mkdir(parents=True, exist_ok=True)
+    if dies != "none" and not rerun:
+        with pytest.raises(SystemExit, match="a commit run fell back"):
+            kernel.main()
+    else:
+        kernel.main()
+    expected = {"none": "m0,C;CC\nm1,N\n", "w1": "m0,C;CC\nm1,N\n", "test_set": "m0,CCO\nm1,CCO\n"}[dies]
+    assert (kernel.WORK / "submission.csv").read_text() == "molecule_id,smiles\n" + expected
+    raised = [e for e in kernel.events(kernel.TREE / "ledger.jsonl") if e["event"] == "raised"]
+    assert [e["stage"] for e in raised] == {"none": [], "w1": ["guided"], "test_set": ["pipeline"]}[dies]

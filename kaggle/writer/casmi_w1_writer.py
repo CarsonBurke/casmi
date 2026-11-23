@@ -35,7 +35,22 @@ A runtime dataset (`casmi-torch.json`; `kaggle/build_assets.py --runtime`) holds
 CUDA libraries as wheels, and is required: they are installed over the image's torch (2.10, whose Inductor fails
 omni's compiled edge count), so the release serves under the torch dev measured, which is logged.
 
-The run fails if anything does: there is no fallback file, whose score would read as the method's.
+What the scoring rerun meets is not what the commit run did ("the hidden dataset can be larger/smaller/different
+than the public dataset"): v7 (58747217) passed its commit run and then raised on the rerun, which scores nothing.
+So a release run is built to end with a submission whatever the hidden set holds:
+- the test set is first put in the grammar the frozen pipeline reads (`harden`): optional columns it lacks added,
+  rows it cannot read (no molecule id, an adduct that does not parse, no precursor) dropped, peak lists made whole;
+  a test set it already reads, the visible one, is used unchanged;
+- each ranking level writes its submission as it is made (prior, stage 1, guided, stage 2: `casmi.submit.interim`),
+  and a stage after the first that raises leaves the level before it (`casmi.submit.fell_back`, the writer's in
+  `w1.py`), all noted in the run's ledger (`LEDGER`);
+- a pipeline that dies anyway leaves the last level written; one that wrote none leaves every molecule the
+  fallback answer. The file is then checked and repaired against the sample (`secure`).
+On the scoring rerun that is silent: the best ranking available is the answer and the run exits 0. A commit run
+with any fallback fails once its file is written, so a release that falls back on the visible test never reaches
+the board as itself. A probe that attaches a marker dataset (`MARKER`, `{"marker": true}`) makes a fallback
+visible in its score instead: the share `MARK` of molecules (by sha256 of their id) loses its answers, by the first
+stage that raised, so a probe's public score says which stage raised on the hidden set.
 
 CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs, and CASMI_WORKERS the worker count (Kaggle's
 4 CPUs give 4).
@@ -43,6 +58,8 @@ An optional casmi-writer-compiler.json dataset restores a matching archive.
 A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
 
+import contextlib
+import csv
 import glob
 import hashlib
 import json
@@ -66,6 +83,21 @@ QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline an
 ENTROPY_REFERENCE = Path("data/analog_reference")
 RUNTIME = "casmi-torch.json"  # the torch runtime dataset (kaggle/build_assets.py --runtime)
 TOKEN_PROBE = "casmi-token-probe.json"  # a token probe's switch (kaggle/build_assets.py --token-probe)
+LEDGER = "CASMI_LEDGER"  # the run's ledger of levels reached and stages fallen back (`casmi.submit.LEDGER`)
+MARKER = "casmi-fallback-marker.json"  # a probe's switch: mark the score with the stage that raised (`MARK`)
+FALLBACK = "CCO"  # `casmi.submit.FALLBACK`: the answer of a molecule without one, which scores nothing
+MAX_RANK = 25  # `casmi.metric.MAX_RANK`
+# The stage after each ranking level, which a pipeline that died after writing that level died in.
+NEXT = {"prior": "stage1", "stage1": "guided", "guided": "stage2", "stage2": "writer"}
+# A marked probe's share of molecules left without an answer, by the first stage that raised. Far enough apart that
+# a public score near .5 unmarked reads as one of about .40, .29, .19 or .05 (a stage's fallback level scores a
+# little under the release); a pipeline that raised before any level was written leaves every answer the fallback.
+MARK = {"writer": 0.2, "stage2": 0.4, "guided": 0.6, "stage1": 0.8}
+# The visible test set's columns: what the frozen pipeline reads, by name and type (`harden`).
+SCHEMA = {"molecule_id": "str", "spectrum_id": "str", "ms2_mzs": "list", "ms2_normalized_intensities": "list",
+          "base_peak_intensity": "float", "adduct": "str", "ionization_mode": "str", "instrument_type": "str",
+          "precursor_mz": "float", "collision_energy_orig": "str", "collision_energy_ev": "list",
+          "collision_energy_orig_units": "str"}
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
 import ctypes, importlib.metadata, json, sys, time
@@ -144,6 +176,150 @@ def commit_subset(header: dict, test: Path, rerun: bool, check: Path | None) -> 
     print(f"commit_queries: commit run answers {len(kept)} of {len(molecules)} visible molecules; "
           "the rest get the fallback, and the scoring rerun answers the whole test set", flush=True)
     return subset
+
+
+def harden(test: Path, out: Path) -> Path:
+    """`test` in the grammar the frozen pipeline reads, written to `out` if anything had to change (else `test`
+    itself, so the visible placeholder keeps its digest): each change logged with its count.
+    - columns: a missing one added as nulls of the visible set's type; a list column given as scalars made a list;
+    - rows dropped: no molecule id, an adduct `casmi.chem.parse_adduct` does not parse (`casmi.data.test_set`
+      reads every row's charge), or no finite positive precursor m/z;
+    - peaks: a null list made empty, the longer of the two lists cut to the shorter, and pairs with a null or
+      non-finite value removed;
+    - spectrum ids: a null one given one, a repeated one suffixed.
+    Every row it keeps the pipeline reads as it would have; a spectrum it drops is one no stage could read."""
+    import polars as pl
+
+    sys.path.insert(0, str(TREE / "src"))
+    try:
+        from casmi.chem import parse_adduct
+    finally:
+        sys.path.pop(0)
+
+    def parses(adduct: object) -> bool:
+        try:
+            return isinstance(adduct, str) and parse_adduct(adduct) is not None
+        except Exception:  # noqa: BLE001 - any adduct the parser cannot take is one test_set cannot
+            return False
+
+    types = {"str": pl.String, "float": pl.Float64, "list": pl.List(pl.Float64)}
+    t = pl.read_parquet(test)
+    changes: dict[str, int] = {}
+    for name, kind in SCHEMA.items():
+        dtype = types[kind]
+        if name not in t.columns:
+            t = t.with_columns(pl.lit(None, dtype).alias(name))
+            changes[f"column {name} added"] = t.height
+        elif (was := t.schema[name]) != dtype:
+            column = pl.col(name)
+            if kind == "list" and not isinstance(t.schema[name], pl.List):
+                column = pl.when(column.is_null()).then(None).otherwise(pl.concat_list(column.cast(pl.Float64, strict=False)))
+            t = t.with_columns(column.cast(dtype, strict=False).alias(name))
+            changes[f"column {name} cast from {was}"] = t.height
+    t = t.select(*SCHEMA, *(c for c in t.columns if c not in SCHEMA))
+    readable = pl.Series([parses(a) for a in t["adduct"].to_list()], dtype=pl.Boolean)
+    keep = t.select(pl.col("molecule_id").is_not_null() & pl.lit(readable)
+                    & (pl.col("precursor_mz").is_finite() & (pl.col("precursor_mz") > 0)).fill_null(False))[:, 0]
+    if not keep.all():
+        changes["rows dropped (no molecule id, an adduct that does not parse, or no precursor)"] = int((~keep).sum())
+        t = t.filter(keep)
+    mz, inten = pl.col("ms2_mzs"), pl.col("ms2_normalized_intensities")
+    whole = (mz.is_not_null() & inten.is_not_null() & (mz.list.len() == inten.list.len())
+             & mz.list.eval(pl.element().is_finite().fill_null(False)).list.all()
+             & inten.list.eval(pl.element().is_finite().fill_null(False)).list.all())
+    broken = t.select(~whole)[:, 0]
+    if broken.any():
+        changes["peak lists made whole (null, unequal lengths, or null or non-finite values)"] = int(broken.sum())
+        rows = t.with_row_index("_row").with_columns(
+            mz.fill_null(pl.lit([], pl.List(pl.Float64))), inten.fill_null(pl.lit([], pl.List(pl.Float64))))
+        n = pl.min_horizontal(mz.list.len(), inten.list.len())
+        peaks = (rows.select("_row", mz.list.head(n), inten.list.head(n)).explode("ms2_mzs", "ms2_normalized_intensities", empty_as_null=True)
+                 .filter(pl.col("ms2_mzs").is_finite() & pl.col("ms2_normalized_intensities").is_finite())
+                 .group_by("_row").agg("ms2_mzs", "ms2_normalized_intensities"))
+        t = (rows.drop("ms2_mzs", "ms2_normalized_intensities").join(peaks, on="_row", how="left", maintain_order="left")
+             .with_columns(mz.fill_null(pl.lit([], pl.List(pl.Float64))), inten.fill_null(pl.lit([], pl.List(pl.Float64))))
+             .sort("_row").drop("_row").select(t.columns))
+    sid = pl.col("spectrum_id")
+    if t["spectrum_id"].null_count() or t["spectrum_id"].is_duplicated().any():
+        changes["spectrum ids made unique"] = int(t["spectrum_id"].null_count() + t["spectrum_id"].is_duplicated().sum())
+        t = t.with_columns(sid.fill_null(pl.format("spectrum-{}", pl.int_range(pl.len()))))
+        t = t.with_columns(pl.when(pl.int_range(pl.len()).over(sid) > 0)
+                           .then(pl.format("{}~{}", sid, pl.int_range(pl.len()).over(sid))).otherwise(sid).alias("spectrum_id"))
+    if not changes:
+        stamp("test set read as given")
+        return test
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t.write_parquet(out)
+    stamp(f"test set hardened ({t.height} rows kept): {json.dumps(changes)}")
+    return out
+
+
+def events(ledger: Path) -> list[dict]:
+    """The ledger's events, a line that is not whole (its writer killed mid-line) skipped."""
+    if not ledger.is_file():
+        return []
+    out = []
+    for line in ledger.read_text().splitlines():
+        with contextlib.suppress(json.JSONDecodeError):
+            out.append(json.loads(line))
+    return out
+
+
+def note(ledger: Path, event: str, stage: str, **detail: object) -> None:
+    with ledger.open("a") as f:
+        f.write(json.dumps({"event": event, "stage": stage, "time": time.time(), **detail}) + "\n")
+
+
+def sample_ids(sample: Path) -> list[str]:
+    with sample.open(newline="") as f:
+        reader = csv.reader(f)
+        key = next(reader).index("molecule_id")
+        return [row[key] for row in reader]
+
+
+# What pandas' read_csv, the scorer's reader, takes for a missing value (`casmi.submit.PANDAS_NA`).
+PANDAS_NA = {"", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A",
+             "NA", "NULL", "NaN", "None", "n/a", "nan", "null"}
+
+
+def answer(field: str | None) -> str | None:
+    """A submission row's smiles field as the scorer takes it: 1 to MAX_RANK non-empty guesses, or None."""
+    if field is None or field.strip() in PANDAS_NA:
+        return None
+    guesses = [g for g in field.split(";") if g.strip()]
+    if not 1 <= len(guesses) <= MAX_RANK or any(g.strip() in PANDAS_NA for g in guesses):
+        return None
+    return ";".join(guesses)
+
+
+def secure(out: Path, sample: Path, ledger: Path, marked: bool) -> dict:
+    """`out` made a submission the scorer accepts: the sample's molecule ids once each, in its order, each with the
+    answer `out` gave it if valid, else `FALLBACK`. With `marked`, the first stage that raised (`MARK`) takes its share
+    of the answers. Returns what it did, for the log and the commit run's verdict."""
+    ids = sample_ids(sample)
+    given: dict[str, str | None] = {}
+    if out.is_file():
+        with out.open(newline="") as f:
+            for row in csv.DictReader(f):
+                given.setdefault(row.get("molecule_id"), answer(row.get("smiles")))
+    happened = events(ledger)
+    fell = [e["stage"] for e in happened if e.get("event") in ("fell_back", "raised")]
+    first = fell[0] if fell else None
+    rows = {m: given.get(m) or FALLBACK for m in ids}
+    report = {"rows": len(ids), "answered": sum(given.get(m) is not None for m in ids), "fell_back": fell,
+              "reached": [e["stage"] for e in happened if e.get("event") == "reached"]}
+    if marked and first is not None and (share := MARK.get(first)):
+        order = sorted(ids, key=lambda m: hashlib.sha256(m.encode()).hexdigest())
+        dropped = order[:round(share * len(order))]
+        rows.update(dict.fromkeys(dropped, FALLBACK))
+        report["marked"] = {"stage": first, "share": share, "molecules": len(dropped)}
+    tmp = out.with_name(f".{out.name}.secure")
+    with tmp.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["molecule_id", "smiles"])
+        writer.writerows(rows.items())
+    tmp.replace(out)
+    return report
 
 
 def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
@@ -346,6 +522,49 @@ def main() -> None:
                        env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
     sample = test.parent / "sample_submission.csv"
+    out = WORK / "submission.csv"
+    full, domains = (False, {}) if token is None else token_env(token, w1_header)
+    if check is not None or (token is not None and not full):
+        # A writer-stage check or an inverse-only token probe: diagnostics, which fail as they fail.
+        diagnostic(header, test, rerun, check, keep, writer, source, compiler, work, workers, domains, w1_header,
+                   overlay, assets, sample, out, run)
+        return
+    marked = find(MARKER, required=False) is not None
+    ledger = TREE / "ledger.jsonl"
+    ledger.unlink(missing_ok=True)
+    writer_env[LEDGER] = str(ledger)
+    try:
+        hardened = harden(test, TREE / "hardened/test.parquet")
+        run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
+        stamp("test set converted")
+        mount_entropy_reference(w1_header, overlay, assets, TREE)
+        run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+            "--workers", workers, *([] if probe is None else ["--probe", probe]),
+            *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
+            "--workers", workers, "--out", out, module=False,
+            extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
+    except Exception as error:  # noqa: BLE001 - whatever raised, the last level written is the answer
+        reached = [e["stage"] for e in events(ledger) if e.get("event") == "reached"]
+        stage = NEXT.get(reached[-1], "writer") if reached else "pipeline"
+        note(ledger, "raised", stage, error=f"{type(error).__name__}: {str(error)[:2000]}")
+        stamp(f"FALLBACK: the pipeline raised in {stage} ({type(error).__name__}: {error}); "
+              f"the answers are {reached[-1] if reached else 'the fallback'}'s")
+    try:
+        report = secure(out, sample, ledger, marked)
+    except Exception as error:  # noqa: BLE001 - a submission left unchecked is still the run's best
+        report = {"fell_back": [e["stage"] for e in events(ledger) if e.get("event") in ("fell_back", "raised")]}
+        stamp(f"FALLBACK: the submission could not be checked against the sample ({type(error).__name__}: {error})")
+    stamp(f"submission written: {json.dumps(report)}")
+    if (report_file := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only
+        stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report_file.read_text()), 'spectra_unknown_adduct'))}")
+    qualify(rerun)
+    if report["fell_back"] and not rerun:
+        raise SystemExit(f"a commit run fell back ({report['fell_back']}): its submission is not the release's")
+
+
+def diagnostic(header, test, rerun, check, keep, writer, source, compiler, work, workers, domains, w1_header, overlay,
+               assets, sample, out, run) -> None:
+    """A writer-stage check (`casmi-ranked.json`) or an inverse-only token probe: the stage or the inverse alone."""
     run("casmi.data.test_set", "--src", commit_subset(header, test, rerun, check))
     stamp("test set converted")
     if check is not None:
@@ -359,24 +578,11 @@ def main() -> None:
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
-    full, domains = (False, {}) if token is None else token_env(token, w1_header)
-    if token is not None and not full:
-        # The inverse alone over the database candidates (`casmi.submit --mode inverse`): no ranker, no writer stage.
-        run("casmi.submit", "--test", TREE / "data/test", "--mode", "inverse", "--sample", sample, "--workers", workers,
-            "--work", TREE / "data/test/work", "--out", WORK / "submission.csv",
-            extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
-        stamp("submission written (token probe)")
-        qualify(rerun)
-        return
-    mount_entropy_reference(w1_header, overlay, assets, TREE)
-    run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
-        "--workers", workers, *([] if probe is None else ["--probe", probe]),
-        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
-        "--workers", workers, "--out", WORK / "submission.csv", module=False,
+    # The inverse alone over the database candidates (`casmi.submit --mode inverse`): no ranker, no writer stage.
+    run("casmi.submit", "--test", TREE / "data/test", "--mode", "inverse", "--sample", sample, "--workers", workers,
+        "--work", TREE / "data/test/work", "--out", out,
         extra_env={**inverse_catalogue_env(w1_header, overlay, assets), **domains})
-    stamp("submission written")
-    if (report := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only; dev had no others
-        stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report.read_text()), 'spectra_unknown_adduct'))}")
+    stamp("submission written (token probe)")
     qualify(rerun)
 
 

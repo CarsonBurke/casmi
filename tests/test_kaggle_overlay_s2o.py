@@ -355,7 +355,7 @@ def test_omni_reads_a_relabelled_copy_of_the_store_under_omni_domain(tree, tmp_p
         print("ok")
     """)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "ok"
+    assert done.stdout.splitlines()[-1] == "ok" and "read under the qtof domain" in done.stdout
 
 
 def test_the_inverse_alone_reads_a_token_probes_domain(tree):
@@ -425,3 +425,89 @@ def test_the_inverse_only_mode_ranks_by_inv_mean_with_unscored_rows_last(tree):
     """)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().endswith("ok")
+
+
+# The release's ranking levels with every stage's work stubbed: two queries, three candidates each, each level
+# preferring another candidate (prior: "a"/"d", stage 1: "b"/"e", guided: "c"/"f", stage 2: back to "a"/"d").
+LEVELS = """
+import json, os, sys
+from pathlib import Path
+import numpy as np
+import polars as pl
+from casmi import submit
+
+work = Path(sys.argv[1])
+cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1], "ik14": list("ABCDEF"), "smiles": list("abcdef"),
+                      "prior": [3.0, 2, 1, 3, 2, 1], "s1": [1.0, 3, 2, 1, 3, 2], "g": [1.0, 2, 3, 1, 2, 3],
+                      "s2": [3.0, 1, 2, 3, 1, 2], "query_mass": [1.0] * 3 + [2.0] * 3})
+submit.read_queries = lambda path: pl.DataFrame({"qid": [0, 1], "molecule_id": ["m0", "m1"], "spectra": [[0], [1]]})
+submit.SpectrumStore = lambda *a: type("Store", (), {"meta": pl.DataFrame({"adduct": ["[M+H]+"] * 2, "precursor_mz": [1.0, 2]})})()
+submit.query_masses = lambda queries, meta: pl.DataFrame({"qid": [0, 1], "query_mass": [1.0, 2]})
+submit.build_candidates = lambda masses, library, ppm: cands
+submit.library_structures = lambda: None
+submit.prior_score = lambda: pl.col("prior")
+submit.inverse_models = lambda specs: {None: Path("inverse.pt")}
+submit.dedupe_tautomers = lambda short, score, workers: short
+submit.generate = lambda masses, ppm, workers: None
+submit.merge_generated = lambda pool, gen, x, workers: pool.with_columns(generated=pl.lit(False))
+submit.stage1_evidence = lambda pool, *a, **k: (pool.select("qid", "ik14"), None)
+submit.aligned = lambda pool, evidence: pool
+submit.predict = lambda ranker, table: table["g" if Path(ranker).name == "ranker_g" else "s1"].to_numpy()
+submit.reference_smiles = lambda *a: None
+submit.guided = lambda *a: None
+submit.merge_guided = lambda pool, *a: pool.with_columns(guided=pl.lit(False))
+submit.rerank = lambda pool, *a: pool.with_columns(score=pl.col("s2"))
+for name in ("ranker", "ranker_g", "ranker_s2"):
+    (work / name).mkdir(parents=True, exist_ok=True)
+    (work / name / "fold0.txt").touch()
+(work / "forward.pt").touch()
+(work / "sample.csv").write_text("molecule_id,smiles\\nm0,CCO\\nm1,CCO\\nm2,CCO\\n")
+sys.argv = ["submit", "--mode", "ranker", "--test", str(work), "--sample", str(work / "sample.csv"),
+            "--out", str(work / "submission.csv"), "--ranker", str(work / "ranker"),
+            "--ranker-guided", str(work / "ranker_g"), "--ranker-s2", str(work / "ranker_s2"),
+            "--forward", str(work / "forward.pt"), "--omni", str(work / "none"), "--critic", str(work / "none"),
+            "--readout", str(work / "none"), "--combined", str(work / "none"), "--workers", "1"]
+submit.main()
+"""
+
+
+@pytest.mark.parametrize(("fault", "fell", "heads"), [
+    ("", [], ("a", "d")),
+    ("stage2", ["stage2"], ("c", "f")),
+    ("guided", ["guided"], ("a", "d")),
+    ("guided,stage2", ["guided", "stage2"], ("b", "e")),
+])
+def test_a_stage_that_raises_leaves_the_level_before_it_and_each_level_is_written_as_made(tree, tmp_path, fault, fell,
+                                                                                          heads):
+    ledger = tmp_path / "ledger.jsonl"
+    done = subprocess.run([PY, "-c", textwrap.dedent(LEVELS), str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_LEDGER": str(ledger), "CASMI_FAULT": fault})
+    assert done.returncode == 0, done.stderr
+    rows = [line.split(",") for line in (tmp_path / "submission.csv").read_text().splitlines()[1:]]
+    assert [(m, s.split(";")[0]) for m, s in rows] == [("m0", heads[0]), ("m1", heads[1]), ("m2", "CCO")]
+    events = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert [e["stage"] for e in events if e["event"] == "fell_back"] == fell
+    assert [e["stage"] for e in events if e["event"] == "reached"] == [
+        s for s in ("prior", "stage1", "guided", "stage2") if s not in fell]
+    for stage in fell:
+        assert f"FALLBACK: {stage} raised RuntimeError: {stage}: injected fault" in done.stdout
+
+
+def test_a_stage_that_kills_its_process_leaves_the_last_level_written(tree, tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    done = subprocess.run([PY, "-c", textwrap.dedent(LEVELS), str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_LEDGER": str(ledger), "CASMI_FAULT": "kill-stage2"})
+    assert done.returncode == -9
+    assert [json.loads(line)["stage"] for line in ledger.read_text().splitlines()] == ["prior", "stage1", "guided"]
+    assert (tmp_path / "submission.csv").read_text().splitlines()[1].startswith("m0,c;")
+
+
+def test_a_probe_mode_raises_where_the_release_falls_back(tree, tmp_path):
+    body = textwrap.dedent(LEVELS).replace('"--mode", "ranker"', '"--mode", "novel-first"').replace(
+        "submit.main()", "submit.known = lambda: pl.lit(True)\nsubmit.main()")
+    done = subprocess.run([PY, "-c", body, str(tmp_path)], cwd=tree, capture_output=True, text=True,
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CASMI_FAULT": "stage2"})
+    assert done.returncode != 0 and "stage2: injected fault" in done.stderr

@@ -15,8 +15,11 @@ release's.
 query's best `KEPT` rows before and after (`ranked.parquet`, `answers.parquet`), the stage's report (`report.json`)
 and what the writer wrote (`written.parquet`).
 
-A failure of the stage fails the run, and so does a stage that read under `MIN_READ` of the queries: a file of the
-frozen ranking alone would score as that release does and say nothing of the writer.
+A stage that raises, or reads under `MIN_READ` of the queries, is replaced by the frozen release's ranking: the
+answers are that ranking's, and the stage's failure is logged and noted in the run's ledger (`CASMI_LEDGER`, the
+kernel's; `casmi.submit.LEDGER`). The kernel keeps the run's submission, and on a probe that asks for it marks the
+score with the stage that raised; a commit run with a fallback fails, so a release whose writer fails on the visible
+test never reaches the board as the writer's.
 
 `--probe NAME` (`PROBES`; the kernel takes it from a probe dataset, `casmi-probe.json`) makes the run a leaderboard
 probe: the answers are the stage's, cut so that the public score reads one property of the hidden set rather than
@@ -51,6 +54,7 @@ from pathlib import Path
 
 import polars as pl
 
+LEDGER = "CASMI_LEDGER"  # the kernel's ledger of the run's levels and fallbacks (`casmi.submit.LEDGER`'s format)
 KEYS = ["qid", "ik14"]
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
@@ -122,6 +126,18 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
                 shutil.copy(args.work / name, args.keep / name)
     print(f"writer stage: {time.monotonic() - start:.0f} s", flush=True)
     return answers
+
+
+def fell_back(stage: str, error: Exception) -> None:
+    """`stage` raised `error`: logged with its traceback and noted in the ledger; the caller answers without it."""
+    import traceback
+
+    traceback.print_exception(error)
+    print(f"FALLBACK: {stage} raised {type(error).__name__}: {error}; answering from the level before it", flush=True)
+    if path := os.environ.get(LEDGER):
+        with open(path, "a") as f:
+            f.write(json.dumps({"event": "fell_back", "stage": stage, "time": time.time(),
+                                "error": f"{type(error).__name__}: {str(error)[:2000]}"}) + "\n")
 
 
 def identified(chosen: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
@@ -222,7 +238,16 @@ def main() -> None:
     def top_answers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
         if args.keep is not None:
             plain.append(answers(cands, score, workers))
-        table = staged(cands, args)
+        try:
+            faults = os.environ.get("CASMI_FAULT", "").split(",")  # `casmi.submit.FAULT`'s injection, for the writer
+            if "kill-writer" in faults:
+                os.kill(os.getpid(), 9)
+            if "writer" in faults:
+                raise RuntimeError("writer: injected fault (CASMI_FAULT)")
+            table = staged(cands, args)
+        except Exception as error:
+            fell_back("writer", error)
+            table = cands
         chosen = answers(table, score, workers)
         return chosen if probe is None else probed(chosen, table, cands, probe, args.test)
 
