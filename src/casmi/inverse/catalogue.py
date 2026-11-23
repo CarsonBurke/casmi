@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -26,6 +28,10 @@ STORE_KINDS = {"fp": KINDS[FP], "molgraph": KINDS[GRAPH]}  # and by `casmi.struc
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
 # The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
+# A local mirror's catalogue rows (`mirror`), as sorted disjoint [start, stop) intervals: a key hit outside them is a
+# miss, computed as without a catalogue.
+SPANS = "mirror-spans.npy"
+MIRROR_REQUEST = 32 << 20  # bytes a mount read asks for (Kaggle's input mount: ~100 MB/s at 32-64 MiB, 2 MB/s at 1 MiB)
 
 
 def shards_per_archive(count: int) -> int:
@@ -143,6 +149,9 @@ def rows_of(root: Path, smiles: list[str]) -> np.ndarray:
         if ((records < 0) | (records >= len(arrays["row"]))).any():
             raise ValueError("inverse catalogue row outside the payload")
         rows[start + pos] = records
+    spans = root / SPANS
+    if spans.is_file():  # a mirror holds only its spans' records: a hit outside them is a miss
+        rows[~in_spans(rows, np.load(spans))] = -1
     return rows
 
 
@@ -170,3 +179,88 @@ def interleave(store: str, rows: np.ndarray, values: dict[str, np.ndarray], leng
         n = lengths["off"]
         parts.append((made, values, np.cumsum(n) - n, n))
     return restore_order(parts, len(rows), kind[1:])
+
+
+def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
+    """Whether each of `rows` lies in one of `spans`, sorted disjoint [start, stop) intervals."""
+    at = np.searchsorted(spans[:, 0], rows, side="right") - 1
+    return (at >= 0) & (rows < spans[np.maximum(at, 0), 1])
+
+
+def _pread(fd: int, buffer: memoryview, offset: int) -> None:
+    done = 0
+    while done < len(buffer):
+        got = os.preadv(fd, [buffer[done:]], offset + done)
+        if got == 0:
+            raise EOFError(f"inverse catalogue mirror: short read at {offset + done}")
+        done += got
+
+
+def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], pool, request: int) -> int:
+    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), in reads of
+    at most `request` bytes on `pool`'s threads; returns the bytes copied."""
+    size = source.stat().st_size
+    src, dst = os.open(source, os.O_RDONLY), os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(dst, size)
+
+        def piece(a: int, b: int) -> int:
+            buffer = memoryview(bytearray(b - a))
+            _pread(src, buffer, a)
+            os.pwrite(dst, buffer, a)
+            return b - a
+
+        jobs = [pool.submit(piece, a, min(b, a + request)) for start, stop in ranges
+                for a, b in ((x, stop) for x in range(start, stop, request))]
+        return sum(job.result() for job in jobs)
+    finally:
+        os.close(src)
+        os.close(dst)
+
+
+def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, threads: int = 8,
+           request: int = MIRROR_REQUEST) -> dict:
+    """A local copy at `destination` of the catalogue at `source` (a Kaggle mount) holding only the records of
+    catalogue rows `spans` (sorted disjoint [start, stop) intervals; the catalogue is in database row order, so a
+    query's mass window is one), read in large requests on `threads` threads: the mount reads scattered pages at a
+    small fraction of its sequential rate. Offsets, keys and the manifest are copied whole, payloads as files of
+    their full size with holes outside the spans, which `rows_of` never reads (`SPANS`: a hit outside is a miss).
+    Built beside `destination` and renamed into place, so a partial mirror is never opened. Returns tallies."""
+    manifest, _, _, ends = open_catalogue(source, digest)
+    spans = np.asarray(spans, np.int64).reshape(-1, 2)
+    if len(spans) and ((spans[:, 1] <= spans[:, 0]).any() or (spans[1:, 0] < spans[:-1, 1]).any()
+                       or spans[0, 0] < 0 or spans[-1, 1] > ends[-1]):
+        raise ValueError("mirror spans must be sorted, disjoint, non-empty catalogue row intervals")
+    payload = payload_roots(source, manifest["shards"])
+    partial = destination.with_name(destination.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
+    copied = whole = 0
+    with ThreadPoolExecutor(threads) as pool:
+        # Offsets first: a payload's spans are read off the local copy of its offsets.
+        for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
+            path = Path(name)
+            src, dst = payload[path.parts[0]] / path, partial / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            size = src.stat().st_size
+            shard = next((i for i, s in enumerate(manifest["shards"]) if s["path"] == path.parts[0]), None)
+            if shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
+                ranges = [(0, size)]  # keys, offsets, receipts: whole
+                whole += size
+            else:
+                base = int(ends[shard - 1]) if shard else 0
+                rows = manifest["shards"][shard]["rows"]
+                off = np.load(partial / path.parts[0] / f"{path.name.split('_')[0]}_off.npy", mmap_mode="r")
+                item = np.load(src, mmap_mode="r")
+                lo = np.clip(spans[:, 0] - base, 0, rows)
+                hi = np.clip(spans[:, 1] - base, 0, rows)
+                keep = hi > lo
+                ranges = [(item.offset + int(off[a]) * item.itemsize, item.offset + int(off[b]) * item.itemsize)
+                          for a, b in zip(lo[keep], hi[keep], strict=True) if off[b] > off[a]]
+                ranges.insert(0, (0, item.offset))  # the .npy header
+            copied += _copy_ranges(src, dst, ranges, pool, request)
+    shutil.copyfile(source / MANIFEST, partial / MANIFEST)
+    np.save(partial / SPANS, spans)
+    shutil.rmtree(destination, ignore_errors=True)
+    partial.rename(destination)
+    return {"bytes": copied, "whole_bytes": whole, "spans": len(spans), "rows": int((spans[:, 1] - spans[:, 0]).sum())}
