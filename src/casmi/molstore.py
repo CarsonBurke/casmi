@@ -18,12 +18,14 @@ import contextlib
 import hashlib
 import inspect
 import json
+import logging
 import math
 import multiprocessing as mp
 import os
+import queue
 import threading
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +39,8 @@ from casmi.cache import CACHE, CSRCache, random_access, read_ahead
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
 from casmi.compile_cache import grant
 from casmi.fragments import H_INDEX, enumerate_fragments, fragment, fragment_formulas, mol_graph
+
+log = logging.getLogger(__name__)
 
 N_ATOM_FEAT = 9
 N_BOND_FEAT = 3
@@ -558,20 +562,22 @@ class MolStore:
         self._canary_error: RuntimeError | None = None
         self._process_state()
 
-    def _process_state(self) -> None:
-        """This process's own held records, lock and read-ahead thread: a store forked into a child (a loader's
-        worker) gets fresh ones there (`_own`), not its parent's (a lock a parent's thread held at the fork, a
-        thread that stayed behind)."""
+    def _process_state(self, shared: bool = False) -> None:
+        """This process's own held records, lock and read-ahead thread: a store forked or unpickled into a child (a
+        loader's worker) gets fresh ones there (`_own`), not its parent's (a lock a parent's thread held at the fork,
+        a thread that stayed behind). A child is `shared`: one of several workers on the job's CPU grant, its
+        read-ahead computes on one thread."""
         self._pid = os.getpid()
+        self._shared = shared
         self._held: OrderedDict[int, MolRecord] = OrderedDict()
         self._held_bytes = 0
         self._lock = threading.Lock()
         self._pending: dict[int, Future] = {}  # rows `read_ahead` is computing, to the batch computing them
-        self._ahead: ThreadPoolExecutor | None = None
+        self._ahead: queue.SimpleQueue | None = None  # the read-ahead thread's batches (`_read_ahead_thread`)
 
     def _own(self) -> None:
         if self._pid != os.getpid():
-            self._process_state()
+            self._process_state(shared=True)
 
     def __getattr__(self, name: str):  # only for names not set: a computed store's fragment and formula columns
         if name in COMPUTED and self.__dict__.get("computed"):
@@ -584,13 +590,13 @@ class MolStore:
 
     def __getstate__(self) -> dict:  # a pickled store (a loader worker's) keeps no held records or lock
         state = self.__dict__.copy()
-        for name in ("_held", "_held_bytes", "_lock", "_pid", "_pending", "_ahead"):
+        for name in ("_held", "_held_bytes", "_lock", "_pid", "_shared", "_pending", "_ahead"):
             state.pop(name, None)
         return state
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        self._process_state()
+        self._process_state(shared=True)
 
     def read_ahead(self, mols: np.ndarray, threads: int | None = None, compute: bool = True) -> None:
         """Starts reading these molecules' records into the page cache (`casmi.cache.read_ahead`): call it
@@ -600,9 +606,11 @@ class MolStore:
         files, is several times what the batch needs.
 
         A computed store reads its graph columns alone, and starts computing the records not held, in the
-        background on `threads` threads (the job's CPU grant, `compile_cache.grant`, by default) into the held
-        records, where `record` finds them (waiting for those still computing); not with `compute` false (a
-        caller computing them itself, `fill`)."""
+        background on `threads` threads (by default the job's CPU grant, `compile_cache.grant`, or one in a
+        loader's worker) into the held records, where `record` finds them (waiting for those still computing); not
+        with `compute` false (a caller computing them itself, `fill`). The first computes one record here: the
+        canary's verdict is the caller's, and the compiled pass is loaded before a thread holds numba's compiler
+        lock, which a process forked meanwhile (a loader's worker) would find held forever."""
         columns = self._record_columns()
         if not self._random:
             for column, _ in columns:
@@ -614,26 +622,36 @@ class MolStore:
         if not (self.computed and compute and len(mols)):
             return
         self._own()
+        if self._ahead is None:
+            self.record(int(mols[0]))
         with self._lock:
             want = np.array([i for i in mols.tolist() if i not in self._held and i not in self._pending], np.int64)
             if not len(want):
                 return
             if self._ahead is None:
-                self._ahead = ThreadPoolExecutor(1, thread_name_prefix="molstore-ahead")
-            batch = self._ahead.submit(self._hold, want, grant() if threads is None else threads)
+                self._ahead = queue.SimpleQueue()
+                threading.Thread(target=_read_ahead_thread, args=(self._ahead,), name="molstore-ahead",
+                                 daemon=True).start()  # daemon: an exit doesn't wait for batches no one will read
+            batch: Future = Future()
+            self._ahead.put((batch, self._hold, want, threads or (1 if self._shared else grant())))
             for i in want.tolist():
                 self._pending[i] = batch
 
     def _hold(self, rows: np.ndarray, threads: int) -> None:
-        """Computes the records of `rows` (`records`) into the held ones."""
+        """Computes the records of `rows` (`records`) into the held ones, each its own copy: a view would keep its
+        whole batch alive after the rest was evicted."""
         try:
             for values, lengths in self.records(rows, threads, chunk=len(rows)):
                 ends = {g: np.cumsum(n) for g, n in lengths.items()}
                 for k, i in enumerate(rows.tolist()):
                     cut = {g: slice(int(e[k] - lengths[g][k]), int(e[k])) for g, e in ends.items()}
-                    rec = MolRecord(int(values["status"][k]), *(values[name][cut[g]] for g, cols in GROUPS.items()
+                    rec = MolRecord(int(values["status"][k]), *(values[name][cut[g]].copy() for g, cols in GROUPS.items()
                                                                   if g is not None for name in cols))
                     self._keep(i, rec)
+        except Exception:
+            log.warning("%s: computing %d records ahead failed; each is computed again when read", self.root,
+                        len(rows), exc_info=True)
+            raise
         finally:
             with self._lock:
                 for i in rows.tolist():
@@ -679,8 +697,8 @@ class MolStore:
             if held is not None:
                 self._held.move_to_end(i)
                 return held
-        if batch is not None:  # `read_ahead` is computing it
-            batch.result()
+        if batch is not None:  # `read_ahead` is computing it; if its batch failed, it is computed here, alone
+            wait([batch])
             with self._lock:
                 held = self._held.get(i)
             if held is not None:
@@ -794,6 +812,8 @@ def fill_computed(src: dict[str, np.ndarray], rows: np.ndarray, out: dict[str, n
     every group's offsets, the full store's as well: `compact_molstore.py verify` checks this against its stored
     records): the compiled pass (`_fill_computed`), `computed_record` for a row it leaves, then each record's
     formula masses as `_fragment_record` takes them, one matrix product a record."""
+    rows, fa, ua = (np.asarray(x, np.int64) for x in (rows, fa, ua))
+    _check_room(rows, out, {"frag_off": fa, "formula_off": ua}, src, where)
     flags = _fill_computed(rows, src["status"], src["atom_feat"], src["hydrogens"], src["atom_off"], src["bonds"],
                            src["bond_off"], src["frag_off"], src["formula_off"], fa, ua, out["frag_lo"], out["frag_hi"],
                            out["frag_cuts"], out["frag_cut_bonds"], out["frag_formula"], out["formulas"],
@@ -818,6 +838,35 @@ def fill_computed(src: dict[str, np.ndarray], rows: np.ndarray, out: dict[str, n
             mass[u0 : u0 + n] = formulas[u0 : u0 + n].astype(np.float64) @ ELEMENT_MASSES
 
 
+def _read_ahead_thread(batches: queue.SimpleQueue) -> None:
+    """A store's read-ahead thread (`MolStore.read_ahead`): runs its batches in order, each into its future."""
+    while True:
+        batch, hold, rows, threads = batches.get()
+        if batch.set_running_or_notify_cancel():
+            try:
+                batch.set_result(hold(rows, threads))
+            except Exception as e:
+                batch.set_exception(e)
+
+
+def _check_room(rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.ndarray], offsets: dict, where: str) -> None:
+    """Raises unless each computed column in `out` has room for the records of `rows` from `at` on (`fill`'s
+    compiled writes check no bounds)."""
+    for g, start in at.items():
+        if len(start) != len(rows):
+            raise ValueError(f"{where}: {len(rows)} rows but {len(start)} {g} starts")
+        if not len(rows):
+            continue
+        off = offsets[g]
+        n = off[rows + 1] - off[rows]
+        need = int((start + n).max())
+        if start.min() < 0:
+            raise ValueError(f"{where}: a negative {g} start")
+        for name in GROUPS[g]:
+            if name in COMPUTED and name in out and len(out[name]) < need:
+                raise ValueError(f"{where}: {name} has room for {len(out[name])} entries; these records need {need}")
+
+
 def _computed_arrays(n_frags: int, n_formulas: int) -> dict[str, np.ndarray]:
     """Room for `n_frags` fragments' and `n_formulas` formulas' computed columns (`COMPUTED`)."""
     return {name: np.empty((n_frags if name in GROUPS["frag_off"] else n_formulas, *shape), dtype)
@@ -836,8 +885,7 @@ def record_digest(rec: MolRecord) -> str:
 
 
 def _record_bytes(rec: MolRecord) -> int:
-    return sum(x.nbytes for x in (rec.frag_lo, rec.frag_hi, rec.frag_cuts, rec.frag_cut_bonds, rec.frag_formula,
-                                  rec.formulas, rec.formula_mass)) + 512
+    return sum(x.nbytes for x in vars(rec).values() if isinstance(x, np.ndarray)) + 512
 
 
 _CANARY_LOCK = threading.RLock()  # one canary check at a time in a process: a reader waits for its verdict

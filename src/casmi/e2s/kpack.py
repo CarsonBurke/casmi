@@ -287,6 +287,10 @@ def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int, threads:
     same threads, at most the job's CPU grant at once)."""
     groups = [g for g in GROUPS if g is not None]
     offs, src, row, n = lay.offs, lay.src, lay.row, len(lay.src)
+    for g in groups:  # the copies and fills write at the layout's offsets, checking no bounds
+        for name in GROUPS[g]:
+            if len(arrays[name]) < offs[g][-1]:
+                raise ValueError(f"{name} has room for {len(arrays[name])} entries; the layout needs {offs[g][-1]}")
     computing = threading.BoundedSemaphore(max(1, min(threads, grant())))
 
     def prepare(c0: int) -> list:
@@ -623,9 +627,11 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     rows = np.asarray(rows, np.int64)
     lay = _Layout.over([store], np.zeros(len(rows), np.int64), rows)
     made = [0]
+    # Blocks run on `threads` threads at once: their computes share the grant rather than each taking all of it.
+    per = max(1, grant() // max(1, min(threads, len(_blocks(lay, block)))))
 
     def part(c0: int, c1: int) -> dict[str, np.ndarray]:
-        values, _ = next(store.records(rows[c0:c1], grant(), chunk=c1 - c0))
+        values, _ = next(store.records(rows[c0:c1], per, chunk=c1 - c0))
         made[0] += sum(v.nbytes for v in values.values())
         return {name: values[name] for name in GROUP_OF if name != "code"}
 

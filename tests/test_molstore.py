@@ -308,6 +308,13 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
             assert not out[name][len(want):].any()  # nothing past the layout
     with pytest.raises(ValueError, match="layout"):
         gather_into(store, order[::-1], out, offs)
+    for name in ("frag_lo", "atom_feat"):  # a short buffer is refused, not written past
+        short = out | {name: out[name][: int(offs[GROUP_OF[name]][-1]) - 5]}
+        with pytest.raises(ValueError, match="room"):
+            gather_into(store, order, short, offs)
+    with pytest.raises(ValueError, match="room"):
+        store.fill(order[:2], {n: x[:1] for n, x in out.items()}, {"frag_off": np.zeros(2, np.int64),
+                                                                  "formula_off": np.zeros(2, np.int64)})
 
 
 def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
@@ -328,6 +335,61 @@ def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_comput
     store._fill(rows, wide, at["frag_off"], at["formula_off"], radix=1)
     for name in COMPUTED:
         assert wide[name].tobytes() == want[name].tobytes(), name
+
+
+def test_read_ahead_holds_copies_and_a_failed_batch_fails_only_its_bad_row(compacted, ref, monkeypatch):
+    """A held record owns its arrays (a view would keep its batch alive past eviction, unaccounted). A batch that
+    fails leaves its rows to be computed alone when read: each good one is served, the bad one raises its own
+    error."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    rows = np.arange(len(smiles))
+    store.read_ahead(rows, threads=1)
+    for i in rows[1:].tolist():  # row 0 computed by `read_ahead` itself: its graph columns are the map's
+        rec = store.record(i)
+        assert all(x.base is None for x in vars(rec).values() if isinstance(x, np.ndarray)), i
+    assert store._held_bytes == sum(molstore._record_bytes(r) for r in store._held.values())
+
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    store.record(0)  # loaded and checked: the batch below is the read-ahead thread's
+    bad, compute = int(rows[-1]), MolStore._fill
+
+    def failing(self, rows_, out, fa, ua, radix=molstore._RADIX):
+        if bad in rows_.tolist():
+            raise ValueError(f"row {bad} is bad")
+        return compute(self, rows_, out, fa, ua, radix)
+
+    monkeypatch.setattr(MolStore, "_fill", failing)
+    store.read_ahead(rows[1:], threads=1)
+    for i in rows[1:-1].tolist():
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(smiles[i]))
+    with pytest.raises(ValueError, match=f"row {bad} is bad"):
+        store.record(bad)
+    assert not store._pending
+
+
+def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded_before(compacted, ref, monkeypatch):
+    """A loader's worker shares the grant (one thread each), and the first `read_ahead` computes a record before any
+    thread does: a fork while the thread runs finds numba's compiler lock free."""
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    seen = []
+    hold = MolStore._hold
+    monkeypatch.setattr(MolStore, "_hold", lambda self, rows, threads: (seen.append(threads), hold(self, rows, threads))[1])
+    store.read_ahead(np.arange(len(smiles)))
+    assert 0 in store._held  # computed here, first
+    pid = os.fork()
+    if pid == 0:  # the child: its own state, one thread
+        code = 1
+        try:
+            store.record(1)
+            store.read_ahead(np.arange(len(smiles))[::-1])
+            ok = _record(store, 2) == _record(ref, GRAPH_SMILES.index(smiles[2]))
+            code = 0 if ok and store._shared and seen[-1] == 1 else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0 and not store._shared
 
 
 def _same_files(want: Path, got: Path) -> None:
