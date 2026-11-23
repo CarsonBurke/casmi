@@ -198,9 +198,9 @@ def launch(manifest, readiness):
                 verify(manifest)
                 session = len(stage['sessions'])  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
                 response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{name}-{session}',
-                    '--idempotency-key', f'{digest(out / "manifest.json")}:{name}:{session}', '--cpus', '8',
+                    '--idempotency-key', f'{digest(out / "manifest.json")}:{name}:{session}', '--cpus', '4',
                     '--time-limit', '29m', '--cwd', str(cwd), '--env', 'PYTHONPATH=' + str(cwd / 'src'),
-                    '--env', 'POLARS_MAX_THREADS=8', '--env', 'OMP_NUM_THREADS=4',
+                    '--env', 'POLARS_MAX_THREADS=4', '--env', 'OMP_NUM_THREADS=4',
                     '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2', '--env', 'PYTHONUNBUFFERED=1',
                     '--', manifest['python'], *arguments],
                     check=True, capture_output=True, text=True)

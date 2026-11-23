@@ -186,7 +186,7 @@ def test_inside_an_mlq_job_the_command_runs_sized_to_the_grant(monkeypatch):
     got, nices = [], []
     monkeypatch.setattr(cpujob.os, "nice", lambda inc: nices.append(inc) or 2)
     environ = {"MLQ_JOB_ID": "7", "MLQ_CPUS": "2.5", "OMP_NUM_THREADS": "1", cpujob.NICE: "5", cpujob.LOCAL: "1"}
-    cpujob.inside(4, ["cmd", "x"], environ, execvpe=lambda *a: got.append(a))
+    cpujob.inside(4, ["cmd", "x"], environ, execvpe=lambda *a: got.append(a), clamp=lambda env: None)
     (_, cmd, env), = got
     assert cmd == ["cmd", "x"] and env["CASMI_THREADS"] == "2"
     assert env["OMP_NUM_THREADS"] == "1"
@@ -230,3 +230,35 @@ def test_a_cap_above_the_hosts_memory_is_refused():
     assert cpujob.mib("1500M") == 1500 and cpujob.mib("2G") == 2048
     with pytest.raises(argparse.ArgumentTypeError, match="more than this host"):
         cpujob.mib("100000G")
+
+
+def test_more_threads_than_the_hosts_limit_are_refused_without_the_leads_approval(mlq):
+    """The lead's rule of 2026-11-23 (an 8-process pool and a 6-worker serve thrashed the host together)."""
+    state, env = mlq
+    out = run(env, "--mem", "1G", "--threads", "8", "--", "true")
+    assert out.returncode == 2 and "--lead-approved" in out.stderr and not calls(state, "submit")
+    out = run({**env, cpujob.admission.APPROVAL: "inherited"}, "--mem", "1G", "--threads", "8", "--", "true")
+    assert out.returncode == 2, "only the flag approves, not an inherited variable"
+    out = run(env, "--mem", "1G", "--threads", "8", "--lead-approved", "quiet host, lead 14:10", "--", "true")
+    assert out.returncode == 0, out.stderr
+    opts = calls(state, "submit")[0]
+    assert opts[opts.index("--cpus") + 1] == "8"
+    assert f"--env={cpujob.admission.APPROVAL}=quiet host, lead 14:10" in opts
+
+
+def test_an_inherited_approval_does_not_reach_the_job(monkeypatch):
+    monkeypatch.setattr(cpujob.os, "nice", lambda inc: 0)
+    assert cpujob.forwarded({cpujob.admission.APPROVAL: "x", "A": "1"}) == ["--env=A=1"]
+
+
+def test_inside_a_job_granted_more_than_the_limit_the_command_is_narrowed(monkeypatch):
+    got = []
+    monkeypatch.setattr(cpujob.os, "nice", lambda inc: 0)
+
+    def clamp(env):
+        env["MLQ_CPUS"] = "4"
+        return "8 CPUs, grant 8"
+
+    cpujob.inside(8, ["cmd"], {"MLQ_JOB_ID": "7", "MLQ_CPUS": "8"}, execvpe=lambda *a: got.append(a), clamp=clamp)
+    (_, _, env), = got
+    assert env["CASMI_THREADS"] == "4"

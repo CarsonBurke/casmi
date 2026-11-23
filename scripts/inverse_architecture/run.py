@@ -355,10 +355,10 @@ def main() -> None:
     def queued(name, command, snapshot):
         if name not in state['jobs']:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
             submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-{args.experiment_name}-{name}',
-                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '8',
+                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '4',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',
-                '--env', 'POLARS_MAX_THREADS=8', '--env', 'OMP_NUM_THREADS=4', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+                '--env', 'POLARS_MAX_THREADS=4', '--env', 'OMP_NUM_THREADS=4', '--env', 'PYTHONDONTWRITEBYTECODE=1',
                 '--', str(python), *command], check=True, text=True, capture_output=True)
             response = json.loads(submission.stdout)
             job = response.get('id', response.get('jobId', response.get('job', {}).get('id')))
@@ -476,7 +476,7 @@ def main() -> None:
             phase('awaiting_checkpoint_storage', storage_gate=storage)
             return
         phase('freezing_feasible_training_recipe', storage_gate=storage)
-        env = os.environ | {'PYTHONPATH': str(snapshot / 'src'), 'POLARS_MAX_THREADS': '8', 'OMP_NUM_THREADS': '4'}
+        env = os.environ | {'PYTHONPATH': str(snapshot / 'src'), 'POLARS_MAX_THREADS': '4', 'OMP_NUM_THREADS': '4'}
         if not (out / 'experiment.json').exists():
             queued("freeze", ["scripts/inverse_architecture/freeze.py", "--out", str(out),
                               "--tested-snapshot", str(snapshot), "--experiment-name", args.experiment_name], snapshot)

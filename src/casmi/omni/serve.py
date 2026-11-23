@@ -31,6 +31,7 @@ from types import SimpleNamespace
 import polars as pl
 import torch
 
+from casmi import compile_cache
 from casmi.omni import evaluate as ev
 
 # fwd-v2's spectrum handling (`casmi.e2s.kgroups.FWD_V2`'s config), which every omni network was trained and
@@ -92,10 +93,13 @@ def main() -> None:
     ap.add_argument("--work", type=Path, required=True, help="a directory for the pack and the read")
     ap.add_argument("--out", type=Path, required=True, help="the channels parquet")
     ap.add_argument("--precision", choices=tuple(ev.PRECISIONS), default="fp16")
-    ap.add_argument("--workers", type=int, default=4, help="processes featurising the records")
+    ap.add_argument("--workers", type=int, default=compile_cache.SERVE_WORKERS,
+                    help="processes featurising the records: at most the CPU grant, and "
+                         f"{compile_cache.SERVE_WORKERS} without the lead's approval (CASMI_LEAD_APPROVED)")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}
-    print(json.dumps(serve(**paths, amp=ev.PRECISIONS[args.precision], workers=args.workers), default=float))
+    workers = compile_cache.pool_size(args.workers, most=compile_cache.SERVE_WORKERS)
+    print(json.dumps(serve(**paths, amp=ev.PRECISIONS[args.precision], workers=workers), default=float))
 
 
 if __name__ == "__main__":
