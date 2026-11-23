@@ -147,7 +147,8 @@ def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.nda
                 _fsync_dir(root)
     # Mapped, read-only: every process (and every concurrent job) shares the page cache instead of holding a private
     # copy (1.6 GB per inverse-training process, 1.7 GB per libmatch one).
-    return {p.stem: np.load(p, mmap_mode="r") for p in sorted(path.glob("*.npy"))}
+    # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
+    return {p.stem: np.asarray(np.load(p, mmap_mode="r")) for p in sorted(path.glob("*.npy"))}
 
 
 def missing(want: pl.Series, found: pl.Series) -> list[str]:
