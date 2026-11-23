@@ -141,6 +141,8 @@ class KConfig:
     # `full_read_every * read_every`, the boundary and the last step; S1's bf16 read (every gate and kill line) at
     # every read.
     full_read_every: int = 3
+    # The full reads' fp32 agreement (`kread.fp32_agreement`): S1's own lists read again in fp32, their own graphs.
+    fp32_reads: bool = True
     diag_every: int = 200
     log_every: int = 100
     shape_quantile: float = 0.99
@@ -1281,7 +1283,7 @@ class Reader:
     def graphs(self, net: KNet, pool) -> None:
         """Per read shape a bf16 read graph, and an fp32 one for the shapes S1's own batches take (a static batch a
         shape; their pool `pool`)."""
-        fp32 = set(self.sets["s1_own"].buckets.tolist())
+        fp32 = set(self.sets["s1_own"].buckets.tolist()) if self.cfg.fp32_reads else set()
         self.bf16, self.fp32 = [], []
         for b, shape in enumerate(self.shapes):
             batch = StaticBatch(shape, self.device)
@@ -1358,13 +1360,15 @@ class Reader:
         t1 = time.monotonic()
         llk, gatek, priork, globk, overk = self._run("kg", self.bf16, glob_rows=self.probe_rows)
         t2 = time.monotonic()
-        ll32, _, _, _, over32 = self._run("s1_own", self.fp32)
-        t3 = time.monotonic()
-        idx32 = s1_own.index(t["row"].to_numpy()[own], t["spectrum"].to_numpy()[own])
-        res |= {"s1_u32": np.bincount(flat[own] // R, weights=ll32[idx32], minlength=cells).astype(np.float32),
-                "nll32": -ll32[s1_own.index(t["row"].to_numpy()[truth_own], t["spectrum"].to_numpy()[truth_own])],
-                "ll_absdiff_max": np.float32(np.max(np.abs(ll32 - ll1[s1.index(s1_own.i_mol, s1_own.i_spec)]))),
-                "overflow": np.int64(over1 + overk + over32), "seconds": np.array([t1 - t0, t2 - t1, t3 - t2])}
+        res |= {"overflow": np.int64(over1 + overk), "seconds": np.array([t1 - t0, t2 - t1])}
+        if self.cfg.fp32_reads:
+            ll32, _, _, _, over32 = self._run("s1_own", self.fp32)
+            idx32 = s1_own.index(t["row"].to_numpy()[own], t["spectrum"].to_numpy()[own])
+            res |= {"s1_u32": np.bincount(flat[own] // R, weights=ll32[idx32], minlength=cells).astype(np.float32),
+                    "nll32": -ll32[s1_own.index(t["row"].to_numpy()[truth_own], t["spectrum"].to_numpy()[truth_own])],
+                    "ll_absdiff_max": np.float32(np.max(np.abs(ll32 - ll1[s1.index(s1_own.i_mol, s1_own.i_spec)]))),
+                    "overflow": np.int64(res["overflow"] + over32),
+                    "seconds": np.r_[res["seconds"], time.monotonic() - t2]}
         for name, terms in (("s2", self.s2_terms), ("memo", self.memo_terms)):
             ix = kg.index(terms["row"], terms["spectrum"])
             nc = int(terms["cell"].max()) + 1
