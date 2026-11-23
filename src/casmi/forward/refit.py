@@ -386,10 +386,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int, reside
     bus = f"/run/user/{os.getuid()}"
     environment = {
         "PYTHONPATH": str(repo / "src"), "XDG_RUNTIME_DIR": bus, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}/bus",
-        "TORCHINDUCTOR_COMPILE_THREADS": "2",
         "POLARS_MAX_THREADS": "4", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
-        "TORCHINDUCTOR_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/inductor"),
-        "TRITON_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/triton"),
     }
     command = [
         "mlq", "submit", "--json", "--name", f"casmi-guarded-forward-v2-{number}",

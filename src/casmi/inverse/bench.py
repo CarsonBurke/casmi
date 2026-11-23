@@ -137,13 +137,13 @@ def main() -> None:
         parts = dict.fromkeys(("plan", "collator.plan", "issue", "step"), 0.0)
         faults = resource.getrusage(resource.RUSAGE_SELF)
         upcoming = ds.plan(start + 1)
-        collator.read_ahead(upcoming[1])
+        collator.read_ahead(upcoming[1], upcoming[2:4])
         cpu, main_cpu, t = time.process_time(), time.thread_time(), time.perf_counter()
         for b in range(start + 1, start + 1 + args.batches):
             t0 = time.perf_counter()
             # As training plans them (`ContrastiveBatches.batches`): the next batch planned and announced first.
             planned, upcoming = upcoming, ds.plan(b + 1)
-            collator.read_ahead(upcoming[1])
+            collator.read_ahead(upcoming[1], upcoming[2:4])
             request = ds.request(*planned)
             t1 = time.perf_counter()
             plan = collator.plan(**request)

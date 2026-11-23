@@ -121,7 +121,6 @@ import json
 import math
 import os
 import shutil
-import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -129,6 +128,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi import disk
 from casmi.e2s.kgroups import REACH_GEN, member
 from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
@@ -804,7 +804,7 @@ def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
                 if len(rows) and (rows.min() < 0 or rows.max() >= n):
                     raise ValueError(f"{f}: rows outside the store's {n}: finish its append (rerun it), then reorder")
             shutil.rmtree(part, ignore_errors=True)
-            subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
+            disk.clone(dest, part, fallback=True)
             info = json.loads((part / "store.json").read_text())
             _, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
             tally["rerowed"] = _rerow_store_files(part, _inverse(np.load(part / "order.npy")), tally["rows_id"],
@@ -902,13 +902,13 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
             (dest / f).write_bytes((groups / f).read_bytes())
         for f in ("spectra", "smiles.parquet", "smiles.json"):
             (dest / f).symlink_to((groups / f).resolve())
-        subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
+        disk.clone(groups / "packed", dest / "packed", fallback=True)
         tally = []
         rows = append_store(dest / "packed", MolStore(mol_cache()), at["idx"].to_numpy(), log=tally.append)
         assert (rows == at["row"].to_numpy()).all()
         t = tally[0]
-        log_t(f"packed: {t['needed_bytes'] / 2**30:.1f} GiB of records, {t['read_bytes'] / 2**30:.1f} GiB read in "
-              f"{t['seconds']:.0f} s ({t['read_bytes'] / 2**30 / t['seconds']:.2f} GiB/s logical)")
+        log_t(f"packed: {t['records']} records, {t['bytes'] / 2**30:.1f} GiB written in {t['seconds']:.0f} s "
+              f"({t['bytes'] / 2**30 / max(t['seconds'], 1e-9):.2f} GiB/s)")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
              .drop("srow"))

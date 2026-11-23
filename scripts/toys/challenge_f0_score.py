@@ -464,7 +464,6 @@ def gpu(
 
     from casmi.one import fread_fixed
     from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import cap_compile_pool
 
     if fixed_lookup and (aot or dynamo is True or lookup_padding):
         raise ValueError("fixed lookup archives require their registered table capacities")
@@ -489,7 +488,6 @@ def gpu(
             jobs.append((int(bk[i]), inst))
             mine[inst] = True
             minimum[bk[i]] += [ng[i], len(inst)]
-    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     planned = time.monotonic()

@@ -184,8 +184,9 @@ LADDER = {n: ladder(n) for n, _ in LADDER_STEPS}
 # stream with the solo members, Q, R, the scalar prior), the matching a primary objective at a fixed weight (one
 # alpha: the NLL guard is reported, it moves nothing), warm from rung 2's kinetics run (S and E; Q, R and the prior
 # fresh: `load_kinetics`) on the warm start's own schedule (`OConfig.warm_lr_mult`), read per query (Q and R need it)
-# against that run's own last read (the base read: no reference run), fast S1-subset reads every quarter epoch with
-# the full read at the end, and the autocull from the second read on; its units one dataset class each, their
+# against that run's own last read (the base read: no reference run), the autocull's two fast S1-subset reads at a
+# quarter and a half epoch (`cull_reads`; none with --no-cull) and the full read at the end, the cull counting from
+# the first; its units one dataset class each, their
 # members' spectra as many as the test's queries have (the leakage audit's findings 1 and 5). 3.0M pairs a step (19
 # GiB; 5.0M ran 46% slower a step for 16% more units a second, past the memory budget), one unit epoch (~3,020
 # steps: the two-stream run's sel plateaued by .55 of one, and its units repeating after one moved only the training
@@ -198,7 +199,7 @@ LADDER["omni"] = LADDER["emission"] | {
     "warm_lr_mult": 4.0, "warm_lr_warmup": 100,
     "alphas": (1.0,), "reference": "base", "read_layout": "query", "fast_reads": 1 / 3, "cull": True, "phase_b": 0.0,
     "unit_dataset": True, "unit_spectra_counts": odata.TEST_SPECTRA_COUNTS, "neardup": str(NEARDUP),
-    "rank_pairs": 3_000_000, "unit_epochs": 1.0, "read_epochs": 0.25, "cull_epochs": 0.5,
+    "rank_pairs": 3_000_000, "unit_epochs": 1.0, "read_epochs": 0.25, "cull_epochs": 0.25, "cull_reads": 2,
     "diag_every": 0}  # no gradient-cosine graphs: a diagnostic, its compile and capture out of the run's budget
 # Its control: kin warm with its own gate (Q off) and no R, the library dropped alike, so omni minus it is Q's and
 # R's effect, and its step-0 read the library's removal alone.
@@ -333,11 +334,26 @@ class OConfig(KConfig):
     # query its spectra and candidates in units of K = 1, which Q and R need).
     read_layout: str = "instance"
     # Fast reads (query layout): the share of S1's queries (stratified by e180, a fixed draw) every read but the
-    # last reads; the last reads everything (S1, S2, memo, probes; fp32 with `fp32_reads`). 0: rung 1's schedule.
+    # last reads; the last reads all of S1 (and S2, memo and probes with `kg_reads`; fp32 with `fp32_reads`). 0: rung
+    # 1's schedule.
+    # With fast reads the reads before the last are the autocull's alone, and only with `cull` on: `read_every`'s
+    # first `cull_reads` multiples (0: every multiple, as a config from before the field reads). No run selects a
+    # checkpoint by them: the last step is the one read and served, and in 16 ladder runs it read at or above every
+    # earlier read on the fast queries, within noise (docs/experiments/2026-11-22_omnirow_best-of-epoch.md). With
+    # the cull off a run reads once, at its end. Two reads ("omni": .25 and .5 of its epoch, `cull_epochs` at the
+    # first so the lines count from it) let the lines over two consecutive reads fire at the second; the gain line,
+    # over three reads, needs `cull_reads` 3.
     fast_reads: float = 0.0
+    cull_reads: int = 0
     # The full reads' fp32 agreement (`kread.fp32_agreement`; rung 1's on by default): off, no fp32 read graph
     # compiles and no fp32 pass runs (omnirow-c: 69 s of compile and 53 s of read at its last read). It gates nothing.
     fp32_reads: bool = False
+    # The full reads' kg pass (query layout): S2, memorisation and the probes, one pass (`QueryReader.__call__`).
+    # Diagnostics: no gate, cull or kill line reads them, and outside training nothing does (the verifier, ranker,
+    # kaggle and npchem readers load ema_<step>.pt alone); `fit-prior` fits on S2, so it needs them. Off, the pass
+    # does not run: 107-277 s of the last read (omnirow-b/c, omni-kin2/m1/p512). Its shapes are fitted either way,
+    # so the setting changes no S1 graph or score.
+    kg_reads: bool = False
     # The autocull (from read step `cull_after` on; `cull`): stop when the trajectory is clear. A line over two
     # consecutive reads (sel paired below the reference by more than `cull_se` SE, the NLL guard's excess over its
     # tol + 2 SE) fires only while the read is not moving back by more than `cull_trend_se` SE of its paired
@@ -396,6 +412,8 @@ class OConfig(KConfig):
             raise ValueError("fast_lr_mult is a positive factor")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
             raise ValueError("fast_reads is a share in [0, 1), with the query read layout")
+        if self.cull_reads == 1 or self.cull_reads < 0:
+            raise ValueError("cull_reads is 0 (every read) or 2 or more: every cull line pairs two consecutive reads")
         if self.arm not in ("full", "mle"):
             raise ValueError("arm is full or mle")
         if self.emission not in EMISSIONS or self.matching not in MATCHINGS or self.units not in odata.UNITS:
@@ -427,6 +445,32 @@ class OConfig(KConfig):
 
     def base_path(self) -> Path:
         return Path(self.base_dir) / self.base_read
+
+    def read_steps(self) -> list[int]:
+        """With fast reads, the cull's (`cull_reads` at `read_every`'s spacing, with `cull` on), the phase-B boundary
+        and the last; else rung 1's schedule. Every controller and kill line judges these reads alone: with the cull
+        off, none runs before the end (the NLL guard's alpha, the donor and NLL kill lines)."""
+        if not self.fast_reads:
+            return super().read_steps()
+        early = range(self.read_every, self.steps, self.read_every) if self.cull else range(0)
+        early = early[: self.cull_reads] if self.cull_reads else early
+        return sorted({*early, self.boundary, self.steps})  # rung 1's phase-B boundary read kept (rank units)
+
+    def check_cull(self) -> None:
+        """A sized configuration's cull can fire: its lines pair two consecutive reads at or after `cull_after`, so
+        with the reads capped (`cull_reads`) two of them must fall there (a `cull_after` past the end: held off)."""
+        if self.cull and self.fast_reads and self.cull_reads and self.cull_after < self.steps:
+            counted = [s for s in self.read_steps() if self.cull_after <= s < self.steps]
+            if len(counted) < 2:
+                raise ValueError(f"the cull reads at {self.read_steps()[:-1]} but counts from {self.cull_after}: no two "
+                                 "consecutive reads to fire on (set --cull-after/--cull-epochs at the first read, or "
+                                 "--no-cull)")
+
+    @property
+    def reads_s2(self) -> bool:
+        """Whether the full reads read S2, memo and the probes: the instance layout's always, the query layout's with
+        `kg_reads`."""
+        return self.read_layout != "query" or self.kg_reads
 
     def full_reads(self) -> set[int]:
         """With fast reads, the last read alone reads every set; else rung 1's schedule."""
@@ -1198,7 +1242,8 @@ class QueryLayout:
         return self.raw_peaks
 
     def warm_buffers(self, warmup: startup.Warmup | None = None):
-        for fp32, names in ((False, self.qsets), (True, self.fp32_sets)):
+        unread = getattr(self, "unread_sets", ())  # sets no read runs (`QueryReader`: kg without `kg_reads`)
+        for fp32, names in ((False, [n for n in self.qsets if n not in unread]), (True, self.fp32_sets)):
             for k, shape in enumerate(self.shapes):
                 for name in names:
                     rs = self.qsets[name]
@@ -1325,6 +1370,8 @@ class QueryReader(QueryLayout, Reader):
     def __init__(self, cfg: OConfig, g: Groups, hits: int, device, raw_peaks: np.ndarray | None = None):
         super().__init__(cfg, g, hits, device, with_counts=False, edges=cfg.read_edges())
         self.fp32_sets = ("s1_own",) if cfg.fp32_reads else ()
+        self.kg_reads = cfg.kg_reads
+        self.unread_sets = () if cfg.kg_reads else ("kg",)
         # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`OmniShape.raw_peaks`).
         self.raw_peaks = raw_peaks if cfg.emission == "kinetics" or cfg.query else None
         R, C = self.n_reads, cfg.cands
@@ -1432,9 +1479,9 @@ class QueryReader(QueryLayout, Reader):
             return res, None
         R, cells = self.n_reads, self.lists.height
         t1 = time.monotonic()
-        rk = self._run_q("kg", self.amp, glob_rows=self.probe_rows)
+        rk = self._run_q("kg", self.amp, glob_rows=self.probe_rows) if self.kg_reads else None
         t2 = time.monotonic()
-        res |= {"overflow": np.int64(res["overflow"] + rk["over"]), "seconds": np.array([t1 - t0, t2 - t1])}
+        res |= {"overflow": np.int64(res["overflow"] + (rk["over"] if rk else 0)), "seconds": np.array([t1 - t0, t2 - t1])}
         if self.fp32_sets:
             r32, rf = self._s1("s1_own", self.fp32)
             s1, own = self.qsets["s1"], self.qsets["s1_own"]
@@ -1453,6 +1500,9 @@ class QueryReader(QueryLayout, Reader):
             conf[: len(rc["score"])] = rc["score"][: cells * R]
             res["s1_conf_u"] = conf.reshape(cells, R)[:, 0].astype(np.float32)
             res["overflow"] = np.int64(res["overflow"] + rc["over"])
+        assert res["overflow"] == 0, "a read batch overflowed"
+        if rk is None:
+            return res, None
         kg = self.qsets["kg"]
         for name, terms, off in (("s2", self.s2_terms, 0), ("memo", self.memo_terms, self.n_s2)):
             nc = int(terms["cell"].max()) + 1
@@ -1463,7 +1513,6 @@ class QueryReader(QueryLayout, Reader):
                                    / np.maximum(np.bincount(c, minlength=nc), 1)).astype(np.float32)
         res["s2_prior"] = np.array([rk["prior"][x] for x in self.index_rows("s2")], np.float32)
         glob = np.stack([rk["glob"][x] for x in self.probe_rows.tolist()]).astype(np.float32)
-        assert res["overflow"] == 0, "a read batch overflowed"
         del cells, R
         return res, glob
 
@@ -1637,6 +1686,7 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
         plan = cache.load_plan()
         log(f"startup plan cache: {cache.path.name}, load {time.perf_counter() - start:.3f}s")
     cfg = cfg.sized(plan)
+    cfg.check_cull()
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
@@ -2025,7 +2075,9 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
             "the reference is another model: it must be this arm's trunk size"
         mle_reads = [json.loads(r) for r in (mle_dir / "reads.jsonl").read_text().splitlines()]
         assert set(cfg.read_steps()) <= {r["step"] for r in mle_reads}, "the reference has not read at every step this arm reads"
-        assert cfg.full_reads() <= {r["step"] for r in mle_reads if "s2" in r}, \
+        assert cfg.full_reads() <= {r["step"] for r in mle_reads if r.get("read") == "full" or "s2" in r}, \
+            "the reference has not read in full at every step this arm does"
+        assert not cfg.reads_s2 or cfg.full_reads() <= {r["step"] for r in mle_reads if "s2" in r}, \
             "the reference has not read S2 at every step this arm reads it"
         same_index(index, mle_dir / "index.npz", "the reference")
     if cfg.resume:
@@ -2039,6 +2091,10 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"
+        # The reads before the end, but whether the cull is on (a resume may turn it off, and so its reads).
+        reads = ("fast_reads", "cull_reads", "cull_after")
+        assert all(getattr(cfg, k) == run_cfg.get(k, default[k].default) for k in reads), \
+            f"a resumed run keeps its {reads}: a run from before `cull_reads` resumes with --cull-reads 0 and its own cull_after (an omni run: --cull-epochs 0.5)"
         assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
             "a resumed run keeps its network"
     else:
@@ -2134,7 +2190,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
             np.savez(out / "reads" / f"{name}.npz", **raw)
             if glob is not None:  # the probe states, which `fit_prior_run` summarises again
                 np.save(out / "reads" / f"{name}_probes.npy", glob)
-            mle_raw = reference_read(cfg, step, full) if against_mle else None
+            mle_raw = reference_read(cfg, step, full, "s2_u" in raw) if against_mle else None
             lists = list_summary(raw["s1_lists"], reader.n_reads) if "s1_lists" in raw else None
             idx, base = index, base_raw
             if is_fast:
@@ -2249,10 +2305,11 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         reader.graphs(run.net, run.pool)
         reader_inputs = () if defer_read_warmup else reader.warm_inputs(read_warmup, fp32=False)
         log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs) | {'compile': compile_record()})}")
-        if run.init is not None and not cfg.resume:
+        if run.init is not None and not cfg.resume and (cfg.cull or not cfg.fast_reads):
             # The warm start before any update, against the base read: the shift the init itself makes (the library
             # dropped; with Q on, Q's fresh gate for the checkpoint's), apart from what training moves.
-            # "init_shift" names what that shift holds, so it is not read as the library's alone.
+            # "init_shift" names what that shift holds, so it is not read as the library's alone. A run reading
+            # only at its end (fast reads, no cull) skips it with the cull's reads.
             do_read(0, full=False, control=False, note={"init_shift": "library+gate" if cfg.query else "library"})
         for phase, start, stop, with_rank in todo:
             if start >= stop:
@@ -2284,15 +2341,21 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     return result
 
 
-def reference_read(cfg: OConfig, step: int, full: bool) -> dict | None:
+def reference_read(cfg: OConfig, step: int, full: bool, s2: bool) -> dict | None:
     """The reference run's read at `step` (`mle_dir`), the one a read of this step pairs with: none at step 0 (a
     reference run reads from `read_every` on: the warm start's is judged against base alone), nor for a full read
     where the reference read fast (the cull's full read off the full-read steps: judged against base, as its
-    record's "reference" says)."""
+    record's "reference" says) or without the S2 this read (`s2`: it read S2) pairs with it."""
     if not step:
         return None
     ref = dict(np.load(Path(cfg.mle_dir) / "reads" / f"{step}.npz"))
-    return None if full and "s2_u" not in ref else ref
+    return None if full and (not read_whole(ref) or (s2 and "s2_u" not in ref)) else ref
+
+
+def read_whole(raw: dict) -> bool:
+    """Whether read `raw` read all of S1 (a full read; a fast one leaves its own scores NaN off the fast set), with
+    or without the kg pass (`kg_reads`)."""
+    return bool(np.isfinite(raw["s1_u"][:, 0]).all())
 
 
 def fit_prior_run(run: Path) -> dict:
@@ -2315,9 +2378,12 @@ def fit_prior_run(run: Path) -> dict:
     # (a cull's uncontrolled full read was saved as `<step>_full`).
     name = full[-1].get("file") or (f"{step}_full" if (run / "reads" / f"{step}_full.npz").exists() else str(step))
     probes = run / "reads" / f"{name}_probes.npy"
-    read = {"step": step, "raw": dict(np.load(run / "reads" / f"{name}.npz")),
+    raw = dict(np.load(run / "reads" / f"{name}.npz"))
+    if "s2_u" not in raw:
+        raise ValueError(f"{run} read no S2 at its last read (`kg_reads` off): the scalar prior fits on S2")
+    read = {"step": step, "raw": raw,
             "glob": np.load(probes) if probes.exists() else None,
-            "mle": reference_read(cfg, step, True) if cfg.arm == "full" and cfg.reference == "mle" else None}
+            "mle": reference_read(cfg, step, True, True) if cfg.arm == "full" and cfg.reference == "mle" else None}
     index = dict(np.load(run / "index.npz"))
     groups, sel = Path(cfg.groups), Path(cfg.sel)
     reads_g = Groups.load(held_groups(sel, groups), groups)  # the reads' groups (`Inputs.reads`: no exclusion)
@@ -2962,14 +3028,16 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run, *, cache_only: bool = Fal
     t = time.monotonic()
     raw, glob = reader(full=True)
     out["full_s"] = lap()
-    out["full_sets_s"] = raw["seconds"].tolist()  # the reader's passes (`QueryReader`: s1, kg, with fp32_reads s1_own)
+    # The reader's passes (`QueryReader`: s1, kg (0 s without kg_reads), with fp32_reads s1_own).
+    out["full_sets_s"] = raw["seconds"].tolist()
     out["layout"] = getattr(reader, "layout", None)
     t = time.monotonic()
     kread.summarise(index, raw, base_raw, cfg.lambdas, glob=glob, tol=cfg.nll_tol)
     out["full_summary_s"] = lap()
-    t = time.monotonic()  # its parts: the linear probes on the molecule states, and the rest
-    kread.probes(index, raw, glob)
-    out["full_summary_probes_s"] = lap()
+    if glob is not None:  # its parts (`kg_reads`): the linear probes on the molecule states, and the rest
+        t = time.monotonic()
+        kread.probes(index, raw, glob)
+        out["full_summary_probes_s"] = lap()
     t = time.monotonic()
     kread.summarise(index, raw, base_raw, cfg.lambdas, glob=None, tol=cfg.nll_tol)
     out["full_summary_without_glob_s"] = lap()

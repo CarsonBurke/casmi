@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import mmap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -15,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.cache import random_access
+from casmi.cache import release_random
 from casmi.chem import hill, parse_formula
 from casmi.e2s.occam import (
     N_COSTS,
@@ -28,7 +27,7 @@ from casmi.e2s.occam import (
 )
 from casmi.forward.spectrum_subset import SpectrumSubset
 from casmi.inverse.annotate import formula_counts
-from casmi.molstore import mol_cache
+from casmi.molstore import MolStore, mol_cache
 from casmi.receipt import file_digest, write
 from scripts.c2rank.explain import peak_tokens
 
@@ -139,20 +138,18 @@ class Reader:
                         "cache": str(self.cache.root), "generation": self.cache.generation(),
                         "source_stamps": self.spectra.source_stamps}
         self.rows = dict(lookup.iter_rows())
-        mapped = self.cache.columns()
-        names = ("formula_off", "formulas", "frag_off", "frag_formula", "frag_cuts", "status")
-        self.fragments = [mapped[name] for name in ("formulas", "frag_formula", "frag_cuts")]
-        for column in self.fragments:
-            random_access(column)
-        self.cols = {name: np.asarray(mapped[name]) for name in names}
+        self.store = MolStore(self.cache)
         names = frame["formula"].unique().sort().to_list()
         self.formulas = dict(zip(names, formula_counts(names).astype(np.int64), strict=True))
+
+    def read_ahead(self, smiles):
+        """Starts reading these drawings' records into the page cache, the store's maps advised random."""
+        self.store.read_ahead(np.array([self.rows[s] for s in smiles if s in self.rows], np.int64))
 
     def release_fragment_pages(self):
         # Drop the process's mappings at a block boundary. The shared OS
         # cache retains file pages for repeated structures and other readers.
-        for column in self.fragments:
-            column._mmap.madvise(mmap.MADV_DONTNEED)
+        release_random()
 
     def tokens(self, scans, formula, owner):
         sp = self.spectra
@@ -171,18 +168,17 @@ class Reader:
 
     def states(self, smiles, formula, tok, keys):
         row = self.rows.get(smiles)
-        col = self.cols
-        if row is None or col["status"][row] != 0:
+        if row is None or self.store.status[row] != 0:
             return None
-        fs = slice(col["formula_off"][row], col["formula_off"][row + 1])
-        fr = slice(col["frag_off"][row], col["frag_off"][row + 1])
-        return explanation_states(col["formulas"][fs], col["frag_formula"][fr], col["frag_cuts"][fr],
-                                  formula, tok, keys)
+        formulas, _ = self.store.formula_table(row)
+        _, _, cuts, _, frag_formula = self.store.fragments(row)
+        return explanation_states(formulas, frag_formula, cuts, formula, tok, keys)
 
     def truth_counts(self, group):
         scans, name, owner, smile = group.select("spectra", "formula", "mol_id", "smiles").row(0)
         if smile not in self.rows:
             return None
+        self.read_ahead([smile])
         formula = self.formulas[name]
         token = self.tokens(scans, formula, owner)
         if token is None:
@@ -195,6 +191,7 @@ class Reader:
         _, owner, scans = group.select("owner", "mol_id", "spectra").row(0)
         tokens, expanded = {}, {}
         result = np.full((group.height, len(EXPLANATION)), np.nan, np.float32)
+        self.read_ahead(group["smiles"].unique())
         for i, (name, smiles) in enumerate(group.select("formula", "smiles").iter_rows()):
             if smiles not in self.rows:
                 continue

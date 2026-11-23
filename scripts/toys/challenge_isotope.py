@@ -141,11 +141,6 @@ def run(root, out):
     cands = cands.join(graph, on="smiles", how="left")
     groups = {qid: part for (qid,), part in cands.group_by("qid", maintain_order=True)}
     m = MolStore(cache)
-    # Disable default read-ahead for random formula-table lookups.
-    from casmi.cache import random_access
-
-    for column in ("formulas", "formula_mass"):
-        random_access(m._mapped[column])
 
     @lru_cache(maxsize=5000)
     def ions(row, charge):

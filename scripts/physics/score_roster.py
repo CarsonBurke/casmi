@@ -15,7 +15,6 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.cache import random_access, read_ahead
 from casmi.e2s.explain import CONTACT_WIDTH, PEAK_WIDTH, FragmentExplanation, PeakExplanationHead, scan_peaks
 from casmi.e2s.kpack import PackedSpectra, ranges
 from casmi.forward.spectrum_subset import SpectrumSubset
@@ -25,11 +24,6 @@ from casmi.spectra import CORPUS
 from scripts.physics.export_arm import arm_scores
 
 ARMS = ("physics", "sham")
-STRUCTURE_COLUMNS = (
-    ("formulas", "formula_off"), ("formula_mass", "formula_off"),
-    ("atom_feat", "atom_off"), ("bonds", "bond_off"),
-    ("frag_formula", "frag_off"), ("frag_cuts", "frag_off"), ("frag_cut_bonds", "frag_off"),
-)
 
 
 def physical_requests(roster):
@@ -57,8 +51,6 @@ def prepare(roster_path, out, peak_budget):
     if (original["fragment_cache"], original["cache_generation"]) != (cache.root.name, cache.generation()):
         raise ValueError("The roster's shared fragment basis changed. Rebind the roster before preparation.")
     store = MolStore(cache)
-    for name, _ in STRUCTURE_COLUMNS:
-        random_access(store._mapped[name])
     physical = physical_requests(roster)
     if physical.is_empty():
         raise ValueError("The roster has no complete physical fragment requests")
@@ -92,10 +84,7 @@ def prepare(roster_path, out, peak_budget):
     boundaries = list(shard_bounds(length[scan_index], peak_budget))
 
     def prefetch(start, end):
-        draws = np.unique(rows[start:end])
-        for column, offset in STRUCTURE_COLUMNS:
-            off = getattr(store, offset)
-            read_ahead(store._mapped[column], off[draws], off[draws + 1])
+        store.read_ahead(rows[start:end])
 
     prefetch(*boundaries[0])
     for number, (start, end) in enumerate(boundaries):

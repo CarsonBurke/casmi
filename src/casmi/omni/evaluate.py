@@ -657,7 +657,8 @@ UNREAD = frozenset({
     "lambdas", "kill_wait", "kill_wait_steps", "kill_nll", "kill_nll_after", "kill_donor", "nll_tol", "run_dir",
     "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout",
     "init", "warm_lr_mult", "warm_lr_warmup", "fast_params", "fast_lr_mult", "schedule", "decay_share", "cull",
-    "cull_after", "cull_se", "cull_gain", "cull_trend_se", "unit_epochs", "read_epochs", "cull_epochs"})
+    "cull_after", "cull_se", "cull_gain", "cull_trend_se", "cull_reads", "kg_reads", "unit_epochs", "read_epochs",
+    "cull_epochs"})
 
 
 def graph_key(cfg: otrain.OConfig, net: OmniModel) -> str:

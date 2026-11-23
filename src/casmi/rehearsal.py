@@ -22,7 +22,6 @@ import importlib.metadata
 import json
 import os
 import platform
-import subprocess
 import sys
 import tempfile
 import time
@@ -32,7 +31,7 @@ import numpy as np
 import polars as pl
 
 import casmi
-from casmi import submit
+from casmi import disk, submit
 from casmi.cache import locked
 from casmi.exclusions import Exclusions
 from casmi.ranker_artifact import MANIFEST
@@ -441,7 +440,7 @@ class Rehearsal:
             with tempfile.TemporaryDirectory(prefix=".adopt-prepare.", dir=self.out) as scratch:
                 staging = Path(scratch)
                 for name in OUTPUTS["prepare"]:
-                    subprocess.run(["cp", "--reflink=auto", "--", str(old_run / "prepare" / name), str(staging / name)], check=True)
+                    disk.clone(old_run / "prepare" / name, staging / name, fallback=True)
                 if _files({name: staging / name for name in OUTPUTS["prepare"]}) != original["outputs"]:
                     raise ValueError("adopted output bytes differ from the original prepare")
                 if (completed_phase(old_run / "prepare", expected) != original

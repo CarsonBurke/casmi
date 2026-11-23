@@ -100,7 +100,9 @@ problem, not a style problem.
   code, and cancels it on Ctrl-C or SIGTERM. mlqd's controlled admission starts it once its memory (measured from
   past runs of the command, else the cap), CPUs and the desktop reserve fit beside everything else on the host. `--mem`
   is a cap the job must not hit, because at the cap it is killed, so declare generously; the job sees exactly `<n>`
-  CPUs. If mlqd is unreachable, cpujob exits 200 and runs nothing. A quiet cpujob is usually queued: `mlq show <id>`
+  CPUs. Size worker pools from `casmi.compile_cache.grant()` (the cpuset, `MLQ_CPUS`), not
+  `os.cpu_count()` (the host's 24); `casmi` sizes Inductor's compile workers to it on import. Every job shares one
+  Inductor cache: set `TORCHINDUCTOR_CACHE_DIR` only to isolate on purpose (`casmi.compile_cache`). If mlqd is unreachable, cpujob exits 200 and runs nothing. A quiet cpujob is usually queued: `mlq show <id>`
   (cpujob prints the id) or `python3 scripts/host/lead_audit.py admission` gives the reason. At exit it prints the
   job's measured peaks against the cap. GPU work goes through mlq. The host memory of all GPU
   jobs together is capped in `mlq-jobs.slice` (18/22 GB). A GPU job wraps its command in `scripts/host/gpuscope --mem
@@ -148,6 +150,18 @@ problem, not a style problem.
   representative sample.
 - Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's record is
   written, keeping only what the record cites.
+- Keep data in order at the source; nothing deletes it on a schedule. A change that builds a new version of a
+  product or a store deletes the version it supersedes, in the same change, once nothing still reads it. A run
+  that needs its own copy of a tree clones it: `python -m casmi.disk clone SRC DST` (`casmi.disk.clone`) shares
+  extents on btrfs and fails where it can't. `--keep-times` keeps a cache's generation, for a frozen copy that is
+  only read. Don't copy a tree byte for byte on data/'s filesystem.
+- `python -m casmi.disk report` shows what is left: data/tmp by line and the entries nothing references,
+  data/cache's stores (current, superseded, named by code, or garbage) and the products, each with what references
+  it. `python -m casmi.disk gc PATH... [--do]` deletes the named paths whole, after checking that nothing keeps
+  them and nothing in them changed in the last 12 h. It checks live, queued and recently failed mlq jobs (their
+  arguments, environments and the scripts they run), open files and processes' command lines, code on main, in a
+  worktree or in a live job's snapshot, `.keep` files, citations in docs/ and in notes under data/tmp, and
+  symlinks. Deletions are logged to `data/tmp/disk_gc/log.jsonl`.
 
 # Speed is everyone's job
 

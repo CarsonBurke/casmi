@@ -99,8 +99,6 @@ def main():
                         '--cpus', '8', '--time-limit', '29m', '--cwd', str(cwd),
                         '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=8',
                         '--env', 'OMP_NUM_THREADS=4', '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2',
-                        '--env', 'TORCHINDUCTOR_CACHE_DIR=' + str(out / 'compiler_cache/inductor'),
-                        '--env', 'TRITON_CACHE_DIR=' + str(out / 'compiler_cache/triton'),
                         '--env', 'PYTHONUNBUFFERED=1', '--', manifest['python'], *map(str, arguments)],
                         check=True, capture_output=True, text=True)
                     entries.append({'job_id': queue.job_id(json.loads(response.stdout))})

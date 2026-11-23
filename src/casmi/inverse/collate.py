@@ -7,7 +7,10 @@ device moves the data: peaks, fingerprints, graph records and fragments are gath
 the fragment evidence is computed there (`casmi.kernels.fragment_match`). One host-to-device copy carries the plan; no
 step waits on the device. With `spectra_on_host` (training's default) the spectrum side of the stores stays in its
 memory-mapped part files (page cache, no private copy) and the host gathers the batch's few peaks and annotations
-into the plan's upload, which leaves the device's memory to the step.
+into the plan's upload, which leaves the device's memory to the step. With `molecules_on_host` the molecule side
+does the same: the host gathers the batch's fingerprint entries, graph records and fragments from the molecule parts'
+maps into batch-local arrays (`MoleculeStore.gather`), its offsets rebased onto them, and the device stages gather
+from those instead of the store, the same values in the same order.
 
 Annotations come from the spectrum store, where every peak is annotated against its spectrum's structure's formula.
 Training slots share that formula (same-formula decoys); a slot of another formula (near-mass or mined decoys, an
@@ -30,6 +33,10 @@ from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 F_ELEMENT, F_HS = 0, 2  # atom feature columns of a graph record (`casmi.inverse.fragments`)
 UPLOAD_CHUNK = 1 << 27  # bytes per host-to-device copy of a store array
+# Batches between unmappings of the host-placed stores' pages (`casmi.cache.release_random`): a batch touches ~10k
+# pages of the molecule maps at random, which would otherwise stay mapped (file RSS) until every page of the
+# maps is, ~8 GiB at S1's scale. The pages stay in the page cache; the call costs ~ms.
+RELEASE_EVERY = 16
 TORCH_DTYPE = {np.dtype(n): t for n, t in (("bool", torch.bool), ("uint8", torch.uint8), ("int8", torch.int8),
                                           ("int16", torch.int16), ("int32", torch.int32), ("int64", torch.int64),
                                           ("float16", torch.float16), ("float32", torch.float32),
@@ -67,25 +74,43 @@ class DeviceBatch:
 
 
 class MoleculeStore:
-    """Molecule parts of several structure tables, concatenated on a device; on the host, each table row's molecule
-    (`uid`, -1: not held) and the lengths the plan needs (fingerprint entries, atoms, bonds, fragments)."""
+    """Molecule parts of several structure tables, their values (fingerprint entries, graph records, fragments)
+    concatenated on a device or, with `on_host`, left in the parts' own memory maps; on the host, each table row's
+    molecule (`uid`, -1: not held) and the offsets and lengths the plan needs (fingerprint entries, records, atoms,
+    bonds, fragments). On the host the collator gathers a batch's molecules into batch-local arrays (`gather`) that
+    its plan uploads with the spectra's values, the offsets rebased onto them, so the device stages read the same
+    values at other indices and write the same batch. On the host the values cost page cache instead of device
+    memory: gathers are fast only while the parts stay cached; under host memory pressure they are random 4 KiB reads
+    from disk, seconds a batch (`InverseTrainConfig.molecules_on_host`)."""
 
-    def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device):
+    VALUES = ("fp_idx", "fp_val", "g_data", "f_lo", "f_cuts", "f_hi")
+
+    def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device, on_host: bool = False):
         self.sources = sorted(parts)
+        # The parts themselves only on the host: a device store keeps no reference to their maps, whose pages it
+        # touched once to upload them (file RSS for the process's life otherwise).
+        self.parts = [parts[s] for s in self.sources] if on_host else []
+        self.on_host = on_host
         self.uid = {}
         base = 0
-        fp_off, g_off, f_off, f_hi_off, bonds, atoms = [], [], [], [], [], []
-        dev = {k: [] for k in ("fp_idx", "fp_val", "g_data", "f_lo", "f_cuts", "f_hi")}
+        fp_off, g_off, g_end, f_off, f_hi_off, bonds, atoms = [], [], [], [], [], [], []
+        dev = {k: [] for k in self.VALUES}
+        # Where each part starts in the concatenation: its first molecule and its first entry of each value array.
+        self.first = {k: [] for k in ("uid", "fp", "g", "f", "h")}
         e = g = f = h = 0
         for source in self.sources:
             part = parts[source]
+            for k, v in zip(self.first, (base, e, g, f, h), strict=True):
+                self.first[k].append(v)
             rows = np.asarray(part.rows)
             uid = np.full(table_rows[source], -1, np.int64)
             uid[rows] = base + np.arange(len(rows))
             self.uid[source] = uid
             base += len(rows)
             fp_off.append(np.asarray(part.fp_off[:-1]) + e)
-            g_off.append(np.asarray(part.g_off[:-1]) + g)
+            offsets = np.asarray(part.g_off, np.int64)
+            g_off.append(offsets[:-1] + g)
+            g_end.append(offsets[1:] + g)
             data = part.g_data
             atoms.append(np.asarray(part.atoms, np.int64))
             bonds.append(np.asarray(part.bonds, np.int64))
@@ -103,9 +128,11 @@ class MoleculeStore:
                 dev["f_lo"].append(part.f_lo)
                 dev["f_cuts"].append(part.f_cuts)
                 dev["f_hi"].append(part.f_hi)
+        self.first = {k: np.asarray(v, np.int64) for k, v in self.first.items()}
         self.n = base
         self.fp_off = np.r_[np.concatenate(fp_off), e].astype(np.int64)
         self.g_off = np.concatenate(g_off).astype(np.int64)
+        self.g_end = np.concatenate(g_end).astype(np.int64)
         self.atoms = np.concatenate(atoms)
         self.bonds = np.concatenate(bonds)
         self.fragments = bool(f_off)
@@ -113,6 +140,17 @@ class MoleculeStore:
             assert len(f_off) == len(self.sources), "every molecule part has fragments, or none"
             self.f_off = np.r_[np.concatenate(f_off), f].astype(np.int64)
             self.f_hi_off = np.concatenate(f_hi_off).astype(np.int64)
+        if on_host:
+            from casmi.cache import random_access
+
+            for k, v in dev.items():  # `gather` concatenates parts' values: one dtype and shape, as on the device
+                assert all(a.dtype == v[0].dtype and a.shape[1:] == v[0].shape[1:] for a in v), f"parts of one {k}"
+            for part in self.parts:
+                for k in self.VALUES:
+                    if k in part.arrays:
+                        random_access(part.arrays[k])
+            self.dev = dict.fromkeys(self.VALUES)
+            return
         self.dev = {k: _to_device(v, device) if v else None
                     for k, v in dev.items()}
         if self.dev["f_hi"] is not None and not len(self.dev["f_hi"]):
@@ -131,7 +169,84 @@ class MoleculeStore:
         return out
 
     def nbytes(self) -> int:
+        """Bytes held on the device (`on_host`: 0, the maps are page cache)."""
         return sum(t.numel() * t.element_size() for t in self.dev.values() if t is not None)
+
+    def _spans(self, uid: np.ndarray, graphs: bool, fragments: bool) -> dict[str, tuple]:
+        """Per value array, (its arrays, global starts, lengths, the parts' first entries) of molecules `uid`."""
+        spans = {"fp": (("fp_idx", "fp_val"), self.fp_off[uid], self.fp_off[uid + 1] - self.fp_off[uid])}
+        if graphs:
+            spans["g"] = (("g_data",), self.g_off[uid], self.g_end[uid] - self.g_off[uid])
+        if fragments:
+            f_len = self.f_off[uid + 1] - self.f_off[uid]
+            hi = self.f_hi_off[uid]
+            spans["f"] = (("f_lo", "f_cuts"), self.f_off[uid], f_len)
+            spans["h"] = (("f_hi",), np.maximum(hi, 0), np.where(hi >= 0, f_len, 0))
+        return spans
+
+    def gather(self, uid: np.ndarray, graphs: bool, fragments: bool) -> tuple[dict[str, np.ndarray],
+                                                                               dict[str, np.ndarray]]:
+        """(values, offsets) of molecules `uid` (`on_host`), each distinct molecule once: values, the batch-local
+        arrays of their fingerprint entries, graph records (`graphs`) and fragments (`fragments`), read from the
+        parts' maps; offsets, per position of `uid`, each molecule's first entry in them (`fp`, `g`, `f`, and `h`
+        into `f_hi`, -1 where the molecule has no high words), as the device store's offsets index the store."""
+        u, inv = np.unique(np.asarray(uid, np.int64), return_inverse=True)
+        inv = inv.reshape(-1)
+        part = np.searchsorted(self.first["uid"], u, side="right") - 1  # nondecreasing: the parts in order
+        cut = np.searchsorted(part, np.arange(len(self.parts) + 1))
+        values, offsets = {}, {}
+        for key, (names, start, length) in self._spans(u, graphs, fragments).items():
+            local = np.r_[0, np.cumsum(length)].astype(np.int64)
+            pieces = {k: [] for k in names}
+            for j, p in enumerate(self.parts):
+                a, b = cut[j], cut[j + 1]
+                n = int(local[b] - local[a])
+                if not n:
+                    continue
+                # Entry t of the group: its molecule's part-local start plus t less the molecule's local start.
+                at = np.repeat(start[a:b] - self.first[key][j] - (local[a:b] - local[a]), length[a:b])
+                at += np.arange(n)
+                for k in names:
+                    pieces[k].append(np.asarray(p.arrays[k][at]))
+            for k in names:
+                ref = self.parts[0].arrays[k]
+                values[k] = (pieces[k][0] if len(pieces[k]) == 1 else np.concatenate(pieces[k]) if pieces[k]
+                             else np.zeros((0, *ref.shape[1:]), ref.dtype))
+            offsets[key] = local[:-1][inv]
+        if fragments:
+            offsets["h"] = np.where(self.f_hi_off[uid] >= 0, offsets["h"], -1)
+            if not len(values["f_hi"]):
+                values["f_hi"] = np.zeros(1, values["f_hi"].dtype)  # a valid pointer for the kernels
+        return values, offsets
+
+    def read_ahead(self, src: np.ndarray, rows: np.ndarray, graphs: bool = True, fragments: bool = True) -> None:
+        """Starts reading these molecules' values (graph records with `graphs`, fragments with `fragments` where the
+        parts hold them) from the parts' maps into the page cache (`casmi.cache.read_ahead`), without waiting
+        (`SpectrumSide.read_ahead`'s contract, for `on_host`): molecules not held are skipped."""
+        if not self.on_host:
+            return
+        from casmi.cache import read_ahead
+
+        src, rows = np.asarray(src, np.int64), np.asarray(rows, np.int64)
+        uid = np.full(len(src), -1, np.int64)
+        for source in np.unique(src).tolist():
+            if source in self.uid and len(self.uid[source]):
+                m = src == source
+                table = self.uid[source]
+                r = rows[m]
+                uid[m] = np.where((r >= 0) & (r < len(table)), table[np.clip(r, 0, len(table) - 1)], -1)
+        uid = np.unique(uid[uid >= 0])
+        part = np.searchsorted(self.first["uid"], uid, side="right") - 1
+        cut = np.searchsorted(part, np.arange(len(self.parts) + 1))
+        for key, (names, start, length) in self._spans(uid, graphs, fragments and self.fragments).items():
+            for j, p in enumerate(self.parts):
+                a, b = cut[j], cut[j + 1]
+                some = length[a:b] > 0  # an empty span's start may lie outside its part (narrow: no high words)
+                if not some.any():
+                    continue
+                first = start[a:b][some] - self.first[key][j]
+                for k in names:
+                    read_ahead(p.arrays[k], first, first + length[a:b][some])
 
 
 class SpectrumSide:
@@ -314,9 +429,14 @@ class DeviceCollator:
     def sizes(self, spec_ids: np.ndarray, drop: np.ndarray | None = None) -> np.ndarray:
         return self.side.sizes(spec_ids, self.shape.peaks, drop)
 
-    def read_ahead(self, spec_ids) -> None:
-        """Announces a batch's spectra before it is collated (`SpectrumSide.read_ahead`)."""
+    def read_ahead(self, spec_ids, mols: tuple[np.ndarray, np.ndarray] | None = None) -> None:
+        """Announces a batch's spectra and, with `mols` = (src, rows), its molecules before it is collated
+        (`SpectrumSide.read_ahead`, `MoleculeStore.read_ahead`)."""
         self.side.read_ahead(spec_ids)
+        if mols is not None and self.mols is not None:
+            sh = self.shape
+            frag = bool(sh.fragment_cuts and sh.cross_peaks)
+            self.mols.read_ahead(*mols, graphs=bool(sh.graph_rows) or frag, fragments=frag)
 
     # ------------------------------------------------------------------------------------------------ the plan
 
@@ -430,9 +550,21 @@ class DeviceCollator:
             order = np.argsort(src, kind="stable")
             src, rows, slots = src[order], rows[order], slots[order]
             hashes = None if mol_hash is None else np.asarray(mol_hash, np.int64)[order]
-            uid = self.mols.ids(src, rows)
+            store = self.mols
+            uid = store.ids(src, rows)
             nm = up.mols = len(uid)
-            fp_len = self.mols.fp_off[uid + 1] - self.mols.fp_off[uid]
+            frag = sh.fragment_cuts and sh.cross_peaks
+            # Each molecule's first entry of the values the device reads: in the device store or, on the host, in
+            # the batch's own gathered values, uploaded with the plan.
+            if store.on_host:
+                values, at = store.gather(uid, graphs=bool(sh.graph_rows or frag), fragments=bool(frag))
+                for name, a in values.items():
+                    up.add("mol:" + name, a)
+                fp_at, g_at, f_at, h_at = at["fp"], at.get("g"), at.get("f"), at.get("h")
+            else:
+                fp_at, g_at = store.fp_off[uid], store.g_off[uid]
+                f_at, h_at = (store.f_off[uid], store.f_hi_off[uid]) if frag else (None, None)
+            fp_len = store.fp_off[uid + 1] - store.fp_off[uid]
             entries = up.entries = int(fp_len.sum())
             assert (slots < M - 1).all() and entries <= sh.entries, "molecules exceed the batch shape"
             mol_valid = np.zeros(M, bool)
@@ -443,7 +575,7 @@ class DeviceCollator:
             host["mol_hash"] = mh
             out_start = np.r_[0, np.cumsum(fp_len)][:-1]
             up.add("fp_len", fp_len)
-            up.add("fp_shift", self.mols.fp_off[uid] - out_start)
+            up.add("fp_shift", fp_at - out_start)
             up.add("mol_slot", slots)
             if sh.graph_rows:
                 GR, GL = sh.graph_rows, sh.graph_row_len
@@ -478,12 +610,11 @@ class DeviceCollator:
                 up.add("g_bonds", m)
                 up.add("g_bond_at", grow[fi] * B + used_before)
                 up.add("g_offset", gstart[fi])
-                up.add("g_rec", self.mols.g_off[uid[fi]])
+                up.add("g_rec", g_at[fi])
                 up.graphs, up.graph_atoms, up.graph_bonds = len(fi), int(atoms[fi].sum()), int(m.sum())
             host["mol_valid"] = mol_valid
-            frag = sh.fragment_cuts and sh.cross_peaks
             if frag:
-                f_len = self.mols.f_off[uid + 1] - self.mols.f_off[uid]
+                f_len = store.f_off[uid + 1] - store.f_off[uid]
                 b_off = np.r_[0, np.cumsum(f_len)][:-1]
                 C = sh.slots_per_spectrum
                 if pair_mol is None and not sh.pairs:
@@ -500,16 +631,16 @@ class DeviceCollator:
                     keep_pair = pmol >= 0
                     pair, pmol = pair[keep_pair], pmol[keep_pair]
                 up.add("f_len", f_len)
-                up.add("f_shift", self.mols.f_off[uid] - b_off)
-                up.add("f_hi", self.mols.f_hi_off[uid])
-                up.add("f_src", self.mols.f_off[uid])
+                up.add("f_shift", f_at - b_off)
+                up.add("f_hi", h_at)
+                up.add("f_src", f_at)
                 up.add("f_start", b_off)
-                up.add("f_rec", self.mols.g_off[uid])
-                up.add("f_atoms", self.mols.atoms[uid])
+                up.add("f_rec", g_at)
+                up.add("f_atoms", store.atoms[uid])
                 up.add("pair_dest", pair)
                 up.add("pair_mol", pmol)
                 up.add("pair_spec", pair // C)
-                up.fragments, up.fragment_atoms, up.pairs = int(f_len.sum()), int(self.mols.atoms[uid].sum()), len(pair)
+                up.fragments, up.fragment_atoms, up.pairs = int(f_len.sum()), int(store.atoms[uid].sum()), len(pair)
         else:
             src = None
             host["mol_valid"] = np.zeros(M, bool)
@@ -591,6 +722,10 @@ class DeviceCollator:
             if self.free[slot] is not None:
                 stream.wait_event(self.free[slot])
             d = self.upload.send(plan.items, stream) if stream is not None else _send_cpu(plan.items)
+            if self.k % RELEASE_EVERY == 0 and (self.side.on_host or (self.mols is not None and self.mols.on_host)):
+                from casmi.cache import release_random
+
+                release_random()  # the maps' pages this process read for past batches, unmapped (page cache kept)
             out = self.ring[slot]
             out.copy_(self.template)
             v = self._views(out)
@@ -600,11 +735,12 @@ class DeviceCollator:
             if plan.annotate:
                 self._annotations(v, d, plan.fallback)
             if plan.mols >= 0:
-                self._fingerprints(v, d, plan.mols, plan.entries)
+                store = self._store(d)
+                self._fingerprints(v, d, store, plan.mols, plan.entries)
                 if sh.graph_rows:
-                    self._graphs(v, d, plan.graphs, plan.graph_atoms, plan.graph_bonds)
+                    self._graphs(v, d, store, plan.graphs, plan.graph_atoms, plan.graph_bonds)
                 if sh.fragment_cuts and sh.cross_peaks:
-                    self._fragments(v, d, plan.mols, plan.fragments, plan.fragment_atoms, plan.pairs)
+                    self._fragments(v, d, store, plan.mols, plan.fragments, plan.fragment_atoms, plan.pairs)
             ready = None
             if stream is not None:
                 ready = torch.cuda.Event()
@@ -614,6 +750,12 @@ class DeviceCollator:
 
     def _views(self, buf: torch.Tensor) -> dict[str, torch.Tensor]:
         return self.shape.views(buf)
+
+    def _store(self, d) -> dict[str, torch.Tensor | None]:
+        """The molecule values the device stages gather from: the device store's, or the batch's uploaded ones."""
+        if not self.mols.on_host:
+            return self.mols.dev
+        return {k: d.get("mol:" + k) for k in MoleculeStore.VALUES}
 
     def _fallback(self, spec_ids, p, ks, formulas, q_peak, deltas, key):
         """Annotations of the (spectrum, slot) pairs whose formula is not their spectrum's structure's, one per
@@ -688,20 +830,20 @@ class DeviceCollator:
             _expand(recs, formula, part)
             flat[d["fb_pair"]] = part
 
-    def _fingerprints(self, v, d, nm: int, entries: int) -> None:
+    def _fingerprints(self, v, d, store, nm: int, entries: int) -> None:
         if not entries:
             return
         dev = self.device
         mol = torch.repeat_interleave(torch.arange(nm, device=dev), d["fp_len"], output_size=entries)
         src = torch.arange(entries, device=dev) + d["fp_shift"][mol]
-        v["fp_idx"][:entries] = self.mols.dev["fp_idx"][src]
-        v["fp_val"][:entries] = self.mols.dev["fp_val"][src]
+        v["fp_idx"][:entries] = store["fp_idx"][src]
+        v["fp_val"][:entries] = store["fp_val"][src]
         v["fp_row"][:entries] = d["mol_slot"][mol].to(torch.int16)
 
-    def _graphs(self, v, d, nf: int, n_atoms: int, n_bonds: int) -> None:
+    def _graphs(self, v, d, store, nf: int, n_atoms: int, n_bonds: int) -> None:
         if not nf:
             return
-        dev, data = self.device, self.mols.dev["g_data"]
+        dev, data = self.device, store["g_data"]
         sh = self.shape
         base, slot, atoms = d["g_base"], d["g_slot"], d["g_atoms"]
         v["g_kind"][base] = 1
@@ -731,13 +873,13 @@ class DeviceCollator:
             v["g_bond"].view(-1)[dest] = data[bd + 2 * bonds[mol] + b * N_BOND_FEAT]
         del sh
 
-    def _fragments(self, v, d, nm: int, n_frags: int, n_atoms: int, n_pairs: int) -> None:
+    def _fragments(self, v, d, store, nm: int, n_frags: int, n_atoms: int, n_pairs: int) -> None:
         from casmi.inverse.fragments import M_H
         from casmi.kernels.fragment_match import fragment_masses, match_fragments
 
         if not n_frags or not n_pairs:
             return
-        dev, data, store = self.device, self.mols.dev["g_data"], self.mols.dev
+        dev, data = self.device, store["g_data"]
         atoms = d["f_atoms"]
         # Atom masses as the host computes them: element mass + hydrogens * M_H, two roundings.
         atom_mass = torch.zeros((nm, MAX_ATOMS), dtype=torch.float64, device=dev)
@@ -787,7 +929,7 @@ class HostCollator:
 
         return spectrum_sizes(self.spectra, np.asarray(spec_ids, np.int64), self.shape.peaks, drop)
 
-    def read_ahead(self, spec_ids) -> None:
+    def read_ahead(self, spec_ids, mols=None) -> None:
         """Nothing: the reference collation reads the spectrum store, which is not announced."""
 
     def collate(self, spec_ids, mols=None, mol_hash=None, target_hash=None, drop=None, formulas=None, pair_mol=None,

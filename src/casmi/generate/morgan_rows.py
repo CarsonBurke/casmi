@@ -29,13 +29,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
 from pathlib import Path
 
 import numpy as np
 from numba import njit
 
+from casmi.cache import pread_into
 from casmi.chem import MORGAN_BITS, MORGAN_RADIUS
 
 FORMAT = "morgan-rows-v1"
@@ -50,17 +50,12 @@ MERGE_BYTES = 16 << 20
 READ_BYTES = 256 << 20
 
 
-def _pread(path: Path, size: int, offset: int) -> bytes:
-    """Exactly `size` bytes of `path` from `offset` (a mount may return a read short)."""
-    parts, got = [], 0
+def _pread(path: Path, size: int, offset: int) -> bytearray:
+    """Exactly `size` bytes of `path` from `offset` (`casmi.cache.pread_into`)."""
+    buf = bytearray(size)
     with open(path, "rb") as fh:
-        while got < size:
-            part = os.pread(fh.fileno(), min(size - got, READ_BYTES), offset + got)
-            if not part:
-                raise EOFError(f"{path}: {size - got} bytes short at {offset + got}")
-            parts.append(part)
-            got += len(part)
-    return b"".join(parts) if len(parts) != 1 else parts[0]
+        pread_into(fh.fileno(), buf, offset)
+    return buf
 
 
 @njit(cache=True)

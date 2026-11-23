@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi import compile_cache
 from casmi.analogs import analog_features, build_index, search_analogs
 from casmi.data import curated
 from casmi.data.library import reference_store, reference_structures
@@ -403,8 +404,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--gate-library", type=float, default=None)
-    ap.add_argument("--workers", type=int, default=None, help="worker processes; default the job's grant (CASMI_THREADS: cpujob's or gpuscope's --threads), "
-                         "else one per core")
+    ap.add_argument("--workers", type=int, default=None,
+                    help="worker processes; default CASMI_THREADS (cpujob's --threads), else the job's CPU grant "
+                         "(casmi.compile_cache.grant: mlq's --cpus, else the CPUs the process may run on)")
     ap.add_argument("--inverse", nargs="+", default=None,
                     help="inverse checkpoints as path (primary) or name=path (an ensemble's further models); "
                          "default: data/models/inverse.pt and every data/models/inverse_<name>.pt")
@@ -435,7 +437,7 @@ def main() -> None:
                     help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
     args = ap.parse_args()
     if args.workers is None:
-        args.workers = int(os.environ.get("CASMI_THREADS") or os.cpu_count() or 1)
+        args.workers = int(os.environ.get("CASMI_THREADS") or compile_cache.grant())
 
     if min(args.workers, args.guided_k, args.guided_refs) < 1:
         ap.error("workers and guided budgets must be positive")
