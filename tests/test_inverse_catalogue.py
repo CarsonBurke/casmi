@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 from zipfile import ZipFile
 
@@ -9,6 +10,7 @@ import pytest
 import rdkit
 
 from casmi.cache import FingerprintCache, KeyIndex, write_part
+from casmi.inverse import catalogue
 from casmi.inverse.catalogue import (
     ENV,
     FORMAT,
@@ -35,7 +37,7 @@ def graphs(names):
     return idx.astype(np.uint8), None, length
 
 
-@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored"])
+@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored", "mirrored-through"])
 def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, layout):
     """The mounted catalogue's records fill the writable cache as computing them would. A mirror (`mirror`) holds
     only its spans' records, holes elsewhere: a hit outside them is computed, so the bytes are the same."""
@@ -73,11 +75,25 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         for path in packed.glob("*.zip"):
             with ZipFile(path) as archive:
                 archive.extractall(release / path.stem)
-    if layout == "mirrored":  # rows 0 ("bbb") and 3 ("ddd"), one in each shard
-        tally = mirror(release, tmp_path / "local", pin, np.array([[0, 1], [3, 4]]), threads=2, request=3)
+    if layout.startswith("mirrored"):  # rows 0 ("bbb") and 3 ("ddd"), one in each shard
+        reads = []
+        with monkeypatch.context() as context:
+            pread = catalogue._pread
+            context.setattr(catalogue, "_pread", lambda fd, buffer, at: (
+                reads.append((os.readlink(f"/proc/self/fd/{fd}"), at, len(buffer))), pread(fd, buffer, at)))
+            through = layout == "mirrored-through"  # gaps read through: the same answers, fewer requests
+            tally = mirror(release, tmp_path / "local", pin, np.array([[0, 1], [3, 4]]), request=3,
+                           gap=1 << 20 if through else 0)
         assert tally["rows"] == 2 and tally["spans"] == 2
+        # one file at a time, each in rising offsets, no request over `request`
+        files = [f for f, _, _ in reads]
+        assert all(f not in files[:i] or files[i - 1] == f for i, f in enumerate(files)), files  # a file at a time
+        for name in set(files):
+            mine = [(at, n) for f, at, n in reads if f == name]
+            assert all(a + n <= b for (a, n), (b, _) in zip(mine, mine[1:], strict=False)) and all(n <= 3 for _, n in mine)
         release = tmp_path / "local"
-        assert not np.load(release / "shard-0/fp_idx.npy")[3:].any()  # "c" left a hole
+        if not through:
+            assert not np.load(release / "shard-0/fp_idx.npy")[3:].any()  # "c" left a hole
 
     for name, kwargs in ((FP, {"fingerprint_chunk": fingerprints}),
                          (GRAPH, {"fingerprint_chunk": graphs, "idx_dtype": np.uint8, "val_dtype": None})):
@@ -261,3 +277,12 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
         assert mounted.index().collect().equals(normal.index().collect())
         for key, arr in normal.columns().items():
             np.testing.assert_array_equal(arr, mounted.columns()[key])
+
+
+def test_coalesced_ranges_are_in_offset_order_with_near_ones_read_as_one():
+    ranges = [(50, 60), (0, 10), (12, 20), (20, 20), (30, 35), (8, 11)]
+    assert catalogue.coalesced(ranges, 0) == [(0, 11), (12, 20), (30, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 2) == [(0, 20), (30, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 14) == [(0, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 15) == [(0, 60)]
+    assert catalogue.coalesced([], 8) == []

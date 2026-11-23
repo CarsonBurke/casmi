@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import shutil
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,7 +31,12 @@ MAX_SHARD_ARCHIVES = 48
 # A local mirror's catalogue rows (`mirror`), as sorted disjoint [start, stop) intervals: a key hit outside them is a
 # miss, computed as without a catalogue.
 SPANS = "mirror-spans.npy"
-MIRROR_REQUEST = 32 << 20  # bytes a mount read asks for (Kaggle's input mount: ~100 MB/s at 32-64 MiB, 2 MB/s at 1 MiB)
+# Kaggle's input mount (gcsfuse, measured by marvintmb/casmi-io-probe) serves one read at a time: one thread reads
+# 32-64 MiB requests at 104-165 MB/s, 4-16 concurrent ones 2.4-2.8 MB/s in all. So the mirror reads on one thread,
+# in offset order, in requests of MIRROR_REQUEST bytes, and reads through a gap of up to MIRROR_GAP between two spans
+# rather than open another request.
+MIRROR_REQUEST = 64 << 20
+MIRROR_GAP = 8 << 20
 
 
 def shards_per_archive(count: int) -> int:
@@ -279,35 +283,47 @@ def _pread(fd: int, buffer: memoryview, offset: int) -> None:
         done += got
 
 
-def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], pool, request: int) -> int:
-    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), in reads of
-    at most `request` bytes on `pool`'s threads; returns the bytes copied."""
+def coalesced(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
+    """`ranges` (byte [start, stop) intervals) in offset order, with any two at most `gap` bytes apart (or
+    overlapping) read as one."""
+    out: list[list[int]] = []
+    for start, stop in sorted(r for r in ranges if r[1] > r[0]):
+        if out and start - out[-1][1] <= gap:
+            out[-1][1] = max(out[-1][1], stop)
+        else:
+            out.append([start, stop])
+    return [(a, b) for a, b in out]
+
+
+def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], request: int, gap: int) -> int:
+    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), on one thread
+    in offset order, `coalesced` by `gap`, in reads of at most `request` bytes; returns the bytes copied."""
     size = source.stat().st_size
     src, dst = os.open(source, os.O_RDONLY), os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     try:
         os.ftruncate(dst, size)
-
-        def piece(a: int, b: int) -> int:
-            buffer = memoryview(bytearray(b - a))
-            _pread(src, buffer, a)
-            os.pwrite(dst, buffer, a)
-            return b - a
-
-        jobs = [pool.submit(piece, a, min(b, a + request)) for start, stop in ranges
-                for a, b in ((x, stop) for x in range(start, stop, request))]
-        return sum(job.result() for job in jobs)
+        buffer = memoryview(bytearray(min(request, size) or 1))
+        copied = 0
+        for start, stop in coalesced(ranges, gap):
+            for a in range(start, stop, request):
+                piece = buffer[:min(stop, a + request) - a]
+                _pread(src, piece, a)
+                os.pwrite(dst, piece, a)
+                copied += len(piece)
+        return copied
     finally:
         os.close(src)
         os.close(dst)
 
 
-def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, threads: int = 8,
-           request: int = MIRROR_REQUEST) -> dict:
+def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, request: int = MIRROR_REQUEST,
+           gap: int = MIRROR_GAP) -> dict:
     """A local copy at `destination` of the catalogue at `source` (a Kaggle mount) holding only the records of
     catalogue rows `spans` (sorted disjoint [start, stop) intervals; the catalogue is in database row order, so a
-    query's mass window is one), read in large requests on `threads` threads: the mount reads scattered pages at a
-    small fraction of its sequential rate. Offsets, keys and the manifest are copied whole, payloads as files of
-    their full size with holes outside the spans, which `plan` never reads (`SPANS`: a hit outside is a miss).
+    query's mass window is one), read on one thread in offset order, in large requests (`_copy_ranges`): the mount
+    serves one read at a time and reads scattered pages at a small fraction of its sequential rate. Offsets, keys and
+    the manifest are copied whole, payloads as files of their full size with holes outside the spans (and the gaps
+    read through), which `plan` never reads (`SPANS`: a hit outside is a miss).
     Built beside `destination` and renamed into place, so a partial mirror is never opened. Returns tallies."""
     manifest, _, _, ends = open_catalogue(source, digest)
     spans = np.asarray(spans, np.int64).reshape(-1, 2)
@@ -319,29 +335,28 @@ def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, thre
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(parents=True)
     copied = whole = 0
-    with ThreadPoolExecutor(threads) as pool:
-        # Offsets first: a payload's spans are read off the local copy of its offsets.
-        for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
-            path = Path(name)
-            src, dst = payload[path.parts[0]] / path, partial / path
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            size = src.stat().st_size
-            shard = next((i for i, s in enumerate(manifest["shards"]) if s["path"] == path.parts[0]), None)
-            if shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
-                ranges = [(0, size)]  # keys, offsets, receipts: whole
-                whole += size
-            else:
-                base = int(ends[shard - 1]) if shard else 0
-                rows = manifest["shards"][shard]["rows"]
-                off = np.load(partial / path.parts[0] / f"{path.name.split('_')[0]}_off.npy", mmap_mode="r")
-                item = np.load(src, mmap_mode="r")
-                lo = np.clip(spans[:, 0] - base, 0, rows)
-                hi = np.clip(spans[:, 1] - base, 0, rows)
-                keep = hi > lo
-                ranges = [(item.offset + int(off[a]) * item.itemsize, item.offset + int(off[b]) * item.itemsize)
-                          for a, b in zip(lo[keep], hi[keep], strict=True) if off[b] > off[a]]
-                ranges.insert(0, (0, item.offset))  # the .npy header
-            copied += _copy_ranges(src, dst, ranges, pool, request)
+    # Offsets first: a payload's spans are read off the local copy of its offsets.
+    for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
+        path = Path(name)
+        src, dst = payload[path.parts[0]] / path, partial / path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        size = src.stat().st_size
+        shard = next((i for i, s in enumerate(manifest["shards"]) if s["path"] == path.parts[0]), None)
+        if shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
+            ranges = [(0, size)]  # keys, offsets, receipts: whole
+            whole += size
+        else:
+            base = int(ends[shard - 1]) if shard else 0
+            rows = manifest["shards"][shard]["rows"]
+            off = np.load(partial / path.parts[0] / f"{path.name.split('_')[0]}_off.npy", mmap_mode="r")
+            item = np.load(src, mmap_mode="r")
+            lo = np.clip(spans[:, 0] - base, 0, rows)
+            hi = np.clip(spans[:, 1] - base, 0, rows)
+            keep = hi > lo
+            ranges = [(item.offset + int(off[a]) * item.itemsize, item.offset + int(off[b]) * item.itemsize)
+                      for a, b in zip(lo[keep], hi[keep], strict=True) if off[b] > off[a]]
+            ranges.insert(0, (0, item.offset))  # the .npy header
+        copied += _copy_ranges(src, dst, ranges, request, gap)
     shutil.copyfile(source / MANIFEST, partial / MANIFEST)
     np.save(partial / SPANS, spans)
     shutil.rmtree(destination, ignore_errors=True)

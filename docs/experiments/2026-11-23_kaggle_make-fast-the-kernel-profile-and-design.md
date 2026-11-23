@@ -420,3 +420,31 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     - With fewer than two parts, or no GPU, the pool is scored unsplit.
     - A first test (the any()-over-poll() bug) and a mutant that dropped the session kill both failed under the
       tests, so the tests detect these faults.
+
+### 2026-11-23 · the Kaggle input mount, measured (marvintmb/casmi-io-probe)
+
+- **Mount.** On a T4 host, every `/kaggle/input/datasets/*` is gcsfuse. The host has 4 CPUs and 31 GiB of RAM
+  available. Output: `data/tmp/kaggle_makefast3/ioprobe/out/io_probe.json`.
+- **One stream is fast.**
+  - Sequential 8 MiB reads over 24 GB, with the cache dropped behind: 200 MB/s overall, 320–363 MB/s per file.
+  - A cold first read of 2.6 GB: 222 MB/s.
+  - A reread after a cache drop: 368 MB/s. A warm reread: 3,044 MB/s.
+- **One thread of random aligned 32 or 64 MiB preads:** 104–165 MB/s.
+- **Concurrent random preads collapse.**
+  - At 4, 8 and 16 threads, both chunk sizes: 2.4–2.8 MB/s in aggregate.
+  - Median per-read latency: 49–110 s at 4 threads, 95–206 s at 8, 192–397 s at 16. It grows linearly with the
+    thread count, so the mount serves one read at a time and parallel offsets thrash it.
+  - This is not a throttle over time. 1-thread runs after the multi-thread ones still read at about 104 MB/s, and
+    the final sequential pass read at 200 MB/s.
+- **Consequences.**
+  - Part A's isomers copy is one sequential stream: about 120 s for 23.6 GB on Kaggle. That holds only if nothing
+    else reads the mount at random offsets during the copy, which is untested.
+  - maint's 8-thread/100 MB/s assumption for the span mirror does not hold: 8 threads predicts about 2.7 MB/s. The
+    mirror should read on one thread, in file-offset order, with neighbouring spans merged into reads of at least
+    32 MiB, for an expected 100–200 MB/s.
+  - Any thread-pooled reader of mounted files (DuckDB, pyarrow) is exposed in the same way.
+- **Trio on fast-safe + isomers (kernel ceac9717), against the predictions:**
+  - base 23903 passed in 709 s (predicted 750–950). Rank parity was bit_equal (p = .95), the receipt is
+    7e9b3e93, and isomers LOADED at 94 s, before the guided stage (p = .9).
+  - risky 23904: 24/24 with no fallback (p = .9), in 1,112 s (predicted 1,250–1,500). Both runs were faster than
+    the band.
