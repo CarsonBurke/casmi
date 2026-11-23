@@ -728,7 +728,8 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
-    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True})
+    # `kg_reads`: the query layout's full read reads S2, memo and the probes too, as the instance layout's always does.
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True, "kg_reads": True})
     if not edges.exists():
         otrain.prepare(cfg)
     if not cfg.query_read_edges().exists():  # `prepare` counts them for per-query arms; this one reads both ways
