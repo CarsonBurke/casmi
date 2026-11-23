@@ -189,3 +189,20 @@ def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
     env = os.environ | {"MLQ_CPUS": "3", "TORCHINDUCTOR_COMPILE_THREADS": "8", "CASMI_THREADS": "1"}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["3", "3"]
+
+
+@pytest.mark.parametrize(("asked", "most", "approved", "want"), [
+    (8, None, False, 4),  # the grant bounds an explicit --workers 8
+    (2, None, False, 2),
+    (6, 2, False, 2),  # an omni.serve: 2 without the lead's approval
+    (6, 2, True, 4),  # approved: the grant still bounds it
+    (0, None, False, 1),
+])
+def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsys, asked, most, approved, want):
+    monkeypatch.setattr(cc, "grant", lambda: 4)
+    if approved:
+        monkeypatch.setenv(cc.APPROVAL, "lead ok")
+    else:
+        monkeypatch.delenv(cc.APPROVAL, raising=False)
+    assert cc.pool_size(asked, most) == want
+    assert ("workers asked" in capsys.readouterr().err) == (want < asked)

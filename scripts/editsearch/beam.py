@@ -40,7 +40,7 @@ import numpy as np
 import polars as pl
 from rdkit import RDLogger
 
-from casmi import usage
+from casmi import compile_cache, usage
 from casmi.chem import TruthMatch
 from casmi.generate.switch import (
     Graph,
@@ -199,7 +199,7 @@ def main() -> None:
         truths = truths.sort("qid").head(args.limit)
     tasks = [(q, s, by_q.get(q, []), refs.get(q, []), args.guide, args.width, args.depth, 0, args.noise)
              for q, s in truths.select("qid", "smiles").iter_rows()]
-    with usage.Scope() as scope, mp.get_context("forkserver").Pool(args.workers) as pool:
+    with usage.Scope() as scope, mp.get_context("forkserver").Pool(compile_cache.pool_size(args.workers)) as pool:
         res = pool.map(search, tasks, 1)
     df = pl.DataFrame(res).with_columns(pl.col("qid").cast(pl.UInt32)).join(
         truths.select("qid", args.stratum), on="qid")

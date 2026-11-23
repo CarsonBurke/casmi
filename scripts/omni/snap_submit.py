@@ -2,7 +2,7 @@
 planned against while anyone keeps landing CPU-tested changes in the live tree.
 
     snap_submit.py NAME LIMIT --memory-max SIZE --vram GIB [--snapshot HASH] [--compile-threads N] [--line LINE]
-        [--no-check] [mlq submit options ...]
+        [--no-check] [--lead-approved REASON] [mlq submit options ...]
         -- COMMAND ...
     snap_submit.py --prune
 
@@ -262,6 +262,16 @@ def submit(argv: list[str]) -> None:
     if skip_check:
         opts.remove("--no-check")
     check = gpuscope()
+    # The host's worker limit (scripts/host/casmi_admission.py): more than MAX_WORKERS CPUs needs the lead's OK, which
+    # reaches the job as APPROVAL; gpuscope narrows a job without it to MAX_WORKERS whatever mlq grants.
+    approved = take(opts, "--lead-approved")
+    if "--cpus" in opts:
+        try:
+            cpus = float(opts[opts.index("--cpus") + 1])
+        except (IndexError, ValueError):
+            raise SystemExit("snap_submit: --cpus takes a number of CPUs") from None
+        if (refused := check.admission.over_limit("--cpus", cpus, approved)) is not None:
+            raise SystemExit(f"snap_submit: {refused}")
     try:
         check.mib(memory_max), check.vram_gib(vram)
     except argparse.ArgumentTypeError as e:
@@ -280,6 +290,8 @@ def submit(argv: list[str]) -> None:
         snap = snapshot()
     record = stamp(snap)
     env = {"PYTHONPATH": str(snap / "src"), "TORCHINDUCTOR_CACHE_DIR": str(compiler_cache()), "PATH": job_path()}
+    if approved:
+        env[check.admission.APPROVAL] = approved
     scored = is_score(cmd)
     if scored is None and not skip_check:
         raise SystemExit("snap_submit: COMMAND names casmi.omni.evaluate in a form the score check cannot read (a "

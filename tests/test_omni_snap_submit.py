@@ -219,3 +219,27 @@ def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
     heads = [args[:args.index("--")] for args in seen]
     assert "--max-parallel-runs" not in heads[0]
     assert heads[1][heads[1].index("--max-parallel-runs") + 1] == "1"
+
+
+def test_more_cpus_than_the_hosts_limit_need_the_leads_approval(snap, monkeypatch):
+    """23741 declared --cpus 6 for a 6-worker serve; the lead's rule is 4 or fewer without an explicit OK, which then
+    reaches the job (gpuscope narrows a job without it)."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    with pytest.raises(SystemExit, match="--lead-approved"):
+        snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--", "true"])
+    assert not seen
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "4", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--lead-approved", "lead ok", "--",
+                 "true"])
+    approval = snap.gpuscope().admission.APPROVAL
+    assert f"{approval}=lead ok" not in seen[0] and f"{approval}=lead ok" in seen[1]
+    assert "--lead-approved" not in seen[1]
