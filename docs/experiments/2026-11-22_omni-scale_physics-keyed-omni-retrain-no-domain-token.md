@@ -179,3 +179,30 @@ Prior evidence that bears on the fix:
   - The rung2-kinetics ktrain port.
   - Two kin stages (~38 min each) plus two m-stages (~12 min each) plus reads (~8 min): ≈ 110 GPU-min.
   - Step 0: ≈ 8 GPU-min plus CPU.
+
+### 2026-11-22 · step 0a on omni-kin2, the served omni (the lead's release question)
+kin2 ema_2822 at fp16, scored on the forced timstof and qtof W1 tables (mlq 23206, 140 s). The slope is
+token_slope.py run for kin2 (slope/token_slope_kin2.json), on the same rows as m1's 0a. The prediction was
+registered in slope/prediction.md before the read.
+
+| model | pool | queries | shift SD | e180-member gap (SD, 90%) | R², 9 axes | axes with abs(β) ≥ .03 |
+|---|---|---|---|---|---|---|
+| m1 | np | 248 | .268 | −.031 [−.072, −.006] | .008 | fsp3 −.10, stereo +.07 |
+| kin2 | np | 248 | .264 | −.028 [−.062, −.005] | .007 | fsp3 −.10, stereo +.08 |
+| m1 | e180 | 628 | .130 | +.023 [+.017, +.027] | .003 | none |
+| kin2 | e180 | 628 | .135 | +.038 [+.032, +.044] | .005 | in_e180 +.04 |
+
+- **Calls.**
+  - e180 gap: +.038, inside its band [+.02, +.18] near the low end.
+  - np gap: −.028, just inside its band [−.03, +.10]; the predicted sign was wrong.
+  - R² inside both bands.
+  - The registered rule calls kin2 calibration-route, like m1. Both gaps are within ±.05 of m1's; the np gap's lower
+    bound is below zero, not above +.05; the e180 gap is well under +.15.
+- **The served omni has no candidate-level e180 chemistry prior.** On e180 queries its token lifts members over
+  non-members by .04 SD, against the inverse's +.75. On np queries it doesn't lift them at all.
+- **How this fits the route surgery's "kin2's label carries e180" (calib −.048 top1 under the relabel).** That loss
+  is rank-level. A calibration change that is nearly uniform over a query's candidates can still move the truth's
+  rank where the margins are thin, which they are on e180 at .76 RR. Whether the truth itself moves was not
+  measured here (truth_shift is unset). So "carries e180" means kin2's e180 accuracy depends on the timstof
+  calibration. It does not mean the token prefers e180 molecules.
+- Scope: there are only 149 e180-member candidate rows on np, so the np gap rests on those 149 rows.

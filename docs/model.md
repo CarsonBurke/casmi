@@ -520,6 +520,18 @@ on NP once the prior is accounted for.
   1.4's "NP chemistry acquired like Enveda" as an acquisition problem: the token is a shortcut (2.1), but removing it
   will not by itself close omni's NP gap (I).
 
+- 2026-11-22: on NP spectra omni's physics term barely ranks and R decides. The within-query SD of ll over
+  candidates is .57 on W1 np against 1.94 on e180, and ll alone ranks the truth first on 30% of np500's far misses.
+  The flatness follows the molecule population: on W1 at matched peak count and base-peak floor, e180 reads 1.2-2.6
+  and np .46-.68 in every cell. It holds in every public library (.84-2.1× at matched peak count), so it is not a
+  preprocessing fault. np500's far misses are its public-library population (47% against 7% for e180-held
+  timsTOF). Small-molecule misses (heavy atoms ≤ 22, 81% miss) are skeletal same-formula isomers (same Murcko
+  framework .00, Tanimoto .15) that R ranks wrongly with confidence (d_r_cell −2.25, d_ll −.07) (M, x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from).
+- 2026-11-22: ≤ 3-cut fragments explain the truth and its top rival equally (truth − rival +.00 to +.04 in every
+  peak, floor and library bin; identifiable-unused .02-.09). The truth's ≤ 3-cut-unexplained intensity is no more
+  formula-consistent than chance at 10 ppm (+.05 W1 np, −.02 np500). At 3 ppm (exploratory) it is +.26, about 10% of
+  a miss's intensity (M, x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from).
+
 **Implications.** NP evidence must come from in-regime training (dense NP spectra, served-composition negatives),
 not from more forward capacity. The npft line's stop rule is +.02 (R, HO/inbox/npchem.md).
 
@@ -649,6 +661,8 @@ displacement at about 2:1.
 | qlib (weak-match C1 feature) | x:2026-11-21_ranker_rdkit-np-likeness-and-a-c1-query-level-feature-read | pub/C1 −.010 | | |
 | Mixed board numbers as deciding reads | x:2026-11-21_ranker_reads-by-stratum-no-mixed-number-amendment | retired | hides stratum trade-offs | none |
 | MoE / LatentMoE | HO/lead-notes | shelved | data-limited; routing risks source identity | an audit clearing the m1 trade-off as non-shortcut |
+| Forward-basis change for omni's NP misses (rearrangement / subformula-lattice channel; Neon's DIRECTIONS §2 rank 3), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (steps 1-2) | identifiable-unused .02-.09; lattice excess +.05 at 10 ppm | signal: truth and rival have the same ≤ 3-cut evidence and the residual is near chance on the lattice | a structure-conditioned channel that ranks same-formula skeletons, at ≥ 3 ppm data, with an excess ≥ .50 |
+| Label-free physics self-calibration on the hidden batch (DIRECTIONS §2 rank 4), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (rank 4 section) | the batch marginal-ll objective is blind to the one np calibration gain (dM +.025 / −.005 while RR +.016-.028) | objective: the np gain runs through R while ll moves against it | a self-calibration objective on R's evidence, not ll |
 | Golden-path "spectra support ~.9" | docs/golden-path.md | retracted | (docs/macro-2026-11-20.md §6) | |
 
 Also closed by the macro rejected-alternatives table (docs/macro-2026-11-20.md §5) and N0/N1 (physics coverage
