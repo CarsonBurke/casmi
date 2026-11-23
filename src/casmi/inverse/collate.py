@@ -33,6 +33,10 @@ from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 F_ELEMENT, F_HS = 0, 2  # atom feature columns of a graph record (`casmi.inverse.fragments`)
 UPLOAD_CHUNK = 1 << 27  # bytes per host-to-device copy of a store array
+# Batches between unmappings of the host-placed stores' pages (`casmi.cache.release_random`): a batch touches ~10k
+# pages of the molecule maps at random, which would otherwise stay mapped (file RSS) until every page of the
+# maps is, ~8 GiB at S1's scale. The pages stay in the page cache; the call costs ~ms.
+RELEASE_EVERY = 16
 TORCH_DTYPE = {np.dtype(n): t for n, t in (("bool", torch.bool), ("uint8", torch.uint8), ("int8", torch.int8),
                                           ("int16", torch.int16), ("int32", torch.int32), ("int64", torch.int64),
                                           ("float16", torch.float16), ("float32", torch.float32),
@@ -81,7 +85,9 @@ class MoleculeStore:
 
     def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device, on_host: bool = False):
         self.sources = sorted(parts)
-        self.parts = [parts[s] for s in self.sources]
+        # The parts themselves only on the host: a device store keeps no reference to their maps, whose pages it
+        # touched once to upload them (file RSS for the process's life otherwise).
+        self.parts = [parts[s] for s in self.sources] if on_host else []
         self.on_host = on_host
         self.uid = {}
         base = 0
@@ -135,6 +141,8 @@ class MoleculeStore:
         if on_host:
             from casmi.cache import random_access
 
+            for k, v in dev.items():  # `gather` concatenates parts' values: one dtype and shape, as on the device
+                assert all(a.dtype == v[0].dtype and a.shape[1:] == v[0].shape[1:] for a in v), f"parts of one {k}"
             for part in self.parts:
                 for k in self.VALUES:
                     if k in part.arrays:
@@ -220,7 +228,7 @@ class MoleculeStore:
         src, rows = np.asarray(src, np.int64), np.asarray(rows, np.int64)
         uid = np.full(len(src), -1, np.int64)
         for source in np.unique(src).tolist():
-            if source in self.uid:
+            if source in self.uid and len(self.uid[source]):
                 m = src == source
                 table = self.uid[source]
                 r = rows[m]
@@ -712,6 +720,10 @@ class DeviceCollator:
             if self.free[slot] is not None:
                 stream.wait_event(self.free[slot])
             d = self.upload.send(plan.items, stream) if stream is not None else _send_cpu(plan.items)
+            if self.k % RELEASE_EVERY == 0 and (self.side.on_host or (self.mols is not None and self.mols.on_host)):
+                from casmi.cache import release_random
+
+                release_random()  # the maps' pages this process read for past batches, unmapped (page cache kept)
             out = self.ring[slot]
             out.copy_(self.template)
             v = self._views(out)

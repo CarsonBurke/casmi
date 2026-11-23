@@ -399,6 +399,62 @@ def test_molecule_store_gathers_each_batchs_values_and_their_batch_local_offsets
     assert all(len(v) == 0 for v in values.values()) and all(len(a) == 0 for a in at.values())
 
 
+def test_a_device_molecule_store_keeps_no_part_and_a_host_one_reads_them_alone(graphs, fps, tmp_path):
+    """A device store drops its parts once uploaded (no maps kept alive, nor their touched pages); a host store keeps
+    them, refuses parts whose values differ in dtype, and ignores announcements of a table with no rows."""
+    import gc
+    import weakref
+
+    from casmi.inverse.collate import MoleculeStore
+    from casmi.inverse.store import MoleculePart
+
+    sources = {OWNER: np.arange(len(SMILES)), DECOY: np.array([2, 10])}
+    device, host = _molecule_store_pair(graphs, fps, 2, sources, tmp_path)
+    assert device.parts == [] and len(host.parts) == 2
+    held = [weakref.ref(p) for p in host.parts]
+    del host
+    gc.collect()
+    assert all(r() is None for r in held), "only the host store held the parts"
+
+    parts = {OWNER: MoleculePart.open(tmp_path / f"mols{OWNER}"), DECOY: MoleculePart.open(tmp_path / f"mols{DECOY}")}
+    arrays = parts[DECOY].arrays
+    parts[DECOY] = MoleculePart(arrays | {"fp_val": np.asarray(arrays["fp_val"]).astype(np.float64)}, {})
+    with pytest.raises(AssertionError, match="parts of one fp_val"):
+        MoleculeStore(parts, dict.fromkeys(parts, len(SMILES)), "cpu", on_host=True)
+    with pytest.raises(AssertionError, match="parts of one array"):  # on the device: `_to_device`'s same check
+        MoleculeStore(parts, dict.fromkeys(parts, len(SMILES)), "cpu")
+    empty = MoleculeStore({OWNER: MoleculePart.open(tmp_path / f"mols{OWNER}")}, {OWNER: len(SMILES), DECOY: 0}, "cpu",
+                          on_host=True)
+    empty.uid[DECOY] = np.zeros(0, np.int64)  # a source whose table has no rows
+    empty.read_ahead(np.array([DECOY, OWNER]), np.array([0, 1]))
+
+
+@host_triton
+@pytest.mark.parametrize("mol_on_host", [False, True])
+def test_host_placed_stores_unmap_their_pages_every_few_batches(graphs, fps, monkeypatch, mol_on_host):
+    """A collator over a host-placed store calls `release_random` every RELEASE_EVERY batches, one over device stores
+    never; the batches are the same either way."""
+    from casmi import cache
+    from casmi.inverse import collate
+    from casmi.inverse.collate import DeviceCollator, SpectrumSide
+
+    calls = []
+    monkeypatch.setattr(cache, "release_random", lambda: calls.append(1))
+    monkeypatch.setattr(collate, "RELEASE_EVERY", 3)
+    rng = np.random.default_rng(23)
+    shape = _shape(graph_rows=8)
+    spectra = Spectra(graphs, 9, rng, shape.peaks)
+    part, mstore = _parts(spectra, graphs, fps, shape, np.array([2, 5, 7, 8, 9]), mol_on_host)
+    dc = DeviceCollator(shape, spectra, SpectrumSide(part, len(spectra.mol_id), "cpu", False), mstore, "cpu")
+    spec, src, rows, slots, _ = next(_cases(rng, spectra, shape, 1, np.array([2, 5, 7, 8, 9])))
+    first = None
+    for _ in range(7):
+        got = dc.collate(spec, (src, rows, slots))[0].buf.clone()
+        first = got if first is None else first
+        assert torch.equal(got, first)
+    assert len(calls) == (2 if mol_on_host else 0)
+
+
 @host_triton
 def test_fragment_kernels_match_numba_with_ties(graphs):
     """Masses recomputed from the stored masks equal the enumeration's; matches at equal masses (symmetric atoms,

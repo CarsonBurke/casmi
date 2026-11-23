@@ -88,7 +88,7 @@ def device_collator(cfg, spectra, mols, pop, shape, device):
     collator = DeviceCollator(shape, spectra, side, store, device)  # waits for the stores' uploads
     return collator, {'collator_startup_seconds': time.monotonic() - tick,
                       'molecule_store_device_bytes': store.nbytes(), 'spectrum_store_bytes': side.nbytes(),
-                      'spectrum_store_on_host': cfg.spectra_on_host}
+                      'spectrum_store_on_host': cfg.spectra_on_host, 'molecules_on_host': cfg.molecules_on_host}
 
 
 def production_steps(ds, collator, step, iterations, check=None):
