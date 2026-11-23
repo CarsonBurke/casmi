@@ -94,3 +94,31 @@ is diluted by the priors and analogs that carry stage 1:
 A refit noise floor of about .02 applies to every cell (bench), so only a cell beyond it counts. The shortlist and
 stage-2 rebuild on [F]'s ranking (the chain_sf precedent) goes ahead only if np C2 mrr is at or above +.01 and e180 C2
 is at or above -.015. CPU hours for each step are measured (/usr/bin/time) and recorded with the read.
+
+## Amendment (before these reads): the lead's two cuts after the failed hold
+
+The registered read failed the hold rule (results in the next section, to be written). The lead's hypothesis is
+that dev np is solved from provenance (shortcut audit item 1: np/C2 provenance-only .909, 0% of np C2 truths in
+popularity bin 0 against 59% of the reference). Under that hypothesis, a spectral column can add nothing on dev np,
+whatever it would add on the board's obscure NPs. Two cuts, both on CPU:
+
+1. **Arm e-m1-noprov** (lab.py): e-m1 with the audit's provenance family dropped. That is 45 features: origin,
+   catalogue/popularity and list shape. 139 inverse, forward, library-similarity, omni and analog features remain.
+   It runs to 600 rounds, read @300 and @600. It is fitted on three variants: mk (v3_frag), mk-s1p and mk-s1a. This
+   arm was never selected on any inverse's columns, so its S1-A - v3_frag contrast also prices the selection bias in
+   the -.006 every swap paid under e-m1.
+2. **The current arm (e-m1@300), restricted** to queries whose truth is in popularity bins 0-1 (report.POPULARITY_EDGES:
+   prior_score < 4.5), by pool x class, and to np queries whose truth is not a COCONUT/LOTUS member (np·non, which is
+   np/C3 in this panel). A per-query bootstrap by family; n is reported, because np has few queries there.
+
+Predictions (S1-P minus v3_frag columns, +2q, 90% intervals):
+- noprov @300: np/C2 +.03 [.00, +.07]; np/C3 +.03 [-.01, +.07]; pub/C2 .00 [-.015, +.015]; e180/C2 -.005
+  [-.015, +.005]; boardw +.015 [.000, +.035]. The noprov base itself sits far below e-m1 on np (np/C2 ~.75).
+- Selection bias: noprov S1-A - v3_frag boardw -.002 [-.010, +.006]. Under e-m1 it was -.006. If the noprov
+  contrast is near 0, about .004 of the -.006 is the e-m1 arm being tuned to v3_frag's columns.
+- Restricted e-m1@300, popularity bins 0-1: np +.01 [-.03, +.05] (n small); pub +.005 [-.01, +.02].
+
+The lead's decision rule (casmi-ce): if S1-P's gain shows in cut 1 or cut 2, dev cannot price it, and the board
+probe judges S1-P (it takes the T4 slot). If both are null, the gain is redundant with features the board also has,
+and C takes the slot. Operationally, "shows" means np (C2 or C3) at or above +.02 with its 90% interval above 0, in
+either cut, and e180/C2 at or above -.010.
