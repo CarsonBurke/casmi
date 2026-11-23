@@ -32,8 +32,9 @@ check of the writer stage alone: the stage's output and report are left in `writ
 so such a version cannot be submitted.
 
 A runtime dataset (`casmi-torch.json`; `kaggle/build_assets.py --runtime`) holds the torch the project locks and its
-CUDA libraries as wheels, and is required: they are installed over the image's torch (2.10, whose Inductor fails
-omni's compiled edge count), so the release serves under the torch dev measured, which is logged.
+CUDA libraries, installed into one site directory and tarred, and is required: it is unpacked and put ahead of the
+image's torch (2.10, whose Inductor fails omni's compiled edge count), so the release serves under the torch dev
+measured, which is logged. (An older runtime of wheels is pip-installed over the image's instead.)
 
 What the scoring rerun meets is not what the commit run did ("the hidden dataset can be larger/smaller/different
 than the public dataset"): v7 (58747217) passed its commit run and then raised on the rerun, which scores nothing.
@@ -68,6 +69,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import time
 from pathlib import Path
 
@@ -82,6 +84,10 @@ LIMIT_S = 9 * 3600  # Kaggle's run limit
 QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
 RUNTIME = "casmi-torch.json"  # the torch runtime dataset (kaggle/build_assets.py --runtime)
+# An unpacked runtime's site directory, put first on every interpreter's path by a `.pth` in the image's own
+# site-packages: the frozen trees' subprocesses set PYTHONPATH to their own source alone, which a PYTHONPATH entry
+# would not survive.
+SITE_PTH = "casmi-runtime.pth"
 TOKEN_PROBE = "casmi-token-probe.json"  # a token probe's switch (kaggle/build_assets.py --token-probe)
 LEDGER = "CASMI_LEDGER"  # the run's ledger of levels reached and stages fallen back (`casmi.submit.LEDGER`)
 MARKER = "casmi-fallback-marker.json"  # a probe's switch: mark the score with the stage that raised (`MARK`)
@@ -131,13 +137,16 @@ def find(name: str, required: bool = True) -> Path | None:
     return Path(hits[0]) if hits else None
 
 
-def verify(root: Path, what: str = "writer release") -> None:
-    """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
+def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = frozenset()) -> None:
+    """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each). Those `streamed`
+    are only checked present: their reader hashes them as it reads them (`unpack`), so they are read once."""
     expected = json.loads((root / "casmi-release.json").read_text())["files"]
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
     if actual != set(expected):
         raise ValueError(f"{what} mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
     for name, receipt in expected.items():
+        if name in streamed:
+            continue
         with (root / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["sha256"]:
                 raise ValueError(f"{what}: SHA256 mismatch for {name}")
@@ -356,17 +365,45 @@ def token_env(marker: Path, header: dict) -> tuple[bool, dict[str, str]]:
     return stack == "full", env
 
 
+def unpack(archive: Path, sha256: str, out: Path) -> None:
+    """A tar `archive` unpacked into `out` by GNU tar (which keeps modes: triton's ptxas stays executable) and hashed
+    in the same read, so the file is read once. A digest that does not match leaves nothing unpacked."""
+    out.mkdir(parents=True)
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream, subprocess.Popen(["tar", "-x", "-C", str(out), "-f", "-"],
+                                                        stdin=subprocess.PIPE) as untar:
+        while chunk := stream.read(1 << 24):
+            digest.update(chunk)
+            untar.stdin.write(chunk)
+        untar.stdin.close()
+        code = untar.wait()
+    if code or digest.hexdigest() != sha256:
+        shutil.rmtree(out)
+        raise ValueError(f"{archive}: " + (f"tar exited {code}" if code else "SHA256 mismatch"))
+
+
 def install_runtime() -> None:
-    """The torch the release serves under: the runtime dataset's (`RUNTIME`), installed over the image's. Its version,
-    CUDA, kernels and the devices are logged; the run fails if the runtime is not attached, if an installed package or
-    the torch a fresh interpreter imports is not the runtime's pin, or if no device has kernels in this torch."""
+    """The torch the release serves under: the runtime dataset's (`RUNTIME`), over the image's. A runtime staged as a
+    site directory (`site`: a tar of its packages installed, bytecode compiled) is unpacked under the tree and put
+    first on every interpreter's path (`SITE_PTH`); one staged as wheels (`wheels`) is pip-installed, which took 223 s
+    of v7's run. Its version, CUDA, kernels and the devices are logged; the run fails if the runtime is not attached,
+    if an installed package or the torch a fresh interpreter imports is not the runtime's pin, or if no device has
+    kernels in this torch."""
     manifest = find(RUNTIME)
-    verify(manifest.parent, "torch runtime")
     runtime = json.loads(manifest.read_text())
     pinned = runtime["packages"]
-    wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
-    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
-    stamp(f"torch runtime installed: {len(wheels)} wheels")
+    if (site := runtime.get("site")) is not None:
+        verify(manifest.parent, "torch runtime", streamed=frozenset({site}))
+        receipt = json.loads((manifest.parent / "casmi-release.json").read_text())["files"][site]
+        unpack(manifest.parent / site, receipt["sha256"], TREE / "site")
+        pth = Path(sysconfig.get_paths()["purelib"]) / SITE_PTH
+        pth.write_text(f"import sys; sys.path.insert(0, {str(TREE / 'site')!r})\n")
+        stamp(f"torch runtime unpacked: {site} into {TREE / 'site'}, first on the path by {pth}")
+    else:
+        verify(manifest.parent, "torch runtime")
+        wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
+        subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+        stamp(f"torch runtime installed: {len(wheels)} wheels")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     check = subprocess.run([sys.executable, "-c", RUNTIME_REPORT, json.dumps(sorted(pinned))], env=env,
                            capture_output=True, text=True)

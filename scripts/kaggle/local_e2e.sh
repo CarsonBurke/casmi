@@ -50,12 +50,13 @@ ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
 # Every mount, the competition's included, is read-only for the run: a write into one fails on Kaggle, and locally
 # it would corrupt the staged copy.
-# The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch,
+# The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch
+# (or the .pth that puts an unpacked runtime first on the path),
 # into it. The next kaggle_env.sh call would sync it back anyway; whoever reads the venv before then should not see them.
 SITE_PACKAGES=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 restore() {
   for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done
-  rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth"
+  rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth" "$SITE_PACKAGES/casmi-runtime.pth"
   "$HERE/scripts/kaggle/kaggle_env.sh" "$VENV" >/dev/null
 }
 trap restore EXIT

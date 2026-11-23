@@ -2,10 +2,12 @@
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import textwrap
 import time
 from pathlib import Path
@@ -601,6 +603,86 @@ def test_a_torch_imported_from_elsewhere_than_the_runtimes_install_fails_the_run
     state["report"] = runtime_report(imported="2.10.0+cu128", sympy="1.14.0")
     with pytest.raises(ValueError, match=r"torch \(imported\)"):
         bootstrap.install_runtime()
+
+
+def site_tar(path: Path, files: dict[str, tuple[bytes, int]]) -> str:
+    """A tar of a site directory's `files` (name: (content, mode)), as `build_assets.py --runtime` stages one; its
+    sha256."""
+    with tarfile.open(path, "w") as tar:
+        for name, (content, mode) in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(content), mode
+            tar.addfile(info, io.BytesIO(content))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_site_tar_is_unpacked_with_its_modes_and_hashed_in_the_same_read(bootstrap, tmp_path):
+    archive = tmp_path / "torch-site.bin"
+    digest = site_tar(archive, {"torch/__init__.py": (b"__version__ = '2.14.1'\n", 0o644),
+                                "triton/backends/nvidia/bin/ptxas": (b"#!/bin/sh\n", 0o755)})
+    out = tmp_path / "site"
+    bootstrap.unpack(archive, digest, out)
+    assert (out / "torch/__init__.py").read_bytes() == b"__version__ = '2.14.1'\n"
+    assert os.access(out / "triton/backends/nvidia/bin/ptxas", os.X_OK)
+
+
+def test_a_site_tar_whose_digest_differs_leaves_nothing_unpacked(bootstrap, tmp_path):
+    archive = tmp_path / "torch-site.bin"
+    site_tar(archive, {"torch/__init__.py": (b"x = 1\n", 0o644)})
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        bootstrap.unpack(archive, "0" * 64, tmp_path / "site")
+    assert not (tmp_path / "site").exists()
+
+
+def test_verify_leaves_a_streamed_file_to_its_reader_but_still_requires_it(bootstrap, tmp_path):
+    root = tmp_path / "runtime"
+    root.mkdir()
+    (root / "torch-site.bin").write_bytes(b"tar")
+    (root / "casmi-torch.json").write_text("{}")
+    receipts = {"torch-site.bin": {"sha256": "0" * 64}, "casmi-torch.json": {"sha256": hashlib.sha256(b"{}").hexdigest()}}
+    (root / "casmi-release.json").write_text(json.dumps({"files": receipts}))
+    bootstrap.verify(root, "torch runtime", streamed=frozenset({"torch-site.bin"}))
+    with pytest.raises(ValueError, match="SHA256 mismatch for torch-site.bin"):
+        bootstrap.verify(root, "torch runtime")
+    (root / "torch-site.bin").unlink()
+    with pytest.raises(ValueError, match="missing=.*torch-site.bin"):
+        bootstrap.verify(root, "torch runtime", streamed=frozenset({"torch-site.bin"}))
+
+
+def test_a_site_runtime_is_unpacked_under_the_tree_and_put_first_on_every_interpreters_path(bootstrap, runtime,
+                                                                                            monkeypatch, tmp_path):
+    root, calls, _, verified = runtime
+    digest = site_tar(root / "torch-site.bin", {"torch/__init__.py": (b"", 0o644)})
+    (root / bootstrap.RUNTIME).write_text(json.dumps({
+        "packages": {"torch": "2.14.1+cu130", "triton": "3.8.0", "sympy": "1.14.0"}, "site": "torch-site.bin"}))
+    (root / "casmi-release.json").write_text(json.dumps({"files": {"torch-site.bin": {"sha256": digest}}}))
+    monkeypatch.setattr(bootstrap, "verify", lambda root, what, streamed=frozenset(): verified.append((what, streamed)))
+    unpacked = []
+    monkeypatch.setattr(bootstrap, "unpack", lambda archive, sha, out: unpacked.append((archive, sha, out)))
+    purelib = tmp_path / "image-site-packages"
+    purelib.mkdir()
+    monkeypatch.setattr(bootstrap.sysconfig, "get_paths", lambda: {"purelib": str(purelib)})
+    bootstrap.install_runtime()
+    assert verified == [("torch runtime", frozenset({"torch-site.bin"}))]
+    assert unpacked == [(root / "torch-site.bin", digest, bootstrap.TREE / "site")]
+    assert (purelib / bootstrap.SITE_PTH).read_text() == f"import sys; sys.path.insert(0, {str(bootstrap.TREE / 'site')!r})\n"
+    check, = calls  # no pip: the fresh interpreter's check alone
+    assert "pip" not in check and set(json.loads(check[-1])) == {"torch", "triton", "sympy"}
+
+
+def test_a_pth_puts_the_site_ahead_of_a_pythonpath_set_to_a_tree_alone(tmp_path):
+    """Why a `.pth` and not PYTHONPATH: the frozen trees run their subprocesses with PYTHONPATH set to their own source
+    alone (W1's submit.py, w1.py), and the runtime has to come first in those too."""
+    site, purelib, tree = tmp_path / "site", tmp_path / "purelib", tmp_path / "src"
+    for d in (site / "probe_pkg", purelib / "probe_pkg", tree):
+        d.mkdir(parents=True)
+    (site / "probe_pkg/__init__.py").write_text("WHERE = 'runtime'\n")
+    (purelib / "probe_pkg/__init__.py").write_text("WHERE = 'image'\n")
+    (purelib / "casmi-runtime.pth").write_text(f"import sys; sys.path.insert(0, {str(site)!r})\n")
+    code = f"import site; site.addsitedir({str(purelib)!r}); import probe_pkg; print(probe_pkg.WHERE)"
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(tree)},
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "runtime"
 
 
 def test_without_the_runtime_the_run_fails_before_installing_anything(bootstrap, monkeypatch):
