@@ -135,6 +135,8 @@ def main() -> None:
                        "query_metric_and_bootstrap": done - scored, "total": done - start},
             "usage": scope.report(), "process": usage.process(),
         }
+        if dev.np_membership is not None:
+            result["np_membership"] = dev.np_membership
         per_query.write_parquet(args.out / "queries.parquet")
         receipt.write(args.out / "result.json", result)
     print(json.dumps({k: v for k, v in result.items() if k not in ("source", "report")}, indent=2))

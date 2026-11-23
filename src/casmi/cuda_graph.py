@@ -166,6 +166,9 @@ class StaticBatch:
         self.staging_free = torch.cuda.Event()
 
     def load(self, buf: torch.Tensor) -> None:
+        if buf.is_cuda:
+            self.buf.copy_(buf)
+            return
         self.copy_stream.wait_event(self.staging_free)  # no-op before the first record
         with torch.cuda.stream(self.copy_stream):
             self.staging.copy_(buf, non_blocking=True)

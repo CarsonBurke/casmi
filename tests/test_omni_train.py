@@ -657,7 +657,9 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
 
     for ladder, ref in (("control-mle", "mle"), ("control", "full")):
         run = f"omni_{ref}"
-        otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run)} | base))
+        # fp32 reads on, as the e2s reference's are by default: its reads are matched key for key.
+        otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run),
+                                                        "fp32_reads": True} | base))
         assert json.loads((root / run / "result.json").read_text())["status"] == "done"
         assert json.loads((root / run / "plan.json").read_text())["nll"] == json.loads(
             (root / ref / "plan.json").read_text())["nll"]
@@ -740,7 +742,7 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
-    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges)})
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "fp32_reads": True})
     if not edges.exists():
         otrain.prepare(cfg)
     if not cfg.query_read_edges().exists():  # `prepare` counts them for per-query arms; this one reads both ways
@@ -794,7 +796,7 @@ def _whole(kdirs, monkeypatch) -> tuple[Path, OConfig]:  # noqa: F811
 def _culled(root: Path, cfg: OConfig, name: str) -> None:
     """`cfg` with the autocull on from the start and a gain no read can make: culled by the third read at the latest
     (the gain line; the swap line, which the toy may cross, at the second), with its reason, a full read where it
-    stops and the scalar prior fitted on that read."""
+    stops and the scalar prior fitted on that read after the run (`fit_prior_run`)."""
     from casmi.omni import train as otrain
 
     otrain.train(dataclasses.replace(cfg, run_dir=str(root / name), cull_after=0, cull_gain=1e9, cull_se=1e9,
@@ -806,7 +808,7 @@ def _culled(root: Path, cfg: OConfig, name: str) -> None:
     at = culled["step"]
     assert [(r["step"], r["read"]) for r in reads] == [(s, "fast") for s in range(10, at + 1, 10)] + [(at, "full")]
     assert all(r["reference"] == "base" for r in reads) and 0 < reads[0]["queries"] < reads[-1]["queries"]
-    assert culled["last_read"]["read"] == "full" and culled["with_prior"]["step"] == at
+    assert culled["last_read"]["read"] == "full" and otrain.fit_prior_run(root / name)["step"] == at
     log = [json.loads(x) for x in (root / name / "log.jsonl").read_text().splitlines()]
     assert all(r["instances_per_s"] > 0 for r in log) and all(r["qce"] > 0 for r in log if r["steps"] > 1)
 
@@ -832,8 +834,8 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     """The whole model (`LADDER["omni"]`, sized in steps) on the toy stores, under the pair emission and so without R (the toy
     has no kinetics edges, and R reads the kinetics emission's edge table): per-query reads against the base read,
     fast S1-subset reads at every read step and the full read at the last, the throughput logged, the scalar prior
-    fitted on the last read; and the bench on the same plan (step timing, profile by part, reads by stage). The cull
-    is `test_a_whole_model_run_reads_and_culls`'."""
+    fitted on the last read after the run (`fit_prior_run`); and the bench on the same plan (step timing, profile by
+    part, reads by stage). The cull is `test_a_whole_model_run_reads_and_culls`'."""
     from casmi.omni import train as otrain
 
     root, whole = _whole(kdirs, monkeypatch)
@@ -858,7 +860,10 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     # The pair emission reports its logits' all-entry |max| alone; Q's gate passes its depth and signed extremes on.
     assert all("logit_absmax" in r and "logit_max" not in r and "logit_cap_near_share" not in r for r in log)
     assert all(-np.inf < r["gate_min"] <= r["gate_max"] < np.inf and "gate_cap_near_share" in r for r in log)
-    prior = res["with_prior"]  # the scalar prior, fitted on the last full read (`train.fit_prior`)
+    # No fp32 agreement unless asked (`fp32_reads`), and no prior fit in the run: its own stage fits it after, on CPU.
+    assert "fp32" not in reads[-1] and {"s1_u32", "nll32", "ll_absdiff_max"}.isdisjoint(np.load(root / "omni_whole/reads/41.npz"))
+    assert "with_prior" not in res and not (root / "omni_whole/prior_fit.json").exists()
+    prior = otrain.fit_prior_run(root / "omni_whole")  # the scalar prior, on the last full read (`train.fit_prior`)
     assert prior["step"] == 41 and prior["served"] == "none" and set(prior["betas"]) == {"s1", "s2"}
     assert np.isfinite(prior["s1_with_s2_prior"]["sel"]) and set(prior["non_natural_share"]) == {"truths", "s1", "s2"}
     assert set(prior["s1_rr_by_source"]) >= {"none", "s1", "s2"} and set(prior["s2_rr_by_source"]) >= {"none", "s1", "s2"}
@@ -880,6 +885,56 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     assert "error" not in bench["reads"] and bench["reads"]["full_s"] > 0 and bench["reads"]["fast_1_s"] > 0, bench["reads"]
 
     _culled(root, cfg, "omni_whole_c")
+
+
+def test_the_offline_prior_fit_refuses_a_run_not_done_or_culled(tmp_path):
+    """`fit_prior_run` fits a run's end, as the in-train fit did: a paused, crashed or unfinished run is refused."""
+    from casmi.omni import train as otrain
+
+    for status in ("paused", "crashed", None):
+        run = tmp_path / str(status)
+        run.mkdir()
+        if status:
+            (run / "result.json").write_text(json.dumps({"status": status}))
+        with pytest.raises(ValueError, match="done or culled"):
+            otrain.fit_prior_run(run)
+
+
+def test_the_fp32_read_and_the_prior_fit_are_opt_in():
+    """omni's full reads add the fp32 agreement only with `fp32_reads` (rung 1's keep it), no ladder preset turns it
+    on, and the scalar prior is fitted after a run by its own CPU stage (`fit-prior`), never inside `train`."""
+    from casmi.e2s.ktrain import KConfig
+
+    assert KConfig().fp32_reads and not OConfig().fp32_reads
+    assert not any(preset.get("fp32_reads") for preset in LADDER.values())
+    stage, cfg, _ = parse(["fit-prior", "--run-dir", "runs/omni/ladder/x"])
+    assert stage == "fit-prior" and cfg.run_dir == "runs/omni/ladder/x"
+
+
+@pytest.mark.gpu  # the toy's prepare counts edges on the device
+def test_without_fp32_reads_no_fp32_graph_or_pass_is_planned(kdirs):  # noqa: F811
+    """Off, neither reader plans an fp32 graph or warmup batch; their read shapes, layout and read sets are the same
+    either way (the fp32 set "s1_own" is still fitted under them), so switching it compiles no other bf16 graph."""
+    from casmi.omni import train as otrain
+
+    root, base = _toy_base(kdirs)
+    edges = root / "omni_edges.npz"
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges)})
+    if not edges.exists():
+        otrain.prepare(cfg)
+    if not cfg.query_read_edges().exists():
+        otrain.prepare_read_edges(cfg)
+    inp = otrain.inputs(cfg)
+    cpu = torch.device("cpu")
+    for layout, reader in (("instance", otrain.OmniReader), ("query", otrain.QueryReader)):
+        off, on = (reader(dataclasses.replace(cfg, read_layout=layout, fp32_reads=v), inp.g, inp.hits, cpu,
+                          inp.raw_peaks) for v in (False, True))
+        assert off.shapes == on.shapes and off.layout == on.layout, layout
+        assert not any(fp32 for fp32, _, _ in off.warm_buffers()), layout
+        assert any(fp32 for fp32, _, _ in on.warm_buffers()), layout
+        assert [(k, b.tolist()) for f, k, b in off.warm_buffers()] == [
+            (k, b.tolist()) for f, k, b in on.warm_buffers() if not f], layout
+
 
 def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
     """The emission arm's port check reads against rung 2's kinetics run (`runs/e2s/ktrain/kin`): its model config

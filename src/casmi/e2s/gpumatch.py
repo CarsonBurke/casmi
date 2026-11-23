@@ -127,10 +127,12 @@ def _put(n: int, fill, dtype, *puts: tuple[torch.Tensor, torch.Tensor], trail: t
     return out[:n]
 
 
-def _rows(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor],
-                                                     dict[str, torch.Tensor]]:
+def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
+          ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """What a ragged batch's matching reads, from its per-molecule formulas, its instances and its distinct spectra
-    alone (`count_rows`), as `expand` lays it out, and the segment indices `expand` builds the rest on."""
+    alone (`count_rows`), as `expand` lays it out, and the segment indices `expand` builds the rest on.
+    `native_order`: the batch's formulas are in the store's order, not sorted by mass (`kpack.pack_store`'s
+    `sort_formulas=False`), so `row_order` gives the item rows in (instance, mass) order, which `_search` reads."""
     S, R, Q, U = shape.spectra, shape.item_rows, shape.peaks, shape.formulas
     dev = v["n"].device
     n_inst = v["n"][1]
@@ -160,6 +162,8 @@ def _rows(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], d
     x["row_h"] = torch.where(rv, b["formula_vec"][fidx, I_H].long(), 0)
     x["row_o"] = torch.where(rv, b["formula_vec"][fidx, I_O].long(), 0)
     x["row_formula"] = fidx
+    if native_order:
+        x["row_order"] = torch.argsort(b["row_spec"].to(torch.float64) * SCALE + x["row_mass"], stable=True)
     # Peaks: per instance, its spectrum's.
     npk = v["s_peaks"].long()
     qs, ql, qv, _ = segments(torch.where(ivalid, npk[isp], 0), Q)
@@ -170,16 +174,17 @@ def _rows(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], d
     return b, x, {"ustart": ustart, "ivalid": ivalid, "im": im, "isp": isp, "rstart": rstart, "qv": qv, "up": up}
 
 
-def count_rows(v: dict[str, torch.Tensor], shape) -> dict[str, torch.Tensor]:
+def count_rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False) -> dict[str, torch.Tensor]:
     """The fields of `expand`'s two dicts (merged) that the matching reads (`count_edges`, `_search`, the kinetics
     head's isotope and lattice rows), equal to `expand`'s, from a batch's per-molecule formulas, instances and
     distinct spectra alone: a `casmi.e2s.kpack.CountShape` batch, or any ragged batch (which holds the same
     fields)."""
-    b, x, _ = _rows(v, shape)
+    b, x, _ = _rows(v, shape, native_order=native_order)
     return b | x
 
 
-def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
+           ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """The `BatchShape` fields of a `RaggedShape` batch (`shape`), but for `item_valid` and the edges (`match`),
     in `BatchShape`'s dtypes and laid out as `Collator` lays out the same items (but for the order of an
     instance's pairs: by formula row here, so each row's pairs are contiguous); and what `match` needs besides:
@@ -228,7 +233,7 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     b["bond_tok"] = torch.where(bv[:, None], tok0[bm][:, None] + 1 + bl, 0).int()
     b["bond_u"] = torch.where(bv, bl[:, 0], 0).to(u8)
     b["bond_feat"] = torch.where(bv[:, None], v["bond_feat"].view(u8), 0)
-    r, rx, at = _rows(v, shape)
+    r, rx, at = _rows(v, shape, native_order=native_order)
     b |= r
     ustart, ivalid, im, isp, qv, up = (at[k] for k in ("ustart", "ivalid", "im", "isp", "qv", "up"))
 
@@ -259,11 +264,13 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     # the fragments taken in formula order (a stable sort of the batch's fragments by molecule, then formula). So
     # `pair_row` is nondecreasing (the padding pairs, last, read the dummy row R - 1) and an item row's pairs are
     # one contiguous run, which segmented row reductions rely on.
-    by_formula = torch.sort(torch.where(fv, fm * shape.formulas + v["frag_formula"].long(), torch.iinfo(torch.int64).max),
-                            stable=True).indices
     ps, pl, pv, _ = segments(torch.where(ivalid, nf[im], 0), P)
     pm = im[ps]
-    fr = by_formula[(fstart[pm] + pl).clamp(max=shape.frags - 1)]
+    fr = (fstart[pm] + pl).clamp(max=shape.frags - 1)
+    if not native_order:  # native order: `_rows`' `row_order` sorts the rows instead
+        by_formula = torch.argsort(torch.where(fv, fm * shape.formulas + v["frag_formula"].long(),
+                                              torch.iinfo(torch.int64).max), stable=True)
+        fr = by_formula[fr]
     b["pair_frag"] = torch.where(pv, slot0[pm] + fr - fstart[pm], 0).int()
     b["pair_row"] = torch.where(pv, v["frag_formula"][fr].long() + at["rstart"][ps], R - 1).int()
     b["peak_w"] = torch.where(qv, v["p_w"][up], 0.0)
@@ -306,11 +313,16 @@ def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float):
                           cols=v.get("row_cols"))
     valid &= row_real[:, None]
     shift, loss, k = (c[:, None] for c in columns(dev))  # (ITEMS, 1)
+    order = v.get("row_order")
 
     def at(r, c):
+        if order is not None:
+            r = order[r]
         return item_mz(v["row_mass"][r], charge[rs[r]], v["spec_carrier_mass"][rs[r]], shift[c, 0], loss[c, 0], k[c, 0])
 
-    key = rs.to(torch.float64) * SCALE + v["row_mass"]  # rows are in (instance, mass) order: sorted
+    key = rs.to(torch.float64) * SCALE + v["row_mass"]
+    if order is not None:
+        key, valid = key[order], valid[order]
     ps = v["peak_spec"].long()
     peak_real = v["spec_valid"][ps] & (ps < S - 1)  # padded peaks point at the dummy spectrum
     mz = v["peak_mz"]
@@ -339,32 +351,64 @@ def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: flo
     return valid, cand, col, val, ok, count, peak_real
 
 
+def _packed_windows(v: dict[str, torch.Tensor], capacity: int, tol_ppm: float, tol_abs: float):
+    """Gather only actual raw window rows in peak-major order, up to the signed capacity."""
+    valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs)
+    counts = torch.where(peak_real[:, None], (hi - lo).T, 0).reshape(-1)
+    window, offset, real, starts = segments(counts, capacity)
+    peak, col = window // ITEMS, window % ITEMS
+    cand = (lo[col, peak] + offset).clamp(max=valid.shape[0] - 1)
+    val = at(cand, col)
+    ok = real & valid[cand, col] & (val >= mz[peak] - w[peak]) & (val <= mz[peak] + w[peak])
+    overflow = (starts[-1] + counts[-1] - capacity).clamp_min(0)
+    return valid, cand, col, val, ok, peak, overflow
+
+
 def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float = MATCH_PPM,
-          tol_abs: float = MATCH_ABS) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+          tol_abs: float = MATCH_ABS, *, window_capacity: int | None = None
+          ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """`item_valid` and the `edges` edge fields (`MATCHED`, int64 / float64) of an expanded batch (`expand`'s
     two dicts, merged), and {"edges", "edge_overflow", "hit_overflow"} as device tensors (no sync)."""
     R, Q, E = v["row_mass"].shape[0], v["peak_mz"].shape[0], edges
     dev = v["row_mass"].device
-    valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
+    if window_capacity is None:
+        valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
+        q_idx = torch.arange(Q, device=dev)[:, None, None].expand_as(cand).reshape(-1)
+        overflow = ((count > hits) & peak_real[:, None]).sum()
+        peak_mz = v["peak_mz"][:, None, None].expand_as(val).reshape(-1)
+    else:
+        valid, cand, col, val, ok, q_idx, overflow = _packed_windows(v, window_capacity, tol_ppm, tol_abs)
+        peak_mz = v["peak_mz"][q_idx]
     bits = torch.ones((), dtype=torch.int64, device=dev) << torch.arange(ITEMS, device=dev)
     item_valid = (valid.long() * bits).sum(1)
+    order = v.get("row_order")
+    if order is not None:
+        item_valid = torch.empty_like(item_valid).scatter_(0, order, item_valid)
+        cand = order[cand]
     item_valid[R - 1] = 1  # the dummy row's one valid item (padding stays finite)
     flat = ok.reshape(-1)
     pos = torch.cumsum(flat.long(), 0) - 1
     keep = flat & (pos < E)
     dst = torch.where(keep, pos, torch.full_like(pos, E))
-    q_idx = torch.arange(Q, device=dev)[:, None, None].expand_as(cand).reshape(-1)
+    item_index = cand * ITEMS + col
+    if order is not None:
+        item_index = item_index.clone(memory_format=torch.contiguous_format)
+        val = val.clone(memory_format=torch.contiguous_format)
     e_peak = torch.full((E + 1,), Q - 1, dtype=torch.int64, device=dev).scatter_(0, dst, q_idx)
     e_item = torch.full((E + 1,), (R - 1) * ITEMS, dtype=torch.int64, device=dev).scatter_(
-        0, dst, (cand * ITEMS + col).reshape(-1))
-    mz = v["peak_mz"]
-    peak_mz = mz[:, None, None].expand_as(val).reshape(-1)
+        0, dst, item_index.reshape(-1))
     e_dmz = torch.zeros(E + 1, dtype=torch.float64, device=dev).scatter_(0, dst, peak_mz - val.reshape(-1))
     e_mz = torch.full((E + 1,), 100.0, dtype=torch.float64, device=dev).scatter_(0, dst, peak_mz)
     fields = {"item_valid": item_valid, "e_peak": e_peak[:E], "e_item": e_item[:E], "e_dmz": e_dmz[:E], "e_mz": e_mz[:E]}
+    if order is not None:
+        ions = torch.zeros(E + 1, dtype=torch.float64, device=dev).scatter_(0, dst, val.reshape(-1))[:E]
+        edge_order = torch.argsort(fields["e_item"], stable=True)
+        edge_order = edge_order[torch.argsort(ions[edge_order], stable=True)]
+        edge_order = edge_order[torch.argsort(fields["e_peak"][edge_order], stable=True)]
+        for name in ("e_peak", "e_item", "e_dmz", "e_mz"):
+            fields[name] = fields[name][edge_order]
     n = flat.sum()
-    return fields, {"edges": n, "edge_overflow": torch.clamp(n - E, min=0),
-                    "hit_overflow": ((count > hits) & peak_real[:, None]).sum()}
+    return fields, {"edges": n, "edge_overflow": torch.clamp(n - E, min=0), "hit_overflow": overflow}
 
 
 # Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
@@ -452,7 +496,7 @@ class RaggedModel(torch.nn.Module):
     (`casmi.cuda_graph.compile_static` / `GraphedForward`). Outputs gain "edges", "edge_overflow" and
     "hit_overflow", which the caller must find zero."""
 
-    def __init__(self, model: torch.nn.Module, shape, hits: int = 4):
+    def __init__(self, model: torch.nn.Module, shape, hits: int = 4, *, native_order: bool = False):
         super().__init__()
         if getattr(model, "pair_lse_backend", "scatter") != "scatter":
             raise ValueError("ragged batches carry no segment metadata: the model must reduce pairs by scatter")
@@ -460,11 +504,12 @@ class RaggedModel(torch.nn.Module):
         # widest windows differ by a little share it. Rows past a window's end match nothing (inert, and `match`'s
         # edges keep their order); fewer than a window holds would overflow (`hit_overflow`), so never round down.
         self.model, self.shape, self.hits = model, shape, size_class(hits, SIZE_BITS["hits"])
+        self.native_order = native_order
         self.dtypes = {k: TORCH_DTYPES[np.dtype(d)] for k, (d, _) in shape.batch_shape().fields().items()}
 
     def expanded(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """The `BatchShape` batch the model reads, and the overflow counts."""
-        b, x = expand(v, self.shape)
+        b, x = expand(v, self.shape, native_order=self.native_order)
         fields, info = match(b | x, self.shape.edges, self.hits)
         return b | {k: t.to(self.dtypes[k]) for k, t in fields.items()}, info
 

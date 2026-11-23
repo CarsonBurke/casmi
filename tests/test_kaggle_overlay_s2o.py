@@ -94,7 +94,7 @@ def tree(tmp_path_factory) -> Path:
 def run(tree: Path, body: str) -> subprocess.CompletedProcess:
     code = textwrap.dedent(body)
     return subprocess.run([PY, "-c", code], cwd=tree, capture_output=True, text=True,
-                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin"})
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2"})
 
 
 def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
@@ -277,3 +277,151 @@ def test_without_an_omni_release_stage_2_is_the_frozen_one(tree):
     assert done.stdout.strip() == "None"
     frozen = (FROZEN / "casmi/submit.py").read_text()
     assert "args.omni if args.omni.exists() else None" not in frozen
+
+
+def test_predict_by_query_blocks_is_the_whole_tables_score_bit_for_bit(tree, tmp_path):
+    done = run(tree, f"""
+        import lightgbm as lgb
+        import numpy as np
+        import polars as pl
+        from casmi import rank
+
+        rng = np.random.default_rng(0)
+        sizes = rng.integers(1, 40, 60)
+        qid = np.repeat(np.arange(60), sizes)
+        n = len(qid)
+        cands = pl.DataFrame({{"qid": qid, "ik14": [f"K{{i}}" for i in range(n)],
+                              "formula": rng.choice(["C2", "C3", "C4"], n), "mono": 30 + rng.random(n),
+                              "query_mass": np.full(n, 30.0), "pc_literature": rng.integers(0, 9, n),
+                              "pc_patents": rng.integers(0, 9, n), "pc_synonyms": rng.integers(0, 9, n),
+                              "in_pubchem": rng.random(n) < .5, "in_coconut": rng.random(n) < .5,
+                              "in_lotus": rng.random(n) < .5, "in_library": rng.random(n) < .1,
+                              "inv_mean": rng.normal(size=n), "omni_total": rng.normal(size=n)}})
+        x, names = rank.features(cands)
+        label = (rng.random(n) < .1).astype(int)
+        booster = lgb.train({{"objective": "lambdarank", "verbose": -1, "min_data_in_leaf": 2}},
+                            lgb.Dataset(x.select(names).to_numpy(), label, group=sizes, feature_name=names), 20)
+        models = __import__("pathlib").Path("{tmp_path}")
+        booster.save_model(models / "fold0.txt")
+        booster.save_model(models / "fold1.txt")
+        whole = rank.predict(models, cands, block_rows=n)
+        assert np.unique(whole).size > 50  # the features (query-relative ones included) move the score
+        for rows in (1, 7, 40, 100, 333):
+            assert np.array_equal(rank.predict(models, cands, block_rows=rows), whole), rows
+        # a query whose rows are not contiguous: no blocking keeps it whole, so the table is scored as one block
+        shuffled = pl.concat([cands, cands.head(1)])
+        assert np.array_equal(rank.predict(models, shuffled, block_rows=7),
+                              rank.predict(models, shuffled, block_rows=shuffled.height))
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_omni_reads_a_relabelled_copy_of_the_store_under_omni_domain(tree, tmp_path):
+    done = run(tree, f"""
+        import os
+        from pathlib import Path
+        import numpy as np
+        import polars as pl
+        from casmi import submit
+        from casmi.data.domains import DOMAIN_INDEX
+        from casmi.spectra import SpectrumStore
+
+        src = Path("{tmp_path}") / "store"
+        src.mkdir()
+        meta = pl.DataFrame({{"spec_id": [0, 1], "domain": ["timstof", "orbitrap"],
+                              "domain_id": pl.Series([DOMAIN_INDEX["timstof"], DOMAIN_INDEX["orbitrap"]], dtype=pl.Int8)}})
+        meta.write_parquet(src / "meta.parquet")
+        np.save(src / "mz.npy", np.arange(3.0))
+        store = SpectrumStore.__new__(SpectrumStore)
+        store.path = src
+        work = Path("{tmp_path}") / "work"
+        assert submit.omni_store(store, work) == src  # unset: omni reads the store itself
+        os.environ[submit.OMNI_DOMAIN] = "qtof"
+        out = submit.omni_store(store, work)
+        read = pl.read_parquet(out / "meta.parquet")
+        assert read["domain"].to_list() == ["qtof", "qtof"] and read.schema["domain_id"] == pl.Int8
+        assert (read["domain_id"] == DOMAIN_INDEX["qtof"]).all()
+        assert read.drop("domain", "domain_id").equals(meta.drop("domain", "domain_id"))
+        assert (out / "mz.npy").resolve() == (src / "mz.npy").resolve()
+        assert pl.read_parquet(src / "meta.parquet").equals(meta)  # the test store is untouched
+        os.environ[submit.OMNI_DOMAIN] = "tof"
+        try:
+            submit.omni_store(store, Path("{tmp_path}") / "work2")
+            raise AssertionError("an unknown domain must fail")
+        except ValueError:
+            pass
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
+def test_the_inverse_alone_reads_a_token_probes_domain(tree):
+    done = run(tree, """
+        import ast, os
+        import numpy as np
+        from casmi import submit
+        from casmi.data.domains import DOMAIN_INDEX
+        from casmi.spectra import SpectrumStore
+
+        store = SpectrumStore.__new__(SpectrumStore)
+        store.domain_id = np.array([0, 1, 2, 0], np.int8)
+        store.mol_id = np.arange(4)
+        assert submit.inverse_store(store) is store
+        os.environ[submit.INVERSE_DOMAIN] = "qtof"
+        view = submit.inverse_store(store)
+        assert view is not store and view.mol_id is store.mol_id
+        assert view.domain_id.dtype == np.int8 and (view.domain_id == DOMAIN_INDEX["qtof"]).all()
+        assert store.domain_id.tolist() == [0, 1, 2, 0]
+        os.environ[submit.INVERSE_DOMAIN] = "tof"
+        try:
+            submit.inverse_store(store)
+            raise AssertionError("an unknown domain must fail")
+        except ValueError:
+            pass
+        # Every inverse scoring call reads the view; nothing else calls inverse_store.
+        tree = ast.parse(open(submit.__file__).read())
+        calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
+        scored = [c for c in calls if c.func.id == "score_candidates"]
+        assert len(scored) == 3 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+            [ast.unparse(c) for c in scored]
+        assert sum(c.func.id == "inverse_store" for c in calls) == 3
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_the_inverse_only_mode_ranks_by_inv_mean_with_unscored_rows_last(tree):
+    done = run(tree, """
+        import numpy as np
+        import polars as pl
+        from casmi import submit
+        from casmi.inverse import score
+
+        cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": ["A", "B", "C", "D", "E"],
+                              "smiles": ["C", "CC", "CCC", "CO", "CCO"], "formula": ["x"] * 5})
+        seen = {}
+        score.load_inverse = lambda ckpt, device, lib: (seen.setdefault("lib", lib), {})
+        def scored(model, cfg, c, queries, spectra, device, workers):
+            seen["store"] = spectra
+            return c.select("qid", "ik14").with_columns(inv_mean=pl.Series([1.0, 3.0, np.nan, 2.0, 5.0], dtype=pl.Float32),
+                                                        inv_max=pl.lit(0.0))
+        score.score_candidates = scored
+        store = object()
+        out = submit.inverse_only(cands, None, store, "inverse.pt", "unknown", 2)
+        assert seen == {"lib": "unknown", "store": store} and out.columns == [*cands.columns, "score"]
+        top = submit.top_answers(out, "score", 1)
+        assert top.sort("qid")["smiles"].to_list() == [["CC", "C", "CCC"], ["CCO", "CO"]], top
+        score.score_candidates = lambda model, cfg, c, *a, **k: scored(model, cfg, c.reverse(), *a, **k)
+        try:
+            submit.inverse_only(cands, None, store, "inverse.pt", "unknown", 2)
+            raise AssertionError("rows out of order must fail")
+        except ValueError:
+            pass
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
