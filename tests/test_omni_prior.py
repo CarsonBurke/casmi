@@ -72,6 +72,36 @@ def test_molecule_classes_read_the_structure_database(tmp_path):
     cls_[0], lit[0] = 0, 0  # writable: `train.s2_classes` relabels drawn rows in place
 
 
+def test_molecule_classes_read_the_key_index_as_the_scan_and_only_while_current(tmp_path, monkeypatch):
+    import os
+
+    from casmi.omni.prior import _class_index, build_class_index
+
+    db = tmp_path / "db.parquet"
+    k = {c: c * 14 for c in "ABCDE"}  # InChIKey14s: 14 ASCII characters
+    pl.DataFrame({"ik14": [k["D"], k["A"], k["C"], k["B"], k["A"], None],
+                  "in_pubchem": [False, True, True, True, True, True],
+                  "in_coconut": [True, False, False, False, False, False], "in_lotus": [False] * 6,
+                  "pc_literature": [None, 5, None, 0, 5, 9]}).write_parquet(db)
+    ik = pl.Series([k["A"], k["B"], k["C"], k["D"], k["E"], k["A"], None, "", "A" * 13, "A" * 15, "É" * 14])
+    scanned = molecule_classes(ik, db)
+    assert build_class_index(db)["keys"] == 4 and _class_index(db) is not None  # the null key left out
+    assert build_class_index(db)["keys"] == 4 and not list(tmp_path.glob("*.tmp*")) + list(tmp_path.glob("*.old*"))
+    indexed = molecule_classes(ik, db)
+    for a, b in zip(scanned, indexed, strict=True):
+        np.testing.assert_array_equal(a, b)
+    indexed[0][0] = 0  # writable
+    os.utime(db, ns=(1, 1))  # a database changed since: the index is stale, the scan reads
+    assert _class_index(db) is None
+    build_class_index(db)
+    monkeypatch.setattr("casmi.omni.prior._rules", lambda: "other")  # the class rules changed since: stale too
+    assert _class_index(db) is None
+    pl.DataFrame({"ik14": ["SHORT"], "in_pubchem": [True], "in_coconut": [False], "in_lotus": [False],
+                  "pc_literature": [0]}).write_parquet(db)
+    with pytest.raises(ValueError):
+        build_class_index(db)
+
+
 def _drawn(nq=6000, per=16, beta=(0.5, 0.0, -0.5, 1.0), seed=1):
     rng = np.random.default_rng(seed)
     q = np.repeat(np.arange(nq), per)

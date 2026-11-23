@@ -421,10 +421,10 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     out["gate"] = gate_means(index, raw)
     out["overflow"] = int(raw["overflow"])
     out["read_seconds_gpu"] = raw["seconds"].tolist()
-    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`): the diagnostics below are not in it
-        return out
     if "s1_u32" in raw:  # read with `fp32_reads`
         out["fp32"] = fp32_agreement(index, raw)
+    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`; omni's without `kg_reads`): the diagnostics below are not in it
+        return out
     out["probe"] = probes(index, raw, glob)
     # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)

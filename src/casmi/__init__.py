@@ -5,7 +5,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from casmi import compile_cache
+from casmi import compile_cache, numba_cache
 
 
 def _check_tree() -> None:
@@ -33,3 +33,5 @@ _check_tree()
 # workers its CPU grant pays for (`casmi.compile_cache`).
 compile_cache.track()
 compile_cache.size_compile_pool()
+# casmi's numba caches are kept by their sources' bytes, not the tree's path (`casmi.numba_cache`).
+numba_cache.install()

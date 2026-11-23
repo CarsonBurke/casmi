@@ -294,13 +294,14 @@ class Graphs:
 
 def round_trip_report(smiles: list[str], workers: int = 20) -> pl.DataFrame:
     """(smiles, status, outcome): each SMILES's cache status and the `round_trip` of its cached tensors."""
+    import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     graphs = Graphs()
     rows = graphs.rows(pl.Series("smiles", smiles, pl.String), workers)
     stored = [graphs.tensors(int(r)) for r in rows]
     status = [STATUS[s] for s in graphs.status(rows)]
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         outcome = list(pool.map(_stored_round_trip, smiles, stored, status, chunksize=64))
     return pl.DataFrame({"smiles": smiles, "status": status, "outcome": outcome})
 

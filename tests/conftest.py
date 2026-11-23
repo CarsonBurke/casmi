@@ -80,10 +80,17 @@ os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 # GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
 # skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
 GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
-if GPU_HIDDEN:
+
+
+def _hide_gpu() -> None:
+    """Hide the devices; Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is
+    decorated, so this runs before collection imports them)."""
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    # Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is decorated).
     os.environ.setdefault("TRITON_INTERPRET", "1")
+
+
+if GPU_HIDDEN:
+    _hide_gpu()
 
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -122,7 +129,7 @@ def pytest_configure(config) -> None:
     global _USAGE_TSV, GPU_HIDDEN
     if not GPU_HIDDEN and _selects_no_gpu_test(config.getoption("markexpr") or ""):
         GPU_HIDDEN = True
-        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        _hide_gpu()
     config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
     if out := os.environ.get("CASMI_TEST_USAGE"):
         _USAGE_TSV = open(out, "w", buffering=1)  # noqa: SIM115 (open for the session, closed at its finish)

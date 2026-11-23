@@ -87,7 +87,7 @@ from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums, token_nll
 from casmi.batchbuf import layout, views
-from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.denovo.tokens import Vocab
 from casmi.device import amp_dtype, inference_autocast_dtype, require_fp32_matmul
 
@@ -622,7 +622,7 @@ class ListReader:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True, *,
                  fp32: bool = False):
-        forward = compiled(Scorer(model, prior), variants=len(BUCKETS))
+        forward = compile_static(Scorer(model, prior), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool, fp32=fp32) for b in BUCKETS]
         self.gpu_s, self.batches = 0.0, 0
 
@@ -711,7 +711,7 @@ class TokenReader:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, *, overlap: bool = True,
                  fp32: bool = False):
-        forward = compiled(TokenScorer(model), variants=len(BUCKETS))
+        forward = compile_static(TokenScorer(model), variants=len(BUCKETS))
         self.output_dtype = torch.float32 if fp32 else torch.float16
         dtype = self.output_dtype if overlap else torch.float32
         self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool, output_dtype=dtype, fp32=fp32)
@@ -894,7 +894,7 @@ class BoardRead:
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
         assert model.config.board >= TURNS, "the network has no board to play on"
-        forward = compiled(Turn(model), variants=len(GAME_BUCKETS))
+        forward = compile_static(Turn(model), variants=len(GAME_BUCKETS))
         self.config = model.config
         self.shapes = [ScoreShape(b, model.config) for b in GAME_BUCKETS]
         self.steps = [TurnStep(forward, s, device, pool) for s in self.shapes]

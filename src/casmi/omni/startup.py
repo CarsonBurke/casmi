@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fcntl
+import functools
 import hashlib
 import importlib
 import inspect
@@ -83,7 +84,15 @@ def _module_file(name: str) -> Path | None:
 
 def _imports(name: str, file: Path) -> set[str]:
     """The casmi modules module `name` (at `file`) imports, its statements inside functions too, with the packages
-    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module."""
+    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module. Parsed once
+    per version of the file in a process (`_parsed_imports`: keyed by its size and mtime, so an edit is read)."""
+    st = file.stat()
+    return set(_parsed_imports(name, str(file), st.st_size, st.st_mtime_ns))
+
+
+@functools.cache
+def _parsed_imports(name: str, path: str, size: int, mtime_ns: int) -> frozenset[str]:
+    file = Path(path)
     package = name if file.name == "__init__.py" else name.rpartition(".")[0]
     found = set()
     for node in ast.walk(ast.parse(file.read_bytes(), str(file))):
@@ -101,7 +110,7 @@ def _imports(name: str, file: Path) -> set[str]:
         parts = module.split(".")
         if parts[0] == "casmi" and _module_file(module):
             out.update(".".join(parts[:k]) for k in range(1, len(parts) + 1) if _module_file(".".join(parts[:k])))
-    return out
+    return frozenset(out)
 
 
 def source_closure(seeds=SEEDS) -> dict[str, str]:
@@ -171,9 +180,10 @@ def binding(cfg, setting_files: bool = True) -> dict:
         if not path.exists():
             raise FileNotFoundError(f"missing bound Omni startup input: {path}")
     config = asdict(cfg)
-    # What no staged input depends on: where and how long a run goes, its loader, and the full reads' fp32 agreement
-    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`).
-    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads"):
+    # What no staged input depends on: where and how long a run goes, its loader, the full reads' fp32 agreement
+    # pass (the staged reader batches hold both precisions' buffers: `train.prepare_startup`) and which steps the cull
+    # reads at (`cull_reads`: the read sets and their batches are the same).
+    for key in ("resume", "stop_after", "run_dir", "workers", "checkpoint_every", "fp32_reads", "cull_reads"):
         config.pop(key, None)
     # Any other setting naming a file by a path is an input too (a table of members to hold or boost, say): bound by
     # its identity, not only its path, so a rewrite in place serves a fresh plan without each such option listed
