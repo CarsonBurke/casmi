@@ -32,13 +32,14 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 from collections.abc import Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 from rdkit import Chem, RDLogger
 
-from casmi.cache import CSRCache, _imap_tasks
+from casmi.cache import Appender, CSRCache, _imap_tasks
 from casmi.compile_cache import grant
 from casmi.graph_records import record_from_drawn
 from casmi.inverse.fingerprint import fingerprint_mol
@@ -52,6 +53,9 @@ DERIVED = BIT["molgraph"] | BIT["molstore"]  # made from the drawn graph alone
 GRAPH = BIT["drawn"] | DERIVED  # need the drawn graph
 Columns = tuple[dict[str, np.ndarray], dict[str, np.ndarray]]  # a chunk's entries by column, row lengths by group
 CHUNK = 1024  # structures a pool task (~0.4 ms of RDKit each with every store, ~0.05 from the drawn store)
+PER_WORKER = 2048  # structures to make per worker a pool is started with: below 2 x this, in process (a pool's
+# start, ~.5-1 s of wall for its imports, costs more than the work it would share)
+MIN_CHUNK = 128  # the smallest task `ensure` cuts the work into to give each worker 4 or more
 COMMIT = 1 << 17  # structures written between commits (each an fsync and an index part); the parent holds a
 # window of 2 x workers chunks, not a commit's records
 
@@ -203,6 +207,14 @@ def commit(stores: dict[str, CSRCache], smiles: Sequence[str], parts: dict[str, 
     return added
 
 
+def plan(n: int, workers: int, chunk: int, held=None) -> tuple[int, int]:
+    """The workers and task size for making `n` structures: `held`'s size, else at most `workers`, the `grant` and
+    one per `PER_WORKER` structures (1, in process, below two); tasks of at most `chunk` structures, smaller (down
+    to `MIN_CHUNK`) so each worker gets 4 or more and the last round is short."""
+    workers = held._processes if held is not None else max(1, min(workers, grant(), n // PER_WORKER))
+    return workers, min(chunk, max(MIN_CHUNK, -(-n // (4 * workers))))
+
+
 def pool(workers: int):
     """A process pool for `ensure` to hold across calls (forkserver, as every casmi pool: no inherited state)."""
     return mp.get_context("forkserver").Pool(workers)
@@ -233,10 +245,10 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
         targets = {n: cs[n] for n in lacking}
         if drawn_written and any(BIT[n] & DERIVED for n in lacking):
             targets["drawn"] = drawn
-        workers = held._processes if held is not None else max(1, min(workers, grant()))  # the window's size
         full = "molstore" in targets and molstore_full(cs["molstore"])
         with ExitStack() as stack:  # each chunk written to every store as it comes, while the pool computes on
-            outs = {n: stack.enter_context(targets[n].appending(todo, commit_rows, workers)) for n in _lock_order(targets)}
+            outs = {n: stack.enter_context(targets[n].appending(todo, commit_rows, min(workers, grant())))
+                    for n in _lock_order(targets)}
             # under the locks: what another run committed while this one waited for them is not computed again
             need = np.zeros(len(todo), np.uint8)
             for n, out in outs.items():
@@ -250,6 +262,7 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
             if drawn is not None and len(todo) and (need & DERIVED).any():  # a derived record needs only the graph
                 drawn_rows = _rows(pl.Series("smiles", todo, dtype=pl.String), drawn.found(pl.Series(todo, dtype=pl.String)))
             cat = _catalogue(targets, todo)
+            workers, chunk = plan(len(todo), workers, chunk, held)
             root = None if drawn is None else str(drawn.root)
             tasks = [(todo[i:i + chunk], need[i:i + chunk], None if drawn_rows is None else drawn_rows[i:i + chunk],
                       root, full, None if cat is None else (cat[0][i:i + chunk], cat[1])) for i in range(0, len(todo), chunk)]
@@ -257,6 +270,9 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
                 part, bits = task[0], task[1].tolist()
                 for n, (values, lengths) in r.items():
                     outs[n].write([s for s, b in zip(part, bits, strict=True) if b & BIT[n]], values, lengths)
+            if len(outs) > 1:  # every store's last commit at once (each its fsyncs), not one after another
+                with ThreadPoolExecutor(len(outs)) as threads:
+                    list(threads.map(Appender.commit, outs.values()))
         found |= {n: cs[n].found(want) for n in lacking}
     # a drawn store read but not written (a mount, or before its database rows) may lack rows; asked for its own
     # rows (`write_drawn`), it may not: a mount lacking a structure fails rather than hand back -1
@@ -296,7 +312,7 @@ def records(smiles: Sequence[str], drawn: CSRCache | None = None, workers: int =
     rows = ensure(pl.Series("smiles", smiles, dtype=pl.String), {"drawn": drawn}, workers)["drawn"]
     tasks = [(smiles[i:i + chunk], np.full(len(smiles[i:i + chunk]), BIT["molstore"], np.uint8), rows[i:i + chunk],
               str(drawn.root), True, None) for i in range(0, len(smiles), chunk)]
-    for r in _imap_tasks(_task, tasks, workers, "featurise"):
+    for r in _imap_tasks(_task, tasks, plan(len(smiles), workers, chunk)[0], "featurise"):
         yield r["molstore"]
 
 

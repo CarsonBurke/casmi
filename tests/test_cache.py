@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import numpy as np
 import polars as pl
@@ -15,34 +17,51 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
     return [(len(s),) for s in smiles]
 
 
-def test_ordered_cache_results_bound_submissions(monkeypatch):
-    class Pool:
-        inflight = 0
-        high = 0
+class _Slow:
+    """A task that sleeps longer the earlier it comes (results complete out of order) and counts what is running."""
 
-        def __enter__(self):
-            return self
+    def __init__(self):
+        self.lock, self.started, self.yielded, self.ahead = threading.Lock(), 0, 0, 0
 
-        def __exit__(self, *exc):
-            pass
+    def __call__(self, i: int) -> int:
+        with self.lock:
+            self.started += 1
+            self.ahead = max(self.ahead, self.started - self.yielded)
+        time.sleep(0.002 * (i % 5 == 0))
+        return i
 
-        def apply_async(self, fn, args):
-            self.inflight += 1
-            self.high = max(self.high, self.inflight)
-            return self.Result(self, fn, args)
 
-        class Result:
-            def __init__(self, pool, fn, args):
-                self.pool, self.fn, self.args = pool, fn, args
+def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
+    """`_imap_tasks` yields in input order whatever order tasks finish in, and submits at most 4 x workers tasks
+    ahead of what it has yielded."""
+    from multiprocessing.pool import ThreadPool
 
-            def get(self):
-                self.pool.inflight -= 1
-                return self.fn(*self.args)
+    slow = _Slow()
+    with ThreadPool(3) as pool:
+        out = []
+        for r in casmi.cache._imap_tasks(slow, list(range(200)), 3, "cache", pool=pool):
+            out.append(r)
+            with slow.lock:
+                slow.yielded += 1
+            time.sleep(0.0005 * (r % 7 == 0))  # a consumer that sometimes lags (a commit)
+    assert out == list(range(200)) and slow.ahead <= 4 * 3
 
-    pool = Pool()
-    monkeypatch.setattr(casmi.cache.mp, "get_context", lambda _: type("Context", (), {"Pool": lambda _, workers: pool})())
-    assert list(casmi.cache._imap_tasks(int, list(map(str, range(16))), 2, "cache")) == list(range(16))
-    assert (pool.high, pool.inflight) == (4, 0)
+
+def test_a_held_pool_serves_the_next_call_after_a_consumer_leaves():
+    """A consumer that stops early (an exception while writing) leaves the held pool's feeder free: the pool's
+    next call runs."""
+    from multiprocessing.pool import ThreadPool
+
+    with ThreadPool(2) as pool:
+        first = casmi.cache._imap_tasks(int, list(map(str, range(100))), 2, "cache", pool=pool)
+        assert next(first) == 0
+        first.close()
+        got = []
+        second = threading.Thread(target=lambda: got.extend(casmi.cache._imap_tasks(int, ["7", "8"], 2, "c", pool=pool)),
+                                  daemon=True)
+        second.start()
+        second.join(timeout=10)
+        assert got == [7, 8]
 
 
 def _minus_one(smiles: list[str]) -> list[tuple[int]]:

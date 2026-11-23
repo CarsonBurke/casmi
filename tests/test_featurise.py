@@ -123,9 +123,12 @@ def _holds_references(stores: dict[str, CSRCache], rows: dict[str, np.ndarray], 
 
 @pytest.mark.slow(reason="~5 CPU-s: a pool, and every store's references to compare with")
 @pytest.mark.parametrize(("database", "held", "full"), [(True, True, False), (False, False, False), (True, False, True)])
-def test_ensure_rows_hold_each_stores_own_records(tmp_path, database, held, full):
+def test_ensure_rows_hold_each_stores_own_records(tmp_path, monkeypatch, database, held, full):
     """`ensure`'s rows, in one pass, hold each store's own records, in the molstore's layout (`full`, or graph
-    columns); repeats and a second call add nothing; the drawn store is written only with its database rows in."""
+    columns), on a held pool or one it starts (made to, for so few structures); repeats and a second call add
+    nothing; the drawn store is written only with its database rows in."""
+    monkeypatch.setattr(featurise, "PER_WORKER", 1)
+    monkeypatch.setattr(featurise, "grant", lambda: 2)
     mine = _stores(tmp_path, database, full)
     asked = pl.Series([*CASES[::-1], *CASES[:5]])  # repeats
     pool = featurise.pool(1) if held else None  # one worker: a held pool, within the test memory budget
@@ -182,6 +185,15 @@ def test_records_are_full_molstore_records_and_write_only_the_drawn_store(tmp_pa
     assert len(got) == -(-len(CASES) // 8) and len(stores["drawn"]) == len(set(CASES)) and len(stores["molstore"]) == 0
     for k, part in enumerate(got):
         _same(part, _reference("molstore", CASES[8 * k:8 * k + 8], full=True), f"chunk {k}")
+
+
+def test_plan_sizes_the_pool_from_the_work_and_the_grant(monkeypatch):
+    monkeypatch.setattr(featurise, "grant", lambda: 4)
+    assert featurise.plan(3000, 8, 1024) == (1, 750)  # under 2 x PER_WORKER: in process
+    assert featurise.plan(20000, 8, 1024) == (4, 1024)  # the grant
+    assert featurise.plan(5000, 8, 1024) == (2, 625)  # 4 tasks a worker
+    assert featurise.plan(5000, 8, 7) == (2, 7)  # a caller's smaller chunk stands
+    assert featurise.plan(100, 8, 1024) == (1, 128)
 
 
 def test_commit_keeps_held_rows_and_the_first_of_a_repeat(tmp_path):

@@ -26,10 +26,11 @@ import mmap
 import multiprocessing as mp
 import os
 import shutil
+import threading
 import time
 import weakref
-from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
@@ -98,27 +99,54 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
 
+class _Indexed:
+    """`fn` of an (index, task) pair, returning the index with the result: what `_imap_tasks` hands its pool."""
+
+    def __init__(self, fn: Callable):
+        self.fn = fn
+
+    def __call__(self, item: tuple[int, object]) -> tuple[int, object]:
+        return item[0], self.fn(item[1])
+
+
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str, pool=None) -> Iterator:
     """`fn` of each task, in order, on `workers` processes: a pool started for the call, or `pool` (held by the
-    caller across calls; `workers` is then its size)."""
+    caller across calls; `workers` is then its size).
+
+    Tasks run in any order, one at a time a worker (`imap_unordered`, chunksize 1), and their results are yielded in
+    input order from a reorder buffer: a slow task holds back only the yield, never the next submission. At most
+    `4 x workers` tasks are submitted and not yet yielded, so a slow consumer (a commit, an fsync) bounds what the
+    parent buffers."""
     if pool is None and (workers <= 1 or len(tasks) <= 1):  # a pool of one, or for one task, only adds a process start
         yield from map(fn, tasks)
         return
+    window = threading.Semaphore(max(workers, 1) * 4)
+    stopped = threading.Event()
+
+    def fed():  # runs on the pool's task-feeding thread
+        for item in enumerate(tasks):
+            window.acquire()
+            if stopped.is_set():  # the consumer left: feed no more, so a held pool's next call is not stuck behind
+                return
+            yield item
+
     with ExitStack() as stack:
         if pool is None:
             pool = stack.enter_context(mp.get_context("forkserver").Pool(workers))
-        # Rows commit in input order. Keep a small window so a slow chunk or
-        # an fsync cannot leave every completed record buffered in the parent.
-        pending = deque()
-        with tqdm(total=len(tasks), desc=desc) as progress:
-            for task in tasks:
-                pending.append(pool.apply_async(fn, (task,)))
-                if len(pending) == max(workers, 1) * 2:
-                    yield pending.popleft().get()
-                    progress.update()
-            while pending:
-                yield pending.popleft().get()
-                progress.update()
+        done, head = {}, 0
+        try:
+            with tqdm(total=len(tasks), desc=desc) as progress:
+                for i, result in pool.imap_unordered(_Indexed(fn), fed(), chunksize=1):
+                    done[i] = result
+                    while head in done:
+                        yield done.pop(head)
+                        head += 1
+                        window.release()
+                        progress.update()
+        finally:
+            stopped.set()
+            for _ in range(len(tasks)):  # wake the feeder wherever it waits
+                window.release()
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -597,6 +625,17 @@ class CSRCache(KeyedStore):
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
+def _fsync_all(fds: list[int]) -> None:
+    """fsyncs `fds` at once on threads (fsync releases the GIL; one after another, a commit of a store's five
+    files cost .1-.2 s at the end of an append, with every worker idle)."""
+    if len(fds) <= 1:
+        for fd in fds:
+            os.fsync(fd)
+        return
+    with ThreadPoolExecutor(len(fds)) as pool:
+        list(pool.map(os.fsync, fds))
+
+
 class Appender:
     """Rows appended to a `CSRCache` a chunk at a time, by one writer holding its lock (`CSRCache.appending`,
     `CSRCache._append`): each chunk's columns written to the files as it comes, the index part (the commit) written
@@ -674,7 +713,7 @@ class Appender:
             return
         for f in self.streams.values():
             f.flush()
-            os.fsync(f.fileno())
+        _fsync_all([f.fileno() for f in self.streams.values()])
         pending, self.pending = self.pending, []  # an interrupt during the index part never commits these twice
         self.cache._index_part(pending, self.n)
         self.n += len(pending)
