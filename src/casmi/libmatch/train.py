@@ -26,8 +26,10 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.libmatch import store
-from casmi.libmatch.lists import OUT as LISTS, Lists
+from casmi.libmatch.lists import OUT as LISTS
+from casmi.libmatch.lists import Lists
 from casmi.libmatch.model import Peaks, Reader, align, query_features
 
 P = 64
@@ -137,7 +139,9 @@ def compiled(model, enabled: bool):
     under TORCHINDUCTOR_CACHE_DIR, so a resumed slice reloads instead of recompiling)."""
     if not enabled:
         return model, align
-    return torch.compile(model, dynamic=True), torch.compile(align, dynamic=True)
+    # One dynamic graph each over the EDGES / S_CHOICES / K_CHOICES ladder (sizes forced >= 2, so no 0/1
+    # specialisation); 4 leaves room for a divisibility guard, which past it is an error, not a silent eager step.
+    return compile_fn(model, variants=4, dynamic=True), compile_fn(align, variants=4, dynamic=True)
 
 
 def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_mask: np.ndarray, rng):

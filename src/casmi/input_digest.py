@@ -31,6 +31,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.cuda_graph import compiled
+
 INDEX_BYTES = 32
 FOLD = -0x61C8864680B583EB  # 0x9E3779B97F4A7C15 as int64: odd and = 5 mod 8, so it has the full order 2**62
 SEED = 1  # the content chain's start: nonzero, so leading all-zero batches still move it (FOLD**n differs per n)
@@ -92,18 +94,13 @@ def fold(acc: torch.Tensor, w: torch.Tensor, mix: torch.Tensor | None = None) ->
     return acc * FOLD + checksum(w, mix)
 
 
-_compiled = None
-
-
 def _fold_on(device: torch.device):
     """`fold` as one fused Inductor reduction on a GPU (no position-weight tensor, no widened copy of the batch:
-    one read of it); eager elsewhere. Both give the same integers."""
-    global _compiled
+    one read of it); eager elsewhere. Both give the same integers. A region of its own per digest: a digest observes
+    one batch buffer (the run's StaticBatch): its one shape, declared as any StaticBatch-fed region (2)."""
     if device.type != "cuda":
         return fold
-    if _compiled is None:
-        _compiled = torch.compile(fold, dynamic=False, fullgraph=True)
-    return _compiled
+    return compiled(fold, variants=2, fullgraph=True)
 
 
 class InputDigest:

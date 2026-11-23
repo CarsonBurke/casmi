@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.cuda_graph import compiled
 from casmi.inverse.collate import DeviceBatch, DeviceCollator, MoleculeStore, SpectrumSide
 from casmi.inverse.data import InverseShape, pack_first_fit
 from casmi.spectra import MAX_CE_VALUES
@@ -118,8 +119,8 @@ def embed(ckpt: Path, spec_ids: np.ndarray | None, mol_ids: np.ndarray | None, d
         store = MoleculeStore({OWNER: molecule_parts[OWNER]}, {OWNER: len(mols.hashes[OWNER])}, device)
     shape = tower_shape(cfg.row_len, cfg.max_peaks, cfg.model.mol_tower == "graph", cfg.graph_row_len)
     collator = DeviceCollator(shape, spectra, side, store, device)
-    spec = torch.compile(model.spec, dynamic=False)
-    molecule = torch.compile(lambda views: model.molecules(views)[0], dynamic=False)
+    spec = compiled(model.spec, variants=2)  # the collator's one tower shape
+    molecule = compiled(lambda views: model.molecules(views)[0], variants=2)
     out: dict = {"timing": {}}
     with torch.autocast(device.type, dtype=torch.bfloat16):
         for name, ids, run in (("spectra", spec_ids, lambda ids: spectrum_embeddings(collator, spec, ids)),

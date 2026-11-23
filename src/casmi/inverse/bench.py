@@ -26,6 +26,7 @@ from casmi.cuda_graph import (
     GraphedForward,
     StaticBatch,
     compile_static,
+    compiled,
     use_blocking_sync,
     use_expandable_segments,
 )
@@ -102,7 +103,7 @@ def main() -> None:
         return
     set_lr_scale(opts, 0.1)
     ema = EMA(list(model.parameters()), ema_decay(cfg, len(ds))) if cfg.ema_epochs > 0 else None
-    loss_fn = torch.compile(partial(contrastive_loss, cross_weight=cfg.cross_weight), dynamic=False)
+    loss_fn = compiled(partial(contrastive_loss, cross_weight=cfg.cross_weight), variants=2)
     fwd = compile_static(model, cfg.compile_mode)
     step = ContrastiveStep(model, fwd, loss_fn, opts, ema, StaticBatch(shape, device),
                            len(stats_names(cfg.model.cross_layers > 0)), cfg.max_grad_norm)

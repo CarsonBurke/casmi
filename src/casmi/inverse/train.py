@@ -53,6 +53,7 @@ from casmi.cuda_graph import (
     GraphedStep,
     StaticBatch,
     compile_static,
+    compiled,
     use_blocking_sync,
     use_expandable_segments,
 )
@@ -1713,14 +1714,14 @@ def main(argv: list[str] | None = None) -> None:
     batch = StaticBatch(shape, device)
     regularizer = SIGReg(256).to(device) if cfg.sigreg_weight else None
     if lists:
-        loss_fn = torch.compile(partial(list_objective.list_loss, inv_weight=cfg.list_inv_weight,
-                                        cross_weight=cfg.list_cross_weight, batch_weight=cfg.batch_weight), dynamic=False)
+        loss_fn = compiled(partial(list_objective.list_loss, inv_weight=cfg.list_inv_weight,
+                                   cross_weight=cfg.list_cross_weight, batch_weight=cfg.batch_weight), variants=2)
         names = list_objective.STATS
     else:
-        loss_fn = torch.compile(partial(
+        loss_fn = compiled(partial(
             contrastive_loss, cross_weight=cfg.cross_weight, iso_infonce_weight=cfg.iso_infonce_weight,
             csls_alpha=cfg.csls_alpha, csls_topk=cfg.csls_topk, sigreg_weight=cfg.sigreg_weight,
-            sigreg=regularizer), dynamic=False)
+            sigreg=regularizer), variants=2)
         names = stats_names(cross, supervised=supervised_enabled(cfg))
     train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names), cfg.max_grad_norm,
                                  prior=load_priors(cfg, binding, device))

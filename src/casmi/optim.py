@@ -21,6 +21,8 @@ import functools
 
 import torch
 
+from casmi.cuda_graph import compiled
+
 NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5  # torch.optim.Muon / Keller Jordan's coefficients
 # Computed for 5 iterations, safety factor 2e-2, cushion 2 (modded-nanogpt).
 POLAR_EXPRESS = (
@@ -82,10 +84,10 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
 # The float hyperparameters are constants of a graph too: only the lr (a device tensor) may change between steps.
 # Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
 # Compiled on first use, not at import: serving imports this module through the training code it shares, and the
-# Kaggle image's torch (2.10) has no `recompile_limit` argument to `torch.compile`.
+# Kaggle image's torch (2.10) takes no per-region budget (`casmi.cuda_graph.compiled` falls back there).
 @functools.cache
 def _compiled(update):
-    return torch.compile(update, dynamic=False, fullgraph=True, recompile_limit=64)
+    return compiled(update, variants=64, fullgraph=True)
 
 
 class Muon(torch.optim.Optimizer):
