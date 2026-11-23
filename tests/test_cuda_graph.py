@@ -202,6 +202,42 @@ def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
     assert len(seen) == 4 and step.calls == 4
 
 
+@pytest.mark.gpu
+def test_instances_of_one_class_share_the_recompile_limit_their_variants_sum_to():
+    """Dynamo's recompile limit is per code object, so every instance of a class compiled by `compile_static` draws on
+    one count. Four instances of three shapes each (twelve specialisations of one forward, past Dynamo's default 8)
+    compile and run under fail_on_recompile_limit_hit, each output equal to the eager forward's; this is what
+    aligned/serve.py's ListReader per pass needs (kaggle v7). A thirteenth shape, beyond every instance's
+    declaration, is an error, not a fall back to eager."""
+    from casmi.cuda_graph import compile_static
+
+    class Body(torch.nn.Module):
+        def __init__(self, scale):
+            super().__init__()
+            self.scale = scale
+
+        def body(self, x):
+            return (x * self.scale).cumsum(0)
+
+        def _static_forward(self):
+            return self.body, lambda batch, amp_dtype=None: None
+
+    torch._dynamo.reset()
+    device = torch.device('cuda')
+    rows = [(5, 7, 11), (13, 17, 19), (23, 29, 31), (37, 41, 43)]
+    for k, shapes in enumerate(rows):
+        body = Body(float(k + 1))
+        forward = compile_static(body, variants=len(shapes), fullgraph=True)
+        assert torch._dynamo.config.fail_on_recompile_limit_hit
+        for n in shapes:
+            x = torch.randn(n, 3, device=device)
+            assert torch.equal(forward(x), body.body(x))
+    assert sum(len(r) for r in rows) > 8
+    with pytest.raises(Exception, match='(?i)recompile'):
+        torch._dynamo.config.recompile_limit = sum(len(r) for r in rows)  # what the four declared, no more
+        forward(torch.randn(47, 3, device=device))
+
+
 def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     """`use_expandable_segments` before CUDA starts sets it; a later call (a second model loaded in the process)
     passes when it is set, and fails only when CUDA started without it."""

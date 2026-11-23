@@ -733,7 +733,10 @@ class JointFunctions:
             self.bodies["pairs"] = PairBody(model, dtype, return_state)
         if capture:
             self.bodies["spectrum"] = SpectrumBody(model, dtype)
-        self.compiled = {k: compile_static(body, fullgraph=True) for k, body in self.bodies.items()}
+        # Each body sees one static shape (TOWER_SHAPE, PAIR_CHUNK pairs, `encode_query_spectra`'s chunk), and its
+        # graph's warm-up and capture may differ in grad mode: two specialisations each.
+        shapes = 1
+        self.compiled = {k: compile_static(body, variants=2 * shapes, fullgraph=True) for k, body in self.bodies.items()}
         self.graphs: dict[str, tuple[GraphedForward, dict | None]] = {}
         self.pool = torch.cuda.graph_pool_handle() if capture else None
 
