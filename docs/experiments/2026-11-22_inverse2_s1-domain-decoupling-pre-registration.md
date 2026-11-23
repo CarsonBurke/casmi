@@ -127,3 +127,19 @@ Cost and make-fast:
   - (4) An e517 reproduction gate: f844f216's e517 must give bench's .7944 to within .005. The red-team measured .7944 / .2592 by feeding bench's scores through this read's labels.
   - Checked fine: row alignment, e517 rows equal to item 1's catalogue roster, the bands, the bootstrap clusters, best.pt already holding the EMA weights, invfast checkpoints loading identically under inverse-s2's src, and S2-ft's caller unchanged.
 - Cost now: job 1 scores f844f216, S1-A and S1-A's final EMA, about 28 GPU-min. Job 2 scores S1-P's two checkpoints, about 18.
+
+#### S1-P trained; the within-precursor shuffle replaced by the registered interventions (inverse5, 2026-11-22 18:00, before any S1-P score)
+
+- S1-P, job 23088: 1,461 s, anon 5.1 GiB.
+  - Best checkpoint: the EMA at step 5730, val_mix_mrr .7750.
+  - Final EMA at step 6685: .7712.
+  - S1-A's figures were .7838 (EMA at 4775) and .7811 (final EMA).
+  - The internal validation includes Enveda timsTOF spectra, where the token used to pay, so this gap is not the verdict.
+- The read is job 23232 at priority 3 (lead). It replaces 23185 and 23222, which never started. 23222's scorer would have stopped at S1-P on its shape assert; the scorer now builds one model per architecture. The read gates on f844f216 (np113 parity and e517 .7944) before scoring any other checkpoint.
+- The within-precursor shuffle as first registered can't be read. Only 1 np113 query has an e517 query of the same formula (C18H27NO3). The red-team's revised checks (s1-architecture-pair, "Revised checks") already replaced it with counterfactual interventions on the same spectra, and the decision rule is written on those. They run here as `scripts/inverse2/s1read/intervene.py`, on S1-A and S1-P best.pt:
+  - (a) ce30: every query spectrum's CE set replaced by a single 30 eV.
+  - (b) top30: peaks cut to the 30 most intense after a 1% base-peak floor.
+  - Read: the within-query z-shift z(intervened) - z(original) of joint_mean_own, rivals only, for NP-member (COCONUT or LOTUS), e180-train and bulk rivals and for the truths, per scope, with 90% intervals over queries. Also RR under each intervention against the original. Item 1's class definitions are used.
+  - Not run: the reverse arm on public QTOF spectra (not in these scopes), and the 76 bags.
+- Predictions in force (the revised record): |NP-member rival shift| under both interventions, S1-A .05-.15, S1-P .10-.25. New, before any read: under each intervention S1-P's NP-member rivals move up (the sign of the qtof token's +.206) and its e180-train rivals move down. Point predictions: S1-P NP-member +.15, e180-train -.30; S1-A +.08 and -.15.
+- Cost: 4 scorings of 3.19M rows, about 35 GPU-min. Submitted after 23232 has written S1-A's and S1-P's original scores.
