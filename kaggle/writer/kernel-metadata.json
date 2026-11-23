@@ -10,9 +10,8 @@
   "enable_internet": false,
   "dataset_sources": [
     "marvintmb/casmi-assets",
-    "marvintmb/casmi-overlay-s2o-nbl-mk-em1",
-    "marvintmb/casmi-writer-c2-slotfill",
-    "marvintmb/casmi-t4-qualification",
+    "marvintmb/casmi-overlay-s2o-nbl-mk-em1-safe",
+    "marvintmb/casmi-writer-c2-slotfill-safe",
     "marvintmb/casmi-torch"
   ],
   "competition_sources": [

@@ -9,7 +9,7 @@
 #
 # Usage: local_e2e.sh SCRATCH TEST_DIR OVERLAY_DIR [DATASET_DIR ...]
 #   TEST_DIR holds test.parquet and sample_submission.csv (the competition mount); OVERLAY_DIR is the S2o/W1 overlay;
-#   further datasets default to data/kaggle's assets, casmi-writer-c2-slotfill and casmi-t4-qualification.
+#   further datasets default to the release kernel's: data/kaggle's assets, casmi-writer-c2-slotfill-safe and casmi-torch.
 #   Each dataset mounts under its directory's name. Env: KERNEL (default this tree's), MEM (gpuscope's host cap, default 14G), VRAM (GiB, default 14: under the T4's 15), VENV,
 #   CPUS (the kernel's CPU set for taskset, default the last 4 this shell may use: Kaggle's 4 vCPUs),
 #   DUMP (1: the stage-2 dump for e2e_rank_parity.py, installed for the run and removed after),
@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "$0")/../.." && pwd)
 R=/home/marvin/Documents/repositories/casmi
 K=$R/data/kaggle
 DATASETS=("$OVERLAY" "${@:-}")
-[ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill" "$K/casmi-t4-qualification")
+[ $# -gt 0 ] || DATASETS=("$OVERLAY" "$K/assets" "$K/casmi-writer-c2-slotfill-safe" "$K/casmi-torch")
 KERNEL=${KERNEL:-$HERE/kaggle/writer/casmi_w1_writer.py}
 # gpuscope's systemd-run --user needs the user bus, which a queued job's environment may lack.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
