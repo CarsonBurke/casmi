@@ -75,20 +75,19 @@ def test_heap_strings_read_as_strings_and_series():
 
 
 def _graph_task(task: tuple[int, list[str]]) -> tuple[dict, dict]:
-    from casmi.structure.graph import _graph_chunk
-    return _graph_chunk(task[1])
+    from structure_cases import drawn_chunk
+    return drawn_chunk(task[1])
 
 
-def test_extend_appends_in_order_and_matches_compute_chunk(tmp_path):
+def test_extend_appends_in_order_and_matches_rows(tmp_path):
     """Rows appended in a given order through tasks are the rows `rows()` computes for the same SMILES."""
-    from casmi.cache import CSRCache
-    from casmi.structure.graph import GROUPS, _graph_chunk
-    ordered = CSRCache(tmp_path / "ordered", _graph_chunk, GROUPS)
+    from casmi.structure.graph import GROUPS, DrawnCache
+    ordered = DrawnCache(tmp_path / "ordered")
     smiles = GRAPH_SMILES[::-1]
     rows = ordered.extend(smiles, _graph_task, [(0, smiles[:3]), (3, smiles[3:6]), (6, smiles[6:])], chunk=3, workers=2)
     assert rows.tolist() == list(range(len(smiles)))
     assert ordered.index().collect().sort("row")["smiles"].to_list() == smiles
-    plain = CSRCache(tmp_path / "plain", _graph_chunk, GROUPS)
+    plain = DrawnCache(tmp_path / "plain")
     mine = plain.rows(pl.Series(smiles), workers=2)
     a, b = ordered.columns(), plain.columns()
     for i, j in zip(rows.tolist(), mine.tolist(), strict=True):
@@ -102,11 +101,10 @@ def test_extend_appends_in_order_and_matches_compute_chunk(tmp_path):
 
 
 def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
-    from casmi.cache import CSRCache
     from casmi.molgraph import GraphCache, encode
-    from casmi.structure.graph import GROUPS, _graph_chunk
+    from casmi.structure.graph import DrawnCache
 
-    drawn = CSRCache(tmp_path / "drawn", _graph_chunk, GROUPS)
+    drawn = DrawnCache(tmp_path / "drawn")
     current = GraphCache(tmp_path / "current", drawn)
     first = "c1ccccc1O"
     assert current.rows(pl.Series([first]), workers=1).tolist() == [0]
@@ -117,7 +115,6 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
     requested = [first, "[NH4+]", "C[Xe]C", "C" * 128, "[P+3]", "CCO", "[NH4+]"]
     drawn.rows(pl.Series(requested[1:5]), workers=1)
     (drawn.root / "database.json").write_text("{}")
-    current.compute_chunk = None
     rows = current.rows(pl.Series(requested), workers=1, chunk=2)
     assert len(drawn) == 5
     names = [first, *sorted(set(requested) - {first})]
@@ -127,14 +124,13 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
         np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles), err_msg=smiles)
 
 
-def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
-    from casmi.cache import CSRCache
+def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path, monkeypatch):
     from casmi.molgraph import GraphCache, encode
     from casmi.molstore import GROUPS as FORWARD_GROUPS
     from casmi.molstore import GraphRecordCache, MolStore, process_smiles
-    from casmi.structure.graph import GROUPS, _graph_chunk
+    from casmi.structure.graph import DrawnCache
 
-    asset = CSRCache(tmp_path / "asset", _graph_chunk, GROUPS)
+    asset = DrawnCache(tmp_path / "asset")
     asset.rows(pl.Series(["CCO"]), workers=1)
     (asset.root / "database.json").write_text("{}")
     mount = tmp_path / "mounted"
@@ -143,13 +139,15 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
             target = mount / src.relative_to(asset.root)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(src)
-    drawn = CSRCache(mount, None, GROUPS)
+    drawn = DrawnCache(mount)
     legacy = GraphCache(tmp_path / "writable", drawn)
-    _, tasks = legacy.plan(["CCN", "CCO"], chunk=2, workers=1)
-    _, positions, missing = tasks[0]
-    assert positions.tolist() == [-1, 0]
-    assert missing == ["CCN"]
+    from casmi.structure import featurise
+
+    parsed, real = [], featurise.Chem.MolFromSmiles
+    monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or real(s))
     rows = legacy.rows(pl.Series(["CCO", "CCN"]), workers=1)
+    assert parsed == ["CCN"]  # the mounted snapshot's graph of CCO is read, not parsed again
+    monkeypatch.undo()
     data, _, off = legacy.arrays()
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
         np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles))

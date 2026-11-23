@@ -773,6 +773,7 @@ def kernel(tmp_path, monkeypatch):
     corpus's adduct vocabulary, which is all `casmi.data.test_set` reads of it."""
     for name in ("INPUT", "WORK", "TREE"):
         monkeypatch.setenv(f"CASMI_{name}", str(tmp_path / name.lower()))
+    held = {m: module for m, module in sys.modules.items() if m == "casmi" or m.startswith("casmi.")}
     spec = importlib.util.spec_from_file_location("writer_kernel", BOOTSTRAP)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -783,8 +784,11 @@ def kernel(tmp_path, monkeypatch):
         (module.TREE / "data/corpus/spectra_store").mkdir(parents=True)
         (module.TREE / "data/corpus/spectra_store/adducts.txt").symlink_to(ADDUCTS)
     yield module
+    # harden may import the tree's casmi.chem: the suite gets back the very modules it held (deleting them instead
+    # leaves the classes earlier test modules imported unequal to their re-imports, and pickling them fails)
     for name in [m for m in sys.modules if m == "casmi" or m.startswith("casmi.")]:
-        del sys.modules[name]  # harden imported the tree's casmi.chem; the rest of the suite imports the repository's
+        del sys.modules[name]
+    sys.modules.update(held)
 
 
 def convert(kernel, test: Path) -> subprocess.CompletedProcess:

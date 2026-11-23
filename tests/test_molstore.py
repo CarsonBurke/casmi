@@ -37,8 +37,7 @@ from casmi.molstore import (
     stored_groups,
     unique_formulas,
 )
-from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-from casmi.structure.graph import _graph_chunk
+from casmi.structure.graph import DrawnCache
 from scripts.maint import compact_molstore as compact
 
 SMILES = [
@@ -151,7 +150,7 @@ def test_record_from_graph_is_process_smiles():
     """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
     RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
     `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
-    assert _featuriser_digest() == "ae6f155d4a53", "the featuriser changed: check record_from_graph still matches"
+    assert _featuriser_digest() == "8bfe9e55ecc3", "the featuriser changed: check record_from_graph still matches"
     assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
     for smiles in GRAPH_SMILES:
@@ -171,12 +170,10 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
     `process_smiles` makes; the graph store parses what it lacks (once) and is used only once its database rows
     are in (`database.json`)."""
     from casmi.molstore import GraphRecordCache
-    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-    from casmi.structure.graph import _graph_chunk
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(tmp_path / "records", graphs)
     rows = cache.rows(pl.Series(GRAPH_SMILES[:4]), workers=2)  # no database rows yet: process_smiles
     assert len(graphs) == 0
@@ -189,30 +186,27 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
         assert _record(store, int(rows[k])) == _record(ref, k), smiles
 
 
-def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path, monkeypatch):
-    """`featurise`'s chunks, appended to a packed store (`kpack.append_records`), give the store packing
+def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path):
+    """`featurise.records`' chunks, appended to a packed store (`kpack.append_records`), give the store packing
     `process_smiles`' records byte for byte: from the drawn graphs once the graph store has its database rows, by
     `process_smiles` before. The shared record store is neither read nor grown; the graph store keeps what it parsed."""
-    import casmi.molstore as molstore
     from casmi.e2s.kpack import append_records, pack_store
-    from casmi.molstore import GraphRecordCache, featurise
-    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-    from casmi.structure.graph import _graph_chunk
+    from casmi.molstore import GraphRecordCache
+    from casmi.structure.featurise import records
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
     pack_store([(ref, i) for i in range(len(ref))], tmp_path / "want")
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(tmp_path / "records", graphs)
-    monkeypatch.setattr(molstore, "mol_cache", lambda: cache)
     for with_graphs in (False, True):
         if with_graphs:
             graphs.root.mkdir(parents=True, exist_ok=True)
             (graphs.root / "database.json").write_text("{}")
         got = tmp_path / f"got{with_graphs}"
         pack_store([], got)
-        rows = append_records(got, featurise(GRAPH_SMILES[:3], workers=0, chunk=2), batch=1)
-        rows = np.r_[rows, append_records(got, featurise(GRAPH_SMILES[3:], workers=2, chunk=3))]
+        rows = append_records(got, records(GRAPH_SMILES[:3], graphs, workers=0, chunk=2), batch=1)
+        rows = np.r_[rows, append_records(got, records(GRAPH_SMILES[3:], graphs, workers=2, chunk=3))]
         assert rows.tolist() == list(range(len(GRAPH_SMILES)))
         for f in sorted((tmp_path / "want").iterdir()):
             assert f.read_bytes() == (got / f.name).read_bytes(), (with_graphs, f.name)
@@ -272,7 +266,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     """Appends to a compacted store hold their graph columns only and read back the full records; packing,
     appending and gathering its records give the full store's packs byte for byte."""
     root, smiles = compacted
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(root / "store", graphs)
     assert cache.computed
     rows = cache.rows(pl.Series(MORE), workers=1)
@@ -530,7 +524,7 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     _full_store(root, smiles)
     compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
     compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     GraphRecordCache(root, graphs).rows(pl.Series(MORE[:2]), workers=1)
     stale = GraphRecordCache(root, graphs)  # opened compact, appending after the rollback
     compact.rollback(root, tmp_path / "out", log=lambda _: None)
@@ -579,7 +573,7 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
     """Stopped at each of its renames in turn, with rows appended before the rerun, a swap gives the records of the
     full store, and a rollback its files byte for byte."""
     smiles = sorted(GRAPH_SMILES[:8])
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     want = _full_store(tmp_path / "want", smiles)
     want.rows(pl.Series(MORE[:2]), workers=1)
     full = MolStore(CSRCache(tmp_path / "want", None, GROUPS))

@@ -11,6 +11,8 @@ from casmi.inverse import score
 
 
 class FakeCache:
+    drawn = None
+
     def __init__(self):
         self.calls = 0
 
@@ -23,6 +25,8 @@ def context_fixture(monkeypatch):
     fp, graph = FakeCache(), FakeCache()
     monkeypatch.setattr(score, "fp_cache", lambda: fp)
     monkeypatch.setattr(score, "graph_cache", lambda: graph)
+    monkeypatch.setattr(score.featurise, "ensure", lambda smiles, stores, workers: {
+        "fp": stores["fp"].rows(smiles), "molgraph": stores["molgraph"].rows(smiles)})
     monkeypatch.setattr(score.FingerprintStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score.GraphStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score, "spectrum_peaks", lambda *args: (np.array([50.0]), np.array([1.0])))
@@ -36,6 +40,7 @@ def context_fixture(monkeypatch):
     return score.JointScoringContext(model, {"max_peaks": 4}, cands, spectra, "cpu", workers=0), fp, graph, queries
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
     context, fp, graph, queries = context_fixture(monkeypatch)
     with context:
@@ -53,6 +58,7 @@ def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
         context.prepare(np.array([0]), queries)
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
     context, _, _, queries = context_fixture(monkeypatch)
     other, _, _, _ = context_fixture(monkeypatch)
@@ -71,6 +77,7 @@ def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
             context.score(prepared, pair_sink=lambda *args: None)
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 @pytest.mark.parametrize("rows", [np.array([-1]), np.array([3]), np.array([0.5]), np.array([[0]])])
 def test_context_rejects_bad_candidate_indices(monkeypatch, rows):
     context, _, _, queries = context_fixture(monkeypatch)
@@ -127,6 +134,7 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
         assert context.last_timings["gpu_timeline_seconds"]["pair"] > 0
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monkeypatch):
     template, fp, graph, queries = context_fixture(monkeypatch)
     with template:
