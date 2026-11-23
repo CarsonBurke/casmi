@@ -846,10 +846,6 @@ SET_EPOCH_S, SET_FOLD_S = 1.5, 40.0
 # features): seconds per round on the GPU, and a fold's fixed cost (its rows gathered on the card, the quantile sketch,
 # the model saved, its held-out rows scored at every rung; predicted, not yet measured).
 XGB_ROUND_S, XGB_FOLD_S = 0.011, 8.0
-# The packages an x-* job runs with beside the lab's LightGBM build (queue.sh, from `lab.py plan`): XGBoost, and CuPy,
-# the array type XGBoost takes device data in (the rows are gathered on the card by torch and handed over without a
-# copy).
-XGB_WITH = ("xgboost==3.4.1", "cupy-cuda13x==14.2.0")
 
 
 def predicted_wall(arm: Arm) -> float:
@@ -1731,11 +1727,10 @@ def main() -> None:
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
-    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s> <packages|->" (queue.sh)
+    elif args.stage == "plan":  # lab.py plan ARM: "<device> <predicted wall s>" (queue.sh)
         for name in args.arms:
             arm = arm_of(name)
-            print("cuda" if arm.learner != "gbdt" else arm.device, round(predicted_wall(arm)),
-                  ",".join(XGB_WITH) if arm.learner == "xgb" else "-")
+            print("cuda" if arm.learner != "gbdt" else arm.device, round(predicted_wall(arm)))
     elif args.stage == "curve":
         c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):

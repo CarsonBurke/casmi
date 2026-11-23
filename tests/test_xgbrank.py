@@ -9,9 +9,7 @@
   own fold's saved model, each rung equal to the model truncated there; the fold's rows, copies, labels and per-query
   weights as fit_gbdt builds them; the categorical features as XGBoost categoricals; two fits equal bit for bit.
 
-XGBoost is not in the project's environment (as the lab's jobs, `uv run --with`):
-    uv run --with xgboost==3.4.1 pytest tests/test_xgbrank.py
-and the GPU tests in an mlq job, with `--with cupy-cuda13x==14.2.0 ... -m gpu`.
+XGBoost and CuPy are the project's `ranker` dependency group (installed by default); the GPU tests run in an mlq job.
 """
 
 import json
@@ -21,13 +19,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+import xgboost as xgb
 
-xgb = pytest.importorskip("xgboost")
-from casmi import rank, xgbrank  # noqa: E402
+from casmi import rank, xgbrank
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/ranker"))
-lab = pytest.importorskip("lab")
-
+import lab  # noqa: E402
 
 # ---------------------------------------------------------------------------------------------------- the mapping
 
