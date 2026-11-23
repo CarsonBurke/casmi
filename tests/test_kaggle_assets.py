@@ -628,6 +628,20 @@ def test_a_token_probe_dataset_names_one_domain_and_nothing_else(builder, tmp_pa
         builder.stage_token_probe("token-y", "qtof", data_root=tmp_path, omni_domain="qtof")
 
 
+def test_a_fallback_marker_dataset_is_the_kernels_marker_and_nothing_else(builder, tmp_path):
+    import ast
+
+    writer = ast.parse((Path(builder.__file__).parent / "writer/casmi_w1_writer.py").read_text())
+    kernel = next(n.value.value for n in writer.body if isinstance(n, ast.Assign)
+                  and any(getattr(t, "id", None) == "MARKER" for t in n.targets))
+    assert builder.FALLBACK_MARKER == kernel
+    builder.stage_fallback_marker("casmi-fallback-marker", data_root=tmp_path)
+    release = tmp_path / "kaggle/casmi-fallback-marker"
+    assert json.loads((release / kernel).read_text()) == {"marker": True}
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {kernel}
+    with pytest.raises(ValueError, match="single dataset name"):
+        builder.stage_fallback_marker("a/b", data_root=tmp_path)
+
 def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weights(builder, tmp_path, monkeypatch):
     import torch
 

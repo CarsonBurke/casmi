@@ -943,6 +943,23 @@ def stage_token_probe(slug: str, domain: str, data_root: Path | None = None, omn
     publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
+FALLBACK_MARKER = "casmi-fallback-marker.json"  # kaggle/writer/casmi_w1_writer.py's MARKER
+
+
+def stage_fallback_marker(slug: str, data_root: Path | None = None) -> None:
+    """Stage fallback-marker dataset `slug`: `casmi-fallback-marker.json`, which a probe attaches beside an unchanged
+    release so the score names the first stage that raised on the hidden set (`casmi_w1_writer.MARK`: that stage's
+    share of molecules answered with the fallback). Never attached to a release meant to place: without it the kernel
+    falls back silently and drops nothing."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("fallback-marker slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / FALLBACK_MARKER, {"marker": True})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
 # The Kaggle image a release serves on (kaggle/writer/kernel-metadata.json's): CPython 3.12 on x86_64, glibc 2.35, and
 # a CUDA 13.0 driver (580.178, read by a T4 run on it, 2026-11-22: ABLATIONS "e2e 22746").
 RUNTIME = "casmi-torch.json"
@@ -1079,6 +1096,8 @@ def main() -> None:
     ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
     ap.add_argument("--omni-domain", choices=DOMAINS, help="token probe (with --full-stack): the domain omni reads them as")
     ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
+    ap.add_argument("--fallback-marker", metavar="SLUG",
+                    help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
@@ -1110,8 +1129,14 @@ def main() -> None:
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
-                                           or args.runtime or args.token_probe):
-        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --qualification or --runtime")
+                                           or args.runtime or args.token_probe or args.fallback_marker):
+        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --fallback-marker, "
+                 "--qualification or --runtime")
+    if args.fallback_marker:
+        if args.writer or args.overlay or args.probe_release or args.token_probe or args.qualification or args.runtime:
+            ap.error("a fallback-marker dataset is staged on its own")
+        stage_fallback_marker(args.fallback_marker, data_root=args.data_root)
+        return
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:
             ap.error("a runtime dataset is staged on its own")
