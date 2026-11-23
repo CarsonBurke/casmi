@@ -19,6 +19,7 @@ from __future__ import annotations
 import gc
 import mmap
 import multiprocessing as mp
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
@@ -28,6 +29,10 @@ import torch
 
 ALIGN = 4096  # each slot starts on a page
 ERROR_CHARS = 8192  # of a failed worker's traceback: well within a pipe's buffer
+# Rings started on several threads at once (the kaggle overlay scores one pool part per GPU on a thread each) fork
+# one at a time: filelock (>= 4) refuses an os.fork while another thread's fork is in progress, and gc.freeze and
+# gc.unfreeze are process-wide, so one thread's unfreeze would let another's children copy the parent's pages.
+FORKING = threading.Lock()
 
 
 class BatchRing:
@@ -144,12 +149,13 @@ class BatchRing:
         tensor = torch.from_numpy(pool)
         pending: list[tuple[int, torch.cuda.Event | None]] = []  # yielded items not yet released, oldest first
         try:
-            gc.freeze()  # the children's collector then never writes to (so copies) the parent's object pages
-            try:
-                for p in procs:
-                    p.start()
-            finally:
-                gc.unfreeze()
+            with FORKING:
+                gc.freeze()  # the children's collector then never writes to (so copies) the parent's object pages
+                try:
+                    for p in procs:
+                        p.start()
+                finally:
+                    gc.unfreeze()
             if cuda:  # after the fork: CUDA marks page-locked ranges not to be inherited by a child
                 with torch.cuda.device(self.device):
                     check(torch.cuda.cudart().cudaHostRegister(pool.ctypes.data, pool.nbytes, 0), "cudaHostRegister")
