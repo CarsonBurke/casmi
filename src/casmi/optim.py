@@ -93,7 +93,9 @@ class Muon(torch.optim.Optimizer):
 
     Same-shape weights are updated as one stack; state (momentum, NorMuon's second moment) lives with
     the first weight of each shape. The step is scaled by sqrt(max(1, out / in)) as in torch.optim.Muon
-    and modded-nanogpt. `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
+    and modded-nanogpt. A group's `blocks` (default 1) splits each of its weights into that many equal row blocks,
+    orthogonalised and scaled each on its own, as separate matrices: for fused projections (a (3d, d) qkv is
+    Q, K and V, as modded-nanogpt orthogonalises them, where one block would take a sqrt(3) scale). `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
     NorMuon it is cautious. Only the learning rate may change between steps (a group's other settings are
     constants of its compiled update: changing them recompiles it).
 
@@ -103,12 +105,15 @@ class Muon(torch.optim.Optimizer):
     """
 
     def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, weight_decay: float = 0.0,
-                 normuon: bool = False, beta2: float = 0.95):
-        super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay, normuon=normuon, beta2=beta2))
+                 normuon: bool = False, beta2: float = 0.95, blocks: int = 1):
+        super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay, normuon=normuon, beta2=beta2,
+                                      blocks=blocks))
         for group in self.param_groups:
             for p in group["params"]:
                 if p.ndim != 2:
                     raise ValueError(f"Muon takes 2-D weights, got shape {tuple(p.shape)}")
+                if not isinstance(group["blocks"], int) or group["blocks"] < 1 or p.shape[0] % group["blocks"]:
+                    raise ValueError(f"{group['blocks']} row blocks do not split a {tuple(p.shape)} weight")
             group["lr"] = torch.tensor(float(group["lr"]), device=group["params"][0].device)
         self._stacks: dict[tuple[int, torch.Size], tuple[int, ...]] = {}
 
@@ -133,13 +138,15 @@ class Muon(torch.optim.Optimizer):
                     state["momentum_buffer"] = torch.zeros(len(ps), *shape, device=ps[0].device, dtype=ps[0].dtype)
                     if group["normuon"]:
                         state["second"] = torch.zeros(len(ps), shape[0], 1, device=ps[0].device, dtype=torch.float32)
-                scale = max(1.0, shape[0] / shape[1]) ** 0.5
+                rows = shape[0] // group["blocks"]
+                scale = max(1.0, rows / shape[1]) ** 0.5
                 stacked, grads = torch.stack(ps), torch.stack([p.grad for p in ps])
+                # (k, out, in) as (k * blocks, rows, in): views, so the steps update the stacks in place.
+                w, buf, g = (t.view(-1, rows, t.shape[-1]) for t in (stacked, state["momentum_buffer"], grads))
                 if group["normuon"]:
-                    _compiled(_normuon_update)(stacked, state["momentum_buffer"], state["second"], grads, group["lr"],
+                    _compiled(_normuon_update)(w, buf, state["second"].view(-1, rows, 1), g, group["lr"],
                                                group["momentum"], group["beta2"], scale, group["weight_decay"])
                 else:
-                    _compiled(_muon_update)(stacked, state["momentum_buffer"], grads, group["lr"], group["momentum"],
-                                            scale, group["weight_decay"])
+                    _compiled(_muon_update)(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
                 torch._foreach_copy_(ps, list(stacked.unbind(0)))
         return loss

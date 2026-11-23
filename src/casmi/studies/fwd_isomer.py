@@ -30,6 +30,7 @@ from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.score import forward_scores
 from casmi.holdout import require_kept_from
+from casmi.inverse.collate import HostCollator
 from casmi.inverse.data import InverseShape
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.inverse.train import (
@@ -100,7 +101,8 @@ def main() -> None:
         model.load_state_dict(state["model"])
         run_cfg = json.loads((args.inverse.parent / "config.json").read_text())
         shape = InverseShape(**run_cfg["shape"])
-        ev = IsomerEval(val, spectra.mol_id, mols, spectra, shape, args.per_mol, args.workers)
+        ev = IsomerEval(val, spectra.mol_id, mols, HostCollator(shape, spectra, mols), args.per_mol,
+                        workers=args.workers)
         specs, cand_src, cand_row = ev.specs, ev.cand_src, ev.cand_row
         forward = GraphedForward(model, compile_static(model, run_cfg["compile_mode"]), StaticBatch(shape, device),
                                  torch.bfloat16)

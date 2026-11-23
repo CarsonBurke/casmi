@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import torch
 
-from casmi.inverse.model import GraphTower, InverseModel, MoleculeEncoder, hidden_matrices
+from casmi.inverse.model import CrossAttention, GraphTower, InverseModel, MoleculeEncoder, hidden_matrices
 from casmi.training import make_optimizers
+from casmi.transformer import TransformerBlock
 
 
 def fingerprint_encoder(model: InverseModel) -> MoleculeEncoder:
@@ -38,10 +39,28 @@ def override_fingerprint_decay(
     optimizer.add_param_group(extra)
 
 
+def muon_parity(model: torch.nn.Module) -> tuple[dict[int, float], dict[int, int]]:
+    """modded-nanogpt's Muon treatment of each transformer block, as (lr_scale, blocks) for `make_optimizers`: the
+    fused qkv (and a cross-attention's kv) orthogonalised as separate Q, K, V matrices, and the MLP output projection
+    (c_proj) stepped at twice the input projection's (c_fc's) rate, where the shape scale alone gives it half."""
+    shape_scale = lambda w: max(1.0, w.shape[0] / w.shape[1]) ** 0.5  # noqa: E731  (casmi.optim.Muon's)
+    lr_scale, blocks = {}, {}
+    for m in model.modules():
+        if isinstance(m, TransformerBlock):
+            blocks[id(m.qkv.weight)] = 3
+            fc, proj = m.ffn[0].weight, m.ffn[-1].weight
+            lr_scale[id(proj)] = 2 * shape_scale(fc) / shape_scale(proj)
+        elif isinstance(m, CrossAttention):
+            blocks[id(m.kv.weight)] = 2
+    return lr_scale, blocks
+
+
 def make_inverse_optimizers(model: InverseModel, cfg) -> list[torch.optim.Optimizer]:
-    """Keep the raw (input, output) fingerprint table in AdamW, with explicit optional decay."""
+    """Keep the raw (input, output) fingerprint table in AdamW, with explicit optional decay; with `muon_parity`,
+    the hidden matrices as `muon_parity` says."""
     encoder = fingerprint_encoder(model)
     encoder.fp_bit_dropout = cfg.fp_bit_dropout
-    opts = make_optimizers(model, hidden_matrices(model), cfg)
+    lr_scale, blocks = muon_parity(model) if cfg.muon_parity else ({}, {})
+    opts = make_optimizers(model, hidden_matrices(model), cfg, lr_scale=lr_scale, blocks=blocks)
     override_fingerprint_decay(opts[1], encoder.fp_weight, cfg.fp_weight_decay)
     return opts

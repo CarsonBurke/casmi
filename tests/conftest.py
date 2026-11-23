@@ -82,6 +82,8 @@ os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 if GPU_HIDDEN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    # Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is decorated).
+    os.environ.setdefault("TRITON_INTERPRET", "1")
 
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -101,8 +103,26 @@ _STRAYS: list[tuple[str, list[int]]] = []  # (test, pids of its subprocesses sti
 _USAGE_TSV = None  # CASMI_TEST_USAGE's file, a row written as each test ends
 
 
+def _selects_no_gpu_test(markexpr: str) -> bool:
+    """Whether `-m markexpr` deselects every test marked gpu, whatever other marks it carries."""
+    if not markexpr:
+        return False
+    from _pytest.mark.expression import Expression
+
+    expr = Expression.compile(markexpr)
+    return not any(expr.evaluate(lambda name, others=others, **_: name == "gpu" or others) for others in (False, True))
+
+
 def pytest_configure(config) -> None:
-    global _USAGE_TSV
+    """A run that selects no GPU test (`-m "not gpu"`) hides the devices even in an mlq job: torch.compile saves and
+    restores the CUDA RNG state around every frame it compiles when a device is visible, which initialises CUDA in a
+    CPU-only test (mlq 23211: two CPU tests compiling on the CPU, failed by `pytest_runtest_call`), and a CPU job,
+    admitted with no VRAM, would hold a CUDA context. Set here, before collection imports torch's users; conftest
+    itself imports torch only inside hooks."""
+    global _USAGE_TSV, GPU_HIDDEN
+    if not GPU_HIDDEN and _selects_no_gpu_test(config.getoption("markexpr") or ""):
+        GPU_HIDDEN = True
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
     config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
     if out := os.environ.get("CASMI_TEST_USAGE"):
         _USAGE_TSV = open(out, "w", buffering=1)  # noqa: SIM115 (open for the session, closed at its finish)
@@ -114,7 +134,8 @@ def pytest_report_header(config) -> list[str]:
              f" ({'enforced' if CPU_STRICT else 'reported'}); memory budget {MEM_BUDGET:g} MB a test (reported, "
              f"{'this process and its cgroup' if _CGROUP.fd is not None else 'this process only: no cgroup of its own'})"]
     if GPU_HIDDEN:
-        lines.append("GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip")
+        lines.append("GPU hidden: " + ("not an mlq job (no MLQ_JOB_ID); GPU tests skip" if "MLQ_JOB_ID" not in os.environ
+                                       else "this run selects no GPU test"))
     return lines
 
 

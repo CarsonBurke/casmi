@@ -1,4 +1,16 @@
-"""Run the guard-bound inverse fit in durable, capped GPU leases."""
+"""Run the guard-bound inverse fit in durable, capped GPU leases.
+
+`verify-inputs` (replaying the signed guarded-w1-whole-source-v2 fit's leases against its staged inverse spool,
+`inverse-spool-v1`) lives at git tag `inverse-staged-replay`, the last main commit with staged inverse batches; this
+tree's trainer collates its batches on the GPU and proves a fit's inputs per epoch instead (`casmi.input_digest`).
+Here the mode refuses and says how to run it from the tag:
+
+    git worktree add .worktrees/inverse-staged-replay inverse-staged-replay
+    cd .worktrees/inverse-staged-replay && ln -s ../../data data
+    python -m scripts.bench.refit_inverse_run verify-inputs --prepared <prepared> --out <leases>
+
+The signed fit's weights do not depend on this: verify-inputs reads only its receipts, spool snapshots and lease logs.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +18,8 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from casmi import receipt, usage
@@ -26,8 +36,7 @@ from scripts.bench.refit_inverse import check_prepared
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"completed", "culled"}
-STAGED_START = re.compile(r"staged inverse inputs \[(\d+), (\d+)\) ([0-9a-f]{64})")
-STAGED_EXTEND = re.compile(r"extended staged inverse inputs to (\d+) ([0-9a-f]{64})")
+STAGED_REPLAY_TAG = "inverse-staged-replay"
 
 
 def status(run: Path) -> dict:
@@ -44,52 +53,13 @@ def run_slice(prepared: Path, out: Path) -> None:
     raise SystemExit(code)
 
 
-def staged_lease_inputs(spool: Path, admitted: dict, log: str, start: int, stop: int) -> dict:
-    """Bind the actual trainer prefixes to their immutable producer snapshots."""
-    actual = []
-    spool_start = None
-    for line in log.splitlines():
-        if match := STAGED_START.fullmatch(line):
-            if actual:
-                raise ValueError("multiple staged input starts for one inverse lease")
-            first, boundary, digest = match.groups()
-            spool_start = int(first)
-            if spool_start > start:
-                raise ValueError("the staged lease skipped its next durable update")
-            actual.append({"stop_step": int(boundary), "sha256": digest})
-        elif match := STAGED_EXTEND.fullmatch(line):
-            if not actual:
-                raise ValueError("staged extension precedes the lease's starting prefix")
-            boundary, digest = match.groups()
-            actual.append({"stop_step": int(boundary), "sha256": digest})
-    if not actual or not start < actual[0]["stop_step"] or not start < stop <= actual[-1]["stop_step"]:
-        raise ValueError("recorded staged prefixes do not cover the lease's updates")
-    previous = None
-    growing = {"outputs", "chunks", "batch_count", "total_bytes", "stop_step"}
-    for i, binding in enumerate([admitted, *actual]):
-        path = spool / "snapshots" / f"{binding['stop_step']:08d}.json"
-        encoded = path.read_bytes()
-        if hashlib.sha256(encoded).hexdigest() != binding["sha256"]:
-            raise ValueError(f"the inverse spool snapshot changed: {path}")
-        snapshot = json.loads(encoded)
-        if snapshot["stop_step"] != binding["stop_step"] or snapshot["start_step"] != spool_start:
-            raise ValueError(f"the inverse snapshot has the wrong update boundary: {path}")
-        if previous is not None:
-            smallest_stop = previous["stop_step"] + int(i > 1)
-            if (snapshot["stop_step"] < smallest_stop
-                    or {k: v for k, v in snapshot.items() if k not in growing}
-                    != {k: v for k, v in previous.items() if k not in growing}
-                    or snapshot["chunks"][:len(previous["chunks"])] != previous["chunks"]
-                    or any(snapshot["outputs"].get(k) != v for k, v in previous["outputs"].items())):
-                raise ValueError(f"the inverse spool prefix changed: {path}")
-        previous = snapshot
-    return {"admitted": admitted, "trainer_prefixes": actual, "start_step": start, "stop_step": stop}
-
-
-def verify_staged_lease(spool: Path, entry: dict, out: Path) -> None:
-    log = subprocess.check_output(["mlq", "logs", str(entry["job"])], text=True)
-    actual = staged_lease_inputs(spool, entry["staged"], log, entry["first_step"], entry["progress"]["step"])
-    receipt.write(out, {"job": entry["job"], **actual})
+def staged_replay_refusal(prepared: Path, out: Path) -> str:
+    """Why this tree cannot replay staged inverse inputs, and how to from the tag that can."""
+    return (f"verify-inputs replays staged inverse batches, which this tree no longer has: run it from git tag "
+            f"{STAGED_REPLAY_TAG}:\n"
+            f"  git worktree add .worktrees/{STAGED_REPLAY_TAG} {STAGED_REPLAY_TAG}\n"
+            f"  cd .worktrees/{STAGED_REPLAY_TAG} && ln -s ../../data data\n"
+            f"  python -m scripts.bench.refit_inverse_run verify-inputs --prepared {prepared} --out {out}")
 
 
 def fit(prepared: Path, out: Path, budget: float) -> None:
@@ -97,7 +67,8 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
     info = check_prepared(prepared, require_whole_source=True)
     run_path = Path(info["run"])
     recipe = json.loads((prepared / "config.json").read_text())
-    stage = Path(recipe["staged_batches"]) / "manifest.json" if recipe.get("staged_batches") else None
+    if recipe.get("staged_batches"):
+        raise SystemExit(f"{prepared} trains on staged inverse batches; resume it from git tag {STAGED_REPLAY_TAG}")
     out.mkdir(parents=True, exist_ok=True)
     total = 0.0
     i = 0
@@ -105,7 +76,6 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
         i += 1
         job_log = out / f"{i:02d}.json"
         measured_path = out / f"{i:02d}-resources.json"
-        inputs_path = out / f"{i:02d}-inputs.json"
         if job_log.exists():
             entry = json.loads(job_log.read_text())
             if entry["inputs"] != signature:
@@ -121,35 +91,16 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                 raise RuntimeError("remaining approved GPU budget is shorter than a normal inverse slice")
             name = f"casmi-bench-clean-inverse-{i:02d}"
             previous = status(run_path)
-            staged = None
-            if stage is not None:
-                while True:
-                    if stage.is_file():
-                        encoded = stage.read_bytes()
-                        staged_inputs = json.loads(encoded)
-                        if (staged_inputs["prepared"] != info["implementation"]["base"]
-                                or staged_inputs["start_step"] > previous["step"]
-                                or ("total_steps" in previous and staged_inputs["target_stop_step"] != previous["total_steps"])):
-                            raise ValueError("the inverse spool belongs to different native inputs")
-                        if staged_inputs["stop_step"] > previous["step"]:
-                            staged = {"sha256": hashlib.sha256(encoded).hexdigest(),
-                                      "stop_step": staged_inputs["stop_step"]}
-                            break
-                    time.sleep(5)
             launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True,
                             memory_max="4G", vram=28)  # training: unmeasured under gpuscope, so it runs alone
             command_id = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:12]
             call = submission(f"{name}-{signature['sha256'][:20]}-{command_id}", name, limit, launch, **INVERSE_TRAIN_JOB)
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             entry = {"inputs": signature, "job": job, "first_step": previous["step"], "limit_s": limit}
-            if staged is not None:
-                entry["staged"] = staged
             receipt.write(job_log, entry)
         if "leased_gpu_s" in entry:
             if not entry["valid"]:
                 raise RuntimeError(f"inverse lease {job} needs diagnosis before resuming")
-            if stage is not None and not inputs_path.is_file():
-                verify_staged_lease(stage.parent, entry, inputs_path)
             total += entry["leased_gpu_s"]
             continue
         if lease_receipt(job)["job_state"] == "held":
@@ -166,8 +117,6 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
         receipt.write(job_log, entry)
         if not valid:
             raise RuntimeError(f"inverse lease {job} exited {finished.returncode} without a complete checkpoint receipt")
-        if stage is not None:
-            verify_staged_lease(stage.parent, entry, inputs_path)
     if not (run_path / "best.pt").is_file():
         raise FileNotFoundError(f"the inverse fit reached terminal state without selected weights: {run_path}")
     scopes = [json.loads(path.read_text())["scope"] for path in sorted(out.glob("*-resources.json"))]
@@ -188,12 +137,7 @@ def main() -> None:
     if a.mode == "slice":
         run_slice(prepared, out)
     elif a.mode == "verify-inputs":
-        recipe = json.loads((prepared / "config.json").read_text())
-        spool = Path(recipe["staged_batches"])
-        for lease in sorted(out.glob("[0-9][0-9].json")):
-            entry = json.loads(lease.read_text())
-            if entry.get("valid") and "staged" in entry:
-                verify_staged_lease(spool, entry, lease.with_name(f"{lease.stem}-inputs.json"))
+        raise SystemExit(staged_replay_refusal(prepared, out))
     else:
         with locked(out / "controller.lock"):
             fit(prepared, out, a.budget * 60)

@@ -123,7 +123,7 @@ def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -
 
 
 def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
-                 workers: int, max_bytes: int) -> dict:
+                 workers: int, max_bytes: int, min_free: int) -> dict:
     out.mkdir()
     (out / "blocks").mkdir()
     queries = donors.acquisitions(spectra)
@@ -133,10 +133,13 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
     plan, loader = predict.host_inputs(out, cands, qids, queries, spectra, cfg, records, workers)
     np.savez(out / "plan.npz", offsets=plan.offsets, acquisitions=plan.acquisitions, supported=plan.supported)
     block_bytes = 0 if plan.shape is None else plan.shape.layout()[1]
-    limit = min(max_bytes, shutil.disk_usage(out).free)
+    # the pack is scratch on a shared disk: it may take the cap, and never what would leave under `min_free` free
+    free = shutil.disk_usage(out).free
+    limit = min(max_bytes, free - min_free)
     lower_bound = 0 if plan.shape is None else block_bytes * len(loader.dataset.parts)
     if lower_bound > limit:
-        raise ValueError(f"forward pack needs at least {lower_bound:,} bytes; scratch cap is {limit:,}")
+        raise ValueError(f"forward pack needs at least {lower_bound:,} bytes; scratch cap is {limit:,} (the budget "
+                         f"{max_bytes:,}, or {free:,} free less {min_free:,} kept free)")
     blocks, stored, covered = [], 0, 0
     for i, batch in enumerate(loader):
         if stored + block_bytes > limit:
@@ -161,7 +164,7 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
             "bytes": stored, "apparent_minimum_bytes": lower_bound, "packed_acquisitions": covered}
 
 
-def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, max_bytes: int) -> dict:
+def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, max_bytes: int, min_free: int) -> dict:
     labels, weights = donors.labels_and_weights()
     labels.write_parquet(out / "labels.parquet")
     weights.write_parquet(out / "query-weights.parquet")
@@ -174,7 +177,7 @@ def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, ma
     cfg = TrainConfig()
     apply_overrides(cfg, fit.manifest["recipe"])
     packed = stage_native(donors, SpectrumStore(data / "corpus/spectra_store"), cfg, (MolStore(cache), rows),
-                          out / "native", min(workers, 4), max_bytes)
+                          out / "native", min(workers, 4), max_bytes, min_free)
     return {"cache_recipe": cache.root.name, "cache_generation": cache.generation(),
             "outputs": {name: receipt.file_digest(out / name) for name in WARM_FILES}, "rows": len(rows),
             "native": packed, "guarded_fit": fit.binding["guarded_forward"]}
@@ -269,6 +272,7 @@ def main() -> None:
     parser.add_argument("--model-run", type=Path)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--max-pack-gib", type=int, default=96)
+    parser.add_argument("--min-free-gb", type=int, default=150, help="warm: disk the scratch pack must leave free")
     args = parser.parse_args()
     if not 1 <= args.workers <= 8 or args.max_pack_gib < 1:
         parser.error("expected 1–8 workers and a positive pack budget")
@@ -290,7 +294,8 @@ def main() -> None:
             with usage.Scope(whole=True) as scope:
                 donors = Donors.open(work)
                 if args.phase == "warm":
-                    report = warm(data, donors, args.prepared.resolve(), stage, args.workers, args.max_pack_gib << 30)
+                    report = warm(data, donors, args.prepared.resolve(), stage, args.workers, args.max_pack_gib << 30,
+                                  args.min_free_gb * 10**9)
                 elif args.phase == "peaks":
                     report = peaks(data, donors, work / "forward-warm", args.prepared.resolve(),
                                    args.model_run.resolve(), stage, args.workers)

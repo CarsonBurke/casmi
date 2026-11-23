@@ -86,8 +86,8 @@ def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation()
     second.fill_(19)
     del first, second
     batch = StaticBatch(ByteShape(size), device)
+    batch.load(host)  # makes the staging buffer, on the first host batch
     assert batch.staging.data_ptr() in pointers, 'regression must exercise allocator reuse'
-    batch.load(host)
     assert torch.equal(batch.buf.cpu(), host)
     assert torch.equal(batch.staging.cpu(), host)
 
@@ -193,3 +193,30 @@ def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF")
     with pytest.raises(AssertionError, match="precede"):
         use_expandable_segments()
+
+
+@pytest.mark.gpu
+def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import casmi
+
+    env = os.environ | {"CASMI_SRC": str(Path(casmi.__file__).parents[1])}  # the children import this tree
+    probe = ("import ctypes, torch\n"
+             "from casmi.cuda_graph import use_blocking_sync\n"
+             "use_blocking_sync()\n"
+             "torch.ones(1, device='cuda')\n"
+             "use_blocking_sync()  # after initialisation: checks the context took the flag\n"
+             "flags = ctypes.c_uint()\n"
+             "cudart = ctypes.CDLL(f\"libcudart.so.{torch.version.cuda.split('.')[0]}\")\n"
+             "assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0\n"
+             "print(flags.value & 7)\n")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split()[-1] == "4"  # cudaDeviceScheduleBlockingSync
+    late = "import torch\nfrom casmi.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
+    late_run = subprocess.run([sys.executable, "-c", late], capture_output=True, text=True, env=env)
+    assert late_run.returncode != 0 and "before CUDA initialisation" in late_run.stderr

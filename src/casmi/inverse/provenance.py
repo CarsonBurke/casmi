@@ -50,7 +50,9 @@ def negative_exclusion_masks(root: Path, manifest_path: Path, held_out, sizes: d
 
 def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
                                  tables: dict[str, str] | None = None):
-    """Read training masks and optional, separate checkpoint-selection masks from one verified receipt."""
+    """The training exclusion masks (`corrected_exclusion_mask`) and, where a source's record has one, its separate
+    checkpoint-selection mask (`selection_exclusion_mask`: the rows validation must not rank against), from one
+    verified receipt: per source name, (rows,) bool, True where excluded."""
     import json
 
     import numpy as np

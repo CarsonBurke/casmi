@@ -95,6 +95,30 @@ def test_muon_refuses_a_stack_whose_weights_change():
         opt.step()
 
 
+@cuda
+@pytest.mark.parametrize("normuon", [False, True])
+def test_row_blocks_step_as_separate_matrices(normuon):
+    """A fused (3d, d) weight split into 3 row blocks steps exactly as its three (d, d) blocks would as weights of
+    their own (Q, K and V orthogonalised separately, each at its own shape scale)."""
+    torch.manual_seed(0)
+    d = 32
+    p0 = torch.randn(3 * d, d, device="cuda")
+    grads = [torch.randn(3 * d, d, device="cuda") for _ in range(3)]
+    fused = torch.nn.Parameter(p0.clone())
+    parts = [torch.nn.Parameter(p0[k * d : (k + 1) * d].clone()) for k in range(3)]
+    kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1, normuon=normuon)
+    opt, ref = Muon([fused], blocks=3, **kw), Muon(parts, **kw)
+    for g in grads:
+        fused.grad = g.clone()
+        for k, p in enumerate(parts):
+            p.grad = g[k * d : (k + 1) * d].clone()
+        opt.step()
+        ref.step()
+    assert torch.equal(fused.detach(), torch.cat([p.detach() for p in parts]))
+    with pytest.raises(ValueError, match="row blocks"):
+        Muon([torch.nn.Parameter(torch.zeros(10, 4, device="cuda"))], blocks=3)
+
+
 def test_import_compiles_nothing(monkeypatch):
     """Serving imports casmi.optim through shared training code, on an older torch (the Kaggle image's 2.10) whose
     `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import. The module runs

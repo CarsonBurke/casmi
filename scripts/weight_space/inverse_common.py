@@ -54,6 +54,7 @@ def build_population(cfg: dict, workers: int = 12, population: str = "val"):
     test-proxy library (enveda-np-examples: timstof natural products, a library with no training spectra,
     so conditioned as the unseen slot like the test) restricted to held-out structures, <= 8 spectra each,
     with the same candidate protocol."""
+    from casmi.inverse.collate import HostCollator
     from casmi.inverse.data import InverseShape
     from casmi.inverse.train import (DECOY, FOREIGN, HARD, OWNER, InverseTrainConfig, IsomerEval, MoleculeData,
                                      validation_spectra)
@@ -65,16 +66,17 @@ def build_population(cfg: dict, workers: int = 12, population: str = "val"):
     held_out = np.load(ROOT / cfg["splits"] / "train_excluded_mols.npy")
     mols = MoleculeData(held_out, graphs=True, enabled_sources=(OWNER, DECOY, FOREIGN, HARD))
     shape = InverseShape(**cfg["shape"])
+    collator = HostCollator(shape, spectra, mols)
     if population == "val":
         val = validation_spectra(spectra, mols, tc)
-        ev = IsomerEval(val, spectra.mol_id, mols, spectra, shape, tc.val_spectra_per_mol, workers)
+        ev = IsomerEval(val, spectra.mol_id, mols, collator, tc.val_spectra_per_mol, workers=workers)
     else:
         from casmi.inverse.train import usable_spectra
         from casmi.spectra import LIB_INDEX
         assert population == "npx"
         ok = usable_spectra(spectra, mols, tc) & (np.asarray(spectra.lib_id) == LIB_INDEX["enveda-np-examples"])
         ok &= np.isin(spectra.mol_id, held_out)
-        ev = IsomerEval(np.flatnonzero(ok), spectra.mol_id, mols, spectra, shape, 8, workers)
+        ev = IsomerEval(np.flatnonzero(ok), spectra.mol_id, mols, collator, 8, workers=workers)
     return spectra, mols, ev, shape
 
 

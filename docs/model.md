@@ -245,13 +245,33 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
   inverse.
 - The timstof token raises e180-like structures by +0.75 SD on np candidates (amide, aromatic up; stereocentres
   down) and generalises rather than memorises (R, lead-notes red-team summary).
+- **2026-11-22: the token-free inverse S1-P** (condition "physics": no domain or library embedding; precursor m/z,
+  adduct and CE only) against its tokened twin S1-A, same data and recipe (M,
+  x:2026-11-22_inverse2_s1-domain-decoupling-pre-registration):
+  - np113 +.118 [+.070,+.163]; e517 (e180) −.002 [−.020,+.015]. The final-EMA verdict agrees.
+  - That is about 70% of the qtof swap's np113 gain, with none of its e180 cost (qtof −.127).
+  - On the dev shortlist, inv_mean alone, S1-P minus the served v3_frag: np +.083 [+.055,+.111], e180 −.008, pub
+    −.012 (M, x:2026-11-22_inverse2_s1-p-through-stage-2-pre-registration).
+  - **Residual route: peak density.** Under a CE swap to 30 eV neither model moves (all shifts < .03). Under peak
+    truncation (top 30 peaks, 1% floor) on e517, S1-P lifts NP-member rivals by +.15 raw z (+.19 against bulk) and
+    lowers e180-train rivals by −.04. S1-A, whose token still carries the Enveda prior, lifts e180-train by +.10.
+    So S1-P reads peak density as an acquisition cue, at the scale of the token swap's NP-member shift. Any
+    successor (the next bag model, a peak-count dropout arm) should be checked against this top30 intervention
+    (`scripts/inverse2/s1read/intervene.py`).
+  - **Correction (2026-11-22):** v7 serves W1's v3_frag under the own token, not f844f216 (the v7 overlay manifest;
+    f844f216's config doesn't load in v7's frozen InverseConfig).
 - omni m1: domain swap np C2+C3 top-1 diff-in-diff +.039 [−.005,+.087], pub qtof −.029; m1 learned a timsTOF label
   reading that kin2 lacks (M, x:2026-11-21_omni-scale_m1-audit-is-the-np-loss-carried-by-the-instrument).
-  **Superseded 2026-11-22** by the paired re-check on the unmerged omni-scale branch
-  (`.worktrees/omni-scale/docs/experiments/2026-11-22_omni-scale_step-0-which-of-the-domain-token-s-routes-carries.md`):
-  np DiD +.058 [+.010,+.101]; m1 holds e180 under the relabel (−.005), so for omni the record calls the timsTOF label
-  *miscalibration*, not an e180 chemistry prior, and m2's domain arm is token dropout plus a density-fitted
-  floor/detect. That diverges from the lead's fix below (see contradictions).
+  **Superseded 2026-11-22** by the paired re-check
+  (x:2026-11-22_omni-scale_step-0-which-of-the-domain-token-s-routes-carries): np DiD +.058 [+.010,+.101]; m1 holds
+  e180 under the relabel (−.005), so for omni the timsTOF label is *miscalibration*, not an e180 chemistry prior
+  (token dropout withdrawn in that record's reconciliation section).
+- 2026-11-22: omni carries no candidate-level e180 chemistry prior on any channel measured. The e180-member gap of
+  the per-candidate shift is, in SD units: the token (m1 np −.031, e180 +.023; kin2 −.028, +.038), the raw peak count
+  (≤ .007) and the CE list (+.036, +.028). All are under the registered .15 bar, with R² ≤ .012, against the
+  inverse's +.75. So the physics-keyed retrain is stopped (M,
+  x:2026-11-22_omni-scale_physics-keyed-omni-retrain-no-domain-token). omni's NP R is spectrum-grounded, not a
+  structure prior (M, x:2026-11-22_omni-scale_what-omni-s-readout-r-reads-on-np-spectrum-swap-and-structure-only).
 - AUDIT item: token on 178,443 of 178,483 timsTOF lists says "e180 owner" (M, AUDIT).
 - npchem recond read (22946): omni np-example known render −.150 ± .024, render-qtof −.138, qtof −.002; e180 C2
   qtof −.011, render −.084. qtof is not a lever for omni; the render route is closed for omni
@@ -271,6 +291,8 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
 - **No conditioning input in any line may encode dataset, library or source identity** (R, HO/LEAD-STATE.md).
   MoE routing likewise (shelved).
 - Expect np up and e180 down after the fix; judge e180 against an honest reference, not the shortcut-inflated one.
+  **2026-11-22:** measured: np up, and e180 held, not down (S1-P above). The physical inputs did not hand the prior
+  back through CE. Peak density carries part of it (I, from the top30 intervention).
 - The token served on the board is worth roughly .10-.16 on NP spectra and .13 on e180 (R, lead-notes). Which way
   the board leans is a high-leverage unknown (section 4).
 
@@ -290,6 +312,13 @@ physics. omni m1 also reads the token, but its newest record calls that miscalib
   .266 of the most; a .6 filter would drop ~27% of NP-like (M,
   x:2026-11-21_omni-scale_spectrum-quality-is-not-chemistry-neutral-on-m1-s).
 - omni cannot rank isomers on 2-7 peak spectra (M, x:2026-11-21_omni2_scores-within-1e-5-rank-as-a-tie-in-every-evaluation).
+- 2026-11-22: what the models ingest. omni (`FWD_V2_PACKING` max_peaks 128), f844f216 and S1-P (`spectrum_peaks`
+  128) each read a spectrum's top 128 peaks by intensity with no floor; the inverse cross head reads the top 64. On
+  W1, .43 of spectra exceed 128 peaks (.65 of the inseparable bags'), and the caps cut .68 of the weak peaks (< 1% of
+  base) by count at 128 and .86 at 64 (W1 inseparable .71 / .89, ceiling np .68 / .87). The peaks past the cap carry
+  nothing measurable for isomer discrimination: a fragment learner capped at 128 is no worse (+.046 on W1 ≥ .6). The
+  weak peaks inside the cap do carry it: the inverse with all peaks beats strong only (the top 5) by +.056
+  [+.004, +.109] on W1 ≥ .6 (M, x:2026-11-22_omnirow_isomer-discriminator).
 
 **Implications (I).** Density is confounded with source: dense = Enveda = e180 chemistry in training. Augmenting
 by flooring spectra does not address the board (which is dense); the board needs dense spectra of NP/pub chemistry,
@@ -522,6 +551,24 @@ on NP once the prior is accounted for.
   1.4's "NP chemistry acquired like Enveda" as an acquisition problem: the token is a shortcut (2.1), but removing it
   will not by itself close omni's NP gap (I).
 
+- 2026-11-22: on NP spectra omni's physics term barely ranks and R decides. The within-query SD of ll over
+  candidates is .57 on W1 np against 1.94 on e180, and ll alone ranks the truth first on 30% of np500's far misses.
+  The flatness follows the molecule population: on W1 at matched peak count and base-peak floor, e180 reads 1.2-2.6
+  and np .46-.68 in every cell. It holds in every public library (.84-2.1× at matched peak count), so it is not a
+  preprocessing fault. np500's far misses are its public-library population (47% against 7% for e180-held
+  timsTOF). Small-molecule misses (heavy atoms ≤ 22, 81% miss) are skeletal same-formula isomers (same Murcko
+  framework .00, Tanimoto .15) that R ranks wrongly with confidence (d_r_cell −2.25, d_ll −.07) (M, x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from).
+- 2026-11-22: ≤ 3-cut fragments explain the truth and its top rival equally (truth − rival +.00 to +.04 in every
+  peak, floor and library bin; identifiable-unused .02-.09). The truth's ≤ 3-cut-unexplained intensity is no more
+  formula-consistent than chance at 10 ppm (+.05 W1 np, −.02 np500). At 3 ppm (exploratory) it is +.26, about 10% of
+  a miss's intensity (M, x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from).
+
+- 2026-11-22: on W1's "inseparable" near-isomer pairs (entropy margin ≤ .10, 76 after dropping inverse-trained
+  truths) no reference-free read beats omni's .618. A fragment-explanation LightGBM reads .574, the zero-shot inverse
+  .618 (paired vs omni .000 [−.145, +.145]), and their fixed sum .684 [.579, .789] (+.066 [−.079, +.211]). The
+  margin is shown neither a bound nor an artifact at these pair counts. On the 12 inseparable pairs at Tanimoto ≥ .8,
+  omni wins .25 and the inverse .75 (reported, not decided) (M, x:2026-11-22_omnirow_isomer-discriminator).
+
 **Implications.** NP evidence must come from in-regime training (dense NP spectra, served-composition negatives),
 not from more forward capacity. The npft line's stop rule is +.02 (R, HO/inbox/npchem.md).
 
@@ -543,6 +590,14 @@ largely the token and the prior.
   x:2026-10-25_legacy_october25-stage-2-failures-follow-truth-novelty-through-the).
 - Checkpoint selection on `scale*cos + 1.0*cross` drifts with log_scale; last.pt beats best.pt by +.012 on the bi
   channel (R, HO/inbox/inverse.md:10).
+
+- 2026-11-22: f844f216 does not fuse a bag. Its whole-bag score (`casmi.inverse.score`, joint_mean) is the mean of
+  its single-spectrum scores (largest gap .028, r = 1.000 over 307 multi-spectrum bags), and on W1's near isomers
+  every pair wins identically either way. High-CE spectra alone lose .040 [.012, .075] against the bag; low-CE alone
+  hold it (+.005). (I) A bag model should learn per-spectrum weights rather than average (M, x:2026-11-22_omnirow_isomer-discriminator).
+- 2026-11-22: spectrum information (right − permuted spectra, `casmi.eval.spectrum_info`) on 500 novel np-series NPs,
+  db isomer pool: omni kin2 2.92 nats median, f844f216 1.30 (paired −1.1). The inverse's rank skill there is mostly
+  chemistry prior (M, x:2026-11-22_omnirow_verifier-information).
 
 **Implications.** inverse5's token-free retrain is the main NP-evidence bet on the inverse side (section 4).
 
@@ -651,6 +706,9 @@ displacement at about 2:1.
 | qlib (weak-match C1 feature) | x:2026-11-21_ranker_rdkit-np-likeness-and-a-c1-query-level-feature-read | pub/C1 −.010 | | |
 | Mixed board numbers as deciding reads | x:2026-11-21_ranker_reads-by-stratum-no-mixed-number-amendment | retired | hides stratum trade-offs | none |
 | MoE / LatentMoE | HO/lead-notes | shelved | data-limited; routing risks source identity | an audit clearing the m1 trade-off as non-shortcut |
+| Forward-basis change for omni's NP misses (rearrangement / subformula-lattice channel; Neon's DIRECTIONS §2 rank 3), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (steps 1-2) | identifiable-unused .02-.09; lattice excess +.05 at 10 ppm | signal: truth and rival have the same ≤ 3-cut evidence and the residual is near chance on the lattice | a structure-conditioned channel that ranks same-formula skeletons, at ≥ 3 ppm data, with an excess ≥ .50 |
+| Label-free physics self-calibration on the hidden batch (DIRECTIONS §2 rank 4), closed 2026-11-22 | x:2026-11-22_omni-scale_np-far-scaffold-misses-and-where-omni-s-np-ranking-comes-from (rank 4 section) | the batch marginal-ll objective is blind to the one np calibration gain (dM +.025 / −.005 while RR +.016-.028) | objective: the np gain runs through R while ll moves against it | a self-calibration objective on R's evidence, not ll |
+| Refit omni's timstof calibration rows (closed pending board probe B, 2026-11-22) | x:2026-11-22_omni-scale_qtof-gain-split-acquisition-rows-not-mass-sigma | qtof's np gain is in the acquisition rows (.92), not the mass sigma (.30) | data: 121 of 125 training NP timsTOF bags are W1 np molecules, so without W1 there is nothing NP to fit; upside over all → qtof ≈ .004 board | a labelled NP timsTOF set outside W1, and probe B showing a board gain |
 | Golden-path "spectra support ~.9" | docs/golden-path.md | retracted | (docs/macro-2026-11-20.md §6) | |
 
 Also closed by the macro rejected-alternatives table (docs/macro-2026-11-20.md §5) and N0/N1 (physics coverage
@@ -772,6 +830,11 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
    dropout (HO/lead-notes:35-36); omni-scale's step-0 record chooses token dropout plus a density-fitted floor for m2
    and calls m1's token effect miscalibration, not a chemistry prior. The inverse record calls its effect a structure
    prior. Unresolved whether omni and the inverse have different mechanisms or one line is wrong.
+   **Resolved for omni 2026-11-22:** omni-scale withdrew dropout. At the candidate level, omni's token has no e180
+   chemistry axis (gap ≤ .04 SD against the inverse's +.75; 0a and 0b in
+   x:2026-11-22_omni-scale_physics-keyed-omni-retrain-no-domain-token), and its qtof change in R is spectrum-specific,
+   not a common shift (x:2026-11-22_omni-scale_what-omni-s-readout-r-reads-on-np-spectrum-swap-and-structure-only).
+   The two models have different mechanisms; neither line is wrong.
 12. **Writer pack size: 2,453 eval truths (AUDIT item 6) vs 1,599 dev C1/C2 truths (gen record line 18,
    HO/lead-notes).** Possibly different scopes (eval vs dev C1/C2). Unresolved.
 13. **Physics-only conditioning (HO/lead-notes REVISED fix) vs "physical inputs can't stop a score finding the
