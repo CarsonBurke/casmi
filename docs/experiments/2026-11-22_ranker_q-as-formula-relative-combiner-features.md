@@ -3,7 +3,7 @@ date: 2026-11-22
 line: ranker
 arm: q-as-formula-relative-combiner-features
 status: completed
-result: q as formula-relative ranker features fails "beat q"; e-m1:mk-qf at held-out w=1 vs e-m1:mk +2q board -.0044 [-.015,+.006], np/C3 +.091, C1+C2 -.0175 [-.027,-.009], pub/C1 -.059; +list z -.012; effect is all within-formula order (places -.0015); board-mix follow-up closed (omni-full A4h)
+result: q as formula-relative ranker features fails "beat q"; at the release rung @300 (re-read; first read was at @1500 by a bare-name default) e-m1:mk-qf at held-out w vs e-m1:mk +2q board -.0127 [-.028,+.001], C1+C2 -.0249 [-.042,-.011], np/C3 +.064; ql-qf C1+C2 -.0011 [-.010,+.008] (the @1500 list-term cost does not hold); board-mix follow-up closed (omni-full A4h)
 topics: ranker-gbdt, likelihood-q, decision-layer-2q, training-recipe
 ---
 
@@ -34,7 +34,24 @@ addenda dated.
   - A subagent red-team found no defects.
 - `decomp.py`: twoq's places/within 2x2 against ref.
 
-**Results** (board mix; np and pub at C1 .22 / C2 .55 / C3 .19 of .96; obscurity-weighted):
+**Re-read at the release rung (2026-11-23).** The read above called `lab.scores_of("e-m1:mk")` without a rung,
+which read each fit's last rung, @1500. Decisions on e-m1 are taken at the release rung, @300
+(`2026-11-21_ranker_the-release-rung-for-e-m1-read.md`). `scores_of` now refuses a bare arm name (0623ac22). The same
+read at @300 (`diag/qfeat/read.py _r300 e-m1:mk@300 e-m1:mk-qf@300 e-m1:mk-ql@300`, `read_r300.json`, 17 s):
+
+| arm at held-out w (picks) | board | C1+C2 | np/C1 | pub/C1 | np/C2 | pub/C2 | np/C3 | pub/C3 |
+|---|---|---|---|---|---|---|---|---|
+| mk-qf (1, .5) | -.0127 [-.028, +.001] | -.0249 [-.042, -.011] | -.025 | -.023 | -.015 | -.036 | +.064 | +.009 |
+| mk-ql (.5, 1) | -.0177 [-.035, -.002] | -.0259 [-.043, -.012] | -.038 | -.046 | -.013 | -.026 | +.023 | +.008 |
+| ql - qf | -.0050 [-.016, +.005] | -.0011 [-.010, +.008] | | | | | | |
+
+- The decision stands, more clearly: neither arm beats e-m1:mk + 2q, and C1+C2 costs about twice what it did at @1500.
+- ref's own held-out w is 2 and 3 (board -.0058 against w = 2): served 2q is still about right.
+- P3's H criterion no longer holds: at @300, ql - qf on C1+C2 is -.0011 with its interval covering 0. The list-level
+  term's extra cost was a property of the 1,500-round fits. The diagnosis below (one within-formula trust strength
+  fits neither class) is unchanged; the @1500 tables are kept as first read.
+
+**Results at @1500, as first read** (board mix; np and pub at C1 .22 / C2 .55 / C3 .19 of .96; obscurity-weighted):
 
 | arm at held-out w (picks) | board | C1+C2 | np/C1 | pub/C1 | np/C2 | pub/C2 | np/C3 | pub/C3 | e180/C2 |
 |---|---|---|---|---|---|---|---|---|---|
