@@ -74,6 +74,45 @@ def test_the_frozen_writer_raised_past_eight_specialisations_and_the_patch_count
     assert _run(trees[True], SPECIALISATIONS) == "ok 12 12"  # every specialisation compiled, none left to eager
 
 
+# Two classes, each declaring six specialisations (two instances × three buckets), whose forwards reach one helper
+# with a graph break, as Scorer, TokenScorer and Turn reach the Writer's own methods. The helper's frames collect all
+# twelve: a per-class budget (8 here) would raise, as omni-scale's red-team reproduced on torch 2.10 and 2.14.
+SHARED = """
+import torch, torch.nn as nn
+_compile = torch.compile
+torch.compile = lambda m, **k: _compile(m, backend="eager", dynamic=k.get("dynamic"), fullgraph=k.get("fullgraph", False))
+from casmi.cuda_graph import compiled
+def helper(x, w):
+    y = x @ w
+    torch._dynamo.graph_break()
+    return y.relu().sum(1)
+class A(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.w = nn.Parameter(torch.randn(4, width))
+    def forward(self, x):
+        return helper(x, self.w)
+class B(A):
+    def forward(self, x):
+        return helper(2 * x, self.w)
+try:
+    for cls, widths in ((A, (4, 5)), (B, (6, 7))):
+        for width in widths:
+            forward = compiled(cls(width), variants=3)
+            for rows in (512, 320, 176):
+                forward(torch.randn(rows, 4))
+    print("ok", torch._dynamo.config.recompile_limit)
+except Exception as error:
+    print("raised", type(error).__name__)
+"""
+
+
+@pytest.mark.slow(reason="imports torch and traces with Dynamo in two fresh processes, about 5 CPU-s")
+def test_a_frame_two_classes_share_has_room_for_both(trees):
+    assert _run(trees[False], SHARED) == "raised FailOnRecompileLimitHit"
+    assert _run(trees[True], SHARED) == "ok 12"
+
+
 READERS = """
 import sys, types
 built = []

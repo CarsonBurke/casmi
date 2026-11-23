@@ -52,7 +52,7 @@ index 84f5785..5e9c164 100644
                 "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process()}
      return empty.select(KEYS).join(out, on=KEYS, how="left", maintain_order="left"), report
 diff --git a/src/casmi/cuda_graph.py b/src/casmi/cuda_graph.py
-index cad7c55..6f6bfb0 100644
+index cad7c55..d9f97db 100644
 --- a/src/casmi/cuda_graph.py
 +++ b/src/casmi/cuda_graph.py
 @@ -16,6 +16,7 @@ from __future__ import annotations
@@ -63,12 +63,13 @@ index cad7c55..6f6bfb0 100644
  from collections.abc import Callable, Iterable
  from typing import Protocol
  
-@@ -111,12 +112,19 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph:
+@@ -111,12 +112,21 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph:
  
  
  
-+# Specialisations allowed per compiled class in this process (`compiled`): Dynamo's recompile limit is per code
-+# object, and every instance of a class is another set of specialisations of its forward.
++# Specialisations declared by every `compiled` call in this process, by class. Dynamo's recompile limit is per code
++# object, and a frame compiled inside one class's forward (a shared submodule or helper, a graph break's resume
++# function) collects specialisations from every class that reaches it, so the limit covers the sum over all of them.
 +_VARIANTS: Counter = Counter()
 +
 +
@@ -78,12 +79,13 @@ index cad7c55..6f6bfb0 100644
 -    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
 -    error."""
 -    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
-+    gradient mode). Dynamo's limit is per code object, so they are added to every earlier compile of the model's class
-+    in the process and the limit rises to cover the sum. Past it a call would otherwise run uncompiled without a word;
-+    here that is an error. (Kaggle backport of omni-scale's X2 accounting: a limit of `variants` alone raised on the
-+    ninth specialisation once a third instance compiled every bucket, v7's hidden-rerun failure.)"""
++    gradient mode). They are added to every earlier declaration in the process, and Dynamo's limit (per code object)
++    rises to cover the sum: any frame, a class's own forward or one its forwards share, takes at most that many. Past
++    it a call would otherwise run uncompiled without a word; here that is an error. (Kaggle backport of omni-scale's
++    X2 accounting: a limit of `variants` alone raised on the ninth specialisation once a third instance compiled
++    every bucket, v7's hidden-rerun failure.)"""
 +    _VARIANTS[type(model)] += variants
-+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, _VARIANTS[type(model)])
++    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, sum(_VARIANTS.values()))
      torch._dynamo.config.fail_on_recompile_limit_hit = True
      return compile_static(model, mode)
  
