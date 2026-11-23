@@ -332,3 +332,18 @@ def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_pa
     casmi.cache.release_random()
     assert _resident_kib(src) < 64 and _resident_kib(rw) >= 8 << 10
     assert np.array_equal(store, want) and (private == -1).all()
+
+
+def test_a_plain_append_keeps_no_smiles_alive(tmp_path, monkeypatch):
+    """`rows`/`extend` append through `Appender.write`, which nothing dedups against: the appender holds none of
+    their SMILES (a 98.6M-row build would hold every one until it ends)."""
+    from casmi import cache as cache_mod
+
+    held = []
+    close = cache_mod.Appender.close
+    monkeypatch.setattr(cache_mod.Appender, "close", lambda self: (held.append(len(self.held)), close(self))[1])
+    c = CSRCache(tmp_path / "c", None, {None: {"n": (np.int64, ())}})
+    rows = [f"C{i}" for i in range(3000)]
+    c.extend(rows, lambda task: ({"n": np.array([len(s) for s in task], np.int64)}, {}),
+             [rows[i:i + 500] for i in range(0, len(rows), 500)], 500, workers=1, commit_rows=1000)
+    assert held == [0] and len(c) == 3000

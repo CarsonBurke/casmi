@@ -173,9 +173,12 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
         todo = missing["smiles"].unique().sort().to_list()
         workers = max(1, min(workers, len(os.sched_getaffinity(0))))  # with `held`, its size: the window's
         full = "molstore" in need and molstore_full(cs["molstore"])
-        tasks = [(todo[i:i + chunk], need, full) for i in range(0, len(todo), chunk)]
         with ExitStack() as stack:  # each chunk written to every store as it comes, while the pool computes on
             outs = {n: stack.enter_context(cs[n].appending(todo, commit_rows, workers)) for n in _lock_order(need)}
+            # under the locks, what another run committed while this one waited for them is not computed again
+            need = tuple(n for n in need if not set(todo) <= outs[n].held)
+            todo = [s for s in todo if any(s not in outs[n].held for n in need)]
+            tasks = [(todo[i:i + chunk], need, full) for i in range(0, len(todo), chunk)]
             for (part, _, _), r in zip(tasks, _imap_tasks(_task, tasks, workers, "featurise", pool=held), strict=True):
                 for n in need:
                     outs[n].write_new(part, *r[n])

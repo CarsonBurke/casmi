@@ -375,13 +375,12 @@ class GraphRecordCache(CSRCache):
         self.computed = groups is STORED_GROUPS  # records computed when read (`STORED_GROUPS`)
         self.graphs = graphs
 
-    def _append(self, *args, **kwargs) -> None:
-        """`CSRCache._append`, under the lock, refusing a store whose layout moved since this cache was opened (a
-        compaction, `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would
-        leave the new one's columns short."""
+    def _writable(self) -> None:
+        """Refuses, under the lock, a store whose layout moved since this cache was opened (a compaction,
+        `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would leave the new
+        one's columns short. Every append checks it (`CSRCache.rows`, `add`, `appending`)."""
         if stored_groups(self.root) is not (STORED_GROUPS if self.computed else GROUPS):
             raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
-        super()._append(*args, **kwargs)
 
     def plan(self, smiles: list[str], chunk: int, workers: int, full: bool = False):
         """`CSRCache.plan`: the records of `smiles`, as this store appends them, or every column of them (`full`,

@@ -579,6 +579,7 @@ class CSRCache(KeyedStore):
         `commit_rows` and when it closes (then the key index is refreshed, on `workers` processes). `expect`: the
         SMILES the caller may write (`Appender.write_new` skips those held already), looked up once."""
         with locked(self.root / "lock"):
+            self._writable()
             out = Appender(self, expect, commit_rows)
             try:
                 yield out
@@ -586,10 +587,15 @@ class CSRCache(KeyedStore):
                 out.close()
             self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
+    def _writable(self) -> None:
+        """Raises if this cache must not be appended to now; called under the lock before every append (`appending`,
+        `_append`). A cache whose layout can move under it (`casmi.molstore.GraphRecordCache`) checks it here."""
+
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
                 compute: Callable | None = None, tasks: list | None = None) -> None:
         """Appends `smiles` as rows `n` on (`n` is `len(self)`; the caller holds the lock), chunk i computed by
         `compute(tasks[i])`, or by `compute_chunk` over the SMILES."""
+        self._writable()
         if tasks is None:
             results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
         else:
@@ -649,7 +655,6 @@ class Appender:
                 self.streams[group].write((self.ends[group] + np.cumsum(lens)).tobytes())
                 self.ends[group] += int(lens.sum())
         self.pending.extend(smiles)
-        self.held.update(smiles)
         if len(self.pending) >= self.commit_rows:
             self.commit()
 
@@ -673,6 +678,7 @@ class Appender:
                       for name, v in values.items()}
             lengths = {g: v[keep] for g, v in lengths.items()}
         self.write(new, values, lengths)
+        self.held.update(new)  # only `write_new` reads `held`: `_append`'s plain writes keep no SMILES alive
         return len(new)
 
     def commit(self) -> None:
@@ -682,9 +688,9 @@ class Appender:
         for f in self.streams.values():
             f.flush()
             os.fsync(f.fileno())
-        self.cache._index_part(self.pending, self.n)
-        self.n += len(self.pending)
-        self.pending = []
+        pending, self.pending = self.pending, []  # an interrupt during the index part never commits these twice
+        self.cache._index_part(pending, self.n)
+        self.n += len(pending)
 
     def close(self) -> None:
         """Commits what is pending and closes the files (a failed append leaves its uncommitted bytes for the next

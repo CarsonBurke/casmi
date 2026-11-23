@@ -143,3 +143,36 @@ def test_a_mounted_drawn_store_is_read_not_written(tmp_path):
     assert not featurise.writes_drawn(stores["drawn"])
     rows = featurise.ensure(["CCO", "CC#N"], stores, workers=1)
     assert rows["drawn"].tolist() == [0, -1] and len(stores["drawn"]) == 1 and len(stores["fp"]) == 2
+
+
+def test_a_molstore_whose_layout_moved_is_never_appended_to(tmp_path):
+    """A compact molstore opened, then its layout reads full (a rollback stopped after `frag_lo.bin` moved back):
+    every append refuses it, `ensure`'s included, as the store's own `rows` does."""
+    stores = _stores(tmp_path, True)
+    featurise.ensure(["CCO"], stores, workers=1)
+    molstore = stores["molstore"]
+    (molstore.root / "frag_lo.bin").write_bytes(b"")
+    for append in (lambda: molstore.rows(pl.Series(["CCN"]), workers=1),
+                   lambda: featurise.ensure(["CCCN"], stores, workers=1)):
+        with pytest.raises(RuntimeError, match="layout changed"):
+            append()
+    assert len(molstore) == 1
+
+
+def test_a_run_that_waited_for_the_locks_computes_only_what_is_still_missing(tmp_path, monkeypatch):
+    """Another run commits the same structures while this one waits for the stores' locks: none is computed again."""
+    stores = _stores(tmp_path, True)
+    smiles = [f"C{'C' * i}O" for i in range(10)]
+    real_order, real_task, computed = featurise._lock_order, featurise._task, []
+
+    def other_run_first(names):
+        monkeypatch.setattr(featurise, "_lock_order", real_order)
+        featurise.ensure(smiles[:7], stores, workers=1)
+        computed.clear()
+        return real_order(names)
+
+    monkeypatch.setattr(featurise, "_lock_order", other_run_first)
+    monkeypatch.setattr(featurise, "_task", lambda task: computed.extend(task[0]) or real_task(task))
+    rows = featurise.ensure(smiles, stores, workers=1, chunk=3)
+    assert sorted(computed) == sorted(smiles[7:]) and all(len(c) == 10 for c in stores.values())
+    assert all(sorted(r.tolist()) == list(range(10)) for r in rows.values())
