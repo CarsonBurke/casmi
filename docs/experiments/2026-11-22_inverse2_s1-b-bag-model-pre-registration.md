@@ -87,3 +87,19 @@ P(meets the lead's bar) = .15.
 **Order.** VRAM probes, then the four short arms, then gate 1 and the density swap, then the full run of the arm that
 passes, then gate 2. If neither bag arm passes gate 1, S1-B stops there: both arms are killed, and the record says
 whether density invariance (dens) alone changed what the inverse reads.
+
+## Amendment (before any arm is read): the read's protocol
+
+- **The read.** Gate 1 is read with casmi.eval.spectrum_info (main, omnirow's function) through
+  scripts/inverse2/s1b/gate1.py. That read keeps np500 rows with pool "db" plus the truths and left-joins each
+  read's joint_mean. On f844f216's own scores it reproduces omnirow's 1.30 (median 1.3046, mean 1.97 ± .09,
+  n=500). Every arm is scored on omnirow's rows, queries and queries_perm, so all arms share f844's permutation
+  partners and candidates.
+- **The interval.** compare() reports a 95% bootstrap, so the gate uses 95% rather than the registered 90%.
+- **Bag size at serving.** np500 queries carry up to 106 spectra (median 3, mean 7.1): 151 have 1 scan, 189 have
+  2-4, and 160 have more than 4. Training bags hold at most 4 scans. A bag model therefore splits each query with
+  n > 4 scans into ceil(n/4) interleaved sub-bags (scan i to sub-bag i mod k), and still reduces every column over
+  all of the query's scans. The same rule applies to test queries (10.75% have more than 4 scans). It is implemented
+  on inverse-bag before the GPU runs.
+- **Breakdown.** The read is reported per scan band (1, 2-4, >4). The 1-scan band is the placebo, where a bag arm
+  minus dens is predicted .00 ± .15.
