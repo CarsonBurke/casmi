@@ -102,7 +102,15 @@ from torch.utils.data import DataLoader
 
 from casmi.batchring import BatchRing
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedForward,
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    prewarm,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.e2s import kread, ktrain
 from casmi.e2s.kpack import (
     READ_SNAPPED,
@@ -120,7 +128,6 @@ from casmi.e2s.ktrain import (
     Reader,
     bucket_caps,
     caps_dict,
-    compile_counted,
     held_groups,
     next_alpha,
     numeric_leaves,
@@ -1085,7 +1092,7 @@ class OmniReader(Reader):
 
     def _compiled(self, net: OmniModel, shape):
         read = OmniRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
 
 class QueryRead(OmniRead):
@@ -1220,7 +1227,7 @@ class QueryLayout:
 
     def _compiled(self, net: OmniModel, shape):
         read = QueryRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
     def _run_q(self, name: str, fwds: list, glob_rows: np.ndarray | None = None) -> dict:
         """Every batch of set `name` (collated in place by `cfg.workers` processes: `BatchRing`) by `fwds` (a graph a
@@ -1761,7 +1768,7 @@ class Run:
         if key not in self.graphs:
             plan, cfg = self.inp.plan, self.cfg
             batch = StaticBatch(shape, self.device)
-            fwd = compile_counted(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
+            fwd = compile_static(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
             step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
@@ -3326,7 +3333,8 @@ def main() -> None:
     if stage == "fit-prior":  # CPU, on a finished run: its directory alone (`--run-dir`, or the ladder's default)
         fit_prior_run(Path(cfg.run_dir or RUNS / cfg.name))
         return
-    use_expandable_segments()
+    use_expandable_segments()  # the process's allocator and device schedule, before CUDA starts
+    use_blocking_sync()
     if stage == "count":
         count_rung(cfg)
     elif stage == "prepare":

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Protocol
 
@@ -88,9 +89,19 @@ class _GuardedStaticForward:
         return self._compiled(batch)
 
 
-def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: bool = False,
+# Specialisations allowed per compiled class in this process (`compile_static`): Dynamo's recompile limit is per code
+# object, and every instance of a class (a shape, a precision) is another specialisation of its forward.
+_VARIANTS: Counter = Counter()
+
+
+def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: int = 2, fullgraph: bool = False,
                    graph_observer: Callable | None = None):
     """Compile static tensor computation, retaining host admission outside tracing.
+
+    `variants`: the specialisations this instance may take (one per batch shape and gradient mode; two by default,
+    as a graph's warm-up and capture may differ in grad mode). They are added to every earlier compile of the model's
+    class in the process, and Dynamo's recompile limit rises to cover the sum. Past it a call is an error, never
+    Dynamo's silent fall back to eager.
 
     Models without the explicit hook retain the previous default route. Fullgraph
     admission is available only for an opted-in tensor body, never by skipping a
@@ -101,6 +112,9 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
     """
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
+    _VARIANTS[type(model)] += variants
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, _VARIANTS[type(model)])
+    torch._dynamo.config.fail_on_recompile_limit_hit = True
     parts = _static_forward_parts(model)
     if graph_observer is not None:
         if not callable(graph_observer):
@@ -126,17 +140,6 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
         compile_options['backend'] = observed_inductor
     compiled = torch.compile(tensor_forward, **compile_options)
     return _GuardedStaticForward(compiled, validate)
-
-
-
-def compiled(model: torch.nn.Module, variants: int, mode: str = "default"):
-    """`compile_static(model)` with room for `variants` specialisations of its forward (one per batch shape and
-    gradient mode, counted over every instance of the model's class the process compiles: Dynamo's limit is per code
-    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
-    error."""
-    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
-    torch._dynamo.config.fail_on_recompile_limit_hit = True
-    return compile_static(model, mode)
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
