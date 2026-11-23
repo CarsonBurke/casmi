@@ -2,7 +2,7 @@
 date: 2026-11-22
 line: inverse2
 arm: s1-p-through-stage-2-pre-registration
-status: registered
+status: running
 result: pending (registered before any shortlist score)
 topics: domain-token, inverse, stage-2, release
 parent: 2026-11-22: inverse2, S1 domain decoupling (docs/experiments/2026-11-22_inverse2_s1-domain-decoupling-pre-registration.md)
