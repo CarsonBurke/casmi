@@ -52,7 +52,6 @@ import hashlib
 import json
 import shutil
 import time
-from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -65,7 +64,14 @@ from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.cache import release_random
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedForward,
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
@@ -880,18 +886,6 @@ class StepBatches(IterableDataset):
 # --------------------------------------------------------------------------------------------------------- model
 
 
-_COMPILES: Counter = Counter()
-
-
-def compile_counted(model: nn.Module, mode: str):
-    """`compiled`, with room for every compile of the model's class in this process: each instance (a shape) is
-    another specialisation of one code object, and a process may compile several (a shape a bucket, bf16 and fp32
-    reads; a test runs several arms in one process). Two a compile: a graph's warm-up and capture may differ in
-    grad mode. Past that, an error rather than Dynamo's silent fall back to eager."""
-    _COMPILES[type(model)] += 1
-    return compiled(model, 2 * _COMPILES[type(model)], mode)
-
-
 MATCH_INFO = ("edges", "edge_overflow", "hit_overflow")  # the matching's counts, which a batch needs zero
 
 
@@ -1304,7 +1298,7 @@ class Reader:
 
     def _compiled(self, net: KNet, shape: KShape):
         read = KRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
     def _run(self, name: str, fwds: list[GraphedForward], batches: np.ndarray | None = None, glob_rows: np.ndarray | None = None):
         """Per key of read set `name` its log-likelihood (NaN outside `batches`, default all) by `fwds` (a graph a read
@@ -1770,7 +1764,7 @@ def train(cfg: KConfig) -> None:
             captured at its first use). The prior trains, and its average moves, where the shape has rank units."""
             if key not in graphs:
                 batch = StaticBatch(shape, device)
-                fwd = compile_counted(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
+                fwd = compile_static(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
                 opts = (f_opts, prior_opts if shape.units else [])
                 step = KStep(net, fwd, opts, emas if shape.units else emas[:1], batch, plan.nll_per_batch,
                              plan.units_per_batch, alpha, totals, pool)
@@ -1924,7 +1918,8 @@ def main() -> None:
             ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
     args = ap.parse_args()
     cfg = KConfig(**{f: getattr(args, f) for f in asdict(KConfig())})
-    use_expandable_segments()  # the process's allocator, before CUDA starts
+    use_expandable_segments()  # the process's allocator and device schedule, before CUDA starts
+    use_blocking_sync()
     if args.stage == "prepare":
         prepare(cfg)
     elif args.stage == "train":

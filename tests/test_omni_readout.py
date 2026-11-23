@@ -677,7 +677,7 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
     """The fused kinetics kernels' edge table into R, under bf16 autocast, compiled as the trainer compiles the step:
     finite matching CEs, R exactly 0 at initialisation and nonzero on live cells only once trained weights move it,
     compiled equal to eager."""
-    from casmi.e2s.ktrain import compile_counted
+    from casmi.cuda_graph import compile_static
     from casmi.omni.model import OmniLoss
 
     names, shape, v = units_case
@@ -688,7 +688,7 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
         assert not net.forward_parts(v, shape, 16).readout.any()
     perturb(net)
     loss = OmniLoss(net, shape, 16)
-    comp = compile_counted(loss, "default")
+    comp = compile_static(loss, "default")
     with torch.autocast("cuda", dtype=torch.bfloat16):
         ref = loss(v)
         got = comp(v)

@@ -738,7 +738,7 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
     layouts are the claim. Compiled reads run in `test_the_whole_model_reads_fast_then_full_and_culls` (slow)."""
     from casmi.omni import train as otrain
 
-    monkeypatch.setattr(otrain, "compile_counted", lambda read, mode="default": _eager(read))
+    monkeypatch.setattr(otrain, "compile_static", lambda read, mode="default": _eager(read))
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
@@ -822,7 +822,7 @@ def test_a_whole_model_run_reads_and_culls(kdirs, deterministic, monkeypatch):  
     compiled run is the slow sibling's."""
     from casmi.omni import train as otrain
 
-    monkeypatch.setattr(otrain, "compile_counted", lambda m, mode="default": _eager(m))
+    monkeypatch.setattr(otrain, "compile_static", lambda m, mode="default": _eager(m))
     root, cfg = _whole(kdirs, monkeypatch)
     _culled(root, cfg, "omni_cull")
 
