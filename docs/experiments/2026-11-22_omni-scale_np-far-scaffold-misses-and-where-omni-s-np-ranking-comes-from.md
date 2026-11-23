@@ -182,3 +182,24 @@ preprocessing cannot be the cause of W1 np's flat ll. (a) can test only np500's 
 - The small-molecule misses are skeletal same-formula isomers that R ranks wrongly with confidence. Separating them
   needs a physics term that resolves skeletons, through intensities or rearrangements, or an R that doesn't hold a
   strong wrong prior. The open question from step 2 stands: what does R read on NP?
+
+## 2026-11-22 · (a) continued: ≤ 3-cut explained-share separation by peak count, floor and library
+This applies step 1's rows to the lead's covariates. Each cell gives the truth's explained share, the median of truth
+− rival, and the identifiable-unused share (≥ +.10). Terciles are by query; W1's peak terciles collapse to two bins
+on ties.
+
+- **np500 public far (165):**
+  - By peaks (11 / 71 / 128): truth .30 / .25 / .20; truth − rival +.009 / +.004 / +.033; identifiable-unused
+    .16 / .24 / .18.
+  - By floor (.044 / .105 / .176): truth .29 / .27 / .14; truth − rival +.027 / +.002 / +.030.
+  - By library: gnps .26 (+.03), mona .26 (+.015), riken .13 (+.006), spectraverse .25 (+.042), massbank .38 (.00).
+- **W1 np (216):**
+  - By peaks (58 / 128): truth .38 / .29; truth − rival .000 / .000; identifiable-unused .01 / .01.
+  - By floor (.018 / .041 / .095): truth .38 / .36 / .25; truth − rival .000 in every bin.
+- **Reading:**
+  - The truth and rival don't separate in any bin of any covariate, so no preprocessing stratum hides a ≤ 3-cut
+    signal.
+  - The truth's own explained share falls as the floor rises, from .29 to .14 on public and .38 to .25 on W1. Spectra
+    with a high floor keep only their strong peaks, and those are the ones ≤ 3 cuts explain least. riken, which is
+    sparse with a high floor, is lowest at .13.
+  - That moves coverage, not discrimination.
