@@ -306,3 +306,11 @@ def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
     MetricKeys().keys(["not a smiles"])
     got = own_keys(pl.Series([0, 0, 1]), pl.Series("smiles", [None, "not a smiles", "Oc1ccncc1"]), a_qid, a_smiles, 1)
     assert got.tolist() == [None, None, analog[1]]
+
+
+def test_a_spectrum_store_maps_its_arrays_and_reads_string_metadata_on_first_use(store):
+    s = SpectrumStore(store[0].path)  # fresh: the module's store has had its meta read by other tests
+    assert "meta" not in vars(s)  # numeric columns only until `meta` is asked for
+    assert s.mol_id.tolist() == [0, 1, 2, 0, 9] and s.precursor_mz[1] == pytest.approx(257.248)
+    assert not s.peak_off.flags.writeable and not s.ce.flags.writeable  # mapped, shared between processes
+    assert s.meta["mode"].to_list()[3] == "negative" and s.meta["mol_id"].to_list() == s.mol_id.tolist()
