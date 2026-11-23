@@ -934,3 +934,36 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - safe v7-nopop completes: p = .85, the same code. nopop − v7 −.04 [−.10, +.01], unchanged from the registered
     board prediction.
   - Both runs take 3.5–4.2 T4-h (v7 took 3.91 h; the fixed reader reuse saves passes but compiles nothing new).
+
+### 2026-11-23 · safe v7-nopop's base e2e passed (23718, receipt f0b04f7b); its push is the lead's
+
+- **23718:** 16-molecule e2e of `casmi-overlay-s2o-nbl-mk-em1-nopop-safe` on the fixed writer
+  (`casmi-writer-c2-slotfill-safe`, as uploaded) and the wheel runtime.
+  - 853 s; anon peak 8.1 GiB.
+  - 16/16 answered; all four levels reached; `fell_back` empty.
+  - Rank parity bit-equal (8,000 rows, the dump and the run's ranking).
+  - Receipt f0b04f7b. Predicted to pass at p = .9.
+- **Against v7-nopop's e2e on the old writer (23381):** identical answers 9/16, top 1 16/16. v7's own control is
+  10/16, so this is within its noise.
+- The bundle's datasets are uploaded; the push (`push_arm.sh … --waive-stress`) waits on the lead.
+- The writer that never raises (`-safe-nr`, make-fast record) is not in this receipt. It would need its own upload
+  and e2e.
+
+### 2026-11-23 · safe v7-nopop pushed (casmi-arm-nopop-safe v1)
+
+- **Authority:** the user delegated Kaggle pushes to the lead, and the lead authorised this push. The quota allowed
+  it: 5 submissions a day, 1 used so far today (UTC), and the release kernel (safe v7) is queued.
+- **Push:**
+  ```
+  push_arm.sh nopop-safe --overlay casmi-overlay-s2o-nbl-mk-em1-nopop-safe --writer casmi-writer-c2-slotfill-safe
+    --waive-stress "lead: …" casmi-t4-qualification
+  ```
+  - Kernel 92d13329: the step-5 kernel, which 23718 ran.
+  - Datasets: assets, the nopop-safe overlay, the writer `-safe`, casmi-torch, and casmi-t4-qualification. This is
+    23718's exact bundle; the receipt check confirmed f0b04f7b against the uploaded manifests.
+  - Stress was waived, as for safe v7.
+- **Predictions:** as registered above (2554c8c2).
+  - Completes: p = .85.
+  - 3.5–4.2 T4-h.
+  - nopop − v7 −.04 [−.10, +.01].
+- **Submission:** the kernel is submitted once its commit run completes. The submission id goes here then.

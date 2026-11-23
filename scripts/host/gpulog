@@ -10,9 +10,13 @@ waited behind it, and at about 280 W with 4 GB of 32 GB in use while it ran. nvi
 time any kernel runs, not how much of the card it uses, so power and memory are logged beside it.
 
 record: one nvidia-smi stream (2 s samples) and one `mlq subscribe` stream. Every 10 s it appends to
-~/.local/state/casmi/gpu.jsonl the window means (power W, util %, memory GiB, SM MHz) with the running and queued
-mlq job ids. report: the share of time the card was idle (below IDLE_W) while jobs were queued, power by running
-job set, and mean power over the window. Stdlib only.
+~/.local/state/casmi/gpu.jsonl the window means (power W, util %, memory GiB, SM MHz) with the running mlq job ids,
+the number queued, the queued jobs that declare VRAM (`queued_gpu`), and the controller's gate and memory headroom
+when the snapshot has them. report: the share of time the card was idle (below IDLE_W) while GPU work was queued,
+why (the gate that held starts, a GPU lease that left the card idle, or no gate: the queued jobs did not fit), power
+by running job set, and mean power over the window. A window longer than GAP_S is a gap in sampling (the host
+suspended: 9.1 h on 2026-11-23 read as one 25 W sample and as 63% of a day's idle-while-queued), not idle time, and
+is reported apart. Samples recorded before `queued_gpu` existed count every queued job as GPU work. Stdlib only.
 """
 import argparse
 import json
@@ -24,9 +28,33 @@ from collections import defaultdict
 from pathlib import Path
 
 LOG = Path.home() / ".local/state/casmi/gpu.jsonl"
+GAP_S = 60.0  # a window this much longer than the 10 s period is a suspend or a stalled stream, not a sample
 IDLE_W = 120.0  # the 5090 draws about 60 W with a context resident and nothing running
 TDP_W = 575.0
 FIELDS = "power.draw,utilization.gpu,memory.used,clocks.sm"
+
+
+def snapshot_fields(snap: dict) -> dict:
+    """The fields a sample keeps from one `mlq subscribe` snapshot."""
+    jobs = snap["jobs"]
+    queued = [j for j in jobs if j["state"] == "queued"]
+    ctl = snap.get("controller") or {}
+    return {"running": sorted(j["id"] for j in jobs if j["state"] == "running"),
+            "queued": sorted(j["id"] for j in queued),
+            "queued_gpu": sorted(j["id"] for j in queued
+                                 if ((j.get("resources") or {}).get("declared") or {}).get("vramBytes")),
+            "names": {j["id"]: j["name"] for j in jobs if j["state"] == "running"},
+            "gate": ctl.get("gate"), "headroom_gib": None if ctl.get("memoryHeadroom") is None
+            else round(ctl["memoryHeadroom"] / 2**30, 2)}
+
+
+def gate_kind(gate: str | None) -> str:
+    """The gate's cause without its numbers, so samples group by cause: 'jobs memory full 24.76% >= 10.00%' ->
+    'jobs memory full', '1 attempts ramping; window is 1' -> 'attempts ramping; window is'."""
+    if not gate:
+        return "open"
+    words = [w for w in gate.split(">=")[0].split() if not any(c.isdigit() for c in w)]
+    return " ".join(words).rstrip(":;,") or gate
 
 
 def follow_queue(latest: dict) -> None:
@@ -36,12 +64,9 @@ def follow_queue(latest: dict) -> None:
             with subprocess.Popen(["mlq", "subscribe"], stdout=subprocess.PIPE, text=True) as p:
                 for line in p.stdout:
                     try:
-                        jobs = json.loads(line)["jobs"]
-                    except (json.JSONDecodeError, KeyError):
+                        latest.update(snapshot_fields(json.loads(line)))
+                    except (json.JSONDecodeError, KeyError, TypeError):
                         continue
-                    latest["running"] = sorted(j["id"] for j in jobs if j["state"] == "running")
-                    latest["queued"] = sorted(j["id"] for j in jobs if j["state"] == "queued")
-                    latest["names"] = {j["id"]: j["name"] for j in jobs if j["state"] == "running"}
         except OSError:
             pass
         time.sleep(5)
@@ -49,7 +74,7 @@ def follow_queue(latest: dict) -> None:
 
 def record() -> int:
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    latest = {"running": [], "queued": [], "names": {}}
+    latest = {"running": [], "queued": [], "queued_gpu": [], "names": {}, "gate": None, "headroom_gib": None}
     threading.Thread(target=follow_queue, args=(latest,), daemon=True).start()
     smi = subprocess.Popen(["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits", "-lms", "2000"],
                            stdout=subprocess.PIPE, text=True)
@@ -68,9 +93,36 @@ def record() -> int:
             out.write(json.dumps({"t": round(now), "dt": round(now - t0, 1), "w": round(power, 1),
                                   "util": round(util, 1), "mem_gib": round(mem / 1024, 2), "sm_mhz": round(sm),
                                   "running": latest["running"], "queued": len(latest["queued"]),
+                                  "queued_gpu": latest["queued_gpu"], "gate": latest["gate"],
+                                  "headroom_gib": latest["headroom_gib"],
                                   "names": {str(k): v for k, v in latest["names"].items()}}) + "\n")
             window, t0 = [], now
     return smi.wait()
+
+
+def summarise(rows: list[dict]) -> dict:
+    """Seconds by category over gpulog samples: awake time, gaps, GPU work queued, and the card idle while it was,
+    split by the gate that held starts and by whether a GPU lease was running."""
+    out = {"awake": 0.0, "gap": 0.0, "gpu_queued": 0.0, "idle_gpu_queued": 0.0, "energy": 0.0,
+           "idle_by": defaultdict(float)}
+    for r in rows:
+        dt = r["dt"]
+        if dt > GAP_S:
+            out["gap"] += dt
+            continue
+        out["awake"] += dt
+        out["energy"] += r["w"] * dt
+        gpu_queued = len(r["queued_gpu"]) if "queued_gpu" in r else r["queued"]
+        if not gpu_queued:
+            continue
+        out["gpu_queued"] += dt
+        if r["w"] >= IDLE_W:
+            continue
+        out["idle_gpu_queued"] += dt
+        lease = "GPU lease running" if r["running"] else "nothing running"
+        gate = f"gate {gate_kind(r['gate'])}" if "gate" in r else "gate unrecorded"
+        out["idle_by"][f"{lease}; {gate}"] += dt
+    return out
 
 
 def report(hours: float) -> int:
@@ -79,15 +131,18 @@ def report(hours: float) -> int:
     if not rows:
         print(f"gpulog: no samples in the last {hours:g} h ({LOG})")
         return 1
-    total = sum(r["dt"] for r in rows)
-    waiting_idle = sum(r["dt"] for r in rows if r["queued"] and r["w"] < IDLE_W)
-    waiting = sum(r["dt"] for r in rows if r["queued"])
-    energy = sum(r["w"] * r["dt"] for r in rows)
-    print(f"gpulog: {total / 3600:.2f} h sampled; mean {energy / total:.0f} W of {TDP_W:.0f} "
-          f"({energy / total / TDP_W:.0%}); jobs queued {waiting / total:.0%} of the time, "
-          f"and the card idle (<{IDLE_W:.0f} W) for {waiting_idle / max(waiting, 1):.0%} of that")
+    s = summarise(rows)
+    total = max(s["awake"], 1.0)
+    print(f"gpulog: {s['awake'] / 3600:.2f} h sampled (+{s['gap'] / 3600:.2f} h of gaps: suspend or a stalled "
+          f"stream); mean {s['energy'] / total:.0f} W of {TDP_W:.0f} ({s['energy'] / total / TDP_W:.0%}); GPU work "
+          f"queued {s['gpu_queued'] / total:.0%} of the time, and the card idle (<{IDLE_W:.0f} W) for "
+          f"{s['idle_gpu_queued'] / max(s['gpu_queued'], 1):.0%} of that")
+    for why, dt in sorted(s["idle_by"].items(), key=lambda kv: -kv[1]):
+        print(f"  idle while queued: {dt / 3600:6.2f} h  {why}")
     by = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, ""])
     for r in rows:
+        if r["dt"] > GAP_S:
+            continue
         key = ",".join(map(str, r["running"])) or "-"
         b = by[key]
         b[0] += r["dt"]; b[1] += r["w"] * r["dt"]; b[2] += r["util"] * r["dt"]; b[3] = max(b[3], r["mem_gib"])

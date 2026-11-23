@@ -108,4 +108,14 @@ def test_cuda_twins_and_devices():
     assert lab.gate_of("n-m1@40") == "cpu"  # the set ranker is gated by the CPU incumbent, e-inc
     with pytest.raises(ValueError):
         lab.gate_of("n-m1&g-inc@40")
-    assert lab.predicted_wall(lab.ARMS["g-fam"]) > lab.predicted_wall(lab.ARMS["g-inc"])
+    assert lab.predicted_wall(lab.replace(lab.ARMS["g-inc"], rounds=1200)) > lab.predicted_wall(lab.ARMS["g-inc"])
+
+
+def test_the_live_recipe_stops_at_the_largest_rung_read():
+    assert lab.ARMS["e-m1"].rounds == lab.ARMS["g-m1"].rounds == lab.READ_MAX == 600
+    assert all(a.rounds <= lab.READ_MAX for k, a in lab.ARMS.items() if k.startswith(("e-", "g-")) and "lr1" not in k)
+
+
+def test_an_arm_is_read_at_a_named_rung():
+    with pytest.raises(ValueError, match="named rung"):
+        lab.scores_of("e-m1:mk")
