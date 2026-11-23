@@ -49,7 +49,6 @@ from casmi.generate.switch import (
     fingerprint,
     from_smiles,
     skeleton_hash,
-    skeleton_hashes,
     to_smiles,
     wl_hash,
 )
@@ -119,23 +118,20 @@ def search(task: tuple) -> dict:
     for d in range(1, depth + 1):
         parts = []
         for s, g in enumerate(beam):
-            rows, hashes, sims = expand(g.element, g.hs, g.bonds, targets if guide != "random" else targets[:0])
-            parts.append((s, rows, hashes, sims))
+            rows, hashes, sims, skels = expand(g.element, g.hs, g.bonds, targets if guide != "random" else targets[:0])
+            parts.append((s, rows, hashes, sims, skels))
         src = np.concatenate([np.full(len(p[1]), p[0]) for p in parts])
         rows = np.concatenate([p[1] for p in parts])
         hashes = np.concatenate([p[2] for p in parts])
         sims = np.concatenate([p[3] for p in parts])
+        skel = np.concatenate([p[4] for p in parts])
         _, first = np.unique(hashes, return_index=True)  # one route per product
         first = first[~np.isin(hashes[first], seen, assume_unique=True)]  # and only products never seen before
-        src, rows, hashes, sims = src[first], rows[first], hashes[first], sims[first]
+        src, rows, hashes, sims, skel = src[first], rows[first], hashes[first], sims[first], skel[first]
         if len(rows) == 0:
             break
         seen = np.concatenate([seen, hashes])  # new products are distinct and unseen: the same set as union1d, without its hash-unique pass (14% of a query)
         scores.append(sims)
-        skel = np.empty(len(rows), np.uint64)
-        for s in np.unique(src):
-            g, at = beam[s], np.flatnonzero(src == s)
-            skel[at] = skeleton_hashes(g.element, g.hs, g.bonds, rows[at])
         for i in np.flatnonzero(skel == ts):  # every drawing of the truth, at every depth: each product once
             g = beam[src[i]]
             _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
