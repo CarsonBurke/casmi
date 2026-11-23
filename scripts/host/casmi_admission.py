@@ -27,6 +27,51 @@ from pathlib import Path
 STARVE_S = 20 * 60
 USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
 
+# The host's worker rule (the lead's brief of 2026-11-23, after an omni.serve of 6 workers and an 8-process pool
+# thrashed the host together): a job runs 4 workers or fewer, and more only with the lead's explicit OK, on a quiet
+# host. cpujob (--threads) and snap_submit (--cpus) refuse more without `--lead-approved REASON`, which reaches the
+# job as APPROVAL. Inside the job `clamp_cpus` holds it there whatever mlq granted: a direct `mlq submit --cpus 8`, or
+# the grant mlq doubles for a command that waited for its CPUs.
+MAX_WORKERS = 4
+APPROVAL = "CASMI_LEAD_APPROVED"
+# mlq sizes these to the grant (mlqueue resources.rs THREAD_POOL_VARS); a narrowed job sizes them to its CPUs.
+POOL_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
+             "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS", "NUMBA_NUM_THREADS",
+             "RAYON_NUM_THREADS", "POLARS_MAX_THREADS", "TORCHINDUCTOR_COMPILE_THREADS", "TF_NUM_INTRAOP_THREADS",
+             "GOMAXPROCS", "PYTHON_CPU_COUNT")
+
+
+def over_limit(flag: str, n: float, approved: str | None) -> str | None:
+    """Why `flag n` is refused (more than MAX_WORKERS without the lead's approval), else None."""
+    if n <= MAX_WORKERS or approved:
+        return None
+    return (f"{flag} {n:g} is more than {MAX_WORKERS}, the host's worker limit: run {MAX_WORKERS} or fewer (the "
+            f"declared memory covers all workers together), or pass --lead-approved REASON with the lead's explicit "
+            f"OK, given for a quiet host")
+
+
+def clamp_cpus(environ: dict[str, str], getaffinity=os.sched_getaffinity,
+               setaffinity=os.sched_setaffinity) -> str | None:
+    """Without the lead's approval (APPROVAL in `environ`), narrow this process's CPUs, which everything it execs
+    inherits, to MAX_WORKERS, and MLQ_CPUS and the pool sizes in `environ` with them. Returns what it narrowed
+    ("8 CPUs, grant 8"), else None."""
+    if environ.get(APPROVAL):
+        return None
+    cpus = sorted(getaffinity(0))
+    before = f"{len(cpus)} CPUs, grant {environ.get('MLQ_CPUS', 'none')}"
+    narrowed = len(cpus) > MAX_WORKERS
+    if narrowed:
+        setaffinity(0, cpus[:MAX_WORKERS])
+    try:
+        if float(environ["MLQ_CPUS"]) > MAX_WORKERS:
+            environ["MLQ_CPUS"], narrowed = str(MAX_WORKERS), True
+    except (KeyError, ValueError):
+        pass
+    for v in POOL_VARS:
+        if environ.get(v, "").isdigit() and int(environ[v]) > MAX_WORKERS:
+            environ[v], narrowed = str(MAX_WORKERS), True
+    return before if narrowed else None
+
 
 def runtime_dir() -> Path:
     return Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))

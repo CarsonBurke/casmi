@@ -82,9 +82,7 @@ def test_at_zero_offsets_the_density_floor_is_rung_2s():
         Acquisition(ADDUCTS, floor="peaks")
 
 
-def test_load_kinetics_leaves_the_offsets_fresh_and_loads_the_rest(tmp_path):
-    from test_omni_train import _kin_checkpoint
-
+def test_load_kinetics_leaves_the_offsets_fresh_and_loads_the_rest(tmp_path, kin_checkpoint):
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniModel
     from casmi.omni.train import load_kinetics
@@ -92,7 +90,7 @@ def test_load_kinetics_leaves_the_offsets_fresh_and_loads_the_rest(tmp_path):
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=2, noise_gate="peak", noise_dim=16,
                         library=False)
     path = tmp_path / "ema_7.pt"
-    src = _kin_checkpoint(path, cfg, ADDUCTS)
+    src = kin_checkpoint(path, cfg, ADDUCTS)
     torch.manual_seed(0)
     net = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=ADDUCTS, prior="none", query=True, floor="density"))
     rec = load_kinetics(net, path)

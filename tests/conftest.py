@@ -278,6 +278,36 @@ def _private_caches(request):
 
 
 @pytest.fixture
+def kin_checkpoint():
+    """`kin_checkpoint(path, cfg, adducts, seed=1)` writes a rung 2 kinetics checkpoint (test_omni_train's and
+    test_omni_density_floor's)."""
+    return _kin_checkpoint
+
+
+def _kin_checkpoint(path, cfg, adducts, seed=1):
+    """A rung 2 kinetics checkpoint as `ktrain` writes it (`KNet`'s forward model under `f.`, its library weights
+    with it), from a Q-off kinetics omni model's S and E (perturbed: zero-initialised outputs would hide a miss)."""
+    import dataclasses
+
+    import torch
+
+    from casmi.omni.model import OmniConfig, OmniModel
+
+    torch.manual_seed(seed)
+    src = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none"))
+    for p in src.parameters():
+        p.data.add_(0.02 * torch.randn_like(p))
+    f = {f"f.{k}": t for k, t in src.structure.encoder.state_dict().items()}
+    f |= {f"f.kinetics.{k}": t for k, t in src.structure.rows.state_dict().items()}
+    f |= {f"f.{k}": t for k, t in src.emission.state_dict().items()}
+    lib = {"f.cond.lib.weight": torch.randn(3, cfg.d_model), "f.acquisition.r_lib": torch.randn(3),
+           "f.acquisition.log_t_lib": torch.randn(3)}
+    torch.save({"model": f | lib, "weights": "ema", "step": 7, "config": {},
+                "model_config": dataclasses.asdict(cfg) | {"library": True, "head": "kinetics", "adducts": adducts}}, path)
+    return src
+
+
+@pytest.fixture
 def deterministic():
     """Deterministic kernels (no atomics in reductions), so identical computations agree bitwise."""
     import torch
