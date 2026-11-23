@@ -273,46 +273,71 @@ def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: i
                workers)
 
 
-def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
-    """The table (`table.parquet`: the rows `t` (with their SMILES), their store `row` and whether they are scored,
-    `ok`), the queries' spectra (`queries.parquet`: `q`), the rows' records packed (`packed/`, `kpack.pack_store`:
-    each distinct SMILES once) and the spectra packed from their store `spectra` (`spectra/`, fwd-v2's peak cut and
-    intensity power (`fwd_cfg`), as ksel packs S1's; build.json records the store, whose raw peak counts the reads
-    take, and each of `inputs`' digests)."""
-    from casmi.e2s.kgroups import records
-    from casmi.e2s.kpack import pack_store
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.receipt import file_digest
+@dataclass
+class Prepared:
+    """A table ready to read (`prepare`): its rows `t` (no SMILES; their packed `row` and whether they are scored,
+    `ok`), its queries `q`, each packed row's record as row `rows` of the molecule cache `mols` (each distinct SMILES
+    once), the spectra packed from their store, and what `pack` records of it."""
 
-    t0 = time.monotonic()
-    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
-    out.mkdir(parents=True, exist_ok=True)
+    t: pl.DataFrame
+    q: pl.DataFrame
+    mols: object
+    rows: np.ndarray
+    spectra: PackedSpectra
+    summary: dict
+
+
+def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8, log=print) -> Prepared:
+    """`t`'s rows (with their SMILES) and `q`'s queries made ready to read, with nothing written: each distinct
+    SMILES's record located in the shared molecule cache (`kgroups.records`, featurised into it where absent) and
+    the queries' spectra packed from their store `spectra` (fwd-v2's peak cut and intensity power, `fwd_cfg`)."""
+    from casmi.e2s.kgroups import records
+    from casmi.molstore import MolStore, mol_cache
+
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
     smiles = t["smiles"].unique(maintain_order=True)
     order = smiles.to_frame().with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
     located = order.join(records(smiles, workers, log), on="smiles", how="left", maintain_order="left")
     mols = MolStore(mol_cache())  # opened after `records`, so its view covers what they appended
-    pack_store([(mols, int(i)) for i in located["idx"].to_numpy()], out / "packed")
-    log("packed")
-    has_record = np.load(out / "packed/status.npy") != UNSCORED
+    rows = located["idx"].to_numpy().astype(np.int64)
+    has_record = np.asarray(mols.status)[rows] != UNSCORED
     t = t.join(order, on="smiles", how="left", maintain_order="left").drop("smiles")
     n_spectra = t.select("qid").join(q.select("qid", n=pl.col("spectra").list.len()), on="qid", how="left",
                                      maintain_order="left")["n"].fill_null(0).to_numpy()
     scored = has_record[t["row"].to_numpy()] & (n_spectra > 0)
     t = t.with_columns(ok=pl.Series(scored))
-    t.write_parquet(out / "table.parquet")
-    q.write_parquet(out / "queries.parquet")
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in q["spectra"].to_list()]))
-    PackedSpectra.build(spectra, ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power).save(out / "spectra")
+    packed = PackedSpectra.build(spectra, ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power)
     summary = {"rows": t.height, "queries": t["qid"].n_unique(),
                "truths": int(t["is_true"].sum()) if "is_true" in t.columns else None,  # a table without truths
                "scored_rows": int(t["ok"].sum()), "records": len(smiles), "records_missing": int((~has_record).sum()),
                "queries_without_spectra": q.filter(pl.col("spectra").list.len() == 0)["qid"].to_list(),
                "spectra": len(ids), "spectra_per_query": float(q["spectra"].list.len().mean()),
-               "instances": int(n_spectra[scored].sum()),
-               "store": str(spectra.path), "inputs": {k: file_digest(p) for k, p in inputs.items()},
-               "seconds": time.monotonic() - t0}
+               "instances": int(n_spectra[scored].sum()), "store": str(spectra.path)}
+    return Prepared(t, q, mols, rows, packed, summary)
+
+
+def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
+    """The table (`table.parquet`: the rows `t` (with their SMILES), their store `row` and whether they are scored,
+    `ok`), the queries' spectra (`queries.parquet`: `q`), the rows' records packed (`packed/`, `kpack.pack_store`:
+    each distinct SMILES once) and the spectra packed from their store `spectra` (`spectra/`, fwd-v2's peak cut and
+    intensity power (`fwd_cfg`), as ksel packs S1's; build.json records the store, whose raw peak counts the reads
+    take, and each of `inputs`' digests): `prepare`'s table, written. A read that needs no copy of the records
+    reads `prepare`'s straight from the cache (`kpack.GatheredStore`, `casmi.omni.serve`)."""
+    from casmi.e2s.kpack import pack_store
+    from casmi.receipt import file_digest
+
+    t0 = time.monotonic()
+    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
+    out.mkdir(parents=True, exist_ok=True)
+    p = prepare(t, q, spectra, fwd_cfg, workers, log)
+    pack_store([(p.mols, int(i)) for i in p.rows], out / "packed")
+    log("packed")
+    p.t.write_parquet(out / "table.parquet")
+    p.q.write_parquet(out / "queries.parquet")
+    p.spectra.save(out / "spectra")
+    summary = p.summary | {"inputs": {k: file_digest(f) for k, f in inputs.items()}, "seconds": time.monotonic() - t0}
     (out / "build.json").write_text(json.dumps(summary, indent=1) + "\n")
     log(json.dumps(summary))
 

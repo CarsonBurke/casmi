@@ -320,6 +320,38 @@ def test_count_batch_matches_the_ragged_batch(packed):
         assert cs.layout()[1] < rs.layout()[1] / 2
 
 
+def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: F811
+    """`GatheredStore`: a table's records read from the molecule cache a batch at a time (`gather_into`) collate the
+    ragged batch and the count batch byte for byte as `pack_store`'s copy of the same refs does, and price the same
+    costs: its offsets and status are the packed store's."""
+    source, spectra = setup
+    store, _ = packed
+    gathered = kpack.GatheredStore(source, np.array(ORDER))
+    for g in (*(g for g in kpack.GROUPS if g is not None), kpack.CODE_GROUP):
+        np.testing.assert_array_equal(getattr(gathered, g), getattr(store, g), err_msg=g)
+    np.testing.assert_array_equal(gathered.status, store.status)
+    ps = PackedSpectra.build(spectra, max_peaks=64, power=0.5)
+    for items in batches(packed):
+        _, rs, *_ = collate_both(packed, items)
+        items = sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1] - store.atom_off[it[0]]))
+        i_mol, i_spec = instances(items)
+        # Into zeroed buffers, as `BatchRing`'s slots are: past their counts the columns are left as they were.
+        zeros = lambda c: np.zeros(c.nbytes, np.uint8)  # noqa: E731
+        want = RaggedCollator(store, ps, rs)
+        got = RaggedCollator(gathered, ps, rs)
+        assert got(i_mol, i_spec, zeros(got))["buf"].numpy().tobytes() == \
+            want(i_mol, i_spec, zeros(want))["buf"].numpy().tobytes()
+        cs = CountShape(rs)
+        want = CountCollator(store, ps, cs)
+        want = want(i_mol, i_spec, zeros(want))["buf"].numpy().tobytes()
+        counted = CountCollator(gathered, ps, cs)
+        for _ in range(2):  # the second batch into the same scratch room
+            assert counted(i_mol, i_spec, zeros(counted))["buf"].numpy().tobytes() == want
+        a, b = Costs.of(store, ps, i_mol, i_spec), Costs.of(gathered, ps, i_mol, i_spec)
+        for k in ("mol", "spec", "inst"):
+            np.testing.assert_array_equal(getattr(a, k), getattr(b, k))
+
+
 def test_peak_edges_is_exact_inside_the_search_widening(packed):
     """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
     above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""

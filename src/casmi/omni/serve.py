@@ -1,7 +1,8 @@
 """omni's serve call: a candidate table scored by one omni checkpoint, packed and read in one process, every input
 an argument (nothing read relative to the working directory). The molecule records are the shared molecule
-cache's, featurised into it where absent (`kgroups.records`, as `evaluate.pack` takes them), and stay there for a
-later stage to find; their pack in `--work` is deleted once read, leaving the read's scores.
+cache's, featurised into it where absent (`kgroups.records`, as `evaluate.prepare` takes them), and stay there for a
+later stage to find; each read batch gathers its records from the cache itself (`kpack.GatheredStore`), so no
+copy of them is written.
 
     python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
         --work DIR --out C.parquet [--precision fp16] [--workers 4] [--shapes FAMILY.json]
@@ -28,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -106,6 +106,8 @@ class OmniServer:
             ev.require_fp32_matmul(self.device)
         otrain._Bypasses.installed()  # before any compile
         self.cfg, net, self.record = ev.network(ckpt, None)
+        if self.cfg.emission != "kinetics":
+            raise ValueError("a table's edges are counted under the kinetics emission's rows")
         self.cfg = replace(self.cfg, workers=workers)
         self.net = net.to(self.device)
         self.family = oshapes.load(self.cfg, shapes)
@@ -115,9 +117,11 @@ class OmniServer:
         self.calls = 0
 
     def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path) -> pl.DataFrame:
-        """`table`'s rows' channels (module docstring; T and Q as frames), in its order; `work` holds the call's pack,
-        whose records are deleted once read. `self.last`: the call's seconds by stage and what it compiled."""
-        from casmi.e2s.ktrain import keys_of
+        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. The records are read straight
+        from the molecule cache a batch at a time (`kpack.GatheredStore`), never copied; `work` holds the call's
+        edge count alone, deleted once read. `self.last`: the call's seconds by stage and what it compiled."""
+        from casmi.e2s.kpack import GatheredStore
+        from casmi.e2s.ktrain import count_universe, keys_of
         from casmi.omni import data as odata
         from casmi.omni import shapes as oshapes
         from casmi.omni import train as otrain
@@ -133,54 +137,59 @@ class OmniServer:
         t, q = checked(table, queries, self.spectra)
         self.last = None  # set when the call returns
         work.mkdir(parents=True, exist_ok=True)
-        compiled, layout, waited = {}, None, 0.0
+        layout, waited = None, 0.0
         c0 = otrain.compile_record()
-        try:
-            ev.pack(work, t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), {}, self.workers)
-            lap("pack")
-            got = ev.load_table(work)
-            if isinstance(got, pl.DataFrame):  # no cell to read: every row unscored
-                channels = ev.channels(got, np.zeros(0, np.int64), ev.nothing_read())
+        p = ev.prepare(t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), self.workers, self.log)
+        lap("prepare")
+        cells = ev.read_cells(p.t, p.q)
+        if not len(cells.cell):  # no cell to read: every row unscored
+            channels = ev.channels(p.t, np.zeros(0, np.int64), ev.nothing_read())
+        else:
+            store = GatheredStore(p.mols, p.rows)
+            raw = odata.store_peak_counts(p.spectra, self.spectra.path)
+            rs = odata.QueryReadSet(str(work), store, p.spectra, cells, self.cfg.cands)
+            keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
+            held = [self.family]
+
+            def fit(costs):
+                held[0], shape = oshapes.fit_count(held[0], costs, self.cfg)
+                return shape
+
+            edges = work / "edges.npz"
+            counted = count_universe(store, p.spectra, keys, replace(self.cfg, count_hits=ev.COUNT_HITS), edges,
+                                     self.log, otrain.isotope_counter(self.device, self.net.cfg.adducts), fit)
+            lap("count")
+            sets = {"table": (rs, edges, raw)}
+            if self.reader is None:
+                self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, held[0])
             else:
-                tab, cells, _, store, spectra, raw, _ = got
-                rs = odata.QueryReadSet(str(work), store, spectra, cells, self.cfg.cands)
-                held = [self.family]
-                counted = ev.count(work, self.cfg, self.net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)),
-                                   self.log, None, held)
-                lap("count")
-                sets = {"table": (rs, work / "edges.npz", raw)}
-                if self.reader is None:
-                    self.reader = ev.TableReader(self.cfg, counted["widest"], self.device, sets, held[0])
-                else:
-                    self.reader.retable(sets, counted["widest"], held[0])
-                self.family = self.reader.family
-                if self.family != self.saved:
-                    self.saved = self.family = oshapes.save(self.family, self.shapes_file)
-                lap("layout")
-                self.reader.graphs(self.net, lambda: self.pool, self.amp)
-                otrain.prewarm(self.reader.warm_inputs())
-                lap("graphs")
-                r = self.reader("table")
-                if r["over"]:
-                    raise AssertionError("a read batch overflowed")
-                channels = ev.channels(tab, rs.i_cell, r)
-                lap("read")
-                layout, waited = self.reader.layout, r["loader_wait_s"]
-            compiled = otrain.compile_record(c0)  # the count's and the graphs'
-        finally:
-            shutil.rmtree(work / "packed", ignore_errors=True)  # a copy of the cache's records, as large as the table
+                self.reader.retable(sets, counted["widest"], held[0])
+            self.family = self.reader.family
+            if self.family != self.saved:
+                self.saved = self.family = oshapes.save(self.family, self.shapes_file)
+            lap("layout")
+            self.reader.graphs(self.net, lambda: self.pool, self.amp)
+            otrain.prewarm(self.reader.warm_inputs())
+            lap("graphs")
+            r = self.reader("table")
+            if r["over"]:
+                raise AssertionError("a read batch overflowed")
+            channels = ev.channels(p.t, rs.i_cell, r)
+            lap("read")
+            layout, waited = self.reader.layout, r["loader_wait_s"]
+            edges.unlink()
         if not channels.select(ev.KEYS).equals(t.select(ev.KEYS)):
             raise AssertionError("the channels' rows are not the table's, in its order")
         self.calls += 1
-        self.last = {"seconds": seconds, "compile": compiled, "rows": t.height,
+        self.last = {"seconds": seconds, "compile": otrain.compile_record(c0), "rows": t.height,
                      "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited}
         return channels
 
 
 def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
           workers: int, shapes: Path | None = None) -> dict:
-    """`out`: `table`'s rows' channels under `ckpt` (module docstring), by one `OmniServer` call; `work` holds the
-    pack and the read. Every input is checked before the network is built or anything packed."""
+    """`out`: `table`'s rows' channels under `ckpt` (module docstring), by one `OmniServer` call; `work` holds its
+    edge count. Every input is checked before the network is built or anything packed."""
     from casmi.spectra import SpectrumStore
 
     t0 = time.monotonic()
@@ -203,7 +212,7 @@ def main() -> None:
     ap.add_argument("--queries", type=Path, required=True, help="qid, spectra (rows of --spectra)")
     ap.add_argument("--spectra", type=Path, required=True, dest="store", help="the queries' SpectrumStore directory")
     ap.add_argument("--ckpt", type=Path, required=True, help="an omni run's ema_<step>.pt")
-    ap.add_argument("--work", type=Path, required=True, help="a directory for the pack and the read")
+    ap.add_argument("--work", type=Path, required=True, help="a directory for the call's edge count")
     ap.add_argument("--out", type=Path, required=True, help="the channels parquet")
     ap.add_argument("--precision", choices=tuple(ev.PRECISIONS), default="fp16")
     ap.add_argument("--workers", type=int, default=4, help="processes featurising the records")
