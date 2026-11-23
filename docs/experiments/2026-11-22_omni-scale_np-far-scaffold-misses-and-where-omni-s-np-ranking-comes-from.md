@@ -122,3 +122,63 @@ weights 1 / .5 / .25, [M+H]+ and [M−H]− spectra only. It is applied to the t
   - Rank 3's forward-basis change has about a tenth of a miss's intensity to work with.
 - Not measured here: what R reads that separates NP truths when it does (hits), and whether that is chemistry or
   the acquisition channel. That is the open question for omni on NP.
+
+## 2026-11-22 · lead follow-up (a) and (b): is ll's flatness preprocessing, and are the small misses positional isomers?
+Registered in prediction.md before the read; script `npmiss/ab.py`. ll's discrimination is the within-query SD of ll
+over DB candidates (rival-free); floor is the median over spectra of min peak / base peak in the pack.
+
+**Before the read.** W1 np's spectra are Enveda timsTOF served as timstof, not public library spectra, so public
+preprocessing cannot be the cause of W1 np's flat ll. (a) can test only np500's public population.
+
+### (a) sparsity, floor, library
+| population | n | SD(ll) | SD(r_cell) | peaks | floor | ρ(SD(ll), peaks) | ρ(SD(ll), floor) |
+|---|---|---|---|---|---|---|---|
+| np500 public NP | 425 | .63 | .72 | 70 | .10 | −.30 [−.38, −.22] | −.13 [−.20, −.05] |
+| np500 timsTOF (e180-held) | 70 | 1.90 | .57 | 128 | .023 | +.14 [−.08, +.35] | −.26 [−.46, −.05] |
+| W1 np (timsTOF) | 248 | .57 | 1.26 | 108 | .043 | −.05 [−.15, +.06] | −.14 [−.24, −.03] |
+| W1 e180 (timsTOF) | 628 | 1.94 | 1.60 | 128 | .021 | +.15 [+.08, +.21] | −.30 [−.36, −.24] |
+
+- **Peak count:** predicted +.30 on public, read −.30. Sparse public spectra (peak tercile median 12) have the
+  larger SD(ll), .92 against .40 at 128 peaks. Falsified in sign. W1 np's ρ is −.05 against +.25 predicted:
+  falsified. Sparsity does not make ll flat.
+- **Floor:** public floors are uniformly high (.10, against .02–.04 on timsTOF), and nearly every public query is
+  above .02, so the registered high-vs-low floor ratio cannot be read on public. Across populations the floor
+  correlates weakly and negatively with SD(ll).
+- **Matched cells (W1, peak count × floor):** e180 SD(ll) is 1.2–2.6 and np's is .46–.68 in every cell with n ≥ 8
+  on both sides; for example 110–160 peaks at floor .015–.03, e180 2.06 (n 170) against np .68 (n 32). At the same
+  spectrum sparsity and floor, ll is flat on NP molecules and discriminating on e180's. The flatness follows the
+  molecule population, not the spectrum's processing.
+- **Library** (public; SD(ll) and its ratio to the public median, then the ratio at matched peak tercile):
+  - gnps (141): .51, .81×, .90× matched
+  - mona (119): .59, .93×, 1.12× matched
+  - riken (100): .78, 1.23×, .92× matched
+  - spectraverse (39): .46, .72×, .84× matched
+  - massbank (26): 1.68, 2.66×, 2.08× matched
+  - No library is below .5× (rule not met); the band held for all but massbank, which is above it (more
+    discriminating). No preprocessing or calibration fault in any source.
+- **Candidate pool size** does not explain it: ρ(SD(ll), n_c) is about 0 in every population.
+- **Not separable here:** whether ll is flat on NP because it cannot discriminate NP chemistry, or because NP DB pools
+  hold candidates that really are spectrally alike. Both are chemistry, not preprocessing.
+
+### (b) heavy ≤ 22, np500 public far (n = 37; 30 misses, the 81% bin)
+| set | n | same formula | same formula + Murcko framework | same generic framework | rival Tanimoto | ≤ 3-cut explained, truth / rival |
+|---|---|---|---|---|---|---|
+| misses | 30 | 1.00 | .00 | .07 | .15 | .30 / .32 |
+| hits | 7 | 1.00 | .00 | .14 | .20 | .32 / .31 |
+
+- Same formula: 1.00 on both, against .80 and .75 predicted (the pools are formula-matched at this size).
+- Positional isomers: .00, against .35 [.20, .50] predicted, falsified. The rivals are skeletally different isomers
+  (Tanimoto .15, frameworks differ in 93%). By the registered rule (≤ .25) the bin is not intensity- or
+  ratio-limited between near-identical fragment sets.
+- Yet the truth's and the rival's ≤ 3-cut fragments explain the same share (.30 against .32). At this size, at
+  10 ppm, two unrelated same-formula skeletons cover the same peaks: a small molecule's ≤ 3-cut subformula lattice
+  is dense enough that the explained-share test can't separate skeletons.
+- Channels on these misses: d_ll −.07 (flat) and d_r_cell −2.25, so R confidently prefers the rival. These are R
+  errors on skeletal isomers from pools of about 2,000 candidates, not physics errors.
+
+### Reading (append)
+- ll's flatness on NP is the molecules', not the spectra's. It holds on Enveda timsTOF and on public spectra, at
+  matched sparsity and floor, and in every library.
+- The small-molecule misses are skeletal same-formula isomers that R ranks wrongly with confidence. Separating them
+  needs a physics term that resolves skeletons, through intensities or rearrangements, or an R that doesn't hold a
+  strong wrong prior. The open question from step 2 stands: what does R read on NP?
