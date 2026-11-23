@@ -11,8 +11,9 @@ and a 3G pytest cpujob (23753) held every start on the host while 19 GB was free
 
 A job is thrashing at its cap when, for SUSTAIN_S in a row, its scope (`mlqueue.slice/mlq-<job>-<attempt>-*.scope`,
 or gpuscope's `mlq-jobs.slice/casmi-gpu-<job>-*.scope`):
-- holds memory.current at AT_CAP of its memory.max (its declaration, which mlqd never lowers; the elastic
-  memory.high mlqd lowers is the queue's shortage, not the job's own limit, and never counts here),
+- holds memory.current at AT_CAP of its memory.max or more (its declaration, which mlqd never lowers; reclaim holds
+  a job at its cap just under the memory.high mlqd sets at 0.95 of it. A job held far lower, at the elastic
+  memory.high mlqd lowers for the queue's shortage, is not at its own limit and never counts here),
 - with anon (memory.stat anon + shmem) at least ANON_SHARE of memory.max: a job streaming a memory-mapped store at
   its cap is churning page cache, which mlqd already reads as its own churn, not a stall,
 - and memory.pressure `full` avg10 at least FULL_PCT.
@@ -43,7 +44,7 @@ _TREE = str(Path(__file__).resolve().parents[2])
 REPO = _TREE.split("/.worktrees/")[0]  # mlq names the main checkout as a worktree's or a snapshot's repository
 POLL_S = 5.0
 SUSTAIN_S = 60.0  # PSI avg10 is a 10 s average: six readings in a row above FULL_PCT is no transient
-AT_CAP = 0.95
+AT_CAP = 0.90  # of memory.max: mlqd's own memory.high sits at 0.95 of it, and reclaim holds current just under that
 ANON_SHARE = 0.80
 FULL_PCT = 50.0
 NEXT_CAP = 1.5
@@ -89,19 +90,21 @@ def readings(root: Path = USER_CGROUP) -> list[Reading]:
     return out
 
 
-def ours(job: int, db: Path = DB, repo: str = REPO) -> bool:
-    """Whether mlq's record of `job` names this repository as its context (never another project's job)."""
+def ours(job: int, db: Path = DB, repo: str = REPO) -> bool | None:
+    """Whether mlq's record of `job` names this repository as its context (never another project's job); None when
+    the database could not be read, to ask again on the next pass."""
     try:
         with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as c:
             row = c.execute("select context from jobs where id = ?", (job,)).fetchone()
     except sqlite3.Error:
-        return False
+        return None
     if row is None:
         return False
     try:
-        return (json.loads(row[0] or "{}").get("repository") or "") == repo
+        context = json.loads(row[0] or "null")  # older jobs hold the JSON text 'null'
     except json.JSONDecodeError:
         return False
+    return isinstance(context, dict) and context.get("repository") == repo
 
 
 class Watch:
@@ -125,21 +128,29 @@ class Watch:
         return out
 
 
-def act(r: Reading, cancel: bool) -> None:
+def act(r: Reading, cancel: bool) -> bool:
+    """Cancel (or, without `cancel`, report) the job; whether that is done with, i.e. not to be tried again."""
     gib = 2 ** 30
     rec = {"t": round(time.time()), "job": r.job, "unit": r.unit, "cap_gib": round(r.max / gib, 2),
            "anon_gib": round(r.anon / gib, 2), "full_avg10": r.full, "next_cap_gib": round(NEXT_CAP * r.max / gib, 1),
            "action": "cancel" if cancel else "report"}
+    ok = True
     if cancel:
-        p = subprocess.run(["mlq", "cancel", str(r.job)], capture_output=True, text=True)
-        rec["cancel_exit"] = p.returncode
+        try:
+            p = subprocess.run(["mlq", "cancel", str(r.job)], capture_output=True, text=True, timeout=60)
+            rec["cancel_exit"], ok = p.returncode, p.returncode == 0
+            if not ok:
+                rec["cancel_error"] = (p.stderr or p.stdout).strip()[-300:]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rec["cancel_error"], ok = repr(e), False
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
         f.write(json.dumps(rec) + "\n")
     print(f"capwatch: job {r.job} thrashed at its {rec['cap_gib']} GiB cap for {SUSTAIN_S:.0f} s (anon "
           f"{rec['anon_gib']} GiB, memory full {r.full:.0f}%), holding every mlq start; "
-          f"{'cancelled' if cancel else 'would cancel'}. Make it leaner, or declare about {rec['next_cap_gib']} GiB.",
-          flush=True)
+          f"{('cancelled' if ok else 'cancel failed, will retry') if cancel else 'would cancel'}. Make it leaner, or "
+          f"declare about {rec['next_cap_gib']} GiB.", flush=True)
+    return ok
 
 
 def main() -> int:
@@ -149,9 +160,9 @@ def main() -> int:
     watch = Watch()
     while True:
         for r in watch.due(time.monotonic(), readings()):
-            watch.done.add(r.unit)
-            if ours(r.job):
-                act(r, a.act)
+            mine = ours(r.job)
+            if mine is False or (mine and act(r, a.act)):
+                watch.done.add(r.unit)
         time.sleep(POLL_S)
 
 

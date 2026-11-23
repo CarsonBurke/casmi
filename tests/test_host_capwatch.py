@@ -26,7 +26,8 @@ def _scope(root: Path, slice_: str, name: str, *, current, cap, anon, file=0, fu
 
 
 def test_only_anon_at_its_own_cap_under_full_pressure_thrashes(tmp_path):
-    _scope(tmp_path, "mlqueue.slice", "mlq-1-10-aa.scope", current=int(2.95 * G), cap=3 * G, anon=int(2.8 * G), full=65)
+    _scope(tmp_path, "mlqueue.slice", "mlq-1-10-aa.scope", current=int(2.84 * G), cap=3 * G, anon=int(2.8 * G), full=65,
+           high=int(2.85 * G))  # reclaim holds it just under the memory.high mlqd sets at 0.95 of its cap
     _scope(tmp_path, "mlqueue.slice", "mlq-2-11-bb.scope", current=int(1.24 * G), cap=3 * G, anon=int(1.2 * G),
            full=65, high=int(1.28 * G))  # throttled at mlqd's lowered memory.high: the queue's shortage
     _scope(tmp_path, "mlqueue.slice", "mlq-3-12-cc.scope", current=int(5.9 * G), cap=6 * G, anon=1 * G,
@@ -58,5 +59,21 @@ def test_only_this_repositorys_jobs(tmp_path):
         c.execute("insert into jobs values (1, ?, '/x')", (json.dumps({"repository": "/repo/casmi"}),))
         c.execute("insert into jobs values (2, ?, '/y')", (json.dumps({"repository": "/repo/other"}),))
         c.execute("insert into jobs values (3, NULL, '/repo/casmi')")
+        c.execute("insert into jobs values (4, 'null', '/repo/casmi')")  # older jobs' context is the JSON text null
     assert cw.ours(1, db, "/repo/casmi")
     assert not cw.ours(2, db, "/repo/casmi") and not cw.ours(3, db, "/repo/casmi") and not cw.ours(9, db, "/repo/casmi")
+    assert cw.ours(4, db, "/repo/casmi") is False
+    assert cw.ours(1, tmp_path / "missing" / "mlq.db", "/repo/casmi") is None  # unreadable: ask again
+
+
+def test_a_failed_cancel_is_retried_and_logged(tmp_path, monkeypatch):
+    monkeypatch.setattr(cw, "LOG", tmp_path / "capwatch.jsonl")
+    r = cw.Reading(job=7, unit="u", current=3 * G, max=3 * G, anon=3 * G, full=90)
+
+    def run(cmd, **kw):
+        raise FileNotFoundError("mlq")
+
+    monkeypatch.setattr(cw.subprocess, "run", run)
+    assert cw.act(r, cancel=True) is False
+    assert "FileNotFoundError" in json.loads((tmp_path / "capwatch.jsonl").read_text())["cancel_error"]
+    assert cw.act(r, cancel=False) is True  # report only: done
