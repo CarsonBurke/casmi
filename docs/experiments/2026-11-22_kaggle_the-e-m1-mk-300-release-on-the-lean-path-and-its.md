@@ -861,3 +861,33 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - 23616, after 23615: big, 3x.
     - Bottleneck: CPU featurisation at 4 pinned CPUs, about 10 h [7, 14]. The pinning makes peak RAM Kaggle's.
     - Peak anon 14 GiB [10, 22]; P(over 29 GiB) = .1.
+
+### 2026-11-24 · the fixed writer passes the risky cut (23613); the patch moved to the process-wide sum (5adaff67); big replaced by two shorter runs
+
+- **23613** ran safe v7 with the per-class-sum patch on the 24-molecule risky cut, as a strict commit run. It
+  **passed**:
+  - 24/24 answered; reached prior, stage1, guided and stage2; `fell_back` empty; exit 0.
+  - 1,448 s; anon peak 8.9 GiB.
+  - The unchanged v7 died here (23557) on the A′ read's ninth specialisation. This was predicted at p = .85.
+  - Reader reuse shows: the reused passes read in 0.44 s (writer, written structures) and 0.08 s (A′ written) of GPU,
+    against 48–63 s for each first, compiling pass.
+  - The four tracebacks in the log are the local T4 qualification, which always fails here.
+- **The patch changed** after omni-scale's red-team. A frame shared by several compiled classes (a Writer method
+  behind a graph break) collects every class's specialisations, so a per-class sum can still raise.
+  - Reproduced on the frozen tree: two classes each declaring 6, sharing a helper frame, raise at 8.
+  - The limit is now the sum of every declaration in the process. A new test covers the shared frame: unpatched and
+    per-class raise, the global sum passes.
+  - The limit only grows, so 23613's answers are the same under either sum.
+  - The writer bundle was re-derived with it (byte-checked against the patch) before any receipt.
+- **Make-fast finding:** the writer stage took 1,238 s of this run's 1,448 s for 24 queries. The reads account for
+  about 400 s (f0 211, writer prior 66, A′ rows 52, writer 54, written 27). The rest is CPU (spelling,
+  slot_fill distinct 14 s, …): it goes into the kernel profile.
+- **big (10 h) replaced**, at the lead's request, by:
+  - the writer stage alone on all 1,200 big queries, with prior-ranked top-500 shortlists from a test-only overlay
+    copy in prior mode (catalogue rows only, no generated products), measuring the crash class at 3x;
+  - a stratified 150 from big (all adducts, all 15 highest-mass molecules, the 12-spectrum max, the 1-spectrum min),
+    for a fit of peak RAM against size with the 16, 24 and 100 runs.
+  - The user asked for heavy runs to be serialised, so they run as one mlq chain: 23642 base → 23643 ood → 23644 big
+    writer-only → 23645 big150.
+  - Predictions: base passes p = .9; ood p = .75; big writer-only passes p = .85, writer peak RAM under 12 GiB;
+    big150 passes p = .8. The peak-RAM fit is linear within ±15%, extrapolating to under 16 GiB at 1,200.
