@@ -25,7 +25,7 @@ import torch
 from tqdm import tqdm
 
 from casmi.batchbuf import layout, views
-from casmi.batchring import BatchRing, primed
+from casmi.batchring import TIMELINE, BatchRing, primed
 from casmi.cuda_graph import (
     GraphedForward,
     StaticBatch,
@@ -521,7 +521,8 @@ class JointBlocks:
         the fields have). The first window is planned and its ring started now, so the workers collate while the
         caller does other work; each next window is planned on a thread while the current one is scored, and its
         ring starts once the current window's last block begins, so its first parts are ready when that block ends.
-        Closing it stops them. `waited`: the seconds its consumer waited for parts."""
+        Closing it stops them. `waited`: the seconds its consumer waited for parts; `timeline`: each part's, in
+        order (`BatchRing.timeline`), for the parts its rings reached."""
         return primed(self._uploads(max(1, workers), torch.device(device)))
 
     def _ring(self, window: int, workers: int, device: torch.device):
@@ -532,7 +533,7 @@ class JointBlocks:
         return parts, ring, ring.uploads()
 
     def _uploads(self, workers: int, device: torch.device):
-        self.waited = 0.0
+        self.waited, self.timeline = 0.0, {k: np.zeros(0) for k in TIMELINE}
         rings = [self._ring(0, workers, device)] if self.windows else []
         planner = ThreadPoolExecutor(1)
         try:
@@ -552,6 +553,7 @@ class JointBlocks:
                 finally:
                     items.close()
                     self.waited += ring.waited
+                    self.timeline = {k: np.concatenate([self.timeline[k], v]) for k, v in ring.timeline().items()}
                 if ahead is not None:
                     ahead.result()
                     rings.append(self._ring(k + 1, workers, device))

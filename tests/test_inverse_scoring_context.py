@@ -393,6 +393,36 @@ def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
     assert len(blocks.parts) == sum(len(r.sizes) for r in rings)
 
 
+def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
+    """Ring workers claim parts as they come free; here the first part is slow, so the other workers fill later parts
+    before it. Every pair and candidate scores bit for bit as one worker does: the consumer takes parts in order,
+    whoever filled them."""
+    import time
+
+    from casmi.batchring import BatchRing
+
+    cands, run = eager_scoring(monkeypatch)
+    monkeypatch.setattr(score, "cpu_grant", lambda: 3)  # three workers on any grant (they mostly sleep)
+    fill = score.JointBlocks.fill
+
+    def slow_first(self, j, buf):
+        if j == 0:
+            time.sleep(0.5)
+        fill(self, j, buf)
+
+    monkeypatch.setattr(score.JointBlocks, "fill", slow_first)
+    runs = []
+    for workers in (3, 1):
+        rings = []
+        monkeypatch.setattr(score, "BatchRing", lambda *a, made=rings, **k: made.append(BatchRing(*a, **k)) or made[-1])
+        runs.append(run(workers))
+        assert [ring.workers for ring in rings] == [workers]
+        if workers == 3:
+            first = rings[0].timeline()
+            assert (first["filled"][1:4] < first["filled"][0]).all()  # the workers filled parts out of order
+    assert_same_scores(runs[1], runs[0])
+
+
 def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
     """The kaggle overlay scores a pool's parts on one thread per GPU (`submit.py`'s split), so each thread's rings
     fork while the other thread scores. Each still scores bit for bit as it does alone."""
