@@ -2087,7 +2087,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         # The reads before the end, but whether the cull is on (a resume may turn it off, and so its reads).
         reads = ("fast_reads", "cull_reads", "cull_after")
         assert all(getattr(cfg, k) == run_cfg.get(k, default[k].default) for k in reads), \
-            f"a resumed run keeps its {reads}: a run from before `cull_reads` resumes with --cull-reads 0 and its own cull_after"
+            f"a resumed run keeps its {reads}: a run from before `cull_reads` resumes with --cull-reads 0 and its own cull_after (an omni run: --cull-epochs 0.5)"
         assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
             "a resumed run keeps its network"
     else:

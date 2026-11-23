@@ -121,3 +121,24 @@ last read is that same file) has no comparison. The killed and crashed runs have
 
 The time saved is still to be measured, on the next omni run that uses these defaults; the result will be appended
 here.
+
+## 2026-11-23: correction, culled runs' full reads (lead's red-team)
+
+`scripts/omnirow/best_epoch.py` read `reads/<step>.npz` for every read. When a run is culled, that file holds the
+step's fast read, and its full read is `<step>_full.npz`. The script now takes a read's own file: the record's
+`file`, else `<step>_full` for a full read, as `train.fit_prior_run` does. Rerun output:
+data/tmp/omnirow_20261123/best_epoch_rerun.txt.
+- omni-full2: its step-2400 fast and full reads now differ (f .7608, F .7588; before, both were the fast file's
+  .7608). Last − best earlier is unchanged: −.0076 ± .0068 (3200).
+- omni-full-control2: 2400f .7018, 2400F .7015, last − best earlier −.0151 ± .0089 (1600). It was −.0148 ± .0089.
+  At 1.70 SE below, it is still "within 1.7 SE".
+- omni-full-control (culled; not in the table above) now has a row: 0f .7061, 800f .6622, 1600f .6580, 2400f
+  .6787, 2400F .6806, so last − best earlier is +.0184 ± .0135 (800). "Earlier" now excludes the last step's own
+  fast read: a culled run reads fast and full at its last step, and its fast read is not an earlier checkpoint.
+  The step-0 warm start stays excluded, as before.
+- Every other row is unchanged. The result stands: omni selects no checkpoint. Counting omni-full-control, the last
+  read sits at or above the best earlier one in 12 of 17 runs, and within 1.7 SE below it in the other 5.
+
+Resuming a run from before `cull_reads`: pass `--cull-reads 0` and its own `cull_after`. For an "omni" preset run
+that is `--cull-epochs 0.5`, the preset's value before this branch, which is now .25. A resume that changes either
+is refused by name.

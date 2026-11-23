@@ -34,6 +34,13 @@ def run_reads(run: Path) -> tuple[dict, np.ndarray] | None:
         step, kind = r["step"], r.get("read")
         f = run / "reads" / f"{step}_fast.npz"  # the warm start's uncontrolled step-0 read
         f = f if kind == "fast" and f.exists() else run / "reads" / f"{step}.npz"
+        # The read's own file (`train.fit_prior_run`'s rule): a culled run's full read is `<step>_full`, `<step>` its
+        # fast read; runs from before the record named it hold `<step>_full` alone.
+        full = run / "reads" / f"{step}_full.npz"
+        if r.get("file"):
+            f = run / "reads" / f"{r['file']}.npz"
+        elif kind == "full" and full.exists():
+            f = full
         if not f.exists():
             continue
         s = kread.S1(index, dict(np.load(f, allow_pickle=True)))
@@ -58,7 +65,8 @@ def main() -> None:
         vals = {k: sel(per[k], e180, on) for k in keys}
         status = json.loads((run / "result.json").read_text()).get("status") if (run / "result.json").exists() else None
         cells = " ".join(f"{s}{'F' if kind == 'full' else 'f'} {vals[(s, kind)]:.4f}" for s, kind in keys)
-        last, earlier = keys[-1], [k for k in keys[:-1] if k[0] > 0]
+        last = keys[-1]
+        earlier = [k for k in keys[:-1] if 0 < k[0] < last[0]]  # earlier steps (not the last step's own fast read)
         delta = ""
         if earlier:
             best = max(earlier, key=vals.get)
