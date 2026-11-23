@@ -56,7 +56,7 @@ import multiprocessing as mp
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -108,6 +108,24 @@ class Served:
     step: int
     acquired: object  # casmi.aligned.pack.Acquired of every readable spectrum
     own: dict[int, np.ndarray]  # per query its spectra's rows of `acquired`
+    readers: dict = field(default_factory=dict, repr=False, compare=False)  # `reader`'s, by (prior, fp32)
+    pool: object = field(default=None, repr=False, compare=False)  # their CUDA graphs' one memory pool
+
+    def reader(self, prior: bool, fp32: bool = False):
+        """The writer's `ListReader` with (or without) its formula-only pass, made once and reused by every pass: a
+        reader is a compiled `Scorer` and a CUDA graph per bucket, so a new one each pass compiles and captures again
+        (70-96 s a compile on the T4) and adds its buckets to the class's recompile count. The readers' graphs share
+        one pool: they never replay at once, and each copies its outputs out before the next batch."""
+        from casmi.aligned.score import ListReader
+
+        key = (prior, fp32)
+        if key not in self.readers:
+            import torch
+
+            if self.pool is None and torch.device(self.device).type == "cuda":
+                self.pool = torch.cuda.graph_pool_handle()
+            self.readers[key] = ListReader(self.model, self.device, lambda: self.pool, prior=prior, fp32=fp32)
+        return self.readers[key]
 
     @classmethod
     def load(cls, run: Path, queries: pl.DataFrame, spectra: SpectrumStore) -> Served:
@@ -130,7 +148,7 @@ def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, sp
     import torch
 
     from casmi import usage
-    from casmi.aligned.score import Candidates, ListReader, plan, write_candidates
+    from casmi.aligned.score import Candidates, plan, write_candidates
     from casmi.inverse.annotate import formula_counts
 
     start = time.monotonic()
@@ -150,15 +168,16 @@ def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, sp
         return empty, report | {"read_rows": 0}
     qid = t["qid"].to_numpy()
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
-    reader = ListReader(served.model, served.device, prior=prior)
+    reader = served.reader(prior)
     report["precision"] = str(reader.steps[0].dtype).removeprefix("torch.")
-    tic = time.monotonic()
+    tic, batches, gpu_s = time.monotonic(), reader.batches, reader.gpu_s  # the reader's counts run across passes
     with torch.inference_mode():
         scores = reader.read(plan(served.acquired, served.model.config, store, store.rows(t["ik14"]), bounds,
                                   [served.own.get(int(q)) for q in qid[bounds[:-1]]], formula, random=False),
                              log=lambda m: print(f"writer: {m}, {time.monotonic() - start:.0f}s", flush=True))
     out = t.select(*KEYS, *(pl.Series(c, scores[name]).fill_nan(None) for c, name in columns.items()))
-    report |= {"read_rows": out.height - out["writer"].null_count(), "batches": reader.batches, "gpu_s": reader.gpu_s,
+    report |= {"read_rows": out.height - out["writer"].null_count(), "batches": reader.batches - batches,
+               "gpu_s": reader.gpu_s - gpu_s,
                "read_s": time.monotonic() - tic, "seconds": time.monotonic() - start,
                "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process()}
     return empty.select(KEYS).join(out, on=KEYS, how="left", maintain_order="left"), report
