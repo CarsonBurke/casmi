@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numba
@@ -20,10 +22,12 @@ import torch
 from rdkit import rdBase
 from torch.utils.data import DataLoader
 
+from casmi import receipt
 from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 from casmi.device import amp_dtype
-from casmi.forward.data import Collator, item_costs
+from casmi.forward.data import BatchShape, Collator, item_costs
+from casmi.forward.rag import shape_from
 from casmi.forward.score import candidate_store, load_model
 from casmi.forward.train import TrainConfig, fit_batch_shape, make_collator
 from casmi.forward.transfer import (
@@ -33,6 +37,7 @@ from casmi.forward.transfer import (
     peak_descriptors,
     peak_positions,
 )
+from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
 
 KEYS = ["qid", "ik14"]
@@ -49,6 +54,7 @@ PUBLIC = (
 # bounded noise logit (float32, aligned with dens.npy): one value per query peak, repeated for every candidate.
 NOISE = "noise.npy"
 SCHEMA_VERSION = 1
+HOST_TABLES = ("cands.parquet", "queries.parquet", "desc.npy", "w.npy", "max_peaks.txt")
 
 
 def _file_hash(path: Path) -> str:
@@ -151,15 +157,24 @@ def _spectrum_hash(spectra, ids: list[int]) -> str:
     return digest.hexdigest()
 
 
-def _bindings(ckpt, cands, qids, queries, spectra, precision):
-    mapping = [[int(q), [int(s) for s in queries[q]]] for q in qids]
+def _query_binding(qids, queries):
+    return _json_hash([[int(q), [int(s) for s in queries[q]]] for q in qids])
+
+
+def _host_binding(cands, qids, queries, spectra):
+    return {
+        "candidates": _table_hash(cands.select(*KEYS, "smiles")),
+        "query_spectra": _query_binding(qids, queries),
+        "spectra": _spectrum_hash(spectra, [s for q in qids for s in queries[q]]),
+        "sources": _source_hashes(),
+    }
+
+
+def _bindings(ckpt, host, precision):
     return {
         "schema_version": SCHEMA_VERSION,
         "checkpoint": _file_hash(ckpt),
-        "candidates": _table_hash(cands.select(*KEYS, "smiles")),
-        "query_spectra": _json_hash(mapping),
-        "spectra": _spectrum_hash(spectra, [s for q in qids for s in queries[q]]),
-        "sources": _source_hashes(),
+        **host,
         "precision": str(precision),
         "runtime": {
             "torch": str(torch.__version__),
@@ -275,6 +290,102 @@ def _query_arrays(path, cands, qids, queries, spectra, collator):
     return counts
 
 
+def host_recipe(cfg: TrainConfig) -> dict:
+    fields = ("architecture", "max_peaks", "intensity_power", "spectra_per_mol", "pair_budget",
+              "shape_quantile", "row_len", "chunk_len", "edges_per_peak")
+    return {name: getattr(cfg, name) for name in fields} | {
+        "noise_gate": cfg.model.noise_gate, "rag": vars(cfg.rag)}
+
+
+@dataclass(frozen=True)
+class PeakPlan:
+    shape: BatchShape | None
+    offsets: np.ndarray
+    acquisitions: np.ndarray
+    supported: np.ndarray
+    query_acquisitions: dict
+
+
+def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers):
+    """The scorer's exact host collation and checked physical layout, independent of checkpoint weights."""
+    store, mol_rows = records
+    if (mol_rows.shape != (len(cands),) or mol_rows.dtype.kind not in "iu"
+            or (mol_rows < 0).any() or (mol_rows >= len(store)).any()):
+        raise ValueError("forward molecule rows must address the bound candidate store in physical input order")
+    supported = store.status[mol_rows] != 2
+    lengths = np.diff(spectra.peak_off)
+    counts, offsets, acquisitions, _, units, bases, positions = acquisition_plan(
+        cands, mol_rows, supported, queries, lengths, cfg.max_peaks, cfg.spectra_per_mol,
+    )
+    shape = None
+    if units:
+        costs = item_costs(store, lengths, [(m, s) for _, m, s in units], cfg.max_peaks)
+        shape = fit_batch_shape(costs, cfg, cfg.pair_budget)
+        collator = make_collator(spectra, shape, cfg)
+    else:
+        collator = Collator(spectra, None, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
+    _query_arrays(path, cands, qids, queries, spectra, collator)
+    layout = cands.select(KEYS).with_columns(
+        pl.Series("peak_off", offsets[:-1]), pl.Series("n_peaks", counts)
+    )
+    layout.with_columns(
+        pl.when(pl.col("n_peaks") > 0).then(pl.col(c)).alias(c) for c in ("peak_off", "n_peaks")
+    ).write_parquet(path / "cands.parquet")
+    (path / "max_peaks.txt").write_text(str(cfg.max_peaks))
+    query_acquisitions = {
+        str(q): {"spectra": len(queries[q]), "nonempty_spectra": sum(len(collator.peaks(s)[0]) > 0 for s in queries[q])}
+        for q in qids
+    }
+    if not units:
+        return PeakPlan(shape, offsets, acquisitions, supported, query_acquisitions), ()
+    dataset = PackedPeaks(store, collator, units, costs, bases, positions)
+    kwargs = {"num_workers": workers, "pin_memory": False}
+    if workers:
+        kwargs["prefetch_factor"] = 1
+    loader = DataLoader(dataset, batch_size=None, **kwargs)
+    return PeakPlan(shape, offsets, acquisitions, supported, query_acquisitions), loader
+
+
+def _staged_header(root, cands, queries):
+    header = json.loads((root / "manifest.json").read_text())
+    qids = validate_inputs(cands, queries, range(header["spectrum_rows"]))
+    host = header["host"]
+    if (header["format"] != 1 or host["candidates"] != _table_hash(cands)
+            or host["query_spectra"] != _query_binding(qids, queries)
+            or host["sources"] != _source_hashes()):
+        raise ValueError("staged forward inputs do not match the roster, bags or source")
+    return header
+
+
+def _staged_inputs(root, path, header, n_candidates, cfg):
+    if header["recipe"] != host_recipe(cfg):
+        raise ValueError("staged forward inputs do not match the checkpoint packing recipe")
+    for name in (*HOST_TABLES, "plan.npz"):
+        source = root / name
+        if receipt.file_digest(source) != header["outputs"][name]:
+            raise ValueError(f"staged forward layout changed: {name}")
+        if name in HOST_TABLES:
+            shutil.copyfile(source, path / name)
+    with np.load(root / "plan.npz", allow_pickle=False) as stored:
+        shape = shape_from(header["shape"]) if header["shape"] else None
+        plan = PeakPlan(shape, stored["offsets"], stored["acquisitions"], stored["supported"],
+                        header["query_acquisitions"])
+    if (len(plan.supported) != n_candidates or len(plan.acquisitions) != n_candidates
+            or len(plan.offsets) != n_candidates + 1 or bool(header["blocks"]) != (shape is not None)):
+        raise ValueError("staged forward layout has inconsistent physical row counts")
+
+    def batches():
+        for i, expected in enumerate(header["blocks"]):
+            block = root / "blocks" / f"{i:06d}.pt"
+            stat = block.stat()
+            if (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != (
+                    expected["bytes"], expected["mtime_ns"], expected["ctime_ns"]):
+                raise ValueError(f"staged native forward block {i} changed after signing")
+            yield torch.load(block, weights_only=True, mmap=True)
+
+    return plan, batches()
+
+
 class _ScoreAndPeaks(PeakExport):
     """Explicit tensor-body admission retains main's host checks under fullgraph compilation."""
 
@@ -325,10 +436,12 @@ def forward_scores_with_peaks(
     ckpt: Path,
     cands: pl.DataFrame,
     query_spectra: dict[int, list[int]],
-    spectra: SpectrumStore,
+    spectra: SpectrumStore | None,
     workers: int,
     *,
     peaks: Path,
+    records: tuple[MolStore, np.ndarray] | None = None,
+    staged: Path | None = None,
 ) -> pl.DataFrame:
     """Return input-ordered current-main scalar scores and publish a complete W1 peak cache.
 
@@ -336,17 +449,28 @@ def forward_scores_with_peaks(
     queries retain the model's scalar scores but an empty query layout (their readout is null).
     Existing complete exports may be reused only with identical inputs/code/runtime and payloads.
     Incomplete `.partial` directories are deliberately refused, never resumed or silently replaced.
+    `records` can provide a pre-bound molecule store. `staged` instead consumes prepared native batches
+    and layouts without opening the source spectrum or molecule stores.
     """
     started = time.monotonic()
     ckpt, peaks = Path(ckpt), Path(peaks)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
         raise ValueError("workers must be a nonnegative integer")
     cands = cands.select(*KEYS, "smiles")
-    qids = validate_inputs(cands, query_spectra, spectra)
+    if staged is None:
+        if spectra is None:
+            raise ValueError("live forward collation requires a spectrum store")
+        qids = validate_inputs(cands, query_spectra, spectra)
+        host = _host_binding(cands, qids, query_spectra, spectra)
+    else:
+        if records is not None:
+            raise ValueError("staged forward input already binds its molecule records")
+        header = _staged_header(staged, cands, query_spectra)
+        host = header["host"]
     if not torch.cuda.is_available():
         raise RuntimeError("peak export requires a queued CUDA job; no CPU model fallback")
     precision = amp_dtype()
-    bindings = _bindings(ckpt, cands, qids, query_spectra, spectra, precision)
+    bindings = _bindings(ckpt, host, precision)
     if (cached := _reuse(peaks, bindings)) is not None:
         return cached
     partial = peaks.with_name(peaks.name + ".partial")
@@ -355,9 +479,16 @@ def forward_scores_with_peaks(
     peaks.parent.mkdir(parents=True, exist_ok=True)
     partial.mkdir()
     (partial / "started.json").write_text(json.dumps({"bindings": bindings}, indent=2))
-    store, mol_rows = candidate_store(cands["smiles"].to_list(), workers)
-    supported = store.status[mol_rows] != 2
-    if supported.any():
+    if staged is None:
+        records = candidate_store(cands["smiles"].to_list(), workers) if records is None else records
+        store, mol_rows = records
+        if (mol_rows.shape != (len(cands),) or mol_rows.dtype.kind not in "iu"
+                or (mol_rows < 0).any() or (mol_rows >= len(store)).any()):
+            raise ValueError("forward molecule rows must address the bound candidate store in physical input order")
+        has_model_inputs = bool((store.status[mol_rows] != 2).any())
+    else:
+        has_model_inputs = bool(header["blocks"])
+    if has_model_inputs:
         model, cfg = load_model(ckpt, torch.device("cuda"))
     else:
         # Configuration loading is not neural execution; all-unusable inputs need no GPU model.
@@ -365,23 +496,14 @@ def forward_scores_with_peaks(
         cfg = TrainConfig()
         apply_overrides(cfg, state["config"], ignore_unknown=True)
         del state
-    counts, offsets, acquisitions, aoff, units, bases, positions = acquisition_plan(
-        cands,
-        mol_rows,
-        supported,
-        query_spectra,
-        np.diff(spectra.peak_off),
-        cfg.max_peaks,
-        cfg.spectra_per_mol,
-    )
-    shape = None
-    if units:
-        costs = item_costs(store, np.diff(spectra.peak_off), [(m, s) for _, m, s in units], cfg.max_peaks)
-        shape = fit_batch_shape(costs, cfg, cfg.pair_budget)
-        collator = make_collator(spectra, shape, cfg)
+    if staged is None:
+        loader_workers = min(workers, 2)
+        plan, loader = host_inputs(partial, cands, qids, query_spectra, spectra, cfg, records, loader_workers)
     else:
-        collator = Collator(spectra, None, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
-    _query_arrays(partial, cands, qids, query_spectra, spectra, collator)
+        loader_workers = 0
+        plan, loader = _staged_inputs(staged, partial, header, len(cands), cfg)
+    shape, offsets, acquisitions, supported = plan.shape, plan.offsets, plan.acquisitions, plan.supported
+    aoff = np.r_[0, acquisitions.cumsum()]
     density = np.lib.format.open_memmap(
         partial / "dens.npy", mode="w+", dtype=np.float16, shape=(int(offsets[-1]),)
     )
@@ -404,13 +526,7 @@ def forward_scores_with_peaks(
     density[:] = np.nan
     ll[:] = explained[:] = np.nan
     written[:] = acquisition_written[:] = False
-    if units:
-        dataset = PackedPeaks(store, collator, units, costs, bases, positions)
-        loader_workers = min(workers, 2)
-        kwargs = {"num_workers": loader_workers, "pin_memory": False}
-        if loader_workers:
-            kwargs["prefetch_factor"] = 1
-        loader = DataLoader(dataset, batch_size=None, **kwargs)
+    if shape is not None:
         wrapper = _ScoreAndPeaks(model).eval()
         forward = GraphedForward(
             wrapper,
@@ -453,14 +569,9 @@ def forward_scores_with_peaks(
         pl.Series("fwd_explained", mean_explained, nan_to_null=True),
     )
     scores.write_parquet(partial / "scores.parquet")
-    layout = cands.select(KEYS).with_columns(
-        pl.Series("peak_off", offsets[:-1]), pl.Series("n_peaks", counts)
-    )
-    layout.with_columns(
-        pl.when(pl.col("n_peaks") > 0).then(pl.col(c)).alias(c) for c in ("peak_off", "n_peaks")
-    ).write_parquet(partial / "cands.parquet")
-    (partial / "max_peaks.txt").write_text(str(cfg.max_peaks))
-    if _bindings(ckpt, cands, qids, query_spectra, spectra, precision) != bindings:
+    final_host = (_host_binding(cands, qids, query_spectra, spectra) if staged is None else
+                  _staged_header(staged, cands, query_spectra)["host"])
+    if _bindings(ckpt, final_host, precision) != bindings:
         raise ValueError("execution inputs or source changed during peak export")
     if noise is not None:
         noise.flush()
@@ -474,17 +585,11 @@ def forward_scores_with_peaks(
         "supported_rows": int(supported.sum()),
         "peak_pairs": int(offsets[-1]),
         "shape": vars(shape) if shape else None,
-        "loader_workers": min(workers, 2),
+        "loader_workers": loader_workers,
         "precision": str(precision),
-        "compiled_fullgraph": bool(units),
+        "compiled_fullgraph": shape is not None,
         "seconds": time.monotonic() - started,
-        "query_acquisitions": {
-            str(q): {
-                "spectra": len(query_spectra[q]),
-                "nonempty_spectra": sum(len(collator.peaks(s)[0]) > 0 for s in query_spectra[q]),
-            }
-            for q in qids
-        },
+        "query_acquisitions": plan.query_acquisitions,
         "query_weight_normalization": "each nonempty acquisition separately sums to 1 in Float64; empty acquisitions contribute no weights; repeated spectrum ids rejected",
         "semantics": "gate-free item log-density relative to uniform; F16; four W1 descriptors; F64 per-spectrum normalized weights",
     }

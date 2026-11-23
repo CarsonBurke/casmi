@@ -35,6 +35,24 @@ def use_expandable_segments() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
+def use_blocking_sync() -> None:
+    """Make the host sleep, not spin, while it waits on the device (cudaDeviceScheduleBlockingSync on the primary
+    context). With the card saturated, the default schedule (auto: spin while there are fewer contexts than cores)
+    spends the wait in the next launch at 100% of a core. On the S1-A pipeline (ABBA, mlq 22966) host CPU fell
+    from 169 to 32 ms/step, and wall time was 2% lower, not higher. Call before CUDA initialises: the flag is the
+    context's. Once the context exists, later calls check that it took the flag."""
+    import ctypes
+
+    cudart = ctypes.CDLL(f"libcudart.so.{torch.version.cuda.split('.')[0]}")  # torch's, already loaded
+    blocking = 0x04  # cudaDeviceScheduleBlockingSync
+    if torch.cuda.is_initialized():
+        flags = ctypes.c_uint()
+        assert cudart.cudaGetDeviceFlags(ctypes.byref(flags)) == 0 and flags.value & 0x7 == blocking, \
+            "the device schedule must be set before CUDA initialisation"
+        return
+    assert cudart.cudaSetDeviceFlags(blocking) == 0, "cudaSetDeviceFlags failed"
+
+
 # Inductor modes without its own CUDA graphs, which cannot nest inside the captures here.
 COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
 
@@ -149,23 +167,37 @@ class StaticBatch:
 
     `load` moves a host batch in through a staging buffer: the host-to-device transfer runs on a copy
     stream and waits only until the previous batch has left staging, so it overlaps the previous step's
-    kernels; the step then pays one device-to-device copy.
+    kernels; the step then pays one device-to-device copy. A batch already on the device (collated there, with
+    `ready` and `free` events) is copied in directly once ready.
     """
 
     def __init__(self, shape: Shape, device: torch.device):
         _, nbytes = shape.layout()
         self.buf = torch.zeros(nbytes, dtype=torch.uint8, device=device)
-        self.staging = torch.empty_like(self.buf)
+        self.staging = None  # for host batches, made by the first
         self.views = shape.views(self.buf)
         self.copy_stream = torch.cuda.Stream(device)
-        # Even an empty tensor can reuse memory with writes still queued on its
-        # allocation stream. First H2D copy must follow those writes, otherwise
-        # a later write may corrupt the staging buffer before the main copy.
-        self.copy_stream.wait_stream(torch.cuda.current_stream(device))
-        self.staging.record_stream(self.copy_stream)
         self.staging_free = torch.cuda.Event()
 
-    def load(self, buf: torch.Tensor) -> None:
+    def load(self, buf) -> None:
+        if hasattr(buf, "ready"):  # a batch collated on the device (`casmi.inverse.collate.DeviceBatch`)
+            main = torch.cuda.current_stream()
+            if buf.ready is not None:
+                main.wait_event(buf.ready)
+            self.buf.copy_(buf.buf)
+            if buf.free is not None:
+                buf.free.record(main)
+            return
+        if buf.is_cuda:  # a flat batch already on the device, written on the current stream
+            self.buf.copy_(buf)
+            return
+        if self.staging is None:
+            self.staging = torch.empty_like(self.buf)
+            # Even an empty tensor can reuse memory with writes still queued on its
+            # allocation stream. First H2D copy must follow those writes, otherwise
+            # a later write may corrupt the staging buffer before the main copy.
+            self.copy_stream.wait_stream(torch.cuda.current_stream(self.buf.device))
+            self.staging.record_stream(self.copy_stream)
         self.copy_stream.wait_event(self.staging_free)  # no-op before the first record
         with torch.cuda.stream(self.copy_stream):
             self.staging.copy_(buf, non_blocking=True)
@@ -188,6 +220,9 @@ class GraphedStep:
         self.capture_ready = capture_ready
         self.graph, self.calls = None, 0
         self.side = torch.cuda.Stream()
+        # Called with the loaded batch buffer before each call's body or replay, outside any capture, on the current
+        # stream (`casmi.input_digest.InputDigest.observe`); None: nothing.
+        self.after_load: Callable[[torch.Tensor], None] | None = None
 
     def _body(self) -> None:
         raise NotImplementedError
@@ -197,6 +232,8 @@ class GraphedStep:
 
     def __call__(self, buf: torch.Tensor) -> None:
         self.batch.load(buf)
+        if self.after_load is not None:
+            self.after_load(self.batch.buf)
         if self.graph is not None:
             self.graph.replay()
         else:

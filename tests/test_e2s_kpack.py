@@ -56,6 +56,7 @@ from casmi.e2s.kpack import (
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.resident import ResidentCollator
 from casmi.molstore import MolStore
 
 ORDER = (2, 0, 1, 0, 2, 1)  # each molecule twice and shuffled: a packed store is any list of records
@@ -218,6 +219,74 @@ def test_device_matching_equals_collator(packed):
         # Padding edges point at the dummy peak and row, as `Collator` pads them.
         pad = b["e_peak"] == bs.peaks - 1
         assert (b["e_item"][pad] == (bs.item_rows - 1) * 42).all() and (b["e_mz"][pad] == 100.0).all()
+
+
+def test_native_order_matches_unsorted_collator(setup, tmp_path):  # noqa: F811
+    source, spectra = setup
+    pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
+    store = PackedStore(tmp_path, sort_formulas=False)
+    items = [(1, [3, 5]), (4, [6]), (3, [0, 1, 2, 4])]
+    shape = _shape(store, spectra, items, slack=3)
+    exact = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])
+    packed_spectra = PackedSpectra.build(spectra, max_peaks=64)
+    ragged = ragged_of(shape, store, packed_spectra, items)
+    packed = RaggedCollator(store, packed_spectra, ragged, native_placement=True)(*instances(items))
+    rebuilt, info = RaggedModel(torch.nn.Identity(), ragged, hits=16, native_order=True).expanded(ragged.views(packed["buf"]))
+    assert info["edge_overflow"].item() == 0 and info["hit_overflow"].item() == 0
+    assert exact["n_spectra"] == packed["n_spectra"]
+    for name, expected in shape.views(exact["buf"]).items():
+        tolerance = 1e-7 if expected.is_floating_point() else 0.0
+        torch.testing.assert_close(rebuilt[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
+
+
+@pytest.mark.gpu  # torch.compile initialises CUDA, which a CPU run inside mlq refuses
+def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_path):  # noqa: F811
+    source, spectra = setup
+    pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
+    store = PackedStore(tmp_path, sort_formulas=False)
+    items = [(1, [3, 5]), (4, [6]), (1, [0, 1, 2, 4])]
+    shape = _shape(store, spectra, items, slack=3)
+    exact = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])
+    resident = ResidentCollator(store, PackedSpectra.build(spectra, max_peaks=64), shape, "cpu",
+                                window_capacity=4 * shape.edges)
+    plan, scans = resident.descriptor(items)
+    fields, overflow = torch.compile(resident.expand, backend="aot_eager", fullgraph=True)(torch.from_numpy(plan))
+    wire = resident.flatten(fields)
+    assert not overflow.any()
+    assert exact["n_spectra"] == scans
+    for name, expected in shape.views(exact["buf"]).items():
+        tolerance = 1e-7 if expected.is_floating_point() else 0.0
+        torch.testing.assert_close(shape.views(wire)[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
+
+
+def test_packed_match_includes_wide_windows_and_checks_raw_capacity():
+    from casmi.e2s.gpumatch import columns, item_mz, match
+    from scripts.bench.refit_forward_resident_profile import _raw_windows
+
+    mass = torch.tensor([100.] * 7 + [0.], dtype=torch.float64)
+    charge = torch.tensor([1, 0])
+    carrier = torch.tensor([float("nan"), 0.], dtype=torch.float64)
+    peak = item_mz(mass[0], charge[0], carrier[0], 0, 0, torch.tensor(0))
+    values = {
+        "spec_valid": torch.tensor([True, False]), "row_spec": torch.tensor([0] * 7 + [1]),
+        "row_mass": mass, "row_h": torch.tensor([4] * 8), "row_o": torch.tensor([2] * 8),
+        "spec_charge": charge, "spec_carrier_mass": carrier, "spec_carrier_h": torch.tensor([0, 0]),
+        "spec_pmz": torch.tensor([200., 0.], dtype=torch.float64),
+        "row_order": torch.arange(8), "peak_spec": torch.tensor([0, 1]),
+        "peak_mz": torch.stack((peak, torch.zeros_like(peak))),
+    }
+    _, dense_limit = match(values, 64, hits=4)
+    dense, reference = match(values, 64, hits=16)
+    raw, widest, wide, _ = _raw_windows(np.array([0]), np.array([0]), mass[:-1].numpy(), np.array([0, 7]),
+                                        peak.reshape(1).numpy(), np.array([0, 1]), charge.numpy(), carrier.numpy(),
+                                        *(x.numpy() for x in columns("cpu")))
+    assert widest == 7 and wide == dense_limit["hit_overflow"].item() > 0
+    packed, status = match(values, 64, window_capacity=raw)
+    assert {key: value.item() for key, value in status.items()} == {key: value.item() for key, value in reference.items()}
+    for key in dense:
+        torch.testing.assert_close(packed[key], dense[key], rtol=0, atol=0)
+    _, rejected = match(values, 64, window_capacity=raw - 1)
+    assert rejected["hit_overflow"].item() == 1
 
 
 def test_count_edges_per_instance(packed):

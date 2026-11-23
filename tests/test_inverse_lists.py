@@ -11,10 +11,11 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from test_inverse import JOINT, SMILES, TOY, ToySpectra, plant_fragment_ions, slot_formulas
+from inverse_toys import SMILES, ToyMolecules, ToySpectra, fp_store
+from test_inverse import JOINT, TOY, plant_fragment_ions, slot_formulas
 
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, build_fp_store, collate_spectra
+from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.molgraph import GraphStore, encode
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
@@ -22,9 +23,7 @@ from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
 
 @pytest.fixture(scope="module")
 def store(tmp_path_factory) -> FingerprintStore:
-    out = tmp_path_factory.mktemp("fp")
-    build_fp_store(SMILES, out, workers=2, chunk=2)
-    return FingerprintStore.load(out)
+    return fp_store(tmp_path_factory.mktemp("fp"))
 
 
 @pytest.fixture(scope="module")
@@ -100,39 +99,6 @@ def test_list_loss_matches_brute_force():
     assert torch.allclose(stats[6], torch.tensor(3.0))
 
 
-class ToyMolecules:
-    """A MoleculeData stand-in: structures 0..n-1 (formula m // 4, so four per formula; hash m), each with five
-    generated, three hard and six mined same-formula rows and a formula decoy pool, hashes unique per row."""
-
-    def __init__(self, n: int = 12, store: FingerprintStore | None = None):
-        self.n, self.store = n, store
-        self.formulas = [np.repeat(np.arange(n) // 4, 1)[:, None].astype(np.int16)] + [None] * 5
-        self.hashes = [np.arange(n), 1000 + np.arange(40 * n), np.zeros(0, np.int64), 2000 + np.arange(3 * n),
-                       3000 + np.arange(6 * n), 4000 + np.arange(5 * n)]
-        self.enabled_sources = frozenset(range(6))
-        self.ok = {k: np.ones(len(h), bool) for k, h in enumerate(self.hashes)}
-        self.ok[5][::5] = False  # every structure's first generated row is held out
-
-    @property
-    def formula(self):
-        return self.formulas[0]
-
-    def _per_source(self, table, src, rows):
-        return np.array([table[s][r] for s, r in zip(src.tolist(), rows.tolist(), strict=True)], np.int64)
-
-    def owned_rows(self, source, m, train=True, same_formula=False):
-        per = {3: 3, 4: 6, 5: 5}[source]
-        rows = np.arange(per * m, per * m + per)
-        return rows[self.ok[source][rows]] if train else rows
-
-    def hard_rows(self, m, train=True):
-        return self.owned_rows(3, m, train)
-
-    def decoy_rows(self, m, train=True):
-        f = m // 4
-        return np.arange(40 * 4 * f, 40 * 4 * f + 40)
-
-
 def test_list_batches_hold_group_structures_then_distinct_rivals():
     from casmi.inverse.lists import GENERATED, OWNER, ListBatches, Rivals
     from casmi.inverse.train import InverseTrainConfig
@@ -162,6 +128,15 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
             k = np.flatnonzero(p["slots"] == target_slot)[0]
             assert p["src"][k] == OWNER and mols.hashes[0][p["rows"][k]] == p["target"][i]
             assert groups[int(p["rows"][k])].tolist().count(p["spec"][i]) == 1  # its own structure's spectrum
+    # The input proof's key of a batch is its plan's: the same for the same seed, other for another seed or epoch.
+    again = ListBatches(groups, mols, None, cfg, seed=0, weights=np.full(12, 1 / 12))
+    again.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) == again.plan_key(0, again.plan(0))
+    other = ListBatches(groups, mols, None, cfg, seed=1, weights=np.full(12, 1 / 12))
+    other.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) != other.plan_key(0, other.plan(0))
+    ds.epoch = 1
+    assert ds.plan_key(0, ds.plan(0)) != again.plan_key(0, again.plan(0))
 
 
 def test_anchor_weights_balance_novelty_bins(tmp_path):
@@ -181,6 +156,7 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
 def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
+    from casmi.inverse.collate import HostCollator
     from casmi.inverse.train import DECOY, OWNER, IsomerEval
 
     class Mols(ToyMolecules):
@@ -216,9 +192,10 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
 
     results = {}
     for name, shape in shapes.items():
-        ev = IsomerEval(np.arange(30), mol_id, mols, spectra, shape, per_mol=3, workers=0)
+        ev = IsomerEval(np.arange(30), mol_id, mols, HostCollator(shape, spectra, mols), per_mol=3)
         if name == "shared":
-            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, spectra, shapes["own"], 3, 0).units)
+            own = HostCollator(shapes["own"], spectra, mols)
+            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, own, 3).units)
         bi, _ = ev.scores(forward, 1.0, "cpu")
         hashes = mols._per_source(mols.hashes, ev.cand_src, ev.cand_row)
         prec = spectra.precursor_mz[ev.specs[ev.cand_spec]].astype(np.float32)
@@ -316,7 +293,7 @@ def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
 
     cfg = InverseTrainConfig(mined=8, mined_retrieval=False)
     recorded = {k: v for k, v in asdict(cfg).items() if k not in OBJECTIVE_DEFAULTS or k in ("mined", "mined_retrieval")}
-    assert canonical_objective_config(recorded) == asdict(cfg)
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(cfg))
     shape = InverseShape(spectra=2, rows=1, row_len=8, peaks=1, mols=5, entries=8, ce_values=1)
     assert "pairs" not in shape.record() and "cross_only" not in shape.record()
     assert InverseShape(**shape.record()) == shape

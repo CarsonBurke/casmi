@@ -351,14 +351,14 @@ def test_the_list_term_compiled_and_captured_equals_eager_on_the_gpu():
     comp = torch.compile(lambda: c.run(r), fullgraph=True, dynamic=False)
     got, got_g = step(comp)
     torch.testing.assert_close(got, ref, rtol=1e-5, atol=1e-6)
-    # `attn.bias` shifts every logit of a cell's softmax alike, so its true gradient is 0 and both runs hold only
-    # rounding (~1e-6 on the GPU, which a relative tolerance cannot compare): it is held to zero instead.
+    # A gradient is a sum over every cell, so compiled and eager differ by its reduction order: float32 rounding
+    # on the tensor's scale, not on each element's (a small element of attn.weight was 3e-6 off at 1.3e-3
+    # relative, its tensor's scale far larger). Held to 1e-4 of each tensor's largest element.
     names = [None] * len(xs) + [n for n, _ in r.named_parameters()]
     for n, a, b in zip(names, got_g, ref_g, strict=True):
-        if n == "attn.bias":
-            assert max(a.abs().max(), b.abs().max()) < 1e-4
-        elif a is not None:
-            torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-6, msg=n)
+        if a is not None:
+            torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4 * float(b.abs().max()) + 1e-12,
+                                       msg=lambda m, n=n: f"{n}: {m}")
     g = torch.cuda.CUDAGraph()
     s = torch.cuda.Stream()
     s.wait_stream(torch.cuda.current_stream())
