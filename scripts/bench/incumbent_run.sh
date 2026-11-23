@@ -31,11 +31,10 @@ then
     source="$worktree/src"
 fi
 work="$replay/$part"
-mkdir -p "$work" "$trial/incumbent/compiler"
+mkdir -p "$work"
 runtime=(env "PYTHONPATH=$source" PYTHONDONTWRITEBYTECODE=1
     POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
     PYTHONUNBUFFERED=1
-    "NUMBA_CACHE_DIR=$trial/incumbent/compiler/numba"
     "$repo/.venv/bin/python" "$here/run_priority.py")
 command=("$repo/.venv/bin/python" "$here/incumbent_replay.py" "$phase"
     --test "$data/bench/$arm/input-v1/input"

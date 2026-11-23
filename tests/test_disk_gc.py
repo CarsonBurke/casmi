@@ -4,6 +4,7 @@ import os
 import re
 import time
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -334,3 +335,33 @@ def test_gc_logs_a_target_it_could_delete_only_in_part_and_goes_on(data, monkeyp
     log = [json.loads(line) for line in disk.LOG.read_text().splitlines()]
     assert [(e["path"], e["bytes"], "error" in e) for e in log] == [(rel(t / "stuck_20261101"), 10, True),
                                                                     (rel(t / "next_20261101"), 10, False)]
+
+
+def test_a_compile_cache_is_kept_only_by_a_live_or_queued_job_an_open_file_or_a_keep_inside_it(data, tmp_path):
+    t = data / "tmp"
+    for name in ("inductor", "triton", "numba"):
+        put(t / "bench_20261120" / "refit" / "compiler" / name / "k.so", 2000)
+    put(t / "bench_20261120" / "refit" / "manifest.json", 100)
+    put(t / "old_20261106" / "inductor" / "k.so", 2000)  # named as a cache: code and citations don't keep it
+    put(t / "run_20261106" / "compiler" / "triton" / "k.so", 2000)  # a queued job names it
+    put(t / "used_20261106" / "compiler" / "inductor" / "k.so", 2000)  # open
+    put(t / "pin_20261106" / "compiler" / "inductor" / disk.KEEP, 0)
+    put(t / "mixed_20261106" / "compiler" / "inductor" / "k.so", 2000)  # beside a model: not a cache
+    put(t / "mixed_20261106" / "compiler" / "model.pt", 2000)
+    compiler = t / "bench_20261120" / "refit" / "compiler"
+    code = code_of(tmp_path, f'COMPILER = "{rel(compiler)}"\nOLD = "{rel(t / "old_20261106" / "inductor")}"\n')
+    r = refs(jobs={rel(compiler / "numba"): {3}, rel(t / "run_20261106" / "compiler"): {4},
+                   rel(t / "mixed_20261106" / "compiler" / "model.pt"): {3}},
+             opened={rel(t / "used_20261106" / "compiler" / "inductor" / "k.so")},
+             cited={rel(compiler), rel(t / "old_20261106" / "inductor" / "k.so")}, code=code)
+    r.retryable = {3}  # failed: it may be retried, and would recompile
+    targets = [compiler, t / "old_20261106" / "inductor", t / "run_20261106" / "compiler",
+               t / "used_20261106" / "compiler", t / "pin_20261106" / "compiler", t / "mixed_20261106" / "compiler"]
+    summary = disk.gc(targets, do=True, refs=r, out=io.StringIO())
+    assert not compiler.exists() and not (t / "old_20261106" / "inductor").exists()
+    assert (t / "bench_20261120" / "refit" / "manifest.json").exists()
+    kept = summary["kept"]
+    assert kept == {rel(t / "run_20261106" / "compiler"): ["job 4"], rel(t / "used_20261106" / "compiler"): ["open"],
+                    rel(t / "pin_20261106" / "compiler"): [disk.KEEP], **{rel(t / "mixed_20261106" / "compiler"): ANY}}
+    assert "job 3" in kept[rel(t / "mixed_20261106" / "compiler")]  # not a cache: the usual rules, a retryable job
+    assert not disk.regenerable(t / "run_20261106") and not disk.regenerable(data / "cache")
