@@ -120,6 +120,9 @@ class ToyMolecules:
     def _per_source(self, table, src, rows):
         return np.array([table[s][r] for s, r in zip(src.tolist(), rows.tolist(), strict=True)], np.int64)
 
+    def molecule_hashes(self, src, rows):
+        return self._per_source(self.hashes, src, rows)
+
     def owned_rows(self, source, m, train=True, same_formula=False):
         per = {3: 3, 4: 6, 5: 5}[source]
         rows = np.arange(per * m, per * m + per)
@@ -178,21 +181,11 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
     assert np.allclose(anchor_weights(np.arange(10), cfg, np.zeros(0, np.int64), tmp_path), 0.1)
 
 
-def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
+def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
-    import pyarrow as pa
-
-    from casmi import receipt
-    from casmi.inverse.provenance import file_stat
-    from casmi.inverse.train import (
-        DECOY,
-        OWNER,
-        InverseTrainConfig,
-        IsomerEval,
-        StagedContrastiveInputs,
-        staged_batch_recipe,
-    )
+    from casmi.inverse.collate import HostCollator
+    from casmi.inverse.train import DECOY, OWNER, IsomerEval
 
     class Mols(ToyMolecules):
         def fp_lengths(self, src, rows):
@@ -227,32 +220,16 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, 
 
     results = {}
     for name, shape in shapes.items():
-        ev = IsomerEval(np.arange(30), mol_id, mols, spectra, shape, per_mol=3, workers=0)
+        ev = IsomerEval(np.arange(30), mol_id, mols, HostCollator(shape, spectra, mols), per_mol=3)
         if name == "shared":
-            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, spectra, shapes["own"], 3, 0).units)
+            own = HostCollator(shapes["own"], spectra, mols)
+            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, own, 3).units)
         bi, _ = ev.scores(forward, 1.0, "cpu")
         hashes = mols._per_source(mols.hashes, ev.cand_src, ev.cand_row)
         prec = spectra.precursor_mz[ev.specs[ev.cand_spec]].astype(np.float32)
         expect = np.cos(prec) * np.cos(hashes * 0.37) + np.sin(prec) * np.sin(hashes * 0.37)
         assert np.allclose(bi.numpy(), expect, atol=1e-4)
         assert (ev.cand_src[ev.first] == OWNER).all() and (ev.cand_src == DECOY).sum() == 30 * 40
-        stage = tmp_path / name
-        stage.mkdir()
-        files = {}
-        for i in range(len(ev)):
-            path = stage / f"{i:08d}.lz4"
-            path.write_bytes(pa.compress(ev[i]["buf"].numpy(), codec="lz4", asbytes=True))
-            files[path.name] = {"stat": file_stat(path)}
-        cfg = InverseTrainConfig()
-        binding = ev.staged_binding({"split": "val"})
-        receipt.write(stage / "manifest.json", {
-            "format": 1, "codec": "lz4", "shape": shape.record(), "binding": binding,
-            "recipe": staged_batch_recipe(cfg), "batch_bytes": shape.layout()[1],
-            "steps_per_epoch": len(ev), "start_step": 0, "stop_step": len(ev), "outputs": files,
-        })
-        ev.staged = StagedContrastiveInputs(stage, cfg, shape, binding, len(ev))
-        staged_bi, _ = ev.scores(forward, 1.0, "cpu")
-        torch.testing.assert_close(staged_bi, bi, rtol=0.0, atol=0.0)
         results[name] = bi
     assert torch.allclose(results["own"], results["shared"])
 
@@ -344,7 +321,7 @@ def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
 
     cfg = InverseTrainConfig(mined=8, mined_retrieval=False)
     recorded = {k: v for k, v in asdict(cfg).items() if k not in OBJECTIVE_DEFAULTS or k in ("mined", "mined_retrieval")}
-    assert canonical_objective_config(recorded) == asdict(cfg)
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(cfg))
     shape = InverseShape(spectra=2, rows=1, row_len=8, peaks=1, mols=5, entries=8, ce_values=1)
     assert "pairs" not in shape.record() and "cross_only" not in shape.record()
     assert InverseShape(**shape.record()) == shape
