@@ -77,3 +77,99 @@ def test_a_failed_cancel_is_retried_and_logged(tmp_path, monkeypatch):
     assert cw.act(r, cancel=True) is False
     assert "FileNotFoundError" in json.loads((tmp_path / "capwatch.jsonl").read_text())["cancel_error"]
     assert cw.act(r, cancel=False) is True  # report only: done
+
+
+def _reading(job=1, unit=None, *, current=G, cap=4 * G, refault=0):
+    return cw.Reading(job=job, unit=unit or f"mlq-{job}-1-aa.scope", current=current, max=cap, anon=G // 2,
+                      full=0.0, refault=refault, path=Path(f"/nonexistent/{job}"))
+
+
+def _run(guard, t, host, rs, mine=lambda job: True):
+    return [(a, getattr(x, "job", x)) for a, x, _ in guard.step(t, host, rs, mine)]
+
+
+PAGES_PER_S = 100 * 2 ** 20 // cw.PAGE  # 100 MiB/s of refault reads, past DRIVE_MIN
+HOT, CALM = cw.Host(io_full=40.0, mem_some=30.0), cw.Host(io_full=3.0, mem_some=20.0)
+
+
+def test_host_pressure_is_read_from_psi(tmp_path):
+    (tmp_path / "io").write_text("some avg10=69.00 avg60=1 avg300=1 total=1\nfull avg10=25.50 avg60=1 avg300=1 total=1\n")
+    (tmp_path / "memory").write_text("some avg10=12.00 avg60=1 avg300=1 total=1\nfull avg10=9.00 avg60=1 avg300=1 "
+                                     "total=1\n")
+    host = cw.read_host(tmp_path)
+    assert (host.io_full, host.mem_some) == (25.5, 12.0) and host.pressured()
+    assert not cw.Host(io_full=4.0, mem_some=29.0).pressured()  # the host's idle: redact's swap, 3-4% io full
+    assert cw.read_host(tmp_path / "missing") is None
+
+
+def test_the_job_refaulting_at_its_cap_while_the_host_is_pressured_is_cancelled_then_a_cooldown(tmp_path):
+    """23741 and 23793 refaulted at their caps (4142 and 16055 reclaims) while the host sat at io some 69%."""
+    g = cw.Guard()
+    at_cap = lambda t, job=1: _reading(job, current=int(3.8 * G), refault=int(t * PAGES_PER_S))
+    small = lambda t: _reading(2, current=G, refault=int(t * PAGES_PER_S // 10))  # 10 MiB/s: no driver
+    for t in range(0, int(cw.HOST_SUSTAIN_S), 5):
+        assert _run(g, t, HOT, [at_cap(t), small(t)]) == []  # not yet sustained
+    t = cw.HOST_SUSTAIN_S
+    assert _run(g, t, HOT, [at_cap(t), small(t)]) == [("cancel", 1)]
+    g.cancelled(t, at_cap(t).unit)
+    t2 = t + cw.COOLDOWN_S
+    for u in range(int(t) + 5, int(t2), 5):
+        assert _run(g, u, HOT, [at_cap(u, job=3)]) == []  # COOLDOWN_S: PSI has to show the effect first
+    assert _run(g, t2, HOT, [at_cap(t2, job=3)]) == [("cancel", 3)]
+
+
+def test_a_driver_below_its_cap_is_frozen_then_thawed_and_rests_before_another_freeze():
+    g = cw.Guard()
+    grow = lambda t: _reading(5, current=G + int(t * 16 * 2 ** 20), refault=int(t * PAGES_PER_S))
+    for t in range(0, int(cw.HOST_SUSTAIN_S), 5):
+        _run(g, t, HOT, [grow(t)])
+    t = cw.HOST_SUSTAIN_S
+    assert _run(g, t, HOT, [grow(t)]) == [("freeze", 5)]
+    g.frozen_now(t, grow(t))
+    assert _run(g, t + 5, HOT, [grow(t + 5)]) == []  # one frozen at a time, for FREEZE_S
+    t2 = t + cw.FREEZE_S
+    assert _run(g, t2, HOT, [grow(t2)]) == [("thaw", grow(t2).unit)]
+    g.thawed_now(t2, grow(t2).unit)
+    assert _run(g, t2 + 5, HOT, [grow(t2 + 5)]) == []  # it runs FREEZE_S before it can be frozen again
+    assert _run(g, t2 + cw.FREEZE_S, HOT, [grow(t2 + cw.FREEZE_S)]) == [("freeze", 5)]
+
+
+def test_a_frozen_job_is_thawed_as_soon_as_the_host_calms_and_others_jobs_are_never_touched():
+    g = cw.Guard()
+    r = lambda t, job, k=1: _reading(job, refault=int(t * k * PAGES_PER_S))
+    mine = lambda job: job != 7
+    for t in range(0, int(cw.HOST_SUSTAIN_S), 5):
+        assert _run(g, t, HOT, [r(t, 6), r(t, 7, 3)], mine) == []
+    t = cw.HOST_SUSTAIN_S
+    assert _run(g, t, HOT, [r(t, 6), r(t, 7, 3)], mine) == [("freeze", 6)]  # 7 drives more, but is another's
+    g.frozen_now(t, r(t, 6))
+    assert _run(g, t + 5, CALM, [r(t + 5, 6)], mine) == [("thaw", r(t, 6).unit)]
+    g2 = cw.Guard()
+    assert all(_run(g2, t, CALM, [r(t, 6)]) == [] for t in range(0, 120, 5))  # a calm host: nothing, however fast
+
+
+def test_freezes_are_written_remembered_and_thawed_by_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(cw, "LOG", tmp_path / "capwatch.jsonl")
+    monkeypatch.setattr(cw, "FROZEN", tmp_path / "frozen.json")
+    scope = tmp_path / "mlq-5-1-aa.scope"
+    scope.mkdir()
+    (scope / "cgroup.freeze").write_text("0")
+    g = cw.Guard()
+    r = lambda t: cw.Reading(job=5, unit=scope.name, current=G, max=4 * G, anon=G, full=0.0,
+                             refault=int(t * PAGES_PER_S), path=scope)
+    for t in range(0, int(cw.HOST_SUSTAIN_S) + 1, 5):
+        cw.host_pass(g, t, HOT, [r(t)], lambda job: True, cancel=True)
+    assert (scope / "cgroup.freeze").read_text() == "1"
+    assert json.loads(cw.FROZEN.read_text()) == {scope.name: str(scope)}
+    assert cw.thaw_left() == [scope.name]  # as a restarted capwatch does after a kill
+    assert (scope / "cgroup.freeze").read_text() == "0" and not cw.FROZEN.exists()
+    actions = [json.loads(line)["action"] for line in cw.LOG.read_text().splitlines()]
+    assert actions == ["freeze"]
+
+
+def test_readings_carry_the_refault_counters(tmp_path):
+    _scope(tmp_path, "mlqueue.slice", "mlq-1-10-aa.scope", current=G, cap=3 * G, anon=G)
+    d = tmp_path / "mlqueue.slice/mlq-1-10-aa.scope"
+    (d / "memory.stat").write_text("anon 1\nfile 2\nshmem 0\nworkingset_refault_anon 3\nworkingset_refault_file 40\n")
+    (r,) = cw.readings(tmp_path)
+    assert r.refault == 43 and r.path == d
