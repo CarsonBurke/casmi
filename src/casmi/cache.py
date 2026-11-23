@@ -119,7 +119,7 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     """Arrays derived from the file `source`, computed (`compute`) once per version of it (its size and
-    modification time) and read back after: <root>/<source name>.<size>.<mtime ns>/<array>.npy. Whatever
+    modification time) and read back after, memory-mapped read-only: <root>/<source name>.<size>.<mtime ns>/<array>.npy. Whatever
     else the arrays depend on belongs in `root`'s name. A version is written whole under a temporary name
     and renamed into place, and replaces the file's earlier versions: those recording the same resolved
     source (`source.txt`; files of one name in other directories keep theirs, as do versions from before
@@ -145,7 +145,26 @@ def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.nda
                         shutil.rmtree(old)
                 os.replace(tmp, path)
                 _fsync_dir(root)
-    return {p.stem: np.load(p) for p in sorted(path.glob("*.npy"))}
+    # Mapped, read-only: every process (and every concurrent job) shares the page cache instead of holding a private
+    # copy (1.6 GB per inverse-training process, 1.7 GB per libmatch one).
+    return {p.stem: np.load(p, mmap_mode="r") for p in sorted(path.glob("*.npy"))}
+
+
+def missing(want: pl.Series, found: pl.Series) -> list[str]:
+    """The distinct entries of `want` (distinct already) not in `found`, sorted. Nothing to build when every one was
+    found, the common case; otherwise a hash anti-join in polars. Two Python sets of every key (about 350 B a key: 10
+    GB at a 30M-SMILES pool) were built on every lookup before."""
+    if found.len() >= want.len():
+        return []
+    return want.filter(~want.is_in(found.implode())).sort().to_list()
+
+
+def not_held(store: "KeyedStore", keys: list[str], n: int) -> pl.Series:
+    """Per entry of `keys`, whether `store` (holding `n` rows) lacks it: a mask, without a Python set of the held."""
+    given = pl.Series("smiles", keys, dtype=pl.String)
+    if not n:
+        return pl.Series(np.ones(len(keys), bool))
+    return ~given.is_in(store.found(given)["smiles"].implode())
 
 
 def random_access(array: np.ndarray) -> None:
@@ -519,7 +538,7 @@ class CSRCache(KeyedStore):
         if len(found) < len(want):  # checked again under the lock, so a run needing nothing new never waits on one
             with locked(self.root / "lock"):
                 found = self.found(want)
-                todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
+                todo = missing(want, found["smiles"])
                 if todo:
                     n = len(self)
                     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
@@ -572,8 +591,7 @@ class CSRCache(KeyedStore):
         group_of = {name: g for g, cols in self.groups.items() for name in cols}
         with locked(self.root / "lock"):
             n = len(self)
-            held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
-            keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
+            keep = not_held(self, smiles, n).to_numpy()
             new = [s for s, k in zip(smiles, keep, strict=True) if k]
             if new:
                 lens = {g: v[keep] for g, v in lengths.items()}
@@ -753,8 +771,7 @@ class ValueStore(KeyedStore):
         assert len(keys) == values.height
         with locked(self._lock()):
             n = len(self)
-            held = set(self.found(pl.Series(keys, dtype=pl.String))["smiles"].to_list()) if n else set()
-            keep = pl.Series([k not in held for k in keys], dtype=pl.Boolean)
+            keep = not_held(self, keys, n)
             new = [k for k, ok in zip(keys, keep, strict=True) if ok]
             self._commit(new, values.filter(keep), n)
         return len(new)
@@ -851,7 +868,7 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     if want.null_count():
         raise ValueError(f"{root.name}: a null key")
     found = store.get(want, key)
-    todo = sorted(set(want.to_list()) - set(found[key].to_list()))
+    todo = missing(want, found[key])
     if todo:
         rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
         new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema={key: pl.String, **schema},

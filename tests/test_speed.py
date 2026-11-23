@@ -29,6 +29,7 @@ def test_file_arrays_compute_once_per_version_of_the_file(tmp_path):
     assert len(calls) == 1 and first.keys() == again.keys() == {"double", "pairs"}
     assert all(a.dtype == b.dtype and (a == b).all() for a, b in zip(first.values(), again.values(), strict=True))
     assert first["double"].tolist() == [0, 2, 4, 6, 8] and first["pairs"].shape == (5, 2)
+    assert isinstance(again["double"], np.memmap) and not again["double"].flags.writeable  # shared pages, not a copy
     source.write_bytes(bytes(range(7)))  # another version: computed again, and the old one's arrays are gone
     assert len(file_arrays(root, source, compute)["double"]) == 7 and len(calls) == 2
     assert len([p for p in root.iterdir() if p.is_dir()]) == 1
