@@ -444,9 +444,12 @@ class CrossHead(nn.Module):
             x = x + self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
         self_mask = x_valid[:, None, None, :]
         cross_mask = kv_valid[:, None, None, :]
-        for cross, block in zip(self.cross, self.blocks, strict=True):
+        last = len(self.blocks) - 1
+        for i, (cross, block) in enumerate(zip(self.cross, self.blocks, strict=True)):
             x = x + cross(x, kv, cross_mask)
-            x = block(x, self_mask)
+            # Only the condition token is read out: the last block computes its query, attention output and MLP
+            # alone (every token still serves as a key), ~10 % of the training step's FLOPs.
+            x = block(x, self_mask, queries=1 if i == last else None)
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())
             logit = self.score(state).squeeze(-1)
