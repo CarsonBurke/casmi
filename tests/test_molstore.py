@@ -1,6 +1,8 @@
 import ast
 import json
 import os
+import shutil
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -371,34 +373,80 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     for name in [*COLUMNS, *(g for g in GROUPS if g)]:
         assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), name
 
-    compact.verify(root, tmp_path / "again", workers=1, log=lambda _: None)  # a rolled-back store compacts again
-    compact.swap(root, tmp_path / "again", workers=1, log=lambda _: None)
+    compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)  # a rolled-back store compacts again
+    compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
     assert stored_groups(root) is STORED_GROUPS and (root / "hydrogens.bin").is_file()
 
 
-def test_a_stopped_swap_and_a_stopped_rollback_finish_on_a_rerun(tmp_path):
-    smiles = sorted(GRAPH_SMILES[:8])
-    root, out = tmp_path / "store", tmp_path / "out"
-    _full_store(root, smiles)
-    ref = MolStore(CSRCache(root, None, GROUPS))
-    want = [_record(ref, i) for i in range(len(smiles))]
-    compact.verify(root, out, workers=1, log=lambda _: None)
-    compact.swap(root, out, workers=1, log=lambda _: None)
-    late = COMPUTED[-1]  # as a swap stopped after the layout switched, before its last rename
-    (root / f"{late}.bin").rmdir()
-    os.replace(out / "rollback" / f"{late}.bin", root / f"{late}.bin")
-    store = MolStore(CSRCache(root, None, STORED_GROUPS))  # readable meanwhile
-    assert [_record(store, i) for i in range(len(smiles))] == want
-    assert compact.swap(root, out, workers=1, log=lambda _: None)["finished"]
-    assert (root / f"{late}.bin").is_dir() and (out / "rollback" / f"{late}.bin").is_file()
+class _Stop(Exception):
+    pass
 
-    hydrogens = (root / "hydrogens.bin").read_bytes()
-    compact.rollback(root, out, log=lambda _: None)  # as a rollback stopped before its last rename (frag_lo's)
-    os.replace(root / "frag_lo.bin", out / "rollback" / "frag_lo.bin")
-    (root / "frag_lo.bin").mkdir()
-    (root / "hydrogens.bin").rmdir()
-    (root / "hydrogens.bin").write_bytes(hydrogens)
-    assert stored_groups(root) is STORED_GROUPS
-    compact.rollback(root, out, log=lambda _: None)
-    store = MolStore(CSRCache(root, None, GROUPS))
-    assert stored_groups(root) is GROUPS and [_record(store, i) for i in range(len(smiles))] == want
+
+def _stop_at(monkeypatch, k: int) -> list:
+    """Stops the k-th rename (a durable write's, a move's or an exchange's) as a kill would; the calls made so far."""
+    calls, replace, exchange = [], os.replace, compact._exchange
+
+    def at(real):
+        def call(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == k:
+                raise _Stop
+            return real(*args, **kwargs)
+        return call
+
+    monkeypatch.setattr(os, "replace", at(replace))
+    monkeypatch.setattr(compact, "_exchange", at(exchange))
+    return calls
+
+
+@pytest.mark.slow(reason="a store built, swapped and rolled back once per rename, about 25 times")
+def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, monkeypatch):
+    """Stopped at each of its renames in turn, with rows appended before the rerun, a swap gives the records of the
+    full store, and a rollback its files byte for byte."""
+    smiles = sorted(GRAPH_SMILES[:8])
+    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    want = _full_store(tmp_path / "want", smiles)
+    want.rows(pl.Series(MORE[:2]), workers=1)
+    full = MolStore(CSRCache(tmp_path / "want", None, GROUPS))
+    expect = [_record(full, i) for i in range(len(full))]
+    want.rows(pl.Series(MORE[2:]), workers=1)
+    _full_store(tmp_path / "base" / "store", smiles)
+    compact.verify(tmp_path / "base" / "store", tmp_path / "base" / "out", workers=1, log=lambda _: None)
+    quiet, stops = {"log": lambda _: None}, {}
+    for step in ("swap", "rollback"):
+        for k in range(1, 40):
+            case = tmp_path / f"{step}{k}"
+            shutil.copytree(tmp_path / ("base" if step == "swap" else "swapped"), case, symlinks=True)
+            root, out = case / "store", case / "out"
+            run = partial(compact.swap, root, out, workers=1, **quiet) if step == "swap" else \
+                partial(compact.rollback, root, out, **quiet)
+            with monkeypatch.context() as m:
+                _stop_at(m, k)
+                try:
+                    run()
+                except _Stop:
+                    stopped = True
+                else:
+                    stopped = False
+            if step == "swap" and not stopped and k == 1:
+                raise AssertionError("a swap renames")
+            more = MORE[:2] if step == "swap" else MORE[2:]
+            GraphRecordCache(root, graphs).rows(pl.Series(more), workers=1)
+            if stopped:
+                run()
+            if step == "swap":
+                assert stored_groups(root) is STORED_GROUPS and (root / "hydrogens.bin").is_file(), k
+                store = MolStore(CSRCache(root, None, STORED_GROUPS))
+                assert [_record(store, i) for i in range(len(store))] == expect, k
+                if not stopped:
+                    shutil.copytree(case, tmp_path / "swapped", symlinks=True)
+            else:
+                assert stored_groups(root) is GROUPS and (root / "hydrogens.bin").is_dir(), k
+                for name in [*COLUMNS, *(g for g in GROUPS if g)]:
+                    assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), (k, name)
+            if not stopped:
+                stops[step] = k - 1
+                break
+        else:
+            raise AssertionError(f"{step} never finished unstopped")
+    assert stops["swap"] >= 10 and stops["rollback"] >= 8, stops  # each rename a stop: none skipped

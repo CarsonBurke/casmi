@@ -493,12 +493,14 @@ class MolStore:
             self._process_state()
 
     def close(self) -> None:
-        """Stops `records`' worker processes (otherwise they stop with the interpreter)."""
+        """Stops `records`' worker processes once their work in flight is done (otherwise they stop with the
+        interpreter)."""
         self._own()
         with self._lock:
             pools, self._pools = list(self._pools.values()), {}
         for pool in pools:
-            pool.terminate()
+            pool.close()
+            pool.join()
 
     def __getattr__(self, name: str):  # only for names not set: a computed store's fragment and formula columns
         if name in COMPUTED and self.__dict__.get("computed"):
@@ -659,6 +661,14 @@ def _record_bytes(rec: MolRecord) -> int:
 
 
 _CANARY_LOCK = threading.RLock()  # one canary check at a time in a process: a reader waits for its verdict
+
+
+def _canary_lock_after_fork() -> None:  # a child forked mid-check would otherwise wait on its parent's thread
+    global _CANARY_LOCK
+    _CANARY_LOCK = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_canary_lock_after_fork)
 _STORES: dict[str, MolStore] = {}  # per worker: the computed stores it reads, by root
 
 
