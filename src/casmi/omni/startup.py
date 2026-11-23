@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fcntl
+import functools
 import hashlib
 import importlib
 import inspect
@@ -83,7 +84,15 @@ def _module_file(name: str) -> Path | None:
 
 def _imports(name: str, file: Path) -> set[str]:
     """The casmi modules module `name` (at `file`) imports, its statements inside functions too, with the packages
-    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module."""
+    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module. Parsed once
+    per version of the file in a process (`_parsed_imports`: keyed by its size and mtime, so an edit is read)."""
+    st = file.stat()
+    return set(_parsed_imports(name, str(file), st.st_size, st.st_mtime_ns))
+
+
+@functools.cache
+def _parsed_imports(name: str, path: str, size: int, mtime_ns: int) -> frozenset[str]:
+    file = Path(path)
     package = name if file.name == "__init__.py" else name.rpartition(".")[0]
     found = set()
     for node in ast.walk(ast.parse(file.read_bytes(), str(file))):
@@ -101,7 +110,7 @@ def _imports(name: str, file: Path) -> set[str]:
         parts = module.split(".")
         if parts[0] == "casmi" and _module_file(module):
             out.update(".".join(parts[:k]) for k in range(1, len(parts) + 1) if _module_file(".".join(parts[:k])))
-    return out
+    return frozenset(out)
 
 
 def source_closure(seeds=SEEDS) -> dict[str, str]:

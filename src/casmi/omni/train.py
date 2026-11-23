@@ -90,7 +90,7 @@ import math
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import MISSING, asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -137,15 +137,16 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
-from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
+from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_model
 from casmi.omni import data as odata
 from casmi.omni import startup
 from casmi.omni.acquire import Acquire
-from casmi.omni.contracts import OmniShape, cell_sum
+from casmi.omni.contracts import DROP_BITS, OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
 from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
+from casmi.transformer import AttnRes, depth_entropy
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -250,6 +251,14 @@ class OConfig(KConfig):
     # The acquisition dropout per bit (domain, adduct; rung 2's `cond_dropout` is .2): 0, both are known at test, and a
     # Q trunk trained to do without the domain learns to recover the dataset from the acquisition (`casmi.omni.query`).
     cond_dropout: float = 0.0
+    # The domain bit's own rate where above cond_dropout (the adduct's stays cond_dropout): one uniform draw per slot
+    # and bit against each bit's rate, so raising it drops the domain of more slots and leaves every other bit's
+    # draw as it was. Trains Q's domain-free path (its calibration offsets, r(x)'s unknown domain) for a test
+    # acquisition no training domain's row describes.
+    drop_domain: float = 0.0
+    # The kinetics acquisition's detection floor (`OmniConfig.floor`): "domain" rung 2's per-domain rows, "density"
+    # a function of the raw peak count alone (seeded from the warm start's domain rows: `load_kinetics`).
+    floor: str = "domain"
     # Acquisition augmentation (`casmi.omni.acquire`): the count curves of `groups`' spectra ("" off), the target set
     # the prior matches training to (FILE[:SET], a JSON of its quantiles, `acq_stats.py`'s, "" training itself: no
     # matched floor or cap), and the share drawn from the broad prior instead.
@@ -360,6 +369,11 @@ class OConfig(KConfig):
     # difference from the read before; sel's gain over the last two reads fires when under `cull_gain` by more than
     # `cull_trend_se` SE. A culled run takes the full read where it stops.
     cull: bool = False
+    # A control run (its run directory; "" none) of this run's plan and reads, read at every step this run reads: each
+    # read is paired with the control's of its step ("vs_control": sel and the NLL, this run minus the control's), and
+    # the autocull's reference line pairs with it in place of the reference, with no gain line (a control's own
+    # plateau is not this arm's failure). A trunk change arm's same-step cull (casmi-ce, 2026-11-22).
+    control_dir: str = ""
     cull_after: int = 3000
     cull_se: float = 2.0
     cull_gain: float = 0.003
@@ -379,6 +393,8 @@ class OConfig(KConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if not (0 <= self.cond_dropout <= 1 and 0 <= self.drop_domain <= 1):
+            raise ValueError("cond_dropout and drop_domain are probabilities")
         if self.acquire_target and not self.acquire:
             raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
         if self.acquire and self.lattice:
@@ -497,7 +513,7 @@ class OConfig(KConfig):
                           query_dim=self.query_dim, query_layers=self.query_layers, d_z=self.d_z, d_q=self.d_q,
                           readout_dim=self.readout_dim, readout_heads=self.readout_heads,
                           readout_list=self.readout_list, inverse=self.inverse, inverse_grad=self.inverse_grad,
-                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads)
+                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads, floor=self.floor)
 
     def edges_path(self) -> Path:
         """`edges`, else: with lattice rows the `lattice` stage's (the lattice rows' edges too); group units' counts
@@ -590,6 +606,8 @@ KIN_LIBRARY = ("cond.lib.", "acquisition.r_lib", "acquisition.log_t_lib")
 # The model config fields a rung 2 kinetics network may differ in: the library (it reads one) and the head and its
 # adducts (`OmniConfig` carries them; checked against it apart).
 KIN_FIELDS = frozenset({"library", "head", "adducts"})
+# The density floor's offsets (`OmniConfig.floor`), in the emission's state: what no rung 2 checkpoint holds.
+DENSITY_FLOOR = ("acquisition.floor_density", "acquisition.detect_density")
 
 
 def kinetics_parts(net: OmniModel) -> dict[str, tuple[str, nn.Module]]:
@@ -640,16 +658,18 @@ def decay_steps(cfg: OConfig) -> int:
     return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
 
 
-def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None,
-                    fast: dict[str, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None, fast: dict[str, float] | None = None,
+                    fresh: tuple[str, ...] = ()) -> dict[str, list[torch.optim.Optimizer]]:
     """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
     `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
     matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`). `fast`: parameter name -> a factor on
-    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own."""
+    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own. `fresh`: the
+    parameters (by name) of those parts the checkpoint had none of (`load_kinetics`' record): the run's own, not warm."""
     warm, lr_scale = set(), {}
     hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
     if kin is not None:
-        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
+        new = {id(p) for n, p in net.named_parameters() if n in set(fresh)}
+        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()} - new
         lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
     named = dict(net.named_parameters())
     for name, k in (fast or {}).items():
@@ -682,12 +702,18 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     acquisition, the ppm offset and widths, and with Q off its own gate) into E. Dropped: the library's weights
     (`KIN_LIBRARY`) and, with Q on, the checkpoint's gate (`cond.*`, `peak_noise.*`: Q's replaces it). Any other key,
     a part's key the checkpoint lacks, or a checkpoint of another trunk, head or adduct vocabulary is an error. Q,
-    R and the prior keep their draws. Returns the record: what loaded into which part, what was dropped."""
+    R and the prior keep their draws. The density floor's offsets (`OmniConfig.floor`, `DENSITY_FLOOR`) keep their
+    zeros (fresh: the checkpoint's floor exactly). Returns the record: what loaded into which part, what was dropped,
+    what is fresh."""
     ck = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
-    theirs, mine = ck["model_config"], asdict(net.cfg.model)
+    theirs, mine = recorded_model(ck["model_config"], type(net.cfg.model)), asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
         raise ValueError(f"{path}: not a kinetics network over this run's adducts")
-    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS if theirs.get(k) != mine.get(k)):
+    # A sum-residual trunk loads into an attention-residual one (`ForwardConfig.attn_res`) with the pseudo-queries
+    # left at their zeros, the same function exactly; the reverse would drop learned weights.
+    grown = not theirs["attn_res"] and mine["attn_res"]
+    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS - ({"attn_res"} if grown else set())
+                      if theirs.get(k) != mine.get(k)):
         raise ValueError(f"{path}: another trunk (fields {diff})")
     if stray := [k for k in ck["model"] if not k.startswith("f.")]:
         raise ValueError(f"{path}: keys outside the forward model: {stray[:5]}")
@@ -700,12 +726,26 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     dropped = sorted(set(state) - set().union(*owned.values()))
     if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate)]:
         raise ValueError(f"{path}: keys of no part: {stray[:5]}")
+    fresh = {pre + n for _, (pre, m) in parts.items() for n in fresh_attn_res(m)} if grown else set()
+    if net.cfg.emission == "kinetics" and net.cfg.floor == "density":  # its offsets: zeros, the checkpoint's floor
+        fresh |= set(DENSITY_FLOOR)
     for name, (pre, m) in parts.items():
-        if missing := sorted(owned[name] - set(state)):
+        if missing := sorted(owned[name] - set(state) - fresh):
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
-        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name]})
+        if unfilled := sorted(fresh & owned[name] & set(state)):
+            raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
+        # Non-strict for the fresh keys alone: every other key of the part is in the state (`missing` above).
+        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
+    names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
-            "loaded": {name: len(ks) for name, ks in owned.items()}, "dropped": dropped}
+            "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
+            "fresh": sorted(names[id(t)] for _, (pre, m) in parts.items() for k, t in m.named_parameters()
+                            if pre + k in fresh)}
+
+
+def fresh_attn_res(m: nn.Module) -> list[str]:
+    """`m`'s `AttnRes` pseudo-queries by state key: what a sum-residual checkpoint has none of (zeros: its function)."""
+    return [f"{n}.query" if n else "query" for n, sub in m.named_modules() if isinstance(sub, AttnRes)]
 
 
 def kinetics_adducts(cfg: OConfig, model_cfg) -> tuple[str, ...]:
@@ -1699,9 +1739,15 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
     return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire)
 
 
+def drop_rates(cfg: OConfig) -> tuple[float, ...]:
+    """Each `DROP_BITS` bit's dropout rate, in its order (`OConfig.drop_domain`)."""
+    rates = {"domain": max(cfg.cond_dropout, cfg.drop_domain)}
+    return tuple(rates.get(k, cfg.cond_dropout) for k in DROP_BITS)
+
+
 def training_collates(inp: Inputs, shapes) -> list[odata.OmniCollator]:
     return [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists, raw_peaks=inp.raw_peaks,
-                               dropout=inp.cfg.cond_dropout, seed=inp.cfg.seed, acquire=inp.acquire)
+                               dropout=drop_rates(inp.cfg), seed=inp.cfg.seed, acquire=inp.acquire)
             for sh in shapes]
 
 
@@ -1769,7 +1815,7 @@ class Run:
             self.init["lr"] = kinetics_lr(Path(cfg.init))
         fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
         self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
-                                        fast)
+                                        fast, tuple(self.init["fresh"]) if self.init else ())
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
@@ -1829,6 +1875,20 @@ class Run:
                     if shape.units and cfg.diag_every else None)
             self.graphs[key] = (step, diag)
         return self.graphs[key]
+
+    def depth_entropy(self) -> dict | None:
+        """The trunk's attention residuals' depth-weight entropy per reader (`casmi.transformer.depth_entropy`: 1
+        uniform, the sum residual; 0 one source) on the first step graph's last training batch, eagerly under the
+        live weights and the step's autocast, over its atoms and global tokens; None without attention residuals or
+        before any step graph."""
+        if not any(isinstance(m, AttnRes) for m in self.net.modules()) or not self.graphs:
+            return None
+        key, (step, _) = next(iter(self.graphs.items()))
+        shape = self.inp.plan.comb_shapes[key[1]] if key[0] == "comb" else self.inp.plan.nll_shape
+        loss = OmniLoss(self.net, shape, self.inp.hits)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            ent = depth_entropy(self.net, lambda: loss(step.batch.views))
+        return {"graph": "/".join(map(str, key)), **ent}
 
     def size_gauge(self, shape: OmniShape, step: OmniStep, buf: torch.Tensor) -> float:
         """The gauge pin's weight (`OConfig.gauge_weight` 0): `gauge_share` x L0 / (1 nat^2), L0 = (CE + qce_weight
@@ -2068,6 +2128,15 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
     against_mle = cfg.arm == "full" and cfg.reference == "mle"
+    control_dir = Path(cfg.control_dir) if cfg.control_dir else None
+    if control_dir is not None:
+        same_index(index, control_dir / "index.npz", "the control")
+        theirs = json.loads((control_dir / "config.json").read_text())
+        if (theirs["read_every"], theirs["steps"], theirs["fast_reads"]) != (cfg.read_every, cfg.steps, cfg.fast_reads):
+            raise ValueError(f"{control_dir}: another read schedule (read_every, steps, fast_reads) than this run's")
+        their_plan = json.loads((control_dir / "plan.json").read_text())
+        if any(their_plan.get(k, {}).get("digest") != plan.info.get(k, {}).get("digest") for k in ("nll", "units")):
+            raise ValueError(f"{control_dir}: another plan (its streams' digests differ): a step is not the same step")
     if against_mle:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the reference saw another NLL stream"
@@ -2087,7 +2156,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         schedule = ("steps", "phase_b", "read_every", "full_read_every", "schedule", "decay_share")
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
-        same = ("seed", "cond_dropout", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
+        same = ("seed", "cond_dropout", "drop_domain", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
         assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
             f"a resumed run keeps its {same}"
@@ -2095,7 +2164,8 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         reads = ("fast_reads", "cull_reads", "cull_after")
         assert all(getattr(cfg, k) == run_cfg.get(k, default[k].default) for k in reads), \
             f"a resumed run keeps its {reads}: a run from before `cull_reads` resumes with --cull-reads 0 and its own cull_after (an omni run: --cull-epochs 0.5)"
-        assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
+        assert (recorded_model(run_cfg["model"], type(inp.model_cfg)) == asdict(inp.model_cfg)
+                and recorded_omni(run_cfg["omni"]) == _omni_record(inp.omni_cfg)), \
             "a resumed run keeps its network"
     else:
         (out / "reads").mkdir(parents=True)
@@ -2183,6 +2253,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                              "step": step, "config": asdict(cfg), "model_config": asdict(inp.model_cfg),
                              "omni": _omni_record(inp.omni_cfg)}, out / f"ema_{step}.pt")
                 raw, glob = reader(full=full, fast=True) if is_fast else reader(full=full)
+                entropy = run.depth_entropy() if step else None  # step 0: no batch has loaded
             # An uncontrolled read beside the step's controlled one, not over it: the cull's full read after a fast
             # one, the warm start's step-0 read.
             kind = "fast" if is_fast else "full" if full else "s1"
@@ -2198,6 +2269,9 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                 raw = kread.s1_subset(index, raw, reader.fast_q)[1]
                 mle_raw = None if mle_raw is None else kread.s1_subset(index, mle_raw, reader.fast_q)[1]
             summ = kread.summarise(idx, raw, base, cfg.lambdas, mle=mle_raw, glob=glob, tol=cfg.nll_tol)
+            if control_dir is not None and step and (control_dir / "reads" / f"{step}.npz").is_file():
+                summ["vs_control"] = vs_control(idx, raw, summ, control_dir, step, cfg, base,
+                                                reader.fast_q if is_fast else None, index)
             if "s1_conf_u" in raw:  # the test-conformed np read beside its queries' own read
                 summ["np_conformed"] = conformed_summary(index, raw)
             # S1 without the near-duplicate queries, and without the truths the exclusion holds, against base's alike
@@ -2210,6 +2284,8 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
                      "train_overflow": {k: state[k] for k in ("edge_overflow", "hit_overflow")}} | (note or {})
             if lists is not None:
                 summ["lists"] = lists
+            if entropy is not None:
+                summ["depth_entropy"] = entropy
             # The autocull reads the reads of one population: the fast reads' subset when there are fast reads, the
             # last read (every query, after training) left out.
             same = is_fast or fast is None
@@ -2541,6 +2617,23 @@ def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
             "e180": s.e180, "nll_q": np.asarray(idx["nll_q"])}
 
 
+def vs_control(idx: dict, raw: dict, summ: dict, control: Path, step: int, cfg: OConfig, base: dict,
+               fast_q: np.ndarray | None, index: dict) -> dict:
+    """This read (`raw`, summarised as `summ`, over `idx`) minus the control run's read of its step, paired
+    (`OConfig.control_dir`): sel at each run's own cross-fitted lambdas, e180-balanced as the reference comparison,
+    and the guard's NLL, cluster-robust by query (tol 0: the excess is the difference). A fast read pairs the
+    control's on the fast queries (`fast_q`, of the full `index`)."""
+    theirs = dict(np.load(control / "reads" / f"{step}.npz"))
+    if fast_q is not None:
+        theirs = kread.s1_subset(index, theirs, fast_q)[1]
+    their = kread.summarise(idx, theirs, base, cfg.lambdas, tol=cfg.nll_tol)
+    d = cull_trend(cull_trace(idx, raw, summ), cull_trace(idx, theirs, their))
+    # Whether both read the same S1 rows (a read's unread rows are NaN): a fast draw or layout of another plan would not.
+    same_rows = bool(np.array_equal(np.isnan(raw["s1_u"]).any(1), np.isnan(theirs["s1_u"]).any(1)))
+    return {"control": str(control), "sel": d["sel"], "nll": d["nll"], "control_sel": their["sel"]["sel"],
+            "same_rows": same_rows}
+
+
 def cull_trend(now: dict, before: dict) -> dict:
     """Read `now` minus read `before` (`cull_trace`s of one population), paired: sel (e180-balanced, as the
     reference comparison) and the guard's NLL (cluster-robust by query); each {"mean", "se"}."""
@@ -2572,7 +2665,8 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     c["trend"] = {"vs_last": trend[-1] if trend else None, "vs_two_before": trend[0] if len(trend) == 2 else None}
     if not cfg.cull or step < cfg.cull_after:
         return None
-    vs, g = summ["vs_ref"]["sel"], summ["nll"]["guard"]
+    controlled = "vs_control" in summ
+    vs, g = summ["vs_control" if controlled else "vs_ref"]["sel"], summ["nll"]["guard"]
     own, swap = summ["s1"]["all"]["own_vs_ref"]["rr"]["mean"], summ["swap_gate"]["gain"]
     c["below"] = c["below"] + 1 if vs["mean"] + cfg.cull_se * vs["se"] < 0 else 0
     c["nll_over"] = c["nll_over"] + 1 if cfg.likelihood and g["excess"] > g["tol"] + 2 * g["se"] else 0
@@ -2584,12 +2678,12 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     rising = last is not None and math.isfinite(last["sel"]["se"]) and last["sel"]["mean"] > k * last["sel"]["se"]
     falling = last is not None and math.isfinite(last["nll"]["se"]) and last["nll"]["mean"] < -k * last["nll"]["se"]
     if c["below"] >= 2 and not rising:
-        return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads, not rising"
+        return f"sel below the {'control' if controlled else 'reference'} by over {cfg.cull_se} SE at two consecutive reads, not rising"
     if c["nll_over"] >= 2 and not falling:
         return "NLL excess over tol + 2 SE at two consecutive reads, not falling"
     if c["swap_over"] >= 2:
         return "swap share of the own-spectra gain over 1/3 at two consecutive reads"
-    if two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
+    if not controlled and two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
         return f"sel gained under {cfg.cull_gain} by over {k} SE over two reads"
     return None
 
@@ -2620,6 +2714,12 @@ def matching_weight(cfg: OConfig, alpha_steps: list[int]) -> dict | None:
     n = sum(alpha_steps)
     return {"steps": {str(a): k for a, k in zip(cfg.alphas, alpha_steps, strict=True)}, "combined_steps": n,
             "zero_share": sum(k for a, k in zip(cfg.alphas, alpha_steps, strict=True) if a == 0) / max(n, 1)}
+
+
+def recorded_omni(rec: dict) -> dict:
+    """A run's recorded `OmniConfig` (`_omni_record`'s) with any field newer than the record at its default: the run
+    had it. A field the record holds that today's config lacks stays, and differs."""
+    return {f.name: f.default for f in fields(OmniConfig) if f.name != "model" and f.default is not MISSING} | rec
 
 
 def _omni_record(oc: OmniConfig) -> dict:
