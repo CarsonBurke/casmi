@@ -653,3 +653,10 @@ B2 is a rerun of side B (npchem 55f0ba48, the original ema_1500), with the same 
   path. The submission stands.
 - **Submitted** as 58756070, framed as a measurement of which population the board resembles, not a fix.
   Predictions on record: B − v7 +.006 [−.004, +.016] (lead), +.008 [−.008, +.022] (kaggle).
+
+### 2026-11-22 · v7-nopop's control (23352): v7's stage 2 reproduced tree for tree
+
+The control ran `lab.py fit e-m1-r300:mk --release` on kaggle-v7-noprov 31ad5b37 (253 s of training). On all 5
+folds, its 300 trees are byte-identical to `data/models/ranker_s2o_nbl_mk_em1_r300`, the boosters v7 shipped. That
+is 1,500 of 1,500 trees, as predicted (p ≈ .9). The tree and release prep that fit nopop are v7's, so the only
+difference between the pair is the 28 dropped features.
