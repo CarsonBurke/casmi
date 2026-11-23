@@ -422,13 +422,11 @@ def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dyna
 
 
 # Raw `torch.compile` calls left in src/casmi, each with why it is not `cuda_graph.compiled`: ahead-of-time compiles
-# (`.aot_compile`: one fixed signature, no recompile path), and inverse/score.py, which inverse2's inverse-score-fast
-# moves onto `compile_static` (remove its entry when that lands).
+# (`.aot_compile`: one fixed signature, no recompile path).
 RAW_COMPILES = {
     "f0_runtime.py": 1,
     "one/fread_fixed.py": 1,
     "one/fread_runtime.py": 2,
-    "inverse/score.py": 3,
 }
 
 
