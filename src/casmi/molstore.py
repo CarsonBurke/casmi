@@ -408,7 +408,8 @@ def _featuriser_digest() -> str:
     featurising code (all of `casmi.fragments`, this module's record functions), the element table and
     the record layout. Changing any of it names a new shared store, so a stale one is never read (the
     old one is left for deletion)."""
-    from casmi.structure import graph  # the shared store's records are `record_from_graph` of its drawn graphs
+    # the shared store's records are `record_from_graph` of its drawn graphs
+    from casmi.structure import graph
 
     sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
                computed_record, _graph_of, _fragment_record, _columns, record_from_graph, graph.clipped]
