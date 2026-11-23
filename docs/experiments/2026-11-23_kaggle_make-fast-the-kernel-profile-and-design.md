@@ -181,3 +181,32 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - `_READERS` keeps c2's graphs alive into A′ and F0. Measured peak allocated: 2.2 GiB locally, 2.3 GiB on v7's
     T4. Not a risk on a 15 GiB card.
   - The fix only serves once the push names `casmi-writer-c2-slotfill-safe-nr` (`push_arm.sh --writer`).
+
+### 2026-11-23 · step 3, the writer: one process per GPU, each query's decode seeded by its qid (e6a1bded) · registered before its parity run
+
+- **Profile (v7's T4 writer report).** The writer stage is 1,645 s, mostly GPU:
+  - decode 488 s (1.2 GPU-s a query);
+  - c2's prior read 167 GPU-s, A′'s read 110;
+  - f0 400 s, of which first-call compiles 96 + 95;
+  - CPU: spelling pools about 100 CPU-s each and the distinct keying 143 s.
+  - Per-query work throughout: the fusions are within (qid, formula), the slot fill within qid.
+- **Design.**
+  - `w1.py` splits the queries into parts of about equal cost (rows + 2,000 a query for its decode). It runs
+    `casmi.aligned.serve` on each part at once, on its own device, with the workers split, and merges answers,
+    written structures and reports.
+  - Any part that fails fails the stage, and the stage falls back as before. `CASMI_WRITER_SHARDS` overrides the
+    count (default: the visible GPUs, so 1 locally and 2 on T4×2).
+  - The frozen `Decoder` seeded one stream for the run, so a query's samples followed from every query before it
+    (its early stop makes the offsets data-dependent). `71db2af0-query-seed.patch` seeds each query's stream by its
+    qid on the graph-registered generator. A split then changes no sample.
+  - This changes the served samples against v7's: the same distribution, another draw.
+- **Bundle:** `casmi-writer-c2-slotfill-parts` (safe-nr plus the split `w1.py` and the seed patch), staged, not
+  uploaded.
+- **Parity run** (writer stage alone on 23642's ranking, `data/tmp/kaggle_makefast3/writer_parts.py`): one process,
+  then two parts on the one local GPU, and one process again only if those two differ.
+  - Predictions, parts against whole: written structures identical p = .75; top 25 identical 16/16 p = .8; top 1
+    16/16 p = .95; max |score difference| exactly 0 p = .5 (the reads pack different rows together).
+  - Wall: about 330 s each (23642's writer stage: 331 s). Both parts share one GPU here, so this is not the T4×2
+    timing. Host peak under 9 GiB.
+- **On Kaggle:** the writer stage 1,645 → 1,050–1,250 s (two concurrent cold compiles share 4 vCPUs). The e2e for a
+  push of this writer comes after this parity.
