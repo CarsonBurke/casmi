@@ -1,19 +1,26 @@
 import ast
+import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 from rdkit import Chem
 
 from casmi.cache import CSRCache
+from casmi.e2s.kpack import GROUP_OF, append_store, gather_into, layout_of, pack_store
 from casmi.forward.score import candidate_store
 from casmi.fragments import fragment, mol_graph
 from casmi.molgraph import HEADER, encode
 from casmi.molstore import (
     COLUMNS,
+    COMPUTED,
     GROUPS,
     MAX_K,
     N_ATOM_FEAT,
     N_BOND_FEAT,
+    STORED_GROUPS,
+    GraphRecordCache,
     MolRecord,
     MolStore,
     _featuriser_digest,
@@ -23,8 +30,12 @@ from casmi.molstore import (
     process_smiles,
     record_from_graph,
     store_digest,
+    stored_groups,
     unique_formulas,
 )
+from casmi.structure.graph import GROUPS as GRAPH_GROUPS
+from casmi.structure.graph import _graph_chunk
+from scripts.maint import compact_molstore as compact
 
 SMILES = [
     "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin
@@ -42,12 +53,14 @@ SMILES = [
 
 
 def _record(store: MolStore, i: int) -> list[bytes]:
-    """Molecule i's record, every column's bytes."""
+    """Molecule i's record, every column's bytes (stored or computed, `MolStore.record`), and its row lengths."""
+    rec = store.record(i)
     out = [store.status[i : i + 1].tobytes()]
     for group, cols in GROUPS.items():
         if group is not None:
             off = getattr(store, group)
-            out += [np.ascontiguousarray(getattr(store, c)[off[i] : off[i + 1]]).tobytes() for c in cols]
+            out.append(int(off[i + 1] - off[i]))
+            out += [np.ascontiguousarray(getattr(rec, c), COLUMNS[c][0]).tobytes() for c in cols]
     return out
 
 
@@ -134,7 +147,7 @@ def test_record_from_graph_is_process_smiles():
     """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
     RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
     `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
-    assert _featuriser_digest() == "901c868be249", "the featuriser changed: check record_from_graph still matches"
+    assert _featuriser_digest() == "ae6f155d4a53", "the featuriser changed: check record_from_graph still matches"
     assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
     for smiles in GRAPH_SMILES:
@@ -201,3 +214,148 @@ def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(
             assert f.read_bytes() == (got / f.name).read_bytes(), (with_graphs, f.name)
         assert len(cache) == 0
         assert len(graphs) == (len(GRAPH_SMILES) if with_graphs else 0)
+
+
+# ---------------------------------------------------------------- the shared store compacted, computed on read
+MORE = ["CCO", "c1ccccc1O", "CC(C)(C)OC(=O)N1CCC(CC1)C(=O)O"]
+
+
+def _full_store(root: Path, smiles: list[str]) -> CSRCache:
+    """A shared store as it is before compaction: every record column (`GROUPS`)."""
+    cache = CSRCache(root, _record_columns, GROUPS)
+    cache.rows(pl.Series(smiles), workers=1, chunk=4, commit_rows=4)
+    return cache
+
+
+@pytest.fixture(scope="module")
+def ref(tmp_path_factory):
+    """`build_store`'s records of GRAPH_SMILES then MORE, row for row."""
+    root = tmp_path_factory.mktemp("ref")
+    build_store(GRAPH_SMILES + MORE, root / "ref", workers=1)
+    return MolStore(root / "ref")
+
+
+@pytest.fixture(scope="module")
+def compacted(tmp_path_factory):
+    """A full shared store of GRAPH_SMILES (rows in SMILES order), verified and swapped."""
+    root = tmp_path_factory.mktemp("shared")
+    smiles = sorted(GRAPH_SMILES)
+    _full_store(root / "store", smiles)
+    tally = compact.verify(root / "store", root / "out", workers=2, log=lambda _: None)
+    assert tally["exceptions"] == 0 and tally["verified"] == len(smiles)
+    compact.swap(root / "store", root / "out", workers=1, log=lambda _: None)
+    return root, smiles
+
+
+def test_compaction_keeps_every_record_and_refuses_old_readers(compacted, ref):
+    root, smiles = compacted
+    store_root = root / "store"
+    assert stored_groups(store_root) is STORED_GROUPS
+    store = MolStore(CSRCache(store_root, None, STORED_GROUPS))
+    assert store.computed and len(store) >= len(smiles)
+    for i, s in enumerate(smiles):
+        assert _record(store, i) == _record(ref, GRAPH_SMILES.index(s)), s
+    with pytest.raises(AttributeError, match="computes its frag_lo"):
+        store.frag_lo  # noqa: B018
+    for name in COMPUTED:  # code from before reads none of them
+        assert (store_root / f"{name}.bin").is_dir()
+    with pytest.raises(OSError):
+        CSRCache(store_root, None, GROUPS).columns()
+    assert set(store._mapped) == {n for cols in STORED_GROUPS.values() for n in cols} | {g for g in GROUPS if g}
+
+
+def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(compacted, ref, tmp_path):
+    """Appends to a compacted store hold their graph columns only and read back the full records; packing,
+    appending and gathering its records give the full store's packs byte for byte."""
+    root, smiles = compacted
+    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    cache = GraphRecordCache(root / "store", graphs)
+    assert cache.computed
+    rows = cache.rows(pl.Series(MORE), workers=1)
+    assert sorted(rows.tolist()) == list(range(len(smiles), len(smiles) + len(MORE)))  # in SMILES order
+    store = MolStore(cache)
+    for k, s in enumerate(MORE):
+        assert _record(store, int(rows[k])) == _record(ref, len(GRAPH_SMILES) + k), s
+
+    order = [int(rows[2]), 0, 5, 5, int(rows[0]), *range(len(smiles))]
+    want_rows = [len(GRAPH_SMILES) + 2, *[GRAPH_SMILES.index(smiles[i]) for i in (0, 5, 5)], len(GRAPH_SMILES),
+                 *[GRAPH_SMILES.index(s) for s in smiles]]
+    pack_store([(ref, i) for i in want_rows], tmp_path / "want")
+    for workers in (1, 2):
+        pack_store([(store, i) for i in order], tmp_path / f"pack{workers}", chunk=3, workers=workers)
+        _same_files(tmp_path / "want", tmp_path / f"pack{workers}")
+    pack_store([(store, i) for i in order[:2]], tmp_path / "grown")
+    tally = []
+    append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, workers=2, log=tally.append)
+    assert tally[0]["records"] == len(order) - 2 and tally[0]["bytes"] > 0
+    _same_files(tmp_path / "want", tmp_path / "grown")
+
+    offs = layout_of(store, order)
+    out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
+                                                                         mmap_mode="r").shape[1:]),
+                          np.load(tmp_path / "want" / f"{name}.npy", mmap_mode="r").dtype) for name in GROUP_OF}
+    gather_into(store, order, out, offs)
+    for name in GROUP_OF:
+        want = np.load(tmp_path / "want" / f"{name}.npy")
+        assert out[name][: len(want)].tobytes() == want.tobytes(), name
+        assert not out[name][len(want):].any()  # nothing past the layout
+    with pytest.raises(ValueError, match="layout"):
+        gather_into(store, order[::-1], out, offs)
+
+
+def _same_files(want: Path, got: Path) -> None:
+    for f in sorted(want.iterdir()):
+        assert f.read_bytes() == (got / f.name).read_bytes(), f.name
+
+
+def test_a_store_held_records_bound_and_a_moved_computation_fails_the_canary(compacted, monkeypatch):
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
+    monkeypatch.setattr(MolStore, "HELD_BYTES", 1)  # one held record: every read past it computed again
+    a = [np.array(x) for x in store.fragments(3)]
+    store.formula_table(4)
+    assert len(store._held) == 1 and all((x == y).all() for x, y in zip(a, store.fragments(3), strict=True))
+    path = root / "store" / "canary.json"
+    kept = path.read_text()
+    canary = json.loads(kept)
+    canary["records"][next(iter(canary["records"]))] = "0" * 16
+    path.write_text(json.dumps(canary))
+    try:
+        with pytest.raises(RuntimeError, match="canary"):
+            MolStore(CSRCache(root / "store", None, STORED_GROUPS)).fragments(0)
+    finally:
+        path.write_text(kept)
+    assert store.atoms(0).shape[1] == COLUMNS["atom_feat"][1][0]  # graph columns need no computation
+
+
+def test_verify_reports_a_differing_row_and_swap_refuses(tmp_path):
+    root = tmp_path / "store"
+    _full_store(root, GRAPH_SMILES[:6])
+    store = MolStore(CSRCache(root, None, GROUPS))
+    usable = int(np.flatnonzero(np.diff(store.frag_off) > 1)[0])
+    at = int(store.frag_off[usable]) + 1
+    with open(root / "frag_formula.bin", "r+b") as f:  # one fragment's formula index moved
+        f.seek(at * 4)
+        f.write(np.int32(store.frag_formula[at] + 1).tobytes())
+    tally = compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
+    assert tally["exceptions"] == 1
+    bad = pl.read_parquet(tmp_path / "out" / "exceptions.parquet")
+    assert bad["row"].to_list() == [usable] and bad["differs"].to_list() == ["frag_formula"]
+    with pytest.raises(SystemExit, match="1 rows differ"):
+        compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
+    assert stored_groups(root) is GROUPS and (root / "frag_lo.bin").is_file()
+
+
+def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path):
+    smiles = sorted(GRAPH_SMILES[:8])
+    root = tmp_path / "store"
+    _full_store(root, smiles)
+    compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
+    compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
+    GraphRecordCache(root, CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)).rows(pl.Series(MORE), workers=1)
+    compact.rollback(root, tmp_path / "out", log=lambda _: None)
+    assert stored_groups(root) is GROUPS and not (root / "hydrogens.bin").exists()
+    want = _full_store(tmp_path / "want", smiles)
+    want.rows(pl.Series(MORE), workers=1)
+    for name in [*COLUMNS, *(g for g in GROUPS if g)]:
+        assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), name
