@@ -183,3 +183,86 @@ joint_mean, catalogue keys, as issued. Paired 90% intervals (95% in read.json), 
   - Then the stage-2 read (lab.py), with S1-P's columns in place of f844f216's. It is read against S1-A and against f844f216 served qtof, the board's current serving, and it must hold e180 C2 at -.010 or better.
   - S1-P is the candidate to replace f844f216 as the served inverse. It doesn't depend on picking a domain token: it has none.
 - Cost: 1,187 s wall for 5 scorings (about 4 min each, under the predicted 8.6). Anon 4.8 GiB, memory.peak 13.3 GiB.
+
+#### The interventions, read (inverse5, 2026-11-22; job 23248, `data/tmp/inverse2_20261121/s1read/read/intervene.json`)
+
+Within-query z-shift of joint_mean_own, z(intervened) - z(original), with 90% intervals over queries. A class's
+shift minus its own query's truth shift is the reading rule (lead). Bulk minus truth is the within-query control:
+it is what an intervention does to an arbitrary rival once the truth has lost information.
+
+(a) ce30 (every CE set read as a single 30 eV):
+
+| | S1-A np113 | S1-A e517 | S1-P np113 | S1-P e517 |
+|---|---|---|---|---|
+| RR change | -.001 [-.004, +.003] | -.002 [-.004, .000] | -.002 [-.014, +.010] | -.001 [-.004, +.002] |
+| truth shift | -.001 | +.001 | +.001 | +.007 |
+| NP-member rivals | -.005 [-.006, -.003] | -.005 [-.007, -.003] | -.003 [-.005, -.001] | -.001 [-.003, +.002] |
+| e180-train rivals | +.005 [.000, +.014] | +.005 [+.004, +.006] | -.008 [-.016, +.003] | -.005 [-.006, -.004] |
+| NP-member - truth | -.001 [-.003, .000] | -.004 [-.006, -.002] | -.004 [-.009, .000] | -.004 [-.007, .000] |
+| e180-train - truth | +.013 [+.005, +.023] | +.003 [+.002, +.005] | -.028 [-.050, -.009] | -.015 [-.017, -.012] |
+
+- Neither model reads the CE set as a shortcut: every shift is under .03, and RR doesn't move. The registered
+  |NP-member shift| ranges (S1-A .05-.15, S1-P .10-.25) and the direction predictions (S1-P NP-member +.15,
+  e180-train -.30) all miss: the shifts are 20-50 times smaller.
+- The only resolved signs are in e180-train rivals. Under a non-Enveda CE set they drift slightly up for S1-A and
+  slightly down for S1-P (relative to the truth: +.013 vs -.028 on np113). That is the direction a domain prior would
+  take for S1-P, but its size is about 1/10 of what was registered.
+
+(b) top30 (peaks under 1% of the base peak dropped, then the 30 most intense kept):
+
+| | S1-A np113 | S1-A e517 | S1-P np113 | S1-P e517 |
+|---|---|---|---|---|
+| RR change | -.043 [-.078, -.010] | -.069 [-.087, -.051] | -.013 [-.042, +.017] | -.078 [-.097, -.058] |
+| truth shift | -.181 [-.227, -.141] | -.692 [-.734, -.651] | -.111 [-.146, -.080] | -.673 [-.714, -.632] |
+| NP-member rivals | -.044 [-.073, -.017] | +.031 [+.001, +.057] | -.001 [-.012, +.011] | +.145 [+.118, +.175] |
+| e180-train rivals | +.133 [+.060, +.214] (17 q) | +.096 [+.085, +.107] | -.033 [-.100, +.032] (17 q) | -.036 [-.045, -.025] |
+| bulk - truth (control) | +.185 | +.692 | +.108 | +.673 |
+| NP-member - truth | +.172 [+.131, +.220] | +.788 [+.735, +.840] | +.135 [+.096, +.175] | +.867 [+.809, +.924] |
+| e180-train - truth | +.668 [+.502, +.865] | +.764 [+.721, +.812] | +.305 [+.174, +.449] | +.625 [+.584, +.669] |
+
+- Truncation removes real information: every truth falls, by -.67 to -.69 on e517, where the Enveda spectra fill
+  the 128-peak cap. Relative to the truth, every class rises. So a class is read against bulk, in two weightings:
+  - Raw: the row-weighted shift. z is standardised within the query and bulk is almost every row, so this is
+    already relative to bulk (bulk's raw shift is .000 by construction).
+  - Per query: the class's mean minus bulk's, both relative to the truth.
+- Against bulk:
+
+  | | S1-A raw | S1-A per query | S1-P raw | S1-P per query |
+  |---|---|---|---|---|
+  | e517 e180-train (493 q) | +.096 | +.07 | -.036 | -.05 |
+  | e517 NP-member (342 q) | +.031 | +.10 | +.145 | +.19 |
+  | np113 e180-train (17 q) | +.133 | +.48 | -.033 | +.20 |
+  | np113 NP-member (106 q) | -.044 | -.01 | -.001 | +.03 |
+
+  - np113's e180-train cell has 17 queries, and S1-P's sign there flips between weightings, so it is unresolved.
+  - The e517 cells are resolved and agree across weightings.
+- So the two routes separate.
+  - Peak density (e517): when an Enveda spectrum is cut to look like a sparse public one, S1-A still pushes
+    Enveda-180's training structures up (+.10 raw), while S1-P pushes them slightly down (-.04) and lifts NP-member
+    rivals (+.15 raw, +.19 per query).
+  - That is S1-P using peak density as an acquisition cue, in the direction the token used to run (a dense spectrum
+    reads as Enveda chemistry, a sparse one as public NP chemistry). It is the shortcut route the S1 registration
+    feared. It is of the order of the qtof token swap's NP-member shift (+.206), and it shows only under an
+    intervention far outside the data.
+  - S1-A's opposite sign on e180-train means its token still carries the Enveda prior when the density cue is
+    removed.
+- Against the registered rule ("S1-P is the simpler model to prefer if |NP-member shift| is under .10 under both"):
+  - ce30 passes (.003, .001).
+  - top30 fails on e517 (+.145 raw, +.19 over bulk). It passes on np113 (-.001).
+  - The rule was written for raw shifts, before the truths were known to move by -.67. Read against bulk, the e517
+    figure is +.19.
+- Decision: the e517 top30 shift doesn't block S1-P.
+  - The board's spectra are Enveda acquisitions, so they are dense, and the density cue reads them as it reads
+    e180's and np113's.
+  - np113 is exactly that case, Enveda-acquired NP chemistry, and S1-P gains +.118 there. So the cue doesn't impose
+    the e180 prior on dense spectra the way the token did.
+  - The shift stays recorded as S1-P's residual route. A peak-count dropout (train-time truncation) is the follow-up
+    if the board shows an e180-like loss. It was not registered before this read.
+
+#### Correction: what the board serves (inverse5, 2026-11-22, before the stage-2 read)
+
+The reading above calls f844f216 served qtof "the board's serving". It isn't. v7 (`e-m1:mk@300`) serves W1's
+v3_frag under each spectrum's own token: the v7 overlay's manifest names `runs/inverse/v3_frag/best.pt`, and
+f844f216's config does not load in v7's frozen `InverseConfig`. The stage-2 read
+(`2026-11-22_inverse2_s1-p-through-stage-2-pre-registration.md`) reads S1-P against v7's own v3_frag columns, and
+against S1-A, f844f216 own, and f844f216 served qtof as arms.
