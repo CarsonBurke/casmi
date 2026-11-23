@@ -796,3 +796,32 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   Its receipts are queued after safe v7's stress results.
 - `build_assets --fallback-marker SLUG` stages the probe-only marker dataset (68f05b39). It is staged at
   `data/kaggle/casmi-fallback-marker`, not uploaded.
+
+### 2026-11-23 · v7's rerun failure reproduced: the writer's A′ read hits dynamo's recompile limit (23557)
+
+- **Method.** The lead cancelled 23458, the full v7 on the 398 hidden-like set, about 1 h in. In its place:
+  - 23557 ran the unchanged v7 kernel as a scoring rerun on a 24-molecule cut of the hidden-like set
+    (`data/tmp/kaggle_stress/hidden-risky`, 101 spectra): every molecule with one of the four adducts the visible set
+    lacks, plus the empty spectrum.
+  - It failed in 1,005 s (anon peak 7.1 GiB). Predicted: a failure at p = .7, most likely in omni's guard or the
+    writer.
+- **Ruled out:**
+  - test_set: it parses the whole hidden-like 398 (23458's first 40 s).
+  - omni's adduct-vocabulary check: the test store's vocabulary is fixed (22 names) and equals the network's.
+  - omni's guards on this cut: 3 of 11,000 rows unscored, every query read.
+- **The cause.**
+  - Where: the writer stage, slot_fill's A′ likelihoods (`aligned/serve.py:501` → `aligned/score.py:556`, the CUDA-graph step's
+    compiled `forward`, `score.py:147`).
+  - Each new `owner` length (320, then 176, …) is a new static shape. The ninth hit
+    `torch._dynamo.config.recompile_limit` (8), which raises `Unsupported` / `FailOnRecompileLimitHit`. That raised a
+    CalledProcessError out of `compile_cache.py`, then out of w1.py, and then out of the kernel: Kaggle's "unhandled
+    error".
+  - The visible 400 and the 16 cut have fewer distinct batch shapes than 8, so this never showed locally.
+    Hidden-like data has more spellings per query (10,419 on one query here) and more varied shapes.
+- **Consequence for the fix.**
+  - Safe v7's writer fallback catches this: v7 would score at its stage-2 ranking, not blank, but without the writer's gain.
+  - The root fix belongs in the writer's reader: shape classes padded to a fixed set (`owner` bucketed, as omnirow's
+    omni size classes), or `mark_dynamic` on that dimension, and in either case no raise on the limit.
+  - It also wants a stress case: a query with many spellings and a wide spread of `owner` lengths.
+  - Next session: fix, rerun the 24 cut (about 17 min), then the stress receipts.
+- B (58756070, the same writer) will probably fail the same way.
