@@ -16,7 +16,6 @@ from casmi import usage
 from casmi.f0_runtime import F0_SHA256, load_ema
 from casmi.one import fdata, fread
 from casmi.one.fread_runtime import EXACT_READ_ATOMS, build_exact_package, build_raw_package, raw_package_path
-from casmi.one.ftrain import cap_compile_pool
 from casmi.structure.graph import graph_cache
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,7 +51,6 @@ def build(staging, buckets):
             raise ValueError("checkpoint does not match the frozen f0 binding")
     torch.set_num_threads(2)
     torch.set_float32_matmul_precision("high")
-    cap_compile_pool()
     device = torch.device("cuda")
     model = load_ema(RUN, device)
     for k in buckets:

@@ -29,7 +29,9 @@ def _check_tree() -> None:
 
 _check_tree()
 
-# Every process stamps the persistent compile cache entries it uses, whichever site compiles (`casmi.compile_cache`).
+# Every process stamps the persistent compile cache entries it uses, whichever site compiles, and compiles with the
+# workers its CPU grant pays for (`casmi.compile_cache`).
 compile_cache.track()
+compile_cache.size_compile_pool()
 # casmi's numba caches are kept by their sources' bytes, not the tree's path (`casmi.numba_cache`).
 numba_cache.install()

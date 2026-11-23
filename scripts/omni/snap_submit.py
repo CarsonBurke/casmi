@@ -46,7 +46,8 @@ while a writer slice compiled beside a 7 GB CPU build.
     kills every trainer (2026-11-21 audit of 123 scoped runs: anon peak median 3.4 GB, p90 7.0, omni trainers
     10.6-12.6; VRAM median 5.8 GiB, trainers 12-16, crosshead benches 24). Declare the predicted peak plus margin
     (SIZE about 1.25x the anon peak: MemoryHigh sits 5% below it), then the measured one.
-  - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
+  - torch.compile's worker pool is the job's CPU grant (mlq's `--cpus`, else the grant mlq learned; `casmi` sizes it
+    on import, `casmi.compile_cache.size_compile_pool`). `--compile-threads N` asks for fewer.
   - The job's PATH starts with the venv's bin (`job_path`), so a bare `python` in COMMAND is the venv's.
   - A score (`python -m casmi.omni.evaluate score ...`) is checked before it is queued: the same command with
     `--check`, from the snapshot, under scripts/host/cpujob at the job's own memory declaration, makes every check
@@ -79,7 +80,6 @@ SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
 LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
-COMPILE_THREADS = 2
 GPUSCOPE = _HOME / "scripts/host/gpuscope"
 DECLARE = ("declare the job's peak host memory and VRAM: --memory-max SIZE (anon peak plus at least 25%, e.g. 5G; the "
            "admission charge and the hard cap) and --vram GIB (as nvidia-smi counts it, 0 for no GPU). "
@@ -256,7 +256,8 @@ def submit(argv: list[str]) -> None:
     if memory_max is None or vram is None:
         raise SystemExit(f"snap_submit: {DECLARE}")
     line = take(opts, "--line", "omni")  # the job is named casmi-LINE-NAME and its usage row LINE/NAME
-    compile_threads = int(take(opts, "--compile-threads", COMPILE_THREADS))
+    compile_threads = take(opts, "--compile-threads")  # fewer workers than the grant; casmi caps more to it
+    pool = "" if compile_threads is None else f"export TORCHINDUCTOR_COMPILE_THREADS={int(compile_threads)}; "
     skip_check = "--no-check" in opts
     if skip_check:
         opts.remove("--no-check")
@@ -264,7 +265,7 @@ def submit(argv: list[str]) -> None:
     try:
         check.mib(memory_max), check.vram_gib(vram)
     except argparse.ArgumentTypeError as e:
-        raise SystemExit(f"snap_submit: {e}; {DECLARE}")
+        raise SystemExit(f"snap_submit: {e}; {DECLARE}") from None
     try:  # gpuscope keeps the admission wait off this limit; one it can't parse it reads back from mlq
         own_limit = ["--time-limit", limit] if check.seconds(limit) else []
     except argparse.ArgumentTypeError:
@@ -308,7 +309,7 @@ def submit(argv: list[str]) -> None:
         declare = ["--mem", memory_max]
         print(f"snap_submit: snapshot {snap.name} predates GPU admission; its job runs unadmitted", file=sys.stderr)
     scope = [str(snap / "scripts/host/gpuscope"), *declare, "--"]
-    run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
+    run = ['bash', '-c', f'set -o pipefail; {pool}'
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,

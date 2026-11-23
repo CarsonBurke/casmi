@@ -912,8 +912,8 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
         rows = append_store(dest / "packed", MolStore(mol_cache()), at["idx"].to_numpy(), log=tally.append)
         assert (rows == at["row"].to_numpy()).all()
         t = tally[0]
-        log_t(f"packed: {t['needed_bytes'] / 2**30:.1f} GiB of records, {t['read_bytes'] / 2**30:.1f} GiB read in "
-              f"{t['seconds']:.0f} s ({t['read_bytes'] / 2**30 / t['seconds']:.2f} GiB/s logical)")
+        log_t(f"packed: {t['records']} records, {t['bytes'] / 2**30:.1f} GiB written in {t['seconds']:.0f} s "
+              f"({t['bytes'] / 2**30 / max(t['seconds'], 1e-9):.2f} GiB/s)")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
              .drop("srow"))

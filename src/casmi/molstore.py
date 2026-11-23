@@ -17,8 +17,13 @@ import ast
 import contextlib
 import hashlib
 import inspect
+import json
 import math
 import multiprocessing as mp
+import multiprocessing.pool
+import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -169,9 +174,7 @@ def record_from_graph(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.nd
     n = len(atom_feat)  # charges as atom_feat clips them: fragmenting reads elements, hydrogens and bonds alone
     if not 0 < n <= fragments.MAX_ATOMS:
         return _empty_record()
-    graph = fragments.MolGraph(atom_feat[:, 0].astype(np.int8), np.asarray(hydrogens, np.int8),
-                               (atom_feat[:, 3].astype(np.int8) - 2), np.asarray(bonds, np.int16).reshape(-1, 2),
-                               bond_feat[:, 0].astype(np.int8), bond_feat[:, 2].astype(np.bool_))
+    graph = _graph_of(atom_feat, bonds, bond_feat, hydrogens)
     status = 0
     frags = fragment(graph, max_k, max_fragments)
     if frags.overflowed:
@@ -179,6 +182,32 @@ def record_from_graph(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.nd
         status = 1
         if frags.overflowed:
             return _empty_record()
+    return _fragment_record(status, atom_feat, graph, bond_feat, frags)
+
+
+def computed_record(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, hydrogens: np.ndarray,
+                    status: int) -> MolRecord:
+    """The record the shared store computes when read (`MolStore`, over a store of `STORED_GROUPS`): its row's
+    graph columns and status, the fragments enumerated at the cuts the status says (`MAX_K`, or one fewer for a
+    status-1 molecule, whose K-cut enumeration overflowed), so a read never repeats the overflowing pass.
+    `record_from_graph`'s record, byte for byte (`compact`'s verify, every row of the store)."""
+    if status == 2:
+        return _empty_record()
+    graph = _graph_of(atom_feat, bonds, bond_feat, hydrogens)
+    frags = fragment(graph, MAX_K - int(status), MAX_FRAGMENTS)
+    if frags.overflowed:
+        raise ValueError(f"a status-{status} record overflows at {MAX_K - int(status)} cuts: its row is not this store's")
+    return _fragment_record(int(status), atom_feat, graph, bond_feat, frags)
+
+
+def _graph_of(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, hydrogens: np.ndarray) -> fragments.MolGraph:
+    return fragments.MolGraph(atom_feat[:, 0].astype(np.int8), np.asarray(hydrogens, np.int8),
+                              (atom_feat[:, 3].astype(np.int8) - 2), np.asarray(bonds, np.int16).reshape(-1, 2),
+                              bond_feat[:, 0].astype(np.int8), bond_feat[:, 2].astype(np.bool_))
+
+
+def _fragment_record(status: int, atom_feat: np.ndarray, graph: fragments.MolGraph, bond_feat: np.ndarray,
+                     frags: fragments.Fragments) -> MolRecord:
     uniq, inverse = unique_formulas(frags.formulas)
     cut_bonds = np.full((len(frags.lo), MAX_K), -1, np.int16)
     cut_bonds[:, : frags.cut_bonds.shape[1]] = frags.cut_bonds
@@ -197,6 +226,57 @@ GROUPS = {
     None: {"status": (np.int8, ())},
 }
 COLUMNS = {name: spec for cols in GROUPS.values() for name, spec in cols.items()}
+
+# The shared store's own layout (`mol_cache`): each row's graph, its atoms' exact hydrogen counts (`atom_feat` clips
+# them at 4) and status, and every record group's row offsets, so a layout over its rows is planned without computing
+# one. The fragment and formula columns, 97% of a record's bytes (797G of the store's columns before `compact`),
+# are computed when read (`computed_record`, 0.28 ms a record on one core against 12-27 ms to read one at random from
+# the stored columns, which decompresses a whole 128 KiB zstd extent of each column file). A store whose
+# `frag_lo.bin` is a file holds the full records (`GROUPS`), as it did before `compact` (`stored_groups`).
+STORED_GROUPS = {
+    "atom_off": {"atom_feat": (np.int8, (N_ATOM_FEAT,)), "hydrogens": (np.int8, ())},
+    "bond_off": {"bonds": (np.int16, (2,)), "bond_feat": (np.int8, (N_BOND_FEAT,))},
+    "frag_off": {},
+    "formula_off": {},
+    None: {"status": (np.int8, ())},
+}
+COMPUTED = [name for g in ("frag_off", "formula_off") for name in GROUPS[g]]  # the record columns computed on read
+
+
+def stored_groups(root: Path) -> dict:
+    """The layout of the shared store at `root`: `GROUPS` while it holds the full records (`frag_lo.bin` a file,
+    before `compact`), else `STORED_GROUPS` (a new store's too). `compact` leaves a directory at each removed
+    column's path, so code from before it fails to open or append to the store rather than read zeros."""
+    return GROUPS if (root / "frag_lo.bin").is_file() else STORED_GROUPS
+
+
+def _columns(recs: list[MolRecord], hydrogens: list[np.ndarray] | None = None, groups: dict = GROUPS):
+    """Records as a chunk of columns (`groups`' columns, entries back to back in order) and every record group's
+    row lengths, as `CSRCache` appends them; `hydrogens` (each record's atoms') for a store of `STORED_GROUPS`."""
+    extra = {} if hydrogens is None else {"hydrogens": hydrogens}
+    values = {}
+    for cols in groups.values():
+        for name, (dtype, shape) in cols.items():
+            parts = extra[name] if name in extra else [getattr(r, name) for r in recs]
+            values[name] = np.concatenate([np.asarray(x, dtype).reshape(-1, *shape) for x in parts])
+    lengths = {g: np.array([len(getattr(r, next(iter(cols)))) for r in recs], np.int64)
+               for g, cols in GROUPS.items() if g is not None}
+    return values, lengths
+
+
+def _stored_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`_record_columns` of these SMILES as a store of `STORED_GROUPS` holds them: the graph columns, the exact
+    hydrogens (`fragments.mol_graph`'s, which `process_smiles` fragments by) and every group's row lengths."""
+    recs = [process_smiles(s) for s in smiles]
+    return _columns(recs, [_hydrogens(s, r) for s, r in zip(smiles, recs, strict=True)], STORED_GROUPS)
+
+
+def _hydrogens(smiles: str, rec: MolRecord) -> np.ndarray:
+    """The exact hydrogen count of each of `rec`'s atoms (`process_smiles(smiles)`'s record): those its fragments'
+    formulas count (`fragments.mol_graph`); none for an unusable molecule, which holds no atoms."""
+    if rec.status == 2:
+        return np.zeros(0, np.int8)
+    return mol_graph(Chem.MolFromSmiles(smiles)).hydrogens
 
 
 def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
@@ -235,6 +315,9 @@ SAME_RECORDS = {
     # 4bf8d82a (atoms and bonds indexed directly, ring membership summarised once): every column of process_smiles
     # equal on 8,020 eval-pool SMILES and 20 edge cases against main 7f6b7acc
     "901c868be249": "b370d7adc364",
+    # ae6f155d (records computed on read from the stored graph columns, `STORED_GROUPS`, `computed_record`): every
+    # row's computed record equal to its stored one, every column (scripts/maint/compact_molstore.py verify)
+    "ae6f155d4a53": "b370d7adc364",
 }
 
 
@@ -250,9 +333,10 @@ def _featuriser_digest() -> str:
     featurising code (all of `casmi.fragments`, this module's record functions), the element table and
     the record layout. Changing any of it names a new shared store, so a stale one is never read (the
     old one is left for deletion)."""
-    sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns]
+    sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
+               computed_record, _graph_of, _fragment_record, _stored_columns, _columns, _hydrogens]
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in sources]
-    tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, MAX_K, MAX_FRAGMENTS))
+    tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, STORED_GROUPS, MAX_K, MAX_FRAGMENTS))
     return hashlib.sha1("\n".join([*code, tables]).encode()).hexdigest()[:12]
 
 
@@ -286,10 +370,22 @@ class GraphRecordCache(CSRCache):
     `process_smiles`'s then, and the graph store is left for its database rows to come first."""
 
     def __init__(self, root: Path, graphs: CSRCache):
-        super().__init__(root, _record_columns, GROUPS)
+        groups = stored_groups(root)
+        super().__init__(root, _record_columns if groups is GROUPS else _stored_columns, groups)
+        self.computed = groups is STORED_GROUPS  # records computed when read (`STORED_GROUPS`)
         self.graphs = graphs
 
-    def plan(self, smiles: list[str], chunk: int, workers: int):
+    def _append(self, *args, **kwargs) -> None:
+        """`CSRCache._append`, under the lock, refusing a store whose layout moved since this cache was opened (a
+        compaction, `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would
+        leave the new one's columns short."""
+        if stored_groups(self.root) is not (STORED_GROUPS if self.computed else GROUPS):
+            raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
+        super()._append(*args, **kwargs)
+
+    def plan(self, smiles: list[str], chunk: int, workers: int, full: bool = False):
+        """`CSRCache.plan`: the records of `smiles`, as this store appends them, or every column of them (`full`,
+        `featurise`'s)."""
         database = self.graphs.root / "database.json"
         if not database.is_file():
             return None, None
@@ -305,7 +401,7 @@ class GraphRecordCache(CSRCache):
         for i in range(0, len(rows), chunk):
             part = rows[i : i + chunk]
             missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
-            tasks.append((str(self.graphs.root), part, missing))
+            tasks.append((str(self.graphs.root), part, missing, full or not self.computed))
         return _graph_record_columns, tasks
 
 
@@ -313,13 +409,10 @@ def featurise(smiles: list[str], workers: int = 4, chunk: int = 256):
     """The records of `smiles`, in order, as chunks of `_record_columns` (columns, each group's row lengths), made
     as the shared cache makes those it lacks (`GraphRecordCache.plan`: from the drawn graphs, RDKit only for a
     structure the graph store lacks, which it then holds) on `workers` processes, without reading or writing the
-    record cache. A record costs about 3.4 ms of CPU made again, against tens of milliseconds of wall read from a
-    sparse place in the shared cache, which decompresses a whole extent of each of its column files a record
-    (`kpack._Gather`; job r2-widen-prof, 2026-11-21: 31,646 made in 27 s on 4 processes, 44,887 gathered in about
-    1,550 s). For `kpack.append_records`."""
+    record cache: records it lacks, in the shared store's own way. For `kpack.append_records`."""
     from casmi.cache import _imap_tasks
 
-    compute, tasks = mol_cache().plan(smiles, chunk, workers)
+    compute, tasks = mol_cache().plan(smiles, chunk, workers, full=True)
     if compute is None:
         compute, tasks = _record_columns, [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
     yield from _imap_tasks(compute, tasks, workers, "featurise")
@@ -328,30 +421,29 @@ def featurise(smiles: list[str], workers: int = 4, chunk: int = 256):
 _GRAPHS: dict[str, dict[str, np.ndarray]] = {}  # per worker: the graph store's columns, by root
 
 
-def _graph_record_columns(task: tuple[str, np.ndarray, list[str]]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """`_record_columns` of the structures at these rows of a drawn-graph store. Packs records as
-    `_record_columns` does (whose source names the store, so it is not shared)."""
+def _graph_record_columns(task: tuple[str, np.ndarray, list[str], bool]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`_record_columns` of the structures at these rows of a drawn-graph store (every column, `full`), or
+    `_stored_columns` of them."""
     from casmi.structure.graph import GROUPS as GRAPH_GROUPS
     from casmi.structure.graph import HS, clipped
 
-    root, rows, missing = task
+    root, rows, missing, full = task
     unseen = iter(missing)
     cols = _GRAPHS.get(root)
     if cols is None or len(cols["status"]) <= int(rows.max()):
         cols = _GRAPHS[root] = CSRCache(Path(root), None, GRAPH_GROUPS).columns()
-    recs = []
+    recs, hydrogens = [], []
     for r in rows.tolist():
         if r < 0:
-            recs.append(process_smiles(next(unseen)))
+            smiles = next(unseen)
+            recs.append(process_smiles(smiles))
+            hydrogens.append(_hydrogens(smiles, recs[-1]))
             continue
         a = np.asarray(cols["atom"][cols["atom_off"][r]:cols["atom_off"][r + 1]])
         b = slice(cols["bond_off"][r], cols["bond_off"][r + 1])
         recs.append(record_from_graph(clipped(a), cols["bond"][b], cols["bond_feat"][b], a[:, HS]))
-    values = {name: np.concatenate([np.asarray(getattr(r, name), dtype).reshape(-1, *shape) for r in recs])
-              for name, (dtype, shape) in COLUMNS.items()}
-    lengths = {g: np.array([len(getattr(r, next(iter(cols_)))) for r in recs], np.int64)
-               for g, cols_ in GROUPS.items() if g is not None}
-    return values, lengths
+        hydrogens.append(a[:, HS] if recs[-1].status != 2 else np.zeros(0, np.int8))
+    return _columns(recs) if full else _columns(recs, hydrogens, STORED_GROUPS)
 
 
 class MolStore:
@@ -360,27 +452,81 @@ class MolStore:
 
     Columns are plain ndarray views of their maps: slicing a `np.memmap` costs several microseconds of
     subclass bookkeeping per call, which collation does hundreds of thousands of times a batch. The maps
-    themselves stay in `_mapped` for page-cache advice (`read_ahead`)."""
+    themselves stay in `_mapped` for page-cache advice (`read_ahead`).
+
+    Over a shared store of `STORED_GROUPS` (`computed`), a molecule's fragments and formulas are computed when read
+    (`record`), and the most recent records are held (about `HELD_BYTES`), since a collator reads a batch's formula
+    tables and then its fragments. Their columns are not attributes; a reader of many records asks for them in one
+    call (`records`, `kpack.pack_store`)."""
+
+    HELD_BYTES = 256 << 20
 
     def __init__(self, source: Path | CSRCache):
         if isinstance(source, CSRCache):
             arrays = source.columns()
+            self.root: Path | None = source.root
         else:
             arrays = {n: np.load(Path(source) / f"{n}.npy", mmap_mode="r") for n in (*COLUMNS, *(g for g in GROUPS if g))}
+            self.root = None
+        self.computed = "frag_lo" not in arrays and "hydrogens" in arrays
+        self._groups = STORED_GROUPS if self.computed else GROUPS
         self._mapped = arrays
         for name, array in arrays.items():
             setattr(self, name, np.asarray(array))
         self._random = False  # whether the kernel was told the reads are random (`read_ahead`)
+        self._checked = not self.computed  # the canary (`check_canary`), on the first record computed
+        self._canary_error: RuntimeError | None = None
+        self._process_state()
+
+    def _process_state(self) -> None:
+        """This process's own held records, lock and pools: a store forked into a child (a loader's worker) gets
+        fresh ones there (`_own`), not its parent's (a lock held by a parent's thread, pools whose handler threads
+        stayed behind)."""
+        self._pid = os.getpid()
+        self._held: OrderedDict[int, MolRecord] = OrderedDict()
+        self._held_bytes = 0
+        self._lock = threading.Lock()
+        self._pools: dict[int, mp.pool.Pool] = {}  # `records`' worker processes by count, each kept once started
+
+    def _own(self) -> None:
+        if self._pid != os.getpid():
+            self._process_state()
+
+    def close(self) -> None:
+        """Stops `records`' worker processes once their work in flight is done (otherwise they stop with the
+        interpreter)."""
+        self._own()
+        with self._lock:
+            pools, self._pools = list(self._pools.values()), {}
+        for pool in pools:
+            pool.close()
+            pool.join()
+
+    def __getattr__(self, name: str):  # only for names not set: a computed store's fragment and formula columns
+        if name in COMPUTED and self.__dict__.get("computed"):
+            raise AttributeError(f"{self.__dict__['root']} computes its {name} column when read: read it through "
+                                 "fragments, formula_table, record or records")
+        raise AttributeError(name)
 
     def __len__(self) -> int:
         return len(self.status)
+
+    def __getstate__(self) -> dict:  # a pickled store (a loader worker's) keeps no held records, lock or pools
+        state = self.__dict__.copy()
+        for name in ("_held", "_held_bytes", "_lock", "_pools", "_pid"):
+            state.pop(name, None)
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._process_state()
 
     def read_ahead(self, mols: np.ndarray) -> None:
         """Starts reading these molecules' records into the page cache (`casmi.cache.read_ahead`): call it
         for a batch's molecules before collating it (or, better, while collating the one before). A store
         read this way is read at random, and from the first call the kernel is told so
         (`casmi.cache.random_access`): its own read-ahead around each page fault, megabytes a fault on these
-        files, is several times what the batch needs."""
+        files, is several times what the batch needs. A computed store reads its graph columns alone."""
         columns = self._record_columns()
         if not self._random:
             for column, _ in columns:
@@ -390,15 +536,10 @@ class MolStore:
         for column, off in columns:
             read_ahead(column, off[mols], off[mols + 1])
 
-    def column_file(self, name: str) -> tuple[Path, int] | None:
-        """The file holding column `name` and the byte offset of its entry 0, for reading it with system calls
-        (`kpack.append_store`'s gather); None for a column held in memory (an empty one)."""
-        m = self._mapped[name]
-        return (Path(m.filename), int(m.offset)) if isinstance(m, np.memmap) else None
-
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
-        """(map, row offsets) of every column holding variable-length records: what `read_ahead` reads."""
-        return [(self._mapped[name], getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
+        """(map, row offsets) of every stored column holding variable-length records: what `read_ahead` reads."""
+        return [(self._mapped[name], getattr(self, group)) for group, cols in self._groups.items() if group is not None
+                for name in cols]
 
     def atoms(self, i: int) -> np.ndarray:
         return self.atom_feat[self.atom_off[i] : self.atom_off[i + 1]]
@@ -408,12 +549,138 @@ class MolStore:
         return self.bonds[s], self.bond_feat[s]
 
     def fragments(self, i: int):
+        if self.computed:
+            r = self.record(i)
+            return r.frag_lo, r.frag_hi, r.frag_cuts, r.frag_cut_bonds, r.frag_formula
         s = slice(self.frag_off[i], self.frag_off[i + 1])
         return self.frag_lo[s], self.frag_hi[s], self.frag_cuts[s], self.frag_cut_bonds[s], self.frag_formula[s]
 
     def formula_table(self, i: int) -> tuple[np.ndarray, np.ndarray]:
+        if self.computed:
+            r = self.record(i)
+            return r.formulas, r.formula_mass
         s = slice(self.formula_off[i], self.formula_off[i + 1])
         return self.formulas[s], self.formula_mass[s]
+
+    def record(self, i: int) -> MolRecord:
+        """Molecule i's whole record: as stored, or computed (`computed_record`; held, `HELD_BYTES`)."""
+        i = int(i)
+        self._own()
+        if not self.computed:
+            a, b, f, u = (slice(off[i], off[i + 1]) for off in (self.atom_off, self.bond_off, self.frag_off, self.formula_off))
+            return MolRecord(int(self.status[i]), self.atom_feat[a], self.bonds[b], self.bond_feat[b], self.frag_lo[f],
+                             self.frag_hi[f], self.frag_cuts[f], self.frag_cut_bonds[f], self.frag_formula[f],
+                             self.formulas[u], self.formula_mass[u])
+        with self._lock:
+            held = self._held.get(i)
+            if held is not None:
+                self._held.move_to_end(i)
+                return held
+        rec = self._compute(i)
+        for x in vars(rec).values():  # shared by every reader of the row, as a map's slice is: not to be written
+            if isinstance(x, np.ndarray):
+                x.flags.writeable = False
+        size = _record_bytes(rec)
+        with self._lock:
+            if i not in self._held:
+                self._held[i] = rec
+                self._held_bytes += size
+                while self._held_bytes > self.HELD_BYTES and len(self._held) > 1:
+                    self._held_bytes -= _record_bytes(self._held.popitem(last=False)[1])
+        return rec
+
+    def check_canary(self) -> None:
+        """Computes the rows `canary.json` names (written by the store's compaction) and checks each record's digest
+        (`record_digest`): a numba, numpy or BLAS change (formula_mass is a matrix product) that moved a computed
+        record fails here, before any reader uses one. Nothing for a store without the file (one built
+        compact)."""
+        with _CANARY_LOCK:
+            if self._canary_error is not None:
+                raise self._canary_error
+            if self._checked:
+                return
+            path = None if self.root is None else self.root / "canary.json"
+            if path is not None and path.is_file():
+                for row, want in json.loads(path.read_text())["records"].items():
+                    got = record_digest(self._compute(int(row), checked=True))
+                    if got != want:
+                        self._canary_error = RuntimeError(
+                            f"{self.root}: row {row}'s computed record is {got}, the store's canary {want}: the "
+                            "computation moved (numba, numpy or BLAS?); its records are not the stored ones")
+                        raise self._canary_error
+            self._checked = True
+
+    def _compute(self, i: int, checked: bool = False) -> MolRecord:
+        if not (checked or self._checked):
+            self.check_canary()
+        a = slice(self.atom_off[i], self.atom_off[i + 1])
+        b = slice(self.bond_off[i], self.bond_off[i + 1])
+        rec = computed_record(self.atom_feat[a], self.bonds[b], self.bond_feat[b], self.hydrogens[a], self.status[i])
+        if len(rec.frag_lo) != self.frag_off[i + 1] - self.frag_off[i] or \
+                len(rec.formulas) != self.formula_off[i + 1] - self.formula_off[i]:
+            raise ValueError(f"{self.root}: row {i}'s computed record does not have the counts the store holds: the "
+                             "fragment code changed without renaming the store (`_featuriser_digest`)")
+        return rec
+
+    def records(self, rows: np.ndarray, workers: int = 1, chunk: int = 512):
+        """The records of `rows`, in order, as chunks of at most `chunk` (columns, each group's row lengths) as
+        `_record_columns` returns them: computed on `workers` processes for a computed store
+        (`_computed_columns`), else sliced from the stored columns."""
+        rows = np.asarray(rows, np.int64)
+        tasks = [rows[k : k + chunk] for k in range(0, len(rows), chunk)]
+        if not self.computed:
+            for t in tasks:
+                yield _columns([self.record(i) for i in t.tolist()])
+            return
+        work = [(str(self.root), t) for t in tasks]
+        self._own()
+        if workers <= 1 or len(work) <= 1 and workers not in self._pools:
+            yield from map(_computed_columns, work)
+            return
+        with self._lock:  # submitted under the lock, so `close` waits for this work rather than refusing it
+            pool = self._pools.get(workers)
+            if pool is None:
+                pool = self._pools[workers] = mp.get_context("forkserver").Pool(workers)
+            results = pool.imap(_computed_columns, work)
+        yield from results
+
+
+def record_digest(rec: MolRecord) -> str:
+    """A digest of every column of a record (dtype, shape and bytes) and its status."""
+    h = hashlib.sha256(str(int(rec.status)).encode())
+    for name in COLUMNS:
+        if name != "status":
+            x = np.ascontiguousarray(getattr(rec, name), COLUMNS[name][0])
+            h.update(f"{name}{x.shape}".encode())
+            h.update(x.tobytes())
+    return h.hexdigest()[:16]
+
+
+def _record_bytes(rec: MolRecord) -> int:
+    return sum(x.nbytes for x in (rec.frag_lo, rec.frag_hi, rec.frag_cuts, rec.frag_cut_bonds, rec.frag_formula,
+                                  rec.formulas, rec.formula_mass)) + 512
+
+
+_CANARY_LOCK = threading.RLock()  # one canary check at a time in a process: a reader waits for its verdict
+
+
+def _canary_lock_after_fork() -> None:  # a child forked mid-check would otherwise wait on its parent's thread
+    global _CANARY_LOCK
+    _CANARY_LOCK = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_canary_lock_after_fork)
+_STORES: dict[str, MolStore] = {}  # per worker: the computed stores it reads, by root
+
+
+def _computed_columns(task: tuple[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`MolStore.records`' chunk, in a worker: these rows of the computed store at `root` (opened once a worker,
+    and again for rows committed since)."""
+    root, rows = task
+    store = _STORES.get(root)
+    if store is None or len(store) <= int(rows.max(initial=-1)):
+        store = _STORES[root] = MolStore(CSRCache(Path(root), None, STORED_GROUPS))
+    return _columns([store._compute(i) for i in rows.tolist()])
 
 
 def main() -> None:

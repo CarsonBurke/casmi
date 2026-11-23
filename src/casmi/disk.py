@@ -18,6 +18,11 @@ anything in it, since a job or a script reaches files under the directories it n
   the main checkout, every worktree (live branches) and every live job's snapshot;
 - a `.keep` file in the entry or below it.
 
+A compile cache in data/tmp (`regenerable`: an Inductor, Triton or Numba cache directory, or a directory holding only
+those) is rebuilt by its next use, so only what is using it now keeps it: a live or queued job that names it or its
+entry, an open file in it, or a `.keep` inside it. Code naming it, a citation, a link, and a failed job that may be
+retried don't (a compile site uses the one shared cache, `casmi.compile_cache`; a retried job recompiles).
+
 A citation in text (docs/ and AGENTS.md in every checkout, and the notes and scripts under data/tmp) keeps the cited
 file, or a cited directory below an entry's top and everything under it; a citation of an entry itself keeps nothing,
 since records cite a run's directory for the small text beside its binaries, and nor does an entry's own note citing
@@ -65,6 +70,7 @@ TEXT = {".md", ".json", ".csv", ".tsv", ".txt", ".log", ".py", ".sh", ".yaml", "
         ".svg", ".png", ".err", ".out"}
 SCRIPT = {".sh", ".py", ".json", ".yaml", ".yml", ".toml", ".txt", ".cfg"}  # a job's files whose paths it reaches
 TERMINAL = {"succeeded", "failed", "cancelled"}
+RETRY = {"failed", "lost"}  # a job in these may be queued again (`mlq retry`), but runs nothing now
 DIGEST = re.compile(r"^(.*?)_?([0-9a-f]{12})$")  # a store named by a code digest: its family, the digest
 DATED = re.compile(r"[_-]20\d{6}.*$")  # an entry's date and what follows: the rest names its line
 _SEG = r"[A-Za-z0-9_.+@=-]+"
@@ -73,6 +79,8 @@ _DATA_PATH = re.compile(rf"(?<![A-Za-z0-9_.-])data/{_SEG}(?:/{_SEG})*")
 _TMP_PATH = re.compile(rf"(?<![A-Za-z0-9_./-])tmp/{_SEG}(?:/{_SEG})*")  # relative to data/; not /var/tmp/...
 _TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 MLQ_DB = Path.home() / ".local" / "state" / "mlqueue" / "mlqueue.db"
+# The directories a compiler writes its cache to: rebuilt on a miss, so nothing but a current use keeps one.
+COMPILE_CACHE = re.compile(r"(torch)?inductor(_.*)?|triton(_cache)?|numba(_cache)?")
 RETRYABLE_DAYS = 3.0  # a failed or lost job this recent may be retried (`mlq retry`): its inputs are kept
 _CUT = set("<*{$[(%")  # a path cut off by a placeholder, a glob or a variable: what follows is not known
 
@@ -472,6 +480,7 @@ class References:
     links: set[str]  # data paths a symlink under data/ or runs/ points to
     code: Code
     roots: set[Path] = field(default_factory=set)  # the checkouts and snapshots whose code `code` read
+    retryable: set[int] = field(default_factory=set)  # jobs in `jobs` failed or lost: not running, but may be retried
 
     def __post_init__(self):
         self._names = sorted(e.name for e in TMP.iterdir()) if TMP.is_dir() else []
@@ -517,12 +526,14 @@ class References:
         for j in jobs_list:
             for p in _job_paths(j, names):
                 jobs[p].add(j["id"])
-        return cls(dict(jobs), open_paths(names), *_cited_and_linked(sorted(roots)), Code.scan(sorted(roots)), roots)
+        return cls(dict(jobs), open_paths(names), *_cited_and_linked(sorted(roots)), Code.scan(sorted(roots)), roots,
+                   _retryable(jobs_list))
 
     def refresh_live(self) -> None:
         """Reads the jobs and open files again: a job queued, or a file opened, since `gather`; and the code of a job's
         snapshot not read then."""
         jobs, names = live_jobs(), _entry_names()
+        self.retryable = (self.retryable | _retryable(jobs)) - {j["id"] for j in jobs if j.get("state") not in RETRY}
         for j in jobs:
             for p in _job_paths(j, names):
                 self.jobs.setdefault(p, set()).add(j["id"])
@@ -531,6 +542,10 @@ class References:
             self.roots |= new
         self.open |= open_paths(names)
         self.held_entries = self._entries()
+
+    def using(self, reasons) -> set[str]:
+        """Of `reasons` (`holders`, `held_entries`), those of a current use: an open file, a live or queued job."""
+        return {r for r in reasons if r == "open" or (r.startswith("job ") and int(r[4:]) not in self.retryable)}
 
     def holders(self, rel: str, *, tree: bool) -> list[str]:
         """What keeps a store or a product: a live job or open file at or (`tree`) under it; a citation or link of it or
@@ -546,6 +561,22 @@ class References:
         if self.code.names_path(rel):
             why.add("code")
         return sorted(why)
+
+
+def _retryable(jobs: list[dict]) -> set[int]:
+    return {j["id"] for j in jobs if j.get("state") in RETRY}
+
+
+def regenerable(path: Path) -> bool:
+    """Whether `path` is a compile cache in data/tmp: a directory named as one (`COMPILE_CACHE`), or a directory
+    holding only those (`compiler/{inductor,triton,numba}`). Not one in data/cache: the frozen caches published
+    beside their archives (`casmi.compile_cache`) are the ones shipped, not rebuilt."""
+    if path.is_symlink() or not path.is_dir() or not path.resolve().is_relative_to(TMP) or path == TMP / path.name:
+        return False
+    if COMPILE_CACHE.fullmatch(path.name):
+        return True
+    children = list(path.iterdir())
+    return bool(children) and all(c.is_dir() and not c.is_symlink() and COMPILE_CACHE.fullmatch(c.name) for c in children)
 
 
 def _parents(rel: str) -> list[str]:
@@ -648,7 +679,16 @@ def target_holders(refs: References, rel: str, path: Path, store_status: str | N
     """What keeps data path `rel` (a file or a tree): a live or retryable job, an open file, a citation or link, or
     code, at or under it (`References.holders`); for one in data/tmp, its entry kept whole, a `.keep` in the entry,
     or a citation or link of a directory above it. A data/cache store is kept unless it is superseded or garbage
-    (`store_status`): code naming a store's family (`f"edit_products_{digest}"`) names every digest of it."""
+    (`store_status`): code naming a store's family (`f"edit_products_{digest}"`) names every digest of it. A compile
+    cache (`regenerable`) is kept only by a current use: a live or queued job naming it or its entry, an open file,
+    or a `.keep` inside it."""
+    if regenerable(path):
+        why = refs.using(refs.holders(rel, tree=True))
+        if e := _entry(rel):
+            why |= refs.using(refs.held_entries.get(e, ()))
+        if any(f.name == KEEP for f in _entries_of(path)):
+            why.add(KEEP)
+        return sorted(why)
     why = set(refs.holders(rel, tree=path.is_dir() and not path.is_symlink()))
     if store_status is not None:
         if store_status.startswith(("superseded", "garbage")):
