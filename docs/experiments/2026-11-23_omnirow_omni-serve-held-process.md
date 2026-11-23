@@ -90,3 +90,31 @@ inverse's GPU-side batch building and BatchRing do, for both the count and the r
 10% of read, and a 200k-row call in 40-80 s.
 (c) A fixed count shape from the family.
 The bench then runs as a short GPU job whose limit comes from its prediction, with an A/B interleaved before leg.
+
+**Sizing the shared record table before building it (cpujob 24013, 82 s, anon 2.0 GB).**
+`data/tmp/omnirow_20261123/devbatch/measure_table.py` measures np500 in the bench's 4 calls.
+
+| call | rows | queries | distinct molecules | packed records |
+|---|---|---|---|---|
+| 0 | 203,572 | 79 | 203,572 | 2.64 GiB |
+| 1 | 202,730 | 103 | 202,730 | 3.52 GiB |
+| 2 | 204,381 | 130 | 204,381 | 4.56 GiB |
+| 3 | 204,401 | 188 | 204,401 | 9.17 GiB |
+
+Computing records once (`kpack.gather_into`, on a 20k sample of call 3) takes 2.45 ms a record on 1 thread and
+1.20 ms on 4. That is 12x the 0.2 ms the molstore docs give for the typical molecule: np500's natural products are
+large.
+
+What this changes:
+- No molecule recurs within a call, so a per-call table computed once saves nothing on the read. It also cannot be
+  held: 2.6–9.2 GiB a call, against a T4's 16 GB that also holds the model.
+- The floor of a held call is computing its records on the CPU. Count and read each compute them today: about
+  200k × 2.45 ms = 490 CPU-s a pass, about 240 s wall on 4 threads. The "about 35 s per call" analytic minimum
+  above holds only once the records are not computed per call, so it is withdrawn as this design's target.
+- The levers left, by size:
+  1. Read stored records for molecules this large instead of computing them. Reading 45 KB a record from page
+     cache costs about 0.05 ms, about 50x less than computing it. This is the molstore line's store format, and its
+     "computed beat stored" bench did not cover np500's size distribution.
+  2. Compute once for count and read together: halves the work, but needs the count's batches to keep their records
+     until the read, about 9 GiB on disk a call.
+  3. Device batch building removes the forked collators (the host's 2-worker rule). It does not move this floor.
