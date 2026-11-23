@@ -47,8 +47,9 @@ run() {
     [ -n "$wall" ] || { echo "$1: lab.py plan failed (no such arm, or its variant is not prepared)"; return; }
     if [ "$device" != cuda ]; then
       # one thread per fold (lab.FOLDS): the CPU learner is bit-exact at any thread count but gains 1.6x at 8 threads
-      # for 3.6x the CPU (prof/thread_parity.json), so folds run side by side on one thread each
-      job "fit-$1" 5G 5 "--vram 0" "$LOGS/$1.log" fit "$1"
+      # for 3.6x the CPU (prof/thread_parity.json), so folds run side by side on one thread each, four at a time (lead:
+      # every fit at most 4 CPUs; the fifth fold waits for a thread)
+      job "fit-$1" 5G 4 "--vram 0" "$LOGS/$1.log" fit "$1"
       echo "$name exit $? $(date +%H:%M)"
       return
     fi

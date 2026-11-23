@@ -689,6 +689,14 @@ TIER2 = {
     "nocopy": dict(non_np_share=0.0),
 }
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v in TIER2.items()}
+# Iterations on the release candidate's recipe (lead, after the XGBoost parity): e-m1's training weights have a Kish
+# ESS of 352 of 1,927 trained queries, and dev np MRR still rises with the list count, so tempering the importance
+# factor (alpha .5, 0) buys effective lists at the price of the obscurity emphasis the reads keep. The key-level
+# objectives count a truth once, at its best drawing, as the scorer does (`objectives`), with RR@25 or NDCG@25 deltas;
+# LightGBM only, so on the CPU. All to the release rung (300), which keeps a CPU fit (five folds on four threads) under
+# the lead's 30 minutes.
+ARMS |= {f"e-m1-{k}": Arm(folds="family", rounds=300, wscale="mean1", pools=E180, **TIER2[k])
+         for k in ("a.5", "a0", "kmrr", "kndcg")}
 # The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
 # membership, with dropping them as the control.
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) for k in ("noana", "anagate")}
@@ -729,7 +737,8 @@ ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
 # (diag/makefast/gpu_price.json), so unlike g-* a single fit reads against its e-* twin; parity is read before any x-*
 # arm stands in for its twin (docs/experiments/2026-11-23_ranker_x-m1-mk.md).
 ARMS |= {"x" + k[1:]: replace(v, learner="xgb") for k, v in list(ARMS.items())
-         if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"}
+         if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"
+         and v.objective == "lambdarank"}
 
 # The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
 # against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
@@ -1064,7 +1073,7 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         # LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in Dataset::GetMultiBinFromSparseFeatures under
         # SerialTreeLearner::Init).
         made = [booster(f) for f in range(FOLDS)]
-        with ThreadPoolExecutor(FOLDS) as pool:
+        with ThreadPoolExecutor(min(FOLDS, THREADS)) as pool:  # one thread per fold, within the job's grant
             boosters = list(pool.map(lambda f: train(f, *made[f]), range(FOLDS)))
         del made
     print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
