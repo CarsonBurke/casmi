@@ -705,3 +705,17 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
 - **v7-nopop ship (23370):** `lab.py ship e-m1-nopop-r300:mk@300 data/models/ranker_s2o_nbl_mk_em1nopop_r300
   --release`: 156 features, OOF parity 0.0. Next: stage the overlay from v7's tree, then e2e and rank parity and
   the receipt. The push waits for the quota reset (lead).
+
+### 2026-11-22 · v7-nopop staged and its e2e passed (23381, receipt 8b7fc8a7)
+
+- **Staged** `data/kaggle/casmi-overlay-s2o-nbl-mk-em1-nopop` (23380), from `kaggle-v7-nopop-stage` 41ba21ee. That is
+  v7-probes 512c8cd6 with v7's own submit.py (0db699d6, sha e41a4877), so the overlay carries no omni_store.
+  - Against v7's overlay it differs only in `ranker_s2/` (five folds and contract.json) and the manifests.
+  - v7's local copy also holds `data/models/omni/data/cache`, written by an earlier local run. It is not in v7's
+    release manifest, so it was never uploaded.
+- **Cold 16-molecule e2e plus rank parity:** passed.
+  - 16/16 answered; against v7's e2e, 15 submissions and 3 top-1s differ.
+  - Rank parity against main's `casmi.rank` with `data/models/ranker_s2o_nbl_mk_em1nopop_r300`: 8,000 rows, 16
+    queries, bit-equal, 0 rank moves. The run's `ranked.parquet` is in the same order.
+- **Next:** the dataset `casmi-overlay-s2o-nbl-mk-em1-nopop` is uploading. The push (`push_arm.sh nopop --overlay
+  casmi-overlay-s2o-nbl-mk-em1-nopop`) waits for the quota reset (lead).
