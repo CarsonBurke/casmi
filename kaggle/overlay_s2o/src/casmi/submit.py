@@ -203,6 +203,9 @@ def stopwatch() -> Callable[[str], None]:
 
 INVERSE_DEVICES = "CASMI_INVERSE_DEVICES"  # parts the pool's inverse scores split into, one per GPU; default the GPUs
 SPLIT_ROWS = 1 << 16  # fewer candidates are not split: a few blocks, and the second GPU's compile would cost more
+PART_TIMEOUT_S = 2 * 3600  # a part not done by then is killed and the pool scored unsplit (v7 scored it in 1,169 s)
+# A part's process (`score_part`), run as `python -c PART ARGS...` with the parent's environment and path.
+PART = "from casmi.submit import score_part; score_part()"
 
 
 def query_parts(cands: pl.DataFrame, queries: pl.DataFrame, n: int) -> list[pl.DataFrame]:
@@ -218,15 +221,45 @@ def query_parts(cands: pl.DataFrame, queries: pl.DataFrame, n: int) -> list[pl.D
     return [cands.slice(a, b - a) for a, b in zip(edges[:-1], edges[1:], strict=True)]
 
 
+def visible_gpus() -> list[str]:
+    """The GPUs this process may use, as `CUDA_VISIBLE_DEVICES` names them, counted by NVML: counting through the
+    CUDA runtime would start this process's own use of the devices before the parts have them."""
+    import torch
+
+    if visible := os.environ.get("CUDA_VISIBLE_DEVICES"):
+        return [v.strip() for v in visible.split(",") if v.strip()]
+    n = torch.cuda.device_count() if torch.cuda.is_initialized() else torch.cuda._device_count_nvml()
+    return [str(i) for i in range(max(n, 1))]
+
+
+def score_part() -> None:
+    """One part of `scored_on_devices` in its own process, which sees one GPU (`CUDA_VISIBLE_DEVICES`). Arguments:
+    the checkpoint, the unseen-library mode, the part's candidates and the queries (parquet), the query store, the
+    part's workers and its output (parquet)."""
+    import torch
+
+    from casmi.inverse.score import load_inverse, score_candidates
+
+    ckpt, unseen_lib, cands, queries, qstore, workers, out = sys.argv[1:]
+    device = torch.device("cuda", 0)
+    model, cfg = load_inverse(Path(ckpt), device, unseen_lib)
+    scores = score_candidates(model, cfg, pl.read_parquet(cands), pl.read_parquet(queries),
+                              inverse_store(SpectrumStore(Path(qstore))), device, workers=int(workers))
+    scores.write_parquet(f"{out}.partial")
+    os.replace(f"{out}.partial", out)
+
+
 def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
-                      workers: int) -> pl.DataFrame:
+                      work: Path, workers: int) -> pl.DataFrame:
     """`score_candidates` of `cands` (qid, ik14, smiles, formula; sorted by qid), split (`query_parts`) across the
-    GPUs (`INVERSE_DEVICES` parts, round robin over them), each part's thread scoring its run of whole queries with
-    its own copy of the model and a share of `workers`; rows in `cands`' order. A candidate's scores are its own
-    (its molecule against its query's spectra), so the split changes none. The molecule caches are filled first, in
-    this thread and on every CPU, so the parts only read them. A failed split is scored again unsplit on the first
-    GPU (on Kaggle a T4 alone scores the pool in v7's time)."""
-    import threading
+    GPUs (`INVERSE_DEVICES` parts, round robin over them), each part a process of its own (`score_part`) on one GPU
+    with its own model and a share of `workers`; rows in `cands`' order. A candidate's scores are its own (its
+    molecule against its query's spectra), so the split changes none. Nothing compiled or on a device is shared
+    between the parts or with this process, which touches no GPU until they have ended: a part that fails, however
+    (out of memory, a sticky CUDA error, killed at `PART_TIMEOUT_S`), leaves the pool to be scored again unsplit here
+    on the first GPU (on Kaggle a T4 alone scores it in v7's time). The molecule caches are filled first, here and
+    on every CPU, so the parts only read them. A pool under `SPLIT_ROWS`, or one part, is scored here as v7 did."""
+    import tempfile
 
     import torch
 
@@ -234,42 +267,51 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     from casmi.inverse.score import load_inverse, score_candidates
     from casmi.molgraph import graph_cache
 
-    def scored(part: pl.DataFrame, device: torch.device, workers: int) -> pl.DataFrame:
-        with torch.cuda.device(device):
-            model, cfg = load_inverse(ckpt, device, unseen_lib)
-            try:
-                return score_candidates(model, cfg, part, queries, store, device, workers=workers)
-            finally:
-                del model
-                torch.cuda.empty_cache()
+    def unsplit() -> pl.DataFrame:
+        device = torch.device("cuda", 0)
+        model, cfg = load_inverse(ckpt, device, unseen_lib)
+        try:
+            return score_candidates(model, cfg, cands, queries, inverse_store(qstore), device, workers=workers)
+        finally:
+            del model
+            torch.cuda.empty_cache()
 
-    store = inverse_store(qstore)
-    gpus = torch.cuda.device_count()
-    n = int(os.environ.get(INVERSE_DEVICES) or gpus or 1)
+    gpus = visible_gpus()
+    n = int(os.environ.get(INVERSE_DEVICES) or len(gpus))
     parts = query_parts(cands, queries, n) if n > 1 and cands.height >= SPLIT_ROWS else [cands]
     if len(parts) == 1:
-        return scored(cands, torch.device("cuda", 0), workers)
+        return unsplit()
     fp_cache().rows(cands["smiles"])
     graph_cache().rows(cands["smiles"])
-    devices = [torch.device("cuda", k % gpus) for k in range(len(parts))]
-    print(f"inverse scores: parts of {[p.height for p in parts]} candidates on {[str(d) for d in devices]}", flush=True)
-    results: list = [None] * len(parts)
-
-    def score(k: int) -> None:
-        try:
-            results[k] = scored(parts[k], devices[k], max(1, workers // len(parts)))
-        except BaseException as error:  # noqa: BLE001 - the caller's thread decides
-            results[k] = error
-
-    threads = [threading.Thread(target=score, args=(k,), name=f"inverse-{k}") for k in range(len(parts))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    if failed := [r for r in results if isinstance(r, BaseException)]:
-        print(f"inverse scores: the split failed ({failed[0]!r}); scoring unsplit", flush=True)
-        return scored(cands, torch.device("cuda", 0), workers)
-    return pl.concat(results)
+    devices = [gpus[k % len(gpus)] for k in range(len(parts))]
+    print(f"inverse scores: parts of {[p.height for p in parts]} candidates on GPUs {devices}", flush=True)
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".inverse-parts-", dir=work) as scratch:
+        scratch = Path(scratch)
+        queries.write_parquet(scratch / "queries.parquet")
+        processes = []
+        for k, (part, gpu) in enumerate(zip(parts, devices, strict=True)):
+            part.write_parquet(scratch / f"{k}.parquet")
+            processes.append(subprocess.Popen(
+                [sys.executable, "-c", PART, str(ckpt), unseen_lib, str(scratch / f"{k}.parquet"),
+                 str(scratch / "queries.parquet"), str(qstore.path), str(max(1, workers // len(parts))),
+                 str(scratch / f"{k}.out.parquet")], env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu}))
+        deadline, failed = time.monotonic() + PART_TIMEOUT_S, []
+        for k, process in enumerate(processes):
+            try:
+                if code := process.wait(timeout=max(1.0, deadline - time.monotonic())):
+                    failed.append(f"part {k} exited {code}")
+            except subprocess.TimeoutExpired:
+                failed.append(f"part {k} not done in {PART_TIMEOUT_S} s")
+                for other in processes:
+                    other.kill()
+                for other in processes:
+                    other.wait()
+                break
+        if not failed:
+            return pl.concat([pl.read_parquet(scratch / f"{k}.out.parquet") for k in range(len(parts))])
+    print(f"inverse scores: the split failed ({'; '.join(failed)}); scoring unsplit", flush=True)
+    return unsplit()
 
 
 def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, inverse: dict[str | None, Path],
@@ -283,7 +325,7 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
     tables = []
     for name, ckpt in inverse.items():
         tables.append(named_scores(scored_on_devices(ckpt, unseen_lib, pool.select("qid", "ik14", "smiles", "formula"),
-                                                     queries, qstore, workers), name))
+                                                     queries, qstore, work, workers), name))
         done(f"inverse scores ({name or 'primary'}: {ckpt.name}), {pool.height} candidates")
 
     corpus = SpectrumStore()

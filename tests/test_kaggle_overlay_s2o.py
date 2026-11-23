@@ -385,12 +385,11 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
         tree = ast.parse(open(submit.__file__).read())
         calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
         scored = [c for c in calls if c.func.id == "score_candidates"]
-        # (`scored_on_devices` reads it once, as `store`, for every part)
-        assert len(scored) == 3 and all(ast.unparse(c.args[4]) in ("inverse_store(qstore)", "store") for c in scored), \
+        # (a split's part reads the view of the store its parent names: `score_part`)
+        allowed = ("inverse_store(qstore)", "inverse_store(SpectrumStore(Path(qstore)))")
+        assert len(scored) == 4 and all(ast.unparse(c.args[4]) in allowed for c in scored), \
             [ast.unparse(c) for c in scored]
-        assert sum(c.func.id == "inverse_store" for c in calls) == 3
-        assigned = [ast.unparse(a) for a in ast.walk(tree) if isinstance(a, ast.Assign)]
-        assert "store = inverse_store(qstore)" in assigned
+        assert sum(c.func.id == "inverse_store" for c in calls) == 4
         print("ok")
     """)
     assert done.returncode == 0, done.stderr
@@ -398,42 +397,71 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
 
 
 SPLIT = """
-    import contextlib, os, threading
+    import json, os
+    from pathlib import Path
     import numpy as np
     import polars as pl
-    import torch
     import casmi.inverse.data, casmi.inverse.score, casmi.molgraph
     from casmi import submit
 
-    # Two GPUs as `scored_on_devices` sees them; each part's scoring records its thread and device.
-    torch.cuda.device_count = lambda: 2
-    torch.cuda.device = lambda d: contextlib.nullcontext()
-    torch.cuda.empty_cache = lambda: None
+    # The scoring stubbed in this process and in each part's (`submit.PART`, run with this one's environment): every
+    # call to the model's loader and scorer is a line of calls.jsonl (process, its one GPU, rows, workers).
+    STUBS = '''
+    import json, os, time
+    import polars as pl
+    import casmi.inverse.score
+    from casmi import submit
+
+    def log(what, **kw):
+        role = "parent" if str(os.getpid()) == os.environ["PARENT"] else "part"
+        with open("calls.jsonl", "a") as f:
+            f.write(json.dumps({"what": what, "role": role, "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), **kw}) + chr(10))
+
+    def load_inverse(ckpt, device, lib):
+        log("load")
+        return object(), {}
+
+    def score_candidates(model, cfg, cands, queries, store, device, workers):
+        assert cands["qid"].is_sorted() and str(device) == "cuda:0"
+        log("score", rows=cands.height, workers=workers)
+        fail = os.environ.get("FAIL", "")
+        if os.environ["PARENT"] != str(os.getpid()) and fail.endswith(":" + os.environ["CUDA_VISIBLE_DEVICES"]):
+            if fail.startswith("hang"):
+                time.sleep(600)
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+        return cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+
+    casmi.inverse.score.load_inverse, casmi.inverse.score.score_candidates = load_inverse, score_candidates
     submit.inverse_store = lambda q: q
-    calls, filled = [], []
+    submit.SpectrumStore = lambda path: path
+    '''
+    os.environ["PARENT"] = str(os.getpid())
+    exec(STUBS)
+    submit.PART = STUBS + submit.PART
+    filled = []
 
     class Cache:
         def rows(self, smiles):
-            filled.append((threading.current_thread().name, len(smiles)))
+            filled.append(len(smiles))
             return np.arange(len(smiles))
 
     casmi.inverse.data.fp_cache = casmi.molgraph.graph_cache = Cache
-    casmi.inverse.score.load_inverse = lambda ckpt, device, lib: (object(), {})
 
-    def score_candidates(model, cfg, cands, queries, store, device, workers):
-        assert cands["qid"].is_sorted()
-        calls.append((threading.current_thread().name, str(device), cands.height, workers))
-        if os.environ.get("FAIL") == str(device) and threading.current_thread().name != "MainThread":
-            raise RuntimeError("CUDA out of memory")
-        return cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+    class Store:
+        path = Path("store")
 
-    casmi.inverse.score.score_candidates = score_candidates
+    def calls():
+        lines = Path("calls.jsonl").read_text().splitlines() if Path("calls.jsonl").exists() else []
+        Path("calls.jsonl").unlink(missing_ok=True)
+        return [json.loads(line) for line in lines]
+
     # 40 queries, query q with 1 + q % 3 spectra and 1,000 + 97 q candidates
     queries = pl.DataFrame({"qid": range(40), "spectra": [list(range(1 + q % 3)) for q in range(40)]})
     sizes = [1000 + 97 * q for q in range(40)]
     cands = pl.DataFrame({"qid": np.repeat(np.arange(40), sizes),
                           "ik14": [f"K{i % 9973:0{1 + i % 5}d}" for i in range(sum(sizes))]})
     cands = cands.with_columns(smiles=pl.col("ik14"), formula=pl.col("ik14"))
+    expect = cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
 """
 
 
@@ -455,31 +483,40 @@ def test_query_parts_are_runs_of_whole_queries_of_about_equal_cost(tree):
     assert done.stdout.strip().endswith("ok")
 
 
-@pytest.mark.parametrize("fail", [None, "cuda:1"])
+@pytest.mark.slow(reason="each part is a Python process importing torch, about 10 CPU-s a case")
+@pytest.mark.parametrize("fail", [None, "error:1", "hang:0"])
 def test_inverse_scores_split_across_gpus_are_the_unsplit_ones_in_order(tree, fail):
     done = run(tree, SPLIT + f"""
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
     if {fail!r}:
         os.environ["FAIL"] = {fail!r}
-    whole = submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
-    assert whole.select("qid", "ik14").equals(cands.select("qid", "ik14"))
-    split = [c for c in calls if c[0] != "MainThread"]
-    # the caches filled once, in this thread, before any part reads them
-    assert filled == [("MainThread", cands.height)] * 2, filled
-    assert sorted(c[1] for c in split) == ["cuda:0", "cuda:1"] and all(c[3] == 2 for c in split), split
-    assert sum(c[2] for c in split) == cands.height
-    if {fail!r}:  # a part failed: everything scored again unsplit on the first GPU, with every worker
-        assert calls[-1] == ("MainThread", "cuda:0", cands.height, 4), calls
-    else:
-        assert all(c[0] != "MainThread" for c in calls)
-    expect = cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+        submit.PART_TIMEOUT_S = 30
+    whole = submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), Path("work"), 4)
     assert whole.equals(expect)
-    # a pool under SPLIT_ROWS, or one GPU, is scored whole in this thread
-    calls.clear()
+    seen = calls()
+    parts = [c for c in seen if c["role"] == "part"]
+    # the caches filled once, here, before any part reads them; one process per GPU, each with half the workers
+    assert filled == [cands.height] * 2, filled
+    assert sorted(c["gpu"] for c in parts if c["what"] == "load") == ["0", "1"], parts
+    scored = [c for c in parts if c["what"] == "score"]
+    assert sorted(c["gpu"] for c in scored) == ["0", "1"] and all(c["workers"] == 2 for c in scored), scored
+    assert sum(c["rows"] for c in scored) == cands.height
+    parent = [c for c in seen if c["role"] == "parent"]
+    if {fail!r}:  # a part failed or hung: every part ended first, then everything was scored here, unsplit
+        assert seen[-2:] == parent == [{{"what": "load", "role": "parent", "gpu": "0,1"}},
+                                      {{"what": "score", "role": "parent", "gpu": "0,1", "rows": cands.height,
+                                        "workers": 4}}], seen
+    else:  # this process loaded no model and touched no GPU
+        assert parent == [], seen
+    assert not list(Path("work").glob(".inverse-parts-*"))
+    # a pool under SPLIT_ROWS, or one GPU, is scored whole in this process
+    os.environ.pop("FAIL", None)
     small = cands.head(submit.SPLIT_ROWS - 1)
-    submit.scored_on_devices("ckpt", "unknown", small, queries, None, 4)
-    torch.cuda.device_count = lambda: 1
-    submit.scored_on_devices("ckpt", "unknown", cands, queries, None, 4)
-    assert calls == [("MainThread", "cuda:0", small.height, 4), ("MainThread", "cuda:0", cands.height, 4)], calls
+    assert submit.scored_on_devices(Path("ckpt"), "unknown", small, queries, Store(), Path("work"), 4).height == small.height
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    assert submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), Path("work"), 4).equals(expect)
+    assert [(c["role"], c.get("rows")) for c in calls() if c["what"] == "score"] == [
+        ("parent", small.height), ("parent", cands.height)]
     print("ok")
     """)
     assert done.returncode == 0, done.stderr
