@@ -38,7 +38,7 @@ from numba import njit
 from numba.core import cgutils, types
 from numba.extending import intrinsic
 
-from casmi import fragpart
+from casmi import disk, fragpart
 from casmi.batchbuf import layout, views
 from casmi.cache import pread_into, random_access, read_ahead, release_random
 from casmi.chem import ELEMENTS
@@ -745,7 +745,7 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     assert not out.exists(), out
     part = out.with_name(out.name + ".partial")
     shutil.rmtree(part, ignore_errors=True)
-    subprocess.run(["cp", "-r", "--reflink=auto", src, part], check=True)
+    disk.clone(src, part, fallback=True)
     buckets = part / ".buckets"
     buckets.mkdir()
     subprocess.run(["chattr", "+m", buckets], capture_output=True)  # no compression (btrfs); elsewhere a no-op
