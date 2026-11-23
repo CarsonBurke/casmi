@@ -101,3 +101,24 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   60–100 GB upload), 3, 4.
 - Every step is gated by rank parity and the receipt guard. Its e2e must agree with v7's within v7's own
   run-to-run noise.
+
+### 2026-11-23 · now the line's top priority; steps 2 and 6 into the next push, step 1 to maint · registered before the e2e
+
+- **Priority (lead casmi-ce):** the user finds 4–5 h per board read unacceptable. Owners, working in parallel:
+  - kaggle: steps 2, 5 and 6 now, then step 3;
+  - maint: step 1, the catalogue records on the frozen W1 tree (brief:
+    `data/tmp/handoff_20261123/maint-step1.md`);
+  - omni-scale: step 4, after its W1 read.
+- **Step 6 (412ed98d):** the release kernel no longer attaches `casmi-t4-qualification`. `qualify` returns when its
+  manifest is absent, and a probe kernel can still attach it. Its defaults are now the safe writer and overlay, and
+  `local_e2e.sh`'s defaults now match the release kernel's (they had lacked `casmi-torch`).
+- **Step 2 on the safe code:** `casmi-overlay-s2o-nbl-mk-em1-fast-safe` = the fast overlay with the safe submit.py
+  (`derive_bundle.py`). The fast overlay's submit.py is v7's byte for byte, and the derived one equals safe v7's.
+  Beyond that, fast differs from v7 in `forest.py`, `rank.py`, `inverse/data.py` and `inverse/fingerprint.py` only.
+- **e2e 23727** on fast-safe, the safe writer and torch; no qualification. Predictions:
+  - passes, with rank parity bit-equal (the in-run forest check) and no fallback: p = .9;
+  - against safe v7's receipt run (23642), identical answers 8–13 of 16 and top-1 16/16 (v7's own noise: 10/16);
+  - local wall 1,065 s → 800–950 s. Locally the CPU LightGBM share is smaller than on the T4 host's 4 vCPUs, so
+    the local saving understates Kaggle's ~1,650 s.
+- **On Kaggle** (steps 2 + 6, when pushed): 14,080 → 12,100–12,600 s on the commit run. A scoring rerun never ran
+  the qualification, so it saves step 2 only.
