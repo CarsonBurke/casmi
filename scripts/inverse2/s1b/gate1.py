@@ -4,7 +4,12 @@ plus the truths, left-joins each read's joint_mean, and takes spectrum_informati
 Arms come from data/tmp/inverse2_20261121/s1b/np500/<arm>/inverse{,_perm}.parquet (np500.sh); f844 is omnirow's own.
 Paired reads use compare() (median with a 95% bootstrap, mean +- se, share positive, n) for each bag arm against
 ctrl, f844 and dens, and for S1-P against f844. A single-scan placebo (np500 queries with one spectrum) is read beside it.
-Gate: a bag arm passes if its paired mean over ctrl has its 95% interval above 0 (stricter than the registered 90%).
+Gate 1's primary (the lead's amendment, registered before any arm was read): the fusion gain over omni kin2 +
+NP_Score. Per arm, the fixed, unfitted per-query z-sum z(kin2) + z(NP_Score) + z(arm joint_mean) is read as softmax
+nats (soft_information; T fitted on the other half of a stratified 2-fold split) and rank 1; the arm passes if its
+fused softmax nats minus ctrl's fused softmax nats, paired per query, has its 95% interval above 0. Secondary: the
+contrast read (each candidate ranked by its right score minus its permuted score, which cancels a spectrum-invariant
+term) of xe_mean and joint_mean, as rank nats, paired against ctrl. Raw spectrum information is reported.
 usage: gate1.py OUT_JSON [ARM ...]   (run with the main checkout's src on PYTHONPATH)"""
 import json
 import sys
@@ -13,7 +18,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.eval.spectrum_info import compare, spectrum_information, summarise
+from casmi.eval.spectrum_info import (compare, soft_information, spectrum_information, stratified_folds, summarise,
+                                      truth_ranks)
 
 R = Path("/home/marvin/Documents/repositories/casmi/data/tmp")
 NP500 = R / "verifier_20261122/np500"
@@ -27,6 +33,29 @@ def info(d: Path, rows: pl.DataFrame) -> pl.DataFrame:
             pl.col("qid").cast(pl.UInt32)).rename({"joint_mean": "score"})
         reads.append(rows.join(s, on=["qid", "ik14"], how="left", maintain_order="left"))
     return spectrum_information(*reads, "score")
+
+
+def scores(d: Path, rows: pl.DataFrame, perm: bool) -> pl.DataFrame:
+    s = pl.read_parquet(d / f"inverse{'_perm' if perm else ''}.parquet", columns=["qid", "ik14", "xe_mean", "joint_mean"])
+    return rows.join(s.with_columns(pl.col("qid").cast(pl.UInt32)), on=["qid", "ik14"], how="left", maintain_order="left")
+
+
+def z(e: pl.Expr) -> pl.Expr:
+    return ((e - e.mean().over("qid")) / e.std().over("qid")).fill_nan(0).fill_null(0)
+
+
+def fusion(d: Path, base: pl.DataFrame, folds: dict) -> pl.DataFrame:
+    """Per query: the fused read's softmax nats and rank 1, and the contrast reads' rank nats (xe, joint)."""
+    t = scores(d, base, False)
+    p = scores(d, base, True).select(xe_p="xe_mean", joint_p="joint_mean")
+    t = t.hstack(p).with_columns(fused=z(pl.col("kin2")) + z(pl.col("nps")) + z(pl.col("joint_mean")),
+                                 xe_contrast=pl.col("xe_mean") - pl.col("xe_p"),
+                                 joint_contrast=pl.col("joint_mean") - pl.col("joint_p"))
+    out = truth_ranks(t, "fused").select("qid", fused_rank1="rank1").join(
+        soft_information(t, "fused", folds).select("qid", fused_soft="soft"), on="qid")
+    for c in ("xe_contrast", "joint_contrast"):
+        out = out.join(truth_ranks(t, c).select("qid", pl.col("info").alias(c)), on="qid")
+    return out
 
 
 if __name__ == "__main__":
@@ -54,6 +83,29 @@ if __name__ == "__main__":
     report["by_scans"] = {f"{a}-{b}@{k}": compare(*(got[x].filter(pl.col("qid").is_in(n_spec.filter(e)["qid"].implode()))
                                                      for x in (a, b)))
                           for a, b in pairs if a in got and b in got for k, e in band.items()}
+    # the primary: the fusion gain over kin2 + NP_Score, paired against ctrl (and the base, for scale)
+    key = lambda f: f.with_columns(pl.col("qid").cast(pl.UInt32))  # noqa: E731
+    base = (rows.drop("pool")
+            .join(key(pl.read_parquet(NP500 / "table/scores/kin2.parquet", columns=["qid", "ik14", "score"]))
+                  .rename({"score": "kin2"}), on=["qid", "ik14"], how="left", maintain_order="left")
+            .join(key(pl.read_parquet(NP500 / "prior_np.parquet", columns=["qid", "ik14", "np_score"]))
+                  .rename({"np_score": "nps"}), on=["qid", "ik14"], how="left", maintain_order="left"))
+    folds = stratified_folds(pl.read_parquet(NP500 / "query_list.parquet").select(pl.col("qid").cast(pl.UInt32), "stratum"))
+    b = base.with_columns(fused=z(pl.col("kin2")) + z(pl.col("nps")))
+    fb = truth_ranks(b, "fused").select("qid", fused_rank1="rank1").join(
+        soft_information(b, "fused", folds).select("qid", fused_soft="soft"), on="qid")
+    fu = {"f844": fusion(NP500, base, folds)} | {a: fusion(ARMS / a, base, folds) for a in got if a != "f844"}
+    report["primary_fusion"] = {
+        "base_kin2_nps": {"soft": summarise(fb["fused_soft"]), "rank1": float(fb["fused_rank1"].mean())},
+        "arms": {a: {"soft": summarise(f["fused_soft"]), "rank1": float(f["fused_rank1"].mean()),
+                     "gain_over_base": compare(f, fb, "fused_soft")} for a, f in fu.items()},
+        "paired": {f"{a}-{r}": compare(fu[a], fu[r], "fused_soft") | {
+            "rank1": float(fu[a]["fused_rank1"].mean() - fu[r]["fused_rank1"].mean())}
+            for a, r in [("dens", "ctrl"), ("cond", "ctrl"), ("peaks", "ctrl"), ("cond", "dens"), ("peaks", "dens"),
+                         ("s1-p", "f844"), ("ctrl", "f844")] if a in fu and r in fu}}
+    report["secondary_contrast"] = {
+        f"{a}-{r}:{c}": compare(fu[a], fu[r], c) for c in ("xe_contrast", "joint_contrast")
+        for a, r in [("dens", "ctrl"), ("cond", "ctrl"), ("peaks", "ctrl"), ("s1-p", "f844")] if a in fu and r in fu}
     report["n_spectra"] = {k: n_spec.filter(e).height for k, e in band.items()}
     out.write_text(json.dumps(report, indent=1, default=float))
     print(json.dumps(report, indent=1, default=float))

@@ -167,3 +167,43 @@ Decision, set by the lead:
   objective, or the data?
 - That answer decides whether the inverse keeps a spectral role, or becomes the chemistry prior and proposal source
   while spectral effort moves to omni.
+
+## Amendment (the lead, after the omni-vs-inverse one-pager, before any arm is read): gate 1's primary is the fusion gain
+
+**Why.** The one-pager (data/tmp/inverse2_20261121/onepager/draft.md) found that raw spectrum information subtracts the
+inverse's spectrum-invariant term f(c) as prior.
+- S1-P's -.22 against f844f216 is entirely f(c): right -.03, permuted +.19, contrast read -.003 ± .043.
+- Over omni kin2 plus NP_Score, the inverse's cross head still adds query-specific spectral evidence: +.31 ± .03
+  softmax nats and +3.4 points of rank 1.
+- So raw spectrum information does not measure what S1-B tests.
+
+**Gate 1, as amended** (scripts/inverse2/s1b/gate1.py, `primary_fusion`):
+- **Primary.** Per arm, the fixed, unfitted per-query z-sum z(kin2) + z(NP_Score) + z(arm joint_mean) on np500's db
+  pool, read as softmax nats. T is fitted on the other half of a stratified 2-fold split. A bag arm passes if its fused
+  softmax nats minus ctrl's, paired per query, has its 95% interval above 0. Rank 1 is reported beside it.
+- **Secondary.** The contrast read (each candidate ranked by right minus permuted score) of xe_mean and joint_mean, in
+  rank nats, paired against ctrl.
+- **Reported.** Raw spectrum information as before, the scan bands, and the single-scan placebo.
+- **Validation of the read on S1-P full, before any arm.** The base kin2 + NP_Score reads soft 2.941, rank 1 .484.
+  f844 adds +.302 ± .031 and S1-P +.314 ± .033. S1-P - f844, paired: +.013 ± .014. The paired se on an arm
+  difference is about .014.
+- **The bar.** A gate-1 pass is necessary, not sufficient. S1-P's +.31 matched f844's and still washed out in stage 2,
+  so gate 2 (the stage-2 swap at the lead's bar) stays the final one. The full-length 1.30 bar on raw spectrum
+  information is withdrawn; it measured f(c).
+
+**Predictions** (fused softmax nats, paired against ctrl, 95% intervals):
+- ctrl's gain over the base: +.27 [+.20, +.33]. It is short-schedule, so a little below S1-P's +.31.
+- dens - ctrl: .00 ± .03.
+- cond - ctrl: +.02 [-.03, +.07]; P(passes) = .25.
+- peaks - ctrl: +.04 [-.02, +.10]; P(passes) = .35.
+- P(at least one passes) = .45.
+- Secondary, the xe contrast read against ctrl: cond +.03, peaks +.06 rank nats. Predicted to sit on the >4 and 2-4
+  scan bands.
+- P(an arm that passes gate 1 then meets the stage-2 bar) = .15. P(S1-B ships) = .07.
+
+**VRAM** (the allocator snapshot, before the arms):
+- Every arm holds the GPU-resident molecule store, 8.24 GiB.
+- The bag arms batch 730 spectra per step against ctrl's 256 (256 bags of up to 4 scans), and the cross head runs per
+  spectrum. cond does not fit at 22.5 GiB at activation budget 1.0 or 0.2.
+- The bag arms are being sized from a 22.5 GiB snapshot. ctrl and dens run at --vram 23.
+- A molecules_on_host placement (bit-identical batches) is being built, to return the 8 GiB.
