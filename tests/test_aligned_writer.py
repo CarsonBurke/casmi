@@ -1051,7 +1051,6 @@ def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monk
     v7 made one a pass: a cold compile each, and the class's recompile count grew past Dynamo's limit). Two passes
     of one plan through the cached reader equal a reader of their own, bit for bit; its batch count runs across them
     (`likelihoods` reports a pass's difference)."""
-    from casmi import cuda_graph
     from casmi.aligned import score, serve
 
     monkeypatch.setattr(score, "BUCKETS", (ScoreBucket(8, 4), ScoreBucket(16, 4)))
@@ -1071,10 +1070,12 @@ def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monk
     served = serve.Served(model, VOCAB, device, 0, pack, {})
     reader, other = served.reader(True), served.reader(False)
     assert other is not reader
-    declared = cuda_graph._DECLARED  # the two readers' compiles (`compile_static`'s budget), and no more after
+    made = []  # compiles after the two readers' (`compile_static`): none
+    static = score.compile_static
+    monkeypatch.setattr(score, "compile_static", lambda *a, **kw: made.append(a) or static(*a, **kw))
     passes = [read(served.reader(True)) for _ in range(3)]  # a capture on the second, replays on the third
     assert served.reader(True) is reader and served.reader(False) is other
-    assert cuda_graph._DECLARED == declared
+    assert made == []
     alone = read(score.ListReader(model, device, prior=True))
     for got in passes:
         assert got.keys() == alone.keys()

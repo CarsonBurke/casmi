@@ -317,21 +317,23 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
         return call
 
     monkeypatch.setattr(torch, "compile", compile)
-    monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
+    declared = []  # each compile_static call's declared variants (the budget, whichever route cuda_graph takes)
+    static = cuda_graph.compile_static
+    monkeypatch.setattr(score, "compile_static", lambda body, **kw: declared.append(kw["variants"]) or static(body, **kw))
     pairs = []
     scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
     score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
                       pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
     assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
     # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
-    assert cuda_graph._DECLARED == 2 * 2 * 2 and len(seen) == 4
+    assert declared == [2] * 4 and len(seen) == 4
     assert all(1 <= len(keys) <= 2 for _, keys in seen), [len(keys) for _, keys in seen]
     assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
     for c in scored.columns[2:]:
         assert np.isfinite(scored[c].to_numpy()).all(), c
     before = [set(keys) for _, keys in seen]
     again = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
-    assert cuda_graph._DECLARED == 8 and [keys for _, keys in seen] == before
+    assert declared == [2] * 4 and [keys for _, keys in seen] == before
     assert scored.equals(again)
 
 
