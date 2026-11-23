@@ -2,7 +2,7 @@
 date: 2026-11-23
 line: ranker
 arm: x6-gpu-forest-scoring
-status: done
+status: completed
 result: "GPU forest scoring (casmi.forest) reproduces e-m1:mk's stored OOF bit for bit (1.37M rows x 1,500 trees x 12 rungs, 0 rows differ); warm 0.96 s for all five folds against 5.9 s for fold 0 alone at 4 CPU threads (~30x); LightGBM CUDA training fails parity (non-deterministic, max |diff| 3.8), quantized CUDA refuses categoricals, XGBoost GPU is deterministic at .011 s/round"
 topics: [ranker-gbdt, speed, compute-infra]
 ---
