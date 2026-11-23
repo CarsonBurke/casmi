@@ -205,8 +205,9 @@ def metric_key(smiles: str) -> str | None:
 
 
 def truth_tautomers(smiles: str) -> list[Chem.Mol]:
-    """The truth's drawings a structure can match it by: the truth itself and every tautomer the metric key's
-    enumerator reaches from it, all stereo removed (the truth first). Empty where RDKit cannot read it."""
+    """The truth and every tautomer the metric key's enumerator reaches from it, all stereo removed (the truth
+    first): drawings of the truth's key, though not every drawing of it (the enumeration is not symmetric and stops at
+    its transform limit; `TruthMatch` decides identity). Empty where RDKit cannot read it."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if mol is None:
         return []
@@ -223,13 +224,13 @@ class TruthMatch:
     tautomer-canonical), never by SMILES or full InChIKey: a product written without stereo is the truth drawn with
     it, and a tautomer of the truth is the truth.
 
-    `drawings` (canonical SMILES of `truth_tautomers`) are the graphs a search can hash to prefilter cheaply (a
-    product's metric key costs 13-36 ms): a product whose graph is none of them is the truth only where the
-    enumerator stops short of its tautomer (its 1,000-tautomer limit). Keys are cached per instance."""
+    A key costs 13-36 ms: a search prefilters by what every drawing of the truth shares, its heavy-atom skeleton
+    (`casmi.generate.switch.skeleton_hash`), not by an enumeration of the truth's tautomers (RDKit's enumeration is
+    not symmetric and stops at its transform limit: a drawing it misses can still carry the truth's key). Keys are
+    cached per instance."""
 
     def __init__(self, truth: str):
         self.key = metric_key(truth) if truth else None
-        self.drawings = list(dict.fromkeys(Chem.MolToSmiles(m) for m in truth_tautomers(truth)))
         self._keys: dict[str, str | None] = {}
 
     def __call__(self, smiles: str | None) -> bool:

@@ -106,18 +106,23 @@ def test_expand_matches_the_reference_switches(smiles):
         assert s == fp_tanimoto(fingerprint(g.element, hh, b), target[0])
 
 
-def test_a_stereo_truth_is_a_candidate_of_its_stereo_free_graph_and_its_tautomers():
-    """The graph search's prefilter: a product's hash is the truth's where it is the truth drawn without stereo or
-    as one of its tautomers (`truth_hashes`), and the metric key then confirms it."""
+def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key():
+    """The graph search's prefilter: the truth drawn without stereo and its tautomers, including one RDKit's
+    enumeration from the truth does not reach (guanosine's C5-H form), share the truth's skeleton hash, and the metric
+    key then confirms them; a constitutional isomer is off the skeleton."""
     from casmi.chem import TruthMatch
-    from casmi.generate.switch import truth_hashes
+    from casmi.generate.switch import skeleton_hash, skeleton_hashes
 
-    def h(smiles):
+    def sk(smiles):
         g = from_smiles(smiles)
-        return wl_hash(g.element, g.hs, g.bonds)
+        return skeleton_hash(g.element, g.hs, g.bonds)
 
-    match = TruthMatch("C[C@H](O)C(=O)c1ccccn1")
-    th = truth_hashes(match)
-    assert h("CC(O)C(=O)c1ccccn1") in th and match(to_smiles(from_smiles("CC(O)C(=O)c1ccccn1")))
-    assert h("CC(O)=C(O)c1ccccn1") in th and match("CC(O)=C(O)c1ccccn1")  # the enol: a tautomer
-    assert h("OCCC(=O)c1ccccn1") not in th
+    truth = "Nc1nc2c(ncn2[C@@H]2O[C@H](CO)[C@@H](O)[C@H]2O)c(=O)[nH]1"
+    match = TruthMatch(truth)
+    for same in ("Nc1nc2c(ncn2C2OC(CO)C(O)C2O)c(=O)[nH]1", "NC1=NC(=O)C2N=CN(C3OC(CO)C(O)C3O)C2=N1"):
+        assert sk(same) == sk(truth) and match(same)
+    assert sk("C[C@H](O)C(=O)c1ccccn1") == sk("CC(O)=C(O)c1ccccn1") != sk("OCCC(=O)c1ccccn1")
+    g = from_smiles("CC(O)C(=O)c1ccccn1")
+    rows = switches(g.bonds, g.hs, units(g.bonds, g.hs))
+    want = [skeleton_hash(g.element, h, b) for _, b, h in (apply_switch(g.bonds, g.hs, *r[3:]) for r in rows)]
+    np.testing.assert_array_equal(skeleton_hashes(g.element, g.hs, g.bonds, rows), np.array(want, np.uint64))

@@ -19,11 +19,11 @@ guide, for `depth` rounds (never stopping early, so every arm generates its full
            then the analogue's chemistry, as a predictor that recognises the series but not the edit would make them
            (p 0 is the analogue alone, p 1 the oracle)
   random   B uniform products (the floor)
-A product whose hash is one of the truth's drawings' (`truth_hashes`: the truth and its tautomers, stereo removed)
-is confirmed by metric key (`casmi.chem.TruthMatch`; RDKit, rare: only on a hash match). The
-truth's rank among all distinct products by the guide's score (ties counted against it) gives reach@K for a
-search that emits its K best: under `refs` that is a deployable reach with no learned component; under `oracle` it
-is trivially 1 and only `generated` is read.
+A product on the truth's heavy-atom skeleton (`skeleton_hash`: every drawing of the truth shares it) is confirmed by metric key (`casmi.chem.TruthMatch`; RDKit, rare: only on a hash match), at every depth. The
+truth's rank, by its best-scoring drawing, among all distinct products by the guide's score (ties with other products
+counted against it; its other drawings are the truth, not rivals) gives reach@K for a search that emits its K best:
+under `refs` that is a deployable reach with no learned component; under `oracle` it is 1 wherever the truth's own
+drawing is reached, and only `generated` is read.
 
     beam.py DIR --selector az --guide refs --refs novel:az --width 32 --depth 4
 """
@@ -48,8 +48,9 @@ from casmi.generate.switch import (
     expand,
     fingerprint,
     from_smiles,
+    skeleton_hash,
+    skeleton_hashes,
     to_smiles,
-    truth_hashes,
     wl_hash,
 )
 
@@ -86,7 +87,7 @@ def search(task: tuple) -> dict:
         out["status"] = "charged"  # outside the neutral grammar
         return out
     match = TruthMatch(truth)  # the truth by metric key: stereo-free, tautomer-canonical
-    th = truth_hashes(match)
+    ts = skeleton_hash(t.element, t.hs, t.bonds)
     if guide == "oracle":
         targets = fingerprint(t.element, t.hs, t.bonds)[None]
     elif guide == "decoy":
@@ -112,9 +113,9 @@ def search(task: tuple) -> dict:
         out["status"] = "no_seeds"
         return out
     seen = np.unique(np.array([wl_hash(g.element, g.hs, g.bonds) for g in beam], np.uint64))
-    if any(match(to_smiles(g)) for g in beam if np.isin(wl_hash(g.element, g.hs, g.bonds), th)):
+    if any(match(to_smiles(g)) for g in beam if skeleton_hash(g.element, g.hs, g.bonds) == ts):
         out["generated"] = 0  # a seed is the truth: the panel should have excluded it
-    scores = []
+    scores, truth_sims = [], []  # truth_sims: the guide's score of each product that is the truth (a drawing of it)
     for d in range(1, depth + 1):
         parts = []
         for s, g in enumerate(beam):
@@ -131,13 +132,18 @@ def search(task: tuple) -> dict:
             break
         seen = np.union1d(seen, hashes)
         scores.append(sims)
-        if out["generated"] < 0:
-            for i in np.flatnonzero(np.isin(hashes, th)):
-                g = beam[src[i]]
-                _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
-                if match(to_smiles(Graph(g.element, h, b))):
-                    out["generated"], out["truth_score"] = d, float(sims[i])
-                    break
+        skel = np.empty(len(rows), np.uint64)
+        for s in np.unique(src):
+            g, at = beam[s], np.flatnonzero(src == s)
+            skel[at] = skeleton_hashes(g.element, g.hs, g.bonds, rows[at])
+        for i in np.flatnonzero(skel == ts):  # every drawing of the truth, at every depth: each product once
+            g = beam[src[i]]
+            _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
+            if match(to_smiles(Graph(g.element, h, b))):
+                truth_sims.append(float(sims[i]))
+                if out["generated"] < 0:
+                    out["generated"] = d
+            else:
                 out["false_hash"] += 1
         if guide == "random":
             pick = rng.choice(len(rows), min(width, len(rows)), replace=False)
@@ -152,8 +158,11 @@ def search(task: tuple) -> dict:
     allsc = np.concatenate(scores) if scores else np.zeros(0)
     out["products"] = len(allsc)
     out["best"] = float(allsc.max()) if len(allsc) else float("nan")
-    if out["generated"] > 0 and guide != "random":
-        out["rank"] = int((allsc >= out["truth_score"]).sum())  # the truth itself is one of them: ties against it
+    if truth_sims:  # the truth's best drawing; its other drawings are the truth, not rivals (ties with others count)
+        top = max(truth_sims)
+        out["truth_score"] = top
+        if out["generated"] > 0 and guide != "random":
+            out["rank"] = int((allsc >= top).sum()) - sum(x >= top for x in truth_sims) + 1
     return out
 
 

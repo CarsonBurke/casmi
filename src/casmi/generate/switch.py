@@ -24,7 +24,7 @@ import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, TruthMatch
+from casmi.chem import ELEMENT_INDEX, ELEMENTS
 
 H = -1  # the partner index of a hydrogen unit
 MAX_ORDER = 3
@@ -305,11 +305,23 @@ def wl_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rounds: int 
 FP_WORDS = 32  # 2048 bits
 
 
-def truth_hashes(match: TruthMatch) -> np.ndarray:
-    """`wl_hash` of each of a truth's drawings (`TruthMatch.drawings`) in the grammar: a product is a candidate for
-    the truth only where its hash is one of these, and is the truth where `match` confirms it (sorted, distinct)."""
-    gs = [g for g in map(from_smiles, match.drawings) if g is not None]
-    return np.unique(np.array([wl_hash(g.element, g.hs, g.bonds) for g in gs], np.uint64))
+@njit(cache=True)
+def skeleton_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray) -> np.uint64:
+    """`wl_hash` with every H count zeroed: the heavy-atom skeleton (elements and connectivity; `wl_hash` ignores bond
+    orders already). Tautomers share it (they move H and bond orders, never a heavy-atom bond), so a product can be
+    the truth (`casmi.chem.TruthMatch`) only where its skeleton hash is the truth's: the prefilter before a metric
+    key. An oracle beam (np500, w8 d8) makes at most 14 distinct products a query on the truth's skeleton."""
+    return wl_hash(element, np.zeros_like(hs), bonds)
+
+
+@njit(cache=True)
+def skeleton_hashes(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """`skeleton_hash` of each product of a graph, one switch per row of `rows` (as `expand` returns them)."""
+    out = np.empty(len(rows), np.uint64)
+    for i in range(len(rows)):
+        _, b, h = apply_switch(bonds, hs, rows[i, 3], rows[i, 4], rows[i, 5], rows[i, 6])
+        out[i] = skeleton_hash(element, h, b)
+    return out
 
 
 @njit(cache=True)

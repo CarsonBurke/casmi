@@ -37,10 +37,9 @@ from casmi.generate.switch import (
     apply_switch,
     expand,
     from_smiles,
+    skeleton_hash,
     to_smiles,
-    truth_hashes,
     units,
-    wl_hash,
 )
 from casmi.inverse import embed
 from casmi.inverse.data import FingerprintStore, fp_cache
@@ -48,12 +47,12 @@ from casmi.inverse.score import load_inverse
 from casmi.molgraph import GraphStore, graph_cache
 
 
-def _is_truth(p: Graph, smi: str, match: TruthMatch, th: np.ndarray) -> bool:
-    """Whether a product is the truth: its hash one of the truth's drawings' and its metric key the truth's."""
-    return bool(np.isin(wl_hash(p.element, p.hs, p.bonds), th)) and match(smi)
+def _is_truth(p: Graph, smi: str, match: TruthMatch, ts: np.uint64) -> bool:
+    """Whether a product is the truth: on the truth's skeleton and of its metric key."""
+    return skeleton_hash(p.element, p.hs, p.bonds) == ts and match(smi)
 
 
-def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, match: TruthMatch, th: np.ndarray,
+def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, match: TruthMatch, ts: np.uint64,
             rng: np.random.Generator, exclude: set[str]) -> dict[str, Graph]:
     """Up to `per` distinct valid products other than the truth: distinct by hash in Numba first, then RDKit
     (canonical SMILES) only on a shuffled walk through them until `per` are kept."""
@@ -63,7 +62,7 @@ def _sample(g: Graph, rows: np.ndarray, hashes: np.ndarray, per: int, match: Tru
         _, b, h = apply_switch(g.bonds, g.hs, *rows[i, 3:])
         p = Graph(g.element, h, b)
         smi = to_smiles(p)
-        if smi is not None and smi not in exclude and smi not in kept and not _is_truth(p, smi, match, th):
+        if smi is not None and smi not in exclude and smi not in kept and not _is_truth(p, smi, match, ts):
             kept[smi] = p
             if len(kept) == per:
                 break
@@ -80,10 +79,10 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
     if g is None:
         return []
     match = TruthMatch(smiles)
-    th = truth_hashes(match)
+    ts = skeleton_hash(g.element, g.hs, g.bonds)
     none = np.zeros((0, FP_WORDS), np.uint64)
     rows, hashes, _ = expand(g.element, g.hs, g.bonds, none)
-    one = _sample(g, rows, hashes, per, match, th, rng, set())
+    one = _sample(g, rows, hashes, per, match, ts, rng, set())
     two: set[str] = set()
     parents = list(one.values())
     seen = set(one)
@@ -104,7 +103,7 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
             continue
         q = Graph(p.element, hh, bb)
         smi = to_smiles(q)
-        if smi is not None and smi not in seen and not _is_truth(q, smi, match, th):
+        if smi is not None and smi not in seen and not _is_truth(q, smi, match, ts):
             seen.add(smi)
             two.add(smi)
     return [(qid, 1, s) for s in one] + [(qid, 2, s) for s in sorted(two)]

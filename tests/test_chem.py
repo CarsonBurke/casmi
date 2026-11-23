@@ -193,7 +193,6 @@ def test_a_truth_is_matched_by_metric_key_whatever_its_stereo_or_tautomer():
     stereo = TruthMatch("C[C@H](N)C(=O)O")
     assert stereo("CC(N)C(=O)O") and stereo("C[C@@H](N)C(=O)O") and stereo("OC(=O)[C@@H](C)N")
     assert not stereo("NCCC(=O)O") and not stereo(None) and not stereo("not a smiles")
-    assert stereo.drawings[0] == "CC(N)C(=O)O"  # stereo removed, the truth first
     pyridone = TruthMatch("Oc1ccccn1")
-    assert pyridone("O=c1cccc[nH]1") and {"Oc1ccccn1", "O=c1cccc[nH]1"} <= set(pyridone.drawings)
-    assert not TruthMatch("not a smiles")("not a smiles") and TruthMatch("").drawings == []
+    assert pyridone("O=c1cccc[nH]1")
+    assert not TruthMatch("not a smiles")("not a smiles") and not TruthMatch("")("")
