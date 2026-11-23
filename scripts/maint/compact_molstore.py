@@ -161,6 +161,8 @@ def verify(root: Path, out: Path, workers: int, log=print) -> dict:
     (out / "verify.json").unlink(missing_ok=True)  # a swap only ever follows a verify that finished
     n = len(CSRCache(root, None, GROUPS))
     hpath = root / "hydrogens.bin.partial"
+    if hpath.is_dir():  # as in `swap`
+        hpath.rmdir()
     t0 = time.monotonic()
     _hydrogens(root, hpath, (0, n))
     log({"hydrogens": n, "seconds": round(time.monotonic() - t0, 1)})
@@ -243,6 +245,8 @@ def swap(root: Path, out: Path, workers: int, log=print) -> dict:
             raise SystemExit("the store's generation moved since verify: its rows are not the verified ones")
         n0, n = done["rows"][1], len(cache)
         hpath = root / "hydrogens.bin.partial"
+        if hpath.is_dir():  # a tombstone, exchanged into its place by a swap stopped before its rmdir
+            hpath.rmdir()
         if (root / "hydrogens.bin").is_file():  # a stopped swap's, or a stopped rollback's: unread before the switch
             if hpath.is_file():
                 _discard_hydrogens(root)  # a verify since wrote its own
@@ -290,7 +294,7 @@ def rollback(root: Path, out: Path, log=print) -> dict:
         raise SystemExit(f"the swap computed records with {meta['versions']}, this is {_versions()}: roll back with those")
     with locked(root / "lock"):
         if stored_groups(root) is GROUPS:  # a stopped rollback, past its layout switch: finish it
-            assert not any((moved / f"{c}.bin").exists() for c in COMPUTED), f"{moved} still holds columns"
+            assert not any((moved / f"{c}.bin").is_file() for c in COMPUTED), f"{moved} still holds columns"
             n = n0 = len(CSRCache(root, None, GROUPS))
         else:
             cache = CSRCache(root, None, STORED_GROUPS)

@@ -637,11 +637,12 @@ class MolStore:
         if workers <= 1 or len(work) <= 1 and workers not in self._pools:
             yield from map(_computed_columns, work)
             return
-        with self._lock:
+        with self._lock:  # submitted under the lock, so `close` waits for this work rather than refusing it
             pool = self._pools.get(workers)
             if pool is None:
                 pool = self._pools[workers] = mp.get_context("forkserver").Pool(workers)
-        yield from pool.imap(_computed_columns, work)
+            results = pool.imap(_computed_columns, work)
+        yield from results
 
 
 def record_digest(rec: MolRecord) -> str:

@@ -382,16 +382,20 @@ class _Stop(Exception):
     pass
 
 
-def _stop_at(monkeypatch, k: int) -> list:
-    """Stops the k-th rename (a durable write's, a move's or an exchange's) as a kill would; the calls made so far."""
+def _stop_at(monkeypatch, k: int, after: bool) -> list:
+    """Stops just before (or just after) the k-th rename (a durable write's, a move's or an exchange's), as a kill
+    would; the calls made so far."""
     calls, replace, exchange = [], os.replace, compact._exchange
 
     def at(real):
         def call(*args, **kwargs):
             calls.append(args)
+            if len(calls) == k and not after:
+                raise _Stop
+            got = real(*args, **kwargs)
             if len(calls) == k:
                 raise _Stop
-            return real(*args, **kwargs)
+            return got
         return call
 
     monkeypatch.setattr(os, "replace", at(replace))
@@ -399,7 +403,7 @@ def _stop_at(monkeypatch, k: int) -> list:
     return calls
 
 
-@pytest.mark.slow(reason="a store built, swapped and rolled back once per rename, about 25 times")
+@pytest.mark.slow(reason="a store copied, swapped or rolled back, and rerun twice per rename, about 60 times")
 def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, monkeypatch):
     """Stopped at each of its renames in turn, with rows appended before the rerun, a swap gives the records of the
     full store, and a rollback its files byte for byte."""
@@ -410,18 +414,24 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
     full = MolStore(CSRCache(tmp_path / "want", None, GROUPS))
     expect = [_record(full, i) for i in range(len(full))]
     want.rows(pl.Series(MORE[2:]), workers=1)
-    _full_store(tmp_path / "base" / "store", smiles)
-    compact.verify(tmp_path / "base" / "store", tmp_path / "base" / "out", workers=1, log=lambda _: None)
     quiet, stops = {"log": lambda _: None}, {}
-    for step in ("swap", "rollback"):
+    _full_store(tmp_path / "base" / "store", smiles)
+    compact.verify(tmp_path / "base" / "store", tmp_path / "base" / "out", workers=1, **quiet)
+    shutil.copytree(tmp_path / "base", tmp_path / "again", symlinks=True)  # a rolled-back store, verified again
+    compact.swap(tmp_path / "again" / "store", tmp_path / "again" / "out", workers=1, **quiet)
+    compact.rollback(tmp_path / "again" / "store", tmp_path / "again" / "out", **quiet)
+    compact.verify(tmp_path / "again" / "store", tmp_path / "again" / "out", workers=1, **quiet)
+    plan = [("swap", "base", after) for after in (False, True)] + [("swap", "again", True)] + \
+        [("rollback", "swapped", after) for after in (False, True)]
+    for step, start, after in plan:
         for k in range(1, 40):
-            case = tmp_path / f"{step}{k}"
-            shutil.copytree(tmp_path / ("base" if step == "swap" else "swapped"), case, symlinks=True)
+            case = tmp_path / f"{step}-{start}-{after}-{k}"
+            shutil.copytree(tmp_path / start, case, symlinks=True)
             root, out = case / "store", case / "out"
             run = partial(compact.swap, root, out, workers=1, **quiet) if step == "swap" else \
                 partial(compact.rollback, root, out, **quiet)
             with monkeypatch.context() as m:
-                _stop_at(m, k)
+                _stop_at(m, k, after)
                 try:
                     run()
                 except _Stop:
@@ -438,15 +448,15 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
                 assert stored_groups(root) is STORED_GROUPS and (root / "hydrogens.bin").is_file(), k
                 store = MolStore(CSRCache(root, None, STORED_GROUPS))
                 assert [_record(store, i) for i in range(len(store))] == expect, k
-                if not stopped:
+                if not stopped and not (tmp_path / "swapped").exists():
                     shutil.copytree(case, tmp_path / "swapped", symlinks=True)
             else:
                 assert stored_groups(root) is GROUPS and (root / "hydrogens.bin").is_dir(), k
                 for name in [*COLUMNS, *(g for g in GROUPS if g)]:
                     assert (root / f"{name}.bin").read_bytes() == (tmp_path / "want" / f"{name}.bin").read_bytes(), (k, name)
             if not stopped:
-                stops[step] = k - 1
+                stops[step, start, after] = k - 1
                 break
         else:
             raise AssertionError(f"{step} never finished unstopped")
-    assert stops["swap"] >= 10 and stops["rollback"] >= 8, stops  # each rename a stop: none skipped
+    assert min(stops.values()) >= 8, stops  # each rename a stop: none skipped
