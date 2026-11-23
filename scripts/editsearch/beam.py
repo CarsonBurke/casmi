@@ -130,7 +130,7 @@ def search(task: tuple) -> dict:
         src, rows, hashes, sims = src[first], rows[first], hashes[first], sims[first]
         if len(rows) == 0:
             break
-        seen = np.union1d(seen, hashes)
+        seen = np.concatenate([seen, hashes])  # new products are distinct and unseen: the same set as union1d, without its hash-unique pass (14% of a query)
         scores.append(sims)
         skel = np.empty(len(rows), np.uint64)
         for s in np.unique(src):
