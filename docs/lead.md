@@ -32,6 +32,47 @@ index, and pushes.
   - The writer for novel truths matters most.
   - No self-attribution in commits.
 
+## Handoff (2026-11-24, Claude lead 5838a3e8 to the next lead)
+
+The Claude lead ran out of plan usage. Everything below is the open state; the rest of this file is the plan.
+
+**Agents you inherit** (`cagents ls --channel`; Antigravity transcripts can't be read through cagents, so judge
+Gemini work by its branch and records):
+- npneg (codex, agent 62e8598e, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md`, high effort): served-rival
+  negatives for the inverse reader. Gate np500 >= +.03 and a positive noprov lift, judged against seed noise.
+- gemini-lead (agy c4477d33, `.worktrees/gemini-lead`, branch head cc79599c, unmerged): IsoFormer Stage 1 A/B
+  (profiling job 24706). Merge only after its A/B read.
+- a3d7ff73 (agy, "De Novo Molecule Generation"): never answered for a brief, worktree, or state, and has left no branch
+  or record. Treat it as not a line until it shows committed work.
+
+**Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run the records check, review the
+diff, merge with `--no-ff`, regenerate the experiments index, and push.
+
+**Jobs and open reads.**
+- 24696 (H1 e2e, v7-fix writer on Astra's fresh H1 set): queued. On completion, score RR against
+  `data/tmp/lead/h1e2e/truth.parquet`. Compare omni+2q alone (from the stage-2 dump) with the full pipeline; this is
+  Bet A's falsifier. Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record.
+- 24638/24639 (genrank npex-510 halves): score them. This also estimates RR on absent truths, and hence the absent share.
+- 24518/24519 (D1 e2e and stress): priority 1. Raise them to 2 on Thursday if they haven't run.
+- casmi1617 metric-key recompute (`data/tmp/lead/casmi1617_mk.py`): timed out under host thrash (24702). Rerun under
+  cpujob with a longer limit. The screen-script fix in `scripts/macro/panel_casmi1617_screen.py` is committed.
+- editft: prepare_read, then yardstick, then the S1 read (record steps 4-6). The gain must be >= max(.02, the
+  control-seed gap).
+- writer-lossless: expect a merge request after its read.
+- GeMS propagation gate: build it only if NP inverse accuracy rises with training spectra per molecule.
+
+**Kaggle, after the quota reset** (believed Sat 11-28, unverified):
+- upload `data/kaggle/casmi-writer-c2-slotfill-safe-cq16` (reduced commit, 16 molecules) and run its local e2e receipt;
+- push D1, then fsi-fix;
+- check the quota before the push, after the commit, and after the rerun;
+- the fsi-fix score (58840975) is still pending.
+
+**Open questions for the user:** priority of the cleanrl jobs and the host memory budget; a cloud GPU budget; OK to
+download the remaining ~85 GB of GeMS shards.
+
+**Host.** Thrash earlier came from other projects' agents, not mlq. Never run `mlq logs` on a running job (it follows
+and hangs). Wrap `mlq` calls in `timeout`.
+
 ## Where the score is
 
 The board is .518 (v7-fix 58811858; predicted .515). That puts us about 22nd of 5,928, against a top score of .554.

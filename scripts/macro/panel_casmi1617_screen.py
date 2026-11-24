@@ -7,7 +7,10 @@ import importlib.util, json
 from pathlib import Path
 import polars as pl
 
+from casmi.eval.candidates import metric_keys
+
 ROOT = Path(".")  # run from the repository root
+WORKERS = 4
 OUT = ROOT / "data/tmp/macro_20261120/panels"
 DL = ROOT / "data/raw/casmi_hist/dl"
 POL = ROOT / "data/tmp/toys_20261119/astra/challenge_f0_placement/policy"
@@ -30,11 +33,16 @@ def main():
     counts = ssg.run(src, prefix="casmi1617")
     df = pl.read_parquet(OUT / "casmi1617_screen.parquet")
     keys = df["key"].drop_nulls().unique()
-    cat = pl.scan_parquet(ROOT / "data/db/structures.parquet").select("ik14", "in_coconut", "in_lotus").filter(pl.col("ik14").is_in(keys.implode())).collect()
+    # The screen's `key` is a metric key (stereo-free, tautomer-canonical); the catalogue's ik14 is plain InChIKey14,
+    # so membership is decided on the metric keys of the catalogue's same-formula SMILES, not on ik14.
+    formulas = df["formula"].drop_nulls().unique()
+    cat = pl.scan_parquet(ROOT / "data/db/structures.parquet").select("smiles", "formula", "in_coconut", "in_lotus").filter(
+        pl.col("formula").is_in(formulas.implode())).collect()
+    cat = cat.join(metric_keys(cat["smiles"].to_list(), WORKERS), on="smiles").filter(pl.col("key").is_in(keys.implode()))
     lib = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "libs"]).filter(pl.col("key").is_in(keys.implode()))
     p22 = pl.read_parquet(ROOT / "data/splits/panel_policy_fresh.parquet", columns=["key"])["key"].unique()
 
-    df = df.with_columns(in_catalogue=pl.col("key").is_in(cat["ik14"].implode()), in_np_db=pl.col("key").is_in(cat.filter(pl.col("in_coconut") | pl.col("in_lotus"))["ik14"].implode()),
+    df = df.with_columns(in_catalogue=pl.col("key").is_in(cat["key"].implode()), in_np_db=pl.col("key").is_in(cat.filter(pl.col("in_coconut") | pl.col("in_lotus"))["key"].implode()),
                          in_train_library=pl.col("key").is_in(lib["key"].implode()), in_casmi22_panel=pl.col("key").is_in(p22.implode()))
     clean = ~pl.any_horizontal("in_prior", "in_c2_measured", "in_f0_measured", "used_truth", "used_formula") & pl.col("key").is_not_null() & ~pl.col("formula").str.contains("[.+-]")
     summ = df.group_by("source", "library").agg(
