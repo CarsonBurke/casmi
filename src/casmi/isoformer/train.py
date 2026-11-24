@@ -83,29 +83,35 @@ class TrainConfig:
 
 
 class UnitBatchDataset(Dataset):
-    """Collates one packed `UnitStream` batch at a time via `OmniCollator` (solos=False)."""
+    """Collates one packed `UnitStream` batch into its tight bucketed `OmniShape` via `OmniCollator` (solos=False)."""
 
     def __init__(
         self,
         store,
         spectra,
-        shape: OmniShape,
+        shapes: tuple[OmniShape, ...],
+        bucket: np.ndarray,
         g,
         lists: odata.Lists,
         us: odata.UnitStream,
         raw_peaks: np.ndarray,
         seed: int = 0,
     ):
-        self.collator = odata.OmniCollator(store, spectra, shape, g, lists, raw_peaks=raw_peaks, dropout=0.0, seed=seed)
+        self.collators = [
+            odata.OmniCollator(store, spectra, sh, g, lists, raw_peaks=raw_peaks, dropout=0.0, seed=seed)
+            for sh in shapes
+        ]
+        self.bucket = bucket
         self.us = us
         self.n = len(us.ends)
 
     def __len__(self) -> int:
         return self.n
 
-    def __getitem__(self, idx: int) -> torch.Tensor:
-        res = self.collator(EMPTY_NLL, self.us.batch(idx), step=idx)
-        return res["buf"]
+    def __getitem__(self, idx: int) -> tuple[int, torch.Tensor]:
+        b = int(self.bucket[idx])
+        res = self.collators[b](EMPTY_NLL, self.us.batch(idx), step=idx)
+        return b, res["buf"]
 
 
 def _buf_to_views(buf: torch.Tensor, shape: OmniShape, device: torch.device) -> dict[str, torch.Tensor]:
@@ -119,7 +125,7 @@ def evaluate_val(
     backbone,
     model: IsoFormer,
     val_loader: DataLoader,
-    val_shape: OmniShape,
+    val_shapes: tuple[OmniShape, ...],
     cfg: TrainConfig,
     device: torch.device,
     gauge_weight: float,
@@ -127,7 +133,8 @@ def evaluate_val(
     model.eval()
     totals = {"ce": 0.0, "qce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
     base_top1 = 0.0
-    for buf in val_loader:
+    for b_id, buf in val_loader:
+        val_shape = val_shapes[int(b_id)]
         v = _buf_to_views(buf, val_shape, device)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb = extract_backbone(backbone, v, val_shape, cfg.hits)
@@ -151,7 +158,6 @@ def evaluate_val(
         totals["gauge_spread"] += float(loss_out.gauge_spread.item()) * n_u
         totals["top1"] += float(loss_out.top1.item())
         totals["raw_top1"] += float(loss_out.raw_top1.item())
-        # Baseline raw top-1 from frozen kinetic ll alone
         ll_raw = out.ll_weighted.view(U, K, C) + u.logw[:, None, :]
         two = (u.k >= 2)[:, None] & u.member
         best_base = torch.where(u.live, ll_raw, -torch.inf).argmax(-1)
@@ -200,7 +206,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     t0 = time.perf_counter()
     splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
-    us, shape = pack_unit_batches(
+    us, shapes, bucket = pack_unit_batches(
         splits.g_train,
         splits.lists_train,
         splits.ct,
@@ -210,7 +216,9 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         rank_pairs=cfg.rank_pairs,
     )
     print(f"Loaded kmine2 + packed {len(us)} units into {len(us.ends)} micro-batches in {time.perf_counter()-t0:.1f}s", flush=True)
-    print(f"Shape: units={shape.units} K={shape.members} C={shape.cands} mols={shape.mols} inst={shape.spectra} edges={shape.edges}", flush=True)
+    for bi, sh in enumerate(shapes):
+        cnt = int((bucket == bi).sum())
+        print(f"  bucket {bi} ({cnt} batches): rows={sh.rows} chunks={sh.chunks} inst={sh.spectra} edges={sh.edges}", flush=True)
 
     backbone = load_frozen_omni(Path(cfg.backbone_ckpt), device)
     mcfg = _build_model_cfg(cfg, backbone)
@@ -220,8 +228,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     opts = make_optimizers(model, hidden_matrices(model), cfg)
 
     workers = min(cfg.workers, max(1, grant() - 1))
-    ds = UnitBatchDataset(splits.store, splits.spectra, shape, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed)
-    loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None, pin_memory=(device.type == "cuda"))
+    ds = UnitBatchDataset(splits.store, splits.spectra, shapes, bucket, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed)
+    loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=4 if workers else None, pin_memory=(device.type == "cuda"))
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -229,9 +237,10 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     step_ms: list[float] = []
     bb_ms: list[float] = []
     iso_ms: list[float] = []
-    for idx, buf in enumerate(loader):
+    for idx, (b_id, buf) in enumerate(loader):
         if idx >= steps:
             break
+        shape = shapes[int(b_id)]
         t_start = time.perf_counter()
         v = _buf_to_views(buf, shape, device)
         if device.type == "cuda":
@@ -299,7 +308,7 @@ def run_train(cfg: TrainConfig) -> None:
     t_start_wall = time.monotonic()
     splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
     # Build validation epoch once (fixed across all eval checks)
-    val_us, val_shape = pack_unit_batches(
+    val_us, val_shapes, val_bucket = pack_unit_batches(
         splits.g_val,
         splits.lists_val,
         splits.ct,
@@ -322,7 +331,7 @@ def run_train(cfg: TrainConfig) -> None:
         )
         for ep in range(cfg.epochs)
     ]
-    total_micro = sum(len(us.ends) for us, _ in train_epochs)
+    total_micro = sum(len(us.ends) for us, _, _ in train_epochs)
     total_steps = max(1, total_micro // cfg.grad_accum)
     steps_per_epoch = max(1, (len(train_epochs[0][0].ends)) // cfg.grad_accum)
     warmup_steps = max(10, int(total_steps * cfg.warmup_frac))
@@ -343,7 +352,7 @@ def run_train(cfg: TrainConfig) -> None:
 
     workers = min(cfg.workers, max(1, grant() - 1))
     val_ds = UnitBatchDataset(
-        splits.store, splits.spectra, val_shape, splits.g_val, splits.lists_val, val_us, splits.raw_peaks, cfg.seed + 1000
+        splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val, val_us, splits.raw_peaks, cfg.seed + 1000
     )
     val_loader = DataLoader(val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
 
@@ -357,7 +366,7 @@ def run_train(cfg: TrainConfig) -> None:
     acc = {"ce": 0.0, "qce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
 
     # Step-0 validation (verifies zero-init parity with frozen omni-kin2 ll!)
-    v0 = evaluate_val(backbone, model, val_loader, val_shape, cfg, device, gauge_weight=0.05)
+    v0 = evaluate_val(backbone, model, val_loader, val_shapes, cfg, device, gauge_weight=0.05)
     print(f"step 0 VAL: {json.dumps({k: round(val, 4) for k, val in v0.items()})}", flush=True)
     with log_path.open("a") as f:
         f.write(json.dumps({"step": 0, "epoch": 0, **v0}) + "\n")
@@ -366,11 +375,12 @@ def run_train(cfg: TrainConfig) -> None:
     for o in opts:
         o.zero_grad(set_to_none=True)
 
-    for ep, (us, shape) in enumerate(train_epochs):
-        ds = UnitBatchDataset(splits.store, splits.spectra, shape, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed + ep)
-        loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None, pin_memory=(device.type == "cuda"))
+    for ep, (us, shapes, bucket) in enumerate(train_epochs):
+        ds = UnitBatchDataset(splits.store, splits.spectra, shapes, bucket, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed + ep)
+        loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=4 if workers else None, pin_memory=(device.type == "cuda"))
 
-        for buf in loader:
+        for b_id, buf in loader:
+            shape = shapes[int(b_id)]
             v = _buf_to_views(buf, shape, device)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 bb = extract_backbone(backbone, v, shape, cfg.hits)
@@ -450,7 +460,7 @@ def run_train(cfg: TrainConfig) -> None:
 
             if opt_step % val_every == 0 or opt_step == total_steps:
                 with ema.applied():
-                    vm = evaluate_val(backbone, model, val_loader, val_shape, cfg, device, gauge_weight)
+                    vm = evaluate_val(backbone, model, val_loader, val_shapes, cfg, device, gauge_weight)
                     ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
                 print(f"step {opt_step} EMA VAL: {json.dumps({k: round(val, 4) for k, val in vm.items()})}", flush=True)
                 with log_path.open("a") as f:

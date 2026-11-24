@@ -77,46 +77,69 @@ def _pack_read_batches(
     rs.ends = np.asarray(ends, np.int64)
 
     row_len, chunk_len = 256, 256
-    max_mols = max_atoms = max_bonds = max_codes = max_frags = max_forms = 0
-    max_uspec = max_upeaks = max_inst = max_item_rows = max_pairs = max_peaks = max_edges = 0
-    max_rows = max_chunks = max_queries = 0
+    n_batches = len(ends)
+    if n_batches == 0:
+        raise ValueError("_pack_read_batches produced 0 batches")
+    starts = np.r_[0, rs.ends[:-1]]
+    inst_starts = rs.item_off[starts]
+    inst_ends = rs.item_off[rs.ends]
+    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64)
+    all_forms = ct.formulas[rs.i_mol].astype(np.int64)
+    all_frags = ct.frags[rs.i_mol].astype(np.int64)
+    all_peaks = ct.npk[rs.i_spec].astype(np.int64)
 
-    for b in range(len(ends)):
-        a, e = rs.batch(b)
-        ia, ie = rs.instances(b)
-        im, isp = rs.i_mol[ia:ie], rs.i_spec[ia:ie]
-        um = np.unique(im)
-        # Distinct (query, spec) slots
-        qs = rs.u_query[a:e]
-        uq = np.unique(qs)
-        max_queries = max(max_queries, len(uq))
-        # Count distinct (unit_query, spec) pairs
-        k_u = np.diff(rs.item_off[a : e + 1])
-        u_q_inst = np.repeat(qs, k_u)
-        pair_qs = (u_q_inst.astype(np.int64) << 32) | isp.astype(np.int64)
-        _, first_qs = np.unique(pair_qs, return_index=True)
-        slot_sp = isp[first_qs]
-        max_uspec = max(max_uspec, len(slot_sp))
-        max_upeaks = max(max_upeaks, int(ct.peaks[slot_sp].sum()))
-        max_mols = max(max_mols, len(um))
-        na = ct.atoms[um]
-        nf = ct.frags[um]
-        max_atoms = max(max_atoms, int(na.sum()))
-        max_bonds = max(max_bonds, int(ct.bonds[um].sum()))
-        max_codes = max(max_codes, int((na * na).sum()))
-        max_frags = max(max_frags, int(nf.sum()))
-        max_forms = max(max_forms, int(ct.formulas[um].sum()))
-        max_inst = max(max_inst, len(im))
-        max_item_rows = max(max_item_rows, int(ct.formulas[im].sum()))
-        max_pairs = max(max_pairs, int(ct.frags[im].sum()))
-        max_peaks = max(max_peaks, int(ct.peaks[isp].sum()))
-        max_edges = max(max_edges, int(ct.inst(im, isp).sum()))
-        max_rows = max(max_rows, int(np.ceil((na.sum() + len(um)) / (row_len * 0.70))) + 6)
-        max_chunks = max(max_chunks, int(np.ceil(nf.sum() / chunk_len)) + len(um))
+    def _inst_max(arr: np.ndarray) -> int:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return int((cs[inst_ends] - cs[inst_starts]).max())
+
+    max_inst = int((inst_ends - inst_starts).max())
+    max_item_rows = _inst_max(all_forms)
+    max_pairs = _inst_max(all_frags)
+    max_peaks = _inst_max(all_peaks)
+    max_edges = _inst_max(all_edges)
+
+    # Distinct molecules per batch bounded tightly by cells in batch (each cell in a query is a distinct candidate row)
+    c_starts = rs.u_off[starts]
+    c_ends = rs.u_off[rs.ends]
+    m_atoms = ct.atoms[rs.row].astype(np.int64)
+    m_bonds = ct.mol[rs.row, 3].astype(np.int64)
+    m_codes = m_atoms * m_atoms
+    m_frags = ct.frags[rs.row].astype(np.int64)
+    m_forms = ct.formulas[rs.row].astype(np.int64)
+
+    def _cell_max(arr: np.ndarray) -> int:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return int((cs[c_ends] - cs[c_starts]).max())
+
+    max_mols = int((c_ends - c_starts).max())
+    max_atoms = _cell_max(m_atoms)
+    max_bonds = _cell_max(m_bonds)
+    max_codes = _cell_max(m_codes)
+    max_frags = _cell_max(m_frags)
+    max_forms = _cell_max(m_forms)
+    cs_tok = np.r_[0, np.cumsum(m_atoms + 1, dtype=np.int64)]
+    cs_chk = np.r_[0, np.cumsum((m_frags + chunk_len - 1) // chunk_len, dtype=np.int64)]
+    max_rows = int(np.ceil((cs_tok[c_ends] - cs_tok[c_starts]).max() / (row_len * 0.65))) + 8
+    max_chunks = int((cs_chk[c_ends] - cs_chk[c_starts]).max()) + 4
+
+    # Distinct (query, spec) slots per batch: upper-bounded by sum of spectra counts of units in batch
+    # (each unit is 1 query -> its first cell's spectra count = unit's distinct spectra!)
+    u_n_spec = rs.cell_k[rs.u_off[:-1]].astype(np.int64)
+    # Peak sum per unit = sum of peaks of its first cell's spectra
+    u_first_inst = rs.item_off[:-1]
+    u_peak_sum = np.array(
+        [int(ct.npk[rs.i_spec[int(fi) : int(fi + ns)]].sum()) for fi, ns in zip(u_first_inst, u_n_spec, strict=True)],
+        dtype=np.int64,
+    )
+    cs_sp = np.r_[0, np.cumsum(u_n_spec)]
+    cs_up = np.r_[0, np.cumsum(u_peak_sum)]
+    max_queries = int((rs.ends - starts).max())
+    max_uspec = int((cs_sp[rs.ends] - cs_sp[starts]).max())
+    max_upeaks = int((cs_up[rs.ends] - cs_up[starts]).max())
 
     caps = {
         "mols": max(max_mols, 1),
-        "atoms": max(max_atoms, 1),
+        "tokens": max(max_atoms + max_mols, 1),
         "bonds": max(max_bonds, 1),
         "codes": max(max_codes, 1),
         "frags": max(max_frags, 1),

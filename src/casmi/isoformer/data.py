@@ -12,7 +12,7 @@ Leakage guarantees (verified programmatically + in tests):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +21,7 @@ import torch
 
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
-from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups
+from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups, keys_of
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.model import PeakBag
 from casmi.omni import data as odata
@@ -69,22 +69,15 @@ def load_kmine2_splits(
     rng = np.random.default_rng(seed)
     perm = rng.permutation(elig)
     val_grps = np.sort(perm[:n_val_groups])
-    val_set = set(val_grps.tolist())
-    train_held = np.unique(np.r_[base_held, val_grps])
+    is_val_member = np.isin(g_all.group, val_grps)
 
-    # Load train Groups with val_grps added to held (so val_grps are excluded from training)
-    g_train = Groups.load(train_held, groups_dir, excl)
-    key_tr, vocab_tr = odata.list_keys(groups_dir, g_train)
-    # Build filtered mined tables in memory (write to scratch only if needed; Lists.mined reads parquet path,
-    # so we build Lists directly from the filtered DataFrame using a clean helper!)
-    lists_train = _lists_from_df(g_train, key_tr, r0.filter(~pl.col("group").is_in(val_grps.tolist())), vocab_tr)
-
-    # Validation Groups: hold out everything EXCEPT val_grps (so unit_epoch only builds units from val_grps!)
-    all_grps = np.arange(len(g_all.g_off) - 1, dtype=np.int64)
-    val_held = np.array([gi for gi in all_grps if int(gi) not in val_set], dtype=np.int64)
-    g_val = Groups.load(val_held, groups_dir, excl)
-    key_va, vocab_va = odata.list_keys(groups_dir, g_val)
-    lists_val = _lists_from_df(g_val, key_va, r0.filter(pl.col("group").is_in(val_grps.tolist())), vocab_va)
+    # Disjoint formula groups cannot share same-formula rivals, so cloning `g_all` with updated `held` mask
+    # is exact and avoids re-reading parquets 3x (~3x faster startup!).
+    g_train = replace(g_all, held=g_all.held | is_val_member)
+    g_val = replace(g_all, held=g_all.held | ~is_val_member)
+    val_list = val_grps.tolist()
+    lists_train = _lists_from_df(g_train, key_all, r0.filter(~pl.col("group").is_in(val_list)), vocab)
+    lists_val = _lists_from_df(g_val, key_all, r0.filter(pl.col("group").is_in(val_list)), vocab)
 
     store = PackedStore(groups_dir / "packed")
     spectra = PackedSpectra.load(groups_dir / "spectra")
@@ -162,8 +155,10 @@ def pack_unit_batches(
     members: int = 6,
     delete_share: float = 0.55,
     single_dataset: bool = True,
-) -> tuple[odata.UnitStream, OmniShape]:
-    """Build one epoch of group units (`solos=False`, `U <= max_units`) and a tight `OmniShape` covering them all."""
+    n_buckets: int = 3,
+) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
+    """Build one epoch of group units (`solos=False`, `U <= max_units`) and `n_buckets` tight `OmniShape`s
+    (plus per-batch `bucket_id`) so 75%+ of batches do not pay the outlier-unit padding cost."""
     ucfg = odata.UnitConfig(
         unit_members="all",
         members=members,
@@ -198,79 +193,117 @@ def pack_unit_batches(
         ends.append(len(us))
     us.ends = np.asarray(ends, np.int64)
 
-    # Compute exact max caps across all packed batches so OmniCollator NEVER overflows
+    # Vectorised per-batch cap calculation across all `n_batches` packed batches!
     n_batches = len(ends)
-    max_mols = max_atoms = max_bonds = max_codes = max_frags = max_forms = 0
-    max_uspec = max_upeaks = max_inst = max_item_rows = max_pairs = max_peaks = max_edges = 0
-    max_rows = max_chunks = max_queries = 0
     row_len, chunk_len = 256, 256
-
     starts = np.r_[0, us.ends[:-1]]
-    for b_idx in range(n_batches):
-        a, e = int(starts[b_idx]), int(us.ends[b_idx])
-        sub = us.slice(a, e)
-        im, isp, _, _, _ = odata.unit_instances(sub, lists)
-        um = np.unique(im)
-        # Distinct (query, spectrum) slots in this batch
-        k_spec = np.diff(sub.spec_off)
-        n_q = int(len(sub.member))
-        n_us = int(k_spec.sum())
-        u_specs = sub.spec
-        n_up = int(ct.peaks[u_specs].sum())
-        max_queries = max(max_queries, n_q)
-        max_uspec = max(max_uspec, n_us)
-        max_upeaks = max(max_upeaks, n_up)
-        max_mols = max(max_mols, len(um))
-        na = ct.atoms[um]
-        nf = ct.frags[um]
-        max_atoms = max(max_atoms, int(na.sum()))
-        max_bonds = max(max_bonds, int(ct.bonds[um].sum()))
-        max_codes = max(max_codes, int((na * na).sum()))
-        max_frags = max(max_frags, int(nf.sum()))
-        max_forms = max(max_forms, int(ct.formulas[um].sum()))
-        max_inst = max(max_inst, len(im))
-        max_item_rows = max(max_item_rows, int(ct.formulas[im].sum()))
-        max_pairs = max(max_pairs, int(ct.frags[im].sum()))
-        max_peaks = max(max_peaks, int(ct.peaks[isp].sum()))
-        max_edges = max(max_edges, int(ct.inst(im, isp).sum()))
-        # Conservative upper bound on packed token rows & fragment chunks
-        max_rows = max(max_rows, int(np.ceil((na.sum() + len(um)) / (row_len * 0.75))) + 4)
-        max_chunks = max(max_chunks, int(np.ceil(nf.sum() / chunk_len)) + len(um))
+    if n_batches == 0:
+        raise ValueError("pack_unit_batches produced 0 batches")
 
-    caps = {
-        "mols": max(max_mols, 1),
-        "atoms": max(max_atoms, 1),
-        "bonds": max(max_bonds, 1),
-        "codes": max(max_codes, 1),
-        "frags": max(max_frags, 1),
-        "formulas": max(max_forms, 1),
-        "uspectra": max(max_uspec, 1),
-        "upeaks": max(max_upeaks, 1),
-        "spectra": max(max_inst + 1, 2),
-        "item_rows": max(max_item_rows + 1, 2),
-        "pairs": max(max_pairs, 1),
-        "peaks": max(max_peaks, 1),
-        "edges": max(max_edges, 1),
-    }
+    inst_starts = item_off[starts]
+    inst_ends = item_off[us.ends]
+    b_inst = inst_ends - inst_starts
+    all_forms = ct.formulas[i_mol].astype(np.int64)
+    all_frags = ct.frags[i_mol].astype(np.int64)
+    all_peaks = ct.npk[i_spec].astype(np.int64)
+    inst_keys = keys_of(i_mol, i_spec)
+    pos = np.minimum(np.searchsorted(ct.keys, inst_keys), len(ct.keys) - 1)
+    matched = ct.keys[pos] == inst_keys
+    all_edges = np.where(matched, ct.edges[pos].astype(np.int64), all_peaks * 16)
+
+    def _inst_sum(arr: np.ndarray) -> np.ndarray:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return cs[inst_ends] - cs[inst_starts]
+
+    b_item_rows = _inst_sum(all_forms)
+    b_pairs = _inst_sum(all_frags)
+    b_peaks = _inst_sum(all_peaks)
+    b_edges = _inst_sum(all_edges)
+
+    q_starts = us.m_off[starts]
+    q_ends = us.m_off[us.ends]
+    b_queries = q_ends - q_starts
+    sp_starts = us.spec_off[q_starts]
+    sp_ends = us.spec_off[q_ends]
+    b_uspec = sp_ends - sp_starts
+    u_peak_cs = np.r_[0, np.cumsum(ct.npk[us.spec].astype(np.int64))]
+    b_upeaks = u_peak_cs[sp_ends] - u_peak_cs[sp_starts]
+
+    col_rows = lists.row[us.col]
+    c_starts = us.c_off[starts]
+    c_ends = us.c_off[us.ends]
+    m_atoms = ct.atoms[col_rows].astype(np.int64)
+    m_bonds = ct.mol[col_rows, 3].astype(np.int64)
+    m_codes = m_atoms * m_atoms
+    m_frags = ct.frags[col_rows].astype(np.int64)
+    m_forms = ct.formulas[col_rows].astype(np.int64)
+
+    def _col_sum(arr: np.ndarray) -> np.ndarray:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return cs[c_ends] - cs[c_starts]
+
+    b_mols = c_ends - c_starts
+    b_atoms = _col_sum(m_atoms)
+    b_bonds = _col_sum(m_bonds)
+    b_codes = _col_sum(m_codes)
+    b_frags = _col_sum(m_frags)
+    b_forms = _col_sum(m_forms)
+    b_rows = np.ceil(_col_sum(m_atoms + 1) / (row_len * 0.65)).astype(np.int64) + 8
+    b_chunks = _col_sum((m_frags + chunk_len - 1) // chunk_len) + 4
+
+    # Bucket batches by `b_chunks` (quantiles: p60, p92, max) so typical batches run ~4x leaner!
+    nb = min(n_buckets, max(1, n_batches // 8))
+    if nb == 1:
+        bucket = np.zeros(n_batches, dtype=np.int64)
+    else:
+        qs = np.linspace(0.0, 1.0, nb + 1)[1:-1]
+        # Bias splits toward capturing the bulk of small/medium batches tightly
+        if nb == 3:
+            qs = np.array([0.60, 0.92])
+        cuts = np.unique(np.quantile(b_chunks, qs).astype(np.int64))
+        bucket = np.searchsorted(cuts, b_chunks, side="left")
+
     K_mem = int(min(members, us.k.max())) if len(us) else 2
-    shape = OmniShape.from_caps(caps, row_len, chunk_len, units=max_units, cands=cands, members=K_mem)
-    rows = max(shape.rows, max_rows)
-    chunks = max(shape.chunks, max_chunks)
-    shape = OmniShape(
-        **{
-            **shape.__dict__,
-            "rows": rows,
-            "atoms": rows * row_len,
-            "codes": rows * row_len * row_len,
-            "chunks": chunks,
-            "frags": chunks * chunk_len,
-            "queries": max(max_queries, 1),
-            "raw_peaks": True,
-            "drop": True,
-            "weighted": lists.weighted,
+    shapes: list[OmniShape] = []
+    uniq_b = np.unique(bucket)
+    remap = np.zeros(n_batches, dtype=np.int64)
+    for new_id, old_id in enumerate(uniq_b):
+        sel = bucket == old_id
+        remap[sel] = new_id
+        caps = {
+            "mols": max(int(b_mols[sel].max()), 1),
+            "tokens": max(int((b_atoms[sel] + b_mols[sel]).max()), 1),
+            "bonds": max(int(b_bonds[sel].max()), 1),
+            "codes": max(int(b_codes[sel].max()), 1),
+            "frags": max(int(b_frags[sel].max()), 1),
+            "formulas": max(int(b_forms[sel].max()), 1),
+            "uspectra": max(int(b_uspec[sel].max()), 1),
+            "upeaks": max(int(b_upeaks[sel].max()), 1),
+            "spectra": max(int(b_inst[sel].max()) + 1, 2),
+            "item_rows": max(int(b_item_rows[sel].max()) + 1, 2),
+            "pairs": max(int(b_pairs[sel].max()), 1),
+            "peaks": max(int(b_peaks[sel].max()), 1),
+            "edges": max(int(b_edges[sel].max()), 1),
         }
-    )
-    return us, canonical(shape)
+        sh = OmniShape.from_caps(caps, row_len, chunk_len, units=max_units, cands=cands, members=K_mem)
+        rows = max(sh.rows, int(b_rows[sel].max()))
+        chunks = max(sh.chunks, int(b_chunks[sel].max()))
+        sh = OmniShape(
+            **{
+                **sh.__dict__,
+                "rows": rows,
+                "atoms": rows * row_len,
+                "codes": rows * row_len * row_len,
+                "chunks": chunks,
+                "frags": chunks * chunk_len,
+                "queries": max(int(b_queries[sel].max()), 1),
+                "raw_peaks": True,
+                "drop": True,
+                "weighted": lists.weighted,
+            }
+        )
+        shapes.append(canonical(sh))
+    return us, tuple(shapes), remap
 
 
 def build_peak_bag(
