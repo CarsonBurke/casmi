@@ -692,5 +692,5 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   identical (inside the A/A). 849 s (predicted 1,112 ± 200: faster). Anon peak 8.5 GiB.
 - With base, ood-cases and risky passed, fsi-fix is pushed as `casmi-arm-fsi-fix` v1 (kernel 1f72f14c, receipt
   e6c246c3, stress waived on the trio). Its submission waits for big150 (24246) and a free slot.
-  - Prediction: no stage fallback on the hidden set, p = .85. 1.9–2.8 T4-h against v7's 3.9.
+  - Prediction: no stage fallback on the hidden set, p = .85. 2.6–3.4 T4-h against v7's 3.9. That is v7's 14,080 s less the GPU forest (about 1,650 s), the site torch (190 s) and the isomers copy's guided seeds (about 1,300 s), about 10,900 s.
   - Public score within .01 of v7-fix's, p = .8: the same models, so only run-to-run noise separates them.
