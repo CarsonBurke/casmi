@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: maint
 arm: serve-pool
-status: planned
-result: unknown
+status: completed
+result: "np500 call 0 (24463): the pool path (records gathered in place from the built table's packed store, every record checked by source row) 18.5 s against the window's 62-87 s; match 1.3 s, count+read equal (14.8 vs 14.7 s), no fill, nothing pinned; channels within the window-window spread (5.0e-4 score, 0 null mismatches); a pool without source rows pays a 6-48 s graph check; call 3 not run (16G, host-blocked), merged on call 0 by lead decision"
 topics: omni, speed, compute-infra
 ---
 
@@ -185,3 +185,17 @@ largest records: 9.85 GB in the pool, a 9.27 GB window. Eviction as before. Decl
 4. Window leg's table (cold fill) 45-150 s. pool0's total 30-60 s (count + read about 1.9x call 0's, by
    instances).
 5. Peak anon 11-14.5 GB.
+
+## 2026-11-23: call 3 not run; merged on call 0 by the lead's decision
+
+mlq 24522 (call 3, --memory 16G) waited about 2 h on exceeds_host / pressure_backoff and was cancelled on the
+lead's instruction: a 16 GB job blocks this host's queue for hours. The pool is opt-in (`--pool`) and falls back
+to the window on any mismatch, so call 3 does not gate safety. Call 3's predictions above are unchecked. Whoever
+first runs the pool at call 3's shape (about 200k rows, 9.85 GB of records, 1.63M instances) should check them,
+first of all peak anon 11-14.5 GB on the window leg (call 0's 2.6 GB base plus the 9.27 GB window), and the pool
+leg's loader wait with the 9.85 GB read in place under a cap that leaves it 3-4 GB of page cache.
+
+The parity, pool against window within the window-window spread (5.0e-4 in score, 4.6e-5 in ll, no null
+mismatches), and the held call's 18.5 s against 62-87 s, are measured on np500 call 0 alone.
+
+Merged on call 0 alone against omni's stated condition (call 3 as well), by the lead's decision.
