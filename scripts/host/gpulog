@@ -16,10 +16,19 @@ when the snapshot has them. report: the share of time the card was idle (below I
 why (the gate that held starts, and whether jobs were running, i.e. the queued GPU jobs did not fit beside them), power
 by running job set, and mean power over the window. A window longer than GAP_S is a gap in sampling (the host
 suspended: 9.1 h on 2026-11-23 read as one 25 W sample and as 63% of a day's idle-while-queued), not idle time, and
-is reported apart. Samples recorded before `queued_gpu` existed count every queued job as GPU work. Stdlib only.
+is reported apart. Samples recorded before `queued_gpu` existed count every queued job as GPU work.
+
+Each sample also keeps `stalls`: every job scope (mlqd's `mlqueue.slice`, gpuscope's `mlq.slice/mlq-jobs.slice`) whose
+memory.pressure `full` avg10 is at least STALL_PCT, with that pressure, its anon (anon + shmem) as a share of its cap,
+and whether it sits at its cap (memory.current at AT_CAP of memory.max). mlqd's "jobs memory full" gate reads these
+scopes' PSI: a scope at its own limit is left out, but its presence makes every other stalling scope count. Without
+them the gate's 36% of idle-while-queued time on 2026-11-23 (15:02-17:36) could not be put on any job. The report
+puts the idle time each gate held on the job stalling most in that sample. Stdlib only.
 """
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import threading
@@ -32,6 +41,40 @@ GAP_S = 60.0  # a window this much longer than the 10 s period is a suspend or a
 IDLE_W = 120.0  # the 5090 draws about 60 W with a context resident and nothing running
 TDP_W = 575.0
 FIELDS = "power.draw,utilization.gpu,memory.used,clocks.sm"
+USER_CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+SLICES = ("mlqueue.slice", "mlq.slice/mlq-jobs.slice")
+SCOPE = re.compile(r"^(?:mlq|casmi-gpu)-(\d+)-\d+")
+STALL_PCT = 5.0  # half mlqd's jobs_memory_full gate (10): a scope at it is on the way there
+AT_CAP = 0.95  # mlqd's AT_LIMIT_PERMILLE
+
+
+def stalls(root: Path = USER_CGROUP) -> dict[str, list]:
+    """{job id: [memory full avg10, anon share of its cap, at its cap]} for each job scope stalling at STALL_PCT."""
+    out = {}
+    for sl in SLICES:
+        try:
+            scopes = list((root / sl).iterdir())
+        except OSError:
+            continue  # no such slice (yet, or any more)
+        for scope in scopes:
+            if not (m := SCOPE.match(scope.name)):
+                continue
+            try:
+                psi = (scope / "memory.pressure").read_text()
+                full = float(re.search(r"^full .*?avg10=([\d.]+)", psi, re.M)[1])
+                if full < STALL_PCT:
+                    continue
+                cap = (scope / "memory.max").read_text().strip()
+                stat = dict(line.split() for line in (scope / "memory.stat").read_text().splitlines())
+                current = int((scope / "memory.current").read_text())
+            except (OSError, TypeError, ValueError):
+                continue  # gone mid-read
+            anon = int(stat.get("anon", 0)) + int(stat.get("shmem", 0))
+            cap = None if cap == "max" else int(cap)
+            reading = [full, None if cap is None else round(anon / cap, 2), cap is not None and current >= AT_CAP * cap]
+            if m[1] not in out or full > out[m[1]][0]:  # a job's mlq scope and its gpuscope scope: the larger stall
+                out[m[1]] = reading
+    return out
 
 
 def snapshot_fields(snap: dict) -> dict:
@@ -94,7 +137,7 @@ def record() -> int:
                                   "util": round(util, 1), "mem_gib": round(mem / 1024, 2), "sm_mhz": round(sm),
                                   "running": latest["running"], "queued": len(latest["queued"]),
                                   "queued_gpu": latest["queued_gpu"], "gate": latest["gate"],
-                                  "headroom_gib": latest["headroom_gib"],
+                                  "headroom_gib": latest["headroom_gib"], "stalls": stalls(),
                                   "names": {str(k): v for k, v in latest["names"].items()}}) + "\n")
             window, t0 = [], now
     return smi.wait()
@@ -104,7 +147,7 @@ def summarise(rows: list[dict]) -> dict:
     """Seconds by category over gpulog samples: awake time, gaps, GPU work queued, and the card idle while it was,
     split by the gate that held starts and by whether any job was running."""
     out = {"awake": 0.0, "gap": 0.0, "gpu_queued": 0.0, "idle_gpu_queued": 0.0, "energy": 0.0,
-           "idle_by": defaultdict(float)}
+           "idle_by": defaultdict(float), "gated_by": defaultdict(float)}
     for r in rows:
         dt = r["dt"]
         if dt > GAP_S:
@@ -122,6 +165,9 @@ def summarise(rows: list[dict]) -> dict:
         lease = "jobs running" if r["running"] else "nothing running"
         gate = f"gate {gate_kind(r['gate'])}" if "gate" in r else "gate unrecorded"
         out["idle_by"][f"{lease}; {gate}"] += dt
+        if r.get("gate") and "stalls" in r:  # the gate's idle time on the job stalling most, if any was
+            top = max(r["stalls"].items(), key=lambda kv: kv[1][0], default=None)
+            out["gated_by"][(gate_kind(r["gate"]), top and int(top[0]), top and top[1][2])] += dt
     return out
 
 
@@ -139,6 +185,11 @@ def report(hours: float) -> int:
           f"{s['idle_gpu_queued'] / max(s['gpu_queued'], 1):.0%} of that")
     for why, dt in sorted(s["idle_by"].items(), key=lambda kv: -kv[1]):
         print(f"  idle while queued: {dt / 3600:6.2f} h  {why}")
+    names = {int(k): v for r in rows for k, v in r.get("names", {}).items()}
+    for (gate, job, at_cap), dt in sorted(s["gated_by"].items(), key=lambda kv: -kv[1])[:10]:
+        who = ("no job scope stalling" if job is None else
+               f"{job} {names.get(job, '')} stalling most{' (at its own cap)' if at_cap else ''}")
+        print(f"    gate {gate}: {dt / 3600:6.2f} h  {who}")
     by = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, ""])
     for r in rows:
         if r["dt"] > GAP_S:
