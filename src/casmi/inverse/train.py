@@ -952,7 +952,8 @@ def structure_fold(hashes, folds: int):
     return (hashes >> 31) % folds
 
 
-def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[MoleculeData, Populations]:
+def populations(cfg: InverseTrainConfig, spectra: SpectrumStore, *,
+                enabled_sources: tuple[int, ...] | None = None) -> tuple[MoleculeData, Populations]:
     """The molecules (`MoleculeData`) and spectra of a run of `cfg`."""
     splits = ROOT / cfg.splits
     if cfg.negative_exclusions:
@@ -960,7 +961,7 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[Molecu
         verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
     held_out = np.load(splits / "train_excluded_mols.npy")
     mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
+                        enabled_sources=enabled_training_sources(cfg) if enabled_sources is None else enabled_sources)
     ok = usable_spectra(spectra, mols, cfg)
     train = ok.copy()
     train[np.isin(spectra.mol_id, held_out)] = False
