@@ -154,3 +154,24 @@ lead's slot order is v7-fix (armed), then this probe, then fsi-fix.
     detached).
   - Prediction: sent in 4,000–6,500 s, as before. This time the version appears in the version history within 2 h
     of sending, p = .75. It serves manifest d52f708b, p = .9 given that it appears.
+
+### 2026-11-24 · lead: release pushes get a reduced commit run (16 visible molecules)
+
+- **Why.** A push pays its commit run against the 30 T4-h weekly quota: 3.55-4.27 T4-h for the v7 line, which
+  answers all 400 placeholder molecules. That output is never scored.
+  - Scoring reruns very likely don't count. This week's commit runs total about 20 T4-h of the 31:00 the quota
+    shows. Five or more reruns at about 3.5 h each would put it far past that. The counter's growth during
+    fsi-fix's commit fit one session.
+  - The full commit didn't catch the failure that mattered: v7 passed it and failed on the scoring rerun. That
+    rehearsal is the local e2e and the stress suite's job.
+- **Change.** `derive_bundle.py --commit-queries N` (tested) sets the writer header's `commit_queries`, which the
+  kernel's `commit_subset` already honours. It applies only on the pinned visible placeholder, never on a scoring
+  rerun or another test set. `casmi-writer-c2-slotfill-safe-cq16` is v7-fix's writer with N = 16.
+  - The commit still rehearses the runtime install, compile, mounts and a whole pipeline pass on Kaggle's hardware.
+  - Same pin digest (2fa29c4a) as the 40-molecule probes, which ran on Kaggle at 0.58 T4-h.
+- **Prediction.** The commit run is 0.4-0.6 T4-h, against 3.6, so a release push costs about a seventh of what it
+  did.
+- **Check at the first push.** Read the quota before the push, after its commit, and after its scoring rerun. The
+  rerun moving it would refute "reruns don't count", and the push budget would be recomputed.
+- **Before its first push.** Upload the dataset, then the local e2e receipt on the exact bundle (push_arm.sh
+  requires it). Pushes stay in the order D1, then fsi-fix.
