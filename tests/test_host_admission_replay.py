@@ -79,3 +79,30 @@ def test_memory_charge_is_the_forecast_in_the_ramp_then_the_margined_peak_at_mos
     assert j.mem_charge(60, ar.Policy()) == 5 * G
     assert _job(2, mem=4, res_peak=4 * G).mem_charge(60, ar.Policy()) == 4 * G
     assert j.queued_mem(ar.Policy(measured=True)) == 3.75 * G  # measured: the anon peak with a quarter's margin
+
+
+def test_a_job_cancelled_while_queued_runs_only_until_its_cancel_and_not_at_all_if_resubmitted():
+    jobs = {1: _job(1, durs=(100,), gone=40.0), 2: _job(2, durs=(100,), gone=40.0, replaced=True)}
+    sim = _drive(jobs, _rows(20), ar.Policy(unlimited=True), (40 * G, 20 * G))
+    assert sim.first[1] == 0 and sim.end[1] == 40  # what the replay starts sooner is still cancelled when it was
+    assert 2 not in sim.first
+
+
+def test_a_child_is_ready_when_its_parent_finishes_in_the_replay_not_in_the_record():
+    # The record readied the child at 300, when its parent really finished; here the parent ends at 50.
+    jobs = {1: _job(1, durs=(50,)), 2: _job(2, parents=[1], real_ready=300.0)}
+    sim = _drive(jobs, _rows(10), ar.Policy(), (40 * G, 20 * G))
+    assert sim.first[2] == 50 and sim.ready_at[2] == 50
+
+
+def test_samples_without_headroom_take_the_nearest_earlier_one():
+    rows = _rows(4)
+    for r, h in zip(rows, (None, 5.0, None, 7.0), strict=True):
+        r["headroom_gib"] = h
+    assert [b[0] / G for b in ar.all_bases({}, rows, "2.2")] == [5.0, 5.0, 5.0, 7.0]
+
+
+def test_mlqds_own_tiny_and_late_peak_verdicts_win_over_the_replays():
+    late = _job(1, mem=8, res_peak=2 * G, late_peak=True)
+    assert late.mem_charge(600, ar.Policy()) == 8 * G  # grew late once: charged its forecast throughout
+    assert _job(2, mem=0.5, tiny_fc=False).tiny is False and _job(3, mem=0.5).tiny is True

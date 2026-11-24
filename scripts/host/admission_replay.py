@@ -18,6 +18,15 @@ replay decides: when each queued job starts, by a re-implementation of mlqd's pa
 plan_pass_with and controller.rs ResourceFit: priority/readiness FIFO, the EASY-backfill reservation with its bypass
 frontier, memory/CPU/VRAM fit with the post-ramp measured memory charge, the AIMD ramp window).
 
+A child is ready when its parents finish in the replay (its recorded job_ready is when they really did), keeping its
+recorded ready sequence. A job cancelled while queued runs, if the replay starts it, only until its cancel; one
+resubmitted under the same name (RESUBMIT_S) never runs, as the resubmit stands for it. mlqd's own `tiny` and
+`latePeak` verdicts are read from each job's forecast. What the replay still does not model, with the direction it
+errs: lease-count limits on lower-priority backfill (`leaves_count_room`; casmi passes no --max-parallel-runs) and
+`urgent` children are not modelled (more and fewer starts, both rare); VRAM floors and retry delays are ignored
+(slightly more starts); a job's peaks are the largest over its attempts (slightly fewer); a child keeps its recorded
+ready sequence (an early child ranks later than mlqd would rank it).
+
 Foreign VRAM (the desktop's: 4-13 GiB on 2026-11-23, a game and a video player among it) is not in the log, and our
 jobs hold far less than their peaks most of the time, so it cannot be subtracted out. Each policy runs under several
 assumptions (constants, and "carry": the last reading with no job of ours on the card) and reports the mean with the
@@ -66,6 +75,7 @@ DEFAULT_MEM = 2 * GIB
 TINY_MEM, TINY_CPU = GIB, 1000
 MAX_WINDOW = 8
 JOBS_GATE = 10.0
+RESUBMIT_S = 1800.0
 
 
 @dataclass
@@ -79,6 +89,10 @@ class Job:
     held: list = field(default_factory=list)
     parents: list = field(default_factory=list)
     gone: float | None = None  # left the queue unstarted (cancelled, skipped) at this time
+    replaced: bool = False  # cancelled while queued and resubmitted: the resubmit is the job, this one never runs
+    real_ready: float = 0.0  # when it really became ready (a child: when its parents really finished)
+    tiny_fc: bool | None = None  # mlqd's own verdict (the forecast's `tiny`), where an attempt recorded one
+    late_peak: bool = False  # a run of it grew well past its ramp: mlqd charges it its forecast throughout
     mem: float = DEFAULT_MEM  # charge while queued and in ramp: the forecast mlqd used
     vram: float = 0.0
     cpu: float = 4000
@@ -110,6 +124,8 @@ class Job:
 
     @property
     def tiny(self) -> bool:
+        if self.tiny_fc is not None:
+            return self.tiny_fc
         return self.mem <= TINY_MEM and self.vram == 0 and self.cpu <= TINY_CPU
 
     def mem_charge(self, since: float, policy) -> float:
@@ -117,7 +133,7 @@ class Job:
         forecast. The peak so far is taken as the run's peak from the ramp's end: most jobs reach it early, and a later
         peak would make the drained host (headroom plus every charge) smaller than mlqd saw."""
         cap = self.queued_mem(policy)
-        if since < RAMP_S or not self.res_peak:
+        if since < RAMP_S or not self.res_peak or self.late_peak:
             return cap
         return min(cap, max(self.res_peak * MEASURED_MARGIN, self.floor))
 
@@ -190,6 +206,12 @@ def load(since: float, until: float):
         jobs[jid].held.append((t0, math.inf))
     for parent, child in pick("select parent_id, child_id from dependencies where child_id in ({})"):
         jobs[child].parents.append(parent)
+    for j in jobs.values():
+        # A child's job_ready is when its parents really finished; in the replay its parents' replayed finish is the
+        # gate, so a policy that finishes a parent sooner readies the child sooner. Holds still apply.
+        j.real_ready = j.ready
+        if j.parents:
+            j.ready = j.created
     att = defaultdict(list)
     for (jid, num, running, finished, state, fc, usage, rpeak, vpeak, wall) in pick(
             "select a.job_id, a.number, a.running_at, a.finished_at, a.state, r.forecast, r.usage, r.resident_peak, "
@@ -202,6 +224,7 @@ def load(since: float, until: float):
             fc = json.loads(att[jid][0][3])
             j.mem, j.vram, j.cpu = float(fc.get("memoryBytes", j.mem)), float(fc.get("vramBytes", 0)), float(fc.get("cpuMillis", j.cpu))
             j.floor = float(fc.get("memoryFloor", 0))
+            j.tiny_fc, j.late_peak = bool(fc.get("tiny", False)), bool(fc.get("latePeak", False))
             if fc.get("wallMs"):
                 j.wall_fc = min(j.wall_fc or math.inf, fc["wallMs"] / 1000)
         if runs:
@@ -222,6 +245,14 @@ def load(since: float, until: float):
         if j.dur is None:  # never started in the record: its bounded wall, else a typical half hour
             j.dur = min(j.wall_fc or 1800, 1800)
             j.durs = [j.dur]
+    # A job cancelled while queued and then resubmitted (a later job of the same name created before the cancel
+    # or within RESUBMIT_S of it) never runs: the resubmit stands for it, and running both is phantom load.
+    by_name = defaultdict(list)
+    for j in jobs.values():
+        by_name[j.name].append(j)
+    for j in jobs.values():
+        if j.start is None and j.gone is not None and j._state == "cancelled":
+            j.replaced = any(o.created > j.created and o.created <= j.gone + RESUBMIT_S for o in by_name[j.name])
     return jobs, rows
 
 
@@ -289,6 +320,7 @@ class Sim:
                     self.final[j.id] = self.end[j.id]
                 else:
                     self.again[j.id] = self.end[j.id]
+        self.ready_at = {}  # when each job was first eligible
         self.res = None  # {job, cutoff, consumed, blockers, since}
         self.protected_for = defaultdict(float)
         self.window, self.episode, self.calm, self.ramp_hit = MAX_WINDOW, False, None, {}
@@ -299,7 +331,10 @@ class Sim:
     def begin(self, j, t):
         n = self.k[j.id]
         self.first.setdefault(j.id, t)
-        self.start[j.id], self.end[j.id] = t, t + j.durs[min(n, len(j.durs) - 1)]
+        end = t + j.durs[min(n, len(j.durs) - 1)]
+        if j.start is None and j.gone is not None:  # never started in the record: its cancel ends it
+            end = min(end, max(j.gone, t))
+        self.start[j.id], self.end[j.id] = t, end
         self.k[j.id] = n + 1
         if self.k[j.id] >= len(j.durs):
             self.final[j.id] = self.end[j.id]
@@ -313,7 +348,7 @@ class Sim:
                 continue
             if j.id in self.start and self.start[j.id] <= t < self.end[j.id]:
                 continue
-            if j.gone is not None and j.gone <= t:
+            if j.replaced or (j.gone is not None and j.gone <= t):
                 continue
             if any(a <= t < b for a, b in j.held):
                 continue
@@ -322,6 +357,7 @@ class Sim:
             if j.parents and j.start is None and j.gone is not None:
                 continue  # skipped in the record: a parent failed
             out.append(j)
+            self.ready_at.setdefault(j.id, t)
         key = lambda j: (-(j.priority(t) + (0.5 if self.p.gpu_first and j.gpu else 0)), j.seq)
         return sorted(out, key=key)
 
@@ -563,7 +599,13 @@ def foreign_vram(jobs, rows, default):
 def all_bases(jobs, rows, foreign="carry"):
     """base_memory per sample; foreign VRAM a constant (GiB) or "carry" (foreign_vram)."""
     fv = foreign_vram(jobs, rows, VRAM_FOREIGN) if foreign == "carry" else [float(foreign) * GIB] * len(rows)
-    return [base_memory(jobs, r, Policy(), f) for r, f in zip(rows, fv)]
+    bases = [base_memory(jobs, r, Policy(), f) for r, f in zip(rows, fv)]
+    # a sample without the controller's headroom (none before 2026-11-23 13:27, or a missed snapshot) takes the
+    # nearest earlier one, else the first: no pass is skipped for it
+    known = next((b for b in bases if b is not None), None)
+    for k, b in enumerate(bases):
+        bases[k] = known = b if b is not None else known
+    return bases
 
 
 def run(jobs, rows, policy, t0, busy, bases):
@@ -585,11 +627,23 @@ def share(out, lo, hi):
     return (idle / q if q else float("nan")), q / 3600, idle / 3600
 
 
+def real_eligible(j) -> float:
+    """When j could first start in the record: ready (a child: its parents done), and past any hold then."""
+    t = j.real_ready
+    for a, b in sorted(j.held):
+        if a <= t < b:
+            t = b
+    return t
+
+
 def measured(rows, jobs, busy, lo, hi):
     """The share from power (gpulog's rule), and from the power model on the real running set."""
     q = idle_w = idle_m = 0.0
     for r in rows:
-        if not (lo <= r["t"] < hi) or r["dt"] > GAP_S or not r.get("queued_gpu"):
+        # GPU work queued as the replay counts it: a queued job declaring VRAM that is ready (gpulog's queued_gpu
+        # also counts children whose parents still run)
+        if not (lo <= r["t"] < hi) or r["dt"] > GAP_S or not any(
+                i not in jobs or jobs[i].real_ready <= r["t"] for i in r.get("queued_gpu") or []):
             continue
         q += r["dt"]
         idle_w += r["dt"] * (r["w"] < IDLE_W)
@@ -642,8 +696,10 @@ def main() -> int:
                bound_s=600, jobs_gate=30.0),
     ]
     real_busy = sum(r["dt"] for r in rows if r["dt"] <= GAP_S and r["w"] >= IDLE_W) / 3600
-    real = [j for j in jobs.values() if j.gpu and j.start and j.start >= a.since]
-    real_wait = [j.start - max(j.ready, a.since) for j in real]
+    # GPU jobs that really started in the window, each wait from when it could first start (ready, parents done,
+    # not held) in its own world: the record's, and the replay's (Sim.ready_at)
+    real = [j for j in jobs.values() if j.gpu and j.start and a.since <= j.start < a.until]
+    real_wait = [j.start - max(real_eligible(j), a.since) for j in real]
     med = lambda xs: sorted(xs)[len(xs) // 2] / 60 if xs else float("nan")
     print(f"real: card busy {real_busy:.2f} h, GPU jobs started {len(real)}, median wait {med(real_wait):.0f} min")
     # Foreign VRAM is not in the log; each policy runs under every assumption, which also shows how path-dependent
@@ -657,7 +713,7 @@ def main() -> int:
             first = sim.first
             # waits over the jobs that really started, so they compare with the real waits (a job cancelled while
             # queued in the record has no real wait); one the replay never started waits to the window's end
-            gpu_wait = [first.get(j.id, a.until) - max(j.ready, a.since) for j in real]
+            gpu_wait = [first.get(j.id, a.until) - max(sim.ready_at.get(j.id, a.until), a.since) for j in real]
             err = [first.get(j.id, math.inf) - j.start for j in real]
             recs.append({"foreign_vram": mode, "windows": [dict(zip(("share", "queued_h", "idle_h"), share(out, lo, hi)))
                                                            for lo, hi in windows],
