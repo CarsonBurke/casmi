@@ -24,10 +24,9 @@ import json
 import time
 from pathlib import Path
 
+import lab
 import numpy as np
 import polars as pl
-
-import lab
 
 CATALOGUES = ("in_pubchem", "in_coconut", "in_lotus")
 SPECTRAL = ("fwd_ll", "fwd_explained", "fwd_readout", "inv_max", "xe_max", "joint_max", "omni_total", "omni_ll",

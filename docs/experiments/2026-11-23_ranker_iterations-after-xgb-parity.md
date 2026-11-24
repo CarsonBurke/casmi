@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: ranker
 arm: iterations-after-xgb-parity
-status: planned
-result: pending (registered before any fit)
+status: completed
+result: no change kept: tempering a.5 -.0022, a0 -.0070 (CPU; XGBoost +.0006, +.0024), anagate -.0087 (CPU), kndcg -.0177 and kmrr -.0116 with a control at -.0047, class posterior pc3 -.0035 (OOF AUC np .65, pub .64), cross-learner bag -.0010; 96% of the listed gap is within formula and 59% of it has the spectral evidence preferring the rival; the class oracle is worth +.050 raw but the class is not identifiable from the list
 topics: ranker-gbdt, training-recipe, eval-protocol
 ---
 
@@ -304,3 +304,25 @@ against the CPU incumbent.
 - Against e-m1:mk@300: +.002 [-.003, +.007], P(Δ > +.0071) = .1.
 - Against x-m1:mk@300: +.008 [+.002, +.014].
 - If it passes, it costs one 81-s GPU fit per release refit.
+
+### Cross-learner bag read (read_xebag.json)
+
+`x-m1:mk&e-m1:mk@300` reads boardw -.0010 [-.010, +.006] against e-m1:mk@300, and +.0048 against x-m1:mk@300. Both
+are inside their registered intervals, at the low end. The mean of the two learners ties the better one, so their
+errors are not decorrelated enough to buy anything. Not kept.
+
+## Summary of the after-parity iterations (2026-11-23)
+
+Seven reads against the release recipe. None clears the 2σ bar and none is kept:
+- tempering (a.5, a0);
+- membership-gated analogs;
+- key-level objectives (kndcg, kmrr), which lose -.012 to -.018, and their control, which ties;
+- the class posterior, at OOF AUC .64 on np/pub;
+- the cross-learner bag.
+
+The diagnostics make the bottleneck call: the listed gap (78% of the total) is 96% within formula, and in 59% of it
+the spectral evidence itself prefers the rival (pub/C2: 82%). The other two levers each sit outside an 81-s
+iteration:
+- the evidence: inverse2's encoder, and the forward model;
+- the list count: the learning curve still rises +.02-.04 np per doubling, and clean lists need cross-fit
+  producers (supply/NOTES.md, the np-panel registry plan of 2026-11-22).
