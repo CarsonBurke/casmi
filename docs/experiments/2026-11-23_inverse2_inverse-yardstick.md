@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: inverse2
 arm: inverse-yardstick
-status: planned
-result: unknown
+status: completed
+result: yardstick reproduces stage0.json (probe logits bitwise, every mean/recall equal; CIs equal on score.py's round order); inner_depth>=2 recall@1% inv/joint/b_edit_pmi: S1-P .109/.135/.058, S1-A .120/.150/.047, f844f216 in-sample (676/688 z truths trained) .394/.376/.051; probe-seed noise on b_edit_pmi +-.02; per encoder one 53 s GPU lease vs ~128 GPU-s + 274 CPU-s before
 topics: inverse, generation, eval-protocol, speed, shortcut-leakage
 parent: 2026-11-21: inverse2, fix the inverse model and build its release fit (code `scripts/inverse2/`)
 ---
@@ -114,3 +114,116 @@ After, per encoder:
 - The build, once: about 900k distinct structures, switch fingerprints on 4 workers in about 90 s. The CSR pass
   takes about 20 s and probe-set selection plus query spectra about 15 s, so about 2.5 min wall and 6 CPU-min, peak
   RSS about 1.5 GB (declared 4 GB).
+
+## 2026-11-23: results (jobs: build 24245, then 24319 after the red-team's fixes; trainset 24328-24330; GPU runs 24332 s1p, 24333 s1p under 9cf996e3, 24335 s1a, 24336 f844f216, 24337 s1p probe seed 1; snapshot bcb83ad2f0b9)
+
+Outputs: `data/tmp/inverse_yardstick_20261123/runs/<name>/table.json` (stage0.json layout plus encoder, leakage,
+probe, cost); parity scripts in `data/tmp/inverse_yardstick_20261123/parity/`.
+
+### Parity with stage0.json
+- CPU (`parity/cpu_parity.py`, job 24249). This takes stage 0's own probe logits and S1-P columns, runs them through
+  the cache and stats.py, and compares:
+  - every per-round value of all 14 guides and their r1/r64 flags is equal to stage0_rounds.parquet (max abs
+    difference 0);
+  - bit_freq and the AUC report are equal;
+  - stats.aggregate on stage0_rounds.parquet's stored order reproduces stage0.json exactly, intervals included.
+  - On the harness's own (qid, depth) round order, 56 interval bounds differ by at most .003. Everything else is
+    equal. score.py's order came from polars' unordered group_by.
+- GPU, S1-P under this branch (main afc28572 code, 24332):
+  - probe logits are bitwise equal to stage 0's, and so are the 30 epochs, best BCE .06088 and AUCs .822 / .820 / .720;
+  - inv_mean_own is within 7.6e-6 of stage 0's on every row;
+  - joint_mean_own is within .026 (main's cross head runs its last block for the condition token alone, 972a9107);
+  - every percentile, recall@1% and recall@64 in every split equals stage0.json.
+- GPU, S1-P under the inv-score-9cf996e3 tree (24333): the same, with joint within 7.6e-6 (99.5% of rows bitwise
+  equal, the rest GPU nondeterminism at the ulp).
+- The parity prediction (P .7, misses expected in the probe fit) was too cautious: the probe fit is deterministic.
+
+### Leakage (`table.json` `leakage`; by mol_id or ik14)
+- S1-P and S1-A: of the 688 z truths, 0 are in training, 0 in validation and 0 decoy-eligible (all held out).
+  The probe's 118,396 training structures are all S1 training structures.
+- f844f216: 676 of the 688 z truths are training positives (336 of the 344 in the paired half), 1 is in validation,
+  and 213 round candidates are training structures. **In-sample: reported flagged, not compared.**
+
+### Table: inner rounds at depth >= 2 (274), recall@1% / percentile [95% CI]
+| encoder | inv_mean_own | joint_mean_own | b_edit | b_edit_pmi (spectral) | AUC holdout / never-trained (n 738) / z |
+|---|---|---|---|---|---|
+| S1-P | .109 / .778 [.752, .803] | .135 / .798 [.772, .823] | .230 / .872 | .058 / .649 [.613, .685] | .822 / .820 / .720 |
+| S1-P, probe seed 1 | .109 / .778 | .135 / .798 | .230 / .873 | .080 / .644 [.609, .680] | .822 / .820 / .721 |
+| S1-A | .120 / .779 [.751, .806] | .150 / .794 [.767, .821] | .219 / .878 | .047 / .669 [.635, .703] | .820 / .817 / .727 |
+| f844f216 (in-sample) | .394 / .892 [.870, .913] | .376 / .901 [.880, .920] | .223 / .878 | .051 / .686 [.655, .719] | .820 / .818 / .732 |
+
+The references are the same for every encoder: prior-only b_edit_prior .255 / .860, noisy-.1 .234 / .904,
+noisy-.3 .883 / .995.
+
+Inner rounds, all depths (431), recall@1% / percentile:
+
+| encoder | inv | joint | b_edit_pmi |
+|---|---|---|---|
+| S1-P | .142 / .789 | .188 / .809 | .063 / .632 |
+| S1-A | .148 / .794 | .204 / .810 | .046 / .647 |
+| f844f216 (in-sample) | .406 / .893 | .413 / .901 | .051 / .655 |
+
+The references at all depths: prior .218 / .836, noisy-.1 .332, noisy-.3 .912.
+
+The encoders' usual metrics (2026-11-22_inverse2_s1-domain-decoupling, joint_mean, catalogue keys):
+
+| encoder | np113 own | np113 qtof | e517 own |
+|---|---|---|---|
+| S1-P | .392 | - | .794 |
+| S1-A | .274 | .426 | .796 |
+| f844f216 | .258 | .419 | .794 |
+
+### Read
+- **The probe-fit noise floor** is wider than predicted on recall. Seed 1 moves S1-P's b_edit_pmi recall@1% from .058
+  to .080 (6 of 274 rounds) and its percentile by .005. The AUCs move by at most .001. Between encoders, a
+  b_edit_pmi difference under about .03 recall, or .02 percentile, isn't resolved.
+- **S1-A against S1-P** is within noise on every guide. inv is .120 against .109 and joint .150 against .135, with
+  overlapping intervals. b_edit_pmi is .047 / .669 against .058 / .649, and the z-truth AUC is .727 against .720.
+  The domain token, which separates them by +.118 on np113, doesn't separate them here. The prediction (S1-A a little
+  below S1-P on inv/joint) missed in sign, but by less than the noise.
+- **f844f216, in-sample.** Training on 676 of these truths lifts the whole-structure scores to .39 / .38 recall@1% (from
+  .11-.15). Yet the probe's z-truth AUC rises only to .732, and b_edit_pmi stays at .051 / .686. Even an encoder
+  trained on these truths' own spectra carries no per-bit evidence, readable from the pooled embedding, that orders
+  close edits. Its in-sample gain comes through the joint spectrum-molecule match, not through bit-level content of
+  the spectrum embedding. The prediction (b_edit_pmi rises, P .7) missed. That points at the objective: a contrastive
+  loss over whole structures with formula-matched decoys has no term that rewards an embedding resolving the bits one
+  edit changes.
+- The registered b_edit_pmi <= .09 for both clean encoders holds (.058, .047).
+
+### Cost
+Before, per encoder (stage 0's chain), with the checkpoint and tree edited into three scripts:
+- probe 64 s GPU lease (57 s in-process, including RDKit on 120k structures);
+- score_inverse score 64 s GPU lease;
+- score.py 274 s on 1 CPU (RDKit on 767k structures);
+- total about 128 GPU-lease-s plus 274 CPU-s.
+
+After, per encoder:
+- `trainset`: 13-23 s on 1 CPU, 1.2 GB.
+- `run`: one lease of 52-59 s wall, 48-54 s in-process, CPU 84-120 s, anon peak 3.3-3.4 GiB (4.4 under 9cf996e3),
+  6.57 GiB VRAM reserved. In-process that is load 0.8 s, embed 13 s, probe fit 3-6 s, AUC reads 1.4 s,
+  score_joint 29-32 s, table 3.4 s.
+- The build is once: 90 s, 0.99 GB, 4 workers.
+
+Against the analytic minimum: 45 of 53 s is GPU work (embedding, fit, scoring), and the harness's own overhead is
+about 6 s (load, AUC reads, table). Embedding 122k spectra in 13 s is the next target. That's 9k spectra/s, CPU
+collation-bound in `embed_spectra`, so a per-encoder-free packed spectra cache would cut it.
+
+GPU busy: the snapshot's rss.py predates the busy print. gpulog's co-running sets that contain these leases read
+48-62% busy (18-84% across sets; the card was shared). rss.py didn't sample VRAM for these scopes ("peak 0%"), so
+torch's 6.57 GiB reserved is the measured peak. Declare 8.2 GiB (x1.25) and 4.5 GiB host from now on. Several
+encoders can share one lease, as the 20:00 rule asks; `run` is about 50 s each.
+
+### Red-team (sub-agent, given the code; findings fixed in 4415d9f3)
+- The statistics were confirmed exact.
+- Fixed: leakage now covers validation structures and decoy eligibility (z truths not held out), and matches by
+  mol_id or ik14, as does the never-trained filter.
+- Fixed: `trainset` records the checkpoint's sha256 and `run` asserts it. Config keys that were dropped or defaulted
+  are listed, and so are the initialisers.
+- Fixed: unfeaturised candidates are nulled, as score_inverse.py does, and encoders without a cross head run with
+  inv only. The probe join keeps its order explicitly.
+- Open:
+  - the probe always trains on S1-P's split (an encoder of another split reads a partly out-of-sample holdout;
+    `probe_train_structures_trained` reports the share);
+  - domain-conditioned encoders are conditioned as unseen library at serve_domain (`--domain` overrides; columns keep
+    the `_own` suffix);
+  - an old checkpoint's population is re-derived by today's trainer (f844f216's matched its saved split).
