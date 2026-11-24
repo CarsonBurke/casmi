@@ -272,3 +272,18 @@ def test_every_mlq_submit_declares_memory():
                 bare += [rel for cmd in cmds if "--memory" not in cmd]
     assert seen >= 12, f"the scan found only {seen} mlq submit commands: it has stopped reading them"
     assert not bare, f"mlq submit without --memory: {sorted(set(bare))}"
+
+
+def test_pmon_reads_each_processs_sm_share_with_no_kernel_as_zero():
+    import importlib.machinery, importlib.util
+    from pathlib import Path as _P
+    path = _P(__file__).resolve().parents[1] / "scripts/host/casmi_admission.py"
+    loader = importlib.machinery.SourceFileLoader("casmi_admission_t", str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("casmi_admission_t", loader))
+    loader.exec_module(mod)
+    text = ("# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command \n"
+            "# Idx           #    C/G      %      %      %      %      %      %    name \n"
+            "    0     766831   C+G      -      -      -      -      -      -    celluloid\n"
+            "    0    2022755     C     75     56      -      -      -      -    python\n"
+            "    0    2022755     G      5      1      -      -      -      -    python\n")
+    assert mod.parse_pmon(text) == {766831: 0.0, 2022755: 80.0}

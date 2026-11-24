@@ -1,6 +1,6 @@
 """Release-train contract for guarded-w1-whole-source-v2 on S2o-nbL's shortlist, and its standalone strict read.
 
-Inputs: the shortlist pack reads (`submit_domain.sh`), each three parts under
+Inputs: the shortlist pack reads (made by the retired `submit_domain.sh`, removed in favour of snap_submit), each three parts under
 data/tmp/inverse2_20261121/shortlist/read/<set>/score-000<i>: f844f216 (best.pt) under three domain tokens
 (`own`, `qtof`, `unknown`), and the same run's last.pt EMA weights served as their own (`lastema`, inbox item 1:
 selection on a drifting scale).
