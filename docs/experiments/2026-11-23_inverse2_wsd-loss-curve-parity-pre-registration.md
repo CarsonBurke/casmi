@@ -50,3 +50,81 @@ the decay, and ends level.
 **Not claimed.** Parity at 7 epochs on S1-P's recipe does not cover the other inverse recipes (lists objective,
 other lengths). Those inherit the default only if they use the same trainer path. It also says nothing about a
 shorter warmup.
+
+## 2026-11-23 (evening): amendment before either arm runs: read 4, placement, pricing, the reads' exact statistics
+
+Written by wsd3 (a sub-agent of inverse2) before any job of this test was queued. Nothing below changes the arms, the
+checkpoint rule or the pass rule's threshold; it fixes what the pre-registration left open.
+
+**Arms as queued.** data/tmp/inverse2_20261121/wsd/{cos,wsd}.json: S1-P's config.json with its recorded `shape`
+dropped, `run_dir` runs/inverse/inverse2-wsd-{cos,wsd}, and `molecules_on_host` false. The two files differ in
+`run_dir`, `schedule` and `decay_epochs` alone. Code: branch inverse-wsd, main 797be139 plus this record and
+scripts/inverse2/wsd/arms.py; both arms and the scoring run from one snapshot of it. The lr scale at the epoch
+boundaries 2..7: cos .909 .672 .378 .141 .05; wsd 1 1 1 .328 .05 (`casmi.training.lr_at`, checked on these configs).
+
+**Placement: the molecule store on the device, for both arms** (a change from the registration's molecules_on_host
+true). The measurements:
+- On the device, S1-P's training (job 23088, an earlier snapshot) peaked at 24.05 GiB as nvidia-smi counts it; the
+  molhost probe's device leg (23481, S1-B ctrl's shape = S1-P's) at 23.34 GiB reserved, 21.4 allocated. Neither had
+  the cross head's last-block cut (972a9107, on main since 84d59e9b), which measured 8.8 -> 7.1 GiB of cross-head
+  memory at 4,096 pairs, the shape of this step. So I expect the device placement to fit at about 22.4 GiB.
+- On the host, the probe measured 15.1 GiB reserved and the same step rate, but only while the parts' 8.3 GiB stayed
+  in the page cache. gpuscope's `--mem` is the scope's MemoryMax, and its MemoryHigh sits 5% below it. At a
+  6.5 GiB cap, the parts cannot stay cached, which is the probe's job B: each batch's gather becomes random 4 KiB
+  reads, measured at 2-10 s a batch. For them to stay cached, the declaration would have to be about 15 GiB
+  (5 anon + 8.3 parts + margin) of the 18 GiB that all GPU jobs share. Host RAM is the binding resource today, and
+  even then a host-wide reclaim can stall it.
+- So the host placement saves VRAM that no second job could use: at 15 GiB beside a 24 GiB device-placed twin,
+  the two arms still could not share the 30 GiB card budget. It costs most of the GPU jobs' host budget and carries
+  a stall risk. The device placement holds no page cache and has no stall mode, and S1-P ran with it.
+- The test needs both arms on the same placement, and the batches are byte for byte the same either way. If the
+  first arm measures above 23 GiB, the second still runs on the device.
+
+**Pricing** (per training arm, then the scoring and the read):
+- Analytic minimum (the steps' compute, this code on this card): the captured step's replay was 183.9 ms on
+  resident batches for this shape (bagfast's base, job 23581, before the cross-last cut). The cross-last cut takes
+  about 13 ms off it (cross head 53.1 -> 39.7 ms), so about 171 ms a step. Times 6,685 steps, that is 19.1 GPU-min.
+  The 14 validation passes (raw and EMA at each of the 7 epochs, about 13.4k spectra each) add about 1.5 min. The
+  minimum is about 20.5 GPU-min an arm. Not counted in it: bagfast's molecule-run attention (164.6 ms replay) is on
+  inverse-fast, not on main, so it is not this test's code.
+- Predicted wall per arm: 22.5 min [20, 26], against S1-P's 24.3 min (1,460 s at ~185 ms a step). The gap to the
+  minimum is the cached compile, the store load (8 s), checkpoints and the collation (host plan and collate, about
+  25 ms a step, mostly overlapped). The --time-limit is 28 min, the prediction plus S1-P's own window-to-window swing
+  under card contention (8.7 -> 5.4 steps/s, about 15%). The wait for admission does not count against it.
+- Peak VRAM (nvidia-smi): 22.4 GiB [21.6, 23.6], declared --vram 23.5. Host anon peak: S1-P's 5.05 GiB, predicted
+  5.0 [4.5, 5.5], declared --mem 6.5G (1.25x).
+- The arms run serially, since two 22+ GiB jobs cannot share the card. Both are queued at once from one snapshot,
+  in the order cos, then wsd. The second is declared at the first's prediction, not at its measurement: both arms
+  have the same code and shape, and waiting for the first to measure would leave the card idle between them.
+- Scoring (one GPU job after both arms, `arms.py score` = proxy.score with e517 off, per arm): np113 (271,600 rows)
+  and np500's db pool plus truths, right and permuted (2 x 303,162 rows). Predicted 3 min an arm, 6 min total
+  [4, 10]. VRAM is predicted at 9 GiB, under S1-P's np500.sh at 11.2 (job 23350, an older scorer), and declared at 12.
+  Anon is 5.05 GiB on 23350, declared 6.5G. Limit 14 min.
+- Read (CPU, cpujob 2 threads, 3G): proxy.read and the curves, about 1 min, 1.6 GiB (23648 read proxy's np500 in
+  6 s at 1.6 GiB).
+
+**The statistics, exactly** (fixed now, before any number exists):
+- Read 1: `arms.py read OUT wsd-wsd:wsd-cos`, i.e. proxy.read's `np500:fused_soft` (gate1.fusion's z(kin2) +
+  z(NP_Score) + z(joint_mean), soft_information with T fitted on the other half of the stratified 2-fold split,
+  compare()). compare() gives a median with a 95% bootstrap and the mean +- se. Medians of per-query differences
+  are often exactly 0, which can leave a degenerate interval. So read 1 passes only if both lower bounds are above
+  -.01: the median's bootstrap lo, and mean - 1.96 se.
+- Read 2: proxy's `paired_validation` (95% intervals resampling structures) on run/val_ranks/ema-step6685.npz. It
+  passes only if both `val_sum_rr` and `val_mixed_sum_rr` have ci95 lower bounds above -.01.
+- Guards (flags, not the rule): np113 RR of joint/inv/xe (arm_read.delta, npchem clusters resampled), and np500's
+  raw spectrum information, joint_mean RR and rank 1, from the same read.
+
+**Read 4 (lead's rule, 2026-11-23; reported, not part of the pass rule).** Every inverse encoder candidate also
+reports recall@1% on the inner rounds of genrank's stage-0 yardstick (data/tmp/gen_20261122/far/adraw/stage0/:
+rounds.parquet + score.py; PREDICTION.md), at depth >= 2 (274 rounds). It is read on both arms' final EMA checkpoints
+(ema-step6685.pt) by the reusable harness that yardstick3 is building on branch inverse-yardstick. It is pending
+until that harness exists.
+- Anchor, S1-P's own: inv .109, joint .135, and the spectral part of the edit score (b_edit_pmi) .058.
+- Prediction: cos is S1-P's recipe, rerun, so it reads the same within noise: inv .11 [.08, .14], joint .135
+  [.10, .17], b_edit_pmi .058 [.035, .08]. For wsd minus cos on each, 0 [-.03, +.03]. One arm's recall@1% at
+  p ~ .12 over 274 rounds has a se of about .02, and the pair is correlated. I expect no sign.
+
+**Two more predictions** (descriptive): cos's final EMA val_mix_mrr is .771 (S1-P's) +- .005, since a rerun with the
+cross-last cut is exact in math and differs only in bf16 rounding and kernel order. WSD's final EMA val_cross_ce
+is below cos's: S1-P's cross CE rose from 1.050 at epoch 5 to 1.159 at epoch 7 while the lr decayed, and WSD
+spends 3 epochs at the peak lr then decays fast. My confidence is .55.
