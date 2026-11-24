@@ -128,3 +128,49 @@ until that harness exists.
 cross-last cut is exact in math and differs only in bf16 rounding and kernel order. WSD's final EMA val_cross_ce
 is below cos's: S1-P's cross CE rose from 1.050 at epoch 5 to 1.159 at epoch 7 while the lr decayed, and WSD
 spends 3 epochs at the peak lr then decays fast. My confidence is .55.
+
+## 2026-11-23 (night): second amendment, still before either arm: the device placement does not fit; host placement with a warmed page cache
+
+The first amendment's placement rested on a prediction, that the cross-last cut would bring the device placement to
+about 22.4 GiB. I queued both arms on it (24236, 24237, scoring 24239). mlq then reported that they could never run:
+the desktop held about 7 GiB of the card (a game), so the card left 21.3 GiB for jobs. I cancelled all three before
+they started. Two probes followed, each `casmi.inverse.bench pipeline` on cos.json at main's code (snapshot
+93ad865f25ea). The bench holds 16 extra batches on the device, 1.0 GiB.
+
+| probe (job) | placement, activation budget | peak alloc / reserved GiB | nvidia-smi peak | replay ms | pipeline ms/step | anon |
+|---|---|---|---|---|---|---|
+| 24341 | device, 0.6 | 22.3 / 22.5, then OOM on a full card | 25.6 GiB (over its 21 declared: my error) | - | - | 4.3 GiB |
+| 24341 | device, 0.4 | 21.9 / 23.9 | (same job) | 251.8 | 238.0 | |
+| 24354 | host, 0.9 | 14.2 / 15.7 | 16.4 GiB | 177.2 | 261.8 (344 major faults a step) | 3.7 GiB; memory.peak 7.6 |
+
+(24244, the first try at the device probe, died in 9 s: this worktree had no data/ or runs/ links. They were added
+then. The cancelled arms would have died the same way.)
+
+Read:
+- The device placement does not fit. Main's code still peaks at about 22.9 GiB reserved in training (23.9 minus the
+  bench's 1.0), about 24.5 GiB on nvidia-smi, the same as S1-P's 24.05. The cross-last cut did not move the peak, and
+  a lower activation budget does not move it either (0.4 gives 21.9 allocated against 0.6's 22.3) while it costs 42%
+  of step time. Declared at the lead's new rule, 1.25 x the measured peak, it would need more than the card: it could
+  run only alone, after the desktop frees VRAM. While it waits it would also hold the protected drain against
+  everyone's backfill.
+- The host placement fits: 16.4 x 1.25 = 20.5 GiB. Its replay is 177 ms a step, like the device placement. Over the
+  bench's 300 batches, though, the gather read a cold page cache (344 major faults a step) and the loop ran at
+  262 ms a step. That pace would be about 29 min for the steps alone, past the 30-min rule.
+- So both arms run on the host placement (the registration's own choice). Each job first reads the two molecule
+  parts (mols0 0.8 GiB and mols1 7.5 GiB, data/cache/rdkit-2026.03.3/inverse_store/) sequentially into the page
+  cache, about 15-30 s, and then trains. Its --mem holds that cache: anon 5.05 (S1-P) + 8.3 parts, declared 14.5G.
+  That is under 1.25x of the total, but the cache part is reclaimable at MemoryHigh, and the declaration keeps the
+  GPU jobs' host budget open. Both arms use the same placement, and their batches are byte for byte the same as the
+  device placement's.
+
+Revised pricing per arm (both arms and scoring from one snapshot of this branch after merging main 2026-11-23 night):
+- Analytic minimum: 6,685 x 177 ms (measured replay, main, host placement) = 19.7 GPU-min, plus about 1.5 min of
+  validation, so about 21 GPU-min.
+- Predicted wall: 24 min [21, 28], once the warm cache holds the gather under the step (host CPU was 67 ms a step
+  with faults included, below the 177 ms step). If the cache does not hold, the loop is gather-bound at about
+  260 ms a step, about 31 min, and the job would hit its limit. The --time-limit is 29m.
+- VRAM 16.4 GiB measured (24354), declared 20.5 (1.25x). Anon is predicted at 4-5 GiB.
+- GPU busy share (rss.py) predicted at 75% [60, 90].
+- The arms run serially (20.5 x 2 exceeds the card's 30 GiB budget), and each starts once admitted. Scoring follows
+  both (after-success). It uses np500 and np113 (proxy.score, e517 off), predicted 6 min [4, 10], VRAM 9-11, 1.25x
+  of S1-P's np500.sh at 11.2 = 14 declared, 6.5G host, limit 14m. The read and the curves run under cpujob.
