@@ -257,5 +257,6 @@ These change resources only. Every arm's config, steps, seeds and the read are a
   on one snapshot. Page-cache placement is not used.
 - The two placements write byte-identical batches. The parity test is tests/test_inverse_collate.py::
   test_molecules_on_host_collate_the_device_stores_batches_byte_for_byte, whose `resident` cases compare a resident
-  host store's batches with the device store's byte for byte. Its result is recorded here once it has run: it is
-  pending, the first step on resume.
+  host store's batches with the device store's byte for byte. It passed on 2026-11-24 (mlq 24641, cpujob, TRITON_INTERPRET=1:
+  20 passed, the 6 `resident` cases among them; without the interpreter the byte-for-byte cases skip). The resident
+  cases reuse the mapped cases' seeds, so their batches overflow the graph rows as the test requires.

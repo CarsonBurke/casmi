@@ -337,7 +337,7 @@ def test_molecules_on_host_collate_the_device_stores_batches_byte_for_byte(graph
     and an announcement (`read_ahead`) of one is ignored."""
     from casmi.inverse.collate import DeviceCollator, SpectrumSide
 
-    rng = np.random.default_rng(17 + part_cuts + cuts + cross_peaks + graph_rows + [False, True, "resident"].index(mapped))
+    rng = np.random.default_rng(17 + part_cuts + cuts + cross_peaks + graph_rows + bool(mapped))  # resident: the mapped cases
     shape = _shape(cross_only=True, graph_rows=graph_rows, cross_peaks=cross_peaks, fragment_cuts=cuts)
     spectra = Spectra(graphs, 19, rng, shape.peaks)
     decoy_rows = np.array([1, 3, 4, 6, 9, 10, 11, 12])
