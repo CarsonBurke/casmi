@@ -238,7 +238,9 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
     drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database, is
     linked or lies on Kaggle's input mount, does not match its meta.json, maps rows outside its fingerprints, or is
     malformed or truncated, are computed."""
+    # The module the cache's hook imports, also after test_kaggle_writer purges casmi from sys.modules.
     from casmi.chem import pack_morgan
+    from casmi.inverse import catalogue as live
     from casmi.inverse.catalogue import MORGAN
 
     release = tmp_path / "release"
@@ -279,8 +281,8 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
     meta = json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
                        "database": {"sha256": "other" if store == "other-database" else "db-fixture", "rows": len(names)}})
     (isomers / "meta.json").write_text(meta[:-3] if store == "bad-meta" else meta)
-    monkeypatch.setattr(catalogue, "ISOMERS", isomers)
-    monkeypatch.setattr(catalogue, "INPUT_MOUNT", tmp_path if store == "on-mount" else tmp_path / "mount")
+    monkeypatch.setattr(live, "ISOMERS", isomers)
+    monkeypatch.setattr(live, "INPUT_MOUNT", tmp_path if store == "on-mount" else tmp_path / "mount")
 
     normal = FingerprintCache(tmp_path / "normal" / MORGAN, morgan_bits, val_dtype=None)
     mounted = FingerprintCache(tmp_path / "mounted" / MORGAN, morgan_bits, val_dtype=None)
