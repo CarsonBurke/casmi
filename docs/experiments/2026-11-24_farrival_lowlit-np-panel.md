@@ -125,8 +125,9 @@ lead's about .45 and dev np's .75.
 
 **State at the night suspend (2026-11-24); nothing has been scored.**
 - Approved by the lead, gated on the build red-team passing: the red-team was still running at suspend, with no
-  verdict, so rerun it on resume. Also needed is genrank's confirmation that the DUMP=1 frame suffices (asked; the
-  reply is pending).
+  verdict, so rerun it on resume. genrank confirmed after the suspend notice that the DUMP=1 frame suffices. It
+  needs the `sub` table, stage2_score, the qid -> molecule_id map and labels.parquet, and nothing from stage 1 or
+  the guided ranker; the fusion comes from work/writer/ if kept.
 - The run, kaggle's exact npex-510 setup, one per part (TIME_LIMIT 30m; 40 molecules took about 35 min on a T4, so
   the panel is split into 4 parts of 26-27 molecules, `lowlit_e2e_p{1..4}`):
   ```
