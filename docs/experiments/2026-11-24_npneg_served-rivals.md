@@ -494,3 +494,13 @@ partial per-query reports after the final read.
 · [np500 per query](../../data/tmp/npneg_20261124/eval/np500-per-query.parquet)
 · [W1 per query](../../data/tmp/npneg_20261124/eval/w1-per-query.parquet)
 · [Treatment score receipt](../../data/tmp/npneg_20261124/eval/npneg/scores.json)
+
+### 2026-11-24 · Gate noise thresholds
+
+The np500 cutoff is max(+.030, +.02197), or +.030 over S1-P. The second
+term is the absolute unfused noprov boardw seed gap. The matched np500
+seed gap is +.00311. The measured np500 change was −.00569.
+
+The noise threshold for the positive noprov+2q boardw change is +.00025,
+the absolute fused seed gap. The measured change versus S1-P was −.00502.
+Both comparisons fail their thresholds.
