@@ -26,6 +26,7 @@ from tqdm import tqdm
 
 from casmi.batchbuf import layout, views
 from casmi.batchring import TIMELINE, BatchRing, primed
+from casmi.cache import release_random
 from casmi.cuda_graph import (
     GraphedForward,
     StaticBatch,
@@ -35,6 +36,7 @@ from casmi.cuda_graph import (
 )
 from casmi.data.domains import DOMAINS
 from casmi.device import amp_dtype, cuda_autocast
+from casmi.e2s import graphtable
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES
 from casmi.inverse.data import (
@@ -272,11 +274,64 @@ def device_pair_indices(cand_pairs: torch.Tensor, cand_spec_lo: torch.Tensor,
     return pair_cand, cand_spec_lo[pair_cand] + k - starts[pair_cand]
 
 
+@dataclass(frozen=True)
+class MoleculeTable:
+    """A window's molecule records read once into memory, in place of the memory-mapped caches: `fps` and `graphs`
+    are stores over the window's distinct fingerprint and graph rows (`fp_rows`, `graph_rows`, ascending: cache
+    rows), row i of each the cache's row `fp_rows[i]` / `graph_rows[i]` byte for byte, so the packing code reads them
+    as it reads the caches, at the window's rows (`at`). Read by `casmi.e2s.graphtable.csr_window`: each column's
+    records in ascending row order, asked of the kernel a few pieces ahead of a copy on a few threads, where packing
+    from the maps faults them in a page at a time, and the graph records twice (tower batch, then fragment
+    evidence). Its arrays are read-only: forked collators share them."""
+
+    fps: FingerprintStore
+    graphs: GraphStore
+    fp_rows: np.ndarray
+    graph_rows: np.ndarray
+
+    @staticmethod
+    def columns(fps: FingerprintStore, graphs: GraphStore) -> tuple[dict, dict]:
+        """The stores' record columns as `csr_window` takes them: (fingerprints', graphs')."""
+        fp = {"idx": (fps.idx, fps.off)} | ({} if fps.val is None else {"val": (fps.val, fps.off)})
+        return fp, {"data": (graphs.data, graphs.off)}
+
+    @classmethod
+    def nbytes(cls, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray, graph_rows: np.ndarray) -> int:
+        """The bytes `read` holds for these molecules, from the stores' offsets alone (`graphtable.csr_bytes`, less
+        the copy of the fingerprints' offsets the fill also returns for `val`)."""
+        fp, graph = cls.columns(fps, graphs)
+        fp_rows, graph_rows = np.unique(fp_rows), np.unique(graph_rows)
+        shared = 8 * (len(fp_rows) + 1) * (len(fp) - 1)
+        return graphtable.csr_bytes(fp, fp_rows) - shared + graphtable.csr_bytes(graph, graph_rows)
+
+    @classmethod
+    def read(cls, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray, graph_rows: np.ndarray,
+             threads: int = graphtable.THREADS) -> MoleculeTable:
+        """The table of these molecules (cache rows, any order, repeats allowed), filled on `threads` threads. The
+        maps' pages the fill touched are unmapped from this process after it (`release_random`): they stay in the
+        page cache, but no longer count as this process's."""
+        fp_rows, graph_rows = np.unique(fp_rows), np.unique(graph_rows)
+        fp, graph = cls.columns(fps, graphs)
+        fv, fo = graphtable.csr_window(fp, fp_rows, threads=threads)
+        gv, go = graphtable.csr_window(graph, graph_rows, threads=threads)
+        release_random()
+        arrays = [*fv.values(), *fo.values(), *gv.values(), *go.values(), fp_rows, graph_rows]
+        for array in arrays:
+            array.setflags(write=False)
+        return cls(FingerprintStore(fv["idx"], fv.get("val"), fo["idx"]), GraphStore(gv["data"], go["data"]),
+                   fp_rows, graph_rows)
+
+    def at(self, fp_rows: np.ndarray, graph_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """These molecules' rows in the table's stores (each a row the table holds)."""
+        return np.searchsorted(self.fp_rows, fp_rows), np.searchsorted(self.graph_rows, graph_rows)
+
+
 @dataclass
 class BlockPlan:
     """A block's candidates (rows of `cands`, in cache order), its distinct molecules (graph-cache rows `uniq`, their
     fingerprint rows `fp_rows`), each candidate's molecule (`cand_mol`, into `uniq`) and spectrum count (`n_spec`),
-    and the tower batches of `uniq` (`chunk_plan` boundaries)."""
+    and the tower batches of `uniq` (`chunk_plan` boundaries). The molecules' records are read from `fps` and `graphs`
+    at rows `fp_at` and `graph_at`: its window's `MoleculeTable`, or the caches themselves at the cache rows."""
 
     cand: np.ndarray
     uniq: np.ndarray
@@ -284,6 +339,10 @@ class BlockPlan:
     cand_mol: np.ndarray
     n_spec: np.ndarray
     bounds: np.ndarray
+    fps: FingerprintStore
+    graphs: GraphStore
+    fp_at: np.ndarray
+    graph_at: np.ndarray
 
 
 class JointBlocks:
@@ -306,7 +365,13 @@ class JointBlocks:
     on one core, of the np500 gate's first 100 queries) is collated by many workers at once. Every block is planned
     up front (`plan`), so every part's flat layout (`casmi.batchbuf`) and size are known before any is collated,
     and forked workers write the parts in place into page-locked ring slots (`uploads`). `self[i]` is block i
-    collated whole, here."""
+    collated whole, here.
+
+    A window's parts read its molecules' records from one `MoleculeTable`, filled as the window is planned (with
+    `table`; without it, the parts fault them in from the caches, the path the table replaced). `tables`: each
+    window's table rows (fingerprint, graph), bytes and fill seconds, in the order planned."""
+
+    table = True
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
                  spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
@@ -353,6 +418,7 @@ class JointBlocks:
         self.planned: dict[int, range] = {}
         self.parts: list[Part] = []
         self.layouts: list[tuple[dict, int]] = []
+        self.tables: list[dict] = []
         self.warmed = False
 
     def __len__(self) -> int:
@@ -371,8 +437,9 @@ class JointBlocks:
         if window in self.planned:
             return self.planned[window]
         blocks = self.windows[window]
+        table = self._table(window, threads) if self.table and len(blocks) else None
         with ThreadPoolExecutor(max(1, min(threads, len(blocks), cpu_grant()))) as pool:
-            plans = list(pool.map(self._plan, blocks))
+            plans = list(pool.map(lambda i: self._plan(i, table), blocks))
         lo = len(self.parts)
         for i, p in zip(blocks, plans, strict=True):
             self.plans[i] = p
@@ -385,15 +452,30 @@ class JointBlocks:
         self.planned[window] = range(lo, len(self.parts))
         return self.planned[window]
 
-    def _plan(self, i: int) -> BlockPlan:
+    def _table(self, window: int, threads: int) -> MoleculeTable:
+        """Window `window`'s `MoleculeTable`: every molecule of its blocks, on up to `threads` threads."""
+        blocks = self.windows[window]
+        cand = self.order[self.blocks[blocks[0]][0] : self.blocks[blocks[-1]][1]]
+        started = time.perf_counter()
+        table = MoleculeTable.read(self.fps, self.graphs, self.fp_row[cand], self.graph_row[cand],
+                                   max(1, min(threads, cpu_grant(), graphtable.THREADS)))
+        self.tables.append({"window": window, "fp_rows": len(table.fp_rows), "graph_rows": len(table.graph_rows),
+                            "bytes": sum(int(a.nbytes) for s in (table.fps, table.graphs) for a in vars(s).values()
+                                         if a is not None),
+                            "seconds": time.perf_counter() - started})
+        return table
+
+    def _plan(self, i: int, table: MoleculeTable | None = None) -> BlockPlan:
         lo, hi = self.blocks[i]
         cand = self.order[lo:hi]
-        # Distinct molecules in cache order (sequential reads of the memory-mapped caches).
+        # Distinct molecules in cache order (ascending reads of the caches, or of the window's table).
         uniq, first, cand_mol = np.unique(self.graph_row[cand], return_index=True, return_inverse=True)
         fp_rows = self.fp_row[cand][first]
-        bounds = chunk_plan(self.shape, self.graphs.atoms(uniq) + 1, self.fps.lengths(fp_rows))
+        fps, graphs, (fp_at, graph_at) = ((self.fps, self.graphs, (fp_rows, uniq)) if table is None
+                                          else (table.fps, table.graphs, table.at(fp_rows, uniq)))
+        bounds = chunk_plan(self.shape, graphs.atoms(graph_at) + 1, fps.lengths(fp_at))
         return BlockPlan(cand, uniq, fp_rows, cand_mol.reshape(-1).astype(np.int64),
-                         self.spec_hi[cand] - self.spec_lo[cand], bounds)
+                         self.spec_hi[cand] - self.spec_lo[cand], bounds, fps, graphs, fp_at, graph_at)
 
     def _parts(self, i: int, p: BlockPlan) -> list[Part]:
         """Block i's parts: its tower batches, then (with evidence) its pairs in ranges of PART_PAIR_CHUNKS chunks."""
@@ -442,7 +524,7 @@ class JointBlocks:
     def _fill(self, part: Part, p: BlockPlan, v: dict) -> None:
         if part.kind == TOWER:
             a, b = part.lo, part.hi
-            collate_chunk(self.shape, self.fps, self.graphs, p.fp_rows[a:b], p.uniq[a:b], out=v["chunk"])
+            collate_chunk(self.shape, p.fps, p.graphs, p.fp_at[a:b], p.graph_at[a:b], out=v["chunk"])
             if part.first:
                 v["cand"][:], v["cand_mol"][:], v["cand_pairs"][:] = p.cand, p.cand_mol, p.n_spec
                 v["cand_spec_lo"][:] = self.spec_lo[p.cand]
@@ -457,7 +539,7 @@ class JointBlocks:
         (`_evidence_fields`), from the fragments of their own molecules (each molecule's are its own alone)."""
         local, pair_mol = np.unique(pair_mol, return_inverse=True)
         pair_mol = pair_mol.reshape(-1).astype(np.int64)
-        frags = molecule_fragments(*self.graphs.gather(p.uniq[local]), self.fragment_cuts)
+        frags = molecule_fragments(*p.graphs.gather(p.graph_at[local]), self.fragment_cuts)
         code, mask, stat = v["frag"], v["fmask"].view(np.uint64), v["fstat"]
         if self.match_windows is None:
             match_fragments(*frags, pair_mol, pair_spec, self.query_mz, self.query_n, self.spec_deltas, code, mask, stat)
@@ -471,7 +553,7 @@ class JointBlocks:
                                v["alt_error"], np.zeros((P, 1 + self.cross_peaks), np.int32))
 
     def _warm(self, p: BlockPlan) -> None:
-        collate_chunk(self.shape, self.fps, self.graphs, p.fp_rows[:1], p.uniq[:1],
+        collate_chunk(self.shape, p.fps, p.graphs, p.fp_at[:1], p.graph_at[:1],
                       out=np.zeros(TOWER_SHAPE.layout()[1], np.uint8))
         if self.fragment_cuts:
             lay, nbytes = layout(self._evidence_fields(1))

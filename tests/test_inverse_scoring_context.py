@@ -479,3 +479,65 @@ def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
         assert torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
     with cuda_autocast("cuda", None):  # an fp32 reference read (`inference_autocast_dtype`'s None)
         assert not torch.is_autocast_enabled("cuda")
+
+
+@pytest.mark.parametrize("window_blocks", [1, 16])  # a table a block (filled ahead), or one for the whole table
+def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches(monkeypatch, window_blocks):
+    """Every part collated from its window's `MoleculeTable` (tower batches and fragment evidence alike) is byte for
+    byte the part collated from the memory-mapped caches, with the same plan; the table holds each distinct molecule
+    of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
+    model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
+    monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)
+    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=2) as context:
+        prepared = context.prepare(np.arange(5), queries)
+        blocks = prepared.blocks
+        ring = [(part, {k: v.clone() for k, v in host.items()}) for part, host, _ in prepared.items]
+    assert len(blocks.tables) == len(blocks.windows) == (2 if window_blocks == 1 else 1)
+    assert {part.kind for part, _ in ring} == {score.TOWER, score.PAIRS}
+    for i in range(len(blocks)):
+        k = next(k for k, w in enumerate(blocks.windows) if i in w)
+        window = blocks.order[blocks.blocks[blocks.windows[k][0]][0] : blocks.blocks[blocks.windows[k][-1]][1]]
+        table = blocks._table(k, 2)
+        assert table.graphs.data.flags.writeable is False and table.fps.idx.flags.writeable is False
+        assert table.nbytes(blocks.fps, blocks.graphs, blocks.fp_row[window], blocks.graph_row[window]) == \
+            blocks.tables[-1]["bytes"] == blocks.tables[k]["bytes"]
+        np.testing.assert_array_equal(table.graph_rows, np.unique(blocks.graph_row[window]))
+        for r, row in enumerate(table.graph_rows):  # each record the cache's, byte for byte
+            np.testing.assert_array_equal(table.graphs.gather(np.array([r]))[0], blocks.graphs.gather(np.array([row]))[0])
+        for r, row in enumerate(table.fp_rows):
+            for got, want in zip(table.fps.get(r), blocks.fps.get(row), strict=True):
+                np.testing.assert_array_equal(got, want)
+        mapped, tabled = blocks._plan(i), blocks._plan(i, table)
+        assert mapped.fps is blocks.fps and tabled.fps is table.fps
+        np.testing.assert_array_equal(mapped.bounds, tabled.bounds)
+        for part, host in ring:
+            if part.block != i:
+                continue
+            want, got = blocks._collate(part, mapped), blocks._collate(part, tabled)
+            assert want.keys() == got.keys() == host.keys()
+            for key in want:
+                assert torch.equal(want[key], got[key]) and torch.equal(host[key], want[key]), (part, key)
+
+
+def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):
+    """Scoring from the windows' tables (the default) scores every pair and candidate bit for bit as scoring with
+    the parts reading the caches does, over one window and over a window a block."""
+    cands, run = eager_scoring(monkeypatch)
+    for window_blocks in (16, 1):
+        monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)
+        monkeypatch.setattr(score.JointBlocks, "table", False)
+        want = run(2)
+        monkeypatch.setattr(score.JointBlocks, "table", True)
+        assert_same_scores(run(2), want)
+
+
+def test_csr_bytes_are_the_bytes_of_the_window():
+    from casmi.e2s.graphtable import csr_bytes, csr_window
+
+    rng = np.random.default_rng(3)
+    off = np.r_[0, np.cumsum(rng.integers(0, 5, 40))].astype(np.int64)
+    columns = {"a": (rng.integers(0, 9, (off[-1], 3)).astype(np.uint16), off),
+               "b": (rng.integers(0, 9, off[-1]).astype(np.uint8), off)}
+    for rows in (np.array([], np.int64), np.array([0, 3, 3, 39]), np.arange(40)):
+        values, offs = csr_window(columns, rows, threads=2, piece=16)
+        assert csr_bytes(columns, rows) == sum(v.nbytes for v in values.values()) + sum(o.nbytes for o in offs.values())
