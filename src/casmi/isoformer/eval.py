@@ -345,6 +345,82 @@ def _paired_boot(a: np.ndarray, b: np.ndarray, n_boot: int = 2000, seed: int = 0
     return {"mean": float(diff.mean()), "ci90_lo": float(lo), "ci90_hi": float(hi)}
 
 
+def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> dict:
+    """Cross-list calibration of top-1 softmax probability across queries (ECE, Brier, AUROC, acc@conf).
+
+    Uses 2-fold out-of-fold temperature scaling (`tau`) fitted by NLL over each query's candidate list so
+    different scorers' raw logit scales compare fairly for pseudo-labelling confidence (`data/raw/gems`).
+    """
+    from scipy.optimize import minimize_scalar
+    from sklearn.metrics import roc_auc_score
+
+    # Pre-extract per-query arrays (deduped by metric_key `ik14` taking max score per key, matching scorer)
+    queries_s: list[np.ndarray] = []
+    queries_y: list[np.ndarray] = []
+    for _, grp in df.sort("qid").group_by("qid", maintain_order=True):
+        agg = grp.group_by("ik14").agg(
+            pl.col(score_col).max().alias("s"),
+            pl.col("is_true").any().alias("y"),
+        )
+        s = np.nan_to_num(agg["s"].to_numpy().astype(np.float64), nan=-1e9)
+        y = agg["y"].to_numpy().astype(bool)
+        if y.any() and len(s) >= 2:
+            queries_s.append(s)
+            queries_y.append(y)
+
+    n_q = len(queries_s)
+    if n_q < 4:
+        return {}
+
+    def _nll(tau: float, idxs: np.ndarray) -> float:
+        tot = 0.0
+        for i in idxs:
+            x = queries_s[i] * tau
+            x = x - np.max(x)
+            lse = np.log(np.sum(np.exp(x)))
+            tot += float(lse - np.max(x[queries_y[i]]))
+        return tot / max(len(idxs), 1)
+
+    oof_p = np.zeros(n_q, dtype=np.float64)
+    oof_hit = np.zeros(n_q, dtype=np.float64)
+    taus = []
+    for fold in (0, 1):
+        tr_idx = np.arange(n_q)[np.arange(n_q) % 2 != fold]
+        va_idx = np.arange(n_q)[np.arange(n_q) % 2 == fold]
+        res = minimize_scalar(_nll, args=(tr_idx,), bounds=(0.05, 5.0), method="bounded")
+        tau = float(res.x)
+        taus.append(tau)
+        for i in va_idx:
+            x = queries_s[i] * tau
+            x = x - np.max(x)
+            p = np.exp(x) / np.sum(np.exp(x))
+            top = int(np.argmax(x))
+            oof_p[i] = float(p[top])
+            oof_hit[i] = float(queries_y[i][top])
+
+    # Expected Calibration Error (equal-width bins on [0, 1]) + Brier + selective accuracy
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+        m = (oof_p >= lo) & (oof_p < hi if hi < 1.0 else oof_p <= hi)
+        if m.any():
+            ece += float(m.mean()) * abs(float(oof_hit[m].mean()) - float(oof_p[m].mean()))
+    brier = float(np.mean((oof_p - oof_hit) ** 2))
+    auroc = float(roc_auc_score(oof_hit, oof_p)) if len(np.unique(oof_hit)) == 2 else float("nan")
+    sel = {}
+    for thr in (0.5, 0.7, 0.9):
+        m = oof_p >= thr
+        sel[f"cov_p>={thr}"] = round(float(m.mean()), 4)
+        sel[f"acc_p>={thr}"] = round(float(oof_hit[m].mean()), 4) if m.any() else None
+    return {
+        "oof_tau_mean": round(float(np.mean(taus)), 4),
+        "top1_ece": round(ece, 4),
+        "top1_brier": round(brier, 4),
+        "top1_conf_auroc": round(auroc, 4),
+        **sel,
+    }
+
+
 def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Path | None = None) -> None:
     """Comprehensive Stage 1 report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
     from scipy.stats import spearmanr
@@ -396,6 +472,8 @@ def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Pat
 
     rep: dict = {
         "overall": _stats(qdf),
+        "calibration_iso": _calibration_metrics(df, "score"),
+        "calibration_k2": _calibration_metrics(df, "k2_score"),
         "tan_ge_0.8": _stats(qdf.filter(pl.col("nn_db") >= 0.8)),
         "tan_0.6_0.8": _stats(qdf.filter((pl.col("nn_db") >= 0.6) & (pl.col("nn_db") < 0.8))),
         "tan_lt_0.6": _stats(qdf.filter(pl.col("nn_db") < 0.6)),

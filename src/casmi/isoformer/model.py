@@ -130,6 +130,7 @@ class IsoFormerOut(NamedTuple):
     w_eff: torch.Tensor  # (B_q, K_cand) float32 exact weight for Scores.w
     r_iso: torch.Tensor  # (B_q, K_cand) float32 residual IsoFormer logit
     w_ll: torch.Tensor  # (B_q,) float32 query-only ll gate
+    peak_grounding: torch.Tensor | None = None  # optional (B_q, K_cand, P) float32 mean peak attention weights
 
 
 def _ce_features(ce: torch.Tensor, pmz: torch.Tensor) -> torch.Tensor:
@@ -804,7 +805,7 @@ class IsoFormer(nn.Module):
         feats = torch.stack([reach.expand_as(lm_grid), rel, uniq_hit], dim=-1)
         return feats * ok[..., None].float()
 
-    def forward(self, bb: BackboneOut, bag: PeakBag) -> IsoFormerOut:
+    def forward(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
         dev = bag.mz.device
@@ -892,4 +893,5 @@ class IsoFormer(nn.Module):
             w_eff = w_eff_q[:, None].expand(B_q, K) * bag.cand_valid.float()
             score = ll_weighted + r_iso
 
-        return IsoFormerOut(score=score, ll_weighted=ll_weighted, w_eff=w_eff, r_iso=r_iso, w_ll=w_ll)
+        grounding = a_w.mean(dim=-1) if return_grounding else None
+        return IsoFormerOut(score=score, ll_weighted=ll_weighted, w_eff=w_eff, r_iso=r_iso, w_ll=w_ll, peak_grounding=grounding)
