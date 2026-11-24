@@ -150,6 +150,8 @@ def sizes(args) -> None:
                                    "queries": cands["qid"].n_unique(), "lookup_seconds": time.perf_counter() - t,
                                    "windows": windows, "max_window_bytes": max(w["bytes"] for w in windows)}
         print(json.dumps(out["pools"][str(path)]), flush=True)
+    del fps, graphs  # unmapped before the fill's eviction: a page this process maps is not evicted
+    gc.collect()
     if args.fill_first:
         cands = pl.read_parquet(args.candidates[0], columns=["qid", "smiles"])
         qids = np.sort(cands["qid"].unique().to_numpy())[: args.fill_first]

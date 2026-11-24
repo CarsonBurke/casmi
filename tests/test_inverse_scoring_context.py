@@ -192,7 +192,7 @@ def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alterna
         seen = 0
         for j, (part, host, device) in enumerate(prepared.items):
             assert part == blocks.parts[j]
-            direct = blocks._collate(part, blocks.plans[part.block])
+            direct = blocks._collate(part, blocks._plan(part.block))  # here, from the caches
             assert host.keys() == direct.keys()
             for k in direct:
                 assert host[k] is device[k] or torch.equal(host[k], device[k])
@@ -481,23 +481,52 @@ def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
         assert not torch.is_autocast_enabled("cuda")
 
 
+def wrong_records(store) -> dict:
+    """A cache store's record arrays replaced in place by wrong ones (its offsets kept), so a part packed from it
+    differs; returns the real ones, to put back."""
+    real = {name: x for name, x in vars(store).items() if x is not None and name != "off"}
+    for name, x in real.items():
+        setattr(store, name, np.full_like(np.asarray(x), 7))
+    return real
+
+
 @pytest.mark.parametrize("window_blocks", [1, 16])  # a table a block (filled ahead), or one for the whole table
 def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches(monkeypatch, window_blocks):
-    """Every part collated from its window's `MoleculeTable` (tower batches and fragment evidence alike) is byte for
-    byte the part collated from the memory-mapped caches, with the same plan; the table holds each distinct molecule
-    of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
+    """Every part the ring collates from its window's `MoleculeTable` (tower batches and fragment evidence alike) is
+    byte for byte the part collated from the memory-mapped caches, with the same plan. The caches hold other
+    molecules first, so the tables' rows are not the cache rows; and once a window is planned the caches are
+    replaced by wrong records, so a part that read them and not its table would differ. Each table holds each
+    distinct molecule of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
     model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
+    score.featurise.ensure(pl.Series(["CCCCCC", "c1ccncc1", "OCCO", "CC(C)C"]),
+                           {"fp": score.fp_cache(), "molgraph": score.graph_cache()}, workers=1)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)
+    real = {}
+    plan = score.JointBlocks.plan
+
+    def poison_after_planning(self, window, *a, **k):  # each ring forks after its plan: its workers see wrong caches
+        for store in (self.fps, self.graphs):  # a table is filled from the real records
+            for name, x in real.pop(id(store), {}).items():
+                setattr(store, name, x)
+        out = plan(self, window, *a, **k)
+        real.update({id(store): wrong_records(store) for store in (self.fps, self.graphs)})
+        return out
+
+    monkeypatch.setattr(score.JointBlocks, "plan", poison_after_planning)
     with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=2) as context:
         prepared = context.prepare(np.arange(5), queries)
         blocks = prepared.blocks
         ring = [(part, {k: v.clone() for k, v in host.items()}) for part, host, _ in prepared.items]
+    for store in (blocks.fps, blocks.graphs):
+        for name, x in real.pop(id(store)).items():
+            setattr(store, name, x)
     assert len(blocks.tables) == len(blocks.windows) == (2 if window_blocks == 1 else 1)
     assert {part.kind for part, _ in ring} == {score.TOWER, score.PAIRS}
     for i in range(len(blocks)):
         k = next(k for k, w in enumerate(blocks.windows) if i in w)
         window = blocks.order[blocks.blocks[blocks.windows[k][0]][0] : blocks.blocks[blocks.windows[k][-1]][1]]
         table = blocks._table(k, 2)
+        assert table.graph_rows.min() >= 4 and table.fp_rows.min() >= 4  # local rows 0.. are not the cache rows
         assert table.graphs.data.flags.writeable is False and table.fps.idx.flags.writeable is False
         assert table.nbytes(blocks.fps, blocks.graphs, blocks.fp_row[window], blocks.graph_row[window]) == \
             blocks.tables[-1]["bytes"] == blocks.tables[k]["bytes"]
@@ -517,6 +546,49 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
             assert want.keys() == got.keys() == host.keys()
             for key in want:
                 assert torch.equal(want[key], got[key]) and torch.equal(host[key], want[key]), (part, key)
+
+
+def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
+    """When a window's ring forks, the plans (and so the tables) held here are its window's alone: the window before
+    gave its plans up when its own ring forked, so no ring's workers inherit an earlier window's table, and at most
+    two tables are alive (the window scored, in its workers, and the one filled ahead). None are left after."""
+    from casmi.batchring import BatchRing
+
+    cands, run = eager_scoring(monkeypatch)
+    monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
+    held, made = [], []
+
+    def ring(*a, **k):
+        (blocks,) = made
+        held.append(sorted(blocks.plans))
+        return BatchRing(*a, **k)
+
+    monkeypatch.setattr(score, "BatchRing", ring)
+    uploads = score.JointBlocks.uploads
+    monkeypatch.setattr(score.JointBlocks, "uploads", lambda self, *a: made.append(self) or uploads(self, *a))
+    run(2)
+    (blocks,) = made
+    assert held == [[0], [1]] and blocks.plans == {}
+
+
+def test_a_table_of_bit_fingerprints_holds_no_values():
+    """A table of fingerprints without counts (`val` None) holds their indices alone, each record the store's."""
+    from casmi.inverse.data import FingerprintStore
+    from casmi.molgraph import GraphStore
+
+    rng = np.random.default_rng(5)
+    off = np.r_[0, np.cumsum(rng.integers(0, 6, 30))].astype(np.int64)
+    goff = np.r_[0, np.cumsum(rng.integers(3, 9, 30))].astype(np.int64)
+    fps = FingerprintStore(rng.integers(0, 2048, off[-1]).astype(np.uint16), None, off)
+    graphs = GraphStore(rng.integers(0, 255, goff[-1]).astype(np.uint8), goff)
+    fp_rows, graph_rows = np.array([9, 2, 9, 17]), np.array([3, 3, 28, 0])
+    table = score.MoleculeTable.read(fps, graphs, fp_rows, graph_rows, threads=2)
+    assert table.fps.val is None
+    assert score.MoleculeTable.nbytes(fps, graphs, fp_rows, graph_rows) == sum(
+        a.nbytes for store in (table.fps, table.graphs) for a in vars(store).values() if a is not None)
+    fp_at, graph_at = table.at(fp_rows, graph_rows)
+    np.testing.assert_array_equal(table.fps.take(fp_at).idx, fps.take(fp_rows).idx)
+    np.testing.assert_array_equal(table.graphs.gather(graph_at)[0], graphs.gather(graph_rows)[0])
 
 
 def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):

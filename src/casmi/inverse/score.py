@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import copy
 import math
+import mmap
 import os
 import time
 from collections.abc import Iterator
@@ -26,7 +27,6 @@ from tqdm import tqdm
 
 from casmi.batchbuf import layout, views
 from casmi.batchring import TIMELINE, BatchRing, primed
-from casmi.cache import release_random
 from casmi.cuda_graph import (
     GraphedForward,
     StaticBatch,
@@ -308,13 +308,13 @@ class MoleculeTable:
     def read(cls, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray, graph_rows: np.ndarray,
              threads: int = graphtable.THREADS) -> MoleculeTable:
         """The table of these molecules (cache rows, any order, repeats allowed), filled on `threads` threads. The
-        maps' pages the fill touched are unmapped from this process after it (`release_random`): they stay in the
-        page cache, but no longer count as this process's."""
+        maps' pages the fill touched are unmapped from this process after it, and the maps' advice (random during the
+        fill) is the default again (`_released`)."""
         fp_rows, graph_rows = np.unique(fp_rows), np.unique(graph_rows)
         fp, graph = cls.columns(fps, graphs)
         fv, fo = graphtable.csr_window(fp, fp_rows, threads=threads)
         gv, go = graphtable.csr_window(graph, graph_rows, threads=threads)
-        release_random()
+        _released([x for x, _ in (*fp.values(), *graph.values())])
         arrays = [*fv.values(), *fo.values(), *gv.values(), *go.values(), fp_rows, graph_rows]
         for array in arrays:
             array.setflags(write=False)
@@ -324,6 +324,18 @@ class MoleculeTable:
     def at(self, fp_rows: np.ndarray, graph_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """These molecules' rows in the table's stores (each a row the table holds)."""
         return np.searchsorted(self.fp_rows, fp_rows), np.searchsorted(self.graph_rows, graph_rows)
+
+
+def _released(maps: list[np.ndarray]) -> None:
+    """These read-only maps' pages unmapped from this process (`madvise(MADV_DONTNEED)`: they stay in the page cache,
+    no longer counted as this process's) and their advice back to the default, after a table's fill advised them
+    random (`casmi.cache.random_access`). Their maps alone: `casmi.cache.release_random` is process-wide. A map shared
+    with another table's fill on another thread costs that fill page faults at most, never a wrong byte."""
+    for x in maps:
+        mapped = getattr(x, "_mmap", None)
+        if isinstance(x, np.memmap) and mapped is not None and x.mode == "r" and not mapped.closed:
+            mapped.madvise(mmap.MADV_DONTNEED)
+            mapped.madvise(mmap.MADV_NORMAL)
 
 
 @dataclass
@@ -413,7 +425,7 @@ class JointBlocks:
         self.windows = [range(a, min(a + WINDOW_BLOCKS, len(self.blocks)))
                         for a in range(0, len(self.blocks), WINDOW_BLOCKS)]
         # Planned so far: each window's parts (`planned`, indices into `parts`), every part's layout and size, and the
-        # plans of the blocks not yet scored (`plans`: a window's go once its ring ends).
+        # plans of the blocks whose ring has not forked yet (`plans`: a window's go once its ring's workers hold them).
         self.plans: dict[int, BlockPlan] = {}
         self.planned: dict[int, range] = {}
         self.parts: list[Part] = []
@@ -613,7 +625,12 @@ class JointBlocks:
         sizes = np.array([self.layouts[j][1] for j in parts], np.int64)
         ring = BatchRing(sizes, lambda j, buf, lo=parts.start: self.fill(lo + j, buf),
                          max(1, min(workers, len(parts), cpu_grant())), device)
-        return parts, ring, ring.uploads()
+        items = ring.uploads()  # its workers forked, each with its own copy of the window's plans
+        # Only the ring's workers read them (and its table). Held here too, they would be inherited by the next
+        # window's ring as it forks and live as long as it does: three tables resident where two are needed.
+        for i in self.windows[window]:
+            self.plans.pop(i, None)
+        return parts, ring, items
 
     def _uploads(self, workers: int, device: torch.device):
         self.waited, self.timeline = 0.0, {k: np.zeros(0) for k in TIMELINE}
@@ -641,12 +658,11 @@ class JointBlocks:
                     ahead.result()
                     rings.append(self._ring(k + 1, workers, device))
                 rings.pop(0)
-                for i in window:  # scored: its plans are no longer read (a forked ring has its own copy)
-                    del self.plans[i]
         finally:
             for _, _, items in rings:
                 items.close()
             planner.shutdown(cancel_futures=True)
+            self.plans.clear()  # a window planned ahead and never forked
 
 
 def block_parts(blocks, device) -> Iterator[tuple[Part, dict, dict]]:

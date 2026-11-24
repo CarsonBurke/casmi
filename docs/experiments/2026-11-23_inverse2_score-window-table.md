@@ -96,3 +96,19 @@ Revised before the A/B (registered now, the first predictions above stand as mad
 10-35 s, warm 3-20 s at the A/B's 6G cap, so B over A after init cold 0.8 [0.5, 1.1], warm 0.7 [0.4, 1.0]. The
 cold leg is bounded by the store's layout: about 125k compressed blocks read for 0.22 GB of records, the same blocks
 the map path faults in.
+
+### Red-team fixes before the A/B (no correctness bug found)
+- A window's plans (and so its table) are dropped here as soon as its ring's workers fork, not when its window
+  ends: before, ring k + 1 forked while window k's plans were still held and inherited table k, so three tables were
+  resident where two are needed (the JointScoringContext lookahead pinned them the same way). Test: each ring forks
+  holding its own window's plans alone, and none are left after.
+- The fill's unmap is scoped to the table's own source maps, whose advice returns to the default after it
+  (`release_random` was process-wide).
+- Tests now put other molecules in the caches first (table rows are not cache rows) and replace the cache records
+  with wrong ones once a window is planned, so a part that bypassed its table would differ (checked: with the plan
+  made to ignore the table, the test fails); a table of bit fingerprints (`val` None).
+- Bench: the sizes job's own maps are dropped before its eviction (they kept the offsets' pages resident).
+- Known, unchanged: a JointScoringContext lookahead's ring can fork while another chunk's planner thread fills a
+  table (fork beside running threads, as it could beside the planner's plan threads before).
+- The 4-6 eager scoring tests that fail only when run beside tests/test_inverse.py ("initialises CUDA without the
+  gpu mark") fail the same way on afc28572; each file passes alone.
