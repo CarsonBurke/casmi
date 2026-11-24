@@ -365,6 +365,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 def run_train(cfg: TrainConfig) -> None:
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
+    torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":

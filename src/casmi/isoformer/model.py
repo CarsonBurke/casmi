@@ -309,18 +309,20 @@ def _peak_attention_with_scan_bias(
 ) -> torch.Tensor:
     """Multi-head peak attention `(N, H, P, hd)` with pairwise scan bias `(B_q, H, S, S)` and valid mask `(B_q, P)`.
 
-    Uses compiled fused `flex_attention` on CUDA when `P >= 16` (zero `(N, H, P, P)` materialisation!) and
-    exact masked SDPA on CPU or tiny sequences.
+    - For `Q_bag` (`repeat_k == 1`, small `B_q <= 16`, differentiable `scan_bias`): uses exact masked SDPA directly
+      (only ~4 MB, zero Dynamo compiles, zero `requires_grad` guard clashes with `AxialLayer`).
+    - For `AxialLayer` (`repeat_k > 1`, large `B_q * K`, detached `scan_bias`): uses compiled fused `flex_attention`
+      on CUDA when `P >= 16` (zero `(B_q*K, H, P, P)` materialisation).
     """
     N, H, P, hd = q.shape
     B_q = valid.shape[0]
-    if q.is_cuda and P >= 16:
+    if q.is_cuda and P >= 16 and repeat_k > 1:
         q_of_b = torch.arange(N, device=q.device, dtype=torch.int32) // repeat_k
-        out = _compiled_flex_peak(q, k, v, valid, scan_idx, scan_bias, q_of_b)
-        v_mask = valid.repeat_interleave(repeat_k, dim=0) if repeat_k > 1 else valid
+        out = _compiled_flex_peak(q, k, v, valid, scan_idx, scan_bias.detach(), q_of_b)
+        v_mask = valid.repeat_interleave(repeat_k, dim=0)
         return out * v_mask[:, None, :, None].to(out.dtype)
 
-    # Exact dense fallback (CPU unit tests or P < 16)
+    # Exact dense SDPA (Q_bag with repeat_k == 1, CPU unit tests, or P < 16)
     idx_i = scan_idx[:, None, :, None].expand(B_q, H, P, P)
     idx_j = scan_idx[:, None, None, :].expand(B_q, H, P, P)
     # Gather scan_bias[b, h, scan_idx[b, i], scan_idx[b, j]]
@@ -658,9 +660,14 @@ class IsoFormer(nn.Module):
             tok_h = self.graph_adapter(tok_h, bb.pair_code)
         T, d_mol = tok_h.shape
         M = bb.mol_tok.shape[0]
-        # Dynamic A_batch rounded up to 16 (at least 16 for flex_attention); never truncates even 98-atom W1 mols!
+        # Coarse A_batch bucketing (48 / 80 / 128+) avoids flex_attention Dynamo recompiles while never truncating 98-atom W1 mols!
         max_tok = int(bb.mol_atoms.max().item()) + 1
-        A_batch = max(16, ((max_tok + 15) // 16) * 16)
+        if max_tok <= 48:
+            A_batch = 48
+        elif max_tok <= 80:
+            A_batch = 80
+        else:
+            A_batch = max(128, ((max_tok + 15) // 16) * 16)
         offs = torch.arange(A_batch, device=tok_h.device)[None, :]  # (1, A_batch)
         n_tok = (bb.mol_atoms + 1).clamp(min=1)  # (M,)
         valid = offs < n_tok[:, None]  # (M, A_batch)

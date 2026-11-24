@@ -190,6 +190,7 @@ def score_table(
     seed: int = 0,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, or `data/e2s/omni/w1`)."""
+    torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":

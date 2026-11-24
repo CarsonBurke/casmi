@@ -423,10 +423,12 @@ def build_peak_bag(
         chosen.sort(key=lambda t: (float(p_mz_cpu[t[0]]), t[1]))
         bag_peaks_per_q.append(chosen)
 
-    # Dynamic padded dimensions (rounded to 16 for P_bag so flex_attention runs fast!)
+    # Coarse-bucketed dimensions (`P_bag` in at most 2 buckets, `S_bag` fixed at `s_max`) prevent Dynamo recompiles
+    # inside compiled `flex_attention` while keeping small-spectrum batches fast.
     max_p_raw = max((len(x) for x in bag_peaks_per_q), default=1)
-    P_bag = max(16, ((max(max_p_raw, 1) + 15) // 16) * 16)
-    S_bag = max(1, max((len(x) for x in bag_slots_per_q), default=1))
+    p_cap = max(16, ((p_max + 15) // 16) * 16)
+    P_bag = min(64, p_cap) if max_p_raw <= 64 else p_cap
+    S_bag = max(2, s_max)
     S_all = max(1, max((len(x) for x in all_slots_per_q), default=1))
 
     # Build CPU index tensors and copy once to GPU
