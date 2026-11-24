@@ -2,13 +2,77 @@
 date: 2026-11-24
 line: farrival
 arm: lowlit-np-panel
-status: running
-result: unknown
+status: invalidated
+result: negative
 topics: dev-panels, eval-protocol, np-chemistry, catalogue-prior, shortcut-leakage, kaggle-serving
 scratch: data/tmp/farrival_20261123/panel/
 ---
 
 ## 2026-11-24: lowlit-np-panel (farrival)
+
+**Verdict: invalidated, negative. The panel was built but is not leak-free, and no leak-free lowlit-NP panel can be
+built from local data.** It was never scored, and the .510 run was not queued. The build red-team found that the
+leak audit keyed identity wrong:
+- `exclusions.py` (and the step-3 "fresh" filter before it) compared plain InChIKey14 against corpus `key`, which
+  is `casmi.chem.metric_key` (stereo-free, tautomer-canonical). By metric key, 100 of the 107 truths are corpus
+  structures with 338 corpus spectra, and they are in both serving libraries too.
+- 322 of the 357 panel spectra (98 molecules) have cosine above .95 to a corpus spectrum of the same metric key,
+  mostly spectraverse and riken re-deposits. The other 7 truths each have a cosine-1.0 copy filed under a different
+  corpus structure. No molecule is clean on both structure and spectrum.
+- c2's structure-LM prior holds 106 of the 107. That is by design, so the hidden set shares it, and it is not an
+  exclusion.
+
+*Re-test of the whole fresh pool* (`pool_test.py`, `spec_test.py`, `pool_struct.parquet`, `spec_test.parquet`).
+- Each record's SMILES and its DB SMILES were keyed with `metric_key`. 123 of the 589 structures have a metric key
+  that differs from their plain ik14.
+- Positive tables, which give the structure-leak count:
+  - corpus, library and library_gnps: 105 hits each;
+  - wpack2 molecules: 100; prior_added: 3;
+  - eval v1 and splits queries: 2.
+- Negatives tables:
+  - decoys: hits from 4 to 188 per table;
+  - train_lists_v7: 63; kgroups: 51; kgroups_all: 83; ksel: 11.
+- The spectrum stage: precursor within 5 ppm and sqrt cosine at 0.01 Da against every corpus spectrum, any
+  structure.
+
+| stage | clean of all tables | clean of positives only (negatives allowed) |
+|---|---|---|
+| fresh pool (589) | 247 (214 of them MassBank, mostly EI GC) | 484 |
+| high-res LC MS2, not NIST, not in silico | 32 | 90 |
+| ten adducts, precursor within 10 ppm | 24 | 74 |
+| GNPS admission and quality 1-3 | 2 | 25 |
+| at least one spectrum with corpus cosine of .95 or less | **0** | **2** (JDMYIRPBIXAKJM, RDNHPNJCALITSY) |
+
+The 2 strict structural survivors are NBVRGELKMHKHPP and JPYBMONFRHSCPI. Each has a cosine-1.0 copy in the corpus
+under another structure. NBVRGELKMHKHPP (C14H13NO5) matches NSQLRHGFKIZZIG (C13H12ClNO6) at cosine 1.0 over 171
+peaks: one measurement under two labels, so one label is wrong (reported to genrank as a corpus mislabel). Even
+before any spectrum test, the loosest admissible pool is 25 structures, under half the stopping threshold of about
+50. A held-out lowlit-NP panel needs new data, and that decision goes to the user.
+
+*Outcome against the predictions.*
+1. Yield 50–300: wrong. It is 0 leak-free, and the 107 came from the keying bug.
+2. Instruments and adducts held for the invalid panel.
+3. The RR prediction was never tested.
+4. Catalogue presence (107 of 107 in the kernel DB) was true, but it is moot.
+
+*The same keying mismatch elsewhere* (read-only sweep of scripts and src; nothing fixed yet). The confirmed sites
+are listed here. None of them puts an eval truth into an eval set.
+- `aligned/dc2.py:167-172`: plain `prior_key` is anti-joined against member and held-guard metric keys, so a held
+  or own structure can train as a catalogue-isomer negative.
+- `aligned/wdata.py:682`: the writer's rival draw compares plain `prior_key` with a metric `m_key`, so the
+  truth's own DB row can be drawn as a rival.
+- `aligned/pack.py:384,409`: catalogued truths are dropped from the prior rather than leaked.
+- `roster/build.py:861,551`: the exposure stratum and `in_prior` undercount writer exposure.
+- `scripts/macro/panel_casmi1617_screen.py:33,37`: `in_catalogue` and `in_np_db` undercount, which inflates
+  `clean_absent`.
+- Two toys external-source screeners: informational, or err in the conservative direction.
+
+The root of most of these is `data/aligned/wpack2/prior_key.npy`. It is plain (the DB `ik14`), apart from the
+`prior_added` rows. In all, 2,750 of 274,194 corpus structures (1.0%) have a `key` that is none of their
+`train_ik14s`.
+
+The text below is the build as it stood before the red-team. Its "leak-free" claims and its corpus and serving 0s are
+wrong for the reason above, and the annotations mark them.
 
 **Question (lead).** Dev np contains essentially no catalogued but obscure natural products: 2 lowlit_np truths,
 both at rank 1 (`2026-11-24_farrival_deep-truth-spectral-demotion`). The board fit points at that stratum. Build a
@@ -63,7 +127,8 @@ only when mlqd is unreachable.
    HMDB is not read: its records are copies of these or its own triple-quad runs.
 2. `mask.py`: ik14 from SMILES for GNPS (262,488 SMILES, 164 unkeyable). The D1 mask comes from
    `data/db/structures.parquet`: 12,284 lowlit_np structures across 216,023 records.
-3. Not in the corpus, the serving library or the GNPS serving library: 589 structures.
+3. Not in the corpus, the serving library or the GNPS serving library: 589 structures. *(Wrong: compared by plain
+   ik14. By metric key, 105 of the 589 are corpus structures.)*
 4. High-resolution LC MS2, not NIST, not in silico: 194.
 5. Ten hidden adducts and precursor within 10 ppm of the DB mass: 177.
 6. GNPS library admission (`casmi.data.gnps.LIBRARIES`): REFRAME is refused (provenance unclear). The synthesis
@@ -80,7 +145,10 @@ only when mlqd is unreachable.
    | eval lists (eval v1, H1, gnps_fresh, enveda_ext, bench series-guard held corpus, CASMI 2016/2017) | 1 |
    | Morgan twin of a corpus structure (Tanimoto 1 under another key) | 4 |
 
-   A panel accession found in the serving library: 0. Panel: 108 structures.
+   A panel accession found in the serving library: 0. Panel: 108 structures. *(Invalid. These counts compare
+   plain ik14 against metric-key tables. By metric key, 100 of the final 107 are corpus, serving-library and wpack2
+   structures. The 18 negatives are an undercount, and the spectrum-level check found re-deposited corpus spectra
+   for 105 molecules.)*
 8. `build_panel.py`: the GNPS rows come from `casmi.data.gnps.read_release` on the candidate libraries; its
    admissibility drops 1 more (VPNRLNAIVJHRND). MassSpecGym-only structures are built from its tsv. The mount is
    `lowlit_e2e/`: `test.parquet` in the visible schema, `sample_submission.csv` and `labels.parquet`, with ids
@@ -99,11 +167,11 @@ only when mlqd is unreachable.
 | collision energy | unknown on all 357 (GNPS records carry none; MassSpecGym's are not in eV) |
 | catalogue | in COCONUT 107, in LOTUS 61; pc_literature 0 for 24, median 2 |
 | in the kernel's structure DB (`data/kaggle/assets/data/db/structures.parquet`) | 107 of 107 |
-| in the kernel's corpus (analogs and library lookups) | 0 of 107 |
+| in the kernel's corpus (analogs and library lookups) | 0 of 107 by plain ik14; *100 of 107 by metric key* |
 | NPClassifier pathway | polyketides 36, alkaloids 27, shikimates and phenylpropanoids 19, terpenoids 14 |
 | nearest-corpus Morgan Tanimoto p10/p25/p50/p75/p90 | .45 / .57 / .67 / .76 / .83 (dev np median .80) |
 
-*Shortfalls against the brief.*
+*Shortfalls against the brief (superseded by the verdict above: the real yield is 0).*
 - 107 is below "a few hundred". Local data cannot do better under the leak rules: after the corpus and serving
   exclusions, 589 lowlit_np structures remain. 395 of them are lost to non-MS/MS or low resolution (354 MassBank
   EI-B GC spectra), and the rest to admissibility and the audit.
@@ -123,7 +191,8 @@ only when mlqd is unreachable.
 **RR prediction stands (registered above, before scoring):** .510 RR .33 [.22, .45] on the panel, against the
 lead's about .45 and dev np's .75.
 
-**State at the night suspend (2026-11-24); nothing has been scored.**
+**State at the night suspend (2026-11-24); nothing has been scored.** *(Superseded: the red-team invalidated the
+panel, so the run below must not be queued. It is kept for a panel built from new data.)*
 - Approved by the lead, gated on the build red-team passing: the red-team was still running at suspend, with no
   verdict, so rerun it on resume. genrank confirmed after the suspend notice that the DUMP=1 frame suffices. It
   needs the `sub` table, stage2_score, the qid -> molecule_id map and labels.parquet, and nothing from stage 1 or
