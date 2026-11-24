@@ -2,7 +2,7 @@
 date: 2026-11-23
 line: omnirow
 arm: omni-serve-held-process
-status: done
+status: completed
 result: "24130 A/B: a held 200k-row call 27 s (warm) and 72 s (cold) on the shared record table, against 90 and 262 s from the map; count+read 10-23% of the map leg's; loader wait ~0; channels within the fp16 read's own A/A spread (24155, 1e-4); cold fill 18-45 s (MADV_RANDOM: 84 -> 18 s on call 0) is the floor on the full store"
 ---
 
