@@ -1,0 +1,68 @@
+---
+date: 2026-11-23
+line: inverse2
+arm: score-window-table
+status: running
+result: unknown
+topics: speed, inverse, compute-infra
+brief: devbatch3 (inverse2's sub-agent): the inverse scorer reads each planned window's molecule records once, ascending, into an in-memory table through omni's casmi.e2s.graphtable
+code: branch inverse-devbatch (casmi.inverse.score.MoleculeTable; graphtable.csr_bytes; scripts/bench/inverse_table_ab.py)
+scratch: data/tmp/inverse2_20261121/devbatch/
+---
+
+## 2026-11-23: score-window-table (inverse2)
+
+**Question.** The inverse batch scorer (`casmi.inverse.score.score_joint`) is read-bound at cpu4: in mlq 23950 its
+loop took 32.8 s, of which the consumer waited 26 s and the GPU's kernels took 6.9 s. Its 54 tower parts spent 80 s
+of fill wall for 31 CPU-s, the rest page faults on the memory-mapped fingerprint and graph caches (87 and 45 GB,
+btrfs zstd), and its 141 pair parts read the graph records a second time for fragment evidence
+(docs/experiments/2026-11-23_inverse2_score-fast-pinned-ring.md). Omni's serve path removed the same wait by
+reading a call's records once, in row order, into a table (`casmi.e2s.graphtable`; 90 -> 27 s warm, 262 -> 72 s
+cold, docs/experiments/2026-11-23_omnirow_omni-serve-held-process.md). Does the inverse scorer gain the same from
+one table per planned window, and does the table fit at the gate's and Kaggle's scale?
+
+**Treatment (branch inverse-devbatch).** `MoleculeTable`: as `JointBlocks.plan` plans a window (WINDOW_BLOCKS = 16
+blocks of 16,384 candidates in graph-cache order: 262,144 candidates, graphtable's WINDOW), it reads the window's
+distinct fingerprint and graph rows, ascending, through `graphtable.csr_window` (coalesced read-ahead a few pieces
+before a byte-balanced copy on at most 4 threads, maps advised random during the fill), then unmaps the touched pages
+(`release_random`). The table is a `FingerprintStore` and a `GraphStore` over the window's rows, so the packing code
+(`chunk_plan`, `collate_chunk`, `_evidence`) is unchanged and reads it at the window's local rows: one table serves
+the plan, the tower parts and the pair parts. The forked ring workers share it copy-on-write (read-only arrays). The
+next window's table is filled on the planner thread while the current window is scored, as its plan was before.
+`graphtable.csr_bytes` (new, additive): `csr_window`'s bytes from the offsets alone. Control: `JointBlocks.table =
+False`, the parts fault records from the maps (main's path).
+
+**Parity (CPU tests, tests/test_inverse_scoring_context.py).** Every part (tower batches, fragment evidence with
+alternatives) collated from the table is byte-equal to the part collated from the caches, with equal plans, for one
+window and for a window a block; the table's records equal the caches' and its size equals `nbytes`; `score_joint`
+outputs and every pair sink argument are bitwise equal table vs maps. On the real path: the A/B below compares every
+column of every leg bitwise.
+
+### Predictions (before cpujob sizes and the A/B job)
+
+Sizes (`inverse_table_ab.py sizes`, from the offsets): np500 molecules (natural products, large) about 2.0 KB a
+molecule [1.5, 3.5] (fingerprint entries 3 B each, graph about 9 B an atom and 5 B a bond); a full window of 262k
+distinct molecules 0.55 GB [0.4, 0.9]. Kaggle-shaped pool (the frozen 502k retrieved pool, DB molecules) about 1.0 KB
+a molecule [0.6, 1.8], 0.27 GB a window [0.15, 0.45]. At most two windows are resident (the one scored and the one
+filled ahead), so the scorer's peak anon grows by at most 2 x a window: under 2 GB at the gate, inside a 6G
+declaration beside the 3.4 GB measured before; on Kaggle's 30 GB host it is no constraint.
+
+Fill of the A/B slice (np500's first 100 queries, 220,445 candidates, all distinct; 4 threads): cold 5-40 s (the
+spread is the unknown density of the slice's rows in the caches and the read amplification of 128 KiB compressed
+extents), warm 0.3-2 s. Peak anon of the sizes job 1.5-2.5 GB (declared 5G), wall 1-4 min.
+
+A/B (one GPU job at cpu4, order A B B A, each leg cold then warm on the same slice; times in s; loop = wall - init -
+first plan - encode, and the table's fill is in the first plan, so after-init = plan + loop is the comparable figure):
+
+| | A cold (maps) | A warm | B cold (table) | B warm |
+|---|---|---|---|---|
+| plan (B: with the fill) | 4-7 | 3-5 | 8-45 | 1.5-4 |
+| loop | 25-60 | 11-18 | 7-13 | 7-11 |
+| after init | 30-65 | 14-22 | 15-55 | 9-14 |
+| consumer waited | 18-50 | 4-10 | 1-5 | 0.5-3 |
+| fill CPU (workers) | 38-50 | 30-42 | 24-34 | 24-34 |
+
+B over A after init: cold 0.6 [0.35, 0.95], warm 0.6 [0.45, 0.85]. Main-process CPU rises by the fill's copy (2-6
+s). Outputs: every column of every leg bitwise equal (p = .97). Job: anon peak 4.4 GB [3.6, 5.0] (declared 6G =
+1.25 x 4.8), VRAM reserved <= 8 GiB (declared 10); lease 7-10 min (limit 20 min), of which the analytic GPU minimum is
+the kernels, about 7 s x 8 legs = 55 GPU-s; the rest is the CPU work the job measures, compile and setup.
