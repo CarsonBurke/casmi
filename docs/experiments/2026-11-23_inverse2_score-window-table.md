@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: inverse2
 arm: score-window-table
-status: running
-result: unknown
+status: completed
+result: "np500 220k-candidate slice, cpu4, cold: the per-window table makes the loop GPU-bound (busy .98, consumer wait 16-32 -> 0 s, worker CPU 46-58 -> 8 s); after init table/maps 0.78 and 0.81 in 24443's pairs, 1.33 in 24414 (larger fill pieces, serial ring start); the cold fill (12-46 s; 0.22 GB of records over 5.5 GB of pages) is the floor; outputs bitwise equal in all 14 legs; window 0.22-0.39 GB at the gate, 0.26 GB Kaggle-shaped"
 topics: speed, inverse, compute-infra
 brief: devbatch3 (inverse2's sub-agent): the inverse scorer reads each planned window's molecule records once, ascending, into an in-memory table through omni's casmi.e2s.graphtable
 code: branch inverse-devbatch (casmi.inverse.score.MoleculeTable; graphtable.csr_bytes; scripts/bench/inverse_table_ab.py)
@@ -168,3 +168,49 @@ C table, 2 blocks (32,768 candidates; 7 windows on the slice).
 - C consumer waited 5-20 s (the fill bounds it now), C loop busy 0.5-0.8; workers' fill CPU about B's (7-10 s).
 - Parity: every column of every leg bitwise equal (p = .97).
 - Lease 10-13 min (limit 25 min), anon peak <= 4.0 GiB, VRAM 7.9 GiB (declared 10), busy share about 0.2.
+
+### Results, pipelined fill [M] (mlq 24443, 685 s lease, cpu4, 6G; scratch devbatch/ab5/ab.json)
+Code 6ea4f65b. B and C both run the new code (4 MiB pieces, the next ring started when its table is ready); they
+differ only in window size. Cold legs, seconds:
+
+| leg | plan (+ fill) | fills (n) | loop | after init | consumer waited | workers' fill CPU | kernels | busy wall / loop |
+|---|---|---|---|---|---|---|---|---|
+| A1 (maps, 16) | 4.9 | - | 45.5 | 50.9 | 32.3 | 58.0 | 12.2 | 0.06 / 0.27 |
+| B2 (table, 16) | 12.8 | 12.7 (1) | 26.5 | 39.5 | 0.00 | 7.7 | 25.9 | 0.14 / 0.98 |
+| C3 (table, 2) | 6.6 | 16.9 (7) | 33.0 | 40.0 | 0.00 | 9.5 | 32.1 | 0.49 / 0.98 |
+| C4 (table, 2) | 5.0 | 14.8 (7) | 34.8 | 40.1 | 0.00 | 8.9 | 33.6 | 0.52 / 0.98 |
+| B5 (table, 16) | 11.7 | 11.6 (1) | 20.2 | 32.0 | 0.00 | 7.5 | 19.7 | 0.38 / 0.98 |
+| A6 (maps, 16) | 5.1 | - | 34.2 | 39.5 | 16.0 | 46.2 | 19.7 | 0.36 / 0.58 |
+
+Parity: every column of all six legs bitwise equal to A1. Anon peak 3.9 GiB (rss.py; predicted <= 4.0), VRAM
+reserved 7.89 GiB. Lease busy by gpulog (main's `scripts/host/gpulog busy`): 24443 6.8% of 682 s, 24414 6.2% of 850
+s (predicted about 0.2). The per-leg profiler shares are higher because a leg's wall excludes setup and compile, and
+because a kernel's measured span includes time it shares with other tenants' kernels. This branch's rss.py
+predates 3a057e0a, so its "0% of VRAM" reads nothing.
+
+Against the predictions:
+- C (2-block windows) after init 40.0 and 40.1 s against A 50.9 / 39.5 (C/A 0.89, predicted 0.85 [0.65, 1.05]). The
+  pairing is weak: against A6, the A leg run under the same load, C is 1.01. Its fills overlap the scoring (plan
+  5-7 s against B's 12), but its loop is the GPU's: kernels 32-34 s against 6.9 s uncontended (23950). The card's
+  other tenants set C's loop, not the fill.
+- B (one window of 16) after init 39.5 and 32.0 s against A 50.9 and 39.5. B/A in each palindrome pair: 0.78 (B2/A1)
+  and 0.81 (B5/A6); mean 35.7 against 45.2 s (0.79). The prediction (1.3, from 24414) fails. Its fill took 11.6-12.7
+  s, against 28-46 s in 24414. The 4 MiB pieces put more reads in flight, but the host's load also differed, so the
+  share each explains is unknown.
+- Consumer wait 16-32 s (A) to 0.00 (B, C). Workers' fill CPU 46-58 to 7.5-9.5 s.
+
+### Read
+- With the table, the scoring loop is GPU-bound: busy 0.98 over it, no consumer wait. The map path's 4 workers spend
+  most of their 45-58 CPU-s on page faults. Packing the same parts from memory takes 7.5-9.5 CPU-s.
+- The fill is serial before the first window's loop, and it is the floor: 12-46 s cold for 0.22 GB of records,
+  because they span 5.5 GB of pages and about 125k compressed 128 KiB blocks (25x by pages, about 70x by blocks).
+  That is the store's layout (a pool's molecules scattered over 114M rows), not the copy, and "warm" does not exist
+  under a 6G cap.
+- At windows of 16 (the default kept), the table beat the maps in both pairs of 24443 (0.78, 0.81) and lost in
+  24414 (1.33, with 32 MiB pieces and the old ring start). n = 2 pairs per job on a contended host: a direction,
+  not an interval. Smaller windows (C) gained nothing measurable because the GPU's contended kernels bound the loop.
+- Levers below this floor, by size: (1) read the pool's records in their layout order from a compact per-pool copy,
+  or a cache compacted in pool order: 0.22 GB sequential is about 1 s against 12-46 s, and the gate rescoring
+  np500 for every checkpoint pays this fill each time; (2) a read-ahead without 16-page gap merging, which cuts the
+  page cache a fill needs from about 4.5 to 1.1 GB, so a second call can find its pages warm (24248 inconclusive);
+  (3) on an uncontended card the loop would be about 7 s of kernels, so the fill would dominate even more.
