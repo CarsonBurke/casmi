@@ -343,7 +343,7 @@ def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
     regions' outputs, with their autograd graph and every parameter's AccumulateGrad node behind it. A node outlives
     its call that way until the collector runs, and keeps the stream it was made on. A capture that meets a node on
     the default stream fails ("stale reference to the default stream": inverse-fast's replay test, job 24343; the
-    cycle found by GPU probes 24355-24373; the bagfast cond-peaks record on branch inverse-fast holds the probes). The
+    cycle found by GPU probes 24355-24373, in docs/experiments/2026-11-23_inverse2_bagfast-cond-peaks-step.md). The
     cycle also holds that call's activations on the device."""
     gc.collect()
     graph = torch.cuda.CUDAGraph()
