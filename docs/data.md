@@ -182,6 +182,15 @@ Its two frozen roster maps in `data/tmp/npneg_20261124/eval/maps/` hold
 26 MiB of fingerprint and graph row indices for np500 DB and W1 dev.
 `scripts/inverse2/npneg/evaluate.py map` builds them on CPU and the three
 continuation score leases verify the roster digests and cache generations.
+The completed npneg receipts, score tables and ranker artefacts are in
+`data/tmp/npneg_20261124/` (288 MiB including the plan and maps).
+`scripts/inverse2/npneg/evaluate.py` wrote the three arms' scores over
+303,162 np500 DB rows and 1,371,319 W1 rows each, the family-fold model and
+OOF outputs, and the np500/W1 per-query RR tables and intervals.
+`scripts/inverse2/npneg/blockers.py` wrote the source-stratified W1 blocker
+diagnostic. The packed scoring matrix and binned booster inputs were removed
+after the read. The trained 955-step final EMA is kept at
+`runs/inverse/npneg-served-rivals/ema-final.pt` (145 MiB).
 
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 
