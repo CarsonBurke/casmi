@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: inverse2
 arm: inverse-editft
-status: running
-result: unknown
+status: completed
+result: "b_edit_pmi recall@1% (inner_depth>=2, n=274, control .0566, control-seed1 noise -.0018, probe-seed noise +-.02): switch +.0000 [-.016,+.015] (reject on rule: e517 -.0176 [-.036,+.002], np113 +.0074 [-.040,+.054]); bits -.0018 [-.005,.000] (null at this budget: BitHead trained, spec.out moved 2.6%, np113 .0000, e517 +.0006). Direct encoder edit-round ranking (inv/joint): switch doubles inner_depth>=2 recall@1% (inv .1131->.2117, +.0985 [+.062,+.139]; joint .1533->.2445, +.0912 [+.047,+.135]; depth1 joint .3249->.4599, +.1350 [+.084,+.186]) against control-seed1 noise (-.0255/-.0365); all leakage checks pass"
 topics: inverse, generation, training-recipe, shortcut-leakage
 parent: 2026-11-23: the inverse encoder yardstick (inverse2, `docs/experiments/2026-11-23_inverse2_inverse-yardstick.md`)
 ---
@@ -260,3 +260,45 @@ These change resources only. Every arm's config, steps, seeds and the read are a
   host store's batches with the device store's byte for byte. It passed on 2026-11-24 (mlq 24641, cpujob, TRITON_INTERPRET=1:
   20 passed, the 6 `resident` cases among them; without the interpreter the byte-for-byte cases skip). The resident
   cases reuse the mapped cases' seeds, so their batches overflow the graph rows as the test requires.
+
+### Results (2026-11-24, lead)
+
+**Runs and utilization (`scripts/host/gpulog busy`, `.snap/rss.jsonl`):**
+- Training (1 epoch, 955 steps):
+  - `control` (`24528`, device): 291 s, busy 60.3%, anon 4.3 GiB, VRAM 24.17 GiB.
+  - `switch` (`24645`, host resident): 258 s, busy 49.6%, anon 16.0 GiB, VRAM 15.87 GiB.
+  - `bits` (`24644`, host resident): 561 s, busy 33.6%, anon 12.5 GiB, VRAM 15.88 GiB.
+  - `control-seed1` (`24685`, host resident): 386 s, busy 37.2%, anon 12.4 GiB, VRAM 15.87 GiB.
+- Preparation & reads:
+  - `prepare_read.sh control-seed1` (`24716`, cpujob): 39 s, anon 1.26 GiB.
+  - `editft-s1read` (`24720`, all 4 EMA checkpoints): 551 s, busy 48.5%, anon 3.94 GiB, VRAM 12.20 GiB.
+  - `editft-yard` (`24719`, all 4 EMA checkpoints × 2 probe seeds with featcache): 465 s, busy 34.5%, anon 3.24 GiB, VRAM 23.21 GiB.
+  - `read.py` (`24766`, cpujob): 20 s, anon 1.43 GiB. Output: `data/tmp/inverse_editft_20261123/read.json`.
+- **Featcache parity (`control-s{0,1}` vs `control-nofc-s{0,1}`, n = 668 rounds):** `b_edit_pmi` and `b_edit_pmi_r1` max abs diff `0.0` on both seeds; `inv_mean_own` and `joint_mean_own` max abs diff `0.0078125` (bf16 tie).
+- **Leakage:** PASS on all four arms (`z_truths_trained = 0`, `z_truths_in_validation = 0`, `z_truths_not_held_out = 0`, `in_sample = false`, `decoy_eligible = false`).
+
+#### Yardstick (`inner_depth>=2`, n = 274 rounds; arm minus `control`, 95% CI)
+
+| arm | `b_edit_pmi` r@1% (ctrl .0566) | `b_edit_pmi` pct (ctrl .6620) | `inv_mean_own` r@1% (ctrl .1131) | `inv_mean_own` pct (ctrl .7671) | `joint_mean_own` r@1% (ctrl .1533) | `joint_mean_own` pct (ctrl .7797) |
+|---|---|---|---|---|---|---|
+| `control-seed1` (noise) | −.0018 [−.016, +.015] | −.0181 [−.028, −.008] | −.0255 [−.047, −.004] | +.0021 [−.007, +.011] | −.0365 [−.062, −.015] | +.0127 [+.005, +.021] |
+| `switch` | +.0000 [−.016, +.015] | −.0008 [−.010, +.009] | **+.0985 [+.062, +.139]** (.2117) | **+.0900 [+.074, +.107]** (.8571) | **+.0912 [+.047, +.135]** (.2445) | **+.0847 [+.068, +.101]** (.8645) |
+| `bits` | −.0018 [−.005, .000] | +.0002 [.000, +.001] | +.0000 [.000, .000] | −.0003 [−.001, .000] | +.0000 [.000, .000] | −.0000 [.000, .000] |
+
+- **`depth1` (n = 237 rounds, arm minus `control`):**
+  - `control-seed1`: `b_edit_pmi` r@1% −.0084, `inv_mean_own` +.0127, `joint_mean_own` +.0506 [+.017, +.084].
+  - `switch`: `b_edit_pmi` r@1% +.0021, **`inv_mean_own` +.1139 [+.068, +.165]** (.2658 → .3797), **`joint_mean_own` +.1350 [+.084, +.186]** (.3249 → .4599).
+  - `bits`: `b_edit_pmi` r@1% −.0042, `inv_mean_own` .0000, `joint_mean_own` +.0084 [.000, +.021].
+
+#### S1 retrieval check (`joint_mean_own`, arm minus `control`, 95% CI)
+
+| arm | `np113` (ctrl .4087) | `e517` (ctrl .7754) | registered verdict (`b_edit_pmi` rule) |
+|---|---|---|---|
+| `control-seed1` | .3818 (−.0269 [−.065, +.010]) | .7937 (+.0183 [+.001, +.035]) | training-noise floor |
+| `switch` | .4161 (**+.0074** [−.040, +.054]) | .7578 (−.0176 [−.036, +.002]) | **reject** (`b_edit_pmi` null, `e517` < −.01) |
+| `bits` | .4087 (.0000 [−.001, +.001]) | .7760 (+.0006 [−.001, +.003]) | **null at this budget** |
+
+#### Interpretation & mechanism
+- **Why `bits` moved nothing:** verified `BitHead` actually trained (`net.2.weight` norm `0 -> 8.98`, `spec.out.weight` shifted `2.62%` relative to `control`, identical batch stream and dropout RNG). The auxiliary bit loss at `aux_weight=10` over 1 epoch nudged the embedding slightly without changing ranking order (`0.0000` on `inv`/`joint` and `np113`; −.0018 on `b_edit_pmi`). Genuine null at this recipe/budget.
+- **Why `switch` split `b_edit_pmi` (0.000) vs `inv`/`joint` (+0.091 to +0.135):** `switch_decoys=4` trains the **molecule tower and cross-head** directly against 1-switch graph isomers, roughly **doubling** direct encoder beam-round recall@1% (`inner_depth>=2`: `inv` .1131 → .2117, `joint` .1533 → .2445; `depth1`: `joint` .3249 → .4599) with no NP retrieval loss (`np113` +.0074, +.0343 over `control-seed1`), at a ~1-seed-noise cost on `e517` (−.0176 vs seed gap +.0183). Because `b_edit_pmi` reads only a linear/MLP probe on the frozen spectrum embedding (never the molecule tower), it saw none of that gain.
+- **Decision:** Neither arm is adopted for `b_edit_pmi` (per the registered rule: `switch` rejected on `b_edit_pmi` + `e517`, `bits` null; board ceiling for 1-switch never-listed truths on dev is `.022`, so `b_edit_pmi` share is `0`). However, `switch` exceeded the record's own `inv`/`joint` >= +.03 threshold by 3x, demonstrating that 1-switch hard negatives strongly sharpen the inverse encoder as a **direct edit-search scorer** (relevant if/when C3 edit-search generation is funded). Merging `inverse-editft` to `main` for the verified `molecules_resident` host store, `switch_decoys` builder, tests, and completed record; closing the `editft` line.
