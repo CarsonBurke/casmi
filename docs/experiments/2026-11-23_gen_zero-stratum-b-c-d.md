@@ -91,3 +91,23 @@ dev, not as the hidden set.
 - `queries_formula_confident` is an optional second probe. Both are query masks, queued behind D1
   (`rows_lowlit_np`, which tests (c)'s obscure-truth reading directly) and fsi-fix. They are cleared with the lead,
   not submitted.
+
+#### State at the 2026-11-24 suspend: (d) not yet read
+
+- **First run failed.** npex-510's first run exited in 0 s, before any compute: the writer-release verify found
+  stale `__pycache__` and numba caches in the local `casmi-writer-c2-insert` copy. Kaggle cleaned the copy, which
+  now matches its manifest exactly, and requeued it as mlq 24614, waiting for GPU memory.
+- **When `data/tmp/kaggle_stress/npex-510/work/submission.csv` lands:**
+  - Run `scripts/host/cpujob --mem 3G --threads 1 --name e2e-npex --time-limit 10m -- .venv/bin/python
+    data/tmp/zero_20261123/e2e_score.py npex-510`.
+  - Read the one-sided count `e2e_zero_dev_hit` against the registered prediction: at most 4 of 234 (P .8); 15
+    or more is a real loss; 40 or more makes (d) a leading cause.
+  - Read farrival's (a) checks alongside: `cco_top1` (predicted 0), `unknown_adduct_stamp` (predicted 0), and
+    `f1_wrong` (predicted .01–.02 of 234, all non-protonated).
+  - Then set this record's status and result.
+- **If it hits 30 min:** kaggle runs the halves `npex_e2e_h0` and `npex_e2e_h1` into `npex-510-h0` and `-h1`, and
+  the two submissions are concatenated before scoring.
+- **Next, the panel rescore:** farrival's lowlit-NP panel runs with DUMP=1, writing
+  `data/tmp/kaggle_stress/lowlit-510-p{1..4}/stage2/*.parquet`. Rescore it on CPU with
+  `data/tmp/anatomy_20261120/s2/arm_{full,noPRIOR}_fold*.txt`, after checking that `stage2_score` reproduces
+  from the shipped folds. Then read full against noPRIOR against cap by depth.
