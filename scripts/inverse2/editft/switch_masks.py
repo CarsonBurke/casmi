@@ -53,6 +53,19 @@ def veto(phase: str, directory: Path, out: Path, published: Path, workers: int, 
     sources = legacy(directory)
     lists_masks.gate_keys(phase, directory, DATA, keys, {SOURCE: TABLE}, record)
     base.SOURCES = (SOURCE,)  # negative_masks and scaffold_veto iterate the module's source names
+    original = base.scaffold_veto
+
+    def scaffold_veto(con, work, guard, workers):
+        # Its drawings are the UNION of the sources' (distinct); a single source has no UNION, and a drawing that
+        # is the neighbour of two owners would repeat, which its cache read refuses. The same table twice is its
+        # distinct drawings.
+        base.SOURCES = (SOURCE, SOURCE)
+        try:
+            return original(con, work, guard, workers)
+        finally:
+            base.SOURCES = (SOURCE,)
+
+    base.scaffold_veto = scaffold_veto
     record["protected_keys"] = keys.len()
     return base.negative_masks(DATA, out, published, sources, keys, heavy, external, workers,
                                scaffold_guard=CandidateGuard.read(DATA))
