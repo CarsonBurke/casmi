@@ -154,10 +154,15 @@ The strategy analyst died at the suspend. This plan is the lead's synthesis of i
 
 ## Lines
 
+Portfolio rule (user, 2026-11-24): no single line carries the plan; IsoFormer's predicted gains are modest, so
+independent data-side and generation lines run beside it.
+
 | line | owner | state | gate |
 |---|---|---|---|
 | IsoFormer: a new spectrum↔structure scorer for same-formula ranking | Gemini lead, agy session c4477d33 (agent 8a8ed567), `.worktrees/gemini-lead` | Stage 1 approved: the 1A vs 1B A/B. It owns omni's architecture. | Fused W1 lift on e-m1:mk@300+2q **and** noprov. It is evaluated on the served list composition, must beat the naive z(k2)+.5·z(s1p_xe) baseline (np500 .600 → .637), and np500 must be held out from S1-P and omni by metric_key. |
 | De novo generation and spectra analysis | agy session a3d7ff73 | running | to be confirmed with its brief |
+| npneg: readers trained on the rivals they are served (NP-member negatives at the served 34%, not 10%) | codex agent 1f54b797, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md` | measuring the composition, then a fine-tune from S1-P | np500 ≥ +.03 over S1-P and a positive noprov fused lift, against seed noise |
+| GeMS label propagation (lead) | lead | downgraded: it adds replicate spectra of already-labelled molecules, not new chemistry | built only if NP reader accuracy rises with training spectra per molecule |
 | genrank / gen-zero (d): npex-510 halves | kaggle jobs 24638 (h0, running), 24639 (h1) | scored by genrank after both halves run | D1 registered at .11 [.01,.19] |
 | editft (inverse2): edit-aware fine-tune of S1-P | lead (owner closed) | control, switch and bits trained; control-seed1 resubmitted as 24685 | Gain >= max(.02, the control-seed gap). Then the yardstick, then the S1 read (record, steps 4-6). |
 | writer-lossless | agy writer | 24633, 24646, 24684 queued | merge request when read |
