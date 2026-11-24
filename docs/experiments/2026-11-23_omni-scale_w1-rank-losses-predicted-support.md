@@ -135,3 +135,5 @@ model's training data, not the likelihood: sparse and single-scan augmentation o
 One alternative stays untested here: matched, H and eta as ranker features. A learned interaction is not ruled out
 by a fixed renormalisation failing. It would need a stage-2-style export over the W1 pool. 4,432 candidates took
 54 s, mostly fixed cost, so the pool's cost scales with its distinct (candidate, spectrum) count.
+
+**Follow-up.** The support terms as ranker features: [w1-support-ranker-features](2026-11-23_omni-scale_w1-support-ranker-features.md). They fail the qf rule, so the fwd retrain is next.
