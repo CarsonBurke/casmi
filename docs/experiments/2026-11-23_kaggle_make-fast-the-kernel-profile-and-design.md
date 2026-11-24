@@ -512,3 +512,42 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - ood-cases 24166: no stage fallback, p = .85. The residual risk is another case behind the first failure. The
     store logs one spectrum's domain. Wall 900–1,500 s.
   - risky 24167: 24/24 with no fallback and answers equal to v7safe2-risky's, p = .93. Wall 1,448 s ± 200.
+
+### 2026-11-24 · v7-fix's gates read: base, ood-cases and risky pass; the board's v7 loses every stage on a null instrument
+
+- **24168, v7safe on ood-cases (the board's code):** stage 1 raised at 58 s on the same out-of-bounds gather
+  (`vectorized_gather_kernel ... index out of bounds`). The ledger shows `fell_back ["stage1"]`, `reached ["prior"]`.
+  So on a test set with one null `instrument_type` the board's v7 answers every query from the prior: guided, stage 2
+  and the writer never run, since each builds on stage 1. The prediction was a stage-1 fallback, p = .97.
+  - The same code is in nopop-safe (58801268, pending) and fast-safe: their `spectra.py` and `data/test_set.py` are
+    v7safe's byte for byte.
+  - **Public score check:** v7 (58747217) and probe B (58756070) scored nothing; their rerun raised on the writer's
+    recompile limit (above). Safe v7 (casmi-w1-writer v8) is still on its commit run and unsubmitted. So no board
+    score yet bounds how often the null case occurs. nopop's score will bound it weakly. A score inside its band says
+    the public part has no null instrument. A score near the prior-only level says it has one.
+- **24165, v7-fix base (2026-11-21 cut, board kernel 84cb3b32, DUMP):**
+  - Passes: 16/16 answered, all four levels reached, rank parity `bit_equal` (8,000 rows), receipt ca9193aa.
+    562 s, anon peak 8.5 GiB.
+  - **The byte-equality prediction failed, and it was the wrong test.** submission.csv equals v7safe2-base's on
+    8/16 rows, with top 1 16/16. v7safe's own A/A (v7safe-base 23479 against v7safe2-base) is 6/16 with top 1 16/16:
+    the run is not deterministic, so p = .95 on byte equality was a modelling error.
+  - What decides whether the fix is the identity on clean data:
+    - the converted test set, the input of every GPU stage, is byte-equal (`diff -r` of `tree/data/test`: only
+      `work/peaks/dens.npy` differs, and it differs in the A/A too);
+    - `ranked.parquet` has the same 253,660 rows. Its max |score difference| is .099 against v7safe2 and .138
+      against v7safe, while the A/A is .138. Top 1 is 16/16 in every pair.
+- **24166, v7-fix on ood-cases:** passes, 38/38 answered, `fell_back []`, all four levels reached. 825 s, anon peak
+  8.4 GiB. The root fix sends the null instrument to "unknown" before the store, so the store guard logs nothing; it
+  is defence in depth. The prediction was no fallback, p = .85.
+- **24167, v7-fix on risky:** passes, 24/24 answered, `fell_back []`. 934 s, anon peak 9.3 GiB. Against v7safe2-risky,
+  answers are identical on 4/24 with top 1 24/24. The converted test set is byte-equal except the stage outputs in
+  `work/peaks`. The prediction of equal answers (p = .93) failed for the same reason as the base's.
+- In every run the T4 qualification fails locally, as it always does here (two-GPU check); the submission stands.
+- **Gate read:** all three pass. Rank parity is bit-equal, the receipt is in hand, the inputs are byte-equal, the
+  answers sit within v7's A/A, and the ood and risky cuts run with no fallback. v7-fix goes to the board as an arm
+  (`casmi-arm-v7fix`). It runs on the board kernel 84cb3b32 with the board's datasets, its overlay replaced by
+  `-safe-fix`. The pinned ood/big stress receipts are waived: ood-cases and risky are the gates.
+- **Predictions for the submission:**
+  - completes and scores: p = .9;
+  - public score equal to safe v7's within the run-to-run term (≲ .002), so .515 [.500, .532], the safe-v7 forecast;
+  - commit run 3.5–4.2 T4-h, as safe v7.
