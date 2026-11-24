@@ -144,3 +144,68 @@ objectives.py.
   key-level labels until the path is fixed.
 - Compute: CPU, 4 threads, 5G cap; 230-300 s wall (kndcg took 229 s), about 0.25 CPU-h; peak RSS about 3 GB
   (CPU arms measured 2-3.5 GB). Analytic minimum is the boost itself; this is the same path as kndcg.
+
+## 2026-11-23 evening: read (all fits, the CPU confirmations and the control)
+
+All boardw +2q, obscurity-weighted, family bootstrap; 2σ bar .0071. Reads: `data/tmp/ranker_20261121/`
+read_iter_x.json (x-* against x-m1:mk@300), read_iter_k.json, read_confirm.json and read_kctrl.json (e-* against
+e-m1:mk@300); guard read_iter_guard_x.json (x-* against x-inc@600: all PASS).
+
+| change | XGBoost (vs x-m1:mk@300) | CPU LightGBM (vs e-m1:mk@300) | registered |
+|---|---|---|---|
+| a.5 (tempered importance) | +.0006 [-.013, +.015] | -.0022 [-.009, +.005] | +.004 |
+| a0 (no importance factor) | +.0024 [-.010, +.017] | -.0070 [-.015, +.001] | -.001 |
+| anagate (membership-gated analogs) | +.0016 [-.009, +.011] | -.0087 [-.024, +.003] (e-m1-anagate-r300) | +.001 |
+| kndcg (key-level lambdarank) | n/a | -.0177 [-.036, -.003] | +.001 |
+| kmrr (key-level, ΔRR@25) | n/a | -.0116 [-.030, +.003] | +.003 |
+| kndcg-rows (control: per-row keys) | n/a | -.0047 [-.017, +.006] | within ±.0071, P .7 |
+
+- **None is kept.** Each x-* delta is positive but under .01, so each went to its CPU twin, and the CPU twins are all
+  negative: the learners disagree in sign on all three. By the registered rule (same sign, CPU outside 2σ, or both
+  positive with their mean outside) nothing passes.
+- The x-versus-e disagreement is itself a measurement. On one recipe change the two learners differ by .003 to
+  .010 boardw. That is the same size as the 2σ bar, so it is the real noise floor of a single-learner read on this
+  panel, whatever the bootstrap says.
+- **Tempering (a.5, a0).** On XGBoost, np/C2 and np/C3 gain (a0 np/C2 +.026 +2q) while C1 loses (-.015 to -.020).
+  That fits the ESS story: C1's factor is flat, so tempering takes C1's share. The CPU learner does not reproduce
+  the np gains. More effective lists by reweighting is not a lever at this list count.
+- **anagate.** It moves pub·member +.005 and pub·non -.010 on XGBoost, which is the direction the kaggle ablation
+  predicts, but it nets out. The CPU twin loses -.009. It is not adopted. The trees do not lack the interaction
+  enough to matter.
+- **Key-level objectives.** The control reads -.0047, within the bar as predicted, and its np/C3 is flat (-.002). So
+  objectives.py reproduces LightGBM's lambdarank to within seed noise in a real fit. kndcg's loss is therefore the
+  key handling itself, -.013 beyond the control, almost all on np/C3 (-.082) and np/C2 (-.030). A mechanism that
+  fits, but is not tested: the reads take each key at its best drawing, and the native objective pushes down every
+  drawing of a rival key, while the key-level one pushes only the current best, so the next drawing surfaces in its
+  place. This is a fact about one implementation (gradient only to the active drawing). A key-level objective that
+  spreads a rival's gradient over all its drawings stays open but is not prioritised.
+
+### What this says about the bottleneck (diag/losers/, new diagnostics on x-m1:mk@300 raw OOF, no +2q)
+
+- **The losses are within formula, and the spectral evidence agrees with the ranker** (losers.py →
+  losers_x-m1_mk_300.json). Of the listed gap (.230 boardw raw), 96% goes to a top rival of the truth's own
+  formula. Weighted by the gap:
+  - in 59%, the majority of the eight spectral scores (fwd_ll, fwd_explained, fwd_readout, inv_max, xe_max,
+    joint_max, omni_total, omni_ll) prefer the rival;
+  - in 32%, the majority prefer the truth;
+  - in only 11%, the evidence prefers the truth while the popularity prior prefers the rival.
+
+  The biggest cell, pub/C2 (.081 of boardw), is 82% evidence-majority-rival. Its truth beats the top rival on
+  omni_total in 15% of the gap and on fwd_ll in 22%. That is the evidence's limit, not the ranker's: no reweighting
+  or objective moves a truth that every spectral score puts second. It agrees with gen's stage 0 and points at
+  inverse2's line: the encoder.
+- **The one large ranker-side ceiling: the class** (class_oracle.py → class_oracle_x-m1_mk_300.json). In this panel
+  class means novelty. Every C3 truth is in no catalogue, and no C2 truth is outside one (pub/C1 1.5%, e180/C2 0.4%).
+  - 56% of the listed gap goes to generated rivals.
+  - In 58% of the pub/C2 gap, the rival is a generated structure. In a C2 query that structure cannot be the truth.
+  - An oracle that knows the class demotes novel rivals in C1/C2 lists and catalogued rivals in C3 lists. It reads
+    boardw .7186 → .7691 raw (+.050): np/C3 +.153, pub/C3 +.066, pub/C1 +.063, pub/C2 +.045.
+  - The 2026-11-22 records cite a class-oracle ceiling of +.0125. That number is a different oracle (class-aware
+    prior weights), not class knowledge.
+  - Legacy (2026-10-08) measured a query novelty classifier at AUC ~.815, with a +.0078 nest mixture that was not
+    adopted. That was on W1's features, before guided routes and omni.
+
+**Bottleneck call (revised).** Ranking within the list binds (78% of the gap), and most of it (59% raw) is the
+spectral evidence's: features, the encoder and forward, not the learner or the labels. The ranker-side lever that
+is left is a list-level one the trees are not given: whether the truth is in a catalogue, worth up to +.05 raw.
+The next iterations attack that (pre-registered below).
