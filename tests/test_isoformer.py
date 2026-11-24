@@ -268,3 +268,45 @@ def test_loss_gauge_and_prior_cancellation():
     og = offdiag_gauge(r_ideal, u)
     assert og["gauge"].item() == 0.0
     assert og["gauge_spread"].item() == 0.0
+
+
+def test_optimizer_ema_and_grounding():
+    """Exercise full training step APIs (hidden_matrices, NorMuon+AdamW, lr_at, EMA, return_grounding)."""
+    from casmi.forward.train import hidden_matrices
+    from casmi.isoformer.train import TrainConfig
+    from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
+
+    bb, bag = _toy_inputs(B_q=4, K=6, P=8)
+    model = IsoFormer(_tiny_cfg(comparative=True))
+    cfg = TrainConfig(optimizer="normuon", lr=3e-4, muon_lr=3e-3, weight_decay=0.02, muon_wd=0.02, ema_epochs=0.25)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
+    ema = EMA(list(model.parameters()), decay=ema_decay(cfg, 100))
+
+    out = model(bb, bag, return_grounding=True)
+    assert out.peak_grounding is not None and out.peak_grounding.shape == (4, 6, 8)
+    U, K_m, C = 2, 2, 6
+    u = Units(
+        k=torch.tensor([2, 2]),
+        n=torch.tensor([5, 5]),
+        truth=torch.tensor([[0, 1], [2, 3]]),
+        mol=torch.zeros(U, C, dtype=torch.int64),
+        member=torch.ones(U, K_m, dtype=torch.bool),
+        live=torch.tensor([[[True] * 5 + [False]] * 2] * 2),
+        prior_den=torch.ones(U, K_m, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+    loss = isoformer_loss(
+        out.ll_weighted.view(U, K_m, C), out.w_eff.view(U, K_m, C), out.r_iso.view(U, K_m, C), u, gauge_weight=0.05
+    )
+    loss.total.backward()
+    scale = lr_at(5, 100, 10, cfg) / cfg.lr
+    set_lr_scale(opts, scale)
+    for o in opts:
+        o.step()
+        o.zero_grad(set_to_none=True)
+    ema.update()
+    with ema.applied():
+        out2 = model(bb, bag)
+        assert torch.isfinite(out2.score).all()
+

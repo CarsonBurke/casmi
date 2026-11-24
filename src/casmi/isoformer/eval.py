@@ -188,8 +188,9 @@ def score_table(
     seed: int = 0,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, or `data/e2s/omni/w1`)."""
-    require_fp32_matmul()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
     t0 = time.perf_counter()
 
     loaded = oeval.load_table(table_dir)

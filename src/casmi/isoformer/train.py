@@ -202,8 +202,9 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     """Measure exact per-step latency, loader wait, peak VRAM, and peak host RSS on real kmine2 batches."""
     import resource
 
-    require_fp32_matmul()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
     t0 = time.perf_counter()
     splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
     us, shapes, bucket = pack_unit_batches(
@@ -297,10 +298,11 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 
 
 def run_train(cfg: TrainConfig) -> None:
-    require_fp32_matmul()
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
     run_dir = Path(cfg.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / "log.jsonl"
