@@ -1,0 +1,93 @@
+---
+date: 2026-11-23
+line: gen
+arm: zero-stratum-b-c-d
+status: running
+result: (b) scorer-key mismatch closed, 3 of 2,142 issued hits lost (RR -.0006, np 0); (c) the board's tail and P-B excess fits part of z as catalogued truths demoted past rank 25 (s > 0 at about p .05, magnitude weakly identified); (d) no stage fallback in .510, the labelled np-ex end-to-end run is built and its prediction registered, the run is pending
+topics: board-probes, metric-key, kaggle-serving, c3-absent-truth
+parent: 2026-11-23 zero-stratum split; farrival owns (a), formula and adduct mis-assignment
+---
+### 2026-11-23 · Zero stratum (z about .3 of the board): hypotheses (b), (c) and (d) on CPU evidence
+
+The question is which mechanisms put about .3 of the public board's queries at reciprocal rank 0 when dev puts them
+higher, read as board ≈ (1 − z) × dev. Farrival owns (a), formula or adduct mis-assignment. This record covers:
+
+- (b) the scorer's key differs from ours;
+- (c) the truth is absent from every database, or catalogued but ranked past the list;
+- (d) the kernel fails or falls back on hidden-format inputs.
+
+The predictions were registered before any read in `data/tmp/zero_20261123/PREDICTION.md`; the outcomes are
+appended there. All covariates below are descriptive. No weighting was tuned to H1's .370, and H1 is reported beside
+dev, not as the hidden set.
+
+#### (b) Scorer key against `casmi.chem.metric_key`: closed
+
+- The Kaggle notebook keys a SMILES by InChIKey14 of `TautomerEnumerator().Canonicalize(mol)` with stereo left in.
+  Ours strips stereo first, so in principle a hit for dev could be a miss for the scorer.
+- `data/tmp/zero_20261123/scorer_key.py` runs the notebook's logic (RDKit 2026.03.3). It keys the truth through
+  train `normalized_smiles` restricted to the panel truth keys. It wrote `scorer_key.json` and
+  `scorer_key_rows.parquet` in 59 s at 0.79 GB, through cpujob.
+- **Prediction:** a mismatch share among hit rows of .01 on np, with P(> .05) .15. A share of .2 would have made
+  (b) a lead.
+- **Outcome:**
+  - Truth side: the scorer key equals the metric key for all 2,750 truths.
+  - Best-hit rows: 3 of 2,218 queries fail the scorer key (all pub C2), and np 0 of 248.
+  - The red-team re-read the issued25 lists: 3 of 2,142 hits lost (qids 767, 1711, 2295), RR −.0006, and 0 gained.
+- Inside the prediction. This replicates the 2026-11-22 kaggle audit (0 of 1,929). (b) is not a material part of z.
+
+#### (c) Absent or deeply demoted truths: part of z, magnitude weakly identified
+
+- **H1 (CASMI 2022) as a descriptive contrast only** (`data/tmp/never_20261123/h1/h1.py`, `h1.json`):
+  - RR .370 [.305, .432]. Share of RR loss: ranks 2–25 .547, ranks 26–500 .361, stage-1 cut .093.
+  - H1's truths are COCONUT or LOTUS members at .12 (dev .995). Their median log literature is 0 (dev 3.9) and
+    their median CID count is 1. None is in the library (dev .29). They are Orbitrap spectra, 13 per molecule (dev
+    2.2).
+  - Catalogue reweighting of dev toward H1's profile gives RR510 .52 [.39, .67] at ESS 38. That is too wide to
+    use, and descriptive only.
+- **Board fit** (`data/tmp/never_20261123/board/deep_fit.py`, `deep_fit.json`, `deep.json`):
+  - The model is pred = (1 − z) × dev + s × yield, on the tail (.018) and P-B (.012) probes, at z = .27.
+  - s measures how much the board earns from truths that dev ranks deep.
+
+  | weighting | s | 95% profile | chi2 at s = 0 |
+  |---|---|---|---|
+  | board14w | .114 | [.039, .189] | 8.77 |
+  | pool_posterior | .044 | [0, .101] | 3.14 |
+  | uniform | .068 | [.014, .122] | 6.40 |
+
+- **Red-team corrections:**
+  - Exact Monte Carlo on board14w gives 2ΔlnL 5.1 to 6.2, so claim only that s > 0 (p about .05). The interval is
+    about [.01, ≥ .27], and the upper end is not excluded.
+  - The yield's effective n is about 20.
+  - The dev bootstrap is not a CI and is not reported as one.
+  - An H1-like mix gives s .22 [.07, .36].
+  - boardw is rejected; board14w is the only weighting that fits (Z chi2 14.5).
+- **Reading:** the board is consistent with part of z being catalogued but obscure truths that the ranker puts at
+  26–500, which is H1's pattern, rather than truths absent from every database. The data cannot set the size of
+  that part, and the whole of z is not excluded.
+
+#### (d) Pipeline failures or fallbacks: no fallback in .510; the labelled end-to-end run is pending
+
+- The .510 board score matches its offline level, so the kernel did not drop to a stage fallback. That rules out a
+  global failure, not a per-query loss on hidden-format inputs.
+- `big150-writer` scored with the scorer key (`e2e_score.py`, `e2e_why.py`) gives RR .212 with 73% zeros, and the
+  formula is wrong in the zeros. That run is prior mode, popularity only: `plain.csv` scores 0 and the writer path
+  lifts it to .21. It says nothing about ranker-mode accuracy.
+- **Built:** `data/tmp/zero_20261123/npex_set.py` writes `npex_e2e/`, the run's inputs:
+  - test.parquet in the hidden schema: 234 np-ex dev-panel molecules, 1,097 spectra of the ten adducts;
+  - sample_submission.csv;
+  - labels.parquet;
+  - pairing.parquet. Its rr510 is .751: C1 .928 (36), C2 .882 (103), C3 .543 (95).
+- **Registered prediction:** e2e zero where rr510 > 0 on at most 4 of 234 (P .8). A count of 15 or more would put a
+  per-query pipeline loss into z; 40 or more would make (d) a leading cause.
+- Because .510 excludes no library copies of test scans, e2e RR itself is inflated. Only that one-sided count is
+  read.
+- **Pending:** kaggle runs .510 in ranker mode through `scripts/kaggle/local_e2e.sh` to
+  `data/tmp/kaggle_stress/npex-510`, if the lead approves. `e2e_score.py npex-510` then scores it.
+
+#### Probes
+
+- For (a), `queries_protonated` in `scripts/kaggle/population_probes.py` is ready. It splits z by adduct class,
+  where np-ex shows no class penalty.
+- `queries_formula_confident` is an optional second probe. Both are query masks, queued behind D1
+  (`rows_lowlit_np`, which tests (c)'s obscure-truth reading directly) and fsi-fix. They are cleared with the lead,
+  not submitted.
