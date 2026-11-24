@@ -3,6 +3,7 @@
 
     scripts/host/gpulog record            # the casmi-gpulog user service runs this
     scripts/host/gpulog report [--hours 6]
+    scripts/host/gpulog busy JOB...        # one job's busy share of its run, from the host's samples
 
 Why: per-job efficiency (GPU-s against each job's analytic minimum) never counted the card's spare capacity. On
 2026-11-21 the RTX 5090 sat at 60 W while one exclusive benchmark compiled with caches disabled and eleven jobs
@@ -27,7 +28,12 @@ puts the idle time each gate held on the job stalling most in that sample. And `
 its resident], GiB) with `vram_free_gib` (the card's free VRAM as mlqd read it), so that scripts/host/admission_replay.py
 need not model either. And `running_gpu` (running jobs that declare VRAM) with `sm` (job: its processes' mean SM %
 over the window, nvidia-smi pmon every 2 s): the report's per-line lease table (lease-hours, busy share, idle
-lease-hours), which puts the card's idle on the jobs holding it. Stdlib only.
+lease-hours), which puts the card's idle on the jobs holding it.
+
+busy: each job's busy share from those samples alone, so it is the same measurement whatever code the job ran. A
+job's own rss.py summary prints its busy share too, but only if its snapshot's rss.py has it (a468266b) and watches
+mlq's attempt scope (3a057e0a): 24414 (inverse2 devbatch, 2026-11-23) ran a snapshot of a branch without either, and
+printed no busy share and "VRAM peak 0%". gpulog runs from the main tree, so quote this. Stdlib only.
 """
 import argparse
 import json
@@ -241,6 +247,34 @@ def lease_table(rows: list[dict]) -> dict[str, list]:
     return {k: [len(v[0]), v[1], v[2]] for k, v in out.items()}
 
 
+def job_busy(rows: list[dict], job: str) -> tuple[float, float, str]:
+    """(seconds sampled while `job` ran, of them the seconds its kernels ran, its name) over samples with per-job
+    SM % (`sm`); gaps (GAP_S) are left out."""
+    lease = busy = 0.0
+    name = ""
+    for r in rows:
+        if r["dt"] > GAP_S or r.get("sm") is None or int(job) not in r.get("running", []):
+            continue
+        lease += r["dt"]
+        busy += r["dt"] * min(100.0, r["sm"].get(job, 0.0)) / 100
+        name = name or r.get("names", {}).get(job, "")
+    return lease, busy, name
+
+
+def busy(jobs: list[str]) -> int:
+    rows = list(map(json.loads, LOG.open()))
+    found = 0
+    for job in jobs:
+        lease, ran, name = job_busy(rows, job)
+        if not lease:
+            print(f"{job}: no samples with per-job SM while it ran ({LOG})")
+            continue
+        found += 1
+        print(f"{job} {name}: busy {ran / lease:.1%} of {lease:.0f} s sampled while it ran "
+              f"({lease - ran:.0f} s of it idle on the card)")
+    return 0 if found == len(jobs) else 1
+
+
 def report(hours: float) -> int:
     since = time.time() - hours * 3600
     rows = [r for r in map(json.loads, LOG.open()) if r["t"] >= since]
@@ -286,8 +320,10 @@ def main() -> int:
     sub.add_parser("record")
     r = sub.add_parser("report")
     r.add_argument("--hours", type=float, default=6.0)
+    b = sub.add_parser("busy")
+    b.add_argument("jobs", nargs="+", type=lambda s: str(int(s)))
     a = p.parse_args()
-    return record() if a.cmd == "record" else report(a.hours)
+    return record() if a.cmd == "record" else report(a.hours) if a.cmd == "report" else busy(a.jobs)
 
 
 if __name__ == "__main__":

@@ -105,3 +105,14 @@ def test_snapshot_fields_name_the_running_jobs_that_declare_vram():
     snap = {"jobs": [{"id": 1, "state": "running", "name": "a", "resources": {"declared": {"vramBytes": 1 << 30}}},
                      {"id": 2, "state": "running", "name": "b", "resources": {"declared": {"memoryBytes": 1}}}]}
     assert gpulog.snapshot_fields(snap)["running_gpu"] == [1]
+
+
+def test_one_jobs_busy_share_is_its_sm_over_the_samples_it_ran_in_whatever_code_it_ran():
+    rows = [{**_row(10, 300, running=[7, 8]), "sm": {"7": 50.0}, "names": {"7": "casmi-inverse2-devbatch"}},
+            {**_row(10, 300, running=[7]), "sm": {}, "names": {"7": "casmi-inverse2-devbatch"}},  # 0%: "-" in pmon
+            {**_row(10, 300, running=[7]), "names": {}},  # before per-job SM: left out
+            {**_row(9999, 25, running=[7]), "sm": {"7": 100.0}},  # a gap: left out
+            {**_row(10, 300, running=[8]), "sm": {"8": 90.0}}]
+    lease, ran, name = gpulog.job_busy(rows, "7")
+    assert (lease, ran, name) == (20, 5.0, "casmi-inverse2-devbatch")
+    assert gpulog.job_busy(rows, "9")[0] == 0
