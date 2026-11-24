@@ -107,7 +107,9 @@ dev, not as the hidden set.
   - Then set this record's status and result.
 - **If it hits 30 min:** kaggle runs the halves `npex_e2e_h0` and `npex_e2e_h1` into `npex-510-h0` and `-h1`, and
   the two submissions are concatenated before scoring.
-- **Next, the panel rescore:** farrival's lowlit-NP panel runs with DUMP=1, writing
-  `data/tmp/kaggle_stress/lowlit-510-p{1..4}/stage2/*.parquet`. Rescore it on CPU with
-  `data/tmp/anatomy_20261120/s2/arm_{full,noPRIOR}_fold*.txt`, after checking that `stage2_score` reproduces
-  from the shipped folds. Then read full against noPRIOR against cap by depth.
+- **The panel rescore is cancelled.** farrival found its lowlit-NP panel invalid (farrival 3f9d8762):
+  - 100 of its 107 truths are corpus structures by metric_key;
+  - 322 of its 357 spectra are re-deposits of corpus spectra at cosine above .95;
+  - no leak-free local panel exists, so new data is the user's call.
+  - The stage-2 rescore plan (anatomy `arm_full` and `arm_noPRIOR` fold boosters on a DUMP=1 frame) stands for any
+    future held-out panel.
