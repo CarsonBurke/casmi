@@ -622,3 +622,51 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Predictions: the upload is sent in 4,000–6,500 s, p = .8. Kaggle reports ready within 2 h of sending, p = .7;
     its unpacking of 105.8 GB is unmeasured. Once ready, the served manifest is 72,934 bytes and has digest d52f708b,
     p = .9. The 47 archives unpack into their `payload-NNN` and keys directories, as v1's one archive did.
+
+### 2026-11-24 · MountLane reviewed and fixed; B+C+X4's bundle and its local pair · registered before the runs
+
+- **MountLane (9197c73b, with its review's fixes in b4ced71b).** Every read of the input mount takes one lane: the
+  setup (`localize` copies the bundles the stages read to TREE/input), the catalogue mirror, the isomers copy and
+  the qualification. Tests: two readers asking at once hold disjoint spans; an open of the mount outside the lane is
+  a stray; the bootstrap's run reads the mount on the lane only and hands its stages local paths.
+  - A review sub-agent found:
+    - `find(ISOMERS)` globbed the mount beside the mirror. A glob raises no audit "open" event, so the test could
+      not see it. It now runs in `_setup`, on the lane.
+    - The qualification's hold could wait on a stalled mirror until the 9 h limit. It now waits at most 900 s, and
+      a rerun takes no hold at all.
+    - `localize` copied the competition's unread 3 GB train.parquet. It now copies test and sample only.
+    - The inverse-only token probe read the mounted catalogue behind the lane. It now holds the lane.
+    - `unlocalized` logs a stage handed a mount path. It does not refuse one, and the commit message overstated
+      that.
+  - Not changed: localize's cost. On Kaggle it reads about 10 GB, 1–3 min at the probe's 200 MB/s for one stream,
+    and every later read of those files is local.
+- **derive_bundle copied stray files (014e85f6).** fast-safe's staged directory holds 46 .pyc and 3 numba cache
+  files, written by an import of its tree after publication. derive_bundle copied the directory whole, so
+  fast-safe-fix's release lists them; it was uploaded and its trio ran so.
+  - They are harmless: bytecode whose source mtime differs is recompiled, and numba's index is keyed by the source
+    path.
+  - derive_bundle now drops every file the source's release does not list, and refuses a listed one whose bytes
+    changed.
+- **B+C+X4's bundle:**
+  - The overlay is `casmi-overlay-s2o-nbl-mk-em1-fsifix-cat`. It is derived from fast-safe (clean) with v7-fix's
+    three files, pinned to catalogue d52f708b. Apart from its header, its release equals fast-safe-fix's less the
+    49 stray files.
+  - The writer is `casmi-writer-c2-slotfill-safe-nr-fix` (the fixed spectra.py above).
+  - The rest: `casmi-torch-site` and `casmi-isomers-morgan2`, plus `casmi-inverse-catalogue-v1` (the local sealed
+    directory; Kaggle unpacks the 47 archives into the same layout).
+  - Kernel b4ced71b, snapshot `data/tmp/kaggle_makefast3/kernels/casmi_w1_writer-b4ced71b.py` (7a1f739d).
+- **Local pair, on the 2026-11-21 e2e cut, DUMP=1** (X4's check as registered above):
+  - **Run 1** (bcx-base) harvests. Predictions:
+    - It passes with rank parity `bit_equal`, p = .9. The catalogue's records are gated byte-equal to the frozen
+      featurisers.
+    - The mirror is LOADED before stage 1's inverse, p = .9, and no stage logs a mount stray, p = .9.
+    - Inverse `read_seconds.graphs` falls from 95.6 s (fsifix-ood) to under 40 s, p = .6. It is uncertain because
+      the drawn-graph share the catalogue covers on this cut is unmeasured.
+    - Top 1 is 16/16 against fsifix-base, with identical answers inside the A/A (6–13/16).
+    - Wall 480–800 s; anon peak 7.5–9.5 GiB.
+  - **Run 2** (bcx-warm): the harvest staged by `build_assets.py --compile-cache` and attached, cold otherwise.
+    Predictions as registered for X4: LOADED p = .95; compile seconds down 60–85%; rank parity against run 1
+    within the A/A, p = .9.
+  - Then the risky and ood-cases cuts on the same bundle. Each passes with no fallback, p = .9.
+- **The Kaggle push** waits on the catalogue upload (job 24267) and these runs. The local harvest cannot serve a T4
+  (the keys include the GPU), so Kaggle's first commit run harvests and the push after it attaches the harvest.
