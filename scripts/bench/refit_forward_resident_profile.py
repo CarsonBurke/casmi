@@ -134,7 +134,7 @@ def prepare(fit_dir: Path, output: Path, window_census: Path | None, replay_step
         epoch_batches = len(schedule)
         spectra_per_batch = sum(len(ids) for members in schedule for _, ids in members) / epoch_batches
         fit_id = receipt.file_digest(fit_dir / "manifest.json")
-        chosen = {("fit", 0, 0), ("fit", 0, 31),
+        chosen = {("fit", 0, 0), ("fit", 0, min(31, epoch_batches - 1)),
                   ("selection", 0, 0), ("selection", 0, len(val_sampler.batches()) - 1)}
         bounds = {}
         rows = []
@@ -276,25 +276,29 @@ def profile(a) -> None:
         cfg = native.TrainConfig()
         apply_overrides(cfg, manifest["recipe"])
         cfg.model.n_adducts = manifest["n_adducts"]
-        initial = torch.load(a.initial, weights_only=False, mmap=True, map_location="cpu")
-        if initial["step"] != 0 and initial.get("status") != "paused":
-            raise ValueError("the timed update needs a preserved paused checkpoint")
         fit = PreparedFit.open(a.fit)
-        old_binding, new_binding = (dict(value) for value in (initial["split_binding"], fit.binding))
-        for binding in (old_binding, new_binding):
-            binding.pop("trainer_source")
-            for name in [name for name in binding if name.startswith("resident_")]:
-                del binding[name]
-        if old_binding != new_binding or initial["shape"] != manifest["shape"]:
-            raise ValueError("initial checkpoint is from a different native input recipe")
+        torch.manual_seed(cfg.seed)
         model = native.build_model(cfg).to(device)
-        model.load_state_dict(initial["model"])
         optim = native.make_optimizers(model, list(native.hidden_matrices(model)), cfg)
-        for opt, state in zip(optim, initial["opt"], strict=True):
-            opt.load_state_dict(state)
-        native.device_lrs(optim)
         ema = native.EMA(list(model.parameters()), native.ema_decay(cfg, manifest["epoch_batches"]))
-        ema.load_state_dict(initial["ema"])
+        initial_binding = {"fresh_seed": cfg.seed}
+        if a.initial is not None:
+            initial = torch.load(a.initial, weights_only=False, mmap=True, map_location="cpu")
+            if initial["step"] != 0 and initial.get("status") != "paused":
+                raise ValueError("the timed update needs a preserved paused checkpoint")
+            old_binding, new_binding = (dict(value) for value in (initial["split_binding"], fit.binding))
+            for binding in (old_binding, new_binding):
+                binding.pop("trainer_source")
+                for name in [name for name in binding if name.startswith("resident_")]:
+                    del binding[name]
+            if old_binding != new_binding or initial["shape"] != manifest["shape"]:
+                raise ValueError("initial checkpoint is from a different native input recipe")
+            model.load_state_dict(initial["model"])
+            for opt, state in zip(optim, initial["opt"], strict=True):
+                opt.load_state_dict(state)
+            native.device_lrs(optim)
+            ema.load_state_dict(initial["ema"])
+            initial_binding = receipt.file_digest(a.initial)
         fwd = native.compile_static(model, cfg.compile_mode)
         static = StaticBatch(shape, device)
         step = TrainStep(model, fwd, optim, ema, static, manifest["spectra_per_batch"])
@@ -325,7 +329,7 @@ def profile(a) -> None:
                       update_ms=statistics.median(x[1] for x in timings),
                       full_step_ms=1000 * statistics.median(x[2] for x in timings),
                       gpu_peak_allocated=torch.cuda.max_memory_allocated(), gpu_peak_reserved=torch.cuda.max_memory_reserved(),
-                      gpu_total=torch.cuda.get_device_properties(device).total_memory, initial=receipt.file_digest(a.initial))
+                      gpu_total=torch.cuda.get_device_properties(device).total_memory, initial=initial_binding)
     receipt.write(a.output, result | {"scope": scope.report(), "io": _io(scope)})
 
 
@@ -347,8 +351,8 @@ def main() -> None:
             parser.error("census requires --resident and --output")
         census(a)
     else:
-        if any(getattr(a, name) is None for name in ("reference", "resident", "initial", "output")):
-            parser.error("profile requires --reference, --resident, --initial and --output")
+        if any(getattr(a, name) is None for name in ("reference", "resident", "output")):
+            parser.error("profile requires --reference, --resident and --output")
         profile(a)
 
 
