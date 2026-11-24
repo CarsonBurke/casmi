@@ -4,6 +4,10 @@ line: omni-scale
 arm: w1-support-ranker-features
 status: completed
 result: "e-m1:mk-sup (fwd-v2's matched, H, eta as features) vs served ref+2q @300: board -.0005 [-.0099, +.0069], np/C3 +.018 [-.013, +.052]; fails the qf rule, fwd retrain next"
+topics: ranker-gbdt, forward-model, spectrum-density
+parent: 2026-11-23_omni-scale_w1-rank-losses-predicted-support.md
+code: data/tmp/omniscale_20261121/w1support (support.py, read.py, ranker_jobs.sh); ranker lab .worktrees/ranker 3e427859
+runs: mlq 24146 (export), 24177 (variant), 24178 (fit), 24182 (read)
 ---
 
 ## 2026-11-23: w1-support-ranker-features (omni-scale)

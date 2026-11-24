@@ -4,7 +4,7 @@ line: omni-scale
 arm: w1-rank-losses-predicted-support
 status: completed
 result: on W1's 52 rank losses fwd-v2's rival has the thinner predicted support (lower effective peak count 65% [52, 77], less predicted mass off the observed peaks 73% [60, 83], against 45% and 41% in 2,164 population pairs), and wins where both explain a peak (A+D carries the margin in 80%; the rival-only class C in 22%), so the matched-term (truth misprediction) alternative is rejected; lower support favours the rival 15.8 points [5.7, 26] more in sparse than dense queries (difference in differences); the margin's location (A+D) does not separate losses from the population (−.005 [−.13, +.11], prediction 8 fails), the rival's density concentration at co-explained peaks does (88% against 40%); renormalising the likelihood to the observed support (probe 3) repairs 15% of losses but costs more population pairs at every lam, so the next lever is fwd's training data (sparse/single-scan augmentation)
-topics: omni, forward-model, likelihood, w1, diagnostics
+topics: omni, forward-model, likelihood-q, spectrum-density
 parent: 2026-11-21_omni-scale_m1-diagnosis-rival-composition-np-likeness-and.md
 code: none (scratch scripts over main's casmi.forward.predict host_inputs, compile_static, GraphedForward)
 runs: mlq 23785 (stage 2 export, GPU), 23788 / 23798 (reads, CPU); 23723 and 23767 cancelled (cost, below)
