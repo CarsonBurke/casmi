@@ -132,20 +132,25 @@ def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -
 
 
 def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
-                 workers: int, max_bytes: int, min_free: int = MIN_FREE) -> dict:
+                 workers: int, max_bytes: int, min_free: int = MIN_FREE, *, shuffle_seed: int | None = None,
+                 lease: tuple[int, int] | None = None) -> dict:
+    """Pack the collated blocks to disk for a GPU lease to read: all of them, or (`lease`) the k-th slice of the
+    `shuffle_seed` order alone, so the CPU collation runs in a CPU job ahead of the lease that scores it."""
     out.mkdir()
     (out / "blocks").mkdir()
     queries = donors.acquisitions(spectra)
     cands = donors.candidates.select(*DRAWINGS)
     qids = predict.validate_inputs(cands, queries, spectra)
     host = predict._host_binding(cands, qids, queries, spectra)
-    plan, loader = predict.host_inputs(out, cands, qids, queries, spectra, cfg, records, workers)
+    plan, loader = predict.host_inputs(out, cands, qids, queries, spectra, cfg, records, workers,
+                                       shuffle_seed=shuffle_seed, lease=lease)
     np.savez(out / "plan.npz", offsets=plan.offsets, acquisitions=plan.acquisitions, supported=plan.supported)
     block_bytes = 0 if plan.shape is None else plan.shape.layout()[1]
     # the pack is scratch on a shared disk: it may take the cap, and never what would leave under `min_free` free
     free = shutil.disk_usage(out).free
     limit = min(max_bytes, free - min_free)
-    lower_bound = 0 if plan.shape is None else block_bytes * len(loader.dataset.parts)
+    packed = plan.parts if lease is None else len(predict.lease_parts(plan.parts, lease))
+    lower_bound = 0 if plan.shape is None else block_bytes * packed
     if lower_bound > limit:
         raise ValueError(f"forward pack needs at least {lower_bound:,} bytes; scratch cap is {limit:,} (the budget "
                          f"{max_bytes:,}, or {free:,} free less {min_free:,} kept free)")
@@ -162,9 +167,10 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
         if stored > limit:
             raise ValueError(f"forward pack exceeded the {limit:,}-byte scratch budget")
         covered += batch["n_spectra"]
-    if covered != int(plan.acquisitions.sum()):
-        raise ValueError("forward packing lost candidate acquisitions")
-    meta = {"format": 1, "host": host, "shape": asdict(plan.shape) if plan.shape else None,
+    if len(blocks) != (packed if plan.shape is not None else 0) or lease is None and covered != int(plan.acquisitions.sum()):
+        raise ValueError("forward packing lost candidate acquisitions")  # a slice's are checked when all are scored
+    meta = {"format": 1, "host": host, "shape": asdict(plan.shape) if plan.shape else None, "parts": plan.parts,
+            "lease": None if lease is None else list(lease), "shuffle_seed": shuffle_seed,
             "recipe": predict.host_recipe(cfg), "spectrum_rows": len(spectra), "blocks": blocks,
             "query_acquisitions": plan.query_acquisitions,
             "outputs": {n: receipt.file_digest(out / n) for n in (*predict.HOST_TABLES, "plan.npz")}}
@@ -238,6 +244,32 @@ def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, st
             "native": packed, "guarded_fit": fit.binding["guarded_forward"]}
 
 
+def pack(data: Path, donors: Donors, warm_dir: Path, prepared: Path, out: Path, workers: int,
+         lease: tuple[int, int], max_bytes: int, min_free: int) -> dict:
+    """Lease k's slice of the streamed plan, collated by `workers` loader workers and packed to `out/native`."""
+    preparation = require_warm(donors, warm_dir)
+    native = preparation["native"]
+    if native["mode"] != "stream":
+        raise ValueError("slices are packed from the streamed plan")
+    cache = mol_cache(data / "cache")
+    if cache.root.name != preparation["cache_recipe"] or cache.generation() != preparation["cache_generation"]:
+        raise ValueError("the molecule cache changed since the warm stage bound its rows")
+    rows = np.load(require_file(warm_dir / "mol-rows.npy", preparation["outputs"]["mol-rows.npy"]))
+    fit = refit.PreparedFit.open(prepared)
+    if fit.binding["guarded_forward"] != preparation["guarded_fit"]:
+        raise ValueError("the forward plan was bound to a different guarded fit")
+    cfg = TrainConfig()
+    apply_overrides(cfg, fit.manifest["recipe"])
+    spectra = SpectrumStore(data / "corpus/spectra_store")
+    started = time.monotonic()
+    staged = stage_native(donors, spectra, cfg, (MolStore(cache), rows), out / "native", workers, max_bytes, min_free,
+                          shuffle_seed=native["shuffle_seed"], lease=lease)
+    header = json.loads((out / "native/manifest.json").read_text())
+    if header["parts"] != native["blocks"] or header["recipe"] != native["recipe"]:
+        raise ValueError("the packed slice differs from the warm stage's plan")
+    return staged | {"lease": list(lease), "seconds": time.monotonic() - started, "workers": workers}
+
+
 def require_warm(donors: Donors, warm_dir: Path) -> dict:
     preparation = read_manifest(warm_dir / "manifest.json")
     if any(preparation[k] != v for k, v in donors.binding.items()):
@@ -246,7 +278,7 @@ def require_warm(donors: Donors, warm_dir: Path) -> dict:
 
 
 def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run: Path, out: Path, workers: int,
-          loader_workers: int | None, lease: tuple[int, int] | None) -> dict | None:
+          loader_workers: int | None, lease: tuple[int, int] | None, packed: bool = False) -> dict | None:
     """The native peak export: streamed from the live collation (by default, in `lease` slices) or read from the
     warm stage's staged pack. A lease short of the last returns None: the export is not complete until the last."""
     preparation = require_warm(donors, warm_dir)
@@ -266,6 +298,17 @@ def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run:
         if done:
             cands = donors.candidates.select(*KEYS, "smiles")
             host = predict._host_binding(cands, predict.validate_inputs(cands, queries, spectra), queries, spectra)
+        elif packed:
+            if lease is None or loader_workers is not None:
+                raise ValueError("a packed slice is read by its own lease, without loader workers")
+            slice_dir = warm_dir.parent / f"forward-pack-{lease[0]}"
+            signed = read_manifest(slice_dir / "manifest.json")
+            if signed["lease"] != list(lease) or any(signed[k] != v for k, v in donors.binding.items()):
+                raise ValueError("the packed slice belongs to another lease or shortlist")
+            stage = require_file(slice_dir / "native/manifest.json", signed["staged"]).parent
+            run = partial(predict.forward_scores_with_peaks, ckpt, donors.candidates, queries, None, workers,
+                          peaks=path, staged=stage, shuffle_seed=native["shuffle_seed"], lease=lease,
+                          expected={"parts": native["blocks"], "recipe": native["recipe"]})
         else:
             run = partial(predict.forward_scores_with_peaks, ckpt, donors.candidates, queries, spectra, workers,
                           peaks=path, records=(MolStore(cache), rows), shuffle_seed=native["shuffle_seed"],
@@ -358,7 +401,7 @@ def lease_of(text: str) -> tuple[int, int]:
 def main() -> None:
     exit_on_sigterm()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("warm", "peaks", "readout"))
+    parser.add_argument("phase", choices=("warm", "pack", "peaks", "readout"))
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--prepared", type=Path)
@@ -371,20 +414,27 @@ def main() -> None:
                         help="warm --stage: disk the pack must leave free")
     parser.add_argument("--loader-workers", type=int, help="streamed peaks (and warm's probe of them): the live "
                         "collation's workers")
-    parser.add_argument("--lease", type=lease_of, help="streamed peaks: export slice K of N (K/N, from 0)")
+    parser.add_argument("--lease", type=lease_of, help="streamed peaks (or its pack): export slice K of N (K/N, from 0)")
+    parser.add_argument("--packed", action="store_true", help="peaks: read the slice `pack` collated ahead")
     args = parser.parse_args()
     if not 1 <= args.workers <= 8 or args.max_pack_gib < 1:
         parser.error("expected 1–8 workers and a positive pack budget")
     if args.loader_workers is not None and not 0 <= args.loader_workers <= 8:
         parser.error("expected 0–8 loader workers")
-    if (args.phase in ("warm", "peaks") and args.prepared is None
+    if (args.phase in ("warm", "pack", "peaks") and args.prepared is None
             or args.phase == "peaks" and args.model_run is None):
         parser.error("warm and peaks require --prepared; peaks also requires --model-run")
     work, data = args.work.resolve(), args.data.resolve()
-    folder = {"warm": "forward-warm", "peaks": "forward-peaks", "readout": "forward-scores"}[args.phase]
+    if args.phase == "pack" and args.lease is None:
+        parser.error("pack requires --lease")
+    folder = {"warm": "forward-warm", "peaks": "forward-peaks", "readout": "forward-scores",
+              "pack": f"forward-pack-{args.lease[0] if args.lease else 0}"}[args.phase]
     out = work / folder
     with locked(work / f".{folder}.lock"):
         persistent = args.phase == "peaks"
+        if args.phase == "pack" and (out / "manifest.json").exists():
+            print(out / "manifest.json")  # packed already, by a job a stopped driver left running: the driver checks it
+            return
         if (out / "manifest.json").exists() or (out.exists() and not persistent):
             raise FileExistsError(out)
         if persistent:
@@ -397,9 +447,13 @@ def main() -> None:
                 if args.phase == "warm":
                     report = warm(data, donors, args.prepared.resolve(), stage, args.workers, args.stage,
                                   args.max_pack_gib << 30, args.min_free_gb * 10**9, args.loader_workers)
+                elif args.phase == "pack":
+                    report = pack(data, donors, work / "forward-warm", args.prepared.resolve(), stage, args.workers,
+                                  args.lease, args.max_pack_gib << 30, args.min_free_gb * 10**9)
                 elif args.phase == "peaks":
                     report = peaks(data, donors, work / "forward-warm", args.prepared.resolve(),
-                                   args.model_run.resolve(), stage, args.workers, args.loader_workers, args.lease)
+                                   args.model_run.resolve(), stage, args.workers, args.loader_workers, args.lease,
+                                   args.packed)
                     if report is None:
                         print(f"lease {args.lease[0]} of {args.lease[1]} exported; the export completes on the last")
                         return

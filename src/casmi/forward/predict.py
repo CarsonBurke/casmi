@@ -392,7 +392,7 @@ def _staged_inputs(root, path, header, n_candidates, cfg):
     with np.load(root / "plan.npz", allow_pickle=False) as stored:
         shape = shape_from(header["shape"]) if header["shape"] else None
         plan = PeakPlan(shape, stored["offsets"], stored["acquisitions"], stored["supported"],
-                        header["query_acquisitions"])
+                        header["query_acquisitions"], header.get("parts", len(header["blocks"])))
     if (len(plan.supported) != n_candidates or len(plan.acquisitions) != n_candidates
             or len(plan.offsets) != n_candidates + 1 or bool(header["blocks"]) != (shape is not None)):
         raise ValueError("staged forward layout has inconsistent physical row counts")
@@ -507,9 +507,10 @@ def forward_scores_with_peaks(
     `records` can provide a pre-bound molecule store. `staged` instead consumes prepared native batches
     and layouts without opening the source spectrum or molecule stores.
 
-    Live collation only: `shuffle_seed` packs units in a seeded order (`host_inputs`); `loader_workers` overrides
-    the loader's default of min(workers, 2); `lease` (k, n) splits the export over n calls, each scoring the k-th
-    slice of the parts. Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
+    `shuffle_seed` packs units in a seeded order (`host_inputs`; for `staged`, the order the slice was packed in);
+    `loader_workers` (live collation only) overrides the loader's default of min(workers, 2); `lease` (k, n) splits
+    the export over n calls, each scoring the k-th slice of the parts, collated live or read from a staged pack of
+    that slice alone (`stage_slice`). Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
     bindings, protocol and part count, leases in order), and only lease n - 1 validates and publishes; the others
     return None. Every lease marks itself running in `started.json` before anything else, so one that died part way
     is never mistaken for finished: only a retry of that same lease resumes it, clearing what it had written (each
@@ -520,9 +521,8 @@ def forward_scores_with_peaks(
     ckpt, peaks = Path(ckpt), Path(peaks)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
         raise ValueError("workers must be a nonnegative integer")
-    if staged is not None and (shuffle_seed is not None or loader_workers is not None or lease is not None
-                               or expected is not None):
-        raise ValueError("shuffled packing, loader workers and leases apply to live collation only")
+    if staged is not None and loader_workers is not None:
+        raise ValueError("loader workers apply to live collation only")
     if lease is not None:
         lease_parts(0, lease)  # validates (k, n)
     cands = cands.select(*KEYS, "smiles")
@@ -536,6 +536,8 @@ def forward_scores_with_peaks(
             raise ValueError("staged forward input already binds its molecule records")
         header = _staged_header(staged, cands, query_spectra)
         host = header["host"]
+        if header.get("lease") != (None if lease is None else list(lease)) or header.get("shuffle_seed") != shuffle_seed:
+            raise ValueError("the staged pack holds another slice or packing order than this lease")
     if not torch.cuda.is_available():
         raise RuntimeError("peak export requires a queued CUDA job; no CPU model fallback")
     precision = amp_dtype()
@@ -596,16 +598,17 @@ def forward_scores_with_peaks(
         loader_workers = min(workers, 2) if loader_workers is None else loader_workers
         plan, loader = host_inputs(partial, cands, qids, query_spectra, spectra, cfg, records, loader_workers,
                                    shuffle_seed=shuffle_seed, lease=lease)
-        if started_record.get("parts", plan.parts) != plan.parts:
-            raise ValueError("the resumed export packs a different number of parts")
-        if expected is not None and (expected["parts"] != plan.parts or expected["recipe"] != host_recipe(cfg)):
-            raise ValueError("the live packing differs from the caller's plan")
-        if lease is not None and "parts" not in started_record:
-            started_record |= {"parts": plan.parts}
-            _write_durably(partial / "started.json", started_record)
     else:
         loader_workers = 0
         plan, loader = _staged_inputs(staged, partial, header, len(cands), cfg)
+    if expected is not None and (expected["parts"] != plan.parts or expected["recipe"] != host_recipe(cfg)):
+        raise ValueError("the packing differs from the caller's plan")
+    if lease is not None:
+        if started_record.get("parts", plan.parts) != plan.parts:
+            raise ValueError("the resumed export packs a different number of parts")
+        if "parts" not in started_record:
+            started_record |= {"parts": plan.parts}
+            _write_durably(partial / "started.json", started_record)
     shape, offsets, acquisitions, supported = plan.shape, plan.offsets, plan.acquisitions, plan.supported
     aoff = np.r_[0, acquisitions.cumsum()]
     # the arrays exist once a lease got as far as scoring (a retry of lease 0 may find none)

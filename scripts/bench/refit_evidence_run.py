@@ -20,7 +20,7 @@ from scripts.bench.incumbent_drive import lease_receipt
 ROOT = Path(__file__).resolve().parents[2]
 REFIT_PRIORITY = 2
 LIVE = {"queued", "held", "running"}
-GPUSCOPE = ROOT.parents[1] / "scripts/host/gpuscope"
+GPUSCOPE = ROOT / "scripts/host/gpuscope"
 # Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
 INVERSE_READ = {"memory_max": "2800M", "vram": 10}
 # Forward peaks, readout and stage-2 shortlist scoring have no GPU measurement yet: the old 4 GiB scope cap and a VRAM
@@ -49,16 +49,17 @@ def in_job_scope() -> bool:
 
 
 def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
-           source: Path = ROOT / "src", polars_threads: int = 2) -> list[str]:
+           source: Path = ROOT / "src", polars_threads: int = 2, job_scope: bool | None = None) -> list[str]:
     """A bounded command for one stage. A GPU stage declares its measured host memory and VRAM to gpuscope, which
     admits it beside other mlq jobs and runs it in its own capped scope. A CPU stage gets an idle-weight scope of its
-    own, or, inside a cpujob, runs in the job's scope."""
+    own, or, inside a cpujob, runs in the job's scope. `job_scope` says the command will run in a job's scope (a
+    cpujob this process submits) whatever this process's own."""
     target = 10 if gpu else 19
     if gpu:
         if memory_max is None or vram is None:
             raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
         scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
-    elif in_job_scope():
+    elif job_scope or job_scope is None and in_job_scope():
         scope = []  # the job's own scope caps and measures the stage; its declaration covers the largest stage
     else:
         scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
