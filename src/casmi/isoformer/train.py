@@ -80,6 +80,63 @@ class TrainConfig:
     hits: int = 16
     schedule: str = "cosine"
     stop_after_sec: float = 0.0
+    plan_cache: str = ""
+
+
+def _load_or_pack_plan(splits, cfg: TrainConfig):
+    """Load pre-packed train/val UnitStreams + bucket shapes from `cfg.plan_cache` if present, else pack & save.
+
+    Guarantees 100% identical batches/epochs across Arm 1A and Arm 1B and eliminates ~30s of CPU packing inside GPU leases.
+    """
+    cache_path = Path(cfg.plan_cache) if cfg.plan_cache else None
+    if cache_path is not None and cache_path.exists():
+        ck = torch.load(cache_path, map_location="cpu", weights_only=False)
+        if (
+            ck.get("epochs") == cfg.epochs
+            and ck.get("max_units") == cfg.max_units
+            and ck.get("rank_pairs") == cfg.rank_pairs
+            and ck.get("seed") == cfg.seed
+        ):
+            print(f"Loaded cached unit plan from {cache_path}", flush=True)
+            return ck["val_pack"], ck["train_epochs"]
+
+    val_pack = pack_unit_batches(
+        splits.g_val,
+        splits.lists_val,
+        splits.ct,
+        epoch=0,
+        seed=cfg.seed + 1000,
+        max_units=cfg.max_units,
+        rank_pairs=cfg.rank_pairs,
+        delete_share=0.0,
+    )
+    train_epochs = [
+        pack_unit_batches(
+            splits.g_train,
+            splits.lists_train,
+            splits.ct,
+            epoch=ep,
+            seed=cfg.seed,
+            max_units=cfg.max_units,
+            rank_pairs=cfg.rank_pairs,
+        )
+        for ep in range(cfg.epochs)
+    ]
+    if cache_path is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        save_atomic(
+            cache_path,
+            {
+                "epochs": cfg.epochs,
+                "max_units": cfg.max_units,
+                "rank_pairs": cfg.rank_pairs,
+                "seed": cfg.seed,
+                "val_pack": val_pack,
+                "train_epochs": train_epochs,
+            },
+        )
+        print(f"Saved cached unit plan to {cache_path}", flush=True)
+    return val_pack, train_epochs
 
 
 class UnitBatchDataset(Dataset):
@@ -316,30 +373,7 @@ def run_train(cfg: TrainConfig) -> None:
 
     t_start_wall = time.monotonic()
     splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
-    # Build validation epoch once (fixed across all eval checks)
-    val_us, val_shapes, val_bucket = pack_unit_batches(
-        splits.g_val,
-        splits.lists_val,
-        splits.ct,
-        epoch=0,
-        seed=cfg.seed + 1000,
-        max_units=cfg.max_units,
-        rank_pairs=cfg.rank_pairs,
-        delete_share=0.0,  # clean eval on val groups
-    )
-    # Pack training epochs upfront so total steps & schedule are exact
-    train_epochs = [
-        pack_unit_batches(
-            splits.g_train,
-            splits.lists_train,
-            splits.ct,
-            epoch=ep,
-            seed=cfg.seed,
-            max_units=cfg.max_units,
-            rank_pairs=cfg.rank_pairs,
-        )
-        for ep in range(cfg.epochs)
-    ]
+    (val_us, val_shapes, val_bucket), train_epochs = _load_or_pack_plan(splits, cfg)
     total_micro = sum(len(us.ends) for us, _, _ in train_epochs)
     total_steps = max(1, total_micro // cfg.grad_accum)
     steps_per_epoch = max(1, (len(train_epochs[0][0].ends)) // cfg.grad_accum)
@@ -536,6 +570,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--workers", type=int, default=4)
         sp.add_argument("--seed", type=int, default=0)
         sp.add_argument("--stop-after-sec", type=float, default=0.0)
+        sp.add_argument("--plan-cache", default="")
         if name == "profile":
             sp.add_argument("--steps", type=int, default=20)
     args = p.parse_args(argv)
@@ -564,6 +599,7 @@ def main(argv: list[str] | None = None) -> None:
         workers=args.workers,
         seed=args.seed,
         stop_after_sec=args.stop_after_sec,
+        plan_cache=args.plan_cache,
     )
     if args.cmd == "profile":
         run_profile(cfg, steps=args.steps)
