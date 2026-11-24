@@ -160,7 +160,9 @@ The writer red team (aa1a8705f06e9c8ce) reports the fixes.
 | — | nopop-safe | .502 |
 | 58840975 | fsi-fix; the commit run took 4.27 T4-h because stage-1 library features read 3.3 GB from /kaggle/input under parallel readers | pending (pred .518 [.508,.527]) |
 
-- The GPU quota is 30 h a week.
+- The GPU quota is 30 h a week. Commit runs are what use it up; scoring reruns very likely don't count. Release pushes
+  therefore commit on 16 visible molecules (`derive_bundle.py --commit-queries`, writer
+  `casmi-writer-c2-slotfill-safe-cq16`), at about 0.5 T4-h, against 3.6 for a full commit.
 - A full push costs about 3.6 T4-h, and a probe about 0.6.
 - Private dataset storage counts unpacked size. Three superseded sets were deleted, freeing 32.6 GB, and the
   catalogue was re-sent (24630).
