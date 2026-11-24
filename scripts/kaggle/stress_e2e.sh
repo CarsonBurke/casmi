@@ -11,7 +11,8 @@
 #
 # usage: stress_e2e.sh SCRATCH SETS -- OVERLAY [DATASET ...]
 #   SETS: comma-separated stress sets and faults, e.g. `ood,big` or `fault:stage2,fault:kill-writer`.
-#   Run inside an mlq job (local_e2e.sh admits itself through gpuscope). env: MEM (default 29G, the T4 host's),
+#   Run from a plain shell: local_e2e.sh queues each run as its own GPU job (inside an mlq job, every run is in that
+#   job's lease instead). env: MEM (default 29G, the T4 host's),
 #   VRAM (default 14).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
