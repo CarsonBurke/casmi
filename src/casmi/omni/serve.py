@@ -99,6 +99,7 @@ class Pool:
     store says (`kpack.source_of`), else None."""
 
     SAMPLE = 64  # records compared byte for byte with the cache's on each call (`rows`)
+    GRAPH_CHUNK = 1 << 14  # records whose graphs `rows` reads ahead and compares at once
 
     def __init__(self, path: Path):
         from casmi.e2s.kpack import PackedStore, rows_id, source_of
@@ -156,15 +157,19 @@ class Pool:
             # Another cache row may hold the same record (an enantiomer's graph arrays are its mirror's): its
             # graphs decide it, as for a pool that names no rows.
             how = "source rows" + (f", {len(check)} by graphs" if len(check) else "")
-        if len(check):
-            got = rows[check]
-            order = np.argsort(got, kind="stable")  # the cache's graph columns asked for ahead, in row order
+        # In cache row order, a chunk at a time: each chunk's graph columns asked for ahead, then compared, so what
+        # was read is compared before a tight cap's reclaim takes it back.
+        check = check[np.argsort(rows[check], kind="stable")]
+        bad = 0
+        for c0 in range(0, len(check), Pool.GRAPH_CHUNK):
+            k = check[c0 : c0 + Pool.GRAPH_CHUNK]
             for column, off in ((mols.atom_feat, mols.atom_off), (mols.bonds, mols.bond_off),
                                 (mols.bond_feat, mols.bond_off)):
                 random_access(column)
-                read_ahead(column, off[got[order]], off[got[order] + 1])
-            if (bad := int((~same_graphs(mols, got, self.store, at[check])).sum())):
-                raise ValueError(f"{bad} of the call's {len(rows)} records are other molecules than the pool's")
+                read_ahead(column, off[rows[k]], off[rows[k] + 1])
+            bad += int((~same_graphs(mols, rows[k], self.store, at[k])).sum())
+        if bad:
+            raise ValueError(f"{bad} of the call's {len(rows)} records are other molecules than the pool's")
         if not np.array_equal(np.asarray(self.store.status)[at], np.asarray(mols.status)[rows]):
             raise ValueError("the pool's records' status is not the cache's")
         s = np.unique(np.linspace(0, len(rows) - 1, min(Pool.SAMPLE, len(rows))).astype(np.int64))

@@ -119,3 +119,48 @@ np500 copy got its generation key by hand, since its graphs were checked in 2438
 worktree lacked its data/runs links, so the snapshot found no cache (92 MB, nothing run). It was resubmitted as
 24427 on 5e7e4ec9, the final code. The floor without source rows is the graph check, about 4-5 s a 200k-row call, against about 0 with
 them.
+
+## 2026-11-23: call 0 measured (mlq 24463; 24427 crashed after its pool0 leg on a bench JSON bug, 47a9bd24)
+
+One held server, 2 workers, fp16, 4-query warm-up first. The pools and call 0's cache pages were evicted first.
+Seconds:
+
+| leg | records (check) | table | count | read (loader wait) | graphs | total |
+|---|---|---|---|---|---|---|
+| window (cold) | window | 41.65 | 6.01 | 8.67 (0.00) | 3.15 | 61.6 |
+| pool0: copy | pool (source rows) | 1.26 | 5.73 | 9.04 (0.02) | 0.56 | 18.5 |
+| pool1: np500 | pool (graphs) | 47.81 | 7.47 | 13.48 (0.00) | 0.12 | 70.7 |
+| window again | window | 47.53 | 5.89 | 8.68 (0.00) | 0.16 | 63.6 |
+
+The aborted 24427 ran the same window leg first: table 56.92 s, total 87.4 s.
+
+Channels, max |diff| (null mismatches 0 in every pair):
+
+| pair | score | ll | r_cell | spec_* |
+|---|---|---|---|---|
+| window / pool0 | 5.02e-4 | 4.58e-5 | 5.02e-4 | <= 1.9e-6 |
+| window / pool1 | 5.02e-4 | 3.81e-5 | 5.02e-4 | <= 1.9e-6 |
+| window / window again | 5.02e-4 | 3.88e-5 | 5.02e-4 | <= 1.9e-6 |
+
+Peak anon 5.40 GiB of the 7 GiB cap, VRAM 10.9 GiB (nvidia-smi) and 13.46 GiB torch reserved. It reclaimed at
+MemoryHigh 242k times: the cap holds anon plus about 1.6 GB of page cache, so every leg's reads were cold, the
+second window's included.
+
+**Against the predictions.**
+1. pool0 holds: 1.26 s for the match, the source-row check and the 64-record sample, against at most 1.5. pool1
+   fails, at 47.8 s against 2-8. The read-ahead of all 203k records' graph columns was taken back by the cap's
+   reclaim before `same_graphs` reached them (the backfill's 8 GB cap with 1 GB anon had room), so each compare
+   faulted at the shared store's amplification. Fixed below by chunking, and being measured.
+2. Holds. Both pools' gaps are the window-window gap, to the digit in score and r_cell, and within it in ll (4.58e-5
+   against 3.88e-5, under 2x). The fp16 read's run-to-run spread on this call is 5.0e-4 in score, larger than
+   24155's 1.05e-4. The prediction was relative to the spread on the call, and holds as stated.
+3. Holds. Count + read: pool0 14.77 s against the window's 14.68. Loader wait 0.02 s of 9.0.
+4. Holds. pool0 took 18.5 s in all, at the floor (prepare 1.5 + count 5.7 + read 9.0 + layout and graphs 0.9). The
+   window's cold fill took 41.7-47.5 s (56.9 in 24427), just over the 10-45 s range. The held call goes from about
+   62-87 s to 18.5 s: 3.3-4.7x.
+5. Holds: anon 5.40 against at most 5.5, VRAM within 14.
+
+**The floor, stated.** A held 200k-row call over a pool that names its cache rows costs the GPU's count and read
+(about 15 s here) plus 1.3 s of match and about 1.5 s of prepare. Nothing is filled or pinned (table_bytes 0). A
+pool without source rows pays the graph check on top: 47.8 s unchunked at this cap, no better than the window.
+Chunked, it is being measured. That pool is fixed once and for all by `kpack.name_source` (a minute for np500).
