@@ -1,0 +1,116 @@
+"""Shortcut-proof donor-centred matching loss + variance-weighted off-diagonal gauge pin for IsoFormer.
+
+Every score is structured as:
+    score(i, c) = ll_weighted(i, c) + r_iso(i, c)
+where
+    ll_weighted(i, c) = w(i) * sum_s p_scan(i, s) * spec_ll(i, c, s),
+    w(i) = w_ll(i) * eff_n(S_i),  sum_s p_scan(i, s) = 1.
+
+Because `Scores.w` equals `w(i)` identically, any per-spectrum candidate bias `f_spec(c)` (contributing
+`w(i) * f_spec(c)` to `ll_weighted(i, c)`) and any per-cell/per-list candidate bias `b(c, L_u)` (contributing
+`b(c, L_u)` to `r_iso(i, c)`) both cancel algebraically in `casmi.omni.objective.matching`.
+
+In addition, `offdiag_gauge` pins only the NON-MATCHING donor cells `{i : truth[i] != c}` of each column `c`
+to zero (weighted by `n_off(c) / k` so k=2 truth columns do not get double per-cell variance weight). Unlike
+`omni`'s full-column gauge, this produces zero downward shrinkage on true `(X_i, t_i)` margins while killing
+any additive `b(c)` under wrong same-formula spectra.
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import torch
+
+from casmi.omni import objective
+from casmi.omni.contracts import Scores, Units
+
+
+class IsoLossOut(NamedTuple):
+    total: torch.Tensor
+    ce: torch.Tensor
+    qce: torch.Tensor
+    gauge: torch.Tensor
+    gauge_spread: torch.Tensor
+    raw_ce: torch.Tensor
+    units: torch.Tensor
+    top1: torch.Tensor
+    raw_top1: torch.Tensor
+
+
+def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
+    """Column-variance-weighted off-diagonal gauge pin on `r` (U, K, C).
+
+    For each live column `c` in unit `u` (with `k >= 2` real members):
+      - `off[u, i, c]` = `u.live[u, i, c]` AND (`c != u.truth[u, i]`).
+      - `n_off[u, c]` = number of real donor members for whom `c` is NOT their truth (`k - 1` if `c` is a
+        member's truth, else `k`).
+      - `m_off[u, c]` = mean of `r[u, i, c]` over `off[u, i, c]`.
+      - Column weight = `n_off[u, c] / k` (so k=2 truth columns with 1 donor get weight 0.5 vs 1.0 for decoys).
+
+    Returns summed `gauge` and detached `gauge_spread` scaled by `k` per unit (same per-term sum convention as
+    `casmi.omni.objective.gauge`).
+    """
+    U, K, C = r.shape
+    cols = u.live.any(1)  # (U, C)
+    pos = torch.arange(C, device=r.device)[None, None, :]
+    is_truth = u.member[:, :, None] & (pos == u.truth[:, :, None])
+    off = u.live & ~is_truth  # (U, K, C)
+    n_off = off.sum(1).to(r.dtype)  # (U, C)
+    has_off = cols & (n_off > 0)
+    m_off = torch.where(has_off, torch.where(off, r, 0.0).sum(1) / n_off.clamp(min=1.0), 0.0)
+    k = u.k.to(r.dtype)  # (U,)
+    col_w = torch.where(has_off, n_off / k.clamp(min=1.0)[:, None], 0.0)  # (U, C)
+    w_sum = col_w.sum(-1).clamp(min=1e-12)  # (U,)
+    sq = (col_w * m_off * m_off).sum(-1) / w_sum
+
+    md = m_off.detach()
+    mu = (col_w * md).sum(-1, keepdim=True) / w_sum[:, None]
+    var = (col_w * (md - mu) ** 2).sum(-1) / w_sum
+    two = u.k >= 2
+    return {
+        "gauge": torch.where(two, k * sq, 0.0).sum(),
+        "gauge_spread": torch.where(two, k * var, 0.0).sum(),
+    }
+
+
+def isoformer_loss(
+    ll_weighted: torch.Tensor,
+    w_eff: torch.Tensor,
+    r_iso: torch.Tensor,
+    u: Units,
+    *,
+    qce_weight: float = 1.0,
+    gauge_weight: float = 0.05,
+) -> IsoLossOut:
+    """Compute per-term normalised IsoFormer loss over unit grids `(U, K, C)`.
+
+    Args:
+        ll_weighted: `(U, K, C)` float32, `w_eff * sum_s rho_s * spec_ll(i, c, s)`.
+        w_eff: `(U, K, C)` float32, total likelihood weight per cell (`w_ll(q) * eff_n(S_q)` on live cells).
+        r_iso: `(U, K, C)` float32, IsoFormer residual logit per cell.
+        u: `Units` metadata for the batch.
+        qce_weight: weight on double-difference query-direction CE.
+        gauge_weight: weight on `offdiag_gauge`.
+    """
+    sc = Scores(ll_weighted.float(), w_eff.float(), r_iso.float())
+    m = objective.matching(sc, u)
+    og = offdiag_gauge(r_iso.float(), u)
+    denom = m["units"].clamp(min=1).float()
+    ce = m["ce"] / denom
+    qce = m["qce"] / denom
+    gauge = og["gauge"] / denom
+    gauge_spread = og["gauge_spread"] / denom
+    raw_ce = m["raw_ce"] / denom
+    total = ce + qce_weight * qce + gauge_weight * gauge
+    return IsoLossOut(
+        total=total,
+        ce=ce,
+        qce=qce,
+        gauge=gauge,
+        gauge_spread=gauge_spread,
+        raw_ce=raw_ce,
+        units=m["units"],
+        top1=m["top1"],
+        raw_top1=m["raw_top1"],
+    )

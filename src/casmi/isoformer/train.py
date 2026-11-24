@@ -1,0 +1,556 @@
+"""IsoFormer Stage 1 trainer & profiler (frozen omni-kin2 backbone, leak-safe kmine2 group units).
+
+Commands:
+    python -m casmi.isoformer.train profile --comparative 0 --steps 20
+    python -m casmi.isoformer.train train --run-dir runs/isoformer/stage1-1a --comparative 0 --epochs 2
+    python -m casmi.isoformer.train train --run-dir runs/isoformer/stage1-1b --comparative 1 --epochs 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from casmi.batchbuf import views
+from casmi.checkpoint import save_atomic
+from casmi.compile_cache import grant
+from casmi.device import require_fp32_matmul
+from casmi.forward.train import hidden_matrices
+from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.data import KMINE2, KSEL, ROOT, build_peak_bag, load_kmine2_splits, pack_unit_batches
+from casmi.isoformer.loss import isoformer_loss
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.omni import data as odata
+from casmi.omni.contracts import OmniShape
+from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
+
+DEFAULT_CKPT = ROOT / "runs/omni/ladder/omni-kin2/ema_2822.pt"
+EMPTY_NLL = (np.zeros(0, np.int64), np.zeros(1, np.int64), np.zeros(0, np.int64))
+
+
+@dataclass
+class TrainConfig:
+    run_dir: str = "runs/isoformer/stage1-1a"
+    backbone_ckpt: str = str(DEFAULT_CKPT)
+    groups: str = str(KMINE2)
+    sel: str = str(KSEL)
+    comparative: bool = False
+    d_model: int = 192
+    n_heads: int = 6
+    q_layers: int = 3
+    ax_layers: int = 3
+    ffn_mult: int = 2
+    graph_adapter_layers: int = 1
+    ctx_k: int = 32
+    p_max: int = 256
+    s_max: int = 12
+    scan_sat: float = 8.0
+    dropout: float = 0.1
+    peak_dropout: float = 0.10
+    grad_checkpoint: bool = False
+    epochs: int = 2
+    max_units: int = 2
+    grad_accum: int = 2
+    rank_pairs: int = 1_500_000
+    n_val_groups: int = 500
+    seed: int = 0
+    optimizer: str = "normuon"
+    lr: float = 3e-4
+    muon_lr: float = 3e-3
+    weight_decay: float = 0.02
+    muon_wd: float = 0.02
+    min_lr_frac: float = 0.05
+    warmup_frac: float = 0.08
+    max_grad_norm: float = 1.0
+    qce_weight: float = 1.0
+    gauge_share: float = 0.01  # auto-sized at step 0 from L0 unless gauge_weight > 0
+    gauge_weight: float = 0.0
+    ema_epochs: float = 0.25
+    val_every_steps: int = 0  # 0 => twice per epoch
+    log_every: int = 50
+    workers: int = 4
+    hits: int = 16
+    schedule: str = "cosine"
+    stop_after_sec: float = 0.0
+
+
+class UnitBatchDataset(Dataset):
+    """Collates one packed `UnitStream` batch at a time via `OmniCollator` (solos=False)."""
+
+    def __init__(
+        self,
+        store,
+        spectra,
+        shape: OmniShape,
+        g,
+        lists: odata.Lists,
+        us: odata.UnitStream,
+        raw_peaks: np.ndarray,
+        seed: int = 0,
+    ):
+        self.collator = odata.OmniCollator(store, spectra, shape, g, lists, raw_peaks=raw_peaks, dropout=0.0, seed=seed)
+        self.us = us
+        self.n = len(us.ends)
+
+    def __len__(self) -> int:
+        return self.n
+
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        res = self.collator(EMPTY_NLL, self.us.batch(idx), step=idx)
+        return res["buf"]
+
+
+def _buf_to_views(buf: torch.Tensor, shape: OmniShape, device: torch.device) -> dict[str, torch.Tensor]:
+    layout, _ = shape.layout()
+    dev_buf = buf.to(device, non_blocking=True)
+    return views(dev_buf, layout)
+
+
+@torch.no_grad()
+def evaluate_val(
+    backbone,
+    model: IsoFormer,
+    val_loader: DataLoader,
+    val_shape: OmniShape,
+    cfg: TrainConfig,
+    device: torch.device,
+    gauge_weight: float,
+) -> dict[str, float]:
+    model.eval()
+    totals = {"ce": 0.0, "qce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
+    base_top1 = 0.0
+    for buf in val_loader:
+        v = _buf_to_views(buf, val_shape, device)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            bb = extract_backbone(backbone, v, val_shape, cfg.hits)
+            bag, u = build_peak_bag(v, bb, val_shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, peak_dropout=0.0)
+            out = model(bb, bag)
+        U, K, C = val_shape.units, val_shape.members, val_shape.cands
+        loss_out = isoformer_loss(
+            out.ll_weighted.view(U, K, C),
+            out.w_eff.view(U, K, C),
+            out.r_iso.view(U, K, C),
+            u,
+            qce_weight=cfg.qce_weight,
+            gauge_weight=gauge_weight,
+        )
+        n_u = float(loss_out.units.item())
+        totals["units"] += n_u
+        totals["ce"] += float(loss_out.ce.item()) * n_u
+        totals["qce"] += float(loss_out.qce.item()) * n_u
+        totals["raw_ce"] += float(loss_out.raw_ce.item()) * n_u
+        totals["gauge"] += float(loss_out.gauge.item()) * n_u
+        totals["gauge_spread"] += float(loss_out.gauge_spread.item()) * n_u
+        totals["top1"] += float(loss_out.top1.item())
+        totals["raw_top1"] += float(loss_out.raw_top1.item())
+        # Baseline raw top-1 from frozen kinetic ll alone
+        ll_raw = out.ll_weighted.view(U, K, C) + u.logw[:, None, :]
+        two = (u.k >= 2)[:, None] & u.member
+        best_base = torch.where(u.live, ll_raw, -torch.inf).argmax(-1)
+        base_top1 += float((two & (best_base == u.truth)).sum().item())
+    model.train()
+    n = max(totals["units"], 1.0)
+    return {
+        "val_ce": totals["ce"] / n,
+        "val_qce": totals["qce"] / n,
+        "val_raw_ce": totals["raw_ce"] / n,
+        "val_gauge": totals["gauge"] / n,
+        "val_gauge_spread": totals["gauge_spread"] / n,
+        "val_top1": totals["top1"] / n,
+        "val_raw_top1": totals["raw_top1"] / n,
+        "val_base_raw_top1": base_top1 / n,
+        "val_units": n,
+    }
+
+
+def _build_model_cfg(cfg: TrainConfig, backbone) -> IsoFormerConfig:
+    return IsoFormerConfig(
+        d_model=cfg.d_model,
+        n_heads=cfg.n_heads,
+        q_layers=cfg.q_layers,
+        ax_layers=cfg.ax_layers,
+        ffn_mult=cfg.ffn_mult,
+        d_mol=backbone.cfg.model.d_model,
+        d_row=backbone.cfg.d_row,
+        n_adducts=backbone.cfg.model.n_adducts,
+        graph_adapter_layers=cfg.graph_adapter_layers,
+        comparative=cfg.comparative,
+        ctx_k=cfg.ctx_k,
+        p_max=cfg.p_max,
+        s_max=cfg.s_max,
+        scan_sat=cfg.scan_sat,
+        dropout=cfg.dropout,
+        grad_checkpoint=cfg.grad_checkpoint,
+    )
+
+
+def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
+    """Measure exact per-step latency, loader wait, peak VRAM, and peak host RSS on real kmine2 batches."""
+    import resource
+
+    require_fp32_matmul()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.perf_counter()
+    splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
+    us, shape = pack_unit_batches(
+        splits.g_train,
+        splits.lists_train,
+        splits.ct,
+        epoch=0,
+        seed=cfg.seed,
+        max_units=cfg.max_units,
+        rank_pairs=cfg.rank_pairs,
+    )
+    print(f"Loaded kmine2 + packed {len(us)} units into {len(us.ends)} micro-batches in {time.perf_counter()-t0:.1f}s", flush=True)
+    print(f"Shape: units={shape.units} K={shape.members} C={shape.cands} mols={shape.mols} inst={shape.spectra} edges={shape.edges}", flush=True)
+
+    backbone = load_frozen_omni(Path(cfg.backbone_ckpt), device)
+    mcfg = _build_model_cfg(cfg, backbone)
+    model = IsoFormer(mcfg).to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"IsoFormer comparative={cfg.comparative} params={n_params:,}", flush=True)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
+
+    workers = min(cfg.workers, max(1, grant() - 1))
+    ds = UnitBatchDataset(splits.store, splits.spectra, shape, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed)
+    loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None, pin_memory=(device.type == "cuda"))
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    step_ms: list[float] = []
+    bb_ms: list[float] = []
+    iso_ms: list[float] = []
+    for idx, buf in enumerate(loader):
+        if idx >= steps:
+            break
+        t_start = time.perf_counter()
+        v = _buf_to_views(buf, shape, device)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t_bb0 = time.perf_counter()
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            bb = extract_backbone(backbone, v, shape, cfg.hits)
+            bag, u = build_peak_bag(v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, peak_dropout=cfg.peak_dropout)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t_iso0 = time.perf_counter()
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            out = model(bb, bag)
+        U, K, C = shape.units, shape.members, shape.cands
+        loss = isoformer_loss(
+            out.ll_weighted.view(U, K, C), out.w_eff.view(U, K, C), out.r_iso.view(U, K, C), u, gauge_weight=0.05
+        )
+        loss.total.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+        for o in opts:
+            o.step()
+            o.zero_grad(set_to_none=True)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t_end = time.perf_counter()
+        if idx >= 5:  # exclude compile warmup steps
+            step_ms.append((t_end - t_start) * 1000.0)
+            bb_ms.append((t_iso0 - t_bb0) * 1000.0)
+            iso_ms.append((t_end - t_iso0) * 1000.0)
+        if idx in (0, 4, 9, steps - 1):
+            vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
+            print(
+                f"step {idx}: total={(t_end-t_start)*1000:.1f}ms (bb={(t_iso0-t_bb0)*1000:.1f}ms iso={(t_end-t_iso0)*1000:.1f}ms) "
+                f"P={bag.mz.shape[1]} loss={loss.total.item():.4f} ce={loss.ce.item():.4f} vram={vram:.2f}GiB",
+                flush=True,
+            )
+
+    peak_vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2)
+    med_ms = float(np.median(step_ms)) if step_ms else 0.0
+    est_epoch_min = (med_ms * len(us.ends) / 1000.0) / 60.0
+    summary = {
+        "comparative": cfg.comparative,
+        "params": n_params,
+        "micro_batches_per_epoch": len(us.ends),
+        "median_step_ms": round(med_ms, 2),
+        "median_bb_ms": round(float(np.median(bb_ms)), 2) if bb_ms else 0.0,
+        "median_iso_ms": round(float(np.median(iso_ms)), 2) if iso_ms else 0.0,
+        "est_epoch_min": round(est_epoch_min, 2),
+        "peak_vram_gib": round(peak_vram, 3),
+        "peak_rss_gib_self": round(peak_rss, 3),
+    }
+    print("PROFILE SUMMARY:", json.dumps(summary), flush=True)
+
+
+def run_train(cfg: TrainConfig) -> None:
+    require_fp32_matmul()
+    torch.manual_seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    run_dir = Path(cfg.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / "log.jsonl"
+
+    t_start_wall = time.monotonic()
+    splits = load_kmine2_splits(Path(cfg.groups), Path(cfg.sel), n_val_groups=cfg.n_val_groups, seed=cfg.seed)
+    # Build validation epoch once (fixed across all eval checks)
+    val_us, val_shape = pack_unit_batches(
+        splits.g_val,
+        splits.lists_val,
+        splits.ct,
+        epoch=0,
+        seed=cfg.seed + 1000,
+        max_units=cfg.max_units,
+        rank_pairs=cfg.rank_pairs,
+        delete_share=0.0,  # clean eval on val groups
+    )
+    # Pack training epochs upfront so total steps & schedule are exact
+    train_epochs = [
+        pack_unit_batches(
+            splits.g_train,
+            splits.lists_train,
+            splits.ct,
+            epoch=ep,
+            seed=cfg.seed,
+            max_units=cfg.max_units,
+            rank_pairs=cfg.rank_pairs,
+        )
+        for ep in range(cfg.epochs)
+    ]
+    total_micro = sum(len(us.ends) for us, _ in train_epochs)
+    total_steps = max(1, total_micro // cfg.grad_accum)
+    steps_per_epoch = max(1, (len(train_epochs[0][0].ends)) // cfg.grad_accum)
+    warmup_steps = max(10, int(total_steps * cfg.warmup_frac))
+    val_every = cfg.val_every_steps or max(1, steps_per_epoch // 2)
+
+    backbone = load_frozen_omni(Path(cfg.backbone_ckpt), device)
+    mcfg = _build_model_cfg(cfg, backbone)
+    model = IsoFormer(mcfg).to(device)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
+    ema = EMA(list(model.parameters()), decay=ema_decay(cfg, steps_per_epoch))
+
+    (run_dir / "config.json").write_text(json.dumps({"train": asdict(cfg), "model": asdict(mcfg)}, indent=2) + "\n")
+    print(
+        f"Training IsoFormer (comparative={cfg.comparative}, params={sum(p.numel() for p in model.parameters()):,}) "
+        f"epochs={cfg.epochs} total_steps={total_steps} warmup={warmup_steps} val_every={val_every}",
+        flush=True,
+    )
+
+    workers = min(cfg.workers, max(1, grant() - 1))
+    val_ds = UnitBatchDataset(
+        splits.store, splits.spectra, val_shape, splits.g_val, splits.lists_val, val_us, splits.raw_peaks, cfg.seed + 1000
+    )
+    val_loader = DataLoader(val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    gauge_weight = cfg.gauge_weight
+    opt_step = 0
+    micro_in_step = 0
+    best_val_ce = float("inf")
+    acc = {"ce": 0.0, "qce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
+
+    # Step-0 validation (verifies zero-init parity with frozen omni-kin2 ll!)
+    v0 = evaluate_val(backbone, model, val_loader, val_shape, cfg, device, gauge_weight=0.05)
+    print(f"step 0 VAL: {json.dumps({k: round(val, 4) for k, val in v0.items()})}", flush=True)
+    with log_path.open("a") as f:
+        f.write(json.dumps({"step": 0, "epoch": 0, **v0}) + "\n")
+
+    model.train()
+    for o in opts:
+        o.zero_grad(set_to_none=True)
+
+    for ep, (us, shape) in enumerate(train_epochs):
+        ds = UnitBatchDataset(splits.store, splits.spectra, shape, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed + ep)
+        loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None, pin_memory=(device.type == "cuda"))
+
+        for buf in loader:
+            v = _buf_to_views(buf, shape, device)
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                bb = extract_backbone(backbone, v, shape, cfg.hits)
+                bag, u = build_peak_bag(
+                    v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, peak_dropout=cfg.peak_dropout
+                )
+                out = model(bb, bag)
+
+            U, K, C = shape.units, shape.members, shape.cands
+            if gauge_weight <= 0.0:
+                # Auto-size gauge weight at step 0 using omni's gauge_share * L0 rule
+                probe = isoformer_loss(
+                    out.ll_weighted.view(U, K, C), out.w_eff.view(U, K, C), out.r_iso.view(U, K, C), u,
+                    qce_weight=cfg.qce_weight, gauge_weight=0.0,
+                )
+                gauge_weight = max(1e-3, cfg.gauge_share * float(probe.total.item()))
+                print(f"Auto-sized offdiag gauge_weight={gauge_weight:.5f} (L0={probe.total.item():.4f})", flush=True)
+
+            loss_out = isoformer_loss(
+                out.ll_weighted.view(U, K, C),
+                out.w_eff.view(U, K, C),
+                out.r_iso.view(U, K, C),
+                u,
+                qce_weight=cfg.qce_weight,
+                gauge_weight=gauge_weight,
+            )
+            if not torch.isfinite(loss_out.total):
+                raise RuntimeError(f"Non-finite loss at opt_step={opt_step}: {loss_out}")
+
+            (loss_out.total / cfg.grad_accum).backward()
+            n_u = float(loss_out.units.item())
+            acc["units"] += n_u
+            acc["ce"] += float(loss_out.ce.item()) * n_u
+            acc["qce"] += float(loss_out.qce.item()) * n_u
+            acc["raw_ce"] += float(loss_out.raw_ce.item()) * n_u
+            acc["gauge"] += float(loss_out.gauge.item()) * n_u
+            acc["gauge_spread"] += float(loss_out.gauge_spread.item()) * n_u
+            acc["top1"] += float(loss_out.top1.item())
+            acc["raw_top1"] += float(loss_out.raw_top1.item())
+            micro_in_step += 1
+
+            if micro_in_step < cfg.grad_accum:
+                continue
+
+            micro_in_step = 0
+            scale = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
+            set_lr_scale(opts, scale)
+            grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm).item())
+            for o in opts:
+                o.step()
+                o.zero_grad(set_to_none=True)
+            ema.update()
+            opt_step += 1
+
+            if opt_step % cfg.log_every == 0 or opt_step == total_steps:
+                nu = max(acc["units"], 1.0)
+                rec = {
+                    "step": opt_step,
+                    "epoch": ep,
+                    "lr_scale": round(scale, 4),
+                    "ce": round(acc["ce"] / nu, 4),
+                    "qce": round(acc["qce"] / nu, 4),
+                    "raw_ce": round(acc["raw_ce"] / nu, 4),
+                    "gauge": round(acc["gauge"] / nu, 5),
+                    "gauge_spread": round(acc["gauge_spread"] / nu, 5),
+                    "top1": round(acc["top1"] / nu, 4),
+                    "raw_top1": round(acc["raw_top1"] / nu, 4),
+                    "grad_norm": round(grad_norm, 3),
+                    "w_ll_mean": round(float(out.w_ll.mean().item()), 4),
+                    "elapsed_s": round(time.monotonic() - t_start_wall, 1),
+                }
+                print(f"step {opt_step}/{total_steps}: {json.dumps(rec)}", flush=True)
+                with log_path.open("a") as f:
+                    f.write(json.dumps(rec) + "\n")
+                for k in acc:
+                    acc[k] = 0.0
+
+            if opt_step % val_every == 0 or opt_step == total_steps:
+                with ema.applied():
+                    vm = evaluate_val(backbone, model, val_loader, val_shape, cfg, device, gauge_weight)
+                    ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+                print(f"step {opt_step} EMA VAL: {json.dumps({k: round(val, 4) for k, val in vm.items()})}", flush=True)
+                with log_path.open("a") as f:
+                    f.write(json.dumps({"step": opt_step, "epoch": ep, **vm}) + "\n")
+                ckpt_payload = {
+                    "step": opt_step,
+                    "train_config": asdict(cfg),
+                    "model_config": asdict(mcfg),
+                    "backbone_ckpt": cfg.backbone_ckpt,
+                    "gauge_weight": gauge_weight,
+                    "val": vm,
+                    "model": ema_sd,
+                }
+                save_atomic(run_dir / "ema_last.pt", ckpt_payload)
+                if vm["val_ce"] < best_val_ce:
+                    best_val_ce = vm["val_ce"]
+                    save_atomic(run_dir / "ema_best.pt", ckpt_payload)
+
+            if cfg.stop_after_sec > 0 and (time.monotonic() - t_start_wall) >= cfg.stop_after_sec:
+                print(f"Reached stop_after_sec={cfg.stop_after_sec:.0f}s at step {opt_step}; stopping cleanly.", flush=True)
+                break
+        if cfg.stop_after_sec > 0 and (time.monotonic() - t_start_wall) >= cfg.stop_after_sec:
+            break
+
+    peak_vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
+    result = {
+        "status": "done",
+        "opt_steps": opt_step,
+        "best_val_ce": best_val_ce,
+        "gauge_weight": gauge_weight,
+        "seconds": round(time.monotonic() - t_start_wall, 1),
+        "peak_vram_gib": round(peak_vram, 3),
+    }
+    (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("TRAIN DONE:", json.dumps(result), flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="IsoFormer Stage 1 trainer & profiler")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("profile", "train"):
+        sp = sub.add_parser(name)
+        sp.add_argument("--run-dir", default="runs/isoformer/stage1-1a")
+        sp.add_argument("--backbone-ckpt", default=str(DEFAULT_CKPT))
+        sp.add_argument("--comparative", type=int, choices=(0, 1), default=0)
+        sp.add_argument("--d-model", type=int, default=192)
+        sp.add_argument("--n-heads", type=int, default=6)
+        sp.add_argument("--q-layers", type=int, default=3)
+        sp.add_argument("--ax-layers", type=int, default=3)
+        sp.add_argument("--ffn-mult", type=int, default=2)
+        sp.add_argument("--graph-adapter-layers", type=int, default=1)
+        sp.add_argument("--ctx-k", type=int, default=32)
+        sp.add_argument("--p-max", type=int, default=256)
+        sp.add_argument("--s-max", type=int, default=12)
+        sp.add_argument("--epochs", type=int, default=2)
+        sp.add_argument("--max-units", type=int, default=2)
+        sp.add_argument("--grad-accum", type=int, default=2)
+        sp.add_argument("--rank-pairs", type=int, default=1_500_000)
+        sp.add_argument("--lr", type=float, default=3e-4)
+        sp.add_argument("--muon-lr", type=float, default=3e-3)
+        sp.add_argument("--gauge-share", type=float, default=0.01)
+        sp.add_argument("--gauge-weight", type=float, default=0.0)
+        sp.add_argument("--grad-checkpoint", action="store_true")
+        sp.add_argument("--workers", type=int, default=4)
+        sp.add_argument("--seed", type=int, default=0)
+        sp.add_argument("--stop-after-sec", type=float, default=0.0)
+        if name == "profile":
+            sp.add_argument("--steps", type=int, default=20)
+    args = p.parse_args(argv)
+    cfg = TrainConfig(
+        run_dir=args.run_dir,
+        backbone_ckpt=args.backbone_ckpt,
+        comparative=bool(args.comparative),
+        d_model=args.d_model,
+        n_heads=args.n_heads,
+        q_layers=args.q_layers,
+        ax_layers=args.ax_layers,
+        ffn_mult=args.ffn_mult,
+        graph_adapter_layers=args.graph_adapter_layers,
+        ctx_k=args.ctx_k,
+        p_max=args.p_max,
+        s_max=args.s_max,
+        epochs=args.epochs,
+        max_units=args.max_units,
+        grad_accum=args.grad_accum,
+        rank_pairs=args.rank_pairs,
+        lr=args.lr,
+        muon_lr=args.muon_lr,
+        gauge_share=args.gauge_share,
+        gauge_weight=args.gauge_weight,
+        grad_checkpoint=args.grad_checkpoint,
+        workers=args.workers,
+        seed=args.seed,
+        stop_after_sec=args.stop_after_sec,
+    )
+    if args.cmd == "profile":
+        run_profile(cfg, steps=args.steps)
+    else:
+        run_train(cfg)
+
+
+if __name__ == "__main__":
+    main()
