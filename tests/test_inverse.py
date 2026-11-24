@@ -855,3 +855,116 @@ def test_collated_fragment_evidence_is_each_slot_molecules(store, graphs):
         assert (v["x_fstat"][s, slot % 3] == stat[0]).all()
     assert (v["x_frag"][0, 0, 1:] > 0).sum() >= 5  # benzoic acid explains its planted ions
     assert v["x_frag"][1, 0, 0] > 0 and v["x_frag"][1, 1, 0] == 0  # spectrum 1: the precursor is phenol, no acetic acid
+
+
+def test_batches_draw_switch_decoys_into_decoy_slots_and_only_when_configured():
+    from casmi.inverse.train import DECOY, HARD, OWNER, SWITCH, ContrastiveBatches, InverseTrainConfig
+
+    # Four molecules, each with 20 same-formula decoys (hashes 1000 m + row), 6 hard decoys and 6 switch decoys; the
+    # first two switch decoys share keys with hard decoys 0 and 1 and the third with same-formula decoy 2.
+    n = 4
+    empty = np.zeros(0, np.int64)
+    hashes = [np.arange(n), 1000 * np.repeat(np.arange(n), 20) + np.tile(np.arange(20), n), empty,
+              1000 * np.repeat(np.arange(n), 6) + np.tile(np.arange(500, 506), n), empty, empty,
+              1000 * np.repeat(np.arange(n), 6) + np.tile(np.r_[500, 501, 2, 700:703], n)]
+    calls = []
+
+    def owned_rows(source, m):
+        calls.append(source)
+        return np.arange(6 * m, 6 * m + 6)
+
+    mols = SimpleNamespace(hashes=hashes, decoy_rows=lambda m: np.arange(20 * m, 20 * m + 20),
+                           hard_rows=lambda m: np.arange(6 * m, 6 * m + 6), foreign_rows=lambda m: empty,
+                           owned_rows=owned_rows)
+    groups = {m: np.array([m]) for m in range(n)}
+    cfg = InverseTrainConfig(batch_mols=2, decoys=10, hard=2, switch_decoys=4, foreign=0)
+    ds = ContrastiveBatches(groups, mols, cfg, seed=0)
+    C = 1 + cfg.decoys
+    for epoch in range(5):
+        ds.epoch = epoch
+        for b in range(len(ds)):
+            chunk, _, src, rows, slots, _ = ds.plan(b)
+            for i, m in enumerate(chunk.tolist()):
+                mine = (slots >= i * C) & (slots < (i + 1) * C)
+                s, r = src[mine], rows[mine]
+                assert s[0] == OWNER and (s == HARD).sum() == 2 and (s == SWITCH).sum() == 4 and (s == DECOY).sum() == 4
+                assert (s[1:3] == HARD).all() and (s[3:7] == SWITCH).all()  # hard, then switch, then same-formula
+                keys = [int(hashes[k][j]) for k, j in zip(s[1:], r[1:], strict=True)]
+                assert len(set(keys)) == cfg.decoys and all(k // 1000 == m for k in keys)
+                assert sorted(slots[mine].tolist()) == list(range(i * C, (i + 1) * C))
+    assert set(calls) == {SWITCH}
+    # Off: the switch table is never read, so no draw is made from it and the plan's random stream is the old one.
+    calls.clear()
+    off = ContrastiveBatches(groups, mols, InverseTrainConfig(batch_mols=2, decoys=10, hard=2, foreign=0), seed=0)
+    off.plan(0)
+    assert calls == []
+
+
+def test_table_arrays_hash_a_keyless_row_by_its_smiles(tmp_path, monkeypatch):
+    import polars as pl
+
+    from casmi.inverse import train
+    from casmi.inverse.data import key_hash
+
+    pl.DataFrame({"key": ["K1", None], "formula": ["C6H6", "C6H6"], "smiles": ["c1ccccc1", "C1=CC=CCC1"]}).write_parquet(
+        tmp_path / "t.parquet")
+    cache = SimpleNamespace(rows=lambda s: np.arange(len(s)), generation=lambda: None)
+    monkeypatch.setattr(train.GraphStore, "cached", classmethod(lambda cls, c: SimpleNamespace(atoms=lambda r: r + 6)))
+    got = train.table_arrays(tmp_path / "t.parquet", cache)
+    assert got["hash"].tolist() == [key_hash("K1"), key_hash("C1=CC=CCC1")]
+
+
+def test_bit_head_reads_each_spectrum_structures_bits_and_starts_at_the_prior():
+    from casmi.inverse.objectives import BitHead
+
+    rng = np.random.default_rng(0)
+    bits = rng.random((5, 64)) < np.linspace(0.05, 0.9, 64)
+    packed = np.packbits(bits, axis=1, bitorder="little")
+    hashes = np.array([-7, 3, 10, 11, 40])
+    head = BitHead(torch.from_numpy(hashes), torch.from_numpy(packed), d_embed=8, hidden=16)
+    y, found = head.targets(torch.tensor([10, 5, -7, 40, 99]))
+    assert found.tolist() == [True, False, True, True, False]
+    assert torch.equal(y[[0, 2, 3]], torch.from_numpy(bits[[2, 0, 4]]).float())
+    # At the start the logits are the table's bit log-odds whatever the embedding.
+    spec = torch.randn(4, 8, requires_grad=True)
+    p = torch.from_numpy(bits.mean(0)).float().clamp(1e-4, 1 - 1e-4)
+    assert torch.allclose(torch.sigmoid(head.net(spec)), p.expand(4, -1), atol=1e-5)
+    # The loss: mean over bits and over counted spectra with bits; uncounted or unknown spectra add nothing.
+    h = torch.tensor([3, 11, 99, 40])
+    counted = torch.tensor([True, True, True, False])
+    loss = head(spec, h, counted)
+    yy = torch.from_numpy(bits[[1, 3]]).float()
+    want = F.binary_cross_entropy(p.expand(2, -1), yy, reduction="none").mean(1).mean()
+    assert torch.allclose(loss, want, atol=1e-5)
+    assert head(spec, torch.tensor([99, 98, 97, 96]), counted).item() == 0.0
+    head.net[-1].weight.data.normal_()
+    head(spec, h, counted).backward()
+    assert spec.grad[:2].abs().sum() > 0 and spec.grad[2:].abs().sum() == 0
+    with pytest.raises(ValueError):
+        BitHead(torch.tensor([3, 1]), torch.from_numpy(packed[:2]), d_embed=8)
+
+
+def test_with_bit_head_adds_the_weighted_head_loss_on_counted_spectra():
+    from casmi.inverse.objectives import BitHead
+    from casmi.inverse.train import with_bit_head
+
+    B, C = 3, 4
+    out = {"spec": torch.randn(B, 8), "mol": torch.randn(B * C + 1, 8)}
+    batch = {"spec_valid": torch.tensor([True, True, False]),
+             "mol_valid": torch.ones(B * C + 1, dtype=torch.bool).index_fill(0, torch.tensor([C]), False),
+             "target_hash": torch.tensor([1, 2, 3])}
+    packed = np.packbits(np.eye(3, 16, dtype=bool), axis=1, bitorder="little")
+    head = BitHead(torch.tensor([1, 2, 3]), torch.from_numpy(packed), d_embed=8, hidden=4)
+    seen = {}
+
+    def base(o, s, b):
+        return torch.tensor(1.5), torch.tensor([1.5, 0.25])
+
+    def fake(spec, h, counted):
+        seen["counted"] = counted
+        return torch.tensor(0.5)
+
+    head.forward = fake
+    loss, stats = with_bit_head(out, torch.tensor(1.0), batch, loss_fn=base, head=head, weight=2.0)
+    assert seen["counted"].tolist() == [True, False, False]  # spectrum 1's positive (slot C) is invalid, 2 is invalid
+    assert loss.item() == 2.5 and stats.tolist() == [1.5, 0.25, 0.5]
