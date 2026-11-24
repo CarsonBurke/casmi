@@ -164,6 +164,21 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `observe_parts_338e2498bcfc` | 36M | 1,248,230 SMILES (corpus structures, np-ex DB windows; +338,668 toy-prior confusable rivals, 2026-11-19) **V** | per structure: aglycone SMARTS family, sugar units, aglycone, Murcko scaffold, generic scaffold, decorations and their formulas, ring count, acyclic flag | `studies.observe.annotate` (`cached_values`; 650 CPU-s at 6 workers, anon peak 1.8 GB) **V** | toy-observe scripts (`scripts/toys/observe/{measured,npex}.py`), toy-prior `scripts/toys/prior/panels.py` **V** | current; hash covers the annotation code |
 | `np_score_rdkit` | 5.7M | 363,693 SMILES (toy-prior panel truths and confusable rivals) **V** | RDKit Contrib NP_Score (Ertl, `publicnp.model.gz`), one float per structure; the store's `np_likeness` is COCONUT's value and NaN outside COCONUT, so it cannot be used as a structure score | `studies.prior.np_scores` (`cached_values`; 77 CPU-s, anon 1.1 GB) **V** | `scripts/toys/prior/npscore.py` **V** | current |
 
+The npneg fit's fixed audited rival list is in
+`data/tmp/npneg_20261124/slots.npz` (20 MiB). Each slot stores the source
+and table row for a training owner. `scripts/inverse2/npneg/prepare.py`
+builds the list for the S1-P split using ordinary decoys, formula-pooled
+hard NP rivals and owned same-formula generated rows. The training config
+binds the plan's digest. `casmi.inverse.store` packs its training and
+validation rows into the existing `inverse_store`, reusing the S1 owner and
+spectrum parts and copying ordinary decoy fragments from the full part.
+The new parts are `mols1-a401487cbfb9102a76f5` (1,175,286 ordinary rows,
+3.31 GiB), `mols2-c2b3f8c2a8d0e8e1d39d` (11,363 foreign validation rows,
+37 MiB), `mols3-d6658cce885eb42fa3cd` (47,802 hard rows, 215 MiB) and
+`mols5-107e1a45f54adf834589` (260,866 generated rows, 1.06 GiB).
+The npneg continuation consumes those parts. The [experiment record](experiments/2026-11-24_npneg_served-rivals.md)
+binds the composition and exact-key checks.
+
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 
 | path | size | rows, key | contents | builder | consumers | status |

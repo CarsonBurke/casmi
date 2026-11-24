@@ -3,7 +3,7 @@ date: 2026-11-24
 line: npneg
 arm: served-rivals
 status: running
-result: unknown
+result: "composition: S1-P .75% unmeasured NP local slots vs 11.87% W1 np full and 37.56% strict same-formula outranks (query macro); np500 holdout 500/500; prepared public NP exposure 2.19% → 9.58%; training read pending"
 topics: inverse, training-recipe, np-chemistry, shortcut-leakage
 code: scripts/inverse2/npneg/composition.py
 ---
@@ -182,3 +182,81 @@ capacity. Replace them with an 8,192-row scoring block, half the default,
 to reduce the resident block's molecule-token slab. Use a 23 GiB declaration
 against the predecessor's 23.78 GiB torch reservation and the expected
 block working-set reduction. Candidate pairs and aggregation are identical.
+
+### Slot inventory result and revision before training
+
+The initial plan (24725, 41 CPU-s, 5.71 GiB peak anon) reached 7.18% NP,
+25.85% PubChem, 47.05% generated and 19.92% measured by public owner.
+Of 77,242 public owners, 32.28% had any NP rival in the existing owned/gen and
+ordinary formula lists and 9.66% met the six-slot NP quota. Excess generated
+fill would make it the largest perturbation. This plan is superseded before
+training. Its measured census remains in `plan-owned.json`.
+
+Pool eligible graph-similar hard NP rows by formula across public training
+owners, one row per key, to increase the rival bank with the same masked
+tables. Keep six NP slots, make the other quotas one PubChem, four generated
+and four measured, and backfill unavailable slots with ordinary PubChem
+first. Four generated slots target about three occupied after availability.
+Expect 8–12% unmeasured NP and 19–28% generated in the realised public mix.
+Report the public support ceiling and avoid interpreting a capacity-limited
+retrain as a match to the unconditional 38% blocker share. Continue with this
+arm if it delivers a higher NP share than the initial plan and generated is
+below 30%. The revision will read the same sources and requires one compact
+formula bank. Budget 0.06 CPU-h, peak 5.9 GiB estimated from 24725, cap 7 GiB
+and two threads. GPU-s remain zero until store preparation passes.
+
+Tests for the fixed-plan path cover slot layout, exclusions, off-formula
+rivals, self and duplicated keys, and defaults for historical checkpoint
+recipes. Run the two inverse test files under a 4 GiB cap and two threads.
+Budget 0.025 CPU-h, minimum one import and the existing fixture operations,
+peak 1.5 GiB estimated and zero GPU-s.
+
+### Formula-bank result and packed-store forecast
+
+The revised plan (24729, peak 5.90 GiB anon) reaches 9.58% NP, 49.83%
+PubChem, 22.51% generated and 18.07% measured by public owner. Public owners
+with any NP support rise to 43.83%, and 13.75% meet the six-slot NP quota.
+The achieved NP share is 4.4× the corresponding S1-P share (2.19% across
+the two public strata), close to W1's ordinary 10.5–11.9%, and one quarter
+of the strict outrank target. This arm tests a material NP exposure shift
+under the available training formulas. The public PubChem surplus comes
+from the catalogue fallback. Across all owners NP share rises from .75%
+to 3.08%. [Plan receipt](../../data/tmp/npneg_20261124/plan.json)
+
+Store job reads the exact selected source rows plus control validation
+rows, including 1.16M regular decoys, 25k hard and 261k generated before
+adding validation. Copy the regular records from the existing full part
+in row order. Read shared graphs and fingerprints for auxiliary rows,
+packing new fragment arrays for those rows. Minimum about 0.045 CPU-h
+for the actual read/write volume and auxiliary packing, using the existing
+full decoy build's 255 worker CPU-s over 2.36M rows as the packing reference.
+Budget 0.075 CPU-h, 0 GPU-s, 6 GiB anon forecast including the worker imports,
+9 GiB cap and four threads, six-minute limit. Unit coverage additionally
+checks exact CSR subsetting of narrow and wide fragment records; same budget
+as the fixed-plan tests.
+
+Job 24730 passed 43 tests. The legacy inverse test file detected CUDA under
+the CPU lease and ran its CUDA cases. Repeat the focused tests with CUDA
+visibility disabled explicitly for the CPU test lease. The focused fixture
+budget remains 0.025 CPU-h and 0 GPU-s.
+
+Job 24735 passed 36 tests with 8 CUDA cases skipped, including nine
+fixed-plan/CSR fixtures.
+
+### Fine-tune admission
+
+Use the already registered 955-step final-EMA comparison and predictions.
+Editft control job 24528 used 291 lease-s, 4.3 GiB peak anon and 24.2 GiB
+VRAM with its 8.24 GiB device molecule store. npneg's packed part set is
+about 5.2 GiB. The fit retains 4,097 molecule slots and the same spectrum
+capacity recipe. The control's 5.5 steps/s prices the 955 updates at 174 GPU-s
+minimum. Budget 480 GPU lease-s and 0.18 CPU-h including compile, end validation
+and checkpoint transfer. Estimated peak 5.1 GiB anon and about 22 GiB VRAM.
+Declare 8 GiB host and 23 GiB VRAM, four CPUs, 14-minute hard limit at priority 2.
+
+Packed store 24733 passed every fixed-slot check and built its five
+molecule parts. It used 115 CPU-s and 4.50 GiB peak anon. Page cache reached
+the 9 GiB scope's reclaim threshold during the sequential part build.
+The ordinary decoy part has 1,175,286 rows and 3.31 GiB, from copying packed
+records. The generated part has 260,866 rows and 1.06 GiB. Total molecule
+part size is 5.39 GiB, including offsets.
