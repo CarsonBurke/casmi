@@ -694,3 +694,18 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   e6c246c3, stress waived on the trio). Its submission waits for big150 (24246) and a free slot.
   - Prediction: no stage fallback on the hidden set, p = .85. 2.6–3.4 T4-h against v7's 3.9. That is v7's 14,080 s less the GPU forest (about 1,650 s), the site torch (190 s) and the isomers copy's guided seeds (about 1,300 s), about 10,900 s.
   - Public score within .01 of v7-fix's, p = .8: the same models, so only run-to-run noise separates them.
+
+### 2026-11-24 · big150 writer-only failed in its harness; rerun with the prior's flag filled · registered before the rerun
+
+- **24246 failed at 59 s, before any writer read.** In prior mode the overlay's ranking has no `generated` column.
+  w1.py passes on only the flags present, and the slot fill (`casmi.aligned.serve`, line 407) reads `generated`, so
+  it raised `ColumnNotFoundError`. That is a harness failure, not a size result: the writer never ran.
+  - The same holds in a real run that reaches only the prior (stage 1 lost). There the writer fails as well and
+    the run answers from the prior's ranking, which is what v7's design does. It does no harm, but the writer is
+    lost on that path. I have not changed the release for it: a fix would change hidden-run behaviour untested.
+- **Rerun:** the same job, with the writer `casmi-writer-c2-slotfill-safe-nr-fix-priorflags`. It is test-only,
+  under `data/tmp/kaggle_stress/derived`, never uploaded. Its w1.py adds `generated = False` when the ranking lacks
+  it, which is exact for the prior (every candidate is a database one); its serving code is the release's.
+  - Predictions as registered for big150.
+  - Declarations as queued (14G, 13G VRAM): the lead's lease rule applies from the next runs.
+  - Its measured peaks set the next declaration: VRAM at the peak × 1.25.
