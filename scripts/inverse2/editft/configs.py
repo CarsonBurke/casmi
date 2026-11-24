@@ -5,7 +5,8 @@ end, no epoch selection or autocull (S2-ft's "ema-x4", ft_configs.py). Every arm
 - switch: 4 of the 15 same-formula decoy slots are switch decoys (casmi.data.switch_decoys, data/decoys/switch1), under
   the arm manifest that adds their veto to S1-P's (switch_masks.py). Its molecule store is on the host
   (`molecules_on_host`, byte-for-byte the same batches): on the device the switch part's 3.6 GiB would take the step
-  past the 25 GiB the card has beside the display.
+  past the 25 GiB the card has beside the display. control-seed1 and bits are on the host too: on the device their
+  24.2 GiB peak (the control's, mlq 24528) is charged at 25.8 against the card's 24.9. The control ran on the device.
 - bits: the bit head (casmi.inverse.objectives.BitHead) on the switch fingerprints of the training structures, weight
   AUX_WEIGHT.
 usage: configs.py OUT_DIR SWITCH_MANIFEST BITS_NPZ"""
@@ -23,9 +24,9 @@ base.pop("shape")  # the batch shape S1-P recorded, not an option
 base |= {"init_model": str(S1P / "best.pt"), "epochs": EPOCHS, "eval_every_epochs": EPOCHS,
          "lr": base["lr"] * base["min_lr_frac"] * RATE, "muon_lr": base["muon_lr"] * base["min_lr_frac"] * RATE,
          "min_lr_frac": 1.0, "warmup_epochs": 0.03, "ema_epochs": 0.5, "ema_selection_epochs": [], "seed": 0}
-arms = {"control": {}, "control-seed1": {"seed": 1}, "switch": {"switch_decoys": SWITCH_SLOTS, "negative_exclusions": str(manifest),
+arms = {"control": {}, "control-seed1": {"seed": 1, "molecules_on_host": True}, "switch": {"switch_decoys": SWITCH_SLOTS, "negative_exclusions": str(manifest),
                                                                           "molecules_on_host": True},
-        "bits": {"aux_bits": str(bits), "aux_weight": AUX_WEIGHT}}
+        "bits": {"aux_bits": str(bits), "aux_weight": AUX_WEIGHT, "molecules_on_host": True}}
 out.mkdir(parents=True, exist_ok=True)
 for arm, change in arms.items():
     cfg = base | change | {"run_dir": str(R / f"runs/inverse/inverse2-editft-{arm}")}
