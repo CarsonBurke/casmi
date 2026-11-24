@@ -11,6 +11,7 @@ index, and pushes.
 
 ## User directives (binding; newest first)
 
+- 2026-11-24 (pm): Use all available intellectual labor (`codex/system` 99% weekly, Claude Ultra accounts, `agy` leads) aggressively. Maintain a concrete, ambitious, detailed end-to-end path toward ~100% accuracy without obsessing over theoretical ceiling bounds. Keep runs and hardware utilization highly optimal and efficient (no CPU-heavy idle GPU leases; tight VRAM/memory declarations; pack GPU work).
 - 2026-11-24: Ambition means step changes. Don't frame the plan as a portfolio of small bets (">= .01 each"). Measure
   headroom from the top, against what a perfect ranker would get, not from the incumbent up.
 - 2026-11-24: Any part of the repo may be refactored or rewritten if that is what the problem needs. Be anxious about
@@ -52,10 +53,15 @@ requests and blockers to `4518d661`.
 review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
 
 **Jobs and open reads.**
-- `24696` / `24763` (H1 e2e, v7-fix writer on Astra's fresh H1 set): `24696` hit 30 m after completing Stage 1
-  (`1590 s`, 2.29M candidates, populating all 6 caches); requeued warm (`WARM=1 DUMP=1 MEM=10G VRAM=15`) as **`24763`**.
-  Scorer `data/tmp/lead/h1e2e/score.py` is ready for RR + Bet A's falsifier (`omni+2q` vs full pipeline on the same
-  stage-2 shortlist). Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record on completion.
+- `24696` / `24763` / `24778` (H1 e2e, v7-fix on Astra's 154 CASMI-2022 standards, Bet A falsifier): **CLOSED**
+  (`docs/experiments/2026-11-24_lead_h1-e2e-bet-a-falsifier.md`, `data/tmp/lead/h1e2e/score.json`). Shortlist recall
+  `145/154` (94.2%), 0 in library. `stage2_plain` = **.5272** (top1 .4221); `stage2_2q` = **.5025** (`-.0247 [-.057,+.008]`,
+  `+2q` hurts); Bet A falsifier `omni_2q` = **.3154** (`-.2118 [-.264,-.158]` vs `stage2_plain`, `P(>=+.03)=.000`).
+  Key diagnosis: (1) H1 is **not** provenance-free despite median `pc_literature=0` — `pc_synonyms` alone gets `.3091`
+  within formula (median 6 vs 0) and `pc_sids` `.2482` (median 7 vs 0); (2) pure spectral readers without provenance
+  score only `.0565–.1645` (`omni_total .1645`, `fwd_readout .1634`, `writer_pmi .1013`, `inv_mean .0565`; 5-reader
+  unweighted spectral sum `.2245`). Huge pure-spectral headroom exposed.
+- `fsi-fix` Kaggle (`58840975`): **completed, public .518** (exact parity with `v7-fix 58811858`, on-target vs `.518 [.508,.527]`).
 - `24638`/`24639` (gen-zero `(d)` npex-510 halves): **CLOSED on h1 (`n = 116`)** (`2026-11-23_gen_zero-stratum-b-c-d.md`,
   `24734`). Both halves hit the 30-min wall, but `24639` (h1) completed both stage-2 `ranked.parquet` and writer top-500
   `rows.parquet` before timing out in final inserts. Scored directly (`data/tmp/lead/score_npex_h1.py`): **0/116
@@ -91,9 +97,9 @@ review the diff, merge with `--no-ff`, regenerate the experiments index (`python
 
 **Kaggle, after the quota reset** (believed Sat 11-28, unverified):
 - upload `data/kaggle/casmi-writer-c2-slotfill-safe-cq16` (reduced commit, 16 molecules) and run its local e2e receipt;
-- push D1, then fsi-fix;
+- push D1 (`24518`/`24519`);
 - check the quota before the push, after the commit, and after the rerun;
-- the fsi-fix score (58840975) is still pending.
+- `fsi-fix` (`58840975`) finished at **0.518** (parity with `v7-fix`).
 
 **Open questions for the user:** priority of the cleanrl jobs and the host memory budget; a cloud GPU budget. (The GeMS
 ~85 GB shard download question is now answered: skip unless/until a provenance-free reader passes its gate for
@@ -148,95 +154,71 @@ This is the main strategic finding of 11-24, and it is the reason for the step-c
   inherits that bias.
 - **Consequence.** Seven fusion and post-hoc tweaks in a row were null; stop them. Real gains need spectral readers
   that win on their own against PubChem-present near rivals.
-- **Falsifier (running).** Run v7-fix end to end on H1 (154 obscure CASMI-2022 standards), dump stage 2, and compare
-  omni+2q alone with the full pipeline on the same lists. The run is `data/tmp/lead/h1e2e/`; the predictions are
-  registered in its PREDICTION.md. If omni+2q alone beats the full pipeline by .03 or more, the stack is suppressing
-  its best reader on obscure molecules.
+- **Falsifier (CLOSED, `2026-11-24_lead_h1-e2e-bet-a-falsifier.md`).** On H1 (154 CASMI-2022 standards, 145/154 shortlist
+  recall, 0 in library), `omni+2q` (.3154) lost to `stage2_plain` (.5272) by `-.2118 [-.264,-.158]` and to `stage2+2q`
+  (.5025) by `-.1871`. Diagnosis: H1 is not provenance-free (`pc_synonyms` alone = `.3091` within formula, `pc_sids` =
+  `.2482` despite `pc_literature = 0`), AND pure spectral readers without provenance are only `.06–.16` (unweighted
+  5-reader spectral sum `.2245`). Real gains require step-change spectral readers and novel-structure generation.
 
-## Plan: the step change (2026-11-24)
+## Plan: the 5-pillar path toward ~100% accuracy (2026-11-24 pm)
 
-The strategy analyst died at the suspend. This plan is the lead's synthesis of its evidence pack
-(`data/tmp/stepchange_20261124/EVIDENCE.md`), the red team's review, and the web research.
+Target: close the entire gap from `.518` toward `~1.00` MRR@25 across C1 (library), C2 (catalogued), and C3 (novel
+uncatalogued) by attacking all five structural barriers in parallel with our full Codex + Claude + Gemini capacity:
 
-**What decides the plan.**
-- **The host's classes.** C3 is "in neither PubChem nor COCONUT". A C3 truth can therefore never be in a catalogue
-  window; it is reachable only by generation.
-  - The community's estimate of the class mix is 28/20/52% (a fit to leaderboard probes, not host data). One post
-    speculates that C3 is concentrated in the private split.
-  - Our own estimate of the absent share a is .19-.47, and it is the decisive unknown. The rows_not_pubchem probe
-    gives a·r = .063, where r is our RR on absent truths (if r ≈ .15, then a ≈ .4; note `npex-510` runs `.510`
-    without DB exclusions so it tests format/pipeline failures only, not absent-truth r).
-- **The board doesn't pay for provenance the way dev does.** Three sources agree:
-  - the nopop pair (record above);
-  - community: curated-database membership flags hurt on the leaderboard;
-  - community: inserting PubChem candidates helped locally and lowered the leaderboard.
-- **Losses are per-query collapses** (the worst 5% of queries hold 67-80% of outranks), not a per-rival rate. The
-  question to ask is why the truth's score collapses below most of its formula.
-- **Forward simulation is not the missing piece here, despite the literature.** ICEBERG leads MassSpecGym
-  formula-matched Hit@1 (46, against 10-12 for MIST and JESTR). But our own measurements (model.md §2.11) show:
-  - learned forward models (omni, fwd-v2) read NP spectra flat in every public library (ll SD .57 against 1.94 on
-    e180, at matched peak count);
-  - ≤ 3-cut fragments explain the truth and its top rival equally;
-  - about half of omni's NP gap is the data's identifiability.
-  NP evidence has to come from in-regime training: dense NP spectra and served-composition negatives (omni's lists
-  hold about 10% NP negatives, against 34% served).
-- **The public board is about 130 molecules.** The SE of one absolute probe is about .04, and of a paired delta about
-  .01. Mixture fits stacked on probes look more precise than they are.
+1. **Pillar 1 — Provenance-free neural spectral readers** (target: pure spectral same-formula MRR from `.16` H1 / `.50`
+   `noprov` / `.60` `np500` toward `.85–.95+`):
+   - `gemini-lead` (`IsoFormer` Stage 1 A/B): atom↔peak cross-attention graph-spectrum reader (`24768`/`24769`).
+   - `npneg` (Codex): served-composition NP hard-negative training for inverse (`24749` → `24753` → `24755`).
+   - `analog-ctx` (Codex, NEW): neural in-context spectral-analog & peak-shift localization reader (AF3-template /
+     ModiFinder over `(S_q, G_c, {(S_r, G_r, delta_M, delta_F)})`, strictly self-excluded by `metric_key` with template
+     dropout; attacks positional/near isomers where removing crude analog scalars already costs `np non-member -.105`).
+2. **Pillar 2 — NP Forward Simulator v2 + Simulated/Pseudo-Label Data Engine (`simdata`, Codex, NEW):**
+   - Fix why `fwd-v2`/`omni` `ll` is flat on NP (e180 training dominance, thin-support sparse-scan rival shortcut,
+     missing rearrangement subformula emission) to build `fwd-np`.
+   - Use `fwd-np` + provenance-free scorers to (a) simulate multi-CE/multi-adduct spectra for all ~440k unmeasured
+     COCONUT/LOTUS NPs + 1-step derivatives (the ICEBERG+MIST +44-pt flywheel, strictly leak-free by `metric_key`), and
+     (b) harvest >=95%-precision pseudo-labels from `data/raw/gems/` onto unmeasured COCONUT/LOTUS structures.
+3. **Pillar 3 — Novel C3 molecule generation & test-time iterative search:**
+   - `writer-lossless` (`24750` running at 489 W / 100% GPU → `24772`): lossless graph/canonical writer (already +0.75
+     nats on non-e180 chemistry at step 6k). Next: guided sampling + wake-sleep on unlabelled NP spectra.
+   - `c3-search` (Claude Ultra, NEW): spectrum-guided multi-round beam search over formula-exact & `delta_F`-exact
+     tailoring/substituent-exchange edits seeded from BOTH same-formula hits AND different-formula spectral analogs,
+     pruned per round by `editft/switch` (which just doubled direct edit-round r@1%) + `writer-lossless` PMI + `IsoFormer`.
+4. **Pillar 4 — Cross-candidate set reranker & class-conditional decision layer (triggered as Stage 1 readers land):**
+   - Replace the 28-provenance-feature GBDT + `+2q` hack (which hurt H1 `-.0247`) with a cross-candidate neural set
+     reranker over top-64 candidates trained on 100k+ cross-fitted / simulated lists, plus a class-conditional posterior
+     `t(G | S)` + expected-MRR@25 portfolio over `metric_key`-deduplicated slots so C3 writes win cleanly.
+5. **Pillar 5 — Hardware & serving efficiency (`hwopt`, Codex, NEW):**
+   - Eliminate 5090 idle leases (`gpulog`: `kaggle` 9% busy / 1.82 h wasted; `inverse`/`npneg` 38% busy): split
+     `local_e2e.sh` CPU stages into `cpujob --vram 0`, decouple CPU packing from GPU scoring, pack 8–12 GiB GPU jobs
+     cleanly to keep card >= 80% busy.
+   - Complete Kaggle `make-fast` (`3.9–4.3 T4-h -> <= 1.4 T4-h`), unlocking > 6 T4-hours on Kaggle for test-time
+     `IsoFormer` + `writer-lossless` + `c3-search`.
 
-**Directions, in priority order.**
-1. **A spectral reader that wins without provenance** (Gemini lead, IsoFormer).
-   - Gate: the np·non and noprov cells, not boardw alone.
-   - The training data matters more than the architecture: NP spectra beyond e180 and served-composition NP
-     negatives.
-   - **What a winning reader enables (second-order; the user's challenge, 2026-11-24).** A forward simulator is
-     not funded as a ranker: the measurements above are about forward models trained on e180-heavy data. If
-     IsoFormer passes its gate, it unlocks a loop in which the forward model returns as a data engine:
-     1. scored generation: generated candidates have no provenance, so this reader is the precondition for C3,
-        and it is also the reward for edit search;
-     2. pseudo-labels for unlabelled NP spectra: GeMS/MassIVE is on disk (`data/raw/gems/`, 11 GB), and the hidden
-        queries can be labelled transductively. Only high-confidence, calibrated labels are used;
-     3. a forward model retrained on those labels, outside e180's regime, used to simulate spectra for generated and
-        C3-like structures. The literature's strongest result is this use: MIST with ICEBERG-simulated spectra gets
-        53.8 leak-free against 9.6;
-     4. the simulated spectra train the reader on chemistry that has no measured spectra, and the loop repeats;
-     5. a simpler stack: provenance becomes one coarse prior term instead of many stage-2 features.
-     The pseudo-label pool passes its coverage check already (ideation probe 8, 11-20): one GeMS shard of ten (C.0,
-     20M spectra, positive mode, 60 peaks) holds cosine ≥ .8 matches for 42.8% of the 250 NP eval molecules
-     (49% of the positive-mode ones), against 15.6% for the public-library ones. The catch: MassIVE is mostly
-     Orbitrap, not timsTOF, so labels carry NP chemistry, not the hidden instrument.
-     Requirements this puts on IsoFormer now: scores calibrated across lists, so they work as confidences for
-     pseudo-labels and as a reward; no dependence on candidate provenance or source; and per-peak grounding output
-     to filter labels.
-2. **Generation for C3**, sized by a. If genrank's r implies a ≥ .3, generation is the only route above about .6,
-   and it gets equal standing with (1).
-   - The generator proposes one-step and few-step NP derivatives, which the reader in (1) and the forward model
-     score. The public top notebook's 47.7M derivatives were worth +.004 with weak scoring, so scoring is the bottleneck.
-3. **Evaluation that tracks the board.**
-   - boardw-non as the proxy;
-   - H1 and the 500 novel NPs as obscure panels (reported, not tuned on);
-   - no dev np deltas quoted alone (cell ESS 16-19).
-
-**Stopped:**
-- stage-2, fusion and decision-layer tweaks (seven nulls; slope .12 ± .61);
-- per-rival thinning;
-- e180 as a target for reader behaviour;
-- stage 2 trained on in-sample reader features.
+Earlier 2026-11-24 evidence synthesis (`data/tmp/stepchange_20261124/EVIDENCE.md`):
+- **Stopped:** stage-2/fusion/decision-layer GBDT tweaks (7 nulls), per-rival thinning, e180 as reader target, stage-2
+  trained on in-sample reader features, library-copy GeMS propagation (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`).
 
 ## Lines
 
-Portfolio rule (user, 2026-11-24): no single line carries the plan; IsoFormer's predicted gains are modest, so
-independent data-side and generation lines run beside it.
+Portfolio rule (user, 2026-11-24): spread ambitious, parallel step-change bets across all available Codex, Claude, and
+Gemini capacity; every line enforces strict `metric_key` holdouts and high GPU efficiency (`>= 75–80%` busy).
 
 | line | owner | state | gate |
 |---|---|---|---|
-| IsoFormer: a new spectrum↔structure scorer for same-formula ranking | Gemini lead, agy session `c4477d33`, `.worktrees/gemini-lead` | Stage 1 approved (1A vs 1B A/B); plan cached (`24718`), fast profile queued (`24710`). Owns omni's architecture. | Fused W1 lift on e-m1:mk@300+2q **and** noprov. Evaluated on served list composition, must beat naive z(k2)+.5·z(s1p_xe) baseline (np500 .600 → .637), np500 held out by metric_key. |
-| De novo generation and spectra analysis | agy session `a3d7ff73` | no committed work, branch, or record | not treated as a line until committed work lands |
-| npneg: readers trained on served NP-member negatives | codex session `821d9dbe` (`62e8598e`), `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md` | composition audit done (`24717`: 0.77% NP-inclusive in S1-P local slots vs 34-59% served); baseline scoring queued (`24726`/`24728`) | np500 ≥ +.03 over S1-P and positive noprov fused lift, against seed noise |
-| GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP np500 (n=401); unlabelled-structure pseudo-labelling stays open behind a winning reader |
-| gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit`, 0 `f1_wrong`, 0 `cco_top1` on W1 and W1+2q; no `h0` rerun needed |
-| editft (inverse2): edit-aware fine-tune of S1-P | lead (closed) | **closed & merged** (`2026-11-23_inverse2_inverse-editft.md`) | `b_edit_pmi` null/reject (`switch` `+.0000`, `bits` `-.0018`), but `switch` doubles direct encoder edit-round r@1% (`inv` `+.0985`, `joint` `+.0912`, `np113` `+.0074`) |
-| writer-lossless | agy writer (`.worktrees/writer-lossless`) | `ctrl_s0`/`s1` at 6k (`24646`/`24684` queued); `lossless_s0` at 2154 (`24708` queued from new snap) | merge request when read |
-| Kaggle | lead | fsi-fix `58840975` still pending (pred .518 [.508,.527]); D1 (`24518`/`24519`) waits for quota reset | Push only on a significant expected gain. |
+| IsoFormer: atom↔peak cross-attention scorer | Gemini lead, agy `c4477d33`, `.worktrees/gemini-lead` | Stage 1 A/B (`24768`/`24769` → `24770`/`24771`) queued after bf16 fix (`2071c82f`) | Fused W1 lift on `e-m1:mk@300+2q` **and** `noprov`; beat `z(k2)+.5·z(s1p_xe)` on `np500` (`.637`); low prior leak `rho < .25` |
+| npneg: served-composition NP negatives for inverse | codex `821d9dbe` (`codex/system`), `.worktrees/npneg` | Training (`24736`) & EMA (`24746`) done; treatment scoring (`24749`, tightened to `8.8G` VRAM) → `noprov` (`24753`) → read (`24755`) queued | `np500 >= +.03` over S1-P and positive `noprov` fused lift against seed noise (`+.0031` / `+.0003`) |
+| writer-lossless: exact lossless writer | agy writer, `.worktrees/writer-lossless` | Final slice 6k→9k (`24750`) running at 489 W / 100% GPU → panel scoring (`24772`); already +0.75 nats non-e180 at 6k | `clean_z`/`np500` spectral PMI `>= +0.5 nats` OR `np500` q MRR `>= +.02`, `e180 >= -.005`, `top30 < .05 SD`, non-neg `boardw`/`H1` |
+| hwopt: 5090 >=80% GPU busy & Kaggle T4 make-fast | codex (`codex/system`), `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md` | **launched** | Split `local_e2e.sh` CPU/GPU (parity exact, GPU busy >= 75%), decouple eval CPU prep, Kaggle `<= 1.4 T4-h` |
+| c3-search: spectrum-guided iterative edit & analog-delta search | claude Ultra (`d67d88ca`), `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md` | **launched** | Series-held-out `z_np` reach@25 `.112 -> >= .30+` with net positive provenance-free MRR@25 (beats decoy dilution) |
+| simdata: NP forward simulator v2 + GeMS/sim-NP data engine | codex (`codex/system`), `.worktrees/simdata`, brief `data/tmp/lead/briefs/simdata.md` | **launched** | Stage 1: `fwd-np` beats `omni_ll`/`fwd_ll` by `>= +.05` on `np500` & large H1 lift; Stage 2: reader trained on sim/GeMS lifts real `np500`/`H1`/`noprov` |
+| analog-ctx: neural in-context spectral analog & peak-shift reader | codex (`codex/system`), `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md` | **launched** | Standalone `>= +.10` over `anb_wmean` on analog-covered `H1`/`np500` (`rho(right,perm) < .25`); fused `>= +.03` on `np500` + `Tanimoto >= .8` lift |
+| De novo generation and spectra analysis | agy `a3d7ff73` | pinged for status; no committed branch/record yet | not counted as active line until committed work lands |
+| H1 e2e / Bet A falsifier | lead | **closed** (`2026-11-24_lead_h1-e2e-bet-a-falsifier.md`) | `omni+2q` `.3154` vs `stage2_plain` `.5272`; H1 `pc_synonyms` alone `.3091`, pure spectral `.06–.16` |
+| GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP `np500` (n=401); unlabelled-structure pseudo-labelling moved to `simdata` |
+| gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit` on W1 and W1+2q |
+| editft (inverse2): edit-aware fine-tune of S1-P | lead (closed & merged) | **closed & merged** (`2026-11-23_inverse2_inverse-editft.md`) | `b_edit_pmi` null, but `switch` doubled direct edit-round r@1% (`depth1 .325->.460`, `depth>=2 .153->.245`) — feeds `c3-search` |
+| Kaggle | lead | `fsi-fix 58840975` = **.518** (parity with `v7-fix`); D1 (`24518`/`24519`) waits for quota reset | Push only on a significant expected gain. |
 
 **Key safety.** metric_key (stereo-free, tautomer-canonical InChIKey14) is the scorer identity, and plain ik14 is
 not. The lowlit-NP panel was invalidated by that mismatch: 100/107 truths were corpus structures by metric_key.
@@ -254,7 +236,7 @@ The writer red team (aa1a8705f06e9c8ce) reports the fixes.
 | 58583159 | W1 + c2 weight 2 + c2 writer inserts | .510 |
 | 58811858 | v7-fix (e-m1:mk@300 lean path); selected as final | .518 (pred .515) |
 | — | nopop-safe | .502 |
-| 58840975 | fsi-fix; the commit run took 4.27 T4-h because stage-1 library features read 3.3 GB from /kaggle/input under parallel readers | pending (pred .518 [.508,.527]) |
+| 58840975 | fsi-fix; the commit run took 4.27 T4-h because stage-1 library features read 3.3 GB from /kaggle/input under parallel readers | .518 (parity with v7-fix; pred .518 [.508,.527]) |
 
 - The GPU quota is 30 h a week. Commit runs are what use it up; scoring reruns very likely don't count. Release pushes
   therefore commit on 16 visible molecules (`derive_bundle.py --commit-queries`, writer
