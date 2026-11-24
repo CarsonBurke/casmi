@@ -331,3 +331,45 @@ def test_optimizer_ema_and_grounding():
         out2 = model(bb, bag)
         assert torch.isfinite(out2.score).all()
 
+
+@pytest.mark.parametrize("comparative", [False, True])
+def test_bf16_autocast_with_active_compaction(comparative: bool):
+    """Under bf16 autocast with dead padding queries, forward/backward/grounding must stay fp32 at outputs & finite."""
+    torch.manual_seed(11)
+    U, K_m, C, P = 2, 3, 6, 8
+    bb, bag = _toy_inputs(B_q=U * K_m, K=C, P=P)
+    # Mark query 2 (unit 0 member 2) and query 5 (unit 1 member 2) as dead padding so compaction runs
+    cv = bag.cand_valid.clone()
+    vl = bag.valid.clone()
+    cv[[2, 5]] = False
+    vl[[2, 5]] = False
+    bag_pad = bag._replace(cand_valid=cv, valid=vl)
+
+    model = IsoFormer(_tiny_cfg(comparative=comparative))
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = model(bb, bag_pad, return_grounding=True)
+
+    for t in (out.score, out.ll_weighted, out.w_eff, out.r_iso, out.w_ll, out.peak_grounding):
+        assert t is not None
+        assert t.dtype == torch.float32
+        assert torch.isfinite(t).all()
+        _ = t.detach().cpu().numpy()  # verifies eval.py numpy export safety
+
+    u = Units(
+        k=torch.tensor([2, 2]),
+        n=torch.tensor([5, 5]),
+        truth=torch.tensor([[0, 1, 0], [2, 3, 0]]),
+        mol=torch.zeros(U, C, dtype=torch.int64),
+        member=torch.tensor([[True, True, False], [True, True, False]]),
+        live=torch.tensor([[[True] * 5 + [False]] * 2 + [[False] * 6]] * 2),
+        prior_den=torch.ones(U, K_m, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+    loss = isoformer_loss(
+        out.ll_weighted.view(U, K_m, C), out.w_eff.view(U, K_m, C), out.r_iso.view(U, K_m, C), u, gauge_weight=0.05
+    )
+    assert torch.isfinite(loss.total)
+    loss.total.backward()
+
+

@@ -704,27 +704,28 @@ class IsoFormer(nn.Module):
         n_val = bag.valid.sum(dim=1, keepdim=True).clamp(min=1).float()
         q_summary = (q_peak.float() * bag.valid[:, :, None].float()).sum(dim=1) / n_val  # (B_q, d)
 
-        # Candidate-independent scan weights over ALL scans of the query (even S_all > S_bag!)
-        all_cond = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, bag.all_scan_ce, bag.all_scan_pmz)
-        all_meta = torch.stack(
-            [
-                torch.log1p(bag.all_scan_raw_peaks.clamp(min=0.0)) / 5.0,
-                torch.log1p(bag.all_scan_n_peaks.clamp(min=0.0)) / 5.0,
-            ],
-            dim=-1,
-        )
-        scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta], dim=-1))  # (B_q, S_all, d//2)
-        q_exp = q_summary[:, None, :].expand(-1, scan_tok.shape[1], -1)
-        rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)  # (B_q, S_all)
-        rho_logits = rho_logits.masked_fill(~bag.all_scan_valid, -1e9)
-        rho_all = torch.softmax(rho_logits, dim=-1) * bag.all_scan_valid.float()
-        # Renormalise safely if all_scan_valid is all-False (padding query)
-        rho_all = rho_all / rho_all.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+        # Candidate-independent scan weights & ll gate in exact fp32 (prevent bf16 quantisation & dtype mismatches)
+        with torch.autocast(bag.mz.device.type, enabled=False):
+            all_cond = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, bag.all_scan_ce, bag.all_scan_pmz)
+            all_meta = torch.stack(
+                [
+                    torch.log1p(bag.all_scan_raw_peaks.clamp(min=0.0)) / 5.0,
+                    torch.log1p(bag.all_scan_n_peaks.clamp(min=0.0)) / 5.0,
+                ],
+                dim=-1,
+            )
+            scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta.float()], dim=-1))  # (B_q, S_all, d//2)
+            q_exp = q_summary[:, None, :].expand(-1, scan_tok.shape[1], -1)
+            rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)  # (B_q, S_all)
+            rho_logits = rho_logits.masked_fill(~bag.all_scan_valid, -1e9)
+            rho_all = torch.softmax(rho_logits, dim=-1) * bag.all_scan_valid.float()
+            # Renormalise safely if all_scan_valid is all-False (padding query)
+            rho_all = rho_all / rho_all.sum(dim=-1, keepdim=True).clamp(min=1e-12)
 
-        # Query-only scalar gate on ll: bounded in (0, 2), init 1.0 at zero weights
-        pmz_q = (bag.all_scan_pmz * bag.all_scan_valid.float()).sum(1) / bag.all_scan_valid.sum(1).clamp(min=1).float()
-        w_in = torch.cat([q_summary, (pmz_q / 1000.0)[:, None], torch.log1p(bag.n_scans_total)[:, None] / 4.0], dim=-1)
-        w_ll = 2.0 * torch.sigmoid(self.w_ll_head(w_in).squeeze(-1))  # (B_q,)
+            # Query-only scalar gate on ll: bounded in (0, 2), init 1.0 at zero weights
+            pmz_q = (bag.all_scan_pmz * bag.all_scan_valid.float()).sum(1) / bag.all_scan_valid.sum(1).clamp(min=1).float()
+            w_in = torch.cat([q_summary, (pmz_q / 1000.0)[:, None], torch.log1p(bag.n_scans_total)[:, None] / 4.0], dim=-1)
+            w_ll = (2.0 * torch.sigmoid(self.w_ll_head(w_in).squeeze(-1))).float()  # (B_q,)
         return q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
@@ -843,15 +844,15 @@ class IsoFormer(nn.Module):
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             r_iso = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_ll = torch.ones((B_q,), dtype=torch.float32, device=dev)
-            score[idx] = sub_out.score
-            ll_w[idx] = sub_out.ll_weighted
-            w_eff[idx] = sub_out.w_eff
-            r_iso[idx] = sub_out.r_iso
-            w_ll[idx] = sub_out.w_ll
+            score[idx] = sub_out.score.float()
+            ll_w[idx] = sub_out.ll_weighted.float()
+            w_eff[idx] = sub_out.w_eff.float()
+            r_iso[idx] = sub_out.r_iso.float()
+            w_ll[idx] = sub_out.w_ll.float()
             gr = None
             if return_grounding and sub_out.peak_grounding is not None:
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev)
-                gr[idx] = sub_out.peak_grounding
+                gr[idx] = sub_out.peak_grounding.float()
             return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr)
 
         return self._forward_active(bb, bag, return_grounding=return_grounding)
