@@ -54,7 +54,8 @@ ap.add_argument("--workers", type=int)
 args = ap.parse_args()
 assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
-assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus", "generated"]
+assert t["generated"].null_count() == 0  # the slot fill reads it (casmi.aligned.serve)
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
 new = new.filter(pl.col("qid").is_in(t["qid"].unique().implode()))  # a part of the queries writes for its own
@@ -62,6 +63,7 @@ pl.concat([out, new]).head(ROWS(out.height + new.height)).write_parquet(args.out
 new.write_parquet(args.work / "written.parquet")
 (args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
                                                    "written": {"decoded_queries": new.height}, "workers": args.workers,
+                                                   "generated": t.sort("qid", "ik14")["generated"].to_list(),
                                                    "device": os.environ.get("CUDA_VISIBLE_DEVICES")}))
 """
 
@@ -114,6 +116,43 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
     assert pl.read_parquet(root / "keep/answers.parquet").height == 7
     assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
+
+
+@pytest.mark.parametrize("level", ["prior", "stage2"])
+def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_as_they_are(trees, level):
+    """A ranking of the prior's level (stage 1 lost) has no `generated` column: the stage gets it False, exact for
+    database candidates, and runs; a later level's column reaches the stage unchanged."""
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    generated = [False, True, False, True, False]  # by (qid, ik14): A B C E F
+    if level == "stage2":
+        cands.with_columns(generated=pl.Series(generated)).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    assert "FALLBACK" not in done.stdout + done.stderr  # the writer's answers, not the ranking's
+    report = json.loads((root / "keep/report.json").read_text())
+    assert report["generated"] == ([False] * 5 if level == "prior" else generated)
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+
+
+# A prior-level ranking as the overlay's prior mode hands it to w1.py: its columns exactly (24246's log).
+PRIOR_COLUMNS = ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]
+
+
+def test_every_column_the_writer_stage_reads_is_in_what_it_gets_from_a_prior_level_ranking(trees):
+    """The stage reads the ranking's `RANKING` columns and, for a slot fill, its `FLAGS`
+    (`casmi.aligned.serve.main`: `read_parquet(columns=[*RANKING, *FLAGS])`; nothing else of the ranking). From a
+    prior-level ranking it gets every one, the flags with no nulls."""
+    from casmi.aligned.serve import FLAGS, RANKING
+
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    cands.select(PRIOR_COLUMNS).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    given = pl.read_parquet(root / "keep/ranked.parquet")
+    assert {*RANKING, *FLAGS} <= set(given.columns), sorted({*RANKING, *FLAGS} - set(given.columns))
+    assert all(given.schema[f] == pl.Boolean and given[f].null_count() == 0 for f in FLAGS)
 
 
 @pytest.mark.slow(reason="runs the seam three times as subprocesses (one whole, two parts), about 4 CPU-s")
@@ -327,6 +366,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         path.write_text(json.dumps({"mode": "ranker", "arguments": {"bias": -0.5}}))
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
+    (bootstrap.INPUT / "competition/train.parquet").touch()  # 3 GB on Kaggle, read by no stage
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
     monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
@@ -341,12 +381,12 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     bootstrap.main()
     run, kwargs = calls[-1]
     if compiler_mode == "export":
-        assert run[1] == str(bootstrap.INPUT / "writer/compile_cache.py")
+        assert run[1] == str(bootstrap.TREE / "input/writer/compile_cache.py")  # the bundles are read local
         assert run[run.index("--bias") + 1] == "-0.5"
         assert kwargs["env"]["CASMI_WRITER_COMPILER_OUT"] == str(bootstrap.WORK / "writer/compiler")
         return
     if compiler_mode == "restore":
-        assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.INPUT / "archive")
+        assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.TREE / "input/compiler")
     seam = run.index("--")
     assert run[run.index("--workers") + 1] == "3"
     # The writer's tree sits beside W1's, so its file-relative data root (casmi.cache.ROOT) is W1's tree too.
@@ -354,6 +394,75 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     assert source == bootstrap.TREE / "src-writer" and source.parents[0] == bootstrap.TREE
     submit = run[seam + 1:]
     assert submit[submit.index("--workers") + 1] == "3"
+    # Every read of the mount was on the lane, one at a time, and the stages are handed local paths only.
+    assert bootstrap.LANE.spans and disjoint(bootstrap.LANE.spans) and bootstrap.LANE.strays == []
+    assert sorted(p.name for p in (bootstrap.TREE / "input/competition").iterdir()) == ["test.parquet"]
+    handed = [v for k, v in kwargs["env"].items() if os.environ.get(k) != v]  # this test's own CASMI_INPUT aside
+    assert bootstrap.unlocalized(bootstrap.TREE, [*map(str, run), *handed]) == []
+
+
+def disjoint(spans):
+    """No two of a lane's holds overlap in time."""
+    ordered = sorted(spans, key=lambda span: span[1])
+    return all(a[2] <= b[1] for a, b in zip(ordered, ordered[1:]))
+
+
+def test_no_two_mount_reads_overlap_and_a_read_outside_the_lane_is_a_stray(bootstrap, tmp_path):
+    import threading
+
+    root = tmp_path / "mount"
+    root.mkdir()
+    for name in "abc":
+        (root / name).write_bytes(b"x" * 1024)
+    lane = bootstrap.MountLane(root)
+    live = [True]  # an audit hook outlives the test; once it ends, this one is inert
+    sys.addaudithook(lambda event, args: live[0] and lane.audit(event, args))
+    started = threading.Barrier(3)  # both readers ask for the lane at once
+
+    def read(name):
+        started.wait()
+        with lane.held(name):
+            (root / name).read_bytes()
+            time.sleep(0.05)
+
+    try:
+        threads = [threading.Thread(target=read, args=(name,)) for name in "ab"]
+        for thread in threads:
+            thread.start()
+        started.wait()
+        for thread in threads:
+            thread.join()
+        assert lane.strays == []
+        (root / "c").read_bytes()  # the mount read without the lane
+        (tmp_path / "local").write_bytes(b"")  # not the mount
+    finally:
+        live[0] = False
+    assert sorted(what for what, *_ in lane.spans) == ["a", "b"] and disjoint(lane.spans)
+    assert lane.strays == [str(root / "c")]
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_the_qualification_waits_for_the_lane_but_never_on_a_stalled_copy(bootstrap, monkeypatch, rerun):
+    import threading
+
+    ran, taken, release = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(bootstrap, "qualify", lambda rerun: ran.append(rerun))
+    monkeypatch.setattr(bootstrap, "QUALIFY_WAIT_S", 0.2)
+
+    def stalled_copy():
+        with bootstrap.LANE.held("isomers copy"):
+            taken.set()
+            release.wait(5)
+
+    copy = threading.Thread(target=stalled_copy)
+    copy.start()
+    taken.wait(5)
+    bootstrap.qualify_on_lane(rerun)  # returns although the copy keeps the lane
+    release.set()
+    copy.join()
+    assert ran == [] and [what for what, *_ in bootstrap.LANE.spans] == ["isomers copy"]
+    bootstrap.qualify_on_lane(rerun)  # the lane free: a commit run qualifies, a rerun has nothing to qualify
+    assert ran == ([] if rerun else [False])
 
 
 @pytest.mark.parametrize("case", ["commit", "rerun", "other_test_set"])
@@ -381,9 +490,10 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
     convert = next(args for args in calls if "casmi.data.test_set" in args)
     answered = Path(convert[convert.index("--src") + 1])
     submit = calls[-1][calls[-1].index("--") + 1:]
-    assert Path(submit[submit.index("--sample") + 1]) == test.parent / "sample_submission.csv"
+    local = bootstrap.TREE / "input/competition"  # the competition's files, copied off the mount first
+    assert Path(submit[submit.index("--sample") + 1]) == local / "sample_submission.csv"
     if case != "commit":
-        assert answered == test
+        assert answered == local / test.name
         return
     assert answered == bootstrap.TREE / "commit/test.parquet"
     assert pl.read_parquet(answered).sort("peak").rows() == [("m1", 1), ("m2", 2), ("m1", 4)]
@@ -840,6 +950,90 @@ def test_harden_makes_a_hidden_like_test_set_one_the_frozen_test_set_reads(kerne
     assert t.filter(pl.col("spectrum_id").is_in(untouched["spectrum_id"].implode())).select(untouched.columns).equals(untouched)
 
 
+FIXED = Path(__file__).resolve().parents[1] / "kaggle/overlay_s2o/src/casmi"  # the null-safe store, test set and encoder
+OOD = DATA / "tmp/kaggle_stress/ood/test.parquet"  # `scripts/kaggle/stress_sets.py`'s injected cases, where built
+ENCODE = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np, polars as pl, torch
+from casmi.data.domains import DOMAINS
+from casmi.inverse.model import InverseConfig, SpectrumEncoder
+from casmi.inverse.score import embed_spectra, encode_query_spectra
+from casmi.spectra import LIBS, SpectrumStore
+
+torch.manual_seed(0)
+store = SpectrumStore(Path(sys.argv[1]))
+queries = pl.read_parquet(Path(sys.argv[1]).parent / "queries.parquet")
+ids = np.arange(len(store))
+report = {"spectra": len(store), "queries": queries.height,
+          "ids_in_tables": bool((store.adduct_id >= -1).all() and (store.adduct_id < len(store.adducts)).all()
+                                and (store.lib_id >= 0).all() and (store.lib_id < len(LIBS)).all()
+                                and (store.domain_id >= 0).all() and (store.domain_id < len(DOMAINS)).all())}
+for adducts in (len(store.adducts), 2):  # the trained table, then one too small for the store's vocabulary
+    cfg = InverseConfig(d_model=16, n_layers=1, n_heads=2, d_embed=8, n_fourier=4, n_adducts=adducts)
+    model = SimpleNamespace(spec=SpectrumEncoder(cfg).eval(), cfg=cfg, cross=None)
+    emb = embed_spectra(model, store, ids, 64, torch.device("cpu"), chunk=7)
+    query = encode_query_spectra(model, store, ids, 64, torch.device("cpu"), chunk=7)[0]
+    report[f"finite_{adducts}"] = bool(torch.isfinite(emb).all() and torch.isfinite(query).all()) and emb.shape[0] == len(ids)
+print(json.dumps(report))
+"""
+
+
+def fixed_tree(kernel) -> None:
+    for name in ("spectra.py", "data/test_set.py", "inverse/score.py"):
+        (kernel.TREE / "src/casmi" / name).write_bytes((FIXED / name).read_bytes())
+
+
+def encode(kernel) -> tuple[dict, str]:
+    run = subprocess.run([sys.executable, "-c", ENCODE, kernel.TREE / "data/test/spectra_store"], cwd=kernel.TREE,
+                         capture_output=True, text=True,
+                         env={"PYTHONPATH": str(kernel.TREE / "src"), "PATH": os.environ["PATH"], "NUMBA_DISABLE_JIT": "1"})
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout.strip().splitlines()[-1]), run.stdout
+
+
+@pytest.mark.slow(reason="converts a test set and encodes it in subprocesses")
+@needs_v7
+@pytest.mark.parametrize("column", list(SCHEMA_COLUMNS := (
+    "molecule_id", "spectrum_id", "ms2_mzs", "ms2_normalized_intensities", "base_peak_intensity", "adduct",
+    "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_orig", "collision_energy_ev",
+    "collision_energy_orig_units")))
+def test_a_null_in_any_test_column_reaches_the_encoder_as_ids_inside_its_tables(kernel, tmp_path, column):
+    """Every input column of the test parquet null in some rows (one of each three): hardened, converted by the fixed
+    test set and read by the fixed store, every spectrum encodes on the CPU (where an out-of-range gather raises
+    instead of asserting on a device) to finite embeddings, under the trained adduct table and one too small for it;
+    the ids the store holds are inside the encoder's tables. v7's frozen code turned a null instrument into a null
+    domain id (INT_MIN on the device: the ood cut's lost stage 1)."""
+    assert list(kernel.SCHEMA) == list(SCHEMA_COLUMNS)
+    fixed_tree(kernel)
+    rows = pl.read_parquet(VISIBLE).sort("spectrum_id").head(24)
+    nulled = rows.with_columns(pl.when(pl.int_range(pl.len()) % 3 == 0).then(None).otherwise(pl.col(column)).alias(column))
+    test = tmp_path / "nulled.parquet"
+    nulled.write_parquet(test)
+    done = convert(kernel, kernel.harden(test, kernel.TREE / "hardened/test.parquet"))
+    assert done.returncode == 0, done.stderr
+    report, _ = encode(kernel)
+    assert report["ids_in_tables"] and report["finite_2"] and report[f"finite_{len(ADDUCTS.read_text().split())}"]
+    assert report["spectra"] == {"molecule_id": 16, "adduct": 16, "precursor_mz": 16}.get(column, 24)  # harden's drops
+    meta = pl.read_parquet(kernel.TREE / "data/test/spectra_store/meta.parquet")
+    assert meta.select(pl.col("adduct_id", "lib_id", "domain_id").null_count()).row(0) == (0, 0, 0)
+    if column == "instrument_type":
+        assert meta["domain"].null_count() == 0 and (meta["domain"] == "unknown").sum() == 8
+
+
+@pytest.mark.slow(reason="converts a test set and encodes it in subprocesses")
+@needs_v7
+@pytest.mark.skipif(not OOD.is_file(), reason="the ood stress set is not built here")
+def test_the_ood_stress_cases_encode_with_ids_inside_the_tables(kernel):
+    fixed_tree(kernel)
+    done = convert(kernel, kernel.harden(OOD, kernel.TREE / "hardened/test.parquet"))
+    assert done.returncode == 0, done.stderr
+    report, out = encode(kernel)
+    assert report["ids_in_tables"] and all(v for k, v in report.items() if k.startswith("finite"))
+    assert "take -1" in out  # the too-small adduct table's clamp, logged per spectrum
+
+
 def stage(kernel, sample: list[str], answers: dict[str, str] | None, events: list[dict]) -> tuple[Path, Path, Path]:
     out, sample_file, ledger = kernel.WORK / "submission.csv", kernel.INPUT / "sample_submission.csv", kernel.TREE / "ledger.jsonl"
     for p in (out, sample_file, ledger):
@@ -895,7 +1089,8 @@ def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fai
         (kernel.INPUT / bundle / "src").mkdir()
     competition = kernel.INPUT / "competition"
     competition.mkdir()
-    pl.read_parquet(VISIBLE).head(0).write_parquet(competition / "test.parquet") if VISIBLE.is_file() else None
+    # Its rows are never read (the conversion is faked below); the kernel only needs the file to find the mount by.
+    pl.DataFrame({"molecule_id": [], "spectrum_id": []}, schema={"molecule_id": pl.String, "spectrum_id": pl.String}).write_parquet(competition / "test.parquet")
     (competition / "sample_submission.csv").write_text("molecule_id,smiles\nm0,CCO\nm1,CCO\n")
     monkeypatch.setattr(kernel, "verify", lambda writer: None)
     monkeypatch.setattr(kernel, "install_runtime", lambda: None)
@@ -947,7 +1142,7 @@ def isomers_dataset(bootstrap, db: bytes, built_from: bytes, corrupt: str | None
 
 def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(bootstrap, capsys):
     root = isomers_dataset(bootstrap, b"db", b"db")
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     mounted = bootstrap.TREE / "data/e2s/isomers"
     assert {p.name: p.read_bytes() for p in mounted.iterdir()} == {
         n: (root / n).read_bytes() for n in ("fp.npy", "db_to_row.npy", "meta.json")}
@@ -955,9 +1150,22 @@ def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(boot
     assert "isomers catalogue LOADED" in capsys.readouterr().out
 
 
+def test_an_isomers_catalogue_replaces_the_links_an_overlays_own_isomers_files_left(bootstrap, capsys, tmp_path):
+    root = isomers_dataset(bootstrap, b"db", b"db")
+    shipped = tmp_path / "overlay-isomers.npy"  # a file of the mounted overlay, as `_serve` links it into the tree
+    shipped.write_bytes(b"overlay's")
+    (bootstrap.TREE / "data/e2s/isomers").mkdir(parents=True)
+    (bootstrap.TREE / "data/e2s/isomers/fp.npy").symlink_to(shipped)
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
+    assert "isomers catalogue LOADED" in capsys.readouterr().out
+    mounted = bootstrap.TREE / "data/e2s/isomers"
+    assert not (mounted / "fp.npy").is_symlink() and (mounted / "fp.npy").read_bytes() == (root / "fp.npy").read_bytes()
+    assert shipped.read_bytes() == b"overlay's"  # the link went, not what it pointed to
+
+
 def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, capsys):
     isomers_dataset(bootstrap, b"db", b"another db")
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     out = capsys.readouterr().out
     assert "isomers catalogue IGNORED" in out and hashlib.sha256(b"db").hexdigest()[:8] in out
 
@@ -965,14 +1173,14 @@ def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, cap
 @pytest.mark.parametrize("corrupt", ["fp.npy", "meta.json"])
 def test_an_isomers_file_whose_digest_differs_leaves_no_catalogue_and_never_raises(bootstrap, capsys, corrupt):
     isomers_dataset(bootstrap, b"db", b"db", corrupt=corrupt)
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     assert not (bootstrap.TREE / "data/e2s/isomers").exists()
     assert not (bootstrap.TREE / "data/e2s/.isomers-partial").exists()
     assert f"isomers catalogue FAILED (ValueError: {corrupt}: SHA256 mismatch)" in capsys.readouterr().out
 
 
 def test_without_an_isomers_catalogue_the_run_says_the_seeds_are_computed(bootstrap, capsys):
-    assert bootstrap.mount_isomers(bootstrap.TREE) is None
+    assert bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)) is None
     assert "isomers catalogue: not attached" in capsys.readouterr().out
 
 
@@ -995,12 +1203,12 @@ import json, os
 from pathlib import Path
 import numpy as np
 
-def mirror(source, destination, digest, spans, threads=8):
+def mirror(source, destination, digest, spans):
     if os.environ.get("MIRROR_FAILS"):
         raise OSError("mount gone")
     destination.mkdir(parents=True)
     np.save(destination / "spans.npy", spans)
-    (destination / "call.json").write_text(json.dumps([str(source), digest, threads]))
+    (destination / "call.json").write_text(json.dumps([str(source), digest]))
     return {"bytes": 1000, "spans": len(spans), "rows": int((spans[:, 1] - spans[:, 0]).sum())}
 """,
 }
@@ -1033,7 +1241,7 @@ def test_the_inverse_catalogue_is_mirrored_by_its_queries_mass_windows_before_th
     dest = bootstrap.TREE / "data/inverse-catalogue"
     assert ready == {**env, "CASMI_INVERSE_CATALOGUE": str(dest)}
     assert np.load(dest / "spans.npy").tolist() == [[3, 8], [12, 13]]
-    assert json.loads((dest / "call.json").read_text()) == ["/kaggle/input/catalogue", "pin", bootstrap.MIRROR_THREADS]
+    assert json.loads((dest / "call.json").read_text()) == ["/kaggle/input/catalogue", "pin"]
     assert "inverse catalogue mirror LOADED" in capsys.readouterr().out
 
 

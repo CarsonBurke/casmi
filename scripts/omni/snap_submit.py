@@ -322,7 +322,14 @@ def submit(argv: list[str]) -> None:
     # scripts/host/gpuscope admits the command by its declarations, then puts it in its own scope in mlq-jobs.slice
     # (which caps all GPU jobs' host memory together), named so the host's run-*.scope drop-in can't move it to
     # agents.slice; MemoryHigh reclaims page cache before a kill.
-    if (snap / "scripts/host/casmi_admission.py").exists():
+    declare_env = {}
+    if "DECLARE_ENV" in ((snap / "scripts/host/gpuscope").read_text() if (snap / "scripts/host/gpuscope").exists()
+                         else ""):
+        # Through the environment, not argv: the job's argv is mlq's history key, and a rerun under another
+        # declaration or LIMIT is then still the command mlq measured, charged its peak rather than the declaration.
+        declare, declare_env = [], {"CASMI_GPUSCOPE_MEM": memory_max, "CASMI_GPUSCOPE_VRAM": vram,
+                                    **({"CASMI_GPUSCOPE_TIME_LIMIT": limit} if own_limit else {})}
+    elif (snap / "scripts/host/casmi_admission.py").exists():
         declare = ["--mem", memory_max, "--vram", vram, *own_limit]
     else:  # a `--snapshot` from before admission: its gpuscope takes --mem only, and the ledger counts it as unseen
         declare = ["--mem", memory_max]
@@ -332,7 +339,8 @@ def submit(argv: list[str]) -> None:
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,
-                          "--cwd", str(snap), *(x for k, v in env.items() for x in ("--env", f"{k}={v}")),
+                          "--cwd", str(snap),
+                          *(x for k, v in {**env, **declare_env}.items() for x in ("--env", f"{k}={v}")),
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
                          capture_output=True, text=True, check=True)

@@ -127,6 +127,8 @@ def test_the_job_runs_in_mlq_with_the_callers_environment_and_its_output_and_exi
     assert "--max-parallel-runs" not in opts and "--time-limit" not in opts
     assert f"--env=PATH={env['PATH']}" in opts and "--env=FOO=bar" in opts
     assert not any("TOKEN" in o or o.startswith("--env=MLQ_") for o in opts)
+    job = submit[submit.index("--") + 1:]  # mlq's history key: a rerun under another cap or name keeps its history
+    assert "--mem" not in job[:job.index("--")] and "--name" not in job[:job.index("--")]
 
 
 def test_a_time_limit_and_priority_pass_through_and_a_tiny_cap_is_raised_to_mlqs_floor(mlq):
