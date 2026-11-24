@@ -176,6 +176,11 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "answers.parquet"
+    # A ranking of the prior's level (stage 1 lost) has no `generated` column, which the slot fill reads: every prior
+    # candidate is a database one, so it is False there. Without it the stage raised and the run lost the writer on
+    # exactly the degraded path. A later level's ranking carries the column and is passed as it is.
+    if "generated" not in cands.columns:
+        cands = cands.with_columns(generated=pl.lit(False))
     columns = [*KEYS, "smiles", "formula", "score", *(c for c in FLAGS if c in cands.columns)]
     cands.select(columns).write_parquet(ranked)
     print(f"writer stage: {cands.height} rows of {cands['qid'].n_unique()} queries", flush=True)
