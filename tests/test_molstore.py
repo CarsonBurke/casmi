@@ -311,6 +311,73 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
                                                                   "formula_off": np.zeros(2, np.int64)})
 
 
+@pytest.mark.parametrize("piece", [1, 1 << 20])  # a piece a row (threads at work) and one piece in all
+@pytest.mark.parametrize("computed", [True, False])
+def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, computed):
+    """`graphtable.molstore_window`: its row k reads as the source's row rows[k] (record, fill, gather_into), any
+    order and repeats included, in the source's layout (a computed store's graph columns, a full store's every
+    column) held in memory; a pickled copy (a collator's) reads the same."""
+    import pickle
+
+    from casmi.e2s.graphtable import molstore_window, pinned_bytes, window_bytes
+
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS)) if computed else ref
+    want = (lambda i: _record(ref, GRAPH_SMILES.index(smiles[i]))) if computed else (lambda i: _record(ref, i))
+    n = len(smiles) if computed else len(ref)
+    rows = np.array([5, 0, 5, n - 1, *range(n)], np.int64)
+    window = molstore_window(store, rows, threads=3, piece=piece)
+    assert window.computed is computed and window._groups is store._groups
+    assert len(window) == len(rows) and window._checked
+    assert set(window._mapped) == set(store._mapped)
+    assert all(type(x) is np.ndarray and not x.flags.writeable for x in window._mapped.values())  # copies, read-only
+    assert pinned_bytes(window) == sum(x.nbytes for x in window._mapped.values()) > 0
+    assert window_bytes(store, rows) == pinned_bytes(window)
+    for k, i in enumerate(rows.tolist()):
+        assert _record(window, k) == _record(store, i) == want(i)
+    copy = pickle.loads(pickle.dumps(window))
+    assert [_record(copy, k) for k in range(len(rows))] == [_record(window, k) for k in range(len(rows))]
+
+    order = np.array([3, 1, 1, 0, len(rows) - 1], np.int64)
+    offs = layout_of(store, rows[order])
+    assert all(np.array_equal(offs[g], o) for g, o in layout_of(window, order).items())
+    got, want = ({name: np.zeros((int(offs[GROUP_OF[name]][-1]), *COLUMNS[name][1]) if name != "code" else
+                                 int(offs[GROUP_OF[name]][-1]), COLUMNS[name][0] if name != "code" else np.uint8)
+                  for name in GROUP_OF} for _ in range(2))
+    gather_into(window, order, got, threads=2)
+    gather_into(store, rows[order], want, threads=2)
+    assert all(got[n].tobytes() == want[n].tobytes() for n in GROUP_OF)
+
+    with pytest.raises(IndexError):
+        molstore_window(store, np.array([len(store)]))
+
+
+def test_a_csr_window_copies_rows_in_pieces_of_bytes():
+    from casmi.e2s.graphtable import csr_window, pieces
+
+    rng = np.random.default_rng(0)
+    lengths = rng.integers(0, 9, 500)
+    lengths[[7, 300]] = 4000  # two heavy rows: each is a piece alone at a small piece size
+    off = np.r_[0, np.cumsum(lengths)].astype(np.int64)
+    a = rng.integers(-100, 100, (int(off[-1]), 3)).astype(np.int16)
+    b = rng.integers(0, 255, int(off[-1])).astype(np.uint8)
+    nbytes = lengths * (a.itemsize * 3 + b.itemsize)
+    work = pieces(nbytes, 1000)
+    assert [x for ab in work for x in range(*ab)] == list(range(len(lengths)))  # every row once, in order
+    assert all(nbytes[s:e].sum() < 1000 + nbytes[e - 1] for s, e in work)  # a piece passes its size by one row at most
+    assert (7, 8) in work and (300, 301) in work
+    assert pieces(np.zeros(0, np.int64)) == []
+    for rows in (np.arange(500), np.sort(rng.choice(500, 200, replace=False)), rng.integers(0, 500, 300),
+                 np.zeros(0, np.int64)):
+        for threads in (1, 4):
+            values, offs = csr_window({"a": (a, off), "b": (b, off)}, rows, threads=threads, piece=1000)
+            want_a = np.concatenate([a[off[i] : off[i + 1]] for i in rows]) if len(rows) else a[:0]
+            assert values["a"].tobytes() == want_a.tobytes() and values["a"].shape == want_a.shape
+            assert values["b"].tobytes() == (np.concatenate([b[off[i] : off[i + 1]] for i in rows]) if len(rows)
+                                             else b[:0]).tobytes()
+            assert np.array_equal(offs["a"], np.r_[0, np.cumsum(lengths[rows])]) and offs["b"] is not offs["a"]
+
+
 def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
     """`read_ahead` computes a batch into the held records, which `record` serves; rows whose formula ranges are too
     wide for the compiled key (all of them, with the key's limit at 1) are computed as `computed_record` does."""
