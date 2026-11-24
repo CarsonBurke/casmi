@@ -200,15 +200,24 @@ def np500_report(out: Path) -> tuple[pl.DataFrame, dict]:
     from casmi.compile_cache import grant
     from casmi.eval.candidates import metric_keys
 
-    rows = np500_rows((*KEY, "smiles"))
+    rows = np500_rows((*KEY, "smiles", "isomer_row", "is_true"))
     queries = pl.read_parquet(NP500 / "query_list.parquet", columns=["qid", "key", "stratum"])
-    rows = (
-        rows.join(metric_keys(rows["smiles"].to_list(), grant()).rename({"key": "mkey"}),
-                  on="smiles", how="left", validate="m:1", maintain_order="left")
-        .join(queries.select("qid", "key"), on="qid", validate="m:1", maintain_order="left")
-        .with_columns(is_true=(pl.col("mkey") == pl.col("key")).fill_null(False))
-    )
-    if rows.filter("is_true")["qid"].n_unique() != queries.height:
+    index = rows["isomer_row"].to_numpy()
+    store = DATA / "e2s/isomers"
+    ik14 = np.load(store / "ik14.npy", mmap_mode="r")
+    if (index < 0).any() or (index >= len(ik14)).any() or not np.array_equal(
+            ik14[index], rows["ik14"].to_numpy().astype("S14")):
+        raise ValueError("np500 rows no longer address the catalogue identity store")
+    # The frozen pool is one truth formula per query. The store's representatives collapse
+    # metric-equivalent rows within that formula, including the truth's catalogue drawing.
+    identities = np.load(store / "ident.npy", mmap_mode="r")[index]
+    rows = rows.with_columns(mkey=pl.Series(identities).cast(pl.String))
+    if rows.select(pl.struct("qid", "mkey").is_duplicated().any()).item():
+        raise ValueError("np500 DB pool repeats catalogue identities within a query")
+    truth = rows.filter("is_true").select("qid", "smiles")
+    checked = (truth.join(metric_keys(truth["smiles"].to_list(), grant()), on="smiles", validate="m:1")
+               .join(queries.select("qid", pl.col("key").alias("panel_key")), on="qid", validate="1:1"))
+    if checked.height != queries.height or not (checked["key"] == checked["panel_key"]).fill_null(False).all():
         raise ValueError("the np500 DB pool lost a labelled metric key")
     ref = (
         pl.scan_parquet(S1 / "s1b/np500/s1-p/inverse.parquet")
