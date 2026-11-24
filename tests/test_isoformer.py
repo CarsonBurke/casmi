@@ -272,13 +272,17 @@ def test_loss_gauge_and_prior_cancellation():
 
 def test_optimizer_ema_and_grounding():
     """Exercise full training step APIs (hidden_matrices, NorMuon+AdamW, lr_at, EMA, return_grounding)."""
+    from types import SimpleNamespace
+
     from casmi.forward.train import hidden_matrices
-    from casmi.isoformer.train import TrainConfig
     from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
 
     bb, bag = _toy_inputs(B_q=4, K=6, P=8)
     model = IsoFormer(_tiny_cfg(comparative=True))
-    cfg = TrainConfig(optimizer="normuon", lr=3e-4, muon_lr=3e-3, weight_decay=0.02, muon_wd=0.02, ema_epochs=0.25)
+    cfg = SimpleNamespace(
+        optimizer="normuon", lr=3e-4, muon_lr=3e-3, weight_decay=0.02, muon_wd=0.02,
+        ema_epochs=0.25, min_lr_frac=0.05, schedule="cosine",
+    )
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     ema = EMA(list(model.parameters()), decay=ema_decay(cfg, 100))
 

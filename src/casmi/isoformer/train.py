@@ -237,7 +237,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 
     step_ms: list[float] = []
     bb_ms: list[float] = []
-    iso_ms: list[float] = []
+    fwd_ms: list[float] = []
+    bwd_ms: list[float] = []
     for idx, (b_id, buf) in enumerate(loader):
         if idx >= steps:
             break
@@ -252,13 +253,16 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             bag, u = build_peak_bag(v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, peak_dropout=cfg.peak_dropout)
         if device.type == "cuda":
             torch.cuda.synchronize()
-        t_iso0 = time.perf_counter()
+        t_fwd0 = time.perf_counter()
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             out = model(bb, bag)
         U, K, C = shape.units, shape.members, shape.cands
         loss = isoformer_loss(
             out.ll_weighted.view(U, K, C), out.w_eff.view(U, K, C), out.r_iso.view(U, K, C), u, gauge_weight=0.05
         )
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t_bwd0 = time.perf_counter()
         loss.total.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
         for o in opts:
@@ -269,13 +273,15 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         t_end = time.perf_counter()
         if idx >= 5:  # exclude compile warmup steps
             step_ms.append((t_end - t_start) * 1000.0)
-            bb_ms.append((t_iso0 - t_bb0) * 1000.0)
-            iso_ms.append((t_end - t_iso0) * 1000.0)
+            bb_ms.append((t_fwd0 - t_bb0) * 1000.0)
+            fwd_ms.append((t_bwd0 - t_fwd0) * 1000.0)
+            bwd_ms.append((t_end - t_bwd0) * 1000.0)
         if idx in (0, 4, 9, steps - 1):
             vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
             print(
-                f"step {idx}: total={(t_end-t_start)*1000:.1f}ms (bb={(t_iso0-t_bb0)*1000:.1f}ms iso={(t_end-t_iso0)*1000:.1f}ms) "
-                f"P={bag.mz.shape[1]} loss={loss.total.item():.4f} ce={loss.ce.item():.4f} vram={vram:.2f}GiB",
+                f"step {idx}: total={(t_end-t_start)*1000:.1f}ms (bb={(t_fwd0-t_bb0)*1000:.1f}ms "
+                f"fwd={(t_bwd0-t_fwd0)*1000:.1f}ms bwd={(t_end-t_bwd0)*1000:.1f}ms) "
+                f"P={bag.mz.shape[1]} E={int(bb.table.n.item())} loss={loss.total.item():.4f} vram={vram:.2f}GiB",
                 flush=True,
             )
 
@@ -289,7 +295,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         "micro_batches_per_epoch": len(us.ends),
         "median_step_ms": round(med_ms, 2),
         "median_bb_ms": round(float(np.median(bb_ms)), 2) if bb_ms else 0.0,
-        "median_iso_ms": round(float(np.median(iso_ms)), 2) if iso_ms else 0.0,
+        "median_fwd_ms": round(float(np.median(fwd_ms)), 2) if fwd_ms else 0.0,
+        "median_bwd_ms": round(float(np.median(bwd_ms)), 2) if bwd_ms else 0.0,
         "est_epoch_min": round(est_epoch_min, 2),
         "peak_vram_gib": round(peak_vram, 3),
         "peak_rss_gib_self": round(peak_rss, 3),
