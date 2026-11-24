@@ -93,16 +93,18 @@ class Pool:
     store) whose records a call reads in place of the molecule cache's (`OmniServer.score`'s `pool`): gathered a
     batch at a time from its map (`kpack.GatheredStore` over its `PackedStore`), as the window's are gathered from
     memory. Opening it refuses a compact store (another layout's columns), a table built over other row ids of its
-    store (`rows_id`, as `evaluate.load_table` refuses one), a store failing its canary, a repeated (qid, ik14)
-    (ik14 drops stereo: two stereoisomers of a query would be one key, so no first match is taken) and a row outside
-    the store. Its maps are read-only and file-backed: held between calls, they pin no memory."""
+    store (`rows_id`, as `evaluate.load_table` refuses one), an empty table, a repeated (qid, ik14) (ik14 drops
+    stereo: no first match is taken) and a row outside the store. Its maps are read-only and file-backed: held
+    between calls, they pin no memory. `source`: each packed row's row of the cache it was copied from, where the
+    store says (`kpack.source_of`), else None."""
 
     SAMPLE = 64  # records compared byte for byte with the cache's on each call (`rows`)
 
     def __init__(self, path: Path):
-        from casmi.e2s.kpack import PackedStore, rows_id
+        from casmi.e2s.kpack import PackedStore, rows_id, source_of
 
         path = Path(path)
+        self.path, self.stamp = path, Pool.stamp_of(path)  # before any read: a rewrite during it reopens the pool
         packed = path / "packed"
         if json.loads((packed / "packed.json").read_text()).get("compact"):
             raise ValueError("its packed store is compact: a gather reads a full store's columns")
@@ -110,15 +112,13 @@ class Pool:
             raise ValueError("its table was built over other row ids of its packed store")
         keys = pl.read_parquet(path / "table.parquet", columns=[*ev.KEYS, "row"])
         self.store = PackedStore(packed)
-        try:  # the window's guarantee (`molstore_window` checks its source's), here a stored store's: no file, no check
-            self.store.check_canary()
-        except RuntimeError as e:
-            raise ValueError(f"its packed store fails its canary: {e}") from e
+        if not keys.height:
+            raise ValueError("its table is empty")
         if keys.select(pl.struct(ev.KEYS).is_duplicated().any()).item():
             raise ValueError("its table repeats a (qid, ik14)")
         if keys["row"].null_count() or keys["row"].min() < 0 or keys["row"].max() >= len(self.store):
             raise ValueError("its table names rows outside its packed store")
-        self.path, self.stamp = path, Pool.stamp_of(path)
+        self.source = source_of(packed)
         self.keys = keys.select(pl.col("qid").cast(pl.Int64), "ik14", pool_row="row")
 
     @staticmethod
@@ -128,13 +128,16 @@ class Pool:
         return tuple((s.st_mtime_ns, s.st_size, s.st_ino) for s in
                      (Path(path, f).stat() for f in ("table.parquet", "build.json", "packed/packed.json")))
 
-    def rows(self, t: pl.DataFrame, mols, rows: np.ndarray) -> np.ndarray:
-        """The pool's packed row of each of the call's records (`ev.prepare`'s: `t`'s `row` indexes `rows`, their
-        rows of the cache `mols`), or ValueError saying why the pool is not exactly the call's: a (qid, ik14) not in
-        it; two of the call's records one of the pool's, or one two (the call's records and their pool rows not one
-        to one); a status that is not the cache's; or a sampled record (`SAMPLE`, spread over the call) not the
-        cache's byte for byte, which a pool packed under another featuriser fails on every record."""
-        from casmi.e2s.kpack import GatheredStore
+    def rows(self, t: pl.DataFrame, mols, rows: np.ndarray) -> tuple[np.ndarray, str]:
+        """(the pool's packed row of each of the call's records, how every record was checked), or ValueError
+        saying why the pool is not exactly the call's. The call's records are `ev.prepare`'s: `t`'s `row` indexes
+        `rows`, their rows of the cache `mols`. Each (qid, ik14) must be the pool's, and each record one pool row.
+        Then every record must be the cache's: where the pool says which cache row each of its rows was copied
+        from (`source`, the same cache), that row ("source rows"); else (or where that is another row) its graph
+        arrays equal (`kpack.same_graphs`, "graphs"), which with the same featuriser are its record. The featuriser is checked by `SAMPLE` records
+        spread over the call, byte for byte against the cache's, every packed column."""
+        from casmi.cache import random_access, read_ahead
+        from casmi.e2s.kpack import GatheredStore, same_graphs
 
         j = t.select(pl.col("qid").cast(pl.Int64), "ik14", "row").join(self.keys, on=ev.KEYS, how="left",
                                                                        maintain_order="left")
@@ -143,19 +146,34 @@ class Pool:
         at = np.full(len(rows), -1, np.int64)
         r, got = j["row"].to_numpy(), j["pool_row"].to_numpy().astype(np.int64)
         at[r] = got
-        pairs = len(np.unique(rows.astype(np.int64) << 32 | at))  # each below 2**31: one key a pair
-        if (at < 0).any() or not np.array_equal(at[r], got) or not (
-                pairs == len(np.unique(rows)) == len(np.unique(at))):
-            raise ValueError("the call's records and the pool's rows are not one to one")
+        if (at < 0).any() or not np.array_equal(at[r], got):
+            raise ValueError("a record of the call is two of the pool's (its keys name other molecules)")
+        root = getattr(mols, "root", None)
+        check = np.arange(len(rows))  # the records whose graphs are compared
+        how = "graphs"
+        if self.source is not None and root is not None and self.source[0] == Path(root).resolve():
+            check = np.flatnonzero(self.source[1][at] != rows)
+            # Another cache row may hold the same record (an enantiomer's graph arrays are its mirror's): its
+            # graphs decide it, as for a pool that names no rows.
+            how = "source rows" + (f", {len(check)} by graphs" if len(check) else "")
+        if len(check):
+            got = rows[check]
+            order = np.argsort(got, kind="stable")  # the cache's graph columns asked for ahead, in row order
+            for column, off in ((mols.atom_feat, mols.atom_off), (mols.bonds, mols.bond_off),
+                                (mols.bond_feat, mols.bond_off)):
+                random_access(column)
+                read_ahead(column, off[got[order]], off[got[order] + 1])
+            if (bad := int((~same_graphs(mols, got, self.store, at[check])).sum())):
+                raise ValueError(f"{bad} of the call's {len(rows)} records are other molecules than the pool's")
         if not np.array_equal(np.asarray(self.store.status)[at], np.asarray(mols.status)[rows]):
             raise ValueError("the pool's records' status is not the cache's")
         s = np.unique(np.linspace(0, len(rows) - 1, min(Pool.SAMPLE, len(rows))).astype(np.int64))
         if len(s):
             want = GatheredStore(mols, rows[s]).copy(np.arange(len(s)))
             have = GatheredStore(self.store, at[s]).copy(np.arange(len(s)))
-            if any(not np.array_equal(have[k], want[k]) for k in want):
-                raise ValueError("a sampled record of the pool is not the cache's")
-        return at
+            if any(have[k].tobytes() != want[k].tobytes() for k in want):
+                raise ValueError("a sampled record of the pool is not the cache's byte for byte")
+        return at, how
 
 
 class OmniServer:
@@ -211,7 +229,7 @@ class OmniServer:
 
     def records(self, p: ev.Prepared, pool: Path | None) -> tuple:
         """Where a call's batches gather its records (`p`'s, `ev.prepare`'s) from: (store, bytes pinned, path,
-        why the pool was refused or None). The path is "pool" (`pool`'s packed store in place, where `Pool.rows`
+        why the pool was refused or None, how a pool's records were checked (`Pool.rows`) or None). The path is "pool" (`pool`'s packed store in place, where `Pool.rows`
         finds it exactly the call's), else "window" (`graphtable.molstore_window`, `self.table`) or "map" (the
         cache's own). Logged, so a call's log says which served it."""
         from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
@@ -219,14 +237,16 @@ class OmniServer:
 
         refused = None
         if pool is not None:
+            pool = Path(pool).resolve()
             try:
                 held = self.pool_of(pool)
-                store = GatheredStore(held.store, held.rows(p.t, p.mols, p.rows))
+                at, how = held.rows(p.t, p.mols, p.rows)
+                store = GatheredStore(held.store, at)
             except (OSError, ValueError, KeyError, pl.exceptions.PolarsError) as e:
                 refused = f"{type(e).__name__}: {e}"
             else:
-                self.log(f"records: pool {held.path}")
-                return store, 0, "pool", None
+                self.log(f"records: pool {pool} (every record checked: {how})")
+                return store, 0, "pool", None, how
         if self.table:
             distinct, at = np.unique(p.rows, return_inverse=True)
             window = molstore_window(p.mols, distinct, threads=min(THREADS, compile_cache.grant()))
@@ -234,7 +254,7 @@ class OmniServer:
         else:
             store, pinned, served = GatheredStore(p.mols, p.rows), 0, "map"
         self.log(f"records: {served}" + (f"; the pool {pool} refused: {refused}" if refused else ""))
-        return store, pinned, served, refused
+        return store, pinned, served, refused, None
 
     def count_graph(self, shape):
         """The edge count at `shape` (`kpack.CountShape`): the held one while the family's count shape stands, so
@@ -271,7 +291,7 @@ class OmniServer:
         t, q = checked(table, queries, self.spectra)
         self.last = None  # set when the call returns
         work.mkdir(parents=True, exist_ok=True)
-        layout, waited, pinned, served, refused = None, 0.0, 0, None, None
+        layout, waited, pinned, served, refused, check = None, 0.0, 0, None, None, None
         c0 = otrain.compile_record()
         p = ev.prepare(t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), self.workers, self.log)
         lap("prepare")
@@ -279,7 +299,7 @@ class OmniServer:
         if not len(cells.cell):  # no cell to read: every row unscored
             channels = ev.channels(p.t, np.zeros(0, np.int64), ev.nothing_read())
         else:
-            store, pinned, served, refused = self.records(p, pool)
+            store, pinned, served, refused, check = self.records(p, pool)
             if served != "map":
                 lap("table")
             raw = odata.store_peak_counts(p.spectra, self.spectra.path)
@@ -323,7 +343,8 @@ class OmniServer:
         self.calls += 1
         self.last = {"seconds": seconds, "compile": otrain.compile_record(c0), "rows": t.height,
                      "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited,
-                     "table_bytes": pinned, "records": served, "pool_refused": refused}
+                     "table_bytes": pinned, "records": served, "pool_refused": refused,
+                     "pool_check": check}
         return channels
 
 

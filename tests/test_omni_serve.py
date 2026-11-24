@@ -84,25 +84,33 @@ def test_queries_that_cannot_be_the_tables_are_refused_before_anything_is_packed
 
 # A pool (`serve.Pool`): a built table's records read in place of the cache's where it is exactly the call's.
 POOL_SMILES = ["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", "CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O",
-               "OCC1OC(O)C(O)C(O)C1O", "CS(=O)(=O)c1ccc(Cl)cc1Br", "c1ccc2ccccc2c1"]
+               "OCC1OC(O)C(O)C(O)C1O", "CS(=O)(=O)c1ccc(Cl)cc1Br", "c1ccc2ccccc2c1",
+               "C[C@@H](N)C(=O)O", "NC(C)C(=O)O"]  # 6: 2's enantiomer (the same record); 7: 2 drawn otherwise
 POOL_ORDER = [4, 1, 5, 0, 2, 3]  # the pool's packed row k is the cache's row POOL_ORDER[k]
 POOL_KEYS = [(1, "A", 0), (1, "B", 1), (2, "C", 2), (2, "A", 0), (3, "D", 3), (3, "E", 4), (3, "F", 5)]
 
 
 @pytest.fixture(scope="module")
 def cache(tmp_path_factory):
-    from casmi.molstore import MolStore, build_store
+    """The molecule cache as serve opens it (`MolStore` over its `CSRCache`: a root, so a pack names it)."""
+    from casmi import molstore
+    from casmi.cache import CSRCache
 
-    out = tmp_path_factory.mktemp("cache")
-    build_store(POOL_SMILES, out, workers=1)
-    return MolStore(out)
+    out = tmp_path_factory.mktemp("cache") / "store"
+    made = CSRCache(out, molstore._record_columns, molstore.GROUPS)
+    for k, smiles in enumerate(POOL_SMILES):  # one at a time, so row k is POOL_SMILES[k]
+        assert made.rows(pl.Series([smiles]), workers=1, chunk=1, commit_rows=1).tolist() == [k]
+    return molstore.MolStore(CSRCache(out, None, molstore.GROUPS))
 
 
-def built_pool(cache, out, keys=POOL_KEYS, build=None):
-    """A built table's directory (`evaluate.pack`'s) over `cache`: keys (qid, ik14, cache row)."""
-    from casmi.e2s.kpack import pack_store
+def built_pool(cache, out, keys=POOL_KEYS, build=None, sourced=True):
+    """A built table's directory (`evaluate.pack`'s) over `cache`: keys (qid, ik14, cache row). `sourced` false: a
+    pool built before packs named their rows' cache rows."""
+    from casmi.e2s.kpack import _drop_source, pack_store
 
     pack_store([(cache, i) for i in POOL_ORDER], out / "packed")
+    if not sourced:
+        _drop_source(out / "packed")
     at = {c: k for k, c in enumerate(POOL_ORDER)}
     pl.DataFrame({"qid": [k[0] for k in keys], "ik14": [k[1] for k in keys], "row": [at[k[2]] for k in keys]},
                  schema={"qid": pl.UInt32, "ik14": pl.String, "row": pl.Int64}).write_parquet(out / "table.parquet")
@@ -117,16 +125,19 @@ def call_of(keys, rows):
     return t, np.array(rows, np.int64)
 
 
-def test_a_pools_records_gather_as_the_windows_byte_for_byte(cache, tmp_path):
+@pytest.mark.parametrize(("sourced", "how"), [(True, "source rows"), (False, "graphs")])
+def test_a_pools_records_gather_as_the_windows_byte_for_byte(cache, tmp_path, sourced, how):
     """The call's records read from the pool's packed store in place equal the window's (`molstore_window`), every
-    packed column, the pair codes included; a record two of the call's SMILES name (one cache row) is one pool row."""
+    packed column, the pair codes included, whether the pool names its rows' cache rows or not; a cache row two of
+    the call's SMILES name is one pool row."""
     from casmi.e2s.graphtable import molstore_window
     from casmi.e2s.kpack import GatheredStore
 
-    pool = serve.Pool(built_pool(cache, tmp_path))
+    pool = serve.Pool(built_pool(cache, tmp_path, sourced=sourced))
+    assert (pool.source is not None) == sourced
     t, rows = call_of([(2, "A", 0), (1, "B", 1), (2, "C", 2), (1, "A", 3), (3, "E", 4)], [0, 1, 2, 0, 4])
-    at = pool.rows(t, cache, rows)
-    assert at.tolist() == [POOL_ORDER.index(r) for r in rows]
+    at, checked = pool.rows(t, cache, rows)
+    assert checked == how and at.tolist() == [POOL_ORDER.index(r) for r in rows]
     distinct, inverse = np.unique(rows, return_inverse=True)
     want = GatheredStore(molstore_window(cache, distinct, threads=1), inverse).copy(np.arange(len(rows)))
     got = GatheredStore(pool.store, at).copy(np.arange(len(rows)))
@@ -136,16 +147,39 @@ def test_a_pools_records_gather_as_the_windows_byte_for_byte(cache, tmp_path):
         assert got[k].dtype == want[k].dtype and got[k].tobytes() == want[k].tobytes(), k
 
 
+@pytest.mark.parametrize("sourced", [True, False])
 @pytest.mark.parametrize(("keys", "rows", "message"), [
     ([(1, "A", 0), (9, "Z", 1)], [0, 1], "1 of the call's 2 rows are not the pool's"),
-    ([(1, "A", 0), (2, "A", 1)], [0, 1], "not one to one"),  # two of the call's records, one pool row
-    ([(1, "A", 0), (1, "B", 0)], [0], "not one to one"),  # one of the call's records, two pool rows
-    ([(1, "A", 0), (1, "B", 1)], [0, 4], "sampled record"),  # the pool's (1, B) is another molecule
+    ([(1, "A", 0), (1, "B", 0)], [0], "two of the pool's"),  # one of the call's records, two pool rows
+    # The call's (2, C) is alanine drawn in another atom order than the pool's, so another record: one of many,
+    # which no sample need land on.
+    ([(1, "A", 0), (1, "B", 1), (2, "C", 2), (3, "D", 3), (3, "E", 4), (3, "F", 5)], [0, 1, 7, 3, 4, 5],
+     "1 of the call's 6 records are other molecules"),
 ])
-def test_a_pool_that_is_not_exactly_the_calls_is_refused(cache, tmp_path, keys, rows, message):
-    pool, (t, rows) = serve.Pool(built_pool(cache, tmp_path)), call_of(keys, rows)
+def test_a_pool_that_is_not_exactly_the_calls_is_refused(cache, tmp_path, monkeypatch, sourced, keys, rows, message):
+    monkeypatch.setattr(serve.Pool, "SAMPLE", 1)  # every record checked, not a sample's luck
+    pool, (t, rows) = serve.Pool(built_pool(cache, tmp_path, sourced=sourced)), call_of(keys, rows)
     with pytest.raises(ValueError, match=message):
         pool.rows(t, cache, rows)
+
+
+@pytest.mark.parametrize(("sourced", "how"), [(True, "source rows, 1 by graphs"), (False, "graphs")])
+def test_another_cache_row_holding_the_same_record_is_the_pools(cache, tmp_path, sourced, how):
+    """The call's (2, C) is the pool's alanine's enantiomer: another cache row, the same graph arrays and so the same
+    record, byte for byte; read from the pool."""
+    pool, (t, rows) = serve.Pool(built_pool(cache, tmp_path, sourced=sourced)), call_of([(1, "A", 0), (2, "C", 1)],
+                                                                                          [0, 6])
+    assert pool.rows(t, cache, rows)[1] == how
+
+
+def test_a_pool_from_another_cache_is_checked_by_its_graphs(cache, tmp_path):
+    """A pool naming another cache's rows (a copy of the cache elsewhere, as a kernel mounts it) is checked as one
+    that names none: by every record's graph arrays."""
+    out = built_pool(cache, tmp_path)
+    meta = json.loads((out / "packed" / "packed.json").read_text())
+    (out / "packed" / "packed.json").write_text(json.dumps(meta | {"source": str(tmp_path / "elsewhere")}))
+    t, rows = call_of([(1, "B", 0)], [1])
+    assert serve.Pool(out).rows(t, cache, rows)[1] == "graphs"
 
 
 def test_a_pool_whose_status_is_not_the_caches_is_refused(cache, tmp_path):
@@ -162,11 +196,15 @@ def test_a_pool_whose_status_is_not_the_caches_is_refused(cache, tmp_path):
     (None, [*POOL_KEYS, (1, "A", 2)], None, "repeats a"),
     (None, POOL_KEYS, "row", "outside its packed store"),
     (None, POOL_KEYS, "compact", "compact"),
+    (None, POOL_KEYS, "empty", "empty"),
 ])
 def test_a_pool_that_cannot_be_read_in_place_is_refused_when_opened(cache, tmp_path, build, keys, edit, message):
     out = built_pool(cache, tmp_path, keys, build)
+    t = pl.read_parquet(out / "table.parquet")
     if edit == "row":
-        pl.read_parquet(out / "table.parquet").with_columns(row=pl.col("row") + 6).write_parquet(out / "table.parquet")
+        t.with_columns(row=pl.col("row") + 6).write_parquet(out / "table.parquet")
+    if edit == "empty":
+        t.clear().write_parquet(out / "table.parquet")
     if edit == "compact":
         meta = json.loads((out / "packed" / "packed.json").read_text())
         (out / "packed" / "packed.json").write_text(json.dumps(meta | {"compact": True}))
@@ -187,20 +225,26 @@ def test_a_call_falls_back_to_the_window_and_the_log_says_which_path_served_it(c
     t, rows = call_of([(1, "A", 0), (3, "F", 1)], [0, 5])
     log = []
     server = held_server(log)
-    store, pinned, served, refused = server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)
-    assert (served, pinned, refused) == ("pool", 0, None) and log == [f"records: pool {out.resolve()}"]
+    p = SimpleNamespace(t=t, mols=cache, rows=rows)
+    store, pinned, served, refused, check = server.records(p, out)
+    assert (served, pinned, refused, check) == ("pool", 0, None, "source rows")
+    assert log == [f"records: pool {out.resolve()} (every record checked: source rows)"]
     assert isinstance(store, GatheredStore) and store.store is server.pools[out.resolve()].store
 
     t, rows = call_of([(1, "A", 0), (7, "F", 1)], [0, 5])  # (7, F) is not the pool's
-    store, pinned, served, refused = server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)
-    assert served == "window" and pinned > 0 and "not the pool's" in refused
-    assert log[-1] == f"records: window; the pool {out} refused: {refused}"
+    p = SimpleNamespace(t=t, mols=cache, rows=rows)
+    store, pinned, served, refused, check = server.records(p, out)
+    assert served == "window" and pinned > 0 and "not the pool's" in refused and check is None
+    assert log[-1] == f"records: window; the pool {out.resolve()} refused: {refused}"
     assert store.store.root is None  # the window, in memory
 
-    store, _, served, refused = server.records(SimpleNamespace(t=t, mols=cache, rows=rows), tmp_path / "absent")
+    empty = built_pool(cache, tmp_path / "empty")
+    pl.read_parquet(empty / "table.parquet").clear().write_parquet(empty / "table.parquet")
+    assert server.records(p, empty)[2] == "window"
+    store, _, served, refused, _ = server.records(p, tmp_path / "absent")
     assert served == "window" and refused.startswith("FileNotFoundError")
     server.table = False
-    assert server.records(SimpleNamespace(t=t, mols=cache, rows=rows), None)[2:] == ("map", None)
+    assert server.records(p, None)[2:] == ("map", None, None)
     assert log[-1] == "records: map"
 
 

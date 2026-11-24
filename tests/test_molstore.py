@@ -287,6 +287,9 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, log=tally.append)
     assert tally[0]["records"] == len(order) - 2 and tally[0]["bytes"] > 0
     _same_files(tmp_path / "want", tmp_path / "grown")
+    from casmi.e2s.kpack import source_of
+
+    assert source_of(tmp_path / "grown")[1].tolist() == order  # the cache's rows, packed then appended
 
     offs = layout_of(store, order)
     out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
@@ -539,8 +542,18 @@ def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, mo
 
 
 def _same_files(want: Path, got: Path) -> None:
+    """The records' files byte for byte; where each pack says its rows came from (`kpack.source_of`: packs of two
+    stores) aside."""
+    import json
+
+    from casmi.e2s.kpack import SOURCE_ROWS
+
     for f in sorted(want.iterdir()):
-        assert f.read_bytes() == (got / f.name).read_bytes(), f.name
+        if f.name == "packed.json":
+            assert ({k: v for k, v in json.loads(f.read_text()).items() if k != "source"}
+                    == {k: v for k, v in json.loads((got / f.name).read_text()).items() if k != "source"})
+        elif f.name != SOURCE_ROWS:
+            assert f.read_bytes() == (got / f.name).read_bytes(), f.name
 
 
 def test_a_store_held_records_bound_and_a_moved_computation_fails_the_canary(compacted, monkeypatch):

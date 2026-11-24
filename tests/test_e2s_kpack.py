@@ -745,6 +745,48 @@ def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut
     assert not (tmp_path / "bad").exists()
 
 
+def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(setup, tmp_path):  # noqa: F811
+    """`kpack.source_of`: `pack_store` from one store with a root (the molecule cache) records each packed row's
+    row of it; `append_store` from that store extends it, `permute_store` permutes it, and an append from anything
+    else (another store, records made in memory) drops it, as does a file that is not its rows' (a died append)."""
+    import polars as pl
+
+    from casmi import molstore
+    from casmi.cache import CSRCache
+    from casmi.e2s.kpack import SOURCE_ROWS, source_of
+
+    smiles = ["CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O", "OCC1OC(O)C(O)C(O)C1O", "c1ccc2ccccc2c1"]
+    CSRCache(tmp_path / "cache", molstore._record_columns, molstore.GROUPS).rows(pl.Series(smiles), workers=1,
+                                                                                  chunk=4, commit_rows=4)
+    cache = MolStore(CSRCache(tmp_path / "cache", None, molstore.GROUPS))
+    root = (tmp_path / "cache").resolve()
+    pack_store([(cache, i) for i in (2, 0, 1)], tmp_path / "p")
+    assert source_of(tmp_path / "p")[0] == root and source_of(tmp_path / "p")[1].tolist() == [2, 0, 1]
+    append_store(tmp_path / "p", cache, np.array([3, 0]))
+    assert source_of(tmp_path / "p")[1].tolist() == [2, 0, 1, 3, 0]
+    order = np.array([4, 2, 0, 3, 1])
+    permute_store(tmp_path / "p", tmp_path / "q", order)
+    assert source_of(tmp_path / "q")[0] == root and source_of(tmp_path / "q")[1].tolist() == [0, 1, 2, 3, 0]
+    np.save(tmp_path / "q" / SOURCE_ROWS, np.array([0, 1, 2, 0]))  # not the store's 5 rows
+    assert source_of(tmp_path / "q") is None
+    store, _ = setup
+    pack_store([(store, 0)], tmp_path / "unrooted")  # a store opened from a path names no cache
+    assert source_of(tmp_path / "unrooted") is None
+    append_store(tmp_path / "p", store, np.array([1]))
+    assert source_of(tmp_path / "p") is None and not (tmp_path / "p" / SOURCE_ROWS).exists()
+    assert "source" not in json.loads((tmp_path / "p" / "packed.json").read_text())
+    pack_store([(cache, 1)], tmp_path / "r")
+    append_records(tmp_path / "r", iter(chunks_of(cache, [2], 1)))
+    assert source_of(tmp_path / "r") is None
+    from casmi.e2s.kpack import name_source
+
+    with pytest.raises(ValueError, match="not the named rows"):
+        name_source(tmp_path / "r", cache, np.array([1, 3]))
+    assert source_of(tmp_path / "r") is None
+    name_source(tmp_path / "r", cache, np.array([1, 2]))  # a store packed before packs named their rows
+    assert source_of(tmp_path / "r")[0] == root and source_of(tmp_path / "r")[1].tolist() == [1, 2]
+
+
 @pytest.mark.parametrize("features", [False, True])
 def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F811
     """`PackedSpectra.write` streams the same bytes `build` holds in memory (a cap below some spectra's peak counts,

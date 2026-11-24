@@ -267,7 +267,59 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, t
     _pack_into(arrays, lay, chunk, threads, sort_formulas=sort_formulas)
     for v in arrays.values():
         v.flush()
-    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": sort_formulas}) + "\n")
+    meta = {"molecules": len(refs), "formulas_sorted_by_mass": sort_formulas}
+    stores = {id(s): s for s, _ in refs}
+    (out / SOURCE_ROWS).unlink(missing_ok=True)
+    if len(stores) == 1 and (root := getattr(next(iter(stores.values())), "root", None)) is not None:
+        np.save(out / SOURCE_ROWS, np.array([int(i) for _, i in refs], np.int64))
+        meta["source"] = str(Path(root).resolve())
+    (out / "packed.json").write_text(json.dumps(meta) + "\n")  # last: the commit point
+
+
+# Each packed row's row of the store it was copied from (`source_of`): written by `pack_store` when every ref is of one
+# store with a root, extended by `append_store` from that store, permuted by `permute_store`, dropped by any other
+# writer. packed.json's "source" names the store (its resolved root).
+SOURCE_ROWS = "source_rows.npy"
+
+
+def source_of(path: Path) -> tuple[Path, np.ndarray] | None:
+    """(the store, each row's row of it) the packed store at `path` was copied from (`SOURCE_ROWS`); None where it
+    does not say, or says it for other rows than it holds (an append that died before extending it)."""
+    path = Path(path)
+    root = json.loads((path / "packed.json").read_text()).get("source")
+    if root is None or not (path / SOURCE_ROWS).is_file():
+        return None
+    rows = np.load(path / SOURCE_ROWS)
+    if len(rows) != len(np.load(path / "status.npy", mmap_mode="r")):
+        return None
+    return Path(root), rows
+
+
+def name_source(out: Path, store: MolStore, rows: np.ndarray) -> None:
+    """Records that the packed store at `out` was copied from `store` (a cache with a root), its row i from row
+    `rows[i]` (`source_of`): for a store packed before `pack_store` recorded it. Every row's graph arrays must equal
+    its named row's (`same_graphs`), or nothing is written."""
+    root = getattr(store, "root", None)
+    packed = PackedStore(out)
+    rows = np.asarray(rows, np.int64)
+    if root is None or len(rows) != len(packed):
+        raise ValueError(f"{out}: name a cache with a root and one row for each of its {len(packed)} rows")
+    if bad := int((~same_graphs(packed, np.arange(len(rows)), store, rows)).sum()):
+        raise ValueError(f"{out}: {bad} of its {len(rows)} rows are not the named rows' molecules")
+    tmp = Path(out) / f".{SOURCE_ROWS}.tmp.npy"
+    np.save(tmp, rows)
+    tmp.replace(Path(out) / SOURCE_ROWS)
+    _write_json(Path(out) / "packed.json", json.loads((Path(out) / "packed.json").read_text())
+                | {"source": str(Path(root).resolve())})
+
+
+def _drop_source(out: Path) -> None:
+    """`out` no longer says where its rows came from (`source_of`): packed.json first, so no reader trusts a stale
+    file."""
+    info = json.loads((out / "packed.json").read_text())
+    if "source" in info:
+        _write_json(out / "packed.json", {k: v for k, v in info.items() if k != "source"})
+    (out / SOURCE_ROWS).unlink(missing_ok=True)
 
 
 TRANSFORMED = ("formulas", "formula_mass", "frag_formula", "code")  # the columns `_finish_block` writes
@@ -695,7 +747,16 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
         made[0] += sum(v.nbytes for v in values.values())
         return {name: values[name] for name in GROUP_OF if name != "code"}
 
+    held = source_of(out)
+    before = len(np.load(out / "status.npy", mmap_mode="r"))
     out_rows = _append(out, lay, part, threads, block)
+    root = getattr(store, "root", None)
+    if held is not None and root is not None and held[0] == Path(root).resolve() and len(held[1]) == before:
+        tmp = out / f".{SOURCE_ROWS}.tmp.npy"
+        np.save(tmp, np.r_[held[1], rows])
+        tmp.replace(out / SOURCE_ROWS)
+    else:
+        _drop_source(out)
     if log is not None:
         log({"records": len(rows), "bytes": made[0], "seconds": time.monotonic() - t0})
     return out_rows
@@ -712,6 +773,7 @@ def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict
     `log`: given the tallies (records, bytes, batches, seconds)."""
     t0 = time.monotonic()
     _refuse_compact(out)
+    _drop_source(out)  # records made in memory: no store row to name
     first = len(np.load(out / "status.npy", mmap_mode="r"))
     held, size, batches, written = [], 0, 0, 0
 
@@ -897,8 +959,16 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     for g, o in new_offs.items():
         np.save(part / f"{g}.npy", o)
     np.save(part / "status.npy", np.load(src / "status.npy")[order])
-    _write_json(part / "packed.json", json.loads((src / "packed.json").read_text()) | {"rows_id": uuid.uuid4().hex})
-    for f in [*(part / f"{g}.npy" for g in new_offs), part / "status.npy", part / "packed.json"]:
+    info = json.loads((src / "packed.json").read_text()) | {"rows_id": uuid.uuid4().hex}
+    synced = [*(part / f"{g}.npy" for g in new_offs), part / "status.npy"]
+    if (held := source_of(src)) is not None:
+        np.save(part / SOURCE_ROWS, held[1][order])
+        synced.append(part / SOURCE_ROWS)
+    else:
+        info.pop("source", None)
+        (part / SOURCE_ROWS).unlink(missing_ok=True)
+    _write_json(part / "packed.json", info)
+    for f in [*synced, part / "packed.json"]:
         with open(f, "rb") as h:
             os.fsync(h.fileno())
     part.rename(out)
