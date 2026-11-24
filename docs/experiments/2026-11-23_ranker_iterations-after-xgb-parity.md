@@ -209,3 +209,56 @@ e-m1:mk@300); guard read_iter_guard_x.json (x-* against x-inc@600: all PASS).
 spectral evidence's: features, the encoder and forward, not the learner or the labels. The ranker-side lever that
 is left is a list-level one the trees are not given: whether the truth is in a catalogue, worth up to +.05 raw.
 The next iterations attack that (pre-registered below).
+
+## 2026-11-23 evening: the class posterior, pre-registration (before any classifier or fit)
+
+**Question.** The class oracle reads +.050 raw boardw. How much of that can a list-level estimate of the class buy,
+given to the ranker as a feature?
+
+**Design (`scripts/ranker/classpost.py`, then `variant mk-pc3`, arm `x-m1:mk-pc3`).**
+- A binary LightGBM classifier per query: is the truth in no catalogue (C3), against C1/C2.
+- Its inputs are list aggregates over the rows stage 2 scores, split into novel rows (in no catalogue) and
+  catalogued rows:
+  - each spectral score's maximum in each group (fwd_ll, fwd_explained, fwd_readout, inv_max, xe_max, joint_max,
+    omni_total, omni_ll, anb_max), and the novel-minus-catalogued difference;
+  - the library match (lib_sim_max, lib_frag_max);
+  - the catalogued popularity maxima (log_pc_literature, log_pc_n_cids, log_coconut_organisms);
+  - group sizes, n_cands, n_formulas, query_mass and spec_n.
+  - No pool flag and no ranker score.
+- It is trained out of fold on x-m1's own family folds (`arm_folds`, pool-stratified), on every trainable query of
+  np, pub and e180. A query is predicted only by the fold model that did not train on it.
+- It writes `pc3` (the OOF logit, query-level) and `pc3_nov` (+pc3 on a novel row, -pc3 on a catalogued one, so a
+  single split separates the classes; it gets stage 2's six relativisations). They are joined as an additive
+  variant on mk, and x-m1:mk-pc3 is fit on the GPU.
+- Why this is new information: the 184 features relativise every score within the query and the formula, but none
+  compares the best novel row with the best catalogued row, and none is a list-level class estimate. Legacy's
+  novelty classifier (2026-10-08, AUC ~.815, +.0078 as a mixture, not adopted) is the nearest prior result. It
+  predates guided routes, omni and the analog features.
+
+**Predictions.**
+- Classifier OOF AUC (C3 against the rest, all trainable np/pub/e180 queries): .85, 80% interval [.78, .92]. pub
+  should be the hardest pool.
+- x-m1:mk-pc3 against x-m1:mk@300: boardw +.006 [-.004, +.016], P(Δ > +.0071) = .4.
+  - The gain should be in C3: np/C3 +.03, pub/C3 +.015.
+  - pub/C2 should gain +.005, from the generated rivals of a confident C2 list.
+  - C1 should be ±.01.
+- Failure modes:
+  - the trees already infer the class from the relativised features (then Δ ≈ 0);
+  - the classifier's errors in the 80% C1/C2 mass cost more than C3 gains (then C3 up and C2 down).
+- Read: paired against x-m1:mk@300 (same learner, same folds), guard against x-inc@600. A positive Δ under .01 goes
+  to the CPU twin e-m1-r300:mk-pc3 against e-m1:mk@300 before it is called.
+
+**Second iteration, conditional on the classifier's AUC ≥ .80: class experts gated by the posterior.**
+- Two x-m1 fits: one trained only on catalogued-truth lists (C1/C2), one only on C3 lists.
+- They are mixed per row through each expert's within-list softmax, at a temperature fitted out of fold:
+  log(P3 · p_C3(row) + (1 - P3) · p_C12(row)), with P3 shifted to the board's C3 share (.198).
+- Prediction: within ±.005 of x-m1:mk-pc3, P(it beats pc3 by > .0071) = .2. Each expert sees fewer lists, which
+  the learning curve says costs. It is registered so that pc3's read can be told apart from "the single ranker
+  cannot use the posterior".
+
+**Compute.**
+- Classifier: CPU under cpujob, 2 threads. Peak RSS about 1.5 GB: 20 mmapped columns of 1.37M rows plus a
+  6k-row training table. Wall under 60 s. The analytic minimum is one pass over those columns.
+- Variant prep: about 1 s and 1.3 GB (additive variants measured 0.9 s, 1.31 GB).
+- x-m1:mk-pc3: 81 s on the GPU, 4G host and 5G VRAM declared (x-m1:mk measured 1.3 GB resident and 3.15 GiB).
+- Read: 10 s, 0.6 GB.
