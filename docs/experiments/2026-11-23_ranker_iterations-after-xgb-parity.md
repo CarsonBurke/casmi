@@ -127,3 +127,20 @@ agree in sign and the CPU read is outside 2σ, or both are positive and their me
 **Code.** lab.py `ARMS`:
 - e-m1-{a.5, a0, kmrr, kndcg}, all at 300 rounds;
 - x-* twins for the lambdarank arms only (fit_xgb refuses custom objectives).
+
+## 2026-11-23 evening: the custom-objective control, pre-registration (new line agent, before its fit)
+
+The first reads (logs/read_iter_x.log, read_iter_k.log; full write-up below once the CPU confirmations are read) put
+e-m1-kndcg:mk@300 at boardw -.0177 [-.036, -.003] against e-m1:mk@300, outside 2σ, although kndcg changes only the
+drawing/key handling and was registered at +.001. A loss that size from a control means either the key handling
+costs that much or the custom-objective path itself differs from LightGBM's lambdarank in the fit (tests check one
+tree from random scores; a fit starts from all-zero scores, uses bagging, and runs under the fold pool).
+`e-m1-kndcg-rows:mk` (commit 3e427859) is key_ndcg with every row its own key, i.e. LightGBM's lambdarank computed by
+objectives.py.
+
+- Prediction: |Δboardw| against e-m1:mk@300 within the 2σ bar (.0071), P = .7. The two differ only in float order
+  of the gradients (a seed-like perturbation, σ .0035).
+- If it reads near kndcg's -.018 instead, the path is the cause, and kndcg's and kmrr's losses say nothing about
+  key-level labels until the path is fixed.
+- Compute: CPU, 4 threads, 5G cap; 230-300 s wall (kndcg took 229 s), about 0.25 CPU-h; peak RSS about 3 GB
+  (CPU arms measured 2-3.5 GB). Analytic minimum is the boost itself; this is the same path as kndcg.
