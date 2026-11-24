@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader, Dataset
 from casmi.batchbuf import views
 from casmi.checkpoint import save_atomic
 from casmi.compile_cache import grant
+from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
@@ -92,13 +93,13 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
     if cache_path is not None and cache_path.exists():
         ck = torch.load(cache_path, map_location="cpu", weights_only=False)
         if (
-            ck.get("epochs") == cfg.epochs
+            ck.get("epochs", 0) >= cfg.epochs
             and ck.get("max_units") == cfg.max_units
             and ck.get("rank_pairs") == cfg.rank_pairs
             and ck.get("seed") == cfg.seed
         ):
-            print(f"Loaded cached unit plan from {cache_path}", flush=True)
-            return ck["val_pack"], ck["train_epochs"]
+            print(f"Loaded cached unit plan ({cfg.epochs}/{ck['epochs']} epochs) from {cache_path}", flush=True)
+            return ck["val_pack"], ck["train_epochs"][: cfg.epochs]
 
     val_pack = pack_unit_batches(
         splits.g_val,
@@ -364,6 +365,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 def run_train(cfg: TrainConfig) -> None:
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
+    use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         require_fp32_matmul(device)
@@ -523,7 +525,26 @@ def run_train(cfg: TrainConfig) -> None:
                     save_atomic(ckpt_payload, run_dir / "ema_best.pt")
 
             if cfg.stop_after_sec > 0 and (time.monotonic() - t_start_wall) >= cfg.stop_after_sec:
-                print(f"Reached stop_after_sec={cfg.stop_after_sec:.0f}s at step {opt_step}; stopping cleanly.", flush=True)
+                print(f"Reached stop_after_sec={cfg.stop_after_sec:.0f}s at step {opt_step}; saving final EMA & stopping cleanly.", flush=True)
+                with ema.applied():
+                    vm = evaluate_val(backbone, model, val_loader, val_shapes, cfg, device, gauge_weight)
+                    ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+                print(f"step {opt_step} FINAL EMA VAL: {json.dumps({k: round(val, 4) for k, val in vm.items()})}", flush=True)
+                with log_path.open("a") as f:
+                    f.write(json.dumps({"step": opt_step, "epoch": ep, **vm}) + "\n")
+                ckpt_payload = {
+                    "step": opt_step,
+                    "train_config": asdict(cfg),
+                    "model_config": asdict(mcfg),
+                    "backbone_ckpt": cfg.backbone_ckpt,
+                    "gauge_weight": gauge_weight,
+                    "val": vm,
+                    "model": ema_sd,
+                }
+                save_atomic(ckpt_payload, run_dir / "ema_last.pt")
+                if vm["val_ce"] < best_val_ce:
+                    best_val_ce = vm["val_ce"]
+                    save_atomic(ckpt_payload, run_dir / "ema_best.pt")
                 break
         if cfg.stop_after_sec > 0 and (time.monotonic() - t_start_wall) >= cfg.stop_after_sec:
             break

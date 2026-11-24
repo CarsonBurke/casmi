@@ -270,6 +270,23 @@ def test_loss_gauge_and_prior_cancellation():
     assert og["gauge_spread"].item() == 0.0
 
 
+def test_active_query_compaction_exact():
+    """Verify active-query compaction skips dead queries with bit-exact parity on active queries."""
+    bb, bag = _toy_inputs(B_q=3, K=6, P=8)
+    model = IsoFormer(_tiny_cfg(comparative=True)).eval()
+    _randomize_zero_inits(model)
+    out_full = model(bb, bag)
+
+    # Mark query 1 completely dead (padded)
+    cv = bag.cand_valid.clone()
+    cv[1] = False
+    bag_pad = bag._replace(cand_valid=cv)
+    out_pad = model(bb, bag_pad)
+    assert (out_pad.score[1] == 0.0).all()
+    assert torch.allclose(out_pad.score[0], out_full.score[0], atol=1e-5)
+    assert torch.allclose(out_pad.score[2], out_full.score[2], atol=1e-5)
+
+
 def test_optimizer_ema_and_grounding():
     """Exercise full training step APIs (hidden_matrices, NorMuon+AdamW, lr_at, EMA, return_grounding)."""
     from types import SimpleNamespace

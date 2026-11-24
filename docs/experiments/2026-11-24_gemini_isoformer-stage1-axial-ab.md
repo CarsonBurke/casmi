@@ -2,7 +2,7 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage1-axial-ab
-status: planned
+status: running
 result: unknown
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage
 code: src/casmi/isoformer/, tests/test_isoformer.py
@@ -73,3 +73,17 @@ Built directly on `docs/experiments/2026-11-24_gemini_scorer-failure-2-25-anatom
 4. **Falsifiers / pivot rules:**
    - If Arm 1B does NOT beat Arm 1A by `>= +.008` on `np500` (or fails the Top-64+64-random decoy stability check), candidate-axis attention in this form is falsified -> diagnose why before Stage 2.
    - If Arm 1A does NOT lift `>=650 Da` over `omni-kin2` by `>= +.020`, frozen `omni-kin2` `atom_h` + 1L adapter is insufficient -> Stage 2 immediately unfreezes `S` and adds formula-shared subformula/neutral-loss peak annotations.
+
+### 2026-11-24 Profiling & Baseline Calibration Updates (Pre-Run)
+
+- **GPU profiling & optimization (`mlq 24707` -> `mlq 24738`):**
+  - Initial profile (`24707`, comparative=1, `P_max=256`, `grad_checkpoint=True`, 3.54M params): `median_step_ms = 641.9 ms` (`bb=41.7 ms`, `iso=595.7 ms`), allocated VRAM `11.88 GiB` (nvidia-smi `15.4 GiB`), anon host RAM `4.5 GiB`.
+  - Root causes fixed: (1) Stream A evaluated a `d=192` MLP on all 2.6M padded edges (~6 GiB VRAM waste) -> sliced to `E_real` at `d_edge=64`; (2) `AxialLayer`'s `flex_attention` backward performed 38,400-way atomic adds into `scan_bias` -> detached `scan_bias` inside `AxialLayer` (`scan_pair_mlp` trains via `Q_bag`).
+  - Re-profile (`24738`): `median_step_ms = 274.2 ms` (`bb=43.4 ms`, `fwd=55.9 ms`, `bwd=174.2 ms`), allocated VRAM `7.21 GiB` (nvidia-smi `13.2 GiB`, ~6 GiB allocator fragmentation), anon host RAM `4.3 GiB`.
+  - Further pre-run optimizations applied for Stage 1 A/B: (3) bit-exact active-query compaction (`~1.5x` fewer dead query slots), (4) `P_max=160` training cap (with `eval` supporting `192–256`), (5) `use_expandable_segments()` (slashes fragmentation), (6) `grad_checkpoint=False` (saves ~35 ms/step recompute), and (7) pre-packed 2-epoch plan cache (`data/tmp/gemini_20261124/stage1/plan_e2_u2.pt`, built via `cpujob 24718` in 23 s, 2.70 GB anon; `val=294`, `ep0=10,416`, `ep1=10,412` micro-batches) guaranteeing 100% identical batches between Arm 1A and Arm 1B.
+  - Stage 1 A/B runs 1.0 unit epoch (`10,416` micro-batches = `5,208` opt steps, matching `omni`'s 1-unit-epoch horizon) with `--stop-after-sec 1500` (25 min clean cutoff under 28 min mlq limit), `--memory-max 6.5G --vram 11 --cpus 4`.
+- **`omni-kin2` baseline calibration on `np500` (`mlq 24741`, `data/tmp/gemini_20261124/stage1/kin2_baseline_report.json`):**
+  - Overall MRR@25 `.6002` (Top-1 `.4860`), `tan>=0.8` `.4419` (Top-1 `.2292`), `scans_2_4` `.6459` -> `scans_5p` `.5698` (`-.0761` drop).
+  - Cross-list 2-fold OOF calibration: `oof_tau=1.038`, `top1_ece=.0500`, `top1_brier=.1512`, `top1_conf_auroc=.8602`, `cov@p>=0.5=.440 @ .794 acc`, `cov@p>=0.7=.323 @ .888 acc`, `cov@p>=0.9=.238 @ .949 acc`.
+  - `perm_control`: `perm_mrr25=.0902`, `median_rho=.1278`, `mean_info_nats_tau1=4.250`. `seen_rival_audit`: `n_seen=3,058`, `diff_in_sd=+0.0509`.
+
