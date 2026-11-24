@@ -38,7 +38,7 @@ def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monke
     }
     monkeypatch.setattr(driver, 'read', lambda path: values[path])
     monkeypatch.setattr(driver, 'file_digest', lambda _path: 'digest')
-    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(out), '--experiment-name', label])
+    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(out), '--experiment-name', label, '--memory', '6G'])
     terminal = json.dumps({'state': 'succeeded', 'attempts': [{'exitCode': 0}]})
     monkeypatch.setattr(driver.subprocess, 'check_output', lambda *_args, **_kwargs: terminal)
     submitted = []
@@ -60,6 +60,7 @@ def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monke
     assert command[command.index('--name') + 1] == f'casmi-{label}-frozen-correctness'
     assert command[command.index('--idempotency-key') + 1] == f'inverse-architecture:{identity}:frozen-correctness'
     assert command[command.index('--cwd') + 1] == str(snapshot)
+    assert command[command.index('--memory') + 1] == '6G'
     assert '--priority' not in command
     assert not (out / 'experiment.json').exists()
     assert json.loads((out / 'run_state.json').read_text())['experiment_name'] == label
@@ -74,6 +75,16 @@ def test_restart_rejects_changed_readable_name_before_submitting(tmp_path, monke
     with pytest.raises(ValueError, match='restart experiment name'):
         driver.main()
     assert journal.read_text() == original
+
+
+def test_coordinator_without_memory_refuses_before_waiting_or_submitting(tmp_path, monkeypatch):
+    # mlq caps and charges a job queued without --memory at its 24G default, which holds every start on the host.
+    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(tmp_path), '--experiment-name', 'inverse-packed'])
+    monkeypatch.setattr(driver.subprocess, 'check_output', lambda *_args, **_kwargs: pytest.fail('waited on a job'))
+    monkeypatch.setattr(driver.subprocess, 'run', lambda *_args, **_kwargs: pytest.fail('submitted a job'))
+    with pytest.raises(SystemExit, match="declare 'memory'"):
+        driver.main()
+    assert not (tmp_path / 'run_state.json').exists()
 
 
 def capacity_fixture():
