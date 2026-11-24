@@ -28,7 +28,7 @@ MORGAN = "morgan2-2048"
 ISOMERS = ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
 ISOMER_FILES = ("fp.npy", "db_to_row.npy")
 # Kaggle's input mount (the kernel writer's `INPUT`): the isomer store is never read from it.
-INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input")).resolve()
+INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT") or "/kaggle/input").resolve()
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
 # The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
