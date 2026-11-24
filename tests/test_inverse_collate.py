@@ -297,9 +297,10 @@ def test_device_collate_shared_lists(graphs, fps, mol_on_host):
 THIRD = 2  # a third molecule source, holding a few of its table's rows
 
 
-def _molecule_store_pair(graphs, fps, cuts: int, sources: dict[int, np.ndarray], tmp_path=None):
+def _molecule_store_pair(graphs, fps, cuts: int, sources: dict[int, np.ndarray], tmp_path=None, resident=False):
     """The same molecule parts as two stores, on the "device" (here the CPU) and on the host; with `tmp_path` the
-    parts are written as .npy files and opened as memory maps, as training opens them."""
+    parts are written as .npy files and opened as memory maps, as training opens them; with `resident` the host
+    store copies their values out of the maps."""
     from casmi.inverse.collate import MoleculeStore
     from casmi.inverse.store import MoleculePart, molecule_arrays, molecule_part_arrays
 
@@ -317,30 +318,34 @@ def _molecule_store_pair(graphs, fps, cuts: int, sources: dict[int, np.ndarray],
             assert isinstance(part.fp_idx, np.memmap)
         parts[source] = part
     table = dict.fromkeys(sources, len(SMILES))
-    return MoleculeStore(parts, table, "cpu"), MoleculeStore(parts, table, "cpu", on_host=True)
+    host = MoleculeStore(parts, table, "cpu", on_host=True, resident=resident)
+    if resident:
+        assert not any(isinstance(a, np.memmap) for p in host.parts for a in p.arrays.values())
+    return MoleculeStore(parts, table, "cpu"), host
 
 
 @host_triton
 @pytest.mark.parametrize("part_cuts,cuts,cross_peaks,graph_rows",
                          [(2, 2, 8, 2), (2, 0, 8, 2), (0, 0, 8, 2), (0, 0, 0, 2), (0, 0, 8, 0), (0, 0, 0, 0)])
-@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("mapped", [False, True, "resident"])
 def test_molecules_on_host_collate_the_device_stores_batches_byte_for_byte(graphs, fps, tmp_path, part_cuts, cuts,
                                                                            cross_peaks, graph_rows, mapped):
     """A collator over the molecule store on the host (`MoleculeStore(on_host=True)`: each batch's values gathered
-    from the parts, by default their memory maps) writes the device store's batches byte for byte: three sources,
+    from the parts, by default their memory maps, or `resident` copies of them) writes the device store's batches byte for byte: three sources,
     fragments read (high mask words too), held but unread, or absent, with and without the graph tower and cross head, a molecule
     repeated in a batch, graphs left out of full graph rows. A molecule a store does not hold is an error in both,
     and an announcement (`read_ahead`) of one is ignored."""
     from casmi.inverse.collate import DeviceCollator, SpectrumSide
 
-    rng = np.random.default_rng(17 + part_cuts + cuts + cross_peaks + graph_rows + mapped)
+    rng = np.random.default_rng(17 + part_cuts + cuts + cross_peaks + graph_rows + [False, True, "resident"].index(mapped))
     shape = _shape(cross_only=True, graph_rows=graph_rows, cross_peaks=cross_peaks, fragment_cuts=cuts)
     spectra = Spectra(graphs, 19, rng, shape.peaks)
     decoy_rows = np.array([1, 3, 4, 6, 9, 10, 11, 12])
     third_rows = np.array([0, 10, 11])
     sources = {OWNER: np.arange(len(SMILES)), DECOY: decoy_rows, THIRD: third_rows}
     spectrum_part, _ = _parts(spectra, graphs, fps, shape, decoy_rows)
-    device_store, host_store = _molecule_store_pair(graphs, fps, part_cuts, sources, tmp_path if mapped else None)
+    device_store, host_store = _molecule_store_pair(graphs, fps, part_cuts, sources, tmp_path if mapped else None,
+                                                    resident=mapped == "resident")
     assert host_store.nbytes() == 0 and device_store.nbytes() > 0
     side = SpectrumSide(spectrum_part, len(spectra.mol_id), "cpu", True)
     on_device = DeviceCollator(shape, spectra, side, device_store, "cpu")

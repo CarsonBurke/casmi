@@ -21,6 +21,7 @@ and the result can be cached by the caller (`fallback_key`) where batches repeat
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -81,11 +82,16 @@ class MoleculeStore:
     its plan uploads with the spectra's values, the offsets rebased onto them, so the device stages read the same
     values at other indices and write the same batch. On the host the values cost page cache instead of device
     memory: gathers are fast only while the parts stay cached; under host memory pressure they are random 4 KiB reads
-    from disk, seconds a batch (`InverseTrainConfig.molecules_on_host`)."""
+    from disk, seconds a batch (`InverseTrainConfig.molecules_on_host`). With `resident` (`on_host` only) the values
+    are read once into the process's own memory instead: anon, which page reclaim cannot drop (a GPU scope has no
+    swap), at the parts' size in host memory for the process's life."""
 
     VALUES = ("fp_idx", "fp_val", "g_data", "f_lo", "f_cuts", "f_hi")
 
-    def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device, on_host: bool = False):
+    def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device, on_host: bool = False,
+                 resident: bool = False):
+        if resident and not on_host:
+            raise ValueError("a resident molecule store is a host store: pass on_host too")
         self.sources = sorted(parts)
         # The parts themselves only on the host: a device store keeps no reference to their maps, whose pages it
         # touched once to upload them (file RSS for the process's life otherwise).
@@ -145,6 +151,9 @@ class MoleculeStore:
 
             for k, v in dev.items():  # `gather` concatenates parts' values: one dtype and shape, as on the device
                 assert all(a.dtype == v[0].dtype and a.shape[1:] == v[0].shape[1:] for a in v), f"parts of one {k}"
+            if resident:  # `gather` and `read_ahead` read `.arrays` alone; copies are not maps (no advice to give)
+                self.parts = [SimpleNamespace(arrays={k: np.array(p.arrays[k]) for k in self.VALUES if k in p.arrays})
+                              for p in self.parts]
             for part in self.parts:
                 for k in self.VALUES:
                     if k in part.arrays:

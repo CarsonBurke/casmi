@@ -2,9 +2,9 @@
 date: 2026-11-23
 line: inverse2
 arm: inverse-editft
-status: planned
+status: running
 result: unknown
-topics: inverse, generation, hard-negatives, shortcut-leakage
+topics: inverse, generation, training-recipe, shortcut-leakage
 parent: 2026-11-23: the inverse encoder yardstick (inverse2, `docs/experiments/2026-11-23_inverse2_inverse-yardstick.md`)
 ---
 
@@ -193,3 +193,60 @@ These change resources only. Every arm's config, steps, seeds and the read are a
   - From here, one lease scores every remaining arm with the featcache. The control is rerun in that same lease.
     Its first-lease outputs are kept beside it (`yard/control-nofc-s*`) and compared, as a check that
     featurisation does not change the read.
+
+### State at suspend (2026-11-24, about 00:00)
+**Jobs.** None of this experiment's jobs is queued or running, so no time limit can trip across the suspend.
+- 24528, the control's training: done (291 s, busy 60%).
+- 24547, the control's yardstick: done (401 s, busy 7.7%, run without the featcache).
+- Failed on their 15-min limits during host-wide memory-pressure storms (PSI memory "some" 60-96%, from processes
+  outside mlq):
+  - 24573, control-seed1, store on the device: GPU 2.6% busy;
+  - 24572, switch, store in the page cache: GPU 5.4% busy, killed before any step finished.
+- Cancelled before start:
+  - 24541-24543: over-declared VRAM, so they could never run;
+  - 24569/24570, 24584/24585: charged 25.8 GiB VRAM from mlq's learned peak, more than the card's 24.9;
+  - 24574 (bits): stalled in the storm;
+  - 24604/24605: switched to the resident store;
+  - 24613: the test cpujob.
+- No arm except the control has a result.
+
+**Code since the last record entry, uncommitted until this commit.**
+- `InverseTrainConfig.molecules_resident` with `MoleculeStore(resident=True)`: with molecules_on_host, the parts'
+  values are copied into the process's anon memory. A GPU scope has MemorySwapMax=0, so reclaim cannot evict them.
+- The batches are byte-for-byte the same.
+- tests/test_inverse_collate.py's byte-for-byte collate test now has a `resident` case. It has NOT been run yet:
+  pytest timed out in the storm, and its cpujob was cancelled at suspend.
+- configs.py puts control-seed1, switch and bits on HOST = molecules_on_host + molecules_resident. The control ran
+  on the device, and the batches are the same either way.
+- The configs in data/tmp/inverse_editft_20261123/configs/ are regenerated: control is unchanged; the other three
+  only gained the placement fields.
+
+**Next steps, in order.**
+1. Wait for calm: `cat /proc/pressure/memory`, "some" avg60 below about 10.
+2. Run the tests: `scripts/host/cpujob --mem 4G --threads 2 --name inverse2-editft-tests -- .venv/bin/python -m
+   pytest -q tests/test_inverse_collate.py -k "molecules_on_host or molecule_store"`.
+3. Train the three arms back to back at priority 3. Use one snapshot for all three (pass the first submit's
+   `--snapshot HASH` to the rest), with the same declarations, from .worktrees/inverse-editft:
+
+       S=/home/marvin/Documents/repositories/casmi/data/tmp/inverse_editft_20261123
+       P=/home/marvin/Documents/repositories/casmi/.venv/bin/python
+       $P scripts/omni/snap_submit.py editft-control-seed1 15m --memory-max 16G --vram 20 --line inverse2 --priority 3 -- python -m casmi.inverse.train --config $S/configs/control-seed1.json
+       $P scripts/omni/snap_submit.py editft-bits 15m --memory-max 16G --vram 20 --line inverse2 --priority 3 --snapshot HASH -- python -m casmi.inverse.train --config $S/configs/bits.json
+       $P scripts/omni/snap_submit.py editft-switch 15m --memory-max 18G --vram 20 --line inverse2 --priority 3 --snapshot HASH -- python -m casmi.inverse.train --config $S/configs/switch.json
+
+   - Host: anon about 4.4 GiB, plus 8.24 GiB of resident values (11.7 GiB for switch). That is x1.25 for the
+     first two. Switch is capped by the 18 GiB GPU slice (MemoryHigh 17.1 against about 16.1 needed).
+   - VRAM: 15.8 GiB measured on the host placement (24572), x1.25.
+   - If a job is killed across a suspend, resubmit it unchanged (same config, snapshot and declarations).
+4. Per arm, after it trains: `cpujob ... -- bash scripts/inverse2/editft/prepare_read.sh ARM $S`, which writes
+   the ema-final.pt export and the trainset.
+5. Run the yardstick for all arms in one GPU lease, the control rerun included: `bash
+   scripts/inverse2/editft/yard.sh $S control control-seed1 switch bits`. It sets CASMI_CACHE_ROOT to the
+   featcache. Declare VRAM from 24547's 23.2 GiB peak or less: the featcache may lower it, so check.
+   - Before the control rerun, $S/yard/control-s{0,1} were moved to control-nofc-s{0,1}, and train-structures was
+     copied into the new dirs.
+   - Compare the rerun's rounds.parquet against the old one.
+6. Run the S1 read in one lease: `python scripts/inverse2/s1read/run.py $S/s1read control=... control-seed1=...
+   switch=... bits=...`, using runs/inverse/inverse2-editft-ARM/ema-final.pt.
+7. Run `python scripts/inverse2/editft/read.py $S/yard $S/s1read $S/read.json`, append the results here, and
+   quote busy shares from `scripts/host/gpulog busy JOB...`.

@@ -261,6 +261,10 @@ class InverseTrainConfig:
     # 2-5 s a batch of 4096 molecules from the 0.8 GiB owner part, 7-10 s from the 7.5 GiB decoy part, against
     # ~0.25 s of CPU, on a loaded host (2026-11-23). Opt in only where the parts stay cached.
     molecules_on_host: bool = False
+    # With `molecules_on_host`, the parts' values read once into the process's memory (anon, which reclaim cannot
+    # drop from a GPU scope: no swap) rather than left in their maps: a host store that holds its step rate under
+    # host memory pressure, for the parts' size in host memory. The batches are the same.
+    molecules_resident: bool = False
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -299,7 +303,7 @@ OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk":
                       "cull_from_epoch": 2, "schedule": "cosine", "decay_epochs": 0.0, "adam_io": False,
                       "scalar_lr_mult": 1.0}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
-PLACEMENT = ("spectra_on_host", "molecules_on_host")
+PLACEMENT = ("spectra_on_host", "molecules_on_host", "molecules_resident")
 
 
 def canonical_objective_config(config: dict | None):
@@ -1081,7 +1085,7 @@ def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: Molecule
     spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
     side = SpectrumSide(spectrum_part, len(spectra.precursor_mz), device, cfg.spectra_on_host)
     return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device,
-                               cfg.molecules_on_host)
+                               cfg.molecules_on_host, cfg.molecules_resident)
 
 
 def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes,
