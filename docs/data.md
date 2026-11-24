@@ -178,6 +178,10 @@ The new parts are `mols1-a401487cbfb9102a76f5` (1,175,286 ordinary rows,
 `mols5-107e1a45f54adf834589` (260,866 generated rows, 1.06 GiB).
 The npneg continuation consumes those parts. The [experiment record](experiments/2026-11-24_npneg_served-rivals.md)
 binds the composition and exact-key checks.
+Its two frozen roster maps in `data/tmp/npneg_20261124/eval/maps/` hold
+26 MiB of fingerprint and graph row indices for np500 DB and W1 dev.
+`scripts/inverse2/npneg/evaluate.py map` builds them on CPU and the three
+continuation score leases verify the roster digests and cache generations.
 
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 

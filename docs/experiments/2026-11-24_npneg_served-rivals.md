@@ -286,3 +286,25 @@ W1 np·non (97) is .13417 joint and .63988 noprov+2q. W1 pub·non (598)
 is .18225 joint and .48073 noprov+2q. S1-P's boardw is .50995 noprov
 and .62530 noprov+2q. All are expected RR@25 by metric identity.
 [Reference read](../../data/tmp/npneg_20261124/eval-reference/read.json)
+
+### Lower-cost scoring admission
+
+Jobs 24726 and 24728 are still queued. The later fixed-shape scorer measurements
+in inverse2's window-table record supersede the older 23.78-GiB reservation
+used for their declarations. Job 24443 reserved 7.89 GiB with the same graph
+tower and cross-head shapes. The larger W1 read adds under 0.8 GiB of resident
+spectrum states, score arrays and formula annotations relative to that slice.
+The 8,192-row block bounds the molecule state slab. Redeclare score leases at
+10 GiB VRAM, 8 GiB host, four CPUs and the same 8-minute limit. This fits
+beside more of the other GPU work.
+
+Ahead of the leases, resolve both rosters through the shared fingerprint and
+graph caches once and bind the row numbers to roster hashes and cache
+generations. This moves repeated CPU lookup out of all three GPU leases.
+The minimum is two exact cache-index projections over 1,674,481 rows,
+about 26 MiB of row indices, and any existing stores' literal misses.
+Budget 0.09 CPU-h, 0 GPU-s, 3.5 GiB peak anon forecast, 6 GiB cap, four CPUs.
+With maps ready, score budget remains 280 GPU-s and 0.10 CPU-h per arm.
+Map job 24742 succeeded with 14.8 CPU-s, 1.05 GiB peak anon and 5.70 GiB
+including file pages. Its 26 MiB ledger is in `eval/maps`.
+Control reads were requeued as jobs 24743 and 24744, snapshot `e29ce3444503`.
