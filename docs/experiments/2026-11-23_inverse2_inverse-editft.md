@@ -1,0 +1,155 @@
+---
+date: 2026-11-23
+line: inverse2
+arm: inverse-editft
+status: planned
+result: unknown
+topics: inverse, generation, hard-negatives, shortcut-leakage
+parent: 2026-11-23: the inverse encoder yardstick (inverse2, `docs/experiments/2026-11-23_inverse2_inverse-yardstick.md`)
+---
+
+## 2026-11-23: edit fine-tunes of S1-P (inverse2, agent editft3), registered before any run
+
+### Why
+On the yardstick's 274 inner rounds at depth >= 2, S1-P's spectral edit score b_edit_pmi reaches recall@1% .058
+(probe seed 1: .080), well under the no-spectrum prior (.255) and the noisy-.3 bar (.883). The probe is fit on S1-P's
+frozen spectrum embedding. A beam round ranks a parent's one-switch products against one another. S1-P never trained
+against such a contrast: its 15 negatives a spectrum are other database structures of the formula. Two cheap
+interventions on the encoder, each against a control fine-tune on the same budget:
+- **switch** (arm A): hard negatives one 2-switch (`casmi.generate.switch`, the beam's own move) from each training
+  truth.
+- **bits** (arm B): an auxiliary head on the spectrum embedding predicting the truth's switch-fingerprint bits.
+
+Searched first: `records find` "hard negative", "edit neighbour", "one-edit", "switch", "auxiliary", "bit head".
+Related but not this: librival's hard-isomer decoys, the legacy hard-negative C2, temporal one-edit reach, item-2's
+list-table masks. Nothing measures edit-neighbour negatives or a bit head on the inverse encoder.
+
+### Design
+Recipe (`scripts/inverse2/editft/configs.py`). Every arm is S1-P's config continued from S1-P's best.pt (the EMA at
+step 5,730) for 955 steps (one epoch). Rates are 4x S1-P's final rates (lr 1e-4, muon_lr 1e-3), constant after a
+0.03-epoch warmup. EMA runs over half an epoch, with one evaluation at the end, seed 0, and no epoch selection (none
+under init_model). This is S2-ft's "ema-x4" recipe. Each arm is read at its final EMA. best.pt holds whichever of
+raw and EMA scored higher on validation, which can differ by arm, so the EMA is exported from last.pt with
+`scripts/inverse2/ema_checkpoint.py`. table.json must show `encoder.weights == "ema"` for every arm.
+- **control**: no change. **control-seed1**: the control under training seed 1 (batch order and dropout). It sets
+  the training-noise floor, which the two probe seeds can't measure.
+- **switch**: `switch_decoys=4`. Four of the 15 same-formula decoy slots are drawn uniformly from the truth's
+  switch decoys, after the hard ones and before the ordinary ones; the total stays 15. The table is
+  `data/decoys/switch1` (`casmi.data.switch_decoys`, CPU, once). Each S1-P training structure gets 6 of its distinct
+  one-switch products, drawn uniformly, distinct under the metric key, with its own key (tautomers) dropped. The
+  switch preserves formula and valence, so every row has its owner's formula.
+- **bits**: `aux_bits=<npz>`, `aux_weight=10`. A head (512 -> 1024 -> 2048, GELU; the probe's shape) on the normalized
+  spectrum embedding predicts the 2,048 `fingerprint` bits of each counted spectrum's structure, scored by mean BCE.
+  The output weights start at zero and the bias at the bit log-odds, so the encoder's first gradient is zero and the
+  head starts at the prior (BCE .0785). Weight 10 puts the head's loss at about .8, beside a retrieval loss of
+  about 1. The head has its own Muon/AdamW on the shared schedule. It lives outside the model, so it is not in the
+  EMA or the read, and it is saved in last.pt only. The targets are precomputed in the same CPU pass.
+
+Code: `src/casmi/inverse/train.py` (the SWITCH source, the slot draw, the null-key hash, BitHead wiring),
+`src/casmi/inverse/objectives.py` (BitHead), `src/casmi/data/switch_decoys.py`, `scripts/inverse2/editft/`. Tests:
+`tests/test_switch_decoys.py`, and four tests in `tests/test_inverse.py`: switch slot draw, unchanged plan when
+off, the null-key hash, BitHead lookup/prior/loss, the wrapper's counted mask.
+
+### Size: why one epoch
+The lead asked for the shortest run that can decide.
+- **Switch arm.** One epoch of 955 steps shows every training truth once as a positive, with 4 of its 6 switch
+  neighbours as negatives. The visits are uniform without replacement, so each truth's neighbourhood has been seen
+  about .7 times. The direct effect should be largest on the inverse's own round columns.
+- **Bits arm.** The probe it imitates fits to AUC .82 in under 60 s on 118k structures. The head sees all 245k
+  structures' bits once in an epoch. From a zero output it reaches the probe's regime in a few hundred steps.
+- **Precedent.** S2-ft's fine-tunes at this rate moved np113 by more than .02 in 1,000 steps (S2-ft records).
+- **What would argue for more.** The yardstick's b_edit_pmi barely separates whole trainings: S1-P .058, S1-A .047,
+  f844f216 .051. So one epoch may well be null for the switch arm. A null at one epoch is registered as such. A
+  second epoch, run fresh for that arm and a control, is registered only if inv/joint moved by >= +.03.
+- **No intermediate read.** The trainer writes no step-indexed EMA, so reading an earlier checkpoint would need new
+  checkpoint code. At about 4.5 min per arm, the full arm costs little more than the early read would save.
+- **No concurrency.** The arms run one after another. At S1's measured VRAM peak x 1.25 (about 19 GiB), two don't
+  fit on the 32 GB card.
+
+### Leakage
+- **Builder exclusions.** By the grammar's `wl_hash`, the builder excludes the 688 z truths, every one-switch
+  neighbour of each, and the 684,676 round candidates. It also drops any product whose metric key is that of a z
+  truth, any drawing of a z truth's neighbours, or a round candidate. This catches tautomers of the neighbours too,
+  a gap the red-team found. Keys are gated both ways through `keys_sharing`: products against corpus, z-truth and
+  candidate SMILES; candidates against products. That catches drawings and tautomers that the graph hash misses.
+- **Bit targets.** Owners that are themselves excluded get no bit target: a z neighbour or a round candidate.
+- **Veto.** `scripts/inverse2/editft/switch_masks.py` runs bench's `negative_masks` with no owner scope on the
+  switch table, under novel-z's protected population (a superset of S1-P's). The checks are protected metric key
+  through the skeleton gate (lists_masks' three runs), Zenodo confirmation formula, and held Murcko scaffold. The
+  arm manifest is S1-P's negative-identity.json with a `switch` source added, so it contains S1-P's
+  (`exclusion_shortfall`).
+- **Trainer.** The trainer also masks every owned row by the held-out keys (MoleculeData).
+- **Control and bits manifest.** Both use S1-P's manifest unchanged.
+- **Yardstick leakage check.** It must pass for every arm (table.json `leakage`: no z truth trained, in
+  validation, or decoy-eligible). Every arm trains S1-P's split, so it reads as S1-P's.
+- **Probe split.** The yardstick's probe trains on S1-P's split (its training structures minus every z truth's
+  ik14). For fine-tunes of S1-P on S1-P's split, that is the right split: the probe's structures are the encoder's
+  training structures for all three arms alike.
+- **Arm A caveat.** S1-P trains with `hard=0`, so the switch slots are arm A's only hard negatives. They replace 4
+  of the 15 ordinary same-formula decoys. A gain is "harder negatives" and "one-edit negatives" together; a
+  `hard=4` arm on the existing hard table would separate the two. That arm is not run: its owned rows would add
+  about 16 GB of VRAM. Arm A's direct test is the inverse's own round columns (inv/joint), at depth 1 as well as at
+  inner depth >= 2.
+- **Arm B caveat.** Arm B's head trains on the target the probe reads, namely switch bits of training structures,
+  including the probe's training structures. A gain on b_edit_pmi is therefore partly by construction. It is
+  evidence only if it transfers to the z truths, which neither the head nor the probe saw. The S1 read (np113,
+  e517) is the check that the embedding's retrieval did not pay for it. The probe's holdout AUC
+  (`auc_mean.probe_holdout`) is in-sample for arm B, so only the eval-truth, never-trained and round metrics compare
+  across arms. Two more details of the bits arm:
+  - The head is built under a forked RNG, so the arm's dropout stream is the control's.
+  - The trainer refuses an npz that covers less than 95% of the training structures' keys, and logs the share it
+    covers.
+
+### Pricing (predicted before the runs)
+| stage | where | wall | peak | note |
+|---|---|---|---|---|
+| neighbours + bits (`casmi.data.switch_decoys`) | cpujob 4 threads | 8-14 min | 5 GB host | profiled on 400 owners: draw 4.8 ms/owner, keys_sharing .3 ms/row warm (the candidates' skeletons now in the shared store), key_duplicates .04 ms/row; fp + graphs ~.4 ms/row |
+| veto emit / list_keys / keys | cpujob 4 threads | 3 + 3 + 6 min | 3-5 GB | ~1.5M rows, most absent from the literal cache |
+| inverse store per arm | cpujob 4 threads | 1-5 min | 6 GB | switch part new; control/bits parts likely S1-P's (cache hit) |
+| train, per arm (4 runs) | gpuscope | ~4.5 min (174 s steps + compile + 2 evals) | VRAM: control/bits ~15.4 GiB (S1), switch ~20 GiB (+~1.5M rows x 3.3 KB) | host ~7.6 GB (S1-P's job 23088) |
+| yardstick, 4 checkpoints x 2 probe seeds | gpuscope | ~55 s GPU each | 8.2 GiB declared | + trainset on CPU |
+| S1 read, 4 checkpoints, one job | gpuscope | ~14 min (4 x 206 s) | as S1 read | |
+
+- GPU-s per arm: about 270 training + 110 yardstick + 210 S1 read, so about 590 GPU-s.
+- Analytic minimum: the step budget at the trainer's measured S1-P throughput, 955 / 5.5 steps/s = 174 s per arm. Startup and evaluations add about 25% over that.
+- Each training lease should be at least 70% busy, because the step is one CUDA graph replay with the collator on
+  the device. The busy share is quoted from rss.py.
+- VRAM is declared at the measured S1 peak x 1.25. The switch part's size is measured after the store build, then
+  added.
+
+### Predictions (inner rounds at depth >= 2; arm minus control, mean over probe seeds 0 and 1)
+One epoch, so smaller than a longer run would give.
+
+| quantity | switch | bits |
+|---|---|---|
+| b_edit_pmi recall@1% | +.005, P(>= +.03) = .2, P(<= -.03) = .1 | +.02, P(>= +.03) = .35, P(<= -.03) = .1 |
+| b_edit_pmi mean percentile | +.005, P(> 0) = .6 | +.01, P(> 0) = .65 |
+| inv_mean_own recall@1% | +.02, P(>= +.02) = .45 | 0, P(abs < .02) = .7 |
+| joint_mean_own recall@1% | +.015, P(>= +.02) = .4 | 0, P(abs < .02) = .7 |
+| np113 own mean RR | -.005, P(<= -.02) = .2 | -.005, P(<= -.02) = .15 |
+| e517 own mean RR | -.005, P(<= -.02) = .15 | -.003, P(<= -.02) = .1 |
+
+- control-seed1 against the control: b_edit_pmi within ±.02, np113 within ±.01. P = .7.
+- The control against S1-P itself: b_edit_pmi within ±.02. np113 and e517 within ±.01. P = .75.
+- Why the switch arm is favored on inv/joint: it trains the molecule tower directly to place one-edit neighbours
+  below the truth.
+- Why the bits arm is favored on the probe read: it trains the spectrum embedding toward the same bits.
+
+### Decision rule (written before the read)
+Per arm, against the control, with the probe seeds paired:
+- Δ = arm minus control on b_edit_pmi recall@1%. It is the mean over probe seeds 0 and 1, with a 95% bootstrap
+  interval over the 274 rounds.
+- The per-seed noise is about ±.02, so the seed-mean noise is about ±.014.
+
+1. **Edit gain.** Δ >= +.03 and Δ >= |control-seed1 minus control| on the same read. The interval excludes 0, both seeds' differences are positive, and the
+   mean-percentile difference is >= 0.
+2. **No retrieval cost.** np113 own and e517 own mean RR are each >= -.01 against the control (paired).
+3. **Leakage passes** for the arm and the control.
+
+Verdicts:
+- **Adopt:** rules 1-3 hold. The change goes to the next S1 recipe as a full-length arm.
+- **Null at this budget:** -.03 < Δ < +.03. It is not pursued at this size. A longer or stronger arm is
+  registered only if inv/joint moved by >= +.03.
+- **Reject:** Δ <= -.03, or rule 2 fails with Δ < +.05. If Δ >= +.05 and rule 2 fails, the trade is reported and
+  the lead decides.
+- **Bits arm:** a gain counts only together with no retrieval cost, because of the caveat above.
