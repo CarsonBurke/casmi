@@ -308,3 +308,55 @@ With maps ready, score budget remains 280 GPU-s and 0.10 CPU-h per arm.
 Map job 24742 succeeded with 14.8 CPU-s, 1.05 GiB peak anon and 5.70 GiB
 including file pages. Its 26 MiB ledger is in `eval/maps`.
 Control reads were requeued as jobs 24743 and 24744, snapshot `e29ce3444503`.
+
+### Full NP catalogue capacity check
+
+Count NP representatives for the same formulas in the existing isomer
+store's NP-stratum index, without materialising candidates. For each
+nonempty public training owner, cap the formula count at six and divide
+the mean by 15. This upper-bounds the target-slot share before own-key,
+measured-identity and protected-key exclusions. Also read the count capped
+at 15 to price concentrating NP slots on formulas with abundant members.
+Predict the six-slot upper bound below 25% over these unchanged training
+owners. The minimum is one formula-group lookup per owner and a count
+projection. Budget 0.004 CPU-h, 0 GPU-s, peak 0.7 GiB, cap 2 GiB and two CPUs.
+
+Job 24745 confirmed a 23.13% upper bound with at most six NP slots per
+owner. Among the 77,040 nonempty public owners, 72.75% have any indexed
+NP representative at their formula, 47.32% have six, and 31.42% have 15.
+Allowing all 15 slots to be NP raises the inventory upper bound to
+45.43%. Matching the 38% blocker mix uniformly requires different
+positive sampling or a conditional objective. A broader audited NP
+bank could still increase exposure under the fixed positive roster.
+These counts precede the mask and include measured NP members.
+[Capacity receipt](../../data/tmp/npneg_20261124/np-catalogue-capacity.json)
+
+### Dependent reads
+
+Export the fixed step-955 EMA after training succeeds using the editft
+exporter. The CPU stage reads one resumable checkpoint and writes about
+145 MiB of inference weights. Budget 0.005 CPU-h, 1.2 GiB peak anon,
+3 GiB cap, two CPUs and 0 GPU-s. Submit the treatment score after that
+export and the three CPU ranker fits after each score. Each fit and the
+final paired read use the registered cost and hardware bounds. The
+dependencies hold no compute lease while waiting.
+
+The chain is 24736 training → 24746 export → 24749 treatment score →
+24753 noprov fit. Control score jobs 24743 and 24744 feed fits 24754
+and 24752 respectively. Report 24755 waits for all three fits.
+The control scorer used 162 lease-s with 3.4 GiB peak anon and
+6.9 GiB peak VRAM. Seed1 used 156 lease-s, 3.3 GiB anon and 6.9 GiB VRAM.
+Both completed the frozen 303,162 np500 rows and 1,371,319 W1 rows.
+
+Read np500 for both controls while the noprov fits run. This isolates the
+pure training-noise estimate from the subsequent fit and verifies the two
+new score matrices on the registered standalone metric. Use the existing
+query and identity projection, 0.005 CPU-h budget, 0 GPU-s and a 2 GiB cap
+with two CPUs.
+
+Job 24758 read all 500 truths. Joint expected RR@25 was .51768 S1-P,
+.50703 control and .51014 control-seed1. Control continuation was
+−.01065 [−.02539, +.00563] versus S1-P. The seed gap was
++.00311 [−.01312, +.01868] versus control. These are paired
+95% intervals stratified by the frozen heavy-atom bins.
+[Control receipt](../../data/tmp/npneg_20261124/eval/controls-np500.json)
