@@ -40,10 +40,12 @@ def test_snapshot_fields_keep_gpu_queue_and_gate():
                      {"id": 2, "state": "queued", "name": "b", "resources": {"declared": {"vramBytes": 1 << 30}}},
                      {"id": 3, "state": "queued", "name": "c", "resources": {"declared": {"memoryBytes": 1}}},
                      {"id": 4, "state": "held", "name": "d"}],
-            "controller": {"gate": "1 attempts ramping; window is 1", "memoryHeadroom": 3 << 30}}
+            "controller": {"gate": "1 attempts ramping; window is 1", "memoryHeadroom": 3 << 30, "vramFree": 20 << 30,
+                           "memoryCharges": [{"job": 1, "charge": 5 << 30, "resident": 4 << 30}]}}
     f = gpulog.snapshot_fields(snap)
     assert f["running"] == [1] and f["queued"] == [2, 3] and f["queued_gpu"] == [2]
     assert f["gate"] == "1 attempts ramping; window is 1" and f["headroom_gib"] == 3.0
+    assert f["charges"] == {"1": [5.0, 4.0]} and f["vram_free_gib"] == 20.0
     assert gpulog.gate_kind("desktop io full 23.12% >= 20.00%") == "desktop io full"
     assert gpulog.gate_kind(None) == "open"
     assert gpulog.gate_kind(f["gate"]) == "attempts ramping; window is"
