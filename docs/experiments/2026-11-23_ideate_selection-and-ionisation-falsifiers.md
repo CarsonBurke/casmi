@@ -3,7 +3,7 @@ date: 2026-11-23
 line: ideate
 arm: selection-and-ionisation-falsifiers
 status: completed
-result: "D2 null: cell-weighted f0 bag sum vs uniform np -.0002 [-.009,+.009], e180 -.0003, pub -.0022, board mix -.0004; joint weight2+cells vs weight2+F np -.0093 [-.018,-.002]; killed. F1/F2 withdrawn on red team (vendor-plate leak; protocol-specific adducts). D1 probe rows_lowlit_np registered: famous world <= .03, obscure >= .07"
+result: "W: width and rival geometry explain ~0 of the dev-board deficit (width -.0019 [-.0036,-.0002], +near +.0064 [-.0001,+.0126]); eval windows are not narrow (np-ex median 2,378). D2 null: cell-weighted f0 bag sum vs uniform np -.0002 [-.009,+.009], e180 -.0003, pub -.0022, board mix -.0004; joint weight2+cells vs weight2+F np -.0093 [-.018,-.002]; killed. F1/F2 withdrawn on red team (vendor-plate leak; protocol-specific adducts). D1 probe rows_lowlit_np registered: famous world <= .03, obscure >= .07"
 ---
 
 ## 2026-11-23: selection-and-ionisation-falsifiers (ideate)
@@ -158,3 +158,49 @@ Decision for each outcome:
 
 Cost: a CPU build (join pc_literature into cands, mask parity against rr510 x flag on the eval lists) plus one
 submission (~40 min commit + ~3.5 T4-h rerun).
+
+## 2026-11-23: W, how much of the dev-to-board deficit does window width explain? (registered before the run)
+
+Data: the full eval pools with W1's stage-2 score on every row (`data/eval_v2g/pool.parquet` and
+`ranked_v3frag_g_s2.parquet`, 41.5M rows, 2,750 queries). Per query: catalogue window width W, the distinct
+non-generated ik14 of the truth's formula. Rival geometry: the number of same-formula catalogue rivals at Morgan
+r2/2048 Tanimoto >= .65 to the truth, and the nearest-rival Tanimoto (RDKit once per distinct structure; windows
+above 3,000 are subsampled and the count rescaled). RR@25 by rank_score over the whole pool (W1 without 2q, so its
+level sits below the served .731).
+
+Padding with real same-formula rivals isn't possible: a catalogue window is already every catalogue structure of
+that formula, so a narrow window is a fact about the formula, not a truncation. The board-faithful counterfactual is
+therefore a reweighting. Each pool's queries are reweighted to the np-ex width distribution (np-ex is the hidden-like
+acquisition and chemistry, median ~770), and then also to its near-rival-count distribution, by coarse-cell
+importance weights within pool. Read: the board-mix (.75 / .14 / .11) RR before and after, with a query bootstrap 90%
+CI, as a share of the .27 deficit.
+
+Prediction: width explains little of the deficit, because the np pool already sits at board-like widths yet scores
+about .75 for the served pipeline. Board-mix change from width reweighting -.02 [-.05, 0] (under 20% of .27,
+P .75); adding the near-rival count -.04 [-.08, -.01]. P(the reweighted dev lands within .05 of .51) .05.
+Cost: < .1 CPU-h, peak < 4 GB.
+
+## 2026-11-23: W result (`scripts/ideate/w_window.py`, `data/tmp/ideate_20261123/w_report.json`, `w_queries.parquet`)
+
+mlq 24544: 632 CPU-s, 3.19 GB anon peak. The first attempt, 24484, was cancelled at its 8 GB cap by a polars group-by
+over 41.5M string-keyed rows; it now runs in duckdb at 3 GB. 2,235 of 2,750 queries have the truth in the pool.
+
+| pool | n | RR@25 (W1 stage 2, whole pool) | median W | median nearest rival | median rivals at >= .65 |
+|---|---|---|---|---|---|
+| np (np-ex) | 250 | .693 | 2,378 | .726 | 4 |
+| pub | 1,500 | .581 | 2,203 | .708 | 1 |
+| e180 | 1,000 | .527 | 3,898 | .721 | 2 |
+
+- Board mix raw .6575 [.628, .687]. Paired deltas from reweighting e180 and pub to np-ex's distribution: width
+  -.0019 [-.0036, -.0002]; width plus near-rival count +.0064 [-.0001, +.0126]. Width and rival geometry explain
+  about 0 of the .27 (registered: -.02 [-.05, 0]; within .05 of .51 at P .05, so correctly not).
+- **The premise was wrong for this panel.** Over the full catalogue pools, eval windows are not narrow: 86% of np-ex
+  and 81% of pub queries have W >= 767. The 205-against-767 contrast belongs to bench's NP-series dev bags (one
+  representative per IsomerStore identity, COCONUT-member scope; 2026-11-22_bench_np-gap-decomposition-results), not
+  to the eval pools. Within pool, RR rises with W (+.010 to +.018 per doubling, formula-confounded). It also rises
+  with the near-rival count, because truths with no near rival are the odd, unseen ones: e180 .25 at 0 against .72 at
+  6-15.
+- np-ex already sits at board-like widths and board-like chemistry and acquisition, yet W1 scores .69 there (the
+  served W1 + 2q scores .72-.76). Since np is .75 of the board mix, padding cannot turn dev into a board-faithful
+  panel. Whatever makes hidden truths harder isn't in window shape. What remains is in the truths themselves: their
+  popularity or membership (D1's rows_lowlit_np measures it) or acquisition differences np-ex doesn't share.

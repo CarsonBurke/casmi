@@ -127,7 +127,7 @@ def auc(pos: np.ndarray, neg: np.ndarray) -> float:
 
 def main() -> None:
     scope = Scope()
-    workers = max(1, len(grant()))
+    workers = max(1, grant())
     rng = np.random.default_rng(0)
     labels = bag_labels(["enveda-180", "enveda-np-examples"])
     queries = pl.read_parquet(f"{ROOT}/data/eval_lists/v1/queries.parquet",
