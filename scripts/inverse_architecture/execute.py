@@ -109,6 +109,7 @@ def main() -> None:
     if file_digest(args.experiment.resolve().parent / "common_init.pt") != experiment["common_init_sha256"]:
         raise SystemExit("Frozen common initialization changed")
     verify_snapshot()
+    memory = declared(experiment, "the experiment")  # refused before following a session, not at the next submit
 
     # An interrupted orchestrator resumes its already-submitted session rather
     # than submitting a second process against the same checkpoint.
@@ -149,7 +150,7 @@ def main() -> None:
                 return
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
             command = [
-                "mlq", "submit", "--json", "--memory", declared(experiment, "the experiment"),
+                "mlq", "submit", "--json", "--memory", memory,
                 "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
                 "--cpus", "4", "--time-limit", "29m", "--cwd", str(snapshot),

@@ -3,7 +3,7 @@ date: 2026-11-23
 line: maint
 arm: kaggle-offline-catalogue
 status: running
-result: parts A and B gated byte-equal to the frozen featurisers (A: isomers Morgan store, 2.05M rows; B: v1 inverse catalogue, 91.0M rows, 105.8 GB, 344k rows gated, manifest d52f708b); part C needs no data (morgan2 unpacked from the isomer store, maint-catalogue 18c9acc1)
+result: parts A and B gated byte-equal to the frozen featurisers (A: isomers Morgan store, 2.05M rows; B: v1 inverse catalogue, 91.0M rows, 105.8 GB, 344k rows gated, manifest d52f708b); part C needs no data (morgan2 unpacked from the isomer store, maint-catalogue 18c9acc1); mirror of the e2e spans predicted ~147 s at 150 MB/s as built, ~58 s with untouched shards skipped
 topics: kaggle-serving, speed
 ---
 
@@ -179,3 +179,71 @@ maint-catalogue 18c9acc1 (off kaggle, both src and kaggle/frozen_w1_updates):
 - A mirror's spans do not apply: the store is read whole, so the kernel should copy it locally (part A).
 - Tests: test_inverse_catalogue (morgan bound and unbound), test_cache, test_kaggle_writer and
   test_kaggle_writer_frozen: 103 passed.
+- dacfe6ff: the store is used only when `ISOMERS/fp.npy` is a local file, not a symlink to the mount, and its shapes
+  match meta.json; otherwise the rows are computed. Not yet merged into kaggle.
+
+### Mirror reads: prediction (2026-11-23)
+
+I reviewed kaggle's coalesced mirror (one reader thread, offset order, 64 MiB requests, gaps up to 8 MiB read
+through) against the v1 shard layout. data/tmp/maint_20261123/catalogue/span_requests.py counts, on the built
+catalogue's real offsets, the mount requests and bytes for a test set's 20 ppm pool spans.
+- Time model, from the gcsfuse probe (data/tmp/kaggle_makefast3/ioprobe): each request costs 0.2 s fixed plus its
+  bytes at 300 MB/s (32 MiB took 0.29 s, 64 MiB 0.375 s). I also give the same request count at 150 MB/s.
+- Evidence: span_requests.json in the same directory.
+- Span order: right. Shards are in DB-row (mass) order, so each span is one contiguous range per payload file.
+
+Predicted seconds by gap threshold. Each cell is 300 MB/s / 150 MB/s.
+
+| set (shards touched) | 0 MiB | 8 MiB (as built) | 32 MiB | 64 MiB | 8 MiB, untouched shards skipped | 32 MiB, skipped |
+|---|---|---|---|---|---|---|
+| e2e16 (12 of 92) | 134 / 147 | 133 / 147 | 133 / 147 | 133 / 148 | 49 / 58 | 49 / 58 |
+| visible400 (54) | 323 / 356 | 281 / 316 | 251 / 309 | 276 / 362 | 241 / 274 | 211 / 267 |
+| hidden398 (87) | 353 / 382 | 319 / 350 | 283 / 336 | 305 / 395 | 314 / 345 | 277 / 330 |
+
+- The prediction asked for: the e2e span set mirrors in about 147 s at 150 MB/s as built.
+  - Payload is only 0.31 GB.
+  - The rest is per-file cost: 276 header requests and 280 whole files (3.64 GB: keys 2.19, offsets 1.46).
+- Gap: break-even is the fixed cost times the rate, about 30-60 MB. 16-32 MiB is slightly better than 8 MiB, and
+  64 MiB or more is worse.
+- Skipping untouched shards is the larger cut for small sets: their files become full-size holes, with no header read
+  and no offsets copy. That is safe only if plan opens no untouched shard's columns.
+- Lane: concurrent mount readers drop to 2.4-2.8 MB/s in total. The mirror, the isomers fp.npy copy (23.3 GB,
+  ~105-150 s) and part C must therefore share one serial reader lane. Part C reads the store only after the local copy
+  is in place (dacfe6ff).
+- Sent to kaggle via the lead. I'll check this against the kernel's logged mirror time when it runs.
+
+Builder follow-up (low priority, noted under the part B result): copy with explicit pwrite and periodic
+sync_file_range, not through a dirty memmap, so the high-mass tail's items run near the read rate.
+
+### 2026-11-23: part C review, hardening; mirror follow-up
+
+- **Correction to "Not yet merged into kaggle" above:** dacfe6ff is on kaggle (9f14a42d). Kaggle's mirror now reads
+  no file of a shard that no span reaches, and reads through gaps of up to 32 MiB (38a1d89e). That is the
+  "untouched shards skipped, 32 MiB" column of the prediction: e2e16 about 49-58 s, visible400 211-267 s, hidden398
+  277-330 s. Keys (2.19 GB) and the touched shards' offsets are still read whole. The check against the kernel's
+  logged mirror time is still open.
+- **Independent review of 18c9acc1 and dacfe6ff** (a fresh reviewer, code only). No blocking finding.
+  - For every store state, the served Morgan records are byte-equal to computing them. These were checked: bit
+    order and dtype against `chem.pack_morgan` and the isomers builder, the db_to_row mapping, restore order,
+    missing keys, and rehearsal or partial catalogues.
+  - No Morgan path and no `plan()` opens a shard left as a hole by 38a1d89e.
+  - Findings, and their fixes on maint-catalogue:
+    - Medium, latent: the isomer store's meta.json carries no RDKit version. Not fixed: the kernel pins the dataset by
+      sha, so it cannot change under it. Its next build should record `rdkit.__version__`, and the reader should then
+      compare it.
+    - Low: a hand-built or corrupt store could raise inside the cache lock, or serve another row (a db_to_row entry
+      below -1). Fixed in 304798e2: the row map's range is checked once a process, before workers read it. A malformed
+      meta.json, a truncated array, a linked row map, an array resolving into the input mount, or catalogue rows
+      outside the store's database all give no store, so the rows are computed.
+    - Low: the store's path no longer comes from importing generate.guided's stack inside the lock; it is named from
+      `casmi.cache.ROOT`, the same path.
+    - Low, a second review: an empty CASMI_INPUT resolved to the working directory, which rejected every store. Fixed
+      in fed528a5.
+    - Low, the tests: added RDKit parity for `unpack_morgan` and five more store states. 3f28c9aa makes the test patch
+      the live module.
+- **Tests:** test_inverse_catalogue alone, 18 passed. The kaggle set (writer, assets, derive_bundle,
+  bench_catalogue, inverse_catalogue) gave 170 passed and 10 failed; kaggle's base b81bbe0a gives the same 10
+  failures (164 passed).
+  - The 10 are caused by kaggle's tests: test_kaggle_writer.py:786 purges casmi from sys.modules, so later tests
+    patch stale modules (test_mount_preserves_writable_append_order_and_bytes).
+  - The release-run test needs a test.parquet input.

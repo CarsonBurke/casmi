@@ -118,3 +118,21 @@ def test_process_peak_is_the_childs_own_after_exec():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     del held
     assert json.loads(out)["peak_rss_gb"] < HELD / GIB / 2
+
+
+def test_an_mlq_attempts_own_scope_is_dedicated_beside_a_sibling(tmp_path, monkeypatch):
+    """mlqd makes one scope per attempt, so a process of the job beside the measuring one (the `| tee` of snap_submit's
+    log) does not make it shared: 24146 read "SHARED cgroup" for its own tee (2026-11-23)."""
+    from casmi.usage import dedicated
+    scope = tmp_path / "mlq-77-19157-bee3b5e5.scope"
+    scope.mkdir()
+    (scope / "cgroup.stat").write_text("nr_descendants 0\nnr_dying_descendants 0\n")
+    (scope / "cgroup.procs").write_text("1\n")  # init: neither this process's ancestor-free kin nor its descendant
+    monkeypatch.delenv("MLQ_JOB_ID", raising=False)
+    assert not dedicated(scope)
+    monkeypatch.setenv("MLQ_JOB_ID", "78")
+    assert not dedicated(scope)  # another job's scope
+    monkeypatch.setenv("MLQ_JOB_ID", "77")
+    assert dedicated(scope)
+    (scope / "cgroup.stat").write_text("nr_descendants 1\n")
+    assert not dedicated(scope)  # a child cgroup's processes are not in cgroup.procs
