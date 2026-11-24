@@ -1556,6 +1556,10 @@ def progress() -> None:
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg, evaluated = run_config(argv)
+    if evaluated is None and not cfg.negative_exclusions:
+        # Every objective trains decoys as wrong answers. Stored keys alone can be stale or canonicalised
+        # differently, letting held-out-equivalent rows through as negatives (`casmi.inverse.exclusions`).
+        raise ValueError("training needs an audited negative-exclusion manifest (negative_exclusions)")
     use_expandable_segments()
     use_blocking_sync()
     torch._functorch.config.activation_memory_budget = cfg.activation_memory_budget
