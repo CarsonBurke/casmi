@@ -41,6 +41,9 @@ from pathlib import Path
 
 RECEIPTS = Path("/home/marvin/Documents/repositories/casmi/data/kaggle/receipts")
 RELEASE = "casmi-release.json"
+# A sealed inverse catalogue (`casmi.inverse.catalogue`) carries no release manifest: its own manifest pins every
+# shard file's digest, and the overlay pins that manifest's digest, so it is the catalogue's identity.
+CATALOGUE = "casmi-inverse-catalogue.json"
 COMPETITION = "competition"  # the competition mount, which is not a dataset of ours
 STRESS_ROOT = RECEIPTS.parent.parent / "tmp/kaggle_stress"  # where `stress_sets.py` writes them
 # Each stress set by the SHA-256 of its test.parquet, as `stress_sets.py` writes it.
@@ -79,10 +82,10 @@ def write(scratch: Path) -> Path:
     for mount in sorted(inputs.iterdir()):
         if mount.name == COMPETITION:
             continue
-        release, meta = mount / RELEASE, mount / "dataset-metadata.json"
-        if not release.is_file() or not meta.is_file():
-            raise SystemExit(f"bundle_receipt: {mount} has no {RELEASE} or dataset-metadata.json, so its bundle has "
-                             "no identity")
+        release, meta = next((mount / n for n in (RELEASE, CATALOGUE) if (mount / n).is_file()), None), mount / "dataset-metadata.json"
+        if release is None or not meta.is_file():
+            raise SystemExit(f"bundle_receipt: {mount} has no {RELEASE} (or {CATALOGUE}) or dataset-metadata.json, so "
+                             "its bundle has no identity")
         datasets[json.loads(meta.read_text())["id"]] = sha256(release)
     answered(scratch / "work/submission.csv", inputs / COMPETITION / "sample_submission.csv")
     kernel = sha256(scratch / "kernel.py")
@@ -103,14 +106,18 @@ def write(scratch: Path) -> Path:
 
 
 def kaggle_release(slug: str, scratch: Path) -> str:
-    """The SHA-256 of `slug`'s current casmi-release.json on Kaggle (the version a push mounts)."""
+    """The SHA-256 of `slug`'s current casmi-release.json on Kaggle (the version a push mounts), or of its
+    `CATALOGUE` manifest for a sealed inverse catalogue."""
     out = scratch / slug.replace("/", "__")
     out.mkdir()
-    run = subprocess.run(["kaggle", "datasets", "download", slug, "-f", RELEASE, "-p", str(out), "--force"],
-                         capture_output=True, text=True)
-    if run.returncode or not (out / RELEASE).is_file():
-        raise SystemExit(f"bundle_receipt: could not read {slug}'s {RELEASE} from Kaggle:\n{run.stdout}{run.stderr}")
-    return sha256(out / RELEASE)
+    tried = []
+    for name in (RELEASE, CATALOGUE):
+        run = subprocess.run(["kaggle", "datasets", "download", slug, "-f", name, "-p", str(out), "--force"],
+                             capture_output=True, text=True)
+        if not run.returncode and (out / name).is_file():
+            return sha256(out / name)
+        tried.append(f"{name}: {run.stdout}{run.stderr}")
+    raise SystemExit(f"bundle_receipt: could not read {slug}'s {RELEASE} or {CATALOGUE} from Kaggle:\n" + "\n".join(tried))
 
 
 def check(metadata: Path, kernel_file: Path) -> str:

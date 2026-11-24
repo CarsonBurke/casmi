@@ -747,3 +747,31 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     dataset.
   - Test: a ranking with exactly the prior's eight columns gives the stage every `RANKING` and `FLAGS` column, with
     the flags Boolean and free of nulls. The column sets come from `casmi.aligned.serve` itself, not a copy.
+
+### 2026-11-24 · B+C+X4 run 1 (bcx-base, 24311): passes; run 2 registered
+
+- **The kernel's run passed:** 437 s with no fallback, reaching prior, stage1, guided and stage2. Anon peak 7.6 GiB;
+  VRAM peak 12.5 GiB under the 15 GiB cap. The card was busy 9% of its lease.
+  - The job still exited 1. `bundle_receipt write` refused the catalogue mount, which has no casmi-release.json.
+  - A sealed catalogue's own manifest pins every shard file, and the overlay pins its digest. bundle_receipt now
+    takes that manifest as the catalogue's identity, locally and as downloaded from Kaggle (tested).
+  - The receipt (7a4dfe13) and rank parity were then run on the run's own scratch; the kernel was not rerun.
+- **Against the predictions:**
+  - Rank parity `bit_equal` (p = .9): held, 0 rows differ, and the writer's ranking order matches.
+  - Mirror LOADED before stage 1 (p = .9): held. 2.7 GB of 16 spans in 3 s locally (911 MB/s). maint's 49–58 s is
+    for Kaggle's mount, so it is read on Kaggle, not here.
+  - No mount stray (p = .9): held. Lane: setup 16 s, mirror 3 s, isomers copy 37 s, qualification 8 s.
+  - "Inverse graphs under 40 s" (p = .6): missed, and mislabelled. The 95.6 s I registered was omni's
+    `read_seconds.graphs`, not the inverse's. Here it is 78.3 s (fsifix-base 93.6). The catalogue's records cover
+    the inverse featurisation, which shows in the wall.
+  - Top 1 is 16/16 against fsifix-base, 9/16 identical (inside the A/A). Wall 437 s against fsifix-base's 537
+    (−19%), inside 480–800? No: below it, faster than predicted.
+  - The local qualification failed as it always does locally (no SM75). The submission stands.
+- **Harvest:** 794 MB in 3 s (inductor 467 MB, triton 327 MB), staged as test-only
+  `derived/kaggle/casmi-compile-cache-bcx-local`.
+- **Run 2 (bcx-warm):** the same path (bcx-base, so the frozen trees' cache keys match), cold, with the harvest
+  attached. Run 1's submission is kept at `bcx-base.run1.submission.csv`.
+  - Predictions as registered for X4: LOADED p = .95; compile seconds on the inverse, writer and omni first calls
+    down 60–85%; parity within the A/A, p = .9.
+  - Wall 437 → 250–350 s.
+  - Declared under the lease rule: VRAM 16G (12.5 × 1.25), host 12G.
