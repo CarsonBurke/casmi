@@ -775,3 +775,43 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     down 60–85%; parity within the A/A, p = .9.
   - Wall 437 → 250–350 s.
   - Declared under the lease rule: VRAM 16G (12.5 × 1.25), host 12G.
+
+### 2026-11-24 · big150, the stage-1 fault and B+C+X4 run 2, against their predictions
+
+- **big150 writer-only (24363, the priorflags rerun): passes.** 150/150 answered in prior mode, no fallback, and no
+  recompile-limit warning (p = .9: held).
+  - Writer stage about 410 s against the predicted 900–1,600 s; job wall 469 s against 1,300–2,100 s; anon peak
+    6.8 GiB against 9–12 GiB; VRAM peak 7.3 GiB. All three were overpredicted.
+  - The miss is in my scaling. I scaled per query from 24167's ranker-mode ranking. Prior mode gives 148 rows per
+    query (22,170 rows), and most of the stage's wall is fixed: 22 queries took 309 s, 150 take about 410 s.
+  - Linear in queries, 1,200 prior-mode queries come to about 1,250 s for the writer stage. A ranker-mode ranking
+    (500 rows per query) is not covered by this point.
+- **fault:stage1 (24374): the kernel run passed, and my check failed it.** Exit 0 in 120 s; `fell_back` [stage1],
+  reached [prior], marked (share .8); anon peak 1.1 GiB, VRAM 0.
+  - "The writer stage reports" (p = .85) was wrong in its mechanism, not in its residual risk. A stage-1 raise ends
+    w1.py (CalledProcessError), and the kernel answers from the prior's checkpoint with no writer pass. The writer
+    runs on a prior-level ranking only in prior mode. The `generated` fill (8ad86f18) matters there, and the tests
+    cover it.
+  - So stress_e2e.sh now checks for the writer only on the faults that w1 catches (guided, stage2). It no longer
+    checks after a stage-1 raise.
+  - A writer pass on the prior's checkpoint after a stage-1 loss would need a kernel change: a second w1 call in
+    prior mode. That is untested on hidden data and has not been made.
+- **B+C+X4 run 2 (bcx-warm, 24398).**
+  - Held:
+    - LOADED: 794 MB in 4 s.
+    - bit_equal against run 1; 13/16 top 1 identical.
+    - F0 first calls 3.5 s and 2.9 s against 31.8 s and 30.2 s (−89%, past the predicted 60–85%).
+  - Missed: the wall was 759 s against a predicted 250–350 s.
+  - Most of the miss is host I/O and reclaim, not the caches.
+    - Every stage the caches cannot touch was 3–4x slower than in run 1:
+      - localize: 13 s at 693 MB/s, against 3 s at 2,952 MB/s;
+      - test-set conversion: 8 s against 2 s;
+      - catalogue mirror: 252 MB/s against 911 MB/s;
+      - isomers copy: 55 s against 37 s;
+      - lane setup: 38 s against 16 s.
+    - The job was reclaimed at MemoryHigh 1,535,581 times, against 18,836 in run 1.
+    - The same window's stage-1 fault run took 108 s for lane setup.
+  - The stage-1 span (pool at 13 s, inverse scores at 499 s, against 10 s and 61 s) is where the wall went. Its
+    progress bars total about 40 s of featurising and scoring. The other roughly 400 s print no line, so the stall
+    is not located.
+  - So X4's wall gain is not measured here. It needs a run 2 on a quiet host, with the stage-1 span timed.
