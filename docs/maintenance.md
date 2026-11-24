@@ -145,7 +145,9 @@ run's `environment.versions` whenever `kernel-metadata.json`'s image changes.
    and the closure stops there. Each failure prints its import chain, which is what to read.
 2. GPU, about 40 min: `scripts/kaggle/local_e2e.sh SCRATCH TEST_DIR OVERLAY [DATASETS ...]` runs the kernel on a
    small test set through mlq. Datasets mount read-only, as Kaggle's do, under a 4-CPU quota, and the kernel installs
-   the assets' wheels itself.
+   the assets' wheels itself. Run it from a plain shell: it queues the kernel as one GPU job and runs the receipt and
+   the parity gate (PARITY=1) after the lease. E2E_SPLIT=1 also runs the kernel's setup before the lease, as a CPU job
+   (`scripts/kaggle/e2e_phase.py`), at the cost of Kaggle-comparable wall time once the GPU job queues.
 
 The S2o-nbL bundle (v5, 2026-11-22) is why both exist. It passed a local end-to-end run under the project's
 packages, then lost 4 h of T4 on Kaggle, because torch 2.10's `torch.compile` has no `recompile_limit` and
