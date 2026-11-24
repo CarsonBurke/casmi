@@ -32,34 +32,55 @@ index, and pushes.
   - The writer for novel truths matters most.
   - No self-attribution in commits.
 
-## Handoff (2026-11-24, Claude lead 5838a3e8 to the next lead)
+## Handoff / Active state (2026-11-24, Gemini lead 4518d661 from Claude lead 5838a3e8)
 
-The Claude lead ran out of plan usage. Everything below is the open state; the rest of this file is the plan.
+Lead handed off cleanly from `5838a3e8` to `4518d661`. Active agents (`npneg`, `gemini-lead`) notified to send merge
+requests and blockers to `4518d661`.
 
-**Agents you inherit** (`cagents ls --channel`; Antigravity transcripts can't be read through cagents, so judge
-Gemini work by its branch and records):
-- npneg (codex, agent 62e8598e, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md`, high effort): served-rival
-  negatives for the inverse reader. Gate np500 >= +.03 and a positive noprov lift, judged against seed noise.
-- gemini-lead (agy c4477d33, `.worktrees/gemini-lead`, branch head cc79599c, unmerged): IsoFormer Stage 1 A/B
-  (profiling job 24706). Merge only after its A/B read.
-- a3d7ff73 (agy, "De Novo Molecule Generation"): never answered for a brief, worktree, or state, and has left no branch
-  or record. Treat it as not a line until it shows committed work.
+**Active agents** (`cagents ls --channel`; judge Antigravity sessions by branch and records):
+- `npneg` (codex, session `821d9dbe` / agent `62e8598e`, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md`, high
+  effort): served-rival negatives for the inverse reader. Finished composition audit (24717: S1-P local negative slots
+  hold only 0.77% NP-inclusive overall / 8.1% on public NP queries vs 34-59% on served W1 same-formula lists; 0 np500
+  leak). Control baseline scoring queued (`24726`, `24728`, after VRAM corrected from 24.5G). Gate: `np500 >= +.03` and
+  positive `noprov` lift, judged against seed noise.
+- `gemini-lead` (agy `c4477d33`, `.worktrees/gemini-lead`, branch head `44318cb2`, unmerged): IsoFormer Stage 1 A/B.
+  Packed 2-epoch plan cache (`24718`) and queued fast profile (`24710`). Merge only after its A/B read.
+- `a3d7ff73` (agy, "De Novo Molecule Generation"): still no brief, worktree, branch, or record. Not treated as a line
+  until it commits work.
 
-**Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run the records check, review the
-diff, merge with `--no-ff`, regenerate the experiments index, and push.
+**Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run `python -m casmi.records check`,
+review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
 
 **Jobs and open reads.**
-- 24696 (H1 e2e, v7-fix writer on Astra's fresh H1 set): queued. On completion, score RR against
-  `data/tmp/lead/h1e2e/truth.parquet`. Compare omni+2q alone (from the stage-2 dump) with the full pipeline; this is
-  Bet A's falsifier. Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record.
-- 24638/24639 (genrank npex-510 halves): score them. This also estimates RR on absent truths, and hence the absent share.
-- 24518/24519 (D1 e2e and stress): priority 1. Raise them to 2 on Thursday if they haven't run.
-- casmi1617 metric-key recompute (`data/tmp/lead/casmi1617_mk.py`): timed out under host thrash (24702). Rerun under
-  cpujob with a longer limit. The screen-script fix in `scripts/macro/panel_casmi1617_screen.py` is committed.
-- editft: prepare_read, then yardstick, then the S1 read (record steps 4-6). The gain must be >= max(.02, the
-  control-seed gap).
-- writer-lossless: expect a merge request after its read.
-- GeMS propagation gate: build it only if NP inverse accuracy rises with training spectra per molecule.
+- `24696` (H1 e2e, v7-fix writer on Astra's fresh H1 set): queued. Scorer `data/tmp/lead/h1e2e/score.py` is ready for
+  completion (RR against `truth.parquet` + Bet A's falsifier comparing `omni+2q` alone vs full pipeline on the identical
+  stage-2 shortlist). Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record.
+- `24638`/`24639` (gen-zero `(d)` npex-510 halves): **CLOSED on h1 (`n = 116`)** (`2026-11-23_gen_zero-stratum-b-c-d.md`,
+  `24734`). Both halves hit the 30-min wall, but `24639` (h1) completed both stage-2 `ranked.parquet` and writer top-500
+  `rows.parquet` before timing out in final inserts. Scored directly (`data/tmp/lead/score_npex_h1.py`): **0/116
+  `e2e_zero_dev_hit`** on both W1 plain (.9145) and W1+2q top-500 (.9345, vs dev .7394), 0 `cco_top1`, 0 `f1_wrong`,
+  0 `unknown_adduct_stamp`, 0 `short_lists` (95% bound < 2.6%). Hypothesis `(d)` is closed without re-running `h0`.
+  (Note: `npex-510` tests `.510` on in-catalogue `enveda-np-examples` with no exclusions, so it checks format/pipeline
+  failures only and does not estimate absent-truth RR `r`.)
+- `24518`/`24519` (D1 e2e and stress): priority 1, queued.
+- `casmi1617` metric-key recompute (`data/tmp/lead/casmi1617_mk.py`): **DONE (24713, 14 s, 0.88 GB anon)**. Fixed missing
+  `if __name__ == "__main__":` (which had fork-bombed 24702) and switched to `casmi.chem.keys_sharing`. Result: CASMI2016
+  catalogue membership rises 0.989 -> **1.000** (+2 gained, 188/188), CASMI2017 rises 0.935 -> **0.988** (+9 gained,
+  168/170), 0 lost, 0 drawing-vs-key mismatches.
+- `editft` (inverse2): all 4 arms trained (`control`, `control-seed1` 24685, `switch`, `bits`). Ran `prepare_read.sh
+  control-seed1` (24716, 39 s), copied missing `held_out.npy`/`val_mols.npy` into `yard/control-s{0,1}`, and queued
+  `editft-yard` (`24719`, 16m, 7G, 23.5G VRAM) and `editft-s1read` (`24720`, 24m, 8G, 12G VRAM). Run `read.py` on
+  completion.
+- `writer-lossless`: `ctrl_s0`/`ctrl_s1` at step 6000 (slice 2 queued: `24646`, `24684`); `lossless_s0` paused at step
+  2154 in `24633` (1.65 steps/s, 22% GPU busy, 20.7 GiB VRAM; `24708` queued from newer snapshot `0d88f7197c9d`). Expect
+  merge request after its read.
+- `GeMS propagation gate`: **CLOSED (null)** (`docs/experiments/2026-11-24_lead_gems-spectra-per-molecule-gate.md`,
+  24724/24727). No positive slope of held-out NP accuracy on nearest-relative training spectra count once e180 is
+  controlled (pure pub-NP n=401: `kin2` RR -.014 ± .014, `S1-P xe` contrast rank-1 -.023 ± .015), and corpus NPs already
+  average 30.2 (median 8.0) spectra/molecule. Do not build library-copy propagation or download the remaining ~85 GB of
+  GeMS shards. Unlabelled-structure pseudo-labelling onto unmeasured COCONUT/LOTUS structures stays open behind a winning
+  provenance-free reader.
+- Cleanup: removed 23 verified clean, merged, non-active worktrees and 18 merged local branches (55 -> 32 worktrees).
 
 **Kaggle, after the quota reset** (believed Sat 11-28, unverified):
 - upload `data/kaggle/casmi-writer-c2-slotfill-safe-cq16` (reduced commit, 16 molecules) and run its local e2e receipt;
@@ -67,8 +88,9 @@ diff, merge with `--no-ff`, regenerate the experiments index, and push.
 - check the quota before the push, after the commit, and after the rerun;
 - the fsi-fix score (58840975) is still pending.
 
-**Open questions for the user:** priority of the cleanrl jobs and the host memory budget; a cloud GPU budget; OK to
-download the remaining ~85 GB of GeMS shards.
+**Open questions for the user:** priority of the cleanrl jobs and the host memory budget; a cloud GPU budget. (The GeMS
+~85 GB shard download question is now answered: skip unless/until a provenance-free reader passes its gate for
+unlabelled-structure pseudo-labelling.)
 
 **Host.** Thrash earlier came from other projects' agents, not mlq. Never run `mlq logs` on a running job (it follows
 and hangs). Wrap `mlq` calls in `timeout`.
@@ -135,8 +157,8 @@ The strategy analyst died at the suspend. This plan is the lead's synthesis of i
   - The community's estimate of the class mix is 28/20/52% (a fit to leaderboard probes, not host data). One post
     speculates that C3 is concentrated in the private split.
   - Our own estimate of the absent share a is .19-.47, and it is the decisive unknown. The rows_not_pubchem probe
-    gives a·r = .063, where r is our RR on absent truths. So genrank's yield on the npex-510 halves (r) also
-    estimates a: if r ≈ .15, then a ≈ .4.
+    gives a·r = .063, where r is our RR on absent truths (if r ≈ .15, then a ≈ .4; note `npex-510` runs `.510`
+    without DB exclusions so it tests format/pipeline failures only, not absent-truth r).
 - **The board doesn't pay for provenance the way dev does.** Three sources agree:
   - the nopop pair (record above);
   - community: curated-database membership flags hurt on the leaderboard;
@@ -200,14 +222,14 @@ independent data-side and generation lines run beside it.
 
 | line | owner | state | gate |
 |---|---|---|---|
-| IsoFormer: a new spectrum↔structure scorer for same-formula ranking | Gemini lead, agy session c4477d33 (agent 8a8ed567), `.worktrees/gemini-lead` | Stage 1 approved: the 1A vs 1B A/B. It owns omni's architecture. | Fused W1 lift on e-m1:mk@300+2q **and** noprov. It is evaluated on the served list composition, must beat the naive z(k2)+.5·z(s1p_xe) baseline (np500 .600 → .637), and np500 must be held out from S1-P and omni by metric_key. |
-| De novo generation and spectra analysis | agy session a3d7ff73 | running | to be confirmed with its brief |
-| npneg: readers trained on the rivals they are served (NP-member negatives at the served 34%, not 10%) | codex agent 1f54b797, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md` | measuring the composition, then a fine-tune from S1-P | np500 ≥ +.03 over S1-P and a positive noprov fused lift, against seed noise |
-| GeMS label propagation (lead) | lead | downgraded: it adds replicate spectra of already-labelled molecules, not new chemistry | built only if NP reader accuracy rises with training spectra per molecule |
-| genrank / gen-zero (d): npex-510 halves | kaggle jobs 24638 (h0, running), 24639 (h1) | scored by genrank after both halves run | D1 registered at .11 [.01,.19] |
-| editft (inverse2): edit-aware fine-tune of S1-P | lead (owner closed) | control, switch and bits trained; control-seed1 resubmitted as 24685 | Gain >= max(.02, the control-seed gap). Then the yardstick, then the S1 read (record, steps 4-6). |
-| writer-lossless | agy writer | 24633, 24646, 24684 queued | merge request when read |
-| Kaggle | lead | fsi-fix 58840975 pending, predicted .518 [.508,.527]. D1 (24518/24519) waits for the quota reset, believed Sat 11-28 but unverified. | Push only on a significant expected gain. |
+| IsoFormer: a new spectrum↔structure scorer for same-formula ranking | Gemini lead, agy session `c4477d33`, `.worktrees/gemini-lead` | Stage 1 approved (1A vs 1B A/B); plan cached (`24718`), fast profile queued (`24710`). Owns omni's architecture. | Fused W1 lift on e-m1:mk@300+2q **and** noprov. Evaluated on served list composition, must beat naive z(k2)+.5·z(s1p_xe) baseline (np500 .600 → .637), np500 held out by metric_key. |
+| De novo generation and spectra analysis | agy session `a3d7ff73` | no committed work, branch, or record | not treated as a line until committed work lands |
+| npneg: readers trained on served NP-member negatives | codex session `821d9dbe` (`62e8598e`), `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md` | composition audit done (`24717`: 0.77% NP-inclusive in S1-P local slots vs 34-59% served); baseline scoring queued (`24726`/`24728`) | np500 ≥ +.03 over S1-P and positive noprov fused lift, against seed noise |
+| GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP np500 (n=401); unlabelled-structure pseudo-labelling stays open behind a winning reader |
+| gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit`, 0 `f1_wrong`, 0 `cco_top1` on W1 and W1+2q; no `h0` rerun needed |
+| editft (inverse2): edit-aware fine-tune of S1-P | lead (owner closed) | all 4 arms trained; `prepare_read` done (`24716`); `editft-yard` (`24719`) & `editft-s1read` (`24720`) queued | Gain >= max(.03, \|control-seed1 − control\|), no S1 retrieval regression |
+| writer-lossless | agy writer (`.worktrees/writer-lossless`) | `ctrl_s0`/`s1` at 6k (`24646`/`24684` queued); `lossless_s0` at 2154 (`24708` queued from new snap) | merge request when read |
+| Kaggle | lead | fsi-fix `58840975` still pending (pred .518 [.508,.527]); D1 (`24518`/`24519`) waits for quota reset | Push only on a significant expected gain. |
 
 **Key safety.** metric_key (stereo-free, tautomer-canonical InChIKey14) is the scorer identity, and plain ik14 is
 not. The lowlit-NP panel was invalidated by that mismatch: 100/107 truths were corpus structures by metric_key.
@@ -241,4 +263,5 @@ The writer red team (aa1a8705f06e9c8ce) reports the fixes.
 - mlq charges a command's measured VRAM peak, and that charge overrides `--vram`. A peak measured under one memory
   placement (store on the device) blocks the same command under another placement: editft's control-seed1 was charged
   26.1 GiB on a 23.9 GiB card. Resubmit it under a new name so it gets probed again.
-- `.worktrees/` holds about 80 worktrees. Most belong to closed lines and are cleanup debt.
+- `.worktrees/` holds 32 worktrees (down from 55 after removing 23 clean merged worktrees; remaining ones are active lines
+  or branches with unmerged commits/dirty files).
