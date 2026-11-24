@@ -336,6 +336,7 @@ def main() -> None:
     if state.get('experiment_name', args.experiment_name) != args.experiment_name:
         raise ValueError('restart experiment name differs from journal')
     state['experiment_name'] = args.experiment_name
+    memory = declared(vars(args), '--memory')  # refused here, before any wait on a prerequisite, not at the first submit
     prerequisites = {'audit': args.audit_job, 'capacity': args.capacity_job,
                      'correctness': args.correctness_job, 'captured_step': args.captured_step_job}
     if state.get('prerequisites', prerequisites) != prerequisites:
@@ -362,7 +363,7 @@ def main() -> None:
 
     def queued(name, command, snapshot):
         if name not in state['jobs']:
-            submission = subprocess.run(['mlq', 'submit', '--json', '--memory', declared(vars(args), '--memory'),
+            submission = subprocess.run(['mlq', 'submit', '--json', '--memory', memory,
                 '--name', f'casmi-{args.experiment_name}-{name}',
                 '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '4',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',

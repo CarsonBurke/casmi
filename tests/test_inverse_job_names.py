@@ -43,6 +43,7 @@ def experiment(tmp_path, monkeypatch):
         "protocol_sha256": execute.file_digest(protocol),
         "common_init_sha256": execute.file_digest(common),
         "data_inputs": {},
+        "memory": "6G",
     }
     path = tmp_path / "experiment.json"
     monkeypatch.setattr(sys, "argv", ["execute.py", str(path)])
@@ -99,6 +100,7 @@ def test_training_submission_identifies_experiment_arm_and_next_session(
     assert command[command.index("--idempotency-key") + 1] == f"{value['id']}:{arm['name']}:{session}"
     assert command[command.index("--cwd") + 1] == value["snapshot_root"]
     assert command[command.index("--time-limit") + 1] == "29m"
+    assert command[command.index("--memory") + 1] == "6G"
     assert "--max-parallel-runs" not in command
     assert "--priority" not in command
     assert command[command.index("--") + 1:] == [
@@ -109,6 +111,18 @@ def test_training_submission_identifies_experiment_arm_and_next_session(
     assert journal["jobs"][:-1] == previous
     assert journal["jobs"][-1]["job_id"] == 1000
     assert {p: p.read_bytes() for p in frozen} == before
+
+
+def test_experiment_without_memory_refuses_before_following_or_submitting(experiment, monkeypatch):
+    # mlq caps and charges a job queued without --memory at its 24G default, which holds every start on the host.
+    path, value, _ = experiment
+    del value["memory"]
+    execute.write_json(path, value)
+    execute.write_json(path.parent / "training_jobs.json", {"jobs": [{"arm": "control", "session": 1, "job_id": 7}]})
+    monkeypatch.setattr(execute, "follow", lambda job: pytest.fail("followed a session"))
+    monkeypatch.setattr(execute.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("submitted a job"))
+    with pytest.raises(SystemExit, match="declare 'memory'"):
+        execute.main()
 
 
 def test_resume_follows_existing_generic_named_job_without_resubmission(experiment, monkeypatch):
