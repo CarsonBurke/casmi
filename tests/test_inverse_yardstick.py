@@ -150,3 +150,40 @@ def test_auc_per_bit_rank_form():
     b = 7
     p, q = s[y[:, b] == 1, b], s[y[:, b] == 0, b]
     assert a[b] == pytest.approx(((p[:, None] > q[None]).sum() + .5 * (p[:, None] == q[None]).sum()) / (len(p) * len(q)))
+
+
+def load_yardstick():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/inverse2/yardstick"))
+    s = importlib.util.spec_from_file_location(
+        "yardstick_cli", Path(__file__).resolve().parents[1] / "scripts/inverse2/yardstick/yardstick.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def test_known_keys_lists_dropped_and_defaulted_config_keys():
+    from dataclasses import dataclass, field
+
+    @dataclass
+    class Model:
+        d: int = 1
+        condition: str = ""
+
+    @dataclass
+    class Cfg:
+        splits: str = ""
+        e180_share: float = 1.0
+        model: Model = field(default_factory=Model)
+
+    kept, dropped, missing = load_yardstick().known_keys(
+        Cfg(), {"splits": "x", "staged_batches": "y", "model": {"d": 2, "shape": {}}})
+    assert kept == {"splits": "x", "model": {"d": 2}}
+    assert dropped == ["staged_batches", "model.shape"]
+    assert missing == ["e180_share", "model.condition"]
+
+
+def test_among_matches_by_mol_id_or_ik14():
+    df = pl.DataFrame({"mol_id": [1, 2, 3, 4], "ik14": ["A", "B", "C", "D"]})
+    got = load_yardstick().among(df, np.array([1]), {"C"})
+    np.testing.assert_array_equal(got, [True, False, True, False])

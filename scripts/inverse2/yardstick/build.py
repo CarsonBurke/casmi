@@ -11,12 +11,13 @@ Into CACHE (default data/tmp/inverse_yardstick_20261123/cache):
 - probe_train.parquet + probe_train_bits.npy: probe.py's training structures (S1-P's clean split minus every z truth's
   ik14, one eligible spectrum each, seed 0, up to 120,000; spectrum-store row, mol_id) and their packed bits.
   bit_freq.npy: their bit frequencies (the prior).
-- probe_val.parquet + probe_val_bits.npy: probe.py's second read, S1-P's selection structures it never trained on.
+- probe_val.parquet + probe_val_bits.npy: probe.py's second read, S1-P's selection structures it never trained on
+  (row, mol_id, ik14).
   An encoder of another split reads the subset its own training also lacks.
 - eval_queries.parquet (qid, spectra: store rows) and eval_truth_bits.npy (+ eval_truth_ok.npy): the 344 paired-half
   queries, sorted by qid, and their truths' bits.
 - score_cands.parquet / score_queries.parquet: the inverse's candidate table over the round rows (qid, ik14, smiles,
-  formula; inv_rounds/cands.parquet) and its queries' spectra.
+  formula, featurised; inv_rounds/cands.parquet) and its queries' spectra.
 - z_truths.parquet: all 688 z truths (qid, mol_id, ik14, pool), for the leakage check.
 - manifest.json: inputs with their sha256, the switch/beam code's commit and sha256, counts, timings, usage.
 
@@ -116,17 +117,18 @@ def probe_sets(eval_ik: set[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
     meta = pl.read_parquet(R / "data/corpus/spectra_store/meta.parquet", columns=["mol_id", "adduct_id", "n_peaks"]).with_row_index("row")
     bad = np.union1d(np.load(SPLIT / "inverse-prepared/splits/train_excluded_spectra.npy"),
                      np.load(SPLIT / "inverse-prepared/splits/val_spectra.npy"))
-    structs = pl.read_parquet(R / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
+    structs = (pl.read_parquet(R / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
+               .select("mol_id", "smiles", ik14=pl.col("key").str.slice(0, 14)))
     tr = pl.read_parquet(SPLIT / "train-structures.parquet").filter(~pl.col("ik14").is_in(list(eval_ik)))
     elig = meta.filter((pl.col("adduct_id") >= 0) & (pl.col("n_peaks") > 0) & ~pl.col("row").is_in(bad.tolist()))
     one = elig.join(tr.select("mol_id"), on="mol_id", how="semi")
     one = one.sample(fraction=1.0, shuffle=True, seed=0).unique("mol_id", keep="first", maintain_order=True).head(N_TRAIN)
-    one = one.join(structs, on="mol_id", how="left")
+    one = one.join(structs, on="mol_id", how="left", maintain_order="left")  # the row order fixes the holdout
     val_ids = np.load(SPLIT / "inverse-prepared/splits/val_spectra.npy")
     vo = (meta.filter(pl.col("row").is_in(val_ids.tolist()) & (pl.col("adduct_id") >= 0))
           .join(pl.read_parquet(SPLIT / "train-structures.parquet").select("mol_id"), on="mol_id", how="anti")
-          .unique("mol_id", keep="first", maintain_order=True).join(structs, on="mol_id", how="left"))
-    return one.select("row", "mol_id", "smiles"), vo.select("row", "mol_id", "smiles")
+          .unique("mol_id", keep="first", maintain_order=True).join(structs, on="mol_id", how="left", maintain_order="left"))
+    return one.select("row", "mol_id", "smiles"), vo.select("row", "mol_id", "ik14", "smiles")
 
 
 def eval_queries(truths: pl.DataFrame) -> pl.DataFrame:
@@ -229,7 +231,8 @@ def main() -> None:
         eq.write_parquet(out / "eval_queries.parquet")
         np.save(out / "eval_truth_bits.npy", packed[ti])
         np.save(out / "eval_truth_ok.npy", ok[ti])
-        c = pl.read_parquet(STAGE0 / "inv_rounds/cands.parquet", columns=["qid", "ik14", "smiles", "formula"])
+        # featurised: the inverse's graph cache gives the structure atoms (score_inverse.py nulls the scores of the rest)
+        c = pl.read_parquet(STAGE0 / "inv_rounds/cands.parquet", columns=["qid", "ik14", "smiles", "formula", "featurised"])
         c.write_parquet(out / "score_cands.parquet")
         pl.read_parquet(STAGE0 / "inv_rounds/queries.parquet").write_parquet(out / "score_queries.parquet")
         z.select("qid", "mol_id", "ik14", "pool").write_parquet(out / "z_truths.parquet")

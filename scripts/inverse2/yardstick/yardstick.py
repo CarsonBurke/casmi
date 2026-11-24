@@ -18,12 +18,14 @@ round rows (one GPU job) and array arithmetic.
   S1-P and S1-A probe.py's s1p_val_only), and the paired half's z truths from their query spectra.
 - the inverse's columns over the round rows: casmi.inverse.score.score_joint, `load_inverse(ckpt, device, "unknown")`
   (with `domain=D` given), as score_inverse.py; the columns are suffixed `_own` there and here.
-- the table: score.py's guides, statistics and splits (stats.py).
+- the table: score.py's guides, statistics and splits (stats.py). Rounds are in (qid, depth) order; score.py's came
+  from an unordered group_by, so the bootstrap intervals equal stage0.json's only on its stored order (means,
+  recalls and per-round values are equal on any order).
 The casmi that loads the encoder is the process's (the venv hook's tree rule, or CASMI_SRC=<tree>/src); its commit is
 recorded. CASMI_CACHE_ROOT must name the cache's featcache (the fp and molgraph rows of the round candidates).
 
 Outputs in OUT/NAME: table.json (stage0.json's layout, plus the encoder, leakage, probe and cost), rounds.parquet (one
-row per round), probe.json, auc_bits.npy, probe_logits.parquet, inv.parquet (the six inverse columns per (qid, ik14)).
+row per round), probe.json, auc_bits.npz, probe_logits.parquet, inv.parquet (the six inverse columns per (qid, ik14)).
 """
 
 from __future__ import annotations
@@ -67,25 +69,30 @@ def casmi_identity() -> dict:
 # ------------------------------------------------------------------------------------------------------ trainset
 
 
-def known_keys(obj, d: dict, prefix: str = "") -> tuple[dict, list[str]]:
-    """`d` without the keys `obj`'s dataclass (nested) lacks, and those keys."""
-    from dataclasses import is_dataclass
+def known_keys(obj, d: dict, prefix: str = "") -> tuple[dict, list[str], list[str]]:
+    """`d` without the keys `obj`'s dataclass (nested) lacks; those keys; and `obj`'s fields `d` lacks (they take
+    today's defaults, not necessarily the trainer's of the run)."""
+    from dataclasses import fields, is_dataclass
     out, dropped = {}, []
+    missing = [prefix + f.name for f in fields(obj) if f.name not in d]
     for k, v in d.items():
         if not hasattr(obj, k):
             dropped.append(prefix + k)
             continue
         sub = getattr(obj, k)
         if isinstance(v, dict) and is_dataclass(sub):
-            out[k], more = known_keys(sub, v, f"{prefix}{k}.")
+            out[k], more, less = known_keys(sub, v, f"{prefix}{k}.")
             dropped += more
+            missing += less
         else:
             out[k] = v
-    return out, dropped
+    return out, dropped, missing
 
 
 def trainset(ckpt: Path, out: Path) -> dict:
-    """The structures the checkpoint's run trained on (every structure with a training spectrum)."""
+    """The structures the checkpoint's run trained on (every structure with a training spectrum), its held-out
+    structures (`held_out.npy`: the only ones the trainer keeps out of the negatives) and its validation spectra's
+    structures (`val_mols.npy`)."""
     import torch
 
     from casmi.config import apply_overrides
@@ -94,7 +101,7 @@ def trainset(ckpt: Path, out: Path) -> dict:
 
     config = torch.load(ckpt, map_location="cpu", weights_only=False)["config"]
     cfg = InverseTrainConfig()
-    kept, dropped = known_keys(cfg, config)
+    kept, dropped, missing = known_keys(cfg, config)
     apply_overrides(cfg, kept)
     if cfg.e180_share != 1.0:
         raise SystemExit("e180_share < 1 samples structures per epoch; the list would overstate training")
@@ -107,8 +114,12 @@ def trainset(ckpt: Path, out: Path) -> dict:
     assert table["key"].null_count() == 0, "training structures without a corpus key"
     out.mkdir(parents=True, exist_ok=True)
     table.write_parquet(out / "train-structures.parquet")
-    rep = {"ckpt": str(ckpt), "splits": str(cfg.splits), "structures": table.height, "spectra": int(n.sum()),
-           "dropped_config_keys": dropped, "code": casmi_identity()}
+    np.save(out / "held_out.npy", np.asarray(pop.held_out, np.int64))
+    np.save(out / "val_mols.npy", np.unique(spectra.mol_id[pop.val]).astype(np.int64))
+    rep = {"ckpt": str(ckpt), "sha256": sha(ckpt), "splits": str(cfg.splits), "structures": table.height,
+           "spectra": int(n.sum()), "held_out": int(len(pop.held_out)), "val_spectra": int(len(pop.val)),
+           "initialisers": {"init_tower": cfg.init_tower, "init_model": cfg.init_model},
+           "dropped_config_keys": dropped, "defaulted_config_keys": missing, "code": casmi_identity()}
     (out / "train-structures.json").write_text(json.dumps(rep, indent=1) + "\n")
     print(json.dumps(rep, indent=1))
     return rep
@@ -117,20 +128,35 @@ def trainset(ckpt: Path, out: Path) -> dict:
 # ------------------------------------------------------------------------------------------------------ run
 
 
-def leakage(cache: Path, train: pl.DataFrame) -> dict:
-    """The z truths (all 688, and the paired half the rounds read) among the encoder's training structures, by ik14
-    and by mol_id, and the round candidates that are training structures."""
+def among(df: pl.DataFrame, mol: np.ndarray, ik14: set[str]) -> np.ndarray:
+    """Rows of `df` (mol_id, ik14) whose structure is in the set by mol_id or by ik14 (a structure has more than
+    one ik14 spelling and more than one mol_id)."""
+    return (df["mol_id"].cast(pl.Int64).is_in(mol.tolist()) | df["ik14"].is_in(list(ik14))).to_numpy()
+
+
+def leakage(cache: Path, run_dir: Path) -> dict:
+    """The z truths (all 688, and the paired half the rounds read) among the encoder's training structures and its
+    validation structures, by mol_id or ik14; those its trainer could draw as negatives (not held out); the probe's
+    training structures the encoder trained on (the probe holdout is in-sample for it on those); and the round
+    candidates that are training structures. `in_sample`: a z truth trained on or selected on."""
+    train = pl.read_parquet(run_dir / "train-structures.parquet")
+    tmol, tik = train["mol_id"].cast(pl.Int64).to_numpy(), set(train["ik14"].to_list())
+    held, val = np.load(run_dir / "held_out.npy"), np.load(run_dir / "val_mols.npy")
+    keys = pl.read_parquet(R / "data/corpus/structures.parquet", columns=["mol_id", "key"])
+    val_ik = set(keys.filter(pl.col("mol_id").cast(pl.Int64).is_in(val.tolist()))["key"].str.slice(0, 14).to_list())
     z = pl.read_parquet(cache / "z_truths.parquet")
-    half = pl.read_parquet(cache / "eval_queries.parquet", columns=["qid"])
-    tik, tmol = train.select("ik14").unique(), train.select(pl.col("mol_id").cast(pl.Int64)).unique()
-    zh = z.join(half, on="qid", how="semi")
-    rows = pl.read_parquet(cache / "score_cands.parquet", columns=["qid", "ik14"])
-    rep = {"train_structures": train.height,
-           "z_truths_trained_ik14": z.join(tik, on="ik14", how="semi").height,
-           "z_truths_trained_mol": z.with_columns(pl.col("mol_id").cast(pl.Int64)).join(tmol, on="mol_id", how="semi").height,
-           "half_truths_trained_ik14": zh.join(tik, on="ik14", how="semi").height,
-           "round_rows_trained_ik14": rows.join(tik, on="ik14", how="semi").height, "z_truths": z.height}
-    rep["in_sample"] = bool(rep["z_truths_trained_ik14"] or rep["z_truths_trained_mol"])
+    zh = z.join(pl.read_parquet(cache / "eval_queries.parquet", columns=["qid"]), on="qid", how="semi")
+    rows = pl.read_parquet(cache / "score_cands.parquet", columns=["ik14"])
+    probe = pl.read_parquet(cache / "probe_train.parquet", columns=["mol_id"])
+    rep = {"train_structures": train.height, "z_truths": z.height,
+           "z_truths_trained": int(among(z, tmol, tik).sum()),
+           "half_truths_trained": int(among(zh, tmol, tik).sum()),
+           "z_truths_in_validation": int(among(z, val, val_ik).sum()),
+           "z_truths_not_held_out": int((~z["mol_id"].cast(pl.Int64).is_in(held.tolist())).sum()),
+           "round_rows_trained_ik14": int(rows["ik14"].is_in(list(tik)).sum()),
+           "probe_train_structures_trained": round(float(probe["mol_id"].cast(pl.Int64).is_in(tmol.tolist()).mean()), 4)}
+    rep["in_sample"] = bool(rep["z_truths_trained"] or rep["z_truths_in_validation"])
+    rep["decoy_eligible"] = bool(rep["z_truths_not_held_out"])  # the trainer masks negatives by held-out key only
     return rep
 
 
@@ -184,9 +210,12 @@ def run(ckpt: Path, out: Path, cache: Path, domain: str | None, seed: int, worke
     from casmi.inverse.score import embed_spectra, load_inverse, score_joint
     from casmi.spectra import SpectrumStore
 
-    ts_path = out / "train-structures.parquet"
+    ts_path = out / "train-structures.json"
     if not ts_path.exists():
         raise SystemExit(f"{ts_path} is missing: run `trainset` first")
+    ckpt_sha = sha(ckpt)
+    if json.loads(ts_path.read_text())["sha256"] != ckpt_sha:
+        raise SystemExit(f"{ts_path} lists another checkpoint's training structures")
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device(device_name)
     timing: dict = {}
@@ -194,12 +223,12 @@ def run(ckpt: Path, out: Path, cache: Path, domain: str | None, seed: int, worke
     with usage.Scope(whole=False) as scope:
         model, cfg = load_inverse(ckpt, dev, "unknown", **({"domain": domain} if domain is not None else {}))
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        enc = {"ckpt": str(ckpt), "sha256": sha(ckpt), "domain": domain,
+        enc = {"ckpt": str(ckpt), "sha256": ckpt_sha, "domain": domain,
                "redirectable": bool(model.spec.redirectable), "code": casmi_identity()} | {
             k: state.get(k) for k in ("step", "weights", "selection", "selection_value")}
         del state
-        train = pl.read_parquet(ts_path)
-        leak = leakage(cache, train)
+        train = pl.read_parquet(out / "train-structures.parquet")
+        leak = leakage(cache, out)
         store = SpectrumStore()
         timing["load_s"] = round(time.monotonic() - t0, 1)
 
@@ -209,7 +238,7 @@ def run(ckpt: Path, out: Path, cache: Path, domain: str | None, seed: int, worke
         y = np.unpackbits(np.load(cache / "probe_train_bits.npy"), axis=1, bitorder="little")
         vo = pl.read_parquet(cache / "probe_val.parquet")
         yv = np.unpackbits(np.load(cache / "probe_val_bits.npy"), axis=1, bitorder="little")
-        keep = ~vo["mol_id"].cast(pl.Int64).is_in(train["mol_id"].cast(pl.Int64).implode()).to_numpy()
+        keep = ~among(vo, train["mol_id"].cast(pl.Int64).to_numpy(), set(train["ik14"].to_list()))
         vo, yv = vo.filter(pl.Series(keep)), yv[keep]
         X = embed_spectra(model, store, one["row"].to_numpy().astype(np.int64), cfg["max_peaks"], dev)
         XV = embed_spectra(model, store, vo["row"].to_numpy().astype(np.int64), cfg["max_peaks"], dev)
@@ -235,9 +264,10 @@ def run(ckpt: Path, out: Path, cache: Path, domain: str | None, seed: int, worke
         pl.DataFrame({"qid": uq.astype(np.uint32), "logits": L}).write_parquet(out / "probe_logits.parquet")
         ye = np.unpackbits(np.load(cache / "eval_truth_bits.npy"), axis=1, bitorder="little")
         oke = np.load(cache / "eval_truth_ok.npy")
-        auc = {"probe_holdout": stats.auc_per_bit(y[ho], s_ho), "never_trained": stats.auc_per_bit(yv, s_vo),
-               "eval_truths": stats.auc_per_bit(ye[oke], L[oke])}
-        np.save(out / "auc_bits.npy", np.stack(list(auc.values())))
+        auc = {"probe_holdout": stats.auc_per_bit(y[ho], s_ho), "eval_truths": stats.auc_per_bit(ye[oke], L[oke])}
+        if len(vo):  # S1-P's never-trained structures this encoder trained on too are out of the set
+            auc["never_trained"] = stats.auc_per_bit(yv, s_vo)
+        np.savez(out / "auc_bits.npz", **auc)
         timing["probe_read_s"] = round(time.monotonic() - t, 1)
         prep |= {"never_trained": int(len(vo)), "eval_queries": int(oke.sum()), "spectra_eval": int(len(e)),
                  "auc_mean": {k: float(np.nanmean(v)) for k, v in auc.items()},
@@ -255,9 +285,14 @@ def run(ckpt: Path, out: Path, cache: Path, domain: str | None, seed: int, worke
         if dev.type == "cuda":
             torch.cuda.synchronize()
         timing["score_s"] = round(time.monotonic() - t, 1)
+        # suffixed `_own` as score_inverse.py's, whatever the conditioning (`encoder.domain` records it)
         s = s.rename({c: f"{c}_own" for c in s.columns if c not in ("qid", "ik14")})
-        assert tuple(s.columns[2:]) == COLUMNS, s.columns
+        assert set(s.columns[2:]) <= set(COLUMNS) and "inv_mean_own" in s.columns, s.columns
         assert s.select("qid", "ik14").equals(cands.select("qid", "ik14")), "rows out of the table's order"
+        cols = s.columns[2:]
+        ok = cands["featurised"]
+        assert np.isfinite(s.filter(ok).select(cols).to_numpy()).all(), "non-finite scores on featurised rows"
+        s = s.with_columns(*(pl.when(ok).then(pl.col(c)).otherwise(None).alias(c) for c in cols))
         s.write_parquet(out / "inv.parquet")
         gpu = {"max_reserved_gib": round(torch.cuda.max_memory_reserved() / 2**30, 2)} if dev.type == "cuda" else {}
 
@@ -288,10 +323,12 @@ def read(cache: Path, L: np.ndarray, inv: pl.DataFrame) -> tuple[dict, pl.DataFr
     f0 = np.clip(np.load(cache / "bit_freq.npy"), 1e-4, 1 - 1e-4)
     L0 = np.log(f0 / (1 - f0)).astype(np.float32)  # the training bit frequencies' logits: the probe's prior
     scores = stats.edit_scores(L, L0, rows["qi"].to_numpy(), child, diff)
-    rows = rows.with_columns(**scores).join(inv.select("qid", "ik14", "inv_mean_own", "joint_mean_own"),
-                                            on=["qid", "ik14"], how="left", maintain_order="left")
-    R = stats.round_table(rows)
-    return stats.aggregate(R), R
+    cols = [c for c in ("inv_mean_own", "joint_mean_own") if c in inv.columns]  # a cross-less encoder has no joint
+    rows = rows.with_columns(**scores).join(inv.select("qid", "ik14", *cols), on=["qid", "ik14"], how="left",
+                                            maintain_order="left")
+    guides = tuple(g for g in stats.GUIDES if g in rows.columns)
+    R = stats.round_table(rows, guides)
+    return stats.aggregate(R, guides), R
 
 
 # ------------------------------------------------------------------------------------------------------ report
@@ -310,8 +347,9 @@ def report(dirs: list[Path], splits=("inner", "inner_depth>=2")) -> str:
         for d in dirs:
             t = json.loads((d / "table.json").read_text())
             a = t["auc"]
-            auc = " / ".join(f"{a[k]['mean_over_bits']:.3f}" for k in ("probe_holdout", "never_trained", "eval_truths"))
+            auc = " / ".join(f"{a[k]['mean_over_bits']:.3f}" if k in a else "-" for k in ("probe_holdout", "never_trained", "eval_truths"))
             cells = [f"{t[sp][g]['percentile']:.3f} / {t[sp][g]['recall@1%']:.3f}" if g in t[sp] else "-" for g in REPORT_GUIDES]
+            auc += f" (n {t['probe']['never_trained']})"
             lines.append(f"| {d.name} | {t['leakage']['in_sample']} | {auc} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
