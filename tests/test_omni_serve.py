@@ -172,6 +172,23 @@ def test_another_cache_row_holding_the_same_record_is_the_pools(cache, tmp_path,
     assert pool.rows(t, cache, rows)[1] == how
 
 
+def test_a_pool_over_a_rebuilt_cache_is_checked_by_its_graphs(cache, tmp_path):
+    """A cache rewritten under a pool that names its rows (another generation of row numbers, `cache.generation_of`:
+    a rebuild writes another first index part) is not trusted to hold them: every record is checked by its graph."""
+    import os
+
+    out = built_pool(cache, tmp_path)
+    t, rows = call_of([(1, "B", 0)], [1])
+    assert serve.Pool(out).rows(t, cache, rows)[1] == "source rows"
+    first = sorted((cache.root / "index").glob("*.parquet"))[0]
+    stat = first.stat()
+    os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1))
+    try:
+        assert serve.Pool(out).rows(t, cache, rows)[1] == "graphs"
+    finally:
+        os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
 def test_a_pool_from_another_cache_is_checked_by_its_graphs(cache, tmp_path):
     """A pool naming another cache's rows (a copy of the cache elsewhere, as a kernel mounts it) is checked as one
     that names none: by every record's graph arrays."""

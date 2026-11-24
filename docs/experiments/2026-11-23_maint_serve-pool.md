@@ -109,3 +109,13 @@ check reads graph pages the window leg just warmed.
 3. Pool count + read within 25% of the window leg's. Loader wait under 20% of the read.
 4. Pool0 total 15-35 s (the GPU floor). Window leg: the same plus a cold fill of 10-45 s.
 5. Peak anon at most 5.5 GB, VRAM at most 14 GiB.
+
+**omni's re-review (folded in after 24387 was queued).** The source-rows shortcut trusted the path alone. Now
+packed.json also pins the cache's row-number generation (`cache.generation_of`, its first index part; a rebuild
+writes another), and `kpack.is_source` takes the shortcut only when root and generation are both equal; otherwise
+every record goes by its graph. A test rewrites the cache under a pool and gets "graphs". The compaction swap
+(columns renamed, index untouched) keeps the generation, and its rows keep their molecules (canary-checked). The
+np500 copy got its generation key by hand, since its graphs were checked in 24382. 24387 runs the snapshot from
+before this change: the records and the gather are the same, and only the gate's glob differs. Call 3 runs the
+final code. The floor without source rows is the graph check, about 4-5 s a 200k-row call, against about 0 with
+them.

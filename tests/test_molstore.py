@@ -289,7 +289,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     _same_files(tmp_path / "want", tmp_path / "grown")
     from casmi.e2s.kpack import source_of
 
-    assert source_of(tmp_path / "grown")[1].tolist() == order  # the cache's rows, packed then appended
+    assert source_of(tmp_path / "grown")[2].tolist() == order  # the cache's rows, packed then appended
 
     offs = layout_of(store, order)
     out = {name: np.zeros((int(offs[GROUP_OF[name]][-1]) + 2, *np.load(tmp_path / "want" / f"{name}.npy",
@@ -550,8 +550,9 @@ def _same_files(want: Path, got: Path) -> None:
 
     for f in sorted(want.iterdir()):
         if f.name == "packed.json":
-            assert ({k: v for k, v in json.loads(f.read_text()).items() if k != "source"}
-                    == {k: v for k, v in json.loads((got / f.name).read_text()).items() if k != "source"})
+            mine = ("source", "source_generation")
+            assert ({k: v for k, v in json.loads(f.read_text()).items() if k not in mine}
+                    == {k: v for k, v in json.loads((got / f.name).read_text()).items() if k not in mine})
         elif f.name != SOURCE_ROWS:
             assert f.read_bytes() == (got / f.name).read_bytes(), f.name
 

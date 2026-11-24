@@ -761,12 +761,12 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
     cache = MolStore(CSRCache(tmp_path / "cache", None, molstore.GROUPS))
     root = (tmp_path / "cache").resolve()
     pack_store([(cache, i) for i in (2, 0, 1)], tmp_path / "p")
-    assert source_of(tmp_path / "p")[0] == root and source_of(tmp_path / "p")[1].tolist() == [2, 0, 1]
+    assert source_of(tmp_path / "p")[0] == root and source_of(tmp_path / "p")[2].tolist() == [2, 0, 1]
     append_store(tmp_path / "p", cache, np.array([3, 0]))
-    assert source_of(tmp_path / "p")[1].tolist() == [2, 0, 1, 3, 0]
+    assert source_of(tmp_path / "p")[2].tolist() == [2, 0, 1, 3, 0]
     order = np.array([4, 2, 0, 3, 1])
     permute_store(tmp_path / "p", tmp_path / "q", order)
-    assert source_of(tmp_path / "q")[0] == root and source_of(tmp_path / "q")[1].tolist() == [0, 1, 2, 3, 0]
+    assert source_of(tmp_path / "q")[0] == root and source_of(tmp_path / "q")[2].tolist() == [0, 1, 2, 3, 0]
     np.save(tmp_path / "q" / SOURCE_ROWS, np.array([0, 1, 2, 0]))  # not the store's 5 rows
     assert source_of(tmp_path / "q") is None
     store, _ = setup
@@ -784,7 +784,7 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
         name_source(tmp_path / "r", cache, np.array([1, 3]))
     assert source_of(tmp_path / "r") is None
     name_source(tmp_path / "r", cache, np.array([1, 2]))  # a store packed before packs named their rows
-    assert source_of(tmp_path / "r")[0] == root and source_of(tmp_path / "r")[1].tolist() == [1, 2]
+    assert source_of(tmp_path / "r")[0] == root and source_of(tmp_path / "r")[2].tolist() == [1, 2]
 
 
 @pytest.mark.parametrize("features", [False, True])

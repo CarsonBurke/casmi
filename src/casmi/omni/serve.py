@@ -133,11 +133,12 @@ class Pool:
         saying why the pool is not exactly the call's. The call's records are `ev.prepare`'s: `t`'s `row` indexes
         `rows`, their rows of the cache `mols`. Each (qid, ik14) must be the pool's, and each record one pool row.
         Then every record must be the cache's: where the pool says which cache row each of its rows was copied
-        from (`source`, the same cache), that row ("source rows"); else (or where that is another row) its graph
-        arrays equal (`kpack.same_graphs`, "graphs"), which with the same featuriser are its record. The featuriser is checked by `SAMPLE` records
+        from (`source`: the same cache, its rows' generation unchanged, `kpack.is_source`), that row ("source
+        rows"); else, or where that is another row, its graph arrays equal (`kpack.same_graphs`, "graphs"), which
+        with the same featuriser are its record. The featuriser is checked by `SAMPLE` records
         spread over the call, byte for byte against the cache's, every packed column."""
         from casmi.cache import random_access, read_ahead
-        from casmi.e2s.kpack import GatheredStore, same_graphs
+        from casmi.e2s.kpack import GatheredStore, is_source, same_graphs
 
         j = t.select(pl.col("qid").cast(pl.Int64), "ik14", "row").join(self.keys, on=ev.KEYS, how="left",
                                                                        maintain_order="left")
@@ -148,11 +149,10 @@ class Pool:
         at[r] = got
         if (at < 0).any() or not np.array_equal(at[r], got):
             raise ValueError("a record of the call is two of the pool's (its keys name other molecules)")
-        root = getattr(mols, "root", None)
         check = np.arange(len(rows))  # the records whose graphs are compared
         how = "graphs"
-        if self.source is not None and root is not None and self.source[0] == Path(root).resolve():
-            check = np.flatnonzero(self.source[1][at] != rows)
+        if is_source(self.source, mols):  # the same cache, its row numbers unchanged since the pack
+            check = np.flatnonzero(self.source[2][at] != rows)
             # Another cache row may hold the same record (an enantiomer's graph arrays are its mirror's): its
             # graphs decide it, as for a pool that names no rows.
             how = "source rows" + (f", {len(check)} by graphs" if len(check) else "")

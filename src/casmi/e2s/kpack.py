@@ -272,27 +272,44 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, t
     (out / SOURCE_ROWS).unlink(missing_ok=True)
     if len(stores) == 1 and (root := getattr(next(iter(stores.values())), "root", None)) is not None:
         np.save(out / SOURCE_ROWS, np.array([int(i) for _, i in refs], np.int64))
-        meta["source"] = str(Path(root).resolve())
+        meta |= _source_meta(root)
     (out / "packed.json").write_text(json.dumps(meta) + "\n")  # last: the commit point
 
 
 # Each packed row's row of the store it was copied from (`source_of`): written by `pack_store` when every ref is of one
 # store with a root, extended by `append_store` from that store, permuted by `permute_store`, dropped by any other
-# writer. packed.json's "source" names the store (its resolved root).
+# writer. packed.json's "source" names the store (its resolved root) and "source_generation" its row numbers
+# (`cache.generation_of`), which a rebuilt cache changes.
 SOURCE_ROWS = "source_rows.npy"
 
 
-def source_of(path: Path) -> tuple[Path, np.ndarray] | None:
-    """(the store, each row's row of it) the packed store at `path` was copied from (`SOURCE_ROWS`); None where it
-    does not say, or says it for other rows than it holds (an append that died before extending it)."""
+def _source_meta(root: Path) -> dict:
+    from casmi.cache import generation_of
+
+    return {"source": str(Path(root).resolve()), "source_generation": generation_of(root)}
+
+
+def source_of(path: Path) -> tuple[Path, str | None, np.ndarray] | None:
+    """(the store, its row numbers' generation, each row's row of it) the packed store at `path` was copied from
+    (`SOURCE_ROWS`); None where it does not say, or says it for other rows than it holds (an append that died
+    before extending it)."""
     path = Path(path)
-    root = json.loads((path / "packed.json").read_text()).get("source")
-    if root is None or not (path / SOURCE_ROWS).is_file():
+    meta = json.loads((path / "packed.json").read_text())
+    if meta.get("source") is None or not (path / SOURCE_ROWS).is_file():
         return None
     rows = np.load(path / SOURCE_ROWS)
     if len(rows) != len(np.load(path / "status.npy", mmap_mode="r")):
         return None
-    return Path(root), rows
+    return Path(meta["source"]), meta.get("source_generation"), rows
+
+
+def is_source(held: tuple | None, store: MolStore) -> bool:
+    """Whether `held` (`source_of`'s) names `store`'s rows as they are: the same root, the same generation."""
+    from casmi.cache import generation_of
+
+    root = getattr(store, "root", None)
+    return (held is not None and root is not None and held[0] == Path(root).resolve()
+            and held[1] is not None and held[1] == generation_of(root))
 
 
 def name_source(out: Path, store: MolStore, rows: np.ndarray) -> None:
@@ -309,16 +326,15 @@ def name_source(out: Path, store: MolStore, rows: np.ndarray) -> None:
     tmp = Path(out) / f".{SOURCE_ROWS}.tmp.npy"
     np.save(tmp, rows)
     tmp.replace(Path(out) / SOURCE_ROWS)
-    _write_json(Path(out) / "packed.json", json.loads((Path(out) / "packed.json").read_text())
-                | {"source": str(Path(root).resolve())})
+    _write_json(Path(out) / "packed.json", json.loads((Path(out) / "packed.json").read_text()) | _source_meta(root))
 
 
 def _drop_source(out: Path) -> None:
     """`out` no longer says where its rows came from (`source_of`): packed.json first, so no reader trusts a stale
     file."""
     info = json.loads((out / "packed.json").read_text())
-    if "source" in info:
-        _write_json(out / "packed.json", {k: v for k, v in info.items() if k != "source"})
+    if "source" in info or "source_generation" in info:
+        _write_json(out / "packed.json", {k: v for k, v in info.items() if k not in ("source", "source_generation")})
     (out / SOURCE_ROWS).unlink(missing_ok=True)
 
 
@@ -750,10 +766,9 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
     held = source_of(out)
     before = len(np.load(out / "status.npy", mmap_mode="r"))
     out_rows = _append(out, lay, part, threads, block)
-    root = getattr(store, "root", None)
-    if held is not None and root is not None and held[0] == Path(root).resolve() and len(held[1]) == before:
+    if is_source(held, store) and len(held[2]) == before:
         tmp = out / f".{SOURCE_ROWS}.tmp.npy"
-        np.save(tmp, np.r_[held[1], rows])
+        np.save(tmp, np.r_[held[2], rows])
         tmp.replace(out / SOURCE_ROWS)
     else:
         _drop_source(out)
@@ -962,10 +977,11 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     info = json.loads((src / "packed.json").read_text()) | {"rows_id": uuid.uuid4().hex}
     synced = [*(part / f"{g}.npy" for g in new_offs), part / "status.npy"]
     if (held := source_of(src)) is not None:
-        np.save(part / SOURCE_ROWS, held[1][order])
+        np.save(part / SOURCE_ROWS, held[2][order])
         synced.append(part / SOURCE_ROWS)
     else:
         info.pop("source", None)
+        info.pop("source_generation", None)
         (part / SOURCE_ROWS).unlink(missing_ok=True)
     _write_json(part / "packed.json", info)
     for f in [*synced, part / "packed.json"]:
