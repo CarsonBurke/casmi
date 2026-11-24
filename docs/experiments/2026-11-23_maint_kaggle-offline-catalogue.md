@@ -247,3 +247,10 @@ sync_file_range, not through a dirty memmap, so the high-mass tail's items run n
   - The 10 are caused by kaggle's tests: test_kaggle_writer.py:786 purges casmi from sys.modules, so later tests
     patch stale modules (test_mount_preserves_writable_append_order_and_bytes).
   - The release-run test needs a test.parquet input.
+
+### Next isomers build: checklist (2026-11-23)
+
+- Record `rdkit.__version__` in the isomer store's meta.json (`e2s.isomers` build_store, or a marker written by
+  `stage_isomers`). Then `catalogue.isomer_store` rejects a store whose version differs from the running RDKit, so
+  the rows are computed (review finding, medium, latent; today's store is sha-pinned).
+- Keep `db_to_row` int32, with -1 for dropped rows: the reader checks the range once a process (304798e2).
