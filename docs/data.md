@@ -19,6 +19,25 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Guarded NP simulator inputs
+
+`data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,
+novel-z, H1 and W1 dev panels. `fit-scans.npy` and `selection-scans.npy` address the measured corpus spectrum store.
+The latter holds only separate internal validation. `outer-keys.parquet` records 18,969 veto keys, and
+`synthetic-excluded-keys.parquet` and `measured-keys.parquet` additionally protect downstream data generation.
+`scripts/simdata/prepare.py` builds both this guard and `pool-v2/` (16 MiB). The latter keys 391,095 measured-free
+COCONUT/LOTUS catalogue representatives by `metric_key` and `isomer_row`; `neutral-mass.npy` indexes the Parquet
+rows in ascending theoretical neutral mass. Simulation and mass-restricted GeMS assignment use the same pool.
+
+`compact-fit-v2/` (986 MiB) is the [`compact_fit.py`](../scripts/simdata/compact_fit.py) projection of 103,652
+guarded fit and 2,016 internal validation scans to the existing forward resident layout. It binds the corpus scan
+order, existing forward refit guard, and joint simulator embargo. `resident-reference-v2/` (340 MiB) and
+`window-census-v2.json` are native-reference batch qualification for the same fit. `palette-v2/` (24 KiB) stores
+the fit-only bank of 512 neutral products and 128 losses under the WPack2 annotation projection. Its consumer is
+the residual emission study. [Guard record](experiments/2026-11-24_simdata_guarded-populations.md) ·
+[Fit record](experiments/2026-11-24_simdata_compact-np-fit.md) ·
+[Palette record](experiments/2026-11-24_simdata_residual-formula-palette.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
