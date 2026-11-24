@@ -256,7 +256,7 @@ def ab(args) -> None:
                 part, out = call(first, arm == "B")
                 torch.cuda.synchronize()
                 wall = time.perf_counter() - t
-            device = device_times(prof)
+            gpu = device_times(prof)
             own1, kids1 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
             (blocks,) = made
             made.clear()
@@ -272,9 +272,9 @@ def ab(args) -> None:
                     "fill_wall_tower": float(fill[kinds == score.TOWER].sum()),
                     "fill_wall_pairs": float(fill[kinds == score.PAIRS].sum()),
                     "parts": len(blocks.parts), "tables": blocks.tables,
-                    "kernel_seconds": device["kernel_seconds"], "gpu_busy_seconds": device["busy_seconds"],
-                    "busy_share": device["busy_seconds"] / wall}
-            leg["busy_share_loop"] = device["busy_seconds"] / max(leg["loop"], 1e-9)
+                    "kernel_seconds": gpu["kernel_seconds"], "gpu_busy_seconds": gpu["busy_seconds"],
+                    "busy_share": gpu["busy_seconds"] / wall}
+            leg["busy_share_loop"] = gpu["busy_seconds"] / max(leg["loop"], 1e-9)
             out.write_parquet(args.out / f"{leg['leg']}.parquet")
             if ref is None:
                 ref = out
