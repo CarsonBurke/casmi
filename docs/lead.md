@@ -68,9 +68,9 @@ This is the main strategic finding of 11-24, and it is the reason for the step-c
 - **np/C2 discrimination:** provenance alone has an AUC of .909, and the spectral score .595.
 - **Dev overstates provenance relative to the board:**
   - With provenance removed (e-m1-noprov@300, the Gemini lead's read), dev boardw falls from .767 to .502 (np/C2
-    .943 → .565). Dev and the board are on different scales (board ≈ .77 × dev), so .502 is not comparable to the
-    board's .518. What does compare: e-m1's .767 maps to about .59, and the board gave .518. The board
-    under-delivers dev by about .07 beyond the usual shrinkage.
+    .943 → .565). Dev and the board are on different scales: the zero-stratum fit is board ≈ (1 − z) × dev
+    with z about .23-.27, which the farrival and gen records tie to queries the board scores at 0. So .502 isn't
+    comparable to the board's .518, and the nopop pair below is the clean evidence.
   - Removing popularity costs dev boardw .059 (catalogue members .08; non-members gain .015), but costs the board
     only .016.
 
