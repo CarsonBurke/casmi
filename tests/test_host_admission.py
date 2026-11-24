@@ -191,6 +191,28 @@ def test_no_script_submits_more_cpus_than_the_hosts_limit():
     assert not wide, f"--cpus above {admission.MAX_WORKERS}: use cpujob or snap_submit, or get the lead's OK: {wide}"
 
 
+CPUS_BOUNDED = {  # an mlq --cpus from a variable, and where it is held to the host's limit
+    "scripts/host/cpujob": "--threads over MAX_WORKERS is refused (admission.over_limit)",
+    "scripts/omni/snap_submit.py": "--cpus over MAX_WORKERS is refused (admission.over_limit)",
+    "scripts/bench/refit_evidence_run.py": "--workers choices 1-4",
+    "scripts/ranker/queue.sh": "job() refuses cpus over 4",
+}
+
+
+def test_an_mlq_cpus_from_a_variable_is_bounded_where_it_is_set():
+    """A variable --cpus hides its value from the literal check above: scripts/ranker/queue.sh asked 5 and 6 through
+    job()'s argument until 2026-11-23. Each one must be bounded, and listed here with how."""
+    root = HOST.parents[1]
+    literal = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?\d""")
+    named = re.compile(r"""--cpus(?:['"],|\s|=)\s*['"]?(?:\$|f["']|str\(|[A-Za-z_])""")  # a list item, or a flag
+    found = {str(p.relative_to(root)) for d in ("scripts", "src") for p in sorted((root / d).rglob("*"))
+             if p.is_file() and p.suffix in ("", ".py", ".sh") and p.name != "casmi_admission.py"
+             and any(named.search(line) and not literal.search(line) and "mlq" in text
+                     for text in [p.read_text(errors="replace")] for line in text.splitlines()
+                     if not line.lstrip().startswith("#"))}
+    assert found - CPUS_BOUNDED.keys() == set(), "bound each variable --cpus to MAX_WORKERS and list it in CPUS_BOUNDED"
+
+
 
 def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
     """23741's family queued `mlq submit -- gpuscope --mem 4G ...`: gpuscope's --mem was no admission, and mlqd capped

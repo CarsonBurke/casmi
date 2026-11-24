@@ -37,8 +37,7 @@ from casmi.molstore import (
     stored_groups,
     unique_formulas,
 )
-from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-from casmi.structure.graph import _graph_chunk
+from casmi.structure.graph import DrawnCache
 from scripts.maint import compact_molstore as compact
 
 SMILES = [
@@ -151,7 +150,7 @@ def test_record_from_graph_is_process_smiles():
     """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
     RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
     `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
-    assert _featuriser_digest() == "ae6f155d4a53", "the featuriser changed: check record_from_graph still matches"
+    assert _featuriser_digest() == "8bfe9e55ecc3", "the featuriser changed: check record_from_graph still matches"
     assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
     for smiles in GRAPH_SMILES:
@@ -171,12 +170,10 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
     `process_smiles` makes; the graph store parses what it lacks (once) and is used only once its database rows
     are in (`database.json`)."""
     from casmi.molstore import GraphRecordCache
-    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-    from casmi.structure.graph import _graph_chunk
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(tmp_path / "records", graphs)
     rows = cache.rows(pl.Series(GRAPH_SMILES[:4]), workers=2)  # no database rows yet: process_smiles
     assert len(graphs) == 0
@@ -189,30 +186,27 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
         assert _record(store, int(rows[k])) == _record(ref, k), smiles
 
 
-def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path, monkeypatch):
-    """`featurise`'s chunks, appended to a packed store (`kpack.append_records`), give the store packing
+def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path):
+    """`featurise.records`' chunks, appended to a packed store (`kpack.append_records`), give the store packing
     `process_smiles`' records byte for byte: from the drawn graphs once the graph store has its database rows, by
     `process_smiles` before. The shared record store is neither read nor grown; the graph store keeps what it parsed."""
-    import casmi.molstore as molstore
     from casmi.e2s.kpack import append_records, pack_store
-    from casmi.molstore import GraphRecordCache, featurise
-    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-    from casmi.structure.graph import _graph_chunk
+    from casmi.molstore import GraphRecordCache
+    from casmi.structure.featurise import records
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
     pack_store([(ref, i) for i in range(len(ref))], tmp_path / "want")
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(tmp_path / "records", graphs)
-    monkeypatch.setattr(molstore, "mol_cache", lambda: cache)
     for with_graphs in (False, True):
         if with_graphs:
             graphs.root.mkdir(parents=True, exist_ok=True)
             (graphs.root / "database.json").write_text("{}")
         got = tmp_path / f"got{with_graphs}"
         pack_store([], got)
-        rows = append_records(got, featurise(GRAPH_SMILES[:3], workers=0, chunk=2), batch=1)
-        rows = np.r_[rows, append_records(got, featurise(GRAPH_SMILES[3:], workers=2, chunk=3))]
+        rows = append_records(got, records(GRAPH_SMILES[:3], graphs, workers=0, chunk=2), batch=1)
+        rows = np.r_[rows, append_records(got, records(GRAPH_SMILES[3:], graphs, workers=2, chunk=3))]
         assert rows.tolist() == list(range(len(GRAPH_SMILES)))
         for f in sorted((tmp_path / "want").iterdir()):
             assert f.read_bytes() == (got / f.name).read_bytes(), (with_graphs, f.name)
@@ -272,7 +266,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     """Appends to a compacted store hold their graph columns only and read back the full records; packing,
     appending and gathering its records give the full store's packs byte for byte."""
     root, smiles = compacted
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(root / "store", graphs)
     assert cache.computed
     rows = cache.rows(pl.Series(MORE), workers=1)
@@ -315,6 +309,73 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     with pytest.raises(ValueError, match="room"):
         store.fill(order[:2], {n: x[:1] for n, x in out.items()}, {"frag_off": np.zeros(2, np.int64),
                                                                   "formula_off": np.zeros(2, np.int64)})
+
+
+@pytest.mark.parametrize("piece", [1, 1 << 20])  # a piece a row (threads at work) and one piece in all
+@pytest.mark.parametrize("computed", [True, False])
+def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, computed):
+    """`graphtable.molstore_window`: its row k reads as the source's row rows[k] (record, fill, gather_into), any
+    order and repeats included, in the source's layout (a computed store's graph columns, a full store's every
+    column) held in memory; a pickled copy (a collator's) reads the same."""
+    import pickle
+
+    from casmi.e2s.graphtable import molstore_window, pinned_bytes, window_bytes
+
+    root, smiles = compacted
+    store = MolStore(CSRCache(root / "store", None, STORED_GROUPS)) if computed else ref
+    want = (lambda i: _record(ref, GRAPH_SMILES.index(smiles[i]))) if computed else (lambda i: _record(ref, i))
+    n = len(smiles) if computed else len(ref)
+    rows = np.array([5, 0, 5, n - 1, *range(n)], np.int64)
+    window = molstore_window(store, rows, threads=3, piece=piece)
+    assert window.computed is computed and window._groups is store._groups
+    assert len(window) == len(rows) and window._checked
+    assert set(window._mapped) == set(store._mapped)
+    assert all(type(x) is np.ndarray and not x.flags.writeable for x in window._mapped.values())  # copies, read-only
+    assert pinned_bytes(window) == sum(x.nbytes for x in window._mapped.values()) > 0
+    assert window_bytes(store, rows) == pinned_bytes(window)
+    for k, i in enumerate(rows.tolist()):
+        assert _record(window, k) == _record(store, i) == want(i)
+    copy = pickle.loads(pickle.dumps(window))
+    assert [_record(copy, k) for k in range(len(rows))] == [_record(window, k) for k in range(len(rows))]
+
+    order = np.array([3, 1, 1, 0, len(rows) - 1], np.int64)
+    offs = layout_of(store, rows[order])
+    assert all(np.array_equal(offs[g], o) for g, o in layout_of(window, order).items())
+    got, want = ({name: np.zeros((int(offs[GROUP_OF[name]][-1]), *COLUMNS[name][1]) if name != "code" else
+                                 int(offs[GROUP_OF[name]][-1]), COLUMNS[name][0] if name != "code" else np.uint8)
+                  for name in GROUP_OF} for _ in range(2))
+    gather_into(window, order, got, threads=2)
+    gather_into(store, rows[order], want, threads=2)
+    assert all(got[n].tobytes() == want[n].tobytes() for n in GROUP_OF)
+
+    with pytest.raises(IndexError):
+        molstore_window(store, np.array([len(store)]))
+
+
+def test_a_csr_window_copies_rows_in_pieces_of_bytes():
+    from casmi.e2s.graphtable import csr_window, pieces
+
+    rng = np.random.default_rng(0)
+    lengths = rng.integers(0, 9, 500)
+    lengths[[7, 300]] = 4000  # two heavy rows: each is a piece alone at a small piece size
+    off = np.r_[0, np.cumsum(lengths)].astype(np.int64)
+    a = rng.integers(-100, 100, (int(off[-1]), 3)).astype(np.int16)
+    b = rng.integers(0, 255, int(off[-1])).astype(np.uint8)
+    nbytes = lengths * (a.itemsize * 3 + b.itemsize)
+    work = pieces(nbytes, 1000)
+    assert [x for ab in work for x in range(*ab)] == list(range(len(lengths)))  # every row once, in order
+    assert all(nbytes[s:e].sum() < 1000 + nbytes[e - 1] for s, e in work)  # a piece passes its size by one row at most
+    assert (7, 8) in work and (300, 301) in work
+    assert pieces(np.zeros(0, np.int64)) == []
+    for rows in (np.arange(500), np.sort(rng.choice(500, 200, replace=False)), rng.integers(0, 500, 300),
+                 np.zeros(0, np.int64)):
+        for threads in (1, 4):
+            values, offs = csr_window({"a": (a, off), "b": (b, off)}, rows, threads=threads, piece=1000)
+            want_a = np.concatenate([a[off[i] : off[i + 1]] for i in rows]) if len(rows) else a[:0]
+            assert values["a"].tobytes() == want_a.tobytes() and values["a"].shape == want_a.shape
+            assert values["b"].tobytes() == (np.concatenate([b[off[i] : off[i + 1]] for i in rows]) if len(rows)
+                                             else b[:0]).tobytes()
+            assert np.array_equal(offs["a"], np.r_[0, np.cumsum(lengths[rows])]) and offs["b"] is not offs["a"]
 
 
 def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
@@ -530,7 +591,7 @@ def test_rollback_restores_the_full_store_with_the_rows_appended_since(tmp_path)
     _full_store(root, smiles)
     compact.verify(root, tmp_path / "out", workers=1, log=lambda _: None)
     compact.swap(root, tmp_path / "out", workers=1, log=lambda _: None)
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     GraphRecordCache(root, graphs).rows(pl.Series(MORE[:2]), workers=1)
     stale = GraphRecordCache(root, graphs)  # opened compact, appending after the rollback
     compact.rollback(root, tmp_path / "out", log=lambda _: None)
@@ -579,7 +640,7 @@ def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, 
     """Stopped at each of its renames in turn, with rows appended before the rerun, a swap gives the records of the
     full store, and a rollback its files byte for byte."""
     smiles = sorted(GRAPH_SMILES[:8])
-    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     want = _full_store(tmp_path / "want", smiles)
     want.rows(pl.Series(MORE[:2]), workers=1)
     full = MolStore(CSRCache(tmp_path / "want", None, GROUPS))

@@ -2,7 +2,7 @@
 /proc/PID/smaps_rollup, sampled every 50 ms; the largest each reaches) and start time, as the served pipeline
 starts them (forkserver, from a process whose __main__ is a `python -m` module that imported `casmi.submit`).
 
-    python -m worker_cost SRC OUT [--n 20000] [--workers 4] [--caches fp molgraph morgan] [--main-import casmi.submit]
+    python -m worker_cost SRC OUT [--n 20000] [--workers 4] [--caches fp morgan] [--main-import casmi.submit]
 
 Run with this script's directory on sys.path (`PYTHONPATH=scripts/servefast:SRC`). Every cache is a fresh one
 under OUT, so every row is computed. The SMILES are random catalogue rows.
@@ -54,7 +54,7 @@ def main() -> None:
     ap.add_argument("out", type=Path)
     ap.add_argument("--n", type=int, default=20000)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--caches", nargs="*", default=["fp", "molgraph", "morgan"])
+    ap.add_argument("--caches", nargs="*", default=["fp", "morgan"])
     ap.add_argument("--main-import", default="casmi.submit")
     ap.add_argument("--db", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data/db/structures.parquet"))
     a = ap.parse_args()
@@ -78,12 +78,11 @@ def main() -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     report = {"src": str(a.src), "main_import": a.main_import, "main_import_s": round(import_s, 2),
               "parent": rollup(os.getpid()), "caches": {}}
-    from casmi import chem, molgraph
+    from casmi import chem
     from casmi.inverse import data
 
-    tasks = {"fp": (data._fp_chunk, {}),  # molgraph as `GraphCache` computes a row the drawn store lacks
-             "molgraph": (molgraph._graph_chunk, {"idx_dtype": np.uint8, "val_dtype": None}),
-             "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
+    # (the shared molgraph store's workers run `casmi.structure.featurise._task`: tests/test_worker_imports.py)
+    tasks = {"fp": (data._fp_chunk, {}), "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
     for name in a.caches:
         fn, kw = tasks[name]
         root = a.out / name

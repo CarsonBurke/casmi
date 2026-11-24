@@ -1,5 +1,6 @@
 """Release staging rejects partial models and publishes independent verified snapshots."""
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -1144,3 +1145,30 @@ def test_an_isomers_catalogue_of_another_database_is_refused(builder, tmp_path):
     with pytest.raises(ValueError, match="built from database a5a5a5a5, the assets hold b6b6b6b6"):
         builder.stage_isomers("isomers", data_root=tmp_path)
     assert not (tmp_path / "kaggle/isomers").exists()
+
+
+def _harvest(tmp_path: Path, extra: bool = False, wrong: bool = False) -> Path:
+    harvest = tmp_path / "work/compile-cache"
+    harvest.mkdir(parents=True)
+    (harvest / "0.bin").write_bytes(b"inductor entries")
+    digest = hashlib.sha256(b"other bytes" if wrong else b"inductor entries").hexdigest()
+    (harvest / "casmi-compile-cache.json").write_text(json.dumps(
+        {"binding": {"torch": "2.15.0"}, "roots": {"inductor": {"archive": "0.bin", "sha256": digest}}}))
+    if extra:
+        (harvest / "1.bin").write_bytes(b"unnamed")
+    return harvest
+
+
+def test_a_compile_cache_dataset_is_the_harvest_whole(builder, tmp_path):
+    builder.stage_compile_cache("compile-cache", _harvest(tmp_path), data_root=tmp_path)
+    release = tmp_path / "kaggle/compile-cache"
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"0.bin", builder.COMPILE_CACHE}
+    assert (release / "0.bin").read_bytes() == b"inductor entries"
+
+
+@pytest.mark.parametrize(("extra", "wrong", "error"), [(True, False, "unexpected \\['1.bin'\\]"),
+                                                       (False, True, "SHA256 mismatch")])
+def test_a_harvest_that_is_not_its_manifests_is_refused(builder, tmp_path, extra, wrong, error):
+    with pytest.raises(ValueError, match=error):
+        builder.stage_compile_cache("compile-cache", _harvest(tmp_path, extra, wrong), data_root=tmp_path)
+    assert not (tmp_path / "kaggle/compile-cache").exists()

@@ -138,8 +138,9 @@ def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
 
 def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     """The shared molecule cache's (`mol_cache`) row of every distinct SMILES of `smiles` (columns smiles, idx),
-    featurising and appending those it lacks (at most 8 processes). Open the cache's `MolStore` after this, so its
-    view covers the appended rows."""
+    featurising and appending those it lacks on `workers` processes (`casmi.structure.featurise.ensure`: one parse
+    each, the drawn store fed from it). Open the cache's `MolStore` after this, so its view covers the appended
+    rows."""
     cache, distinct = mol_cache(), smiles.unique()
     found = cache.found(distinct)
     cached = len(found)
@@ -148,7 +149,7 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
         return (distinct.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")
                 .rename({"row": "idx"}))
     del found
-    idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
+    idx = cache.rows(distinct, workers)
     log("featurised")
     return pl.DataFrame({"smiles": distinct, "idx": idx})
 
