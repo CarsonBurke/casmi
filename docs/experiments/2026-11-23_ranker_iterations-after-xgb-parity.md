@@ -262,3 +262,25 @@ given to the ranker as a feature?
 - Variant prep: about 1 s and 1.3 GB (additive variants measured 0.9 s, 1.31 GB).
 - x-m1:mk-pc3: 81 s on the GPU, 4G host and 5G VRAM declared (x-m1:mk measured 1.3 GB resident and 3.15 GiB).
 - Read: 10 s, 0.6 GB.
+
+### Classifier read, and the fit's prediction updated before the fit
+
+Commit (next) `scripts/ranker/classpost.py`; outputs `data/tmp/ranker_20261121/classpost/pc3.{parquet,json}`. It took
+3 s and peaked at 0.48 GB anon.
+
+| OOF AUC | registered | measured |
+|---|---|---|
+| all trainable | .85 [.78, .92] | **.745** |
+| e180 | | .856 |
+| np | | .651 |
+| pub | | .640 |
+
+The class is barely identifiable from the list on np and pub (the boardw panels). Only e180 separates. The prediction
+fails low. This agrees with the loser diagnostic: the spectral scores cannot tell the truth from its same-formula
+rival, so the list's best novel and best catalogued rows look alike whichever one holds the truth.
+
+- The experts iteration's condition (AUC ≥ .80) fails, so it is not run.
+- x-m1:mk-pc3 is still fitted. It costs 81 s, and it tests whether the trees get more from the posterior than its
+  AUC suggests.
+- Updated prediction (amended after the classifier read, before the fit): boardw +.001 [-.006, +.008]; P(Δ > +.0071)
+  = .1. Any gain should be on e180-like lists, which boardw does not read, and np/C3.
