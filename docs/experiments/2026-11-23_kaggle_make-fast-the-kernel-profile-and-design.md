@@ -670,3 +670,13 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Then the risky and ood-cases cuts on the same bundle. Each passes with no fallback, p = .9.
 - **The Kaggle push** waits on the catalogue upload (job 24267) and these runs. The local harvest cannot serve a T4
   (the keys include the GPU), so Kaggle's first commit run harvests and the push after it attaches the harvest.
+
+- **Correction before any run: the first B+C overlay carried neither B nor C.** fast-safe's tree predates them: its
+  `inverse/catalogue.py` has no `mirror` (the kernel's mirror subprocess would fail on import, and the run would
+  compute every record), and its `cache.py` has no Morgan hook. Of the eight `kaggle/frozen_w1_updates` files, only
+  these two differ from fast-safe's; the other six are byte-equal. Run 1 (24282) was cancelled before it started.
+  - `fsifix-cat` is re-derived with the two replaced from `frozen_w1_updates` at eebd68f9. That copy includes
+    maint's hardening (maint-catalogue 3f28c9aa, merged): any doubt about the isomer store computes.
+  - The kernel is now eebd68f9 (snapshot `casmi_w1_writer-eebd68f9.py`). After maint's report, the isomers copy
+    replaces a directory of overlay links with rmtree, where unlink raised IsADirectoryError.
+  - Predictions as above, plus maint's mirror time on this cut: 49–58 s logged.
