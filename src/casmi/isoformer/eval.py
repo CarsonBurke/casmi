@@ -547,6 +547,83 @@ def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Pat
         out_json.write_text(json.dumps(rep, indent=2) + "\n")
 
 
+def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
+    """Standalone same-formula report on `data/e2s/omni/w1` by `(pool, class)` and mass band (`>=650 Da`)."""
+    t = pl.read_parquet(W1 / "table.parquet", columns=["qid", "ik14", "formula", "is_true", "ok"])
+    k2 = pl.read_parquet(W1 / "scores/omni-kin2.parquet", columns=["qid", "ik14", "score"]).rename({"score": "k2_score"})
+    sc = pl.read_parquet(scores_path)
+    if "r_iso" not in sc.columns:
+        sc = sc.with_columns(pl.col("score").alias("r_iso"))
+
+    # Query metadata (pool, cls, member, truth_formula -> exact monoisotopic mass) from ranker lab queries table
+    from casmi.chem import formula_mass, parse_formula
+
+    q_meta = pl.read_parquet(
+        ROOT / "data/tmp/ranker_20261121/queries.parquet",
+        columns=["qid", "pool", "cls", "member", "truth_formula"],
+    ).with_columns(pl.col("qid").cast(pl.UInt32))
+    masses = [formula_mass(parse_formula(f)) if f else float("nan") for f in q_meta["truth_formula"].to_list()]
+    q_meta = q_meta.with_columns(pl.Series("query_mass", masses, dtype=pl.Float64))
+
+    # Dedup per (qid, ik14) and evaluate within truth-present formula groups (t already holds truth-present formula rows!)
+    df = t.join(k2, on=["qid", "ik14"], how="left").join(
+        sc.select("qid", "ik14", "score", "r_iso"), on=["qid", "ik14"], how="left"
+    )
+    qids, rr_iso, rk_iso = _eval_rr_per_query(df, "score")
+    _, rr_k2, rk_k2 = _eval_rr_per_query(df, "k2_score")
+    _, rr_r, _ = _eval_rr_per_query(df, "r_iso")
+
+    qdf = pl.DataFrame(
+        {"qid": qids, "rr_iso": rr_iso, "rk_iso": rk_iso, "rr_k2": rr_k2, "rk_k2": rk_k2, "rr_r": rr_r}
+    ).join(q_meta, on="qid", how="left")
+
+    def _stats(sub: pl.DataFrame) -> dict:
+        if sub.height == 0:
+            return {"n": 0}
+        a = sub["rr_iso"].to_numpy()
+        b = sub["rr_k2"].to_numpy()
+        return {
+            "n": len(a),
+            "iso_mrr25": round(float(a.mean()), 4),
+            "k2_mrr25": round(float(b.mean()), 4),
+            "delta": _paired_boot(a, b),
+            "iso_top1": round(float((sub["rk_iso"].to_numpy() == 1).mean()), 4),
+            "k2_top1": round(float((sub["rk_k2"].to_numpy() == 1).mean()), 4),
+            "r_only_mrr25": round(float(sub["rr_r"].to_numpy().mean()), 4),
+        }
+
+    rep: dict = {
+        "overall": _stats(qdf),
+        "np_non": _stats(qdf.filter((pl.col("pool") == "np") & (~pl.col("member").fill_null(True)))),
+        "np_pub_C2_C3": _stats(qdf.filter(pl.col("pool").is_in(["np", "pub"]) & pl.col("cls").is_in(["C2", "C3"]))),
+        "np_pub_ge650": _stats(
+            qdf.filter(
+                pl.col("pool").is_in(["np", "pub"])
+                & pl.col("cls").is_in(["C2", "C3"])
+                & (pl.col("query_mass") >= 650.0)
+            )
+        ),
+        "np_pub_lt650": _stats(
+            qdf.filter(
+                pl.col("pool").is_in(["np", "pub"])
+                & pl.col("cls").is_in(["C2", "C3"])
+                & (pl.col("query_mass") < 650.0)
+            )
+        ),
+        "by_cell": {},
+    }
+    for pool_name in ("np", "pub", "e180"):
+        for cls_name in ("C1", "C2", "C3"):
+            sub = qdf.filter((pl.col("pool") == pool_name) & (pl.col("cls") == cls_name))
+            if sub.height > 0:
+                rep["by_cell"][f"{pool_name}/{cls_name}"] = _stats(sub)
+
+    print(json.dumps(rep, indent=2), flush=True)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(rep, indent=2) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="IsoFormer evaluation & reporting")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -569,6 +646,10 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--perm", default="")
     rp.add_argument("--out-json", default="")
 
+    wp = sub.add_parser("report-w1")
+    wp.add_argument("--scores", required=True)
+    wp.add_argument("--out-json", default="")
+
     args = p.parse_args(argv)
     if args.cmd == "score-table":
         score_table(
@@ -584,10 +665,15 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             seed=args.seed,
         )
-    else:
+    elif args.cmd == "report-np500":
         report_np500(
             Path(args.scores),
             Path(args.perm) if args.perm else None,
+            Path(args.out_json) if args.out_json else None,
+        )
+    else:
+        report_w1(
+            Path(args.scores),
             Path(args.out_json) if args.out_json else None,
         )
 
