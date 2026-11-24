@@ -680,3 +680,17 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - The kernel is now eebd68f9 (snapshot `casmi_w1_writer-eebd68f9.py`). After maint's report, the isomers copy
     replaces a directory of overlay links with rmtree, where unlink raised IsADirectoryError.
   - Predictions as above, plus maint's mirror time on this cut: 49–58 s logged.
+
+### 2026-11-24 · v7-fix and fsi-fix pushed
+
+- **v7fix-base2 (24222) passed.** Rank parity `bit_equal`, and its receipt d2b9ba17 is of the bundle as uploaded
+  (p = .97 held). Anon peak 8.3 GiB.
+  - Pushed as `casmi-arm-v7fix` v1, its stress receipts waived on the lead's gates (24166, 24167).
+  - Its submission is armed for when the commit run completes, keeping a slot free.
+  - Prediction as registered: public .515 [.500, .532]; 3.5–4.2 T4-h.
+- **fsi-fix risky (24202) passed.** 24/24 with no fallback (p = .95), top 1 24/24 against fsi-risky (p = .8), 6/24
+  identical (inside the A/A). 849 s (predicted 1,112 ± 200: faster). Anon peak 8.5 GiB.
+- With base, ood-cases and risky passed, fsi-fix is pushed as `casmi-arm-fsi-fix` v1 (kernel 1f72f14c, receipt
+  e6c246c3, stress waived on the trio). Its submission waits for big150 (24246) and a free slot.
+  - Prediction: no stage fallback on the hidden set, p = .85. 1.9–2.8 T4-h against v7's 3.9.
+  - Public score within .01 of v7-fix's, p = .8: the same models, so only run-to-run noise separates them.
