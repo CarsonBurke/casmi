@@ -4,7 +4,7 @@ line: maint
 arm: serve-fill-layout
 status: running
 result: unknown
-topics: [omni, speed, compute-infra]
+topics: omni, speed, compute-infra
 ---
 
 ## 2026-11-23: serve-fill-layout (maint)
