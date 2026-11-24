@@ -221,6 +221,40 @@ def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
     assert heads[1][heads[1].index("--max-parallel-runs") + 1] == "1"
 
 
+def test_declarations_reach_gpuscope_through_the_environment_and_stay_out_of_the_history_key(snap, monkeypatch):
+    """mlq keys a command's measured history by its argv. With --memory-max, --vram and LIMIT in it, w1support's
+    rerun under a 30m limit (24146) was a command mlq never saw, charged its declaration; through the environment
+    the rerun keeps the argv and so the measured peaks. A snapshot whose gpuscope predates that still gets flags."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    (snap.TREE / "scripts/host").mkdir(parents=True)
+    (snap.TREE / "scripts/host/casmi_admission.py").write_text("")
+    gpuscope = snap.TREE / "scripts/host/gpuscope"
+    gpuscope.write_text("DECLARE_ENV = {}\n")
+    for limit, mem in (("35m", "8G"), ("30m", "9G")):
+        snap.submit(["w1", limit, "--memory-max", mem, "--vram", "7", "--", "python", "support.py"])
+    jobs = [args[args.index("--") + 1:] for args in seen]
+    assert jobs[0][jobs[0].index("--") + 1:] == jobs[1][jobs[1].index("--") + 1:]  # the gpuscope call, unchanged
+    scope = jobs[0][jobs[0].index("--") + 1:]
+    assert scope[0].endswith("scripts/host/gpuscope") and scope[1:] == ["--", "python", "support.py"]
+    env = dict(a.split("=", 1) for a, flag in zip(seen[1][1:], seen[1]) if flag == "--env")
+    assert (env["CASMI_GPUSCOPE_MEM"], env["CASMI_GPUSCOPE_VRAM"], env["CASMI_GPUSCOPE_TIME_LIMIT"]) == ("9G", "7", "30m")
+    seen.clear()
+    gpuscope.write_text("# before DECLARE_ENV's day\n".replace("DECLARE_ENV", "the environment"))
+    snap.submit(["w1", "35m", "--memory-max", "8G", "--vram", "7", "--", "python", "support.py"])
+    job = seen[0][seen[0].index("--") + 1:]
+    assert job[job.index("--") + 1:][1:5] == ["--mem", "8G", "--vram", "7"]
+    assert not any(a.startswith("CASMI_GPUSCOPE_") for a in seen[0])
+
+
 def test_more_cpus_than_the_hosts_limit_need_the_leads_approval(snap, monkeypatch):
     """23741 declared --cpus 6 for a 6-worker serve; the lead's rule is 4 or fewer without an explicit OK, which then
     reaches the job (gpuscope narrows a job without it)."""

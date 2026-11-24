@@ -72,14 +72,18 @@ def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
     return None
 
 
-def declared(cmd: list[str]) -> dict:
-    """gpuscope's `--mem` and `--vram` declarations in GiB, if the command is gpuscope's."""
+GPUSCOPE_ENV = {"--mem": "CASMI_GPUSCOPE_MEM", "--vram": "CASMI_GPUSCOPE_VRAM"}  # gpuscope's DECLARE_ENV
+
+
+def declared(cmd: list[str], environ=os.environ) -> dict:
+    """gpuscope's `--mem` and `--vram` declarations in GiB, if the command is gpuscope's: its flags, else the
+    environment's (snap_submit's way, which keeps them out of mlq's history key)."""
     if os.path.basename(cmd[0]) != "gpuscope" or "--" not in cmd:
         return {}
     opts = [part for a in cmd[1:cmd.index("--")] for part in (a.split("=", 1) if a.startswith("--") else [a])]
     out = {}
     for flag, bare in (("--mem", 2**-30), ("--vram", 1.0)):  # a unitless --mem is bytes (systemd), --vram GiB
-        value = next((b for a, b in zip(opts, opts[1:]) if a == flag), "")
+        value = next((b for a, b in zip(opts, opts[1:]) if a == flag), environ.get(GPUSCOPE_ENV[flag], ""))
         if m := re.fullmatch(r"(\d+(?:\.\d+)?)([KMGT]?)", value.upper()):
             out[f"{flag[2:]}_gib"] = round(float(m[1]) * (GIB_PER[m[2]] if m[2] else bare), 2)
     return out
