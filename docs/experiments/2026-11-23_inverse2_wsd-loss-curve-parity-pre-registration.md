@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: inverse2
 arm: wsd-loss-curve-parity-pre-registration
-status: planned
-result: pre-registration only: WSD (constant after warmup, 1 - sqrt decay over the last 2 of 7 epochs) against S1-P's cosine at full length; pass if WSD's paired 95 % interval excludes a loss beyond -.01 on np500 fusion and on paired validation RR; predicted +.001 [-.010, +.010]
+status: stopped
+result: cancelled before any arm ran (lead, 2026-11-23 night: no scaling work; WSD parity serves longer or continued training, which no current experiment needs). Measured on the way: at S1-P's shape the device placement needs ~24.5 GiB nvidia-smi (does not fit beside the desktop); the host placement needs 16.4 GiB, with a 177 ms replay and a 262 ms cold-cache step (jobs 24341, 24354)
 topics: training-recipe, inverse, checkpoints-ema
 brief: archaudit for inverse5; lead's rule (2026-11-23): known-good modded-nanogpt items turn on after a loss-curve parity check, read paired per query
 code: branch arch-flags (InverseTrainConfig.schedule / decay_epochs; casmi.training.lr_at "wsd"); main once merged
@@ -174,3 +174,30 @@ Revised pricing per arm (both arms and scoring from one snapshot of this branch 
 - The arms run serially (20.5 x 2 exceeds the card's 30 GiB budget), and each starts once admitted. Scoring follows
   both (after-success). It uses np500 and np113 (proxy.score, e517 off), predicted 6 min [4, 10], VRAM 9-11, 1.25x
   of S1-P's np500.sh at 11.2 = 14 declared, 6.5G host, limit 14m. The read and the curves run under cpujob.
+
+## 2026-11-23 (night): cancelled before the read
+
+inverse2 cancelled the arms 24411 (cos) and 24412 (wsd) on the lead's new direction, before either started. The
+scoring job 24413 was skipped with them. The user wants no scaling work. This test mainly serves longer or continued
+training (a constant phase that any checkpoint can decay from), and no current experiment needs that. No arm
+trained, so there is no read: reads 1-4 and the pass rule remain unmeasured, and WSD stays off as the default. The
+pre-registration, both amendments and scripts/inverse2/wsd/arms.py stand as written, should the test be wanted
+again.
+
+What was measured on the way. Every probe ran at main's code at S1-P's shape, `casmi.inverse.bench pipeline` on
+data/tmp/inverse2_20261121/wsd/cos.json; the logs are probe-b0.4.log, probe-b0.6.log and probe-host.log there.
+- Device placement (job 24341). The peak is about 22.9 GiB reserved in training and about 24.5 GiB as nvidia-smi
+  counts it (25.6 GiB in the bench, which holds 1.0 GiB of extra batches). That matches S1-P's 24.05 GiB (job
+  23088). The cross-last cut did not lower the peak. A lower activation budget does not lower it either (0.4: 21.9
+  GiB allocated; 0.6: 22.3, and an OOM on the full card) and costs 42% of the step (251.8 ms replay at 0.4). At 1.25x
+  the peak, the declaration is over the card, so the job can only run alone, after the desktop frees VRAM. The
+  probe exceeded its own 21 GiB declaration, because I declared at a fit I hoped for and not at a measurement. That
+  was a declaration error.
+- Host placement (job 24354). Peak 14.2 GiB allocated, 15.7 reserved, 16.4 nvidia-smi; anon 3.7 GiB, memory.peak
+  7.6 GiB. The replay is 177.2 ms a step. With a cold page cache the pipeline ran at 261.8 ms a step (344 major
+  faults a step, main thread: collator.plan 108.6 ms), against 67 ms of host CPU. Read: on this card the inverse at
+  S1-P's shape is placeable only with molecules on the host. A full-length run then fits the 30-min rule only if
+  the molecule parts (8.3 GiB) stay in the job's page cache: with a cold cache the 6,685 steps alone take about
+  29 min. The cancelled arms read the parts in first, under a 14.5G cap, untested.
+- Startup failure (job 24244). A snapshot of a worktree without data/ and runs/ links dies at once. This worktree had
+  none until the links were added.
