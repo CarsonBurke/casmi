@@ -6,7 +6,7 @@ its parts faulting them in from the memory-mapped caches (`JointBlocks.table = F
             the caches' offsets alone; with --fill-first Q, the table of ROWS[0]'s first Q queries filled cold (its
             records evicted from the page cache first) and then warm, timed.
     ab:     python scripts/bench/inverse_table_ab.py ab --ckpt CKPT --candidates ROWS --queries QUERIES
-                --spectra STORE --first Q --order A B B A --out DIR
+                --spectra STORE --first Q [--arms A:maps:16 B:table:16] --order A B B A [--temps cold warm] --out DIR
             `score_joint` on the first Q queries, each leg cold (the slice's records evicted first) and then warm,
             in the given arm order (A: the caches, B: the table), so a drift in the host's load cancels in each arm's
             mean. Each leg runs under torch.profiler (CUDA activity only) for its kernel seconds and the GPU's busy share
@@ -226,15 +226,17 @@ def ab(args) -> None:
     uploads = score.JointBlocks.uploads
     score.JointBlocks.uploads = lambda self, *a, **k: (made.append(self), uploads(self, *a, **k))[1]
 
-    def call(q, table: bool):
-        score.JointBlocks.table = table
+    arms = {name: (table == "table", int(blocks)) for name, table, blocks in (a.split(":") for a in args.arms)}
+
+    def call(q, arm: str):
+        score.JointBlocks.table, score.WINDOW_BLOCKS = arms[arm]
         part = cands.filter(pl.col("qid").is_in(q))
         return part, score.score_joint(model, cfg, part, queries.filter(pl.col("qid").is_in(q)), spectra, device,
                                        workers)
 
     t = time.perf_counter()
-    for table in (False, True):  # compile, and each arm's first call, outside the legs
-        call(qids[-args.warm:], table)
+    for arm in arms:  # compile, and each arm's first call, outside the legs
+        call(qids[-args.warm:], arm)
     torch.cuda.synchronize()
     warm = time.perf_counter() - t
     made.clear()
@@ -243,9 +245,10 @@ def ab(args) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     legs, ref = [], None
     for k, arm in enumerate(args.order):
-        for temp in ("cold", "warm"):
+        for temp in args.temps:
             gc.collect()
-            leg = {"leg": f"{arm}{k + 1}-{temp}", "arm": arm, "table": arm == "B", "temp": temp}
+            leg = {"leg": f"{arm}{k + 1}-{temp}", "arm": arm, "table": arms[arm][0],
+                   "window_blocks": arms[arm][1], "temp": temp}
             if temp == "cold":
                 leg["evicted_bytes"] = evict(spans)
             leg["resident_before"] = resident(spans)
@@ -253,7 +256,7 @@ def ab(args) -> None:
             own0, kids0 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
             with profile(activities=[ProfilerActivity.CUDA]) as prof:  # every leg alike: CUDA activity only
                 t = time.perf_counter()
-                part, out = call(first, arm == "B")
+                part, out = call(first, arm)
                 torch.cuda.synchronize()
                 wall = time.perf_counter() - t
             gpu = device_times(prof)
@@ -303,7 +306,10 @@ def main() -> None:
     a.add_argument("--spectra", type=Path, required=True)
     a.add_argument("--first", type=int, default=100)
     a.add_argument("--warm", type=int, default=4)
-    a.add_argument("--order", nargs="+", default=["A", "B", "B", "A"], choices=["A", "B"])
+    a.add_argument("--arms", nargs="+", default=["A:maps:16", "B:table:16"],
+                   help="NAME:maps|table:WINDOW_BLOCKS of each arm")
+    a.add_argument("--order", nargs="+", default=["A", "B", "B", "A"])
+    a.add_argument("--temps", nargs="+", default=["cold", "warm"], choices=["cold", "warm"])
     a.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     sizes(args) if args.mode == "sizes" else ab(args)

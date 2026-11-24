@@ -191,6 +191,9 @@ PART_PAIR_CHUNKS = 2
 # current one is scored, so the plans held stay bounded (~40 B per candidate of the window) and a block's cache rows
 # are read for its plan shortly before its parts read them again, not a whole table earlier.
 WINDOW_BLOCKS = 16
+# A table's fill pieces (`graphtable.csr_window`'s `piece`): a window's records are 2-30 MB a block, so graphtable's
+# 32 MiB pieces would leave a small window's fill on one thread.
+TABLE_PIECE = 4 << 20
 # Collation workers by default: outside an mlq job the grant is the whole host, and each worker holds two pinned
 # ring slots of up to ~16 MB.
 MAX_WORKERS = 16
@@ -312,8 +315,8 @@ class MoleculeTable:
         fill) is the default again (`_released`)."""
         fp_rows, graph_rows = np.unique(fp_rows), np.unique(graph_rows)
         fp, graph = cls.columns(fps, graphs)
-        fv, fo = graphtable.csr_window(fp, fp_rows, threads=threads)
-        gv, go = graphtable.csr_window(graph, graph_rows, threads=threads)
+        fv, fo = graphtable.csr_window(fp, fp_rows, threads=threads, piece=TABLE_PIECE)
+        gv, go = graphtable.csr_window(graph, graph_rows, threads=threads, piece=TABLE_PIECE)
         _released([x for x, _ in (*fp.values(), *graph.values())])
         arrays = [*fv.values(), *fo.values(), *gv.values(), *go.values(), fp_rows, graph_rows]
         for array in arrays:
@@ -645,7 +648,10 @@ class JointBlocks:
                     for j, host, buf in items:
                         g = parts.start + j
                         part = self.parts[g]
-                        if ahead is not None and part.first and part.block == window[-1]:
+                        # The next ring starts once this window's last block begins, if its plan (and table) is
+                        # ready by then, else when this window ends: a fill slower than the window's scoring delays
+                        # the next window, never this one's remaining parts.
+                        if ahead is not None and part.block == window[-1] and ahead.done():
                             ahead.result()  # planned: no thread runs while the next ring forks
                             rings.append(self._ring(k + 1, workers, device))
                             ahead = None

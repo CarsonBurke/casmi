@@ -120,3 +120,51 @@ higher than the control's. It is one lease of about 8-10 min and the only way to
 consumer. The fill and sizes were measured under cpujob (24241, 24248). VRAM declared 10 GiB = 1.25 x the 7.89 GiB
 reserved peak this scorer measured in 23950; host 6G, as 23950, so the control is comparable. Only the `-m gpu`
 tests run in the lease (one file, seconds); declarations go through snap_submit (env).
+
+### Results [M] (mlq 24414, 860 s lease, cpu4, 6G; scratch devbatch/ab4/; 24362 died after its first leg on a bench bug)
+The gpu-marked scoring-context tests passed (9). The host was heavily contended: `init` (`featurise.ensure`'s index
+lookup, not touched here) ran 18-90 s. Seconds; busy = GPU busy (kernels and copies, union) over the leg's wall / over
+its loop.
+
+| leg | resident before | plan (B: + fill) | loop | after init | consumer waited | workers' fill CPU | main CPU | kernels | busy wall / loop |
+|---|---|---|---|---|---|---|---|---|---|
+| A1 cold | 0.15 | 4.9 | 34.3 | 39.3 | 21.3 | 50.2 | 36.1 | 15.2 | 0.19 / 0.45 |
+| A1 warm | 0.02 | 5.2 | 38.9 | 44.3 | 23.2 | 49.1 | 46.2 | 18.7 | 0.14 / 0.49 |
+| B2 cold | 0.01 | 28.1 | 17.8 | 46.0 | 0.00 | 7.6 | 31.6 | 17.3 | 0.25 / 0.98 |
+| B2 warm | 0.04 | 39.2 | 19.4 | 58.7 | 0.00 | 7.5 | 34.8 | 18.8 | 0.22 / 0.98 |
+| B3 cold | 0.00 | 34.1 | 23.7 | 58.0 | 0.00 | 9.0 | 36.2 | 23.1 | 0.30 / 0.98 |
+| B3 warm | 0.00 | 45.9 | 12.7 | 58.7 | 0.01 | 8.6 | 29.9 | 12.2 | 0.10 / 0.97 |
+| A4 cold | 0.02 | 6.5 | 36.3 | 43.1 | 25.7 | 45.4 | 27.9 | 11.2 | 0.13 / 0.31 |
+| A4 warm | 0.06 | 7.4 | 35.9 | 43.5 | 24.2 | 45.3 | 28.5 | 12.4 | 0.13 / 0.35 |
+
+rss.py: anon peak 3.7 GiB (predicted 4.4 [3.6, 5.0]), memory.peak 5.7 GiB with page cache; VRAM reserved 7.89 GiB
+(predicted <= 8). Table 0.223 GB, as sized. Lease busy share about 0.18 (predicted 0.10-0.20).
+
+Against the predictions:
+- Parity holds: every column of all 8 legs bitwise equal to the first (A1 cold).
+- The loop's wait is gone. B's loop is GPU-bound (busy 0.97-0.98 over it, consumer waited 0.00-0.01 s), against A's
+  21-26 s waited of 34-39 s. Workers' fill CPU 45-50 -> 7.5-9 s: most of the map path's worker CPU was the page
+  faults themselves, not packing. Loop B 12.7-23.7 (predicted 7-13: a miss high because the kernels ran 12-23 s
+  under the profiler and contention, against 6.9 s in 23950).
+- After init it loses: B 46-59 s against A 39-44 s, B/A 1.33 (predicted 0.6-0.8; the revision 0.7-0.8 also fails).
+  The fill (28-46 s) runs before the loop, serially, and is slower than the map path's faulting, which overlaps with
+  the GPU in 4 workers.
+- "Warm" was not warm in either arm: residency before the warm legs 0.00-0.06. The slice's reads span 5.5 GB of pages
+  (records 0.22 GB, see Sizes) and the 6G cap's page cache, beside 3.7 GB anon, keeps none of it between legs.
+- Main-process CPU did not rise measurably (A 28-46, B 30-36; it includes init's lookup).
+
+What the GPU waits on in B: nothing during the loop; before it, the window's fill. The lever is to overlap the
+fill with the scoring: smaller windows, each filled on the planner thread while the window before is scored.
+
+### Predictions for the pipelined fill (before 24415+, registered now)
+Change: the next window's ring starts as soon as its plan and table are ready (once the current window's last
+block has begun), or when the current window ends. Before, the consumer waited on the next plan at the start of the
+last block, so with small windows every fill would be serial again. Fill pieces drop to 4 MiB (`TABLE_PIECE`),
+because graphtable's 32 MiB pieces would leave a 1-2 block table on one thread. Arms in one job at cpu4 and 6G,
+order A B C C B A, cold legs only (warm legs measure nothing under this cap): A maps, windows of 16 blocks; B table, 16;
+C table, 2 blocks (32,768 candidates; 7 windows on the slice).
+- C after init 36 s [28, 46] = first window's fill (6-12 s: the heavy blocks come first) + the remaining fills
+  (about 25 s), overlapped with the GPU (13-20 s). C/A 0.85 [0.65, 1.05]; B/A 1.3 [1.1, 1.5], as measured.
+- C consumer waited 5-20 s (the fill bounds it now), C loop busy 0.5-0.8; workers' fill CPU about B's (7-10 s).
+- Parity: every column of every leg bitwise equal (p = .97).
+- Lease 10-13 min (limit 25 min), anon peak <= 4.0 GiB, VRAM 7.9 GiB (declared 10), busy share about 0.2.
