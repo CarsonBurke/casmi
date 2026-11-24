@@ -78,6 +78,15 @@ def graph_hashes(smiles: list[str], neighbours: bool) -> np.ndarray:
     return np.unique(np.concatenate(out)) if out else np.zeros(0, np.uint64)
 
 
+def among(x: np.ndarray, sorted_set: np.ndarray) -> np.ndarray:
+    """Whether each of `x` is in `sorted_set` (ascending): a binary search per element, where `np.isin` would sort
+    the two million excluded hashes again for every owner."""
+    if len(sorted_set) == 0:
+        return np.zeros(len(x), bool)
+    at = np.searchsorted(sorted_set, x).clip(max=len(sorted_set) - 1)
+    return sorted_set[at] == x
+
+
 def owner_products(mol_id: int, smiles: str, take: int, seed: int, excluded: np.ndarray):
     """(products, stats, bits) of one owner: up to `take` of its distinct switch products outside `excluded` (sorted
     `wl_hash`es), drawn uniformly (seed (`seed`, mol_id)), as (smiles, wl_hash) in draw order, the RDKit refusals
@@ -100,8 +109,8 @@ def owner_products(mol_id: int, smiles: str, take: int, seed: int, excluded: np.
     own = np.uint64(wl_hash(g.element, g.hs, g.bonds))
     uniq, first = np.unique(hashes, return_index=True)
     first = first[uniq != own]
-    out = np.isin(hashes[first], excluded, assume_unique=True)
-    bits = None if np.isin(own, excluded) else fingerprint(g.element, g.hs, g.bonds).view(np.uint8)
+    out = among(hashes[first], excluded)
+    bits = None if among(np.array([own]), excluded)[0] else fingerprint(g.element, g.hs, g.bonds).view(np.uint8)
     pool = first[~out]
     products = []
     for i in np.random.default_rng((seed, mol_id)).permutation(pool):
@@ -139,7 +148,12 @@ def pooled(fn, parts: list, workers: int, excluded: np.ndarray, *args) -> list:
         _init(excluded)
         return [fn(p, *args) for p in parts]
     with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_init, initargs=(excluded,)) as ex:
-        return list(ex.map(fn, parts, *[[a] * len(parts) for a in args]))
+        out = []
+        for r in ex.map(fn, parts, *[[a] * len(parts) for a in args]):
+            out.append(r)
+            if len(out) % 20 == 0 or len(out) == len(parts):
+                print(f"  {fn.__name__}: {len(out)} of {len(parts)} parts", flush=True)
+        return out
 
 
 def neighbour_smiles(smiles: list[str]) -> list[str]:
@@ -203,6 +217,9 @@ def run(args: argparse.Namespace) -> dict:
     from casmi.chem import key_duplicates, keys_sharing
 
     t0 = time.monotonic()
+
+    def say(what: str) -> None:
+        print(f"[{time.monotonic() - t0:7.0f} s] {what}", flush=True)
     corpus = pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula"]).with_columns(pl.col("mol_id").cast(pl.UInt32))
     own = corpus.join(pl.read_parquet(args.owners, columns=["mol_id"]).cast({"mol_id": pl.UInt32}), on="mol_id",
                       how="semi").sort("mol_id")
@@ -217,7 +234,9 @@ def run(args: argparse.Namespace) -> dict:
                                                                                   for i in range(0, near.height, 64)],
                                                            args.workers, np.zeros(0, np.uint64)), []),
                                       dtype=pl.String)]).unique()
+    say(f"{rows.len()} structures excluded by key ({len(cands)} candidates)")
     excluded = excluded_hashes(near["smiles"].to_list(), cands, args.workers)
+    say(f"{len(excluded)} graph hashes excluded")
     t1 = time.monotonic()
     pairs = list(zip(own["mol_id"].to_list(), own["smiles"].to_list(), strict=True))
     parts = pooled(chunk_products, [pairs[i : i + CHUNK] for i in range(0, len(pairs), CHUNK)], args.workers, excluded,
@@ -231,14 +250,18 @@ def run(args: argparse.Namespace) -> dict:
     del parts
     # Keyed against the corpus and the excluded structures alike: a product of an excluded structure's key that the
     # graph hash missed (another drawing of it, a tautomer) is keyed, and dropped below.
+    say(f"{products.height} products drawn for {own.height} owners")
     keys = keys_sharing(products["smiles"], pl.concat([corpus["smiles"], near["smiles"], rows]), args.workers)
+    say(f"{int((keys != b'').sum())} products keyed")
     duplicate = key_duplicates(products["smiles"], products["mol_id"].to_numpy(), args.workers)
+    say(f"{int(duplicate.sum())} within-owner duplicates")
     t3 = time.monotonic()
     own_key = products.select("mol_id").join(own.select("mol_id", "key"), on="mol_id", how="left", maintain_order="left")["key"]
     same_key = (key_strings(keys) == own_key).fill_null(False)
     # The excluded candidates' keys, gated the other way: only a candidate sharing a skeleton with a product is keyed.
     banned = pl.concat([near["key"], key_strings(keys_sharing(rows, products["smiles"], args.workers))]).drop_nulls().unique()
     keyed_banned = key_strings(keys).is_in(banned.implode()).fill_null(False).to_numpy()
+    say(f"{banned.len()} excluded keys; {int(keyed_banned.sum())} products of them")
     out = select(products.filter(~keyed_banned), own, keys[~keyed_banned], duplicate[~keyed_banned], args.per_mol)
     stats = (stats.join(out.group_by("mol_id").agg(kept=pl.len()), on="mol_id", how="left")
              .with_columns(pl.col("kept").fill_null(0)).cast(OWNER_SCHEMA).sort("mol_id"))
