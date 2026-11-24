@@ -34,7 +34,7 @@ from torch.utils.data import DataLoader
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic, to_cpu
 from casmi.config import parse_config
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, compiled, use_expandable_segments
 from casmi.data.domains import DOMAIN_INDEX
 from casmi.forward.data import (
     N_PEAK_FEATURES,
@@ -612,9 +612,9 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
                                     window_capacity=resident_window_capacity)
         if record_io is not None:
             record_io("after_upload", state["step"] if state is not None else 0)
-        compiled = torch.compile(resident.expand, fullgraph=True, dynamic=False)
-        train_loader = ResidentLoader(sampler, store, resident_inputs, resident, compiled)
-        val_loader = ResidentLoader(val_sampler, store, resident_inputs, resident, compiled)
+        expand = compiled(resident.expand, variants=2, fullgraph=True)  # one fixed-length descriptor
+        train_loader = ResidentLoader(sampler, store, resident_inputs, resident, expand)
+        val_loader = ResidentLoader(val_sampler, store, resident_inputs, resident, expand)
     epoch0 = sampler.batches()
     steps_per_epoch = len(epoch0)
     total = int(cfg.epochs * steps_per_epoch)

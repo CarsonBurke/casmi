@@ -52,6 +52,7 @@ from casmi.inverse.score import (
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.roster import Roster
 from casmi.spectra import SpectrumStore
+from casmi.structure import featurise
 from casmi.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -251,7 +252,7 @@ class Embedder:
 
     def __init__(self, model, device):
         self.model, self.device = model, device
-        self.molecules = joint_functions(model, amp_dtype(device), False, True)[0]
+        self.molecules = joint_functions(model, amp_dtype(device), False, device.type == "cuda").molecules
         self.d = model.cfg.d_embed
         self.host_seconds = self.wait = 0.0
         self.spans: list[tuple[torch.cuda.Event, torch.cuda.Event]] = []
@@ -267,11 +268,11 @@ class Embedder:
     @torch.no_grad()
     def __call__(self, buf: torch.Tensor, n: int) -> Pending:
         """The first `n` molecules of the collated tower batch `buf`: a ring slot, page-locked for a CUDA device, so
-        the copy in is a direct transfer, and the ring reuses the slot only once that copy has run."""
+        the captured tower's copy in is a direct transfer (`casmi.cuda_graph.StaticBatch.load`), and the ring reuses
+        the slot only once that copy has run."""
         t = time.perf_counter()
         start = self._event()
-        torch.compiler.cudagraph_mark_step_begin()
-        emb, _, _ = self.molecules(TOWER_SHAPE.views(buf.to(self.device, non_blocking=True)))
+        emb, _, _ = self.molecules(buf)
         host = torch.empty(n, self.d, dtype=torch.float16, pin_memory=start is not None)
         host.copy_(emb[:n], non_blocking=True)  # cast on the device, then out of the graph's buffer before its next replay
         ready = self._event()
@@ -460,9 +461,9 @@ def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | Non
             out_rows(ranges, dense.of_rows(cat))
             other.update(scan.filter(pl.col("cat_row") < 0).select(pl.col("smiles").unique()).collect()["smiles"].to_list())
         smiles = pl.Series("smiles", sorted(other), dtype=pl.String)
+        rows = featurise.ensure(smiles, ("fp", "molgraph"), workers=workers)
         others = pl.DataFrame([smiles]).with_row_index("other").with_columns(
-            fp_row=pl.Series(fp_cache().rows(smiles, workers=workers)),
-            graph_row=pl.Series(graph_cache().rows(smiles, workers=workers)))
+            fp_row=pl.Series(rows["fp"]), graph_row=pl.Series(rows["molgraph"]))
         stage_records(others["fp_row"].to_numpy(), others["graph_row"].to_numpy(), out / "other_records.npz")
         n_scans = bags["scans"].list.len().to_numpy()
         bags = bags.with_columns(scan_lo=pl.Series(offsets(n_scans)[:-1]), scan_hi=pl.Series(offsets(n_scans)[1:]))

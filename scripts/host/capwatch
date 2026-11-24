@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -I
-"""Stop a casmi mlq job that thrashes at its own memory cap, so one under-declared job cannot hold every start.
+"""Stop a casmi mlq job that thrashes at its own memory cap, so one under-declared job cannot hold every start, and
+throttle or stop the casmi job driving the host's I/O or memory pressure.
 
     scripts/host/capwatch [--act]      # the casmi-capwatch user service runs it with --act; without, it only reports
 
@@ -11,8 +12,9 @@ and a 3G pytest cpujob (23753) held every start on the host while 19 GB was free
 
 A job is thrashing at its cap when, for SUSTAIN_S in a row, its scope (`mlqueue.slice/mlq-<job>-<attempt>-*.scope`,
 or gpuscope's `mlq-jobs.slice/casmi-gpu-<job>-*.scope`):
-- holds memory.current at AT_CAP of its memory.max (its declaration, which mlqd never lowers; the elastic
-  memory.high mlqd lowers is the queue's shortage, not the job's own limit, and never counts here),
+- holds memory.current at AT_CAP of its memory.max or more (its declaration, which mlqd never lowers; reclaim holds
+  a job at its cap just under the memory.high mlqd sets at 0.95 of it. A job held far lower, at the elastic
+  memory.high mlqd lowers for the queue's shortage, is not at its own limit and never counts here),
 - with anon (memory.stat anon + shmem) at least ANON_SHARE of memory.max: a job streaming a memory-mapped store at
   its cap is churning page cache, which mlqd already reads as its own churn, not a stall,
 - and memory.pressure `full` avg10 at least FULL_PCT.
@@ -20,7 +22,30 @@ or gpuscope's `mlq-jobs.slice/casmi-gpu-<job>-*.scope`):
 Only jobs whose mlq context is this repository are touched (`jobs.context.repository`, read from mlqd's database,
 read-only). The action is `mlq cancel <job>` (SIGTERM, the job's normal cancellation) and a line in the journal and in
 ~/.local/state/casmi/capwatch.jsonl with the job, its cap, its anon and the pressure, and the cap to declare next
-(NEXT_CAP x the cap; better, the job made leaner). Stdlib only.
+(NEXT_CAP x the cap; better, the job made leaner).
+
+The host rule. A job's cap contains its memory, not the I/O it does at that cap: with swap off, a job held at its
+memory.high can only evict its page cache and mapped files and read them straight back. On 2026-11-23 23741 (9G
+declared; memory peak 9.18G, 4142 reclaims at its high, never over its max) and 23793 (4G; 16055 reclaims) did that
+together, and the host sat at io some 69% and memory full 28% with 28 GiB in swap. (The 18.8 GiB summed over 23741's
+seven processes counted their shared maps once per process; its cgroup held it under 9.18G.) Its stall is the job's
+own, so mlqd's jobs gate leaves a job at its own limit out, and nothing stopped it. 23808 refaulted 1.7 GB/s at its
+6G cap the same afternoon. So while the host's pressure (/proc/pressure: io `full` avg10 at least HOST_IO_FULL, or
+memory `some` avg10 at least HOST_MEM_SOME) holds for HOST_SUSTAIN_S, the casmi job driving it most is acted on.
+The drive is a job's refault reads (memory.stat workingset_refault_*, pages read back after eviction), counted only
+when it reclaimed at its own limit in the window (memory.events high or max grew: else the host's reclaim took them,
+and it is a victim), plus its growth, in bytes per second over WINDOW_S. It is ranked over every project's mlq jobs,
+and only a casmi job at the top is acted on. The scopes have no io controller, so no io.stat to read. The top
+driver, if it drives at least DRIVE_MIN:
+- at its own cap (AT_CAP), it is cancelled: it cannot do better there. Then nothing else is acted on for COOLDOWN_S,
+  while PSI shows the effect;
+- below it, a GPU job (one declaring VRAM) is never frozen: a process stopped mid-step holds the card and breaks
+  NCCL and CUDA-graph timing. It is cancelled if it still drives the most after GPU_GRACE_S;
+- below it, a CPU job is frozen (cgroup.freeze) for FREEZE_S and then thawed, and not frozen again for FREEZE_S. That
+  throttles it to half speed or less while the host stays pressured, and it is thawed as soon as the pressure
+  falls. A job growing within its declaration is mlqd's to admit, so it is slowed, not cancelled. Frozen units are
+  kept in FROZEN and thawed at exit and at the next start.
+Stdlib only.
 """
 import argparse
 import contextlib
@@ -30,7 +55,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+import signal
 import time
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,10 +71,21 @@ _TREE = str(Path(__file__).resolve().parents[2])
 REPO = _TREE.split("/.worktrees/")[0]  # mlq names the main checkout as a worktree's or a snapshot's repository
 POLL_S = 5.0
 SUSTAIN_S = 60.0  # PSI avg10 is a 10 s average: six readings in a row above FULL_PCT is no transient
-AT_CAP = 0.95
+AT_CAP = 0.90  # of memory.max: mlqd's own memory.high sits at 0.95 of it, and reclaim holds current just under that
 ANON_SHARE = 0.80
 FULL_PCT = 50.0
 NEXT_CAP = 1.5
+HOST_PSI = Path("/proc/pressure")
+HOST_IO_FULL = 20.0  # mlqd gates starts on the desktop's io full at 20 (config.toml); the host idles at 3-4
+HOST_MEM_SOME = 50.0  # the host idles at 17-29 (the redact project's swapped desktop); 23741's thrash drove it past 60
+HOST_SUSTAIN_S = 30.0
+WINDOW_S = 30.0
+DRIVE_MIN = 128 * 2 ** 20  # bytes/s of refault reads and growth
+FREEZE_S = 30.0  # well inside mlq's 15 min stall timeout
+COOLDOWN_S = 120.0
+GPU_GRACE_S = 120.0
+FROZEN = Path.home() / ".local/state/casmi/capwatch-frozen.json"
+PAGE = os.sysconf("SC_PAGE_SIZE")
 
 
 @dataclass
@@ -57,10 +96,38 @@ class Reading:
     max: int
     anon: int
     full: float
+    refault: int = 0  # pages read back after this scope evicted them (workingset_refault_anon + _file), cumulative
+    reclaims: int = 0  # memory.events high + max, cumulative: reclaim at the scope's own limit
+    path: Path | None = None
+
+    def at_cap(self) -> bool:
+        return self.max > 0 and self.current >= AT_CAP * self.max
 
     def thrashing(self) -> bool:
-        return (self.max > 0 and self.current >= AT_CAP * self.max and self.anon >= ANON_SHARE * self.max
-                and self.full >= FULL_PCT)
+        return self.at_cap() and self.anon >= ANON_SHARE * self.max and self.full >= FULL_PCT
+
+
+def avg10(text: str, kind: str) -> float:
+    """A PSI file's `kind` ("some" or "full") avg10."""
+    line = next(line for line in text.splitlines() if line.startswith(kind))
+    return float(re.search(r"avg10=([\d.]+)", line)[1])
+
+
+@dataclass
+class Host:
+    io_full: float
+    mem_some: float
+
+    def pressured(self) -> bool:
+        return self.io_full >= HOST_IO_FULL or self.mem_some >= HOST_MEM_SOME
+
+
+def read_host(root: Path = HOST_PSI) -> Host | None:
+    try:
+        return Host(io_full=avg10((root / "io").read_text(), "full"),
+                    mem_some=avg10((root / "memory").read_text(), "some"))
+    except (OSError, ValueError, StopIteration, TypeError):
+        return None
 
 
 def read_scope(path: Path) -> Reading | None:
@@ -72,10 +139,12 @@ def read_scope(path: Path) -> Reading | None:
         if cap == "max":
             return None
         stat = dict(line.split() for line in (path / "memory.stat").read_text().splitlines())
-        full = next(line for line in (path / "memory.pressure").read_text().splitlines() if line.startswith("full"))
+        events = dict(line.split() for line in (path / "memory.events").read_text().splitlines())
         return Reading(job=int(m[1]), unit=path.name, current=int((path / "memory.current").read_text()),
                        max=int(cap), anon=int(stat.get("anon", 0)) + int(stat.get("shmem", 0)),
-                       full=float(re.search(r"avg10=([\d.]+)", full)[1]))
+                       full=avg10((path / "memory.pressure").read_text(), "full"),
+                       refault=int(stat.get("workingset_refault_anon", 0)) + int(stat.get("workingset_refault_file", 0)),
+                       reclaims=sum(int(events.get(k, 0)) for k in ("high", "max")), path=path)
     except (OSError, ValueError, StopIteration, TypeError):
         return None  # the scope went away mid-read
 
@@ -89,19 +158,31 @@ def readings(root: Path = USER_CGROUP) -> list[Reading]:
     return out
 
 
-def ours(job: int, db: Path = DB, repo: str = REPO) -> bool:
-    """Whether mlq's record of `job` names this repository as its context (never another project's job)."""
+def ours(job: int, db: Path = DB, repo: str = REPO) -> bool | None:
+    """Whether mlq's record of `job` names this repository as its context (never another project's job); None when
+    the database could not be read, to ask again on the next pass."""
     try:
         with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as c:
             row = c.execute("select context from jobs where id = ?", (job,)).fetchone()
     except sqlite3.Error:
-        return False
+        return None
     if row is None:
         return False
     try:
-        return (json.loads(row[0] or "{}").get("repository") or "") == repo
+        context = json.loads(row[0] or "null")  # older jobs hold the JSON text 'null'
     except json.JSONDecodeError:
         return False
+    return isinstance(context, dict) and context.get("repository") == repo
+
+
+def declares_vram(job: int, db: Path = DB) -> bool:
+    """Whether mlq's record of `job` declares VRAM (a GPU job); True when unreadable, so it is never frozen."""
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as c:
+            row = c.execute("select coalesce(vram_bytes, 0) from jobs where id = ?", (job,)).fetchone()
+    except sqlite3.Error:
+        return True
+    return row is None or row[0] > 0
 
 
 class Watch:
@@ -125,34 +206,211 @@ class Watch:
         return out
 
 
-def act(r: Reading, cancel: bool) -> None:
-    gib = 2 ** 30
-    rec = {"t": round(time.time()), "job": r.job, "unit": r.unit, "cap_gib": round(r.max / gib, 2),
-           "anon_gib": round(r.anon / gib, 2), "full_avg10": r.full, "next_cap_gib": round(NEXT_CAP * r.max / gib, 1),
-           "action": "cancel" if cancel else "report"}
-    if cancel:
-        p = subprocess.run(["mlq", "cancel", str(r.job)], capture_output=True, text=True)
-        rec["cancel_exit"] = p.returncode
+def log(rec: dict) -> None:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
-        f.write(json.dumps(rec) + "\n")
-    print(f"capwatch: job {r.job} thrashed at its {rec['cap_gib']} GiB cap for {SUSTAIN_S:.0f} s (anon "
-          f"{rec['anon_gib']} GiB, memory full {r.full:.0f}%), holding every mlq start; "
-          f"{'cancelled' if cancel else 'would cancel'}. Make it leaner, or declare about {rec['next_cap_gib']} GiB.",
-          flush=True)
+        f.write(json.dumps({"t": round(time.time()), **rec}) + "\n")
+
+
+def act(r: Reading, cancel: bool, why: str | None = None, **extra) -> bool:
+    """Cancel (or, without `cancel`, report) the job; whether that is done with, i.e. not to be tried again. `why` is
+    the host rule's reason; without it the job thrashed at its cap."""
+    gib = 2 ** 30
+    rec = {"job": r.job, "unit": r.unit, "rule": "host" if why else "cap", "cap_gib": round(r.max / gib, 2),
+           "anon_gib": round(r.anon / gib, 2), "full_avg10": r.full, "next_cap_gib": round(NEXT_CAP * r.max / gib, 1),
+           **extra, "action": "cancel" if cancel else "report"}
+    ok = True
+    if cancel:
+        try:
+            p = subprocess.run(["mlq", "cancel", str(r.job)], capture_output=True, text=True, timeout=60)
+            rec["cancel_exit"], ok = p.returncode, p.returncode == 0
+            if not ok:
+                rec["cancel_error"] = (p.stderr or p.stdout).strip()[-300:]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rec["cancel_error"], ok = repr(e), False
+    log(rec)
+    what = (why or f"thrashed at its {rec['cap_gib']} GiB cap for {SUSTAIN_S:.0f} s (anon {rec['anon_gib']} GiB, "
+                   f"memory full {r.full:.0f}%), holding every mlq start")
+    print(f"capwatch: job {r.job} {what}; "
+          f"{('cancelled' if ok else 'cancel failed, will retry') if cancel else 'would cancel'}. Make it leaner, or "
+          f"declare about {rec['next_cap_gib']} GiB.", flush=True)
+    return ok
+
+
+def drive(history: deque) -> float | None:
+    """Bytes per second a scope reads back or grows by over its `history` of (t, refault pages, memory.current,
+    reclaims), or None before it spans half of WINDOW_S. Its refaults count only when it reclaimed at its own limit
+    in the window: a job whose pages the host's reclaim took (another project's pressure) is its victim, not its
+    driver."""
+    (t0, f0, c0, e0), (t1, f1, c1, e1) = history[0], history[-1]
+    if t1 - t0 < WINDOW_S / 2:
+        return None
+    return ((f1 - f0) * PAGE * (e1 > e0) + max(c1 - c0, 0)) / (t1 - t0)
+
+
+def freeze(path: Path, on: bool) -> bool:
+    try:
+        (path / "cgroup.freeze").write_text("1" if on else "0")
+        return True
+    except OSError:
+        return False  # the scope went away
+
+
+class Guard:
+    """The host rule over time (see the module doc). `step` returns what to do: ("cancel" | "freeze", Reading, drive)
+    or ("thaw", unit, path); the caller does it and reports back through `frozen_now`, `thawed_now` and `cancelled`."""
+
+    def __init__(self) -> None:
+        self.history: dict[str, deque] = {}
+        self.since: float | None = None
+        self.quiet_until = 0.0
+        self.frozen: dict[str, tuple[float, Path]] = {}
+        self.thawed: dict[str, float] = {}
+        self.done: set[str] = set()
+        self.gpu_top: tuple[str, float] | None = None  # the GPU job leading the drive, and since when
+
+    def step(self, now: float, host: Host | None, rs: list[Reading], mine: Callable[[int], bool | None],
+             gpu: Callable[[int], bool] = lambda job: False) -> list:
+        live = {r.unit: r for r in rs}
+        for r in rs:
+            h = self.history.setdefault(r.unit, deque())
+            h.append((now, r.refault, r.current, r.reclaims))
+            while now - h[0][0] > WINDOW_S:
+                h.popleft()
+        self.history = {u: h for u, h in self.history.items() if u in live}
+        self.thawed = {u: t for u, t in self.thawed.items() if u in live}
+        self.done &= live.keys()
+        pressured = host is not None and host.pressured()
+        out = [("thaw", u, p) for u, (t, p) in self.frozen.items()
+               if u not in live or not pressured or now - t >= FREEZE_S]
+        self.since = (now if self.since is None else self.since) if pressured else None
+        if (not pressured or now - self.since < HOST_SUSTAIN_S or now < self.quiet_until
+                or len(self.frozen) > len([o for o in out if o[0] == "thaw"])):
+            if not pressured:
+                self.gpu_top = None
+            return out
+        cands = []
+        for r in rs:  # every project's mlq jobs: only a casmi job that drives the most is acted on
+            rate = drive(self.history[r.unit])
+            if (rate is not None and rate >= DRIVE_MIN and r.unit not in self.frozen and r.unit not in self.done
+                    and now - self.thawed.get(r.unit, -FREEZE_S) >= FREEZE_S):
+                cands.append((rate, r))
+        rate, top = max(cands, key=lambda c: c[0]) if cands else (0.0, None)
+        if top is None or not mine(top.job):
+            self.gpu_top = None
+            return out
+        if top.at_cap():
+            out.append(("cancel", top, rate))
+        elif not gpu(top.job):
+            out.append(("freeze", top, rate))
+        else:  # never frozen mid-step (the card's other users, CUDA timing): cancelled once it has led for GPU_GRACE_S
+            if self.gpu_top is None or self.gpu_top[0] != top.unit:
+                self.gpu_top = (top.unit, now)
+            if now - self.gpu_top[1] >= GPU_GRACE_S:
+                out.append(("cancel", top, rate))
+        if top.unit != (self.gpu_top or ("",))[0]:
+            self.gpu_top = None
+        return out
+
+    def frozen_now(self, now: float, r: Reading) -> None:
+        self.frozen[r.unit] = (now, r.path)
+
+    def thawed_now(self, now: float, unit: str) -> None:
+        self.frozen.pop(unit, None)
+        self.thawed[unit] = now
+
+    def cancelled(self, now: float, unit: str) -> None:
+        self.done.add(unit)
+        self.quiet_until = now + COOLDOWN_S
+
+
+def remember(frozen: dict[str, tuple[float, Path]]) -> None:
+    FROZEN.parent.mkdir(parents=True, exist_ok=True)
+    FROZEN.write_text(json.dumps({u: str(p) for u, (_, p) in frozen.items()}))
+
+
+def thaw_left(path: Path | None = None) -> list[str]:
+    """Thaw the scopes a previous capwatch froze and could not thaw (killed); mlqd never freezes one."""
+    path = path or FROZEN
+    try:
+        left = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    thawed = [u for u, p in left.items() if freeze(Path(p), False)]
+    path.unlink(missing_ok=True)
+    return thawed
+
+
+def host_pass(guard: Guard, now: float, host: Host | None, rs: list[Reading], mine, cancel: bool,
+              gpu=lambda job: False) -> None:
+    for what, x, y in guard.step(now, host, rs, mine, gpu):
+        if what == "thaw":
+            freeze(y, False)
+            guard.thawed_now(now, x)
+            log({"job": int(SCOPE.match(x)[1]), "unit": x, "rule": "host", "action": "thaw"})
+            continue
+        psi = {"host_io_full": host.io_full, "host_mem_some": host.mem_some, "drive_mib_s": round(y / 2 ** 20)}
+        why = (f"drove the host's pressure (io full {host.io_full:.0f}%, memory some {host.mem_some:.0f}%) for "
+               f"{HOST_SUSTAIN_S:.0f} s, reading back {y / 2 ** 20:.0f} MiB/s at its {x.max / 2 ** 30:.2f} GiB cap")
+        if what == "cancel":
+            if act(x, cancel, why, **psi):
+                guard.cancelled(now, x.unit)
+        elif cancel and x.path is not None:
+            guard.frozen_now(now, x)
+            remember(guard.frozen)  # before the freeze: a capwatch killed after it still thaws it at its next start
+            if not freeze(x.path, True):
+                guard.thawed_now(now, x.unit)
+                continue
+            log({"job": x.job, "unit": x.unit, "rule": "host", "action": "freeze", "seconds": FREEZE_S, **psi})
+            print(f"capwatch: job {x.job} froze for {FREEZE_S:.0f} s: it drove the host's pressure (io full "
+                  f"{host.io_full:.0f}%, memory some {host.mem_some:.0f}%) at {y / 2 ** 20:.0f} MiB/s", flush=True)
+        elif not cancel:
+            log({"job": x.job, "unit": x.unit, "rule": "host", "action": "report-freeze", **psi})
+            guard.cancelled(now, x.unit)  # report once
+    if cancel:
+        remember(guard.frozen)
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--act", action="store_true", help="cancel the job (default: only report)")
+    p.add_argument("--act", action="store_true", help="cancel and freeze (default: only report)")
     a = p.parse_args()
-    watch = Watch()
-    while True:
-        for r in watch.due(time.monotonic(), readings()):
-            watch.done.add(r.unit)
-            if ours(r.job):
-                act(r, a.act)
-        time.sleep(POLL_S)
+    if a.act and (left := thaw_left()):
+        print(f"capwatch: thawed {', '.join(left)}, left frozen by a previous capwatch", flush=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # systemd's stop: through `finally`, thawing
+    watch, guard, known, gpus = Watch(), Guard(), {}, {}
+
+    def mine(job: int) -> bool | None:
+        if job not in known and (got := ours(job)) is not None:
+            known[job] = got  # a job's context never changes
+        return known.get(job)
+
+    def gpu(job: int) -> bool:
+        if job not in gpus:
+            gpus[job] = declares_vram(job)
+        return gpus[job]
+
+    try:
+        while True:
+            now, rs = time.monotonic(), readings()
+            for r in watch.due(now, rs):
+                if r.unit in guard.done:  # the host rule cancelled it already
+                    continue
+                m = mine(r.job)
+                if m is False or (m and act(r, a.act)):
+                    watch.done.add(r.unit)
+                    if m:
+                        guard.cancelled(now, r.unit)  # the host rule waits for PSI to show the effect
+                    else:
+                        guard.done.add(r.unit)
+            host_pass(guard, now, read_host(), rs, mine, a.act, gpu)
+            time.sleep(POLL_S)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second stop must not cut the thaw short
+        for _, path in guard.frozen.values():
+            freeze(path, False)
+        if a.act:
+            FROZEN.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

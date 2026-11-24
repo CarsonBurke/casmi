@@ -349,21 +349,6 @@ def _columns(recs: list[MolRecord], hydrogens: list[np.ndarray] | None = None, g
     return values, lengths
 
 
-def _stored_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """`_record_columns` of these SMILES as a store of `STORED_GROUPS` holds them: the graph columns, the exact
-    hydrogens (`fragments.mol_graph`'s, which `process_smiles` fragments by) and every group's row lengths."""
-    recs = [process_smiles(s) for s in smiles]
-    return _columns(recs, [_hydrogens(s, r) for s, r in zip(smiles, recs, strict=True)], STORED_GROUPS)
-
-
-def _hydrogens(smiles: str, rec: MolRecord) -> np.ndarray:
-    """The exact hydrogen count of each of `rec`'s atoms (`process_smiles(smiles)`'s record): those its fragments'
-    formulas count (`fragments.mol_graph`); none for an unusable molecule, which holds no atoms."""
-    if rec.status == 2:
-        return np.zeros(0, np.int8)
-    return mol_graph(Chem.MolFromSmiles(smiles)).hydrogens
-
-
 def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """A chunk's records as columns (entries concatenated in order) and each group's row lengths."""
     recs = [process_smiles(s) for s in smiles]
@@ -403,6 +388,15 @@ SAME_RECORDS = {
     # ae6f155d (records computed on read from the stored graph columns, `STORED_GROUPS`, `computed_record`): every
     # row's computed record equal to its stored one, every column (scripts/maint/compact_molstore.py verify)
     "ae6f155d4a53": "b370d7adc364",
+    # (fastfeat) `_stored_columns` and `_hydrogens` gone: every record is made by `casmi.structure.featurise` from
+    # drawn graphs (`record_from_graph`, now in the digest with `clipped` and the drawn featuriser's): equal to the
+    # store's full records on 811 sampled real structures (807 from the drawn store's rows), the compact columns to
+    # the full records' on 3,723, 0 wrong (data/tmp/gen_20261122/fastfeat/gate, job 23911)
+    "eabf3207076a": "b370d7adc364",
+    # (fastfeat) the drawn graphs a parse gives read from RDKit's pickles (`casmi.structure.pickled`), the drawn
+    # digest with them: equal to the store's full records on 6,649 sampled real structures (6,644 from the drawn
+    # store's rows), 0 wrong (data/tmp/gen_20261122/fastfeat/gate, job 24089)
+    "8bfe9e55ecc3": "b370d7adc364",
 }
 
 
@@ -418,9 +412,13 @@ def _featuriser_digest() -> str:
     featurising code (all of `casmi.fragments`, this module's record functions), the element table and
     the record layout. Changing any of it names a new shared store, so a stale one is never read (the
     old one is left for deletion)."""
+    # the shared store's records are `record_from_graph` of its drawn graphs
+    from casmi.structure import graph
+
     sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
-               computed_record, _graph_of, _fragment_record, _stored_columns, _columns, _hydrogens]
+               computed_record, _graph_of, _fragment_record, _columns, record_from_graph, graph.clipped]
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in sources]
+    code.append(graph._featuriser_digest())
     tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, STORED_GROUPS, MAX_K, MAX_FRAGMENTS))
     return hashlib.sha1("\n".join([*code, tables]).encode()).hexdigest()[:12]
 
@@ -448,87 +446,29 @@ def mol_cache(cache: Path | None = None) -> CSRCache:
 
 
 class GraphRecordCache(CSRCache):
-    """A shared record store whose new records are made from drawn graphs (`casmi.structure.graph`) without RDKit
-    (`record_from_graph`): the graph store holds every database row already and parses only the structures it
-    lacks, once for every store that reads them. Records equal `process_smiles`'s (`tests/test_molstore.py`). A
-    graph store without its database rows (`database.json`; not built, or not shipped) is not used: records are
-    `process_smiles`'s then, and the graph store is left for its database rows to come first."""
+    """The shared record store, whose records are made by `casmi.structure.featurise` (`rows` is its `ensure`) from
+    drawn graphs without RDKit (`record_from_graph`): the drawn store's where it holds the structure, else one
+    parse's (which then fills the drawn store too, once it holds its database rows). Records equal
+    `process_smiles`'s (`tests/test_molstore.py`, `tests/test_featurise.py`)."""
 
     def __init__(self, root: Path, graphs: CSRCache):
         groups = stored_groups(root)
-        super().__init__(root, _record_columns if groups is GROUPS else _stored_columns, groups)
+        super().__init__(root, None, groups)
         self.computed = groups is STORED_GROUPS  # records computed when read (`STORED_GROUPS`)
-        self.graphs = graphs
+        self.graphs = self.drawn = graphs  # the drawn store (`drawn`, as every derived store names it)
 
-    def _append(self, *args, **kwargs) -> None:
-        """`CSRCache._append`, under the lock, refusing a store whose layout moved since this cache was opened (a
-        compaction, `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would
-        leave the new one's columns short."""
+    def _writable(self) -> None:
+        """Refuses, under the lock, a store whose layout moved since this cache was opened (a compaction,
+        `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would leave the new
+        one's columns short. Every append checks it (`CSRCache.rows`, `add`, `appending`)."""
         if stored_groups(self.root) is not (STORED_GROUPS if self.computed else GROUPS):
             raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
-        super()._append(*args, **kwargs)
 
-    def plan(self, smiles: list[str], chunk: int, workers: int, full: bool = False):
-        """`CSRCache.plan`: the records of `smiles`, as this store appends them, or every column of them (`full`,
-        `featurise`'s)."""
-        database = self.graphs.root / "database.json"
-        if not database.is_file():
-            return None, None
-        import polars as pl
+    def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
+        """Store row of every entry of `smiles`, appending the records it lacks."""
+        from casmi.structure import featurise
 
-        names = pl.Series("smiles", smiles, dtype=pl.String)
-        if database.is_symlink():
-            rows = (names.to_frame().join(self.graphs.found(names), on="smiles", how="left", maintain_order="left")
-                    ["row"].fill_null(-1).to_numpy())
-        else:
-            rows = self.graphs.rows(names, workers)
-        tasks = []
-        for i in range(0, len(rows), chunk):
-            part = rows[i : i + chunk]
-            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
-            tasks.append((str(self.graphs.root), part, missing, full or not self.computed))
-        return _graph_record_columns, tasks
-
-
-def featurise(smiles: list[str], workers: int = 4, chunk: int = 256):
-    """The records of `smiles`, in order, as chunks of `_record_columns` (columns, each group's row lengths), made
-    as the shared cache makes those it lacks (`GraphRecordCache.plan`: from the drawn graphs, RDKit only for a
-    structure the graph store lacks, which it then holds) on `workers` processes, without reading or writing the
-    record cache: records it lacks, in the shared store's own way. For `kpack.append_records`."""
-    from casmi.cache import _imap_tasks
-
-    compute, tasks = mol_cache().plan(smiles, chunk, workers, full=True)
-    if compute is None:
-        compute, tasks = _record_columns, [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
-    yield from _imap_tasks(compute, tasks, workers, "featurise")
-
-
-_GRAPHS: dict[str, dict[str, np.ndarray]] = {}  # per worker: the graph store's columns, by root
-
-
-def _graph_record_columns(task: tuple[str, np.ndarray, list[str], bool]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """`_record_columns` of the structures at these rows of a drawn-graph store (every column, `full`), or
-    `_stored_columns` of them."""
-    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
-    from casmi.structure.graph import HS, clipped
-
-    root, rows, missing, full = task
-    unseen = iter(missing)
-    cols = _GRAPHS.get(root)
-    if cols is None or len(cols["status"]) <= int(rows.max()):
-        cols = _GRAPHS[root] = CSRCache(Path(root), None, GRAPH_GROUPS).columns()
-    recs, hydrogens = [], []
-    for r in rows.tolist():
-        if r < 0:
-            smiles = next(unseen)
-            recs.append(process_smiles(smiles))
-            hydrogens.append(_hydrogens(smiles, recs[-1]))
-            continue
-        a = np.asarray(cols["atom"][cols["atom_off"][r]:cols["atom_off"][r + 1]])
-        b = slice(cols["bond_off"][r], cols["bond_off"][r + 1])
-        recs.append(record_from_graph(clipped(a), cols["bond"][b], cols["bond_feat"][b], a[:, HS]))
-        hydrogens.append(a[:, HS] if recs[-1].status != 2 else np.zeros(0, np.int8))
-    return _columns(recs) if full else _columns(recs, hydrogens, STORED_GROUPS)
+        return featurise.store_rows(self, "molstore", smiles, workers, chunk, commit_rows)
 
 
 class MolStore:

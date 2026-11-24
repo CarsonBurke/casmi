@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from casmi.batchbuf import layout, views
-from casmi.cuda_graph import StaticBatch
+from casmi.cuda_graph import _REGION_BUDGETS, StaticBatch
 
 
 @pytest.mark.parametrize('deferred', [False, True])
@@ -175,6 +175,33 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
         prewarm([(g[0], hosts[0])])
 
 
+@pytest.mark.gpu
+def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
+    """`step(None)` loads nothing: after capture, values written into `batch.views` in place on the current stream
+    (as score.py's `index_select(out=)` gathers) are what the replay reads, and `after_load` still sees each call."""
+    from casmi.cuda_graph import GraphedStep
+
+    device = torch.device('cuda')
+
+    class Step(GraphedStep):
+        def _body(self):
+            self.out = self.batch.views['x'].sum(1) * 2
+
+    step = Step(StaticBatch(FloatShape(64, 32), device), warmup=1)
+    seen = []
+    step.after_load = lambda buf: seen.append(buf.view(torch.float32)[:1].clone())
+    source = torch.randn(256, 32, device=device)
+    for call in range(4):  # eager, capture, then replays
+        rows = torch.randint(0, 256, (64,), device=device)
+        torch.cuda._sleep(5_000_000)  # the gather queued behind other work, as a pipeline's is
+        torch.index_select(source, 0, rows, out=step.batch.views['x'])
+        step(None)
+        torch.testing.assert_close(step.out, source[rows].sum(1) * 2, rtol=0, atol=0)
+        assert torch.equal(seen[-1], source[rows[:1], :1].reshape(1))
+        assert (step.graph is not None) == (call >= 1)
+    assert len(seen) == 4 and step.calls == 4
+
+
 def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
     """`use_expandable_segments` before CUDA starts sets it; a later call (a second model loaded in the process)
     passes when it is set, and fails only when CUDA started without it."""
@@ -229,15 +256,7 @@ def _graph_broken(x):
     return x + 1
 
 
-def test_compiled_forwards_run_to_their_declared_budget_then_fail_and_nothing_else_changes(monkeypatch):
-    """Dynamo counts specialisations per code object, across every instance of a class, every subclass inheriting
-    its forward (kaggle v7: rebuilt Scorers past a per-instance limit of 3) and every frame several forwards share (a
-    helper's graph-break resume). `compile_static`'s calls run under the sum of every declaration, so forwards that
-    keep to theirs run past Dynamo's default of 8, shared frames included, and one more specialisation fails loudly.
-    The budget is scoped to those calls: Dynamo's settings stay as they were, and a plain `torch.compile` in the
-    process still falls back to eager past its own limit."""
-    from casmi import cuda_graph
-
+def _toy_classes():
     class Toy(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -257,32 +276,222 @@ def test_compiled_forwards_run_to_their_declared_budget_then_fail_and_nothing_el
         def forward(self, x):
             return _graph_broken(x * 3) - 1
 
-    # Dynamo's accounting alone, on the host: the eager backend, and no device (Dynamo saves CUDA's RNG state around
-    # each frame it compiles when a device is visible, which would initialise CUDA in a test without the gpu mark).
+    return Toy, Sub, P, Q
+
+
+@pytest.fixture
+def host_dynamo(monkeypatch):
+    """Dynamo's accounting alone, on the host: the eager backend, and no device (Dynamo saves CUDA's RNG state around
+    each frame it compiles when a device is visible, which would initialise CUDA in a test without the gpu mark).
+    Dynamo's default limit, casmi's fail flag, a fresh cache and no declarations."""
+    from casmi import cuda_graph
+
     compile = torch.compile
     monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
-    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", True)  # casmi's, at import
     monkeypatch.setattr(cuda_graph, "_DECLARED", 0)
+    monkeypatch.setattr(cuda_graph, "_REGIONS", {})
     torch._dynamo.reset()
-    try:
-        lengths = iter(range(3, 1000))
-        # 2 variants each: 12 over one forward (five Toys and a Sub), 4 over P and Q's shared resume frame; 16 in all.
-        toys = [cuda_graph.compile_static(m) for m in (*(Toy() for _ in range(5)), Sub())]
-        p, q = cuda_graph.compile_static(P()), cuda_graph.compile_static(Q())
-        for compiled in (*toys, p, q):
-            for _ in range(2):
-                n = next(lengths)
-                assert compiled(torch.zeros(n)).shape == (n,)
-        assert torch._dynamo.config.recompile_limit == 8 and not torch._dynamo.config.fail_on_recompile_limit_hit
-        for _ in range(4):  # Toy's forward takes what the declarations leave (12 used of 16), then fails
-            toys[0](torch.zeros(next(lengths)))
-        with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
-            toys[0](torch.zeros(next(lengths)))
+    yield cuda_graph
+    torch._dynamo.reset()
 
-        plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: past 8 lengths, eager, no error
-        for n in range(1, 12):
-            assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
-    finally:
-        torch._dynamo.reset()
+
+@pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
+def test_each_compiled_region_runs_its_declared_shapes_then_fails_and_nothing_else_changes(host_dynamo):
+    """Each region counts its own specialisations (torch >= 2.11): instances of one class (kaggle v7: rebuilt Scorers
+    past Dynamo's per-code-object limit), a subclass inheriting the forward, and regions sharing a helper's
+    graph-break resume frame each run their declared shapes, together far past Dynamo's default of 8, and the first
+    shape past its own declaration fails at once, whatever the others left unused. An undeclared `torch.compile`
+    in the process fails past Dynamo's default of 8, as casmi sets at import."""
+    cuda_graph = host_dynamo
+    Toy, Sub, P, Q = _toy_classes()
+    lengths = iter(range(3, 1000))
+    toys = [cuda_graph.compile_static(m, variants=3) for m in (*(Toy() for _ in range(5)), Sub())]
+    p, q = cuda_graph.compile_static(P(), variants=3), cuda_graph.compile_static(Q(), variants=3)
+    for region in (*toys, p, q):  # 24 shapes over one forward and one shared resume frame
+        for _ in range(3):
+            n = next(lengths)
+            assert region(torch.zeros(n)).shape == (n,)
+    assert torch._dynamo.config.recompile_limit == 8
+    for region in (toys[0], toys[5], p):
+        with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+            region(torch.zeros(next(lengths)))
+    fn = cuda_graph.compiled(lambda x: x * 2, variants=2, fullgraph=True)  # fullgraph raises past its own limit
+    fn(torch.zeros(1)), fn(torch.zeros(2))
+    with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+        fn(torch.zeros(3))
+
+    plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: Dynamo's 8, then an error
+    for n in range(1, 9):
+        assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
+    with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+        plain(torch.zeros(9))
+
+
+def test_without_region_budgets_compiled_regions_share_the_summed_declaration(host_dynamo, monkeypatch):
+    """torch 2.10 (Kaggle's image) has no per-region budget: every `compiled` call runs under the sum of all
+    declarations (`_Budgeted`), so regions that keep to theirs run past Dynamo's default of 8, shared frames included,
+    and a shape no declaration covers fails at the latest once the sum is spent. The sum is scoped to those calls:
+    an undeclared compile keeps Dynamo's default of 8."""
+    cuda_graph = host_dynamo
+    monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
+    Toy, Sub, P, Q = _toy_classes()
+    lengths = iter(range(3, 1000))
+    # 2 variants each: 12 over one forward (five Toys and a Sub), 4 over P and Q's shared resume frame; 16 in all.
+    toys = [cuda_graph.compile_static(m) for m in (*(Toy() for _ in range(5)), Sub())]
+    p, q = cuda_graph.compile_static(P()), cuda_graph.compile_static(Q())
+    for region in (*toys, p, q):
+        for _ in range(2):
+            n = next(lengths)
+            assert region(torch.zeros(n)).shape == (n,)
+    assert torch._dynamo.config.recompile_limit == 8
+    for _ in range(4):  # Toy's forward takes what the declarations leave (12 used of 16), then fails
+        toys[0](torch.zeros(next(lengths)))
+    with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+        toys[0](torch.zeros(next(lengths)))
+
+    plain = torch.compile(lambda x: x - 1, dynamic=False)  # undeclared: Dynamo's 8, then an error
+    for n in range(1, 9):
+        assert torch.equal(plain(torch.zeros(n)), -torch.ones(n))
+    with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+        plain(torch.zeros(9))
+
+
+@pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
+def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(host_dynamo):
+    """A site that compiles a new instance per call (`forward_scores`, `fast_decode`'s workspaces) takes over the
+    region its dead predecessor left: its shapes hit the entries there, as instances of a plain `torch.compile`
+    share one cache, so its rebuilds compile once (a region per rebuild would retrace each time, and fail at Dynamo's
+    256th compile of one code object). Instances alive together keep regions, and budgets, of their own."""
+    import gc
+
+    from torch._dynamo import eval_frame
+    from torch._dynamo.utils import counters
+
+    cuda_graph = host_dynamo
+    Toy, *_ = _toy_classes()
+
+    def double(x):
+        return x * 2
+
+    counters.clear()
+    for _ in range(10):
+        fn = cuda_graph.compiled(double, variants=2, fullgraph=True)
+        assert torch.equal(fn(torch.ones(3)), torch.full((3,), 2.0))
+        toy = cuda_graph.compile_static(Toy())
+        toy(torch.zeros(4))
+        del fn, toy
+        gc.collect()
+    assert counters["stats"]["unique_graphs"] == 2
+    assert eval_frame._get_total_cache_entry_count(double.__code__) == 1
+    assert eval_frame._get_total_cache_entry_count(Toy.forward.__code__) == 1
+
+    a, b = cuda_graph.compile_static(Toy(), variants=2), cuda_graph.compile_static(Toy(), variants=2)
+    for region, lengths in ((a, (5, 6)), (b, (7, 8))):  # together 4 shapes; each its own 2
+        for n in lengths:
+            region(torch.zeros(n))
+    for region in (a, b):
+        with pytest.raises(torch._dynamo.exc.FailOnRecompileLimitHit):
+            region(torch.zeros(9))
+
+
+def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_caller(host_dynamo, monkeypatch):
+    """torch 2.10: a `compiled` region called while Dynamo traces another (`fragset._flex` inside a compiled model)
+    is its source in the caller's graph, as the plain `torch.compile` it replaces is, not a graph break (an error
+    under the caller's fullgraph)."""
+    cuda_graph = host_dynamo
+    monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
+    inner = cuda_graph.compiled(lambda x: x.sin(), variants=2, fullgraph=True)
+    outer = torch.compile(lambda x: inner(x) * 2, fullgraph=True)
+    x = torch.linspace(0, 1, 5)
+    assert torch.allclose(outer(x), x.sin() * 2)
+    assert torch.allclose(inner(x), x.sin())  # and called eagerly, its own compiled region
+
+
+def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dynamo, monkeypatch):
+    """CASMI_RECOMPILE_FAIL=0 (`FAIL_PAST_LIMIT` off) degrades every region past its limit to eager, fullgraph ones
+    included, which Dynamo would fail whatever the flag."""
+    cuda_graph = host_dynamo
+    monkeypatch.setattr(cuda_graph, "FAIL_PAST_LIMIT", False)
+    monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
+    fn = cuda_graph.compiled(lambda x: x + 1, variants=2, fullgraph=True)
+    for n in range(1, 6):
+        assert torch.equal(fn(torch.zeros(n)), torch.ones(n))
+
+
+# Raw `torch.compile` calls left in src/casmi, each with why it is not `cuda_graph.compiled`: ahead-of-time compiles
+# (`.aot_compile`: one fixed signature, no recompile path).
+RAW_COMPILES = {
+    "f0_runtime.py": 1,
+    "one/fread_fixed.py": 1,
+    "one/fread_runtime.py": 2,
+}
+
+
+def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
+    """Every `torch.compile` in src/casmi is `cuda_graph.compiled` (or `compile_static` over it), so every compiled
+    region declares its variants and fails past them rather than running eager; the few exceptions are listed.
+    (`nn.Module.compile` is not looked for: a method call is not told from `re.compile` by syntax.)"""
+    import ast
+    from pathlib import Path
+
+    import casmi
+
+    root = Path(casmi.__file__).parent
+    found = {}
+    for path in root.rglob("*.py"):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text()
+        if rel == "cuda_graph.py" or "compile" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            # torch.compile and torch._dynamo.optimize, called or as a bare decorator, and either imported by name
+            if isinstance(node, ast.Attribute) and (
+                    (node.attr == "compile" and isinstance(node.value, ast.Name) and node.value.id == "torch")
+                    or (node.attr == "optimize" and isinstance(node.value, ast.Attribute)
+                        and node.value.attr == "_dynamo")):
+                found[rel] = found.get(rel, 0) + 1
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("torch"):
+                assert not {a.name for a in node.names} & {"compile", "optimize"}, (rel, node.lineno)
+    assert found == RAW_COMPILES
+
+
+def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
+    """casmi fails past a region's recompile limit by default (set at import); CASMI_RECOMPILE_FAIL=0, set before
+    casmi starts (a served kernel that must degrade, not fail), leaves Dynamo's eager fall back in place."""
+    from casmi import cuda_graph
+
+    assert cuda_graph.fail_past_limit({}) and cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "1"})
+    assert not cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "0"})
+    assert torch._dynamo.config.fail_on_recompile_limit_hit == cuda_graph.FAIL_PAST_LIMIT
+
+
+def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypatch):
+    """`pin_libdevice` (at import) fixes Triton's bundled libdevice before anything compiles, so the fused EMA's
+    `emulate_precision_casts` cannot switch later compiles to the toolkit's (FX cache keys record it); an explicit
+    TRITON_LIBDEVICE_PATH stays, and a CPU-only build sets nothing."""
+    from pathlib import Path
+
+    from casmi import cuda_graph
+
+    kept = {"TRITON_LIBDEVICE_PATH": "/given/libdevice.10.bc"}
+    cuda_graph.pin_libdevice(kept)
+    assert kept == {"TRITON_LIBDEVICE_PATH": "/given/libdevice.10.bc"}
+    monkeypatch.setattr(torch.version, "cuda", None)
+    cpu = {}
+    cuda_graph.pin_libdevice(cpu)
+    assert cpu == {}
+    monkeypatch.undo()
+    if torch.version.cuda is None:
+        return
+    env = {}
+    cuda_graph.pin_libdevice(env)
+    import triton
+
+    want = Path(triton.__file__).parent / "backends" / "nvidia" / "lib" / "libdevice.10.bc"
+    assert env == {"TRITON_LIBDEVICE_PATH": str(want)} and want.is_file()
+    import os
+
+    assert os.environ.get("TRITON_LIBDEVICE_PATH")  # this process's, pinned at import

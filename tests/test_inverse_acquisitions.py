@@ -219,14 +219,14 @@ def test_captured_spectrum_tail_padding_preserves_real_states():
     model = InverseModel(cfg).cuda().eval()
     store = Spectra()
     ids = np.array([0, 1, 2])
-    _, _, encoder = joint_functions(model, torch.bfloat16, False, True)
+    encoder = joint_functions(model, torch.bfloat16, False, True).spectrum
     expected = encode_query_spectra(model, store, ids, 8, 'cuda', chunk=2)
     observed = encode_query_spectra(model, store, ids, 8, 'cuda', chunk=2, encoder=encoder)
     for x, y in zip(expected[:3], observed[:3], strict=True):
         torch.testing.assert_close(x, y, atol=0.02, rtol=0.02)
     for x, y in zip(expected[3], observed[3], strict=True):
         np.testing.assert_array_equal(x, y)
-    assert joint_functions(model, torch.bfloat16, False, True)[2] is encoder
+    assert joint_functions(model, torch.bfloat16, False, True).spectrum == encoder  # the same graphs, reused
     _CUDA_CHECKS.add('spectrum-tail')
 
 

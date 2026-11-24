@@ -56,7 +56,7 @@ from casmi.forward.data import (
     peak_features,
     shortest_paths,
 )
-from casmi.molstore import COMPUTED, GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
+from casmi.molstore import COLUMNS, COMPUTED, GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
 from casmi.spectra import MAX_CE_VALUES
 
 CODE_GROUP = "code_off"
@@ -375,6 +375,48 @@ def gather_into(store: MolStore, rows: np.ndarray, out: dict[str, np.ndarray], o
     if len(rows):
         _pack_into(out, lay, len(rows), threads, sort_formulas=sort_formulas)
 
+
+class GatheredStore:
+    """A table's molecule records read straight from the molecule cache, never copied to disk: packed row i is row
+    `rows[i]` of `store`, laid out as `pack_store` would pack the same refs (each group's offsets from 0, `layout_of`,
+    read from the store's offsets alone) and gathered a batch at a time into the batch's own buffer (`gather`:
+    `gather_into`, byte for byte `pack_store`'s), in whichever process collates the batch. What the collators,
+    `Costs` and `ktrain.CostTables` read of a `PackedStore` (offsets, status, `read_ahead`), without its columns."""
+
+    def __init__(self, store: MolStore, rows: np.ndarray, *, sort_formulas: bool = True):
+        _refuse_compact_source(store)
+        self.store, self.rows, self.sort_formulas = store, np.asarray(rows, np.int64), sort_formulas
+        lay = _Layout.over([store], np.zeros(len(self.rows), np.int64), self.rows)
+        for g, off in lay.offs.items():
+            setattr(self, g, off)
+        self.status = lay.status
+        if store.computed and len(self.rows):
+            # A computed store checks its canary and loads its compiled pass on the first record it computes: done
+            # here, once, the forked collators (BatchRing workers) inherit the verdict and the loaded pass.
+            next(store.records(self.rows[[int(self.rows.argmax())]]))
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def gather(self, mols: np.ndarray, out: dict[str, np.ndarray]) -> None:
+        """Molecules `mols`' records (packed rows, in this order) into `out` (`gather_into`'s: every packed column)."""
+        gather_into(self.store, self.rows[np.asarray(mols, np.int64)], out, sort_formulas=self.sort_formulas)
+
+    def read_ahead(self, mols: np.ndarray) -> None:
+        self.store.read_ahead(self.rows[np.asarray(mols, np.int64)])
+
+
+def gather_views(views: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """A batch's record fields (`RaggedShape.fields`' names of every packed column) as `gather_into`'s `out`: each
+    viewed in its column's dtype and row shape (the batch's own dtype may be another of the same width, as the
+    masks' int64 for the column's uint64)."""
+    out = {}
+    for name in GROUP_OF:
+        dtype, shape = (np.dtype(np.uint8), ()) if name == "code" else (np.dtype(COLUMNS[name][0]), COLUMNS[name][1])
+        out[name] = views[name].reshape(-1).view(dtype).reshape(-1, *shape)
+    return out
+
+
 def _finish_block(part: dict[str, np.ndarray], lay: _Layout, c0: int, c1: int,
                   sort_formulas: bool = True) -> dict[str, np.ndarray]:
     """Records c0:c1's packed columns that are not copies of the source's (`TRANSFORMED`), from `part`, their
@@ -465,7 +507,7 @@ def _pwrite(fd: int, buf: np.ndarray, offset: int) -> None:
 @dataclass
 class Records:
     """Records held in memory as a `MolStore` holds them: every column's entries back to back, each group's row
-    offsets, and status. `append_records`' source; `molstore.featurise` yields the chunks it is made of."""
+    offsets, and status. `append_records`' source; `casmi.structure.featurise.records` yields the chunks it is made of."""
 
     values: dict[str, np.ndarray]
     offsets: dict[str, np.ndarray]
@@ -653,7 +695,7 @@ APPEND_BATCH = 1 << 28  # record bytes `append_records` holds before committing 
 def append_records(out: Path, chunks: Iterable[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]],
                    batch: int = APPEND_BATCH, threads: int = 4, block: int = GATHER_BLOCK, log=None) -> np.ndarray:
     """Appends records made in memory to the packed store at `out` (`_append`), in order, as rows `len(out)` on, and
-    returns those rows: `chunks` as `molstore.featurise` yields them, committed every `batch` bytes or so (an append
+    returns those rows: `chunks` as `casmi.structure.featurise.records` yields them, committed every `batch` bytes or so (an append
     that dies keeps the batches committed before it). Packed as `append_store` packs the same records, byte for byte.
     `log`: given the tallies (records, bytes, batches, seconds)."""
     t0 = time.monotonic()
@@ -1594,8 +1636,11 @@ class RaggedCollator:
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         # Copies over ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
         # Only selected rows are copied; these are views, not a second store or an expanded gather index.
-        self._copies = store.column_copies([name for group, names in GROUPS.items() if group is not None for name in names])
-        self._copies.append(("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1)))
+        if isinstance(store, GatheredStore):  # records gathered from the molecule cache into the batch itself
+            self._copies = None
+        else:
+            self._copies = store.column_copies([name for group, names in GROUPS.items() if group is not None for name in names])
+            self._copies.append(("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1)))
         self._peaks = [("p_mz", np.asarray(spectra.mz), 1), ("p_w", np.asarray(spectra.w), 1)]
         if shape.peak_feats:
             self._peaks.append(("p_feat", np.asarray(spectra.feat).reshape(-1), shape.peak_feats))
@@ -1658,8 +1703,11 @@ class RaggedCollator:
         v["n"][:] = (nm, n_inst)
         for k, x in (("tok0", row * L + off), ("atoms", na), ("bonds", nb), ("formulas", nu), ("frags", nf), ("slot0", slot0)):
             v[f"m_{k}"][:nm] = x
-        for name, copy in self._copies:
-            copy(v[name].reshape(-1), mols)
+        if self._copies is None:
+            st.gather(mols, gather_views(v))
+        else:
+            for name, copy in self._copies:
+                copy(v[name].reshape(-1), mols)
 
         ns = len(specs)
         for k, x in (("adduct", sp.adduct_id), ("lib", sp.lib_id), ("domain", sp.domain_id), ("charge", sp.charge),
@@ -1687,7 +1735,10 @@ class CountCollator:
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         self._formula_off = np.asarray(store.formula_off)
-        self._copies = store.column_copies(("formulas", "formula_mass"))
+        # A gathered store writes every column of a record (`gather_into`): the count's two into the batch, the rest
+        # into scratch room at the count's capacities, allocated on first use (in the collating process).
+        self._copies = None if isinstance(store, GatheredStore) else store.column_copies(("formulas", "formula_mass"))
+        self._scratch = None
         self._mz = np.asarray(spectra.mz)
 
     def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
@@ -1715,8 +1766,16 @@ class CountCollator:
                 raise BatchOverflow(name)
         v["n"][:] = (nm, n_inst)
         v["m_formulas"][:nm] = nu
-        for name, copy in self._copies:
-            copy(v[name].reshape(-1), mols)
+        if self._copies is None:
+            if self._scratch is None:
+                full = shape.ragged.fields()
+                self._scratch = {k: np.zeros(n, d) for k, (d, n) in
+                                 ((k, (d, int(np.prod(sh)))) for k, (d, sh) in full.items() if k in GROUP_OF)}
+            room = self._scratch | {k: v[k] for k in ("formulas", "formula_mass")}
+            self.store.gather(mols, gather_views(room))
+        else:
+            for name, copy in self._copies:
+                copy(v[name].reshape(-1), mols)
         ns = len(specs)
         for k, x in (("adduct", sp.adduct_id), ("charge", sp.charge), ("pmz", sp.precursor_mz),
                      ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):

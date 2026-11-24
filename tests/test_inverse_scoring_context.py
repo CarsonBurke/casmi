@@ -1,4 +1,5 @@
-"""CPU checks for persistent scorer preparation; no model executes here."""
+"""CPU checks for persistent scorer preparation, part collation and scoring's order (a toy model, eager)."""
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +11,8 @@ from casmi.inverse import score
 
 
 class FakeCache:
+    drawn = None
+
     def __init__(self):
         self.calls = 0
 
@@ -22,9 +25,13 @@ def context_fixture(monkeypatch):
     fp, graph = FakeCache(), FakeCache()
     monkeypatch.setattr(score, "fp_cache", lambda: fp)
     monkeypatch.setattr(score, "graph_cache", lambda: graph)
+    monkeypatch.setattr(score.featurise, "ensure", lambda smiles, stores, workers: {
+        "fp": stores["fp"].rows(smiles), "molgraph": stores["molgraph"].rows(smiles)})
     monkeypatch.setattr(score.FingerprintStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score.GraphStore, "cached", lambda cache: np.zeros(4))
     monkeypatch.setattr(score, "spectrum_peaks", lambda *args: (np.array([50.0]), np.array([1.0])))
+    # Bookkeeping only: no stores, so nothing is collated.
+    monkeypatch.setattr(score.JointBlocks, "uploads", lambda self, workers, device: (x for x in ()))
     model = SimpleNamespace(cross=None, cfg=SimpleNamespace(cross_peaks=0, fragment_cuts=0, fragment_alternatives=0))
     spectra = SimpleNamespace(adduct_id=np.array([0, 0]), precursor_mz=np.array([100., 101.]),
                               adducts=SimpleNamespace(charge=np.array([1]), carrier_mass=np.array([1.])))
@@ -33,6 +40,7 @@ def context_fixture(monkeypatch):
     return score.JointScoringContext(model, {"max_peaks": 4}, cands, spectra, "cpu", workers=0), fp, graph, queries
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
     context, fp, graph, queries = context_fixture(monkeypatch)
     with context:
@@ -50,6 +58,7 @@ def test_context_maps_population_once_and_preserves_local_order(monkeypatch):
         context.prepare(np.array([0]), queries)
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
     context, _, _, queries = context_fixture(monkeypatch)
     other, _, _, _ = context_fixture(monkeypatch)
@@ -68,24 +77,12 @@ def test_context_chunk_ownership_consumption_and_sink_requirements(monkeypatch):
             context.score(prepared, pair_sink=lambda *args: None)
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 @pytest.mark.parametrize("rows", [np.array([-1]), np.array([3]), np.array([0.5]), np.array([[0]])])
 def test_context_rejects_bad_candidate_indices(monkeypatch, rows):
     context, _, _, queries = context_fixture(monkeypatch)
     with context, pytest.raises(ValueError, match="integer indices"):
         context.prepare(rows, queries)
-
-
-def test_context_buffers_reuse_float32_and_boolean_without_truncating(monkeypatch):
-    context, _, _, _ = context_fixture(monkeypatch)
-    with context:
-        state = context.buffer("states", (5, 2, 3))
-        state.fill_(4)
-        tail = context.buffer("states", (2, 2, 3))
-        assert tail.dtype == torch.float32
-        assert tail.data_ptr() == state.data_ptr()
-        assert tail.shape == (2, 2, 3)
-        assert (tail == 4).all()
-        assert context.buffer("valid", (5, 2), torch.bool).dtype == torch.bool
 
 
 @pytest.mark.gpu
@@ -114,78 +111,19 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
                                 states[i].clone())
         return sink
 
-    # Optional diagnostic compares the first changed tensor at each compiled
-    # boundary. Host copies synchronize, so this is diagnostic evidence only.
-    import os
-    if os.environ.get("CASMI_CONTEXT_DIAGNOSTIC") == "1":
-        original = score.joint_functions
-        reference, seen = {}, {}
-        phase = ["baseline"]
-        def tree_copy(value):
-            if isinstance(value, torch.Tensor):
-                return value.detach().cpu().clone()
-            if isinstance(value, dict):
-                return {k: tree_copy(v) for k, v in value.items()}
-            if isinstance(value, (tuple, list)):
-                return tuple(tree_copy(v) for v in value)
-            return value
-        def check(x, y, label):
-            if isinstance(x, torch.Tensor):
-                torch.testing.assert_close(x, y, atol=0, rtol=0, equal_nan=True, msg=label)
-            elif isinstance(x, dict):
-                assert x.keys() == y.keys(), label
-                for k in x:
-                    check(x[k], y[k], label+"/"+k)
-            elif isinstance(x, tuple):
-                for i, (a, b) in enumerate(zip(x, y, strict=True)):
-                    check(a, b, label+"/"+str(i))
-            else:
-                assert x == y, label
-        def functions(*args):
-            wrapped = []
-            for name, function in zip(("molecules", "pair", "spectrum"), original(*args), strict=True):
-                def call(*inputs, _name=name, _function=function, **kwargs):
-                    index = seen.get((phase[0], _name), 0)
-                    seen[phase[0], _name] = index+1
-                    key = _name, index
-                    before = tree_copy((inputs, kwargs))
-                    if phase[0] == "context":
-                        check(reference[key][0], before, "input/"+str(key))
-                    result = _function(*inputs, **kwargs)
-                    after = tree_copy(result)
-                    if phase[0] == "baseline":
-                        reference[key] = before, after
-                    else:
-                        check(reference[key][1], after, "output/"+str(key))
-                    print("context diagnostic", phase[0], key, "matched", flush=True)
-                    return result
-                wrapped.append(call)
-            return tuple(wrapped)
-        monkeypatch.setattr(score, "joint_functions", functions)
-
     expected = {}
     score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cuda", 0,
                       pair_sink=collect(expected), capture=True)
-    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cuda", workers=1) as context:
+    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cuda", workers=2) as context:
         prepared = context.prepare(np.arange(3), queries)
         tail = context.prepare(np.array([2]), queries.filter(pl.col("qid") == 1))
-        for i, future in enumerate(prepared.items):
-            direct, worker = prepared.blocks[i], future.result()
-            for key in ("cand", "cand_mol", "pair_cand", "pair_spec", "pair_ann"):
-                assert torch.equal(direct[key], worker[key]), "worker mapping differs: "+key
-            for (a, ac), (b, bc) in zip(direct["chunks"], worker["chunks"], strict=True):
-                assert ac == bc and torch.equal(a, b), "worker collated molecule buffer differs"
-        if os.environ.get("CASMI_CONTEXT_DIAGNOSTIC") == "1":
-            phase[0] = "context"
         observed = {}
         assert context.score(prepared, pair_sink=collect(observed)) is None
         assert expected.keys() == observed.keys()
-        for key in expected:
+        for key in expected:  # the same captured graphs on the same inputs
             for x, y in zip(expected[key], observed[key], strict=True):
-                torch.testing.assert_close(x, y, atol=1e-5, rtol=0)
+                assert torch.equal(x, y), key
         preserved = {key: tuple(x.clone() for x in values) for key, values in observed.items()}
-        if os.environ.get("CASMI_CONTEXT_DIAGNOSTIC") == "1":
-            monkeypatch.setattr(score, "joint_functions", original)
         tail_values = {}
         context.score(tail, pair_sink=collect(tail_values))
         for key in preserved:
@@ -193,10 +131,10 @@ def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatc
                 assert torch.equal(x, y)
         for x, y in zip(expected[2, 2], tail_values[0, 2], strict=True):
             torch.testing.assert_close(x, y, atol=1e-5, rtol=0)
-        assert context.buffers["states"].dtype == torch.float32
         assert context.last_timings["gpu_timeline_seconds"]["pair"] > 0
 
 
+@pytest.mark.gpu  # builds a JointScoringContext, which initialises CUDA
 def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monkeypatch):
     template, fp, graph, queries = context_fixture(monkeypatch)
     with template:
@@ -212,40 +150,106 @@ def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monke
                                          "cpu", workers=0, mapped_rows=mapped)
 
 
-def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
-    """A fresh worker must obey the serialized shape, including custom capacities."""
-    from test_inverse import JOINT, TOY, ToySpectra
+def toy_blocks(monkeypatch, alternatives=0, **chunks):
+    from test_inverse import JOINT, TOY, ToySpectra, plant_fragment_ions
 
     from casmi.inverse.model import InverseConfig
 
-    model = SimpleNamespace(cfg=InverseConfig(**TOY, **JOINT, fragment_cuts=2), cross=object())
-    spectra = ToySpectra(3, np.random.default_rng(18))
-    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"],
-                          "smiles": ["CCO", "CCN", "CCO"], "formula": ["C2H6O", "C2H7N", "C2H6O"]})
+    model = SimpleNamespace(cfg=InverseConfig(**TOY, **JOINT, fragment_cuts=2, fragment_alternatives=alternatives),
+                            cross=object())
+    rng = np.random.default_rng(18)
+    spectra = ToySpectra(3, rng)
+    for s, smiles in enumerate(["CCN", "CCO", "c1ccccc1O"]):  # each query's spectra explained by a candidate of it
+        plant_fragment_ions(spectra, s, smiles, 3, rng)
+    cands = pl.DataFrame({"qid": [0, 0, 1, 1, 1], "ik14": ["a", "b", "c", "d", "e"],
+                          "smiles": ["CCO", "CCN", "CCO", "c1ccccc1O", "CC(=O)O"],
+                          "formula": ["C2H6O", "C2H7N", "C2H6O", "C6H6O", "C2H4O2"]})
     queries = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 1], [2]]})
-    monkeypatch.setattr(score, "MOL_CHUNK", 1)
-    monkeypatch.setattr(score, "MOL_ENTRIES", 2048)
-    monkeypatch.setattr(score, "GRAPH_ROWS", 2)
-    monkeypatch.setattr(score, "PAIR_CHUNK", 4)
-    monkeypatch.setattr(score, "BLOCK_CANDS", 2)
-    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=1) as context:
-        prepared = context.prepare(np.arange(3), queries)
-        assert len(prepared.blocks) > 1
-        assert prepared.blocks.match_windows is None
-        with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=0,
-                                       mapped_rows=(context.fp_rows, context.graph_rows)) as local:
-            optimized = local.prepare(np.arange(3), queries)
-            assert optimized.blocks.match_windows is not None
-            direct_blocks = list(score.block_items(optimized.blocks, workers=2, threaded=True))
-        for direct, future, threaded in zip(
-            direct_blocks, prepared.items, score.block_items(prepared.blocks, workers=2, threaded=True), strict=True,
-        ):
-            for worker in (future.result(), threaded):
-                for key in ("cand", "cand_mol", "pair_cand", "pair_spec", "pair_ann", "frag", "fmask", "fstat"):
-                    assert torch.equal(direct[key], worker[key]), "worker mapping differs: "+key
-                for (a, ac), (b, bc) in zip(direct["chunks"], worker["chunks"], strict=True):
-                    assert ac == bc
-                    assert torch.equal(a, b), "worker collated molecule buffer differs"
+    for name, value in ({"MOL_CHUNK": 1, "MOL_ENTRIES": 2048, "GRAPH_ROWS": 2, "PAIR_CHUNK": 1, "BLOCK_CANDS": 3}
+                        | chunks).items():
+        monkeypatch.setattr(score, name, value)
+    # The tower batch the shrunk constants describe (the module's is built from them at import): one molecule a
+    # batch, so a block has several tower parts, and a toy model's eager tower runs on a few slots, not 4,097.
+    monkeypatch.setattr(score, "TOWER_SHAPE", dataclasses.replace(
+        score.TOWER_SHAPE, mols=score.MOL_CHUNK + 1, entries=score.MOL_ENTRIES, graph_rows=score.GRAPH_ROWS))
+    return model, spectra, cands, queries
+
+
+@pytest.mark.parametrize("alternatives", [0, 9])  # at least cross_peaks + 1 (`InverseConfig`)
+def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alternatives):
+    """Parts collated by ring workers equal parts collated here, and a block's parts (each pair range matched against
+    its own molecules' fragments) equal the block matched at once, as one process collated it before parts."""
+    from casmi.inverse.atom_masks import pack_atom_masks
+    from casmi.inverse.fragments import alternatives as match_alternatives
+    from casmi.inverse.fragments import match_fragments, molecule_fragments
+
+    model, spectra, cands, queries = toy_blocks(monkeypatch, alternatives)
+    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=3) as context:
+        prepared = context.prepare(np.arange(5), queries)
+        blocks = prepared.blocks
+        assert len(blocks) == 2 and blocks.match_windows is not None
+        assert sum(part.kind == score.PAIRS for part in blocks.parts) > 2  # pair ranges of PART_PAIR_CHUNKS pairs
+        seen = 0
+        for j, (part, host, device) in enumerate(prepared.items):
+            assert part == blocks.parts[j]
+            direct = blocks._collate(part, blocks.plans[part.block])
+            assert host.keys() == direct.keys()
+            for k in direct:
+                assert host[k] is device[k] or torch.equal(host[k], device[k])
+                assert torch.equal(host[k], direct[k]), (j, k)
+            seen += 1
+        assert seen == len(blocks.parts)
+        for i in range(len(blocks)):
+            item, p = blocks[i], blocks._plan(i)
+            pair_cand, pair_spec = blocks._pairs(p)
+            assert torch.equal(item["pair_cand"], torch.from_numpy(pair_cand))
+            P, L = len(pair_cand), 1 + blocks.cross_peaks
+            frags = molecule_fragments(*blocks.graphs.gather(p.uniq), blocks.fragment_cuts)
+            code, mask = np.zeros((P, L), np.uint8), np.zeros((P, L, 2), np.uint64)
+            stat = np.zeros((P, L, 3), np.float32)
+            match_fragments(*frags, p.cand_mol[pair_cand], pair_spec, blocks.query_mz, blocks.query_n,
+                            blocks.spec_deltas, code, mask, stat)
+            assert code[:, 1:].any(), i  # planted ions matched: the evidence compared is not all empty
+            np.testing.assert_array_equal(item["frag"].numpy(), code)
+            np.testing.assert_array_equal(item["fmask"].numpy(), mask.view(np.int64))
+            np.testing.assert_array_equal(item["fstat"].numpy(), stat)
+            if alternatives:
+                alt = match_alternatives(frags, p.cand_mol[pair_cand], pair_spec, blocks.query_mz, blocks.query_n,
+                                         blocks.spec_deltas, alternatives)
+                alt["mask"] = pack_atom_masks(alt["mask"])
+                assert item["alternatives"].keys() == alt.keys() - {"count"}
+                assert (alt["query"] == -1).any()
+                for k, v in item["alternatives"].items():
+                    np.testing.assert_array_equal(v.numpy(), alt[k], err_msg=k)
+
+
+def test_block_parts_of_whole_blocks_are_the_ring_parts(monkeypatch):
+    """A store of whole blocks (`block_parts`) feeds scoring the parts the ring would, its first parts with the
+    block's annotation rows where the ring's carry each candidate's formula; both give every block's pairs."""
+    model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
+    with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=2) as context:
+        prepared = context.prepare(np.arange(5), queries)
+        blocks = prepared.blocks
+        ring = [(part, {k: v.clone() for k, v in host.items()}) for part, host, _ in prepared.items]
+        whole = list(score.block_parts(blocks, "cpu"))
+    assert [part for part, _ in ring] == [part for part, _, _ in whole]
+    for (part, a), (_, b, _) in zip(ring, whole, strict=True):
+        if part.first:
+            assert a.pop("cand_formula") is not None and set(b) - set(a) == {"pair_ann"}
+            item = blocks[part.block]
+            for pairs in (score.pair_indices(a["cand_pairs"].numpy(), a["cand_spec_lo"].numpy()),
+                          score.device_pair_indices(a["cand_pairs"], a["cand_spec_lo"], part.pairs)):
+                for got, want in zip(pairs, (item["pair_cand"], item["pair_spec"]), strict=True):
+                    assert torch.equal(torch.as_tensor(got), want)
+            pair_cand, pair_spec = (t.numpy() for t in (item["pair_cand"], item["pair_spec"]))
+            np.testing.assert_array_equal(blocks.pair_ann(a["cand"].numpy(), pair_cand, pair_spec),
+                                          b.pop("pair_ann").numpy())
+            for lo in range(part.pairs):  # every slice is the slice of the whole
+                got = score.pair_indices(a["cand_pairs"].numpy(), a["cand_spec_lo"].numpy(), lo, part.pairs)
+                np.testing.assert_array_equal(got, (pair_cand[lo:], pair_spec[lo:]))
+        assert a.keys() == b.keys()
+        for k in a:
+            assert torch.equal(a[k], b[k]), k
 
 
 def test_domain_scoring_reduces_to_columns_only():
@@ -292,3 +296,163 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
         for c in ref.columns[2:]:
             np.testing.assert_allclose(both[f"{c}_{tag}"].to_numpy(), ref[c].to_numpy(), atol=1e-5, rtol=0)
     assert not np.allclose(both["inv_mean_own"].to_numpy(), both["inv_mean_qtof"].to_numpy())
+
+
+def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch):
+    """Scoring's compiled bodies (`JointFunctions`) declare their specialisations (`compile_static`'s variants: two
+    per body, for its one static shape) and each body stays within its own declaration over blocks of every kind: a
+    full and a short block, tower batches and pair ranges, with and without the pair output. A specialisation is what
+    a static compile keys on: each input's dtype and shape and the grad mode, recorded here per compiled body in place
+    of Dynamo (whose process-wide budget test_cuda_graph covers), so the check is per body and costs no tracing.
+    Scoring again reuses the bodies, declaring and specialising nothing more."""
+    from test_inverse import JOINT, TOY
+
+    from casmi import cuda_graph
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    _, spectra, cands, queries = toy_blocks(monkeypatch)
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
+    seen = []  # per compiled body: (its function, the specialisations it was called with)
+
+    def compile(fn, **kw):
+        keys = set()
+        seen.append((fn, keys))
+
+        def call(batch):
+            keys.add((torch.is_grad_enabled(), tuple((k, v.dtype, tuple(v.shape)) for k, v in sorted(batch.items()))))
+            return fn(batch)
+        return call
+
+    monkeypatch.setattr(torch, "compile", compile)
+    declared = []  # each compile_static call's declared variants (the budget, whichever route cuda_graph takes)
+    static = cuda_graph.compile_static
+    monkeypatch.setattr(score, "compile_static", lambda body, **kw: declared.append(kw["variants"]) or static(body, **kw))
+    pairs = []
+    scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+    score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2,
+                      pair_sink=lambda dest, spec, scores, states: pairs.append(len(dest)))
+    assert score.BLOCK_CANDS == 3 and cands.height == 5  # a full block and a short one, each of several parts
+    # Two bodies (molecules, pairs) of two variants each, for each pair output (without, with states).
+    assert declared == [2] * 4 and len(seen) == 4
+    assert all(1 <= len(keys) <= 2 for _, keys in seen), [len(keys) for _, keys in seen]
+    assert sum(pairs) == 7  # every (spectrum, candidate) pair: 2 + 2 + 3 x 1
+    for c in scored.columns[2:]:
+        assert np.isfinite(scored[c].to_numpy()).all(), c
+    before = [set(keys) for _, keys in seen]
+    again = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", 2)
+    assert declared == [2] * 4 and [keys for _, keys in seen] == before
+    assert scored.equals(again)
+
+
+def eager_scoring(monkeypatch):
+    """A toy model scored eagerly over `toy_blocks` (no compiler: what is compared is collation and order), and
+    `run(workers)`: (its scores, every pair sink call's arguments, copied)."""
+    from test_inverse import JOINT, TOY
+
+    from casmi.inverse.model import InverseConfig, InverseModel
+
+    _, spectra, cands, queries = toy_blocks(monkeypatch)
+    torch.manual_seed(13)
+    model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2)).eval()
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+
+    def keep(x):
+        return {k: v.clone() for k, v in x.items()} if isinstance(x, dict) else None if x is None else x.clone()
+
+    def run(workers):
+        pairs = []
+        scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", workers,
+                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]))
+        return scored, pairs
+
+    return cands, run
+
+
+def assert_same_scores(a, b):
+    (scored, pairs), (want, want_pairs) = a, b
+    assert scored.equals(want) and len(pairs) == len(want_pairs) > 1
+    for got, exp in zip(pairs, want_pairs, strict=True):
+        for x, y in zip(got, exp, strict=True):
+            if isinstance(x, dict):
+                assert x.keys() == y.keys() and all(torch.equal(x[k], y[k]) for k in x)
+            else:
+                assert (x is None and y is None) or torch.equal(x, y)
+
+
+def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
+    """Windows of one block (each planned while the one before is scored, its ring started as that one's last block
+    begins) score every pair and candidate bit for bit as one window of the whole table, and drop each window's
+    plans once it is scored."""
+    from casmi.batchring import BatchRing
+
+    cands, run = eager_scoring(monkeypatch)
+    want = run(2)
+    rings, made = [], []
+    monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
+    monkeypatch.setattr(score, "BatchRing", lambda *a, **k: rings.append(BatchRing(*a, **k)) or rings[-1])
+    uploads = score.JointBlocks.uploads
+    monkeypatch.setattr(score.JointBlocks, "uploads", lambda self, *a: made.append(self) or uploads(self, *a))
+    got = run(2)
+    assert_same_scores(got, want)
+    (blocks,) = made
+    assert len(blocks.windows) == len(rings) == len(blocks) == 2 and blocks.plans == {}
+    assert [len(r.sizes) for r in rings] == [len(blocks.planned[k]) for k in range(2)]
+    assert len(blocks.parts) == sum(len(r.sizes) for r in rings)
+
+
+def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
+    """Ring workers claim parts as they come free; here the first part is slow, so the other workers fill later parts
+    before it. Every pair and candidate scores bit for bit as one worker does: the consumer takes parts in order,
+    whoever filled them."""
+    import time
+
+    from casmi.batchring import BatchRing
+
+    cands, run = eager_scoring(monkeypatch)
+    monkeypatch.setattr(score, "cpu_grant", lambda: 3)  # three workers on any grant (they mostly sleep)
+    fill = score.JointBlocks.fill
+
+    def slow_first(self, j, buf):
+        if j == 0:
+            time.sleep(0.5)
+        fill(self, j, buf)
+
+    monkeypatch.setattr(score.JointBlocks, "fill", slow_first)
+    runs = []
+    for workers in (3, 1):
+        rings = []
+        monkeypatch.setattr(score, "BatchRing", lambda *a, made=rings, **k: made.append(BatchRing(*a, **k)) or made[-1])
+        runs.append(run(workers))
+        assert [ring.workers for ring in rings] == [workers]
+        if workers == 3:
+            first = rings[0].timeline()
+            assert (first["filled"][1:4] < first["filled"][0]).all()  # the workers filled parts out of order
+    assert_same_scores(runs[1], runs[0])
+
+
+def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
+    """The kaggle overlay scores a pool's parts on one thread per GPU (`submit.py`'s split), so each thread's rings
+    fork while the other thread scores. Each still scores bit for bit as it does alone."""
+    import threading
+
+    cands, run = eager_scoring(monkeypatch)
+    want = run(2)
+    got, errors = [None, None], []
+
+    def one(k):
+        try:
+            got[k] = run(2)
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=one, args=(k,)) for k in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not any(t.is_alive() for t in threads)
+    if errors:
+        raise errors[0]
+    for g in got:
+        assert_same_scores(g, want)

@@ -17,6 +17,8 @@ import polars as pl
 import torch
 from torch import nn
 
+from casmi.cuda_graph import compiled
+
 KEYS = ["qid", "ik14"]
 N_DESCRIPTORS = 4
 
@@ -200,7 +202,7 @@ def readout_scores(model_path: Path | str, peaks_path: Path | str, fwd_table: pl
         raise ValueError("held-out folds must be one per forward row, in -1..4")
     shape = tile_shape(max_peak_cells)
     network = load_readouts(model_path, device)
-    compiled = torch.compile(network, fullgraph=True, dynamic=False)
+    tiled = compiled(network, variants=2, fullgraph=True)  # one tile shape (`tile_shape`)
     table = PeakCache(peaks_path, fwd_table)
     output = np.full(fwd_table.height, np.nan, np.float32)
     nc, npk = shape
@@ -230,7 +232,7 @@ def readout_scores(model_path: Path | str, peaks_path: Path | str, fwd_table: pl
                 reach[:length].copy_(torch.from_numpy(qreach[p:p + length]))
                 desc[:length].copy_(torch.from_numpy(descriptors[p:p + length].copy()))
                 weight[:length].copy_(torch.from_numpy(weights[p:p + length].astype(np.float32)))
-                correction.add_(compiled(density, best, reach, desc, weight))
+                correction.add_(tiled(density, best, reach, desc, weight))
             ll = torch.as_tensor(rows["fwd_ll"][c:c + size].to_numpy(), dtype=torch.float32, device=device)
             raw[:, c:c + size] = (correction[:, :size] + coefficient[:, None] * ll).cpu().numpy()
         folds = [-1] if held_out is None else np.unique(held_out[rows["_row"].to_numpy()])

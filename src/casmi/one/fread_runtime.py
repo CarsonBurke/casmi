@@ -19,6 +19,7 @@ import numpy as np
 import torch
 
 from casmi.cuda_graph import GraphedForward, StaticBatch
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata
 
 EXACT_READ_ATOMS = (24, 40)
@@ -266,7 +267,7 @@ def raw_functions(model, buckets, device, package_root=None):
     def fallback():
         nonlocal compiled_fallback
         if compiled_fallback is None:
-            compiled_fallback = partial(torch.compile(ftrain.read_fn, dynamic=False), model)
+            compiled_fallback = partial(compile_fn(ftrain.read_fn, variants=2 * len(buckets)), model)  # any bucket
         return compiled_fallback
 
     for k in sorted(buckets):
@@ -344,7 +345,7 @@ def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, loo
             return model(batch)
 
         for k in legacy:
-            functions[k] = model, partial(raw_on_wire, torch.compile(forward, dynamic=False))
+            functions[k] = model, partial(raw_on_wire, compile_fn(forward, variants=2))  # this bucket's region
     return functions
 
 

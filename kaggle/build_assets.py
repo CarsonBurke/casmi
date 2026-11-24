@@ -1063,6 +1063,67 @@ def stage_runtime(slug: str, data_root: Path | None = None) -> None:
     publish(out, build)
 
 
+ISOMERS = "casmi-isomers.json"  # the kernel's marker (`casmi_w1_writer.ISOMERS`)
+ISOMERS_FILES = ("fp.npy", "db_to_row.npy", "meta.json")  # `casmi.generate.guided.catalogue_fingerprints` reads
+
+
+def stage_isomers(slug: str, data_root: Path | None = None) -> None:
+    """Stage the guided seeds' fingerprint catalogue `slug`: data/e2s/isomers's packed Morgan bits by database row,
+    as the frozen guided stage reads them in place of computing (kernel `mount_isomers`; maint's gate 23772 found
+    them byte-equal to the frozen `_morgan_chunk`). Refused unless they were built from the assets' database: the
+    frozen reader ignores them otherwise. The files are reflinked where the filesystem can."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("isomers slug must be a single dataset name other than assets")
+    data = ROOT / "data" if data_root is None else data_root
+    source = data / "e2s/isomers"
+    meta = json.loads((source / "meta.json").read_text())
+    db = "data/db/structures.parquet"
+    assets = json.loads((data / "kaggle/assets" / RELEASE).read_text())["files"][db]["sha256"]
+    if meta["database"]["sha256"] != assets:
+        raise ValueError(f"{source} was built from database {meta['database']['sha256'][:8]}, the assets hold {assets[:8]}")
+
+    def build(staging: Path) -> None:
+        for name in ISOMERS_FILES:
+            subprocess.run(["cp", "--reflink=auto", str(source / name), str(staging / name)], check=True)
+        _write_json(staging / ISOMERS, {"root": "data/e2s/isomers", "files": list(ISOMERS_FILES), "database": db,
+                                        "database_sha256": assets, "fingerprint": meta["fingerprint"]})
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(data / "kaggle" / slug, build)
+
+
+COMPILE_CACHE = "casmi-compile-cache.json"  # the kernel's harvest manifest (`casmi_w1_writer.COMPILE_CACHE`)
+
+
+def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None) -> None:
+    """Stage a commit run's harvested compile caches (its output's `compile-cache/`: `casmi_w1_writer
+    .harvest_compile_caches`) as dataset `slug`, which a later run restores before its stages under the same runtime.
+    Refused unless every tar the manifest names is there with its digest, and nothing else is."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("compile cache slug must be a single dataset name other than assets")
+    manifest = json.loads((harvest / COMPILE_CACHE).read_text())
+    archives = {entry["archive"]: entry["sha256"] for entry in manifest["roots"].values()}
+    if not archives:
+        raise ValueError(f"{harvest} harvested no compile cache")
+    if expanded := [n for n in archives if Path(n).suffix in {".tar", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z"}]:
+        raise ValueError(f"{expanded}: Kaggle expands archives it recognises on upload")
+    present = {p.name for p in harvest.iterdir()} - {COMPILE_CACHE}
+    if present != set(archives):
+        raise ValueError(f"{harvest}: missing {sorted(set(archives) - present)}, unexpected {sorted(present - set(archives))}")
+    for name, digest in archives.items():
+        if file_digest(harvest / name)["sha256"] != digest:
+            raise ValueError(f"{harvest / name}: SHA256 mismatch against the harvest's manifest")
+
+    def build(staging: Path) -> None:
+        for name in (*archives, COMPILE_CACHE):
+            subprocess.run(["cp", "--reflink=auto", str(harvest / name), str(staging / name)], check=True)
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
 def writer_probes() -> dict:
     """The probes the writer entry point knows, from the entry point itself."""
     spec = importlib.util.spec_from_file_location("writer_entry", WRITER)
@@ -1118,6 +1179,9 @@ def main() -> None:
     ap.add_argument("--fallback-marker", metavar="SLUG",
                     help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
     ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
+    ap.add_argument("--isomers", metavar="SLUG", help="stage the guided seeds' fingerprint catalogue (data/e2s/isomers)")
+    ap.add_argument("--compile-cache", metavar="SLUG", help="stage a commit run's harvested compile caches (with --harvest)")
+    ap.add_argument("--harvest", type=Path, help="compile cache: the run output's compile-cache directory")
     ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
     ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
     ap.add_argument("--runner", help="qualification: the commit of scripts/serving_parity's runner")
@@ -1148,13 +1212,26 @@ def main() -> None:
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
-                                           or args.runtime or args.token_probe or args.fallback_marker):
+                                           or args.runtime or args.isomers or args.token_probe
+                                           or args.fallback_marker or args.compile_cache):
         ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --fallback-marker, "
-                 "--qualification or --runtime")
+                 "--qualification, --runtime, --isomers or --compile-cache")
+    if (args.compile_cache is None) != (args.harvest is None):
+        ap.error("--compile-cache and --harvest go together")
+    if args.compile_cache:
+        if args.writer or args.overlay or args.probe_release or args.qualification or args.runtime or args.isomers:
+            ap.error("a compile cache dataset is staged on its own")
+        stage_compile_cache(args.compile_cache, args.harvest, data_root=args.data_root)
+        return
     if args.fallback_marker:
         if args.writer or args.overlay or args.probe_release or args.token_probe or args.qualification or args.runtime:
             ap.error("a fallback-marker dataset is staged on its own")
         stage_fallback_marker(args.fallback_marker, data_root=args.data_root)
+        return
+    if args.isomers:
+        if args.writer or args.overlay or args.probe_release or args.qualification or args.runtime:
+            ap.error("an isomers dataset is staged on its own")
+        stage_isomers(args.isomers, data_root=args.data_root)
         return
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:

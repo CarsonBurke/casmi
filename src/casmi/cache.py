@@ -26,10 +26,11 @@ import mmap
 import multiprocessing as mp
 import os
 import shutil
+import threading
 import time
 import weakref
-from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
@@ -98,28 +99,59 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
 
-def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
-    if workers <= 1 or len(tasks) <= 1:  # a pool of one, or for one task, only adds a process start (torch's imports)
+class _Indexed:
+    """`fn` of an (index, task) pair, returning the index with the result: what `_imap_tasks` hands its pool."""
+
+    def __init__(self, fn: Callable):
+        self.fn = fn
+
+    def __call__(self, item: tuple[int, object]) -> tuple[int, object]:
+        return item[0], self.fn(item[1])
+
+
+def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str, pool=None) -> Iterator:
+    """`fn` of each task, in order, on `workers` processes: a pool started for the call, or `pool` (held by the
+    caller across calls; `workers` is then its size).
+
+    Tasks run in any order, one at a time a worker (`imap_unordered`, chunksize 1), and their results are yielded in
+    input order from a reorder buffer: a slow task holds back only the yield, never the next submission. At most
+    `4 x workers` tasks are submitted and not yet yielded, so a slow consumer (a commit, an fsync) bounds what the
+    parent buffers."""
+    if pool is None and (workers <= 1 or len(tasks) <= 1):  # a pool of one, or for one task, only adds a process start
         yield from map(fn, tasks)
         return
-    with mp.get_context("forkserver").Pool(workers) as pool:
-        # Rows commit in input order. Keep a small window so a slow chunk or
-        # an fsync cannot leave every completed record buffered in the parent.
-        pending = deque()
-        with tqdm(total=len(tasks), desc=desc) as progress:
-            for task in tasks:
-                pending.append(pool.apply_async(fn, (task,)))
-                if len(pending) == workers * 2:
-                    yield pending.popleft().get()
-                    progress.update()
-            while pending:
-                yield pending.popleft().get()
-                progress.update()
+    window = threading.Semaphore(max(workers, 1) * 4)
+    stopped = threading.Event()
+
+    def fed():  # runs on the pool's task-feeding thread
+        for item in enumerate(tasks):
+            window.acquire()
+            if stopped.is_set():  # the consumer left: feed no more, so a held pool's next call is not stuck behind
+                return
+            yield item
+
+    with ExitStack() as stack:
+        if pool is None:
+            pool = stack.enter_context(mp.get_context("forkserver").Pool(workers))
+        done, head = {}, 0
+        try:
+            with tqdm(total=len(tasks), desc=desc) as progress:
+                for i, result in pool.imap_unordered(_Indexed(fn), fed(), chunksize=1):
+                    done[i] = result
+                    while head in done:
+                        yield done.pop(head)
+                        head += 1
+                        window.release()
+                        progress.update()
+        finally:
+            stopped.set()
+            for _ in range(len(tasks)):  # wake the feeder wherever it waits
+                window.release()
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     """Arrays derived from the file `source`, computed (`compute`) once per version of it (its size and
-    modification time) and read back after: <root>/<source name>.<size>.<mtime ns>/<array>.npy. Whatever
+    modification time) and read back after, memory-mapped read-only: <root>/<source name>.<size>.<mtime ns>/<array>.npy. Whatever
     else the arrays depend on belongs in `root`'s name. A version is written whole under a temporary name
     and renamed into place, and replaces the file's earlier versions: those recording the same resolved
     source (`source.txt`; files of one name in other directories keep theirs, as do versions from before
@@ -145,7 +177,27 @@ def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.nda
                         shutil.rmtree(old)
                 os.replace(tmp, path)
                 _fsync_dir(root)
-    return {p.stem: np.load(p) for p in sorted(path.glob("*.npy"))}
+    # Mapped, read-only: every process (and every concurrent job) shares the page cache instead of holding a private
+    # copy (1.6 GB per inverse-training process, 1.7 GB per libmatch one).
+    # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
+    return {p.stem: np.asarray(np.load(p, mmap_mode="r")) for p in sorted(path.glob("*.npy"))}
+
+
+def missing(want: pl.Series, found: pl.Series) -> list[str]:
+    """The distinct entries of `want` (distinct already) not in `found`, sorted. Nothing to build when every one was
+    found, the common case; otherwise a hash anti-join in polars. Two Python sets of every key (about 350 B a key: 10
+    GB at a 30M-SMILES pool) were built on every lookup before."""
+    if found.len() >= want.len():
+        return []
+    return want.filter(~want.is_in(found.implode())).sort().to_list()
+
+
+def not_held(store: KeyedStore, keys: list[str], n: int) -> pl.Series:
+    """Per entry of `keys`, whether `store` (holding `n` rows) lacks it: a mask, without a Python set of the held."""
+    given = pl.Series("smiles", keys, dtype=pl.String)
+    if not n:
+        return pl.Series(np.ones(len(keys), bool))
+    return ~given.is_in(store.found(given)["smiles"].implode())
 
 
 def random_access(array: np.ndarray) -> None:
@@ -501,10 +553,11 @@ class CSRCache(KeyedStore):
     Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
     (int64 row offsets into the group's columns, n + 1 of them). Bytes beyond the index (an interrupted append) are
     truncated by the next append. `compute_chunk` (picklable) maps a chunk of SMILES to every column's entries,
-    concatenated in order, and each group's row lengths.
+    concatenated in order, and each group's row lengths; it is None for the shared structure stores, whose `rows` is
+    `casmi.structure.featurise.ensure` (every record of theirs made in one place, from one parse a structure).
     """
 
-    def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
+    def __init__(self, root: Path, compute_chunk: Callable | None, groups: Groups):
         super().__init__(root)
         self.compute_chunk = compute_chunk
         self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
@@ -519,29 +572,22 @@ class CSRCache(KeyedStore):
         if len(found) < len(want):  # checked again under the lock, so a run needing nothing new never waits on one
             with locked(self.root / "lock"):
                 found = self.found(want)
-                todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
+                todo = missing(want, found["smiles"])
                 if todo:
                     n = len(self)
                     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
-                    if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128"}:
-                        from casmi.inverse.catalogue import plan
+                    if source and self.root.name == "morgan2-2048":  # the stores featurise makes copy theirs there
+                        from casmi.inverse.catalogue import plan_morgan
 
                         workers = min(workers, 8)
-                        prepared = plan(self, todo, chunk, workers, Path(source))
+                        self._append(todo, n, workers, chunk, commit_rows, *plan_morgan(self, todo, chunk, Path(source)))
                     else:
-                        prepared = self.plan(todo, chunk, workers)
-                    self._append(todo, n, workers, chunk, commit_rows, *prepared)
+                        self._append(todo, n, workers, chunk, commit_rows)
                     found = pl.concat([found, pl.DataFrame({"smiles": todo, "row": np.arange(n, n + len(todo))},
                                                            schema=found.schema)])
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
         assert rows.null_count() == 0
         return rows.to_numpy()
-
-    def plan(self, smiles: list[str], chunk: int, workers: int) -> tuple[Callable | None, list | None]:
-        """How `rows` computes the records of `smiles` it appends: (compute, one task per chunk) as `extend` takes
-        them, or (None, None) for `compute_chunk` over the SMILES. A cache that derives its records from another
-        store's (`casmi.molstore.mol_cache`) resolves them here, once, and hands workers what to read."""
-        return None, None
 
     def extend(self, smiles: list[str], compute: Callable, tasks: list, chunk: int, workers: int = 20,
                commit_rows: int = 1 << 20) -> np.ndarray:
@@ -558,96 +604,154 @@ class CSRCache(KeyedStore):
             self._append(smiles, n, workers, chunk, commit_rows, compute, tasks)
         return np.arange(n, n + len(smiles))
 
-    ADD_CHUNK = 1 << 16  # rows written at a time by `add`
-
     def add(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray] | None = None) -> int:
-        """Appends rows computed by the caller, outside the lock, for the distinct `smiles` not held by the time the
-        lock is taken (another run may have committed some meanwhile). `values[column]`: for a column of one entry a
-        row, row i's entry at i; for a column of an offsets group, every row's entries back to back, `lengths[group][i]`
-        of them for row i. Unlike `rows`, which computes under the lock, a run never waits on another run's
-        computation, only on its commit; two runs may both compute a row, and the first to commit adds it. Returns
-        the rows added."""
-        lengths = {g: np.asarray(v, np.int64) for g, v in (lengths or {}).items()}
-        assert set(lengths) == set(self.groups) - {None}, f"{self.root.name}: lengths for exactly the offsets groups"
-        group_of = {name: g for g, cols in self.groups.items() for name in cols}
+        """Appends rows computed by the caller, outside the lock, for the `smiles` not held by the time the lock is
+        taken (another run may have committed some meanwhile); a SMILES listed twice is added once, as its first row.
+        `values[column]`: for a column of one entry a row, row i's entry at i; for a column of an offsets group, every
+        row's entries back to back, `lengths[group][i]` of them for row i. Unlike `rows`, which computes under the
+        lock, a run never waits on another run's computation, only on its commit; two runs may both compute a row,
+        and the first to commit adds it. Returns the rows added."""
+        with self.appending(smiles) as out:
+            return out.write_new(smiles, values, lengths or {})
+
+    @contextmanager
+    def appending(self, expect: list[str] | None = None, commit_rows: int = 1 << 20, workers: int = 0
+                  ) -> Iterator[Appender]:
+        """An `Appender` for this cache, under its lock: chunks of rows written as they come, committed every
+        `commit_rows` and when it closes (then the key index is refreshed, on `workers` processes). `expect`: the
+        SMILES the caller may write (`Appender.write_new` skips those held already), looked up once."""
         with locked(self.root / "lock"):
-            n = len(self)
-            held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
-            keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
-            new = [s for s, k in zip(smiles, keep, strict=True) if k]
-            if new:
-                lens = {g: v[keep] for g, v in lengths.items()}
-                ends = {g: np.concatenate([[0], np.cumsum(v)]) for g, v in lens.items()}
-                kept = {name: np.asarray(v)[keep if group_of[name] is None else np.repeat(keep, lengths[group_of[name]])]
-                        for name, v in values.items()}
+            self._writable()
+            out = Appender(self, expect, commit_rows)
+            try:
+                yield out
+            finally:
+                out.close()
+            self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
-                def rows(name: str, i: int, j: int) -> np.ndarray:
-                    g = group_of[name]
-                    return kept[name][i:j] if g is None else kept[name][ends[g][i]:ends[g][j]]
-
-                tasks = [({name: rows(name, i, min(i + self.ADD_CHUNK, len(new))) for name in kept},
-                          {g: v[i:i + self.ADD_CHUNK] for g, v in lens.items()}) for i in range(0, len(new), self.ADD_CHUNK)]
-                self._append(new, n, 0, self.ADD_CHUNK, len(new), _computed, tasks)
-        return len(new)
+    def _writable(self) -> None:
+        """Raises if this cache must not be appended to now; called under the lock before every append (`appending`,
+        `_append`). A cache whose layout can move under it (`casmi.molstore.GraphRecordCache`) checks it here."""
 
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
                 compute: Callable | None = None, tasks: list | None = None) -> None:
-        (self.root / "index").mkdir(parents=True, exist_ok=True)
-        ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
-        for group, cols in self.groups.items():
-            if group is None:
-                ends[group] = n
-            else:
-                path = self.root / f"{group}.bin"
-                ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
-                sizes[group] = 8 * (n + 1)
-            for name, (dtype, shape) in cols.items():
-                sizes[name] = ends[group] * dtype.itemsize * int(np.prod(shape))
-        pending: list[str] = []
-        with ExitStack() as stack:
-            streams = {k: stack.enter_context(open(self.root / f"{k}.bin", "ab")) for k in sizes}
-            for k, f in streams.items():  # drop rows of an interrupted append (and start offsets with 0)
-                f.truncate(sizes[k])
-
-            def commit() -> None:
-                nonlocal n
-                for f in streams.values():
-                    f.flush()
-                    os.fsync(f.fileno())
-                self._index_part(pending, n)
-                n += len(pending)
-                pending.clear()
-
-            starts = range(0, len(smiles), chunk)
-            if tasks is None:
-                results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
-            else:
-                results = _imap_tasks(compute, tasks, workers, self.root.name)
-            for start, (values, lengths) in zip(starts, results, strict=True):
-                rows = len(smiles[start : start + chunk])
-                for group, cols in self.groups.items():  # a malformed chunk would corrupt every later row
-                    entries = rows if group is None else int(np.sum(lengths[group]))
-                    assert group is None or len(lengths[group]) == rows
-                    assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
-                for group, cols in self.groups.items():
-                    for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype))
-                    if group is not None:
-                        lens = np.asarray(lengths[group], np.int64)
-                        streams[group].write((ends[group] + np.cumsum(lens)).tobytes())
-                        ends[group] += int(lens.sum())
-                pending.extend(smiles[start : start + chunk])
-                if len(pending) >= commit_rows:
-                    commit()
-            if pending:
-                commit()
+        """Appends `smiles` as rows `n` on (`n` is `len(self)`; the caller holds the lock), chunk i computed by
+        `compute(tasks[i])`, or by `compute_chunk` over the SMILES."""
+        self._writable()
+        if tasks is None:
+            results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
+        else:
+            results = _imap_tasks(compute, tasks, workers, self.root.name)
+        out = Appender(self, None, commit_rows)
+        assert out.n == n, f"{self.root.name}: rows were committed past {n}"
+        try:
+            for start, (values, lengths) in zip(range(0, len(smiles), chunk), results, strict=True):
+                out.write(smiles[start : start + chunk], values, lengths)
+        finally:
+            out.close()
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
-def _computed(task: tuple[dict, dict]) -> tuple[dict, dict]:
-    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them: every column's entries, each group's row
-    lengths."""
-    return task
+def _fsync_all(fds: list[int]) -> None:
+    """fsyncs `fds` at once on threads (fsync releases the GIL; one after another, a commit of a store's five
+    files cost .1-.2 s at the end of an append, with every worker idle)."""
+    if len(fds) <= 1:
+        for fd in fds:
+            os.fsync(fd)
+        return
+    with ThreadPoolExecutor(len(fds)) as pool:
+        list(pool.map(os.fsync, fds))
+
+
+class Appender:
+    """Rows appended to a `CSRCache` a chunk at a time, by one writer holding its lock (`CSRCache.appending`,
+    `CSRCache._append`): each chunk's columns written to the files as it comes, the index part (the commit) written
+    every `commit_rows` rows and on `close`. Opening drops the bytes of an interrupted append past the index."""
+
+    def __init__(self, cache: CSRCache, expect: list[str] | None, commit_rows: int):
+        self.cache, self.commit_rows = cache, commit_rows
+        self.n = n = len(cache)
+        self.held: set[str] = set()
+        if expect is not None and n:
+            self.held = set(cache.found(pl.Series(expect, dtype=pl.String))["smiles"].to_list())
+        self.group_of = {name: g for g, cols in cache.groups.items() for name in cols}
+        (cache.root / "index").mkdir(parents=True, exist_ok=True)
+        self.ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
+        for group, cols in cache.groups.items():
+            if group is None:
+                self.ends[group] = n
+            else:
+                path = cache.root / f"{group}.bin"
+                self.ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
+                sizes[group] = 8 * (n + 1)
+            for name, (dtype, shape) in cols.items():
+                sizes[name] = self.ends[group] * dtype.itemsize * int(np.prod(shape))
+        self.pending: list[str] = []
+        self._stack = ExitStack()
+        self.streams = {k: self._stack.enter_context(open(cache.root / f"{k}.bin", "ab"))  # noqa: SIM115 (the stack closes them)
+                        for k in sizes}
+        for k, f in self.streams.items():  # drop rows of an interrupted append (and start offsets with 0)
+            f.truncate(sizes[k])
+
+    def write(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]) -> None:
+        """Appends a chunk: `smiles` (none held, none twice) and their columns, as `compute_chunk` gives them."""
+        rows = len(smiles)
+        for group, cols in self.cache.groups.items():  # a malformed chunk would corrupt every later row
+            entries = rows if group is None else int(np.sum(lengths[group]))
+            assert group is None or len(lengths[group]) == rows
+            assert all(len(values[name]) == entries for name in cols), f"{self.cache.root.name}: malformed chunk"
+        for group, cols in self.cache.groups.items():
+            for name, (dtype, _) in cols.items():
+                self.streams[name].write(np.ascontiguousarray(values[name], dtype))
+            if group is not None:
+                lens = np.asarray(lengths[group], np.int64)
+                self.streams[group].write((self.ends[group] + np.cumsum(lens)).tobytes())
+                self.ends[group] += int(lens.sum())
+        self.pending.extend(smiles)
+        if len(self.pending) >= self.commit_rows:
+            self.commit()
+
+    def write_new(self, smiles: list[str], values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]) -> int:
+        """`write` of the rows of `smiles` not held (by the cache when it was opened, of those `expect`ed, or written
+        since), each once; the others' entries are dropped. Returns the rows written."""
+        lengths = {g: np.asarray(v, np.int64) for g, v in lengths.items()}
+        assert set(lengths) == set(self.cache.groups) - {None}, \
+            f"{self.cache.root.name}: lengths for exactly the offsets groups"
+        keep, listed = np.zeros(len(smiles), bool), set()
+        for i, s in enumerate(smiles):  # held, or listed before: not added again
+            if s not in self.held and s not in listed:
+                keep[i] = True
+                listed.add(s)
+        new = [s for s, k in zip(smiles, keep, strict=True) if k]
+        if not new:
+            return 0
+        if not keep.all():  # the entries of the rows kept (a copy only when some are dropped)
+            values = {name: np.asarray(v)[keep if self.group_of[name] is None
+                                          else np.repeat(keep, lengths[self.group_of[name]])]
+                      for name, v in values.items()}
+            lengths = {g: v[keep] for g, v in lengths.items()}
+        self.write(new, values, lengths)
+        self.held.update(new)  # only `write_new` reads `held`: `_append`'s plain writes keep no SMILES alive
+        return len(new)
+
+    def commit(self) -> None:
+        """Syncs the rows written and writes the index part that commits them."""
+        if not self.pending:
+            return
+        for f in self.streams.values():
+            f.flush()
+        _fsync_all([f.fileno() for f in self.streams.values()])
+        pending, self.pending = self.pending, []  # an interrupt during the index part never commits these twice
+        self.cache._index_part(pending, self.n)
+        self.n += len(pending)
+
+    def close(self) -> None:
+        """Commits what is pending and closes the files (a failed append leaves its uncommitted bytes for the next
+        append to drop)."""
+        try:
+            self.commit()
+        finally:
+            self._stack.close()
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:
@@ -753,8 +857,7 @@ class ValueStore(KeyedStore):
         assert len(keys) == values.height
         with locked(self._lock()):
             n = len(self)
-            held = set(self.found(pl.Series(keys, dtype=pl.String))["smiles"].to_list()) if n else set()
-            keep = pl.Series([k not in held for k in keys], dtype=pl.Boolean)
+            keep = not_held(self, keys, n)
             new = [k for k, ok in zip(keys, keep, strict=True) if ok]
             self._commit(new, values.filter(keep), n)
         return len(new)
@@ -851,7 +954,7 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     if want.null_count():
         raise ValueError(f"{root.name}: a null key")
     found = store.get(want, key)
-    todo = sorted(set(want.to_list()) - set(found[key].to_list()))
+    todo = missing(want, found[key])
     if todo:
         rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
         new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema={key: pl.String, **schema},

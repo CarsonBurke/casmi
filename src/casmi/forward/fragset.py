@@ -20,13 +20,16 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
+from casmi.cuda_graph import compiled
 from casmi.molstore import MAX_FRAGMENTS
 from casmi.transformer import ReLU2
 
 BLOCK = 128
 # Flex attention is only a fused kernel compiled (eager it materialises the scores and cannot be captured in a
 # CUDA graph); inside an already compiled model this is inlined. No backward on the CPU: the blocks run on CUDA.
-_flex = torch.compile(flex_attention, dynamic=False)
+# Called on its own only from an eager forward (a diagnostic pass over one of the process's static batches), so its
+# shapes are those batches' fragment slots: a trainer's step shapes and its read shapes, each in up to two dtypes.
+_flex = compiled(flex_attention, variants=16, fullgraph=True)
 # How fragment `k` relates to fragment `q` (atom sets): itself, a proper subset of it (a further fragment of
 # `q`), a proper superset (a precursor of `q`), its complement in the molecule (the other side of the same
 # cleavage), disjoint otherwise, or overlapping. Each, besides itself, also when the two share a formula

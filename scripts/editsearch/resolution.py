@@ -45,6 +45,7 @@ from casmi.inverse import embed
 from casmi.inverse.data import FingerprintStore, fp_cache
 from casmi.inverse.score import load_inverse
 from casmi.molgraph import GraphStore, graph_cache
+from casmi.structure import featurise
 
 
 def _is_truth(p: Graph, smi: str, match: TruthMatch, ts: np.uint64) -> bool:
@@ -81,7 +82,7 @@ def neighbours(task: tuple[int, str, int]) -> list[tuple[int, int, str]]:
     match = TruthMatch(smiles)
     ts = skeleton_hash(g.element, g.hs, g.bonds)
     none = np.zeros((0, FP_WORDS), np.uint64)
-    rows, hashes, _ = expand(g.element, g.hs, g.bonds, none)
+    rows, hashes, _, _ = expand(g.element, g.hs, g.bonds, none)
     one = _sample(g, rows, hashes, per, match, ts, rng, set())
     two: set[str] = set()
     parents = list(one.values())
@@ -134,8 +135,8 @@ def main() -> None:
         print(f"rows {rows.height} ({time.perf_counter() - t0:.0f} s)", flush=True)
         if not (out / "emb.npy").exists():
             uniq = rows["smiles"].unique(maintain_order=True)
-            fp_row = fp_cache().rows(uniq, workers=args.workers)
-            graph_row = graph_cache().rows(uniq, workers=args.workers)
+            rows = featurise.ensure(uniq, ("fp", "molgraph"), workers=args.workers)
+            fp_row, graph_row = rows["fp"], rows["molgraph"]
             fps = FingerprintStore.cached(fp_cache()).take(fp_row)
             graphs = GraphStore.cached(graph_cache()).take(graph_row)
             model, _ = load_inverse(CKPT, torch.device("cpu"))

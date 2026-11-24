@@ -320,6 +320,38 @@ def test_count_batch_matches_the_ragged_batch(packed):
         assert cs.layout()[1] < rs.layout()[1] / 2
 
 
+def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: F811
+    """`GatheredStore`: a table's records read from the molecule cache a batch at a time (`gather_into`) collate the
+    ragged batch and the count batch byte for byte as `pack_store`'s copy of the same refs does, and price the same
+    costs: its offsets and status are the packed store's."""
+    source, spectra = setup
+    store, _ = packed
+    gathered = kpack.GatheredStore(source, np.array(ORDER))
+    for g in (*(g for g in kpack.GROUPS if g is not None), kpack.CODE_GROUP):
+        np.testing.assert_array_equal(getattr(gathered, g), getattr(store, g), err_msg=g)
+    np.testing.assert_array_equal(gathered.status, store.status)
+    ps = PackedSpectra.build(spectra, max_peaks=64, power=0.5)
+    for items in batches(packed):
+        _, rs, *_ = collate_both(packed, items)
+        items = sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1] - store.atom_off[it[0]]))
+        i_mol, i_spec = instances(items)
+        # Into zeroed buffers, as `BatchRing`'s slots are: past their counts the columns are left as they were.
+        zeros = lambda c: np.zeros(c.nbytes, np.uint8)  # noqa: E731
+        want = RaggedCollator(store, ps, rs)
+        got = RaggedCollator(gathered, ps, rs)
+        assert got(i_mol, i_spec, zeros(got))["buf"].numpy().tobytes() == \
+            want(i_mol, i_spec, zeros(want))["buf"].numpy().tobytes()
+        cs = CountShape(rs)
+        want = CountCollator(store, ps, cs)
+        want = want(i_mol, i_spec, zeros(want))["buf"].numpy().tobytes()
+        counted = CountCollator(gathered, ps, cs)
+        for _ in range(2):  # the second batch into the same scratch room
+            assert counted(i_mol, i_spec, zeros(counted))["buf"].numpy().tobytes() == want
+        a, b = Costs.of(store, ps, i_mol, i_spec), Costs.of(gathered, ps, i_mol, i_spec)
+        for k in ("mol", "spec", "inst"):
+            np.testing.assert_array_equal(getattr(a, k), getattr(b, k))
+
+
 def test_peak_edges_is_exact_inside_the_search_widening(packed):
     """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
     above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""
@@ -774,3 +806,55 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
     t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
     assert t["cut"].to_list() == [True, False, False] and t["n_cut"].to_list() == [1, 0, 0]
     assert np.allclose(t["past"].to_list(), [3 / 15 / 2, 0.0, 0.0])
+
+
+def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(tmp_path):
+    """A compacted (computed) cache's records, gathered in a process forked from one whose polars pool ran (as
+    `BatchRing`'s workers are), are what the parent gathers, in time: nothing a record's computation needs (the
+    canary's verdict, the compiled pass) is left to open after the fork."""
+    import os
+    import signal
+    import time
+
+    import polars as pl
+
+    from casmi import molstore
+    from casmi.cache import CSRCache
+    from scripts.maint import compact_molstore as compact
+
+    smiles = sorted(["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", "CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O",
+                     "OCC1OC(O)C(O)C(O)C1O", "CS(=O)(=O)c1ccc(Cl)cc1Br"])
+    CSRCache(tmp_path / "store", molstore._record_columns, molstore.GROUPS).rows(pl.Series(smiles), workers=1,
+                                                                                  chunk=4, commit_rows=4)
+    compact.verify(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
+    compact.swap(tmp_path / "store", tmp_path / "out", workers=1, log=lambda _: None)
+    store = MolStore(molstore.CSRCache(tmp_path / "store", None, molstore.STORED_GROUPS))
+    assert store.computed
+    pl.DataFrame({"a": np.arange(100_000)}).group_by(pl.col("a") % 7).len()  # the parent's polars pool runs
+    rows = np.array([3, 0, 4, 1, 3])
+    gathered = kpack.GatheredStore(store, rows)
+    room = {name: np.zeros((int(getattr(gathered, g)[-1]), *kpack.COLUMNS[name][1]) if name != "code" else
+                           int(getattr(gathered, g)[-1]), np.uint8 if name == "code" else kpack.COLUMNS[name][0])
+            for name, g in kpack.GROUP_OF.items()}
+    want = {k: v.copy() for k, v in room.items()}
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - the child
+        try:
+            gathered.gather(np.arange(len(rows)), room)
+            os.write(w, b"".join(room[k].tobytes() for k in sorted(room)))
+        finally:
+            os._exit(0)
+    os.close(w)
+    gathered.gather(np.arange(len(rows)), want)  # after the fork: the worker had only what the store opened
+    deadline = time.monotonic() + 60
+    while os.waitpid(pid, os.WNOHANG) == (0, 0):
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            pytest.fail("the forked worker's gather hung")
+        time.sleep(0.05)
+    got = b""
+    while chunk := os.read(r, 1 << 20):
+        got += chunk
+    assert got == b"".join(want[k].tobytes() for k in sorted(want))

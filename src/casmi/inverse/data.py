@@ -14,7 +14,7 @@ from numba import njit
 from tqdm import tqdm
 
 from casmi.batchbuf import Fields, Layout, layout, views
-from casmi.cache import CACHE, FingerprintCache
+from casmi.cache import FingerprintCache
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
 from casmi.inverse.fingerprint import (  # noqa: F401
@@ -24,6 +24,7 @@ from casmi.inverse.fingerprint import (  # noqa: F401
     FP_TORSION,
     _fp_chunk,
     fingerprint,
+    fp_cache,
 )
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
@@ -56,12 +57,6 @@ def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int =
     np.save(out / "idx.npy", np.concatenate(idx_parts) if idx_parts else np.zeros(0, np.uint16))
     np.save(out / "val.npy", np.concatenate(val_parts) if val_parts else np.zeros(0, np.uint8))
     np.save(out / "off.npy", np.concatenate([[0], np.cumsum(lens)]).astype(np.int64))
-
-
-def fp_cache() -> FingerprintCache:
-    """Candidate fingerprints, cached across runs; the name pins the fingerprint definition (count
-    Morgan, atom-pair and topological-torsion generators and their sizes)."""
-    return FingerprintCache(CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
 
 
 @dataclass

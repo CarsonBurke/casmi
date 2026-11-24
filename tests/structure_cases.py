@@ -10,3 +10,10 @@ SMILES = [
     # halogens on unsaturated atoms: never conjugation candidates (RDKit 2026.03), so their bonds are not conjugated
     "C(=CCl)C(=O)O", "CN(C)CC(=O)F", "C=CBr", "FC(F)=C(F)F", "c1ccccc1I", "N#CCl", "C=C[Si](C)(C)C", "C=CB(O)O",
 ]
+
+
+def drawn_chunk(smiles: list[str]):
+    """A chunk's drawn-graph store columns (`CSRCache.extend`'s compute in tests that lay a store out in order)."""
+    from casmi.structure import featurise
+
+    return featurise.features(smiles, ["drawn"])["drawn"]
