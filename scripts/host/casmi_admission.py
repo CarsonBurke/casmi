@@ -217,3 +217,39 @@ def gpu_memory(timeout: float = 10.0) -> tuple[float, float, dict[str, float]] |
         except (OSError, IndexError, ValueError):
             continue
     return used / 1024, total / 1024, by
+
+
+def parse_pmon(text: str) -> dict[int, float]:
+    """`nvidia-smi pmon -c 1 -s u` as {pid: SM %}: the share of the last sample period a kernel of that process ran.
+    A "-" (no kernel in the period) is 0; a process listed twice (C and G rows) sums."""
+    out: dict[int, float] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or line.lstrip().startswith("#"):
+            continue
+        try:
+            pid = int(parts[1])
+        except ValueError:
+            continue
+        sm = float(parts[3]) if parts[3].replace(".", "", 1).isdigit() else 0.0
+        out[pid] = out.get(pid, 0.0) + sm
+    return out
+
+
+def gpu_sm(timeout: float = 10.0) -> dict[str, float] | None:
+    """Each process's SM % (`parse_pmon`) summed by its cgroup (path relative to the cgroup root, as in
+    /proc/PID/cgroup), at most 100 per cgroup. The card's busy share by job, where nvidia-smi's utilisation is the
+    card's alone. None if nvidia-smi fails."""
+    try:
+        text = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True,
+                              timeout=timeout, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    by: dict[str, float] = {}
+    for pid, sm in parse_pmon(text).items():
+        try:
+            cgroup = Path(f"/proc/{pid}/cgroup").read_text().split("0::", 1)[1].strip()
+        except (OSError, IndexError):
+            continue
+        by[cgroup] = min(100.0, by.get(cgroup, 0.0) + sm)
+    return by
