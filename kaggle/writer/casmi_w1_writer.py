@@ -157,6 +157,76 @@ def find(name: str, required: bool = True) -> Path | None:
     return Path(hits[0]) if hits else None
 
 
+class MountLane:
+    """The one lane every read of the input mount takes. Kaggle's mount (gcsfuse, measured by marvintmb/casmi-io-probe)
+    serves one read at a time: one stream reads at 200 MB/s, while 4-16 concurrent readers get 2.4-2.8 MB/s in all,
+    each read waiting on the others. So the run's mount reads are serial, each holding the lane: the setup (the
+    bundles copied to local disk, `localize`), the inverse catalogue's mirror, the isomers copy and the qualification.
+    The pipeline's stages read local copies only (`unlocalized` finds any path of theirs into the mount).
+    `audit` (a `sys.addaudithook` hook) records each open of a mount path outside the lane in this process in
+    `strays`; `spans` holds each hold's (what, start, end)."""
+
+    def __init__(self, root: Path):
+        self.root = str(root).rstrip("/") + "/"
+        self._lock = threading.Lock()
+        self._holder: int | None = None
+        self.spans: list[tuple[str, float, float]] = []
+        self.strays: list[str] = []
+
+    @contextlib.contextmanager
+    def held(self, what: str):
+        with self._lock:
+            self._holder, t0 = threading.get_ident(), time.monotonic()
+            try:
+                yield
+            finally:
+                self._holder = None
+                self.spans.append((what, t0, time.monotonic()))
+
+    def audit(self, event: str, args: tuple) -> None:
+        if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)) and self._holder != threading.get_ident():
+            path = os.fsdecode(args[0])
+            if path.startswith(self.root):
+                self.strays.append(path)
+
+
+LANE = MountLane(INPUT)
+
+
+def localize(bundles: dict[str, Path], skip: dict[str, tuple[str, ...]] | None = None) -> dict[str, Path]:
+    """Each attached bundle copied whole to `TREE / "input" / name`, one file at a time in one sequential read each,
+    with its modes; files under a `skip` prefix (relative to the bundle) are left out. Returns the local copies. Run
+    on the lane, before any stage starts: what the stages read is then local, never the mount."""
+    skip = skip or {}
+    local, moved, t0 = {}, 0, time.monotonic()
+    for name, root in bundles.items():
+        dst = TREE / "input" / name
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(root.rglob("*")):
+            rel = f.relative_to(root)
+            if any(rel.as_posix().startswith(prefix) for prefix in skip.get(name, ())):
+                continue
+            if f.is_dir():  # empty directories too: the tree is the bundle's
+                (dst / rel).mkdir(parents=True, exist_ok=True)
+                continue
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(f, dst / rel)
+            moved += f.stat().st_size
+        local[name] = dst
+    seconds = time.monotonic() - t0
+    stamp(f"bundles localized: {', '.join(local)}, {moved / 1e9:.1f} GB in {seconds:.0f} s "
+          f"({moved / max(seconds, 1e-3) / 1e6:.0f} MB/s)")
+    return local
+
+
+def unlocalized(tree: Path, values: list[str] = ()) -> list[str]:
+    """Paths into the input mount a stage could read behind the lane: links under `tree` resolving there, and any of
+    `values` (a command's arguments and environment) naming one."""
+    root = LANE.root
+    hits = [str(p) for p in tree.rglob("*") if p.is_symlink() and str(p.resolve()).startswith(root)]
+    return hits + [v for v in values if root in v or v == root.rstrip("/")]
+
+
 def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = frozenset()) -> None:
     """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each). Those `streamed`
     are only checked present: their reader hashes them as it reads them (`unpack`), so they are read once."""
@@ -485,6 +555,10 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
     dest = tree / "data/inverse-catalogue"
 
     def copy() -> None:
+        with LANE.held("inverse catalogue mirror"):
+            _copy()
+
+    def _copy() -> None:
         t0 = time.monotonic()
         done = subprocess.run([sys.executable, "-c", MIRROR, env["CASMI_INVERSE_CATALOGUE"], str(dest),
                                env["CASMI_INVERSE_CATALOGUE_SHA256"], str(test), str(tree / "data/db/structures.parquet"),
@@ -519,9 +593,13 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
         return None
 
     def copy() -> None:
-        staging = tree / "data/e2s/.isomers-partial"
         if after is not None:
             after.join()
+        with LANE.held("isomers copy"):
+            _copy()
+
+    def _copy() -> None:
+        staging = tree / "data/e2s/.isomers-partial"
         try:
             header = json.loads(marker.read_text())
             root = marker.parent
@@ -819,24 +897,47 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
 
 
 def main() -> None:
+    sys.addaudithook(LANE.audit)
+    with LANE.held("setup"):
+        setup = _setup()
+    _serve(*setup)
+
+
+def _setup() -> tuple:
+    """Everything the run reads of the mount before its stages start, on the lane: the bundles the stages read copied
+    to local disk (`localize`; the assets' models left out when the overlay brings its own), the runtime installed,
+    the compile caches restored and the inverse catalogue's pin read."""
     test = find("test.parquet")
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
-    check = find("casmi-ranked.json", required=False)
-    archive = find("casmi-writer-compiler.json", required=False)
-    marker = find("casmi-probe.json", required=False)
+    optional = {name: find(marker, required=False) for name, marker in (
+        ("check", "casmi-ranked.json"), ("compiler", "casmi-writer-compiler.json"), ("probe", "casmi-probe.json"),
+        ("token", TOKEN_PROBE), ("marker", MARKER))}
+    own_models = (overlay / "data/models").exists()
+    local = localize({"competition": test.parent, "assets": assets, "overlay": overlay, "writer": writer,
+                      **{name: path.parent for name, path in optional.items() if path is not None}},
+                     skip={"assets": ("data/models/",) if own_models else ()})
+    test, assets, overlay, writer = (local["competition"] / test.name, local["assets"], local["overlay"], local["writer"])
+    check, archive, marker, token, marked = (None if optional[name] is None else local[name] / optional[name].name
+                                             for name in ("check", "compiler", "probe", "token", "marker"))
     probe = None if marker is None else json.loads(marker.read_text())["probe"]
-    token = find(TOKEN_PROBE, required=False)
     if (probe is not None or token is not None) and check is not None:
         raise ValueError("a probe cuts a submission; a writer-stage check writes none")
     verify(writer)
-    header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
     runtime = install_runtime()
+    restore_compile_caches(runtime, TREE)
+    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+    catalogue_env = inverse_catalogue_env(w1_header, overlay, assets)
+    return (test, assets, overlay, writer, check, archive, probe, token, marked is not None, own_models, runtime,
+            w1_header, catalogue_env)
 
+
+def _serve(test, assets, overlay, writer, check, archive, probe, token, marked, own_models, runtime, w1_header,
+           catalogue_env) -> None:
+    header = json.loads((writer / "casmi-writer.json").read_text())
     # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
     shutil.copytree(overlay / "src", TREE / "src")
-    own_models = (overlay / "data/models").exists()
     for root in (assets, overlay):
         for f in (root / "data").rglob("*"):
             if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
@@ -845,8 +946,6 @@ def main() -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
-    restore_compile_caches(runtime, TREE)
-    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
     # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
     # data from their own location (`casmi.cache.ROOT`, two levels up), so beside W1's `src` that is W1's tree: one
@@ -873,6 +972,8 @@ def main() -> None:
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
         print("+", *args, flush=True)
+        if strays := unlocalized(TREE / "nonexistent", [*map(str, args), *(extra_env or {}).values(), *writer_env.values()]):
+            stamp(f"MOUNT: a stage given mount paths, read behind the lane: {strays}")
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
                        env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
@@ -884,7 +985,6 @@ def main() -> None:
         diagnostic(header, test, rerun, check, keep, writer, source, compiler, work, workers, domains, w1_header,
                    overlay, assets, sample, out, run)
         return
-    marked = find(MARKER, required=False) is not None
     ledger = TREE / "ledger.jsonl"
     ledger.unlink(missing_ok=True)
     writer_env[LEDGER] = str(ledger)
@@ -892,7 +992,9 @@ def main() -> None:
     try:
         # The catalogues are copied beside the early stages: the inverse catalogue's mirror first (the pipeline waits
         # for it), then the guided seeds' (read hours later).
-        mirroring, catalogue = start_mirror(inverse_catalogue_env(w1_header, overlay, assets), test, TREE)
+        if strays := unlocalized(TREE):
+            stamp(f"MOUNT: {len(strays)} links into the mount under the tree, read behind the lane: {strays[:5]}")
+        mirroring, catalogue = start_mirror(catalogue_env, test, TREE)
         isomers = mount_isomers(TREE, after=mirroring)
         hardened = harden(test, TREE / "hardened/test.parquet")
         run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
@@ -923,7 +1025,11 @@ def main() -> None:
         stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report_file.read_text()), 'spectra_unknown_adduct'))}")
     if not rerun:  # a commit run's output is kept; the rerun's is not
         harvest_compile_caches(runtime, TREE, WORK / COMPILE_OUT)
-    qualify(rerun)
+    with LANE.held("qualification"):
+        qualify(rerun)
+    if LANE.strays:
+        stamp(f"MOUNT: {len(LANE.strays)} mount reads outside the lane: {sorted(set(LANE.strays))[:5]}")
+    stamp("mount lane: " + ", ".join(f"{what} {t1 - t0:.0f} s" for what, t0, t1 in LANE.spans))
     if report["fell_back"] and not rerun:
         raise SystemExit(f"a commit run fell back ({report['fell_back']}): its submission is not the release's")
 

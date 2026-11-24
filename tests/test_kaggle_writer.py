@@ -341,12 +341,12 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     bootstrap.main()
     run, kwargs = calls[-1]
     if compiler_mode == "export":
-        assert run[1] == str(bootstrap.INPUT / "writer/compile_cache.py")
+        assert run[1] == str(bootstrap.TREE / "input/writer/compile_cache.py")  # the bundles are read local
         assert run[run.index("--bias") + 1] == "-0.5"
         assert kwargs["env"]["CASMI_WRITER_COMPILER_OUT"] == str(bootstrap.WORK / "writer/compiler")
         return
     if compiler_mode == "restore":
-        assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.INPUT / "archive")
+        assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.TREE / "input/compiler")
     seam = run.index("--")
     assert run[run.index("--workers") + 1] == "3"
     # The writer's tree sits beside W1's, so its file-relative data root (casmi.cache.ROOT) is W1's tree too.
@@ -354,6 +354,50 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     assert source == bootstrap.TREE / "src-writer" and source.parents[0] == bootstrap.TREE
     submit = run[seam + 1:]
     assert submit[submit.index("--workers") + 1] == "3"
+    # Every read of the mount was on the lane, one at a time, and the stages are handed local paths only.
+    assert bootstrap.LANE.spans and disjoint(bootstrap.LANE.spans) and bootstrap.LANE.strays == []
+    handed = [v for k, v in kwargs["env"].items() if os.environ.get(k) != v]  # this test's own CASMI_INPUT aside
+    assert bootstrap.unlocalized(bootstrap.TREE, [*map(str, run), *handed]) == []
+
+
+def disjoint(spans):
+    """No two of a lane's holds overlap in time."""
+    ordered = sorted(spans, key=lambda span: span[1])
+    return all(a[2] <= b[1] for a, b in zip(ordered, ordered[1:]))
+
+
+def test_no_two_mount_reads_overlap_and_a_read_outside_the_lane_is_a_stray(bootstrap, tmp_path):
+    import threading
+
+    root = tmp_path / "mount"
+    root.mkdir()
+    for name in "abc":
+        (root / name).write_bytes(b"x" * 1024)
+    lane = bootstrap.MountLane(root)
+    live = [True]  # an audit hook outlives the test; once it ends, this one is inert
+    sys.addaudithook(lambda event, args: live[0] and lane.audit(event, args))
+    started = threading.Barrier(3)  # both readers ask for the lane at once
+
+    def read(name):
+        started.wait()
+        with lane.held(name):
+            (root / name).read_bytes()
+            time.sleep(0.05)
+
+    try:
+        threads = [threading.Thread(target=read, args=(name,)) for name in "ab"]
+        for thread in threads:
+            thread.start()
+        started.wait()
+        for thread in threads:
+            thread.join()
+        assert lane.strays == []
+        (root / "c").read_bytes()  # the mount read without the lane
+        (tmp_path / "local").write_bytes(b"")  # not the mount
+    finally:
+        live[0] = False
+    assert sorted(what for what, *_ in lane.spans) == ["a", "b"] and disjoint(lane.spans)
+    assert lane.strays == [str(root / "c")]
 
 
 @pytest.mark.parametrize("case", ["commit", "rerun", "other_test_set"])
@@ -381,9 +425,10 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
     convert = next(args for args in calls if "casmi.data.test_set" in args)
     answered = Path(convert[convert.index("--src") + 1])
     submit = calls[-1][calls[-1].index("--") + 1:]
-    assert Path(submit[submit.index("--sample") + 1]) == test.parent / "sample_submission.csv"
+    local = bootstrap.TREE / "input/competition"  # the competition's files, copied off the mount first
+    assert Path(submit[submit.index("--sample") + 1]) == local / "sample_submission.csv"
     if case != "commit":
-        assert answered == test
+        assert answered == local / test.name
         return
     assert answered == bootstrap.TREE / "commit/test.parquet"
     assert pl.read_parquet(answered).sort("peak").rows() == [("m1", 1), ("m2", 2), ("m1", 4)]
