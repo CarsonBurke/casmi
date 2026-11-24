@@ -257,13 +257,16 @@ def morgan_bits(names):
     return (np.concatenate(parts) if parts else np.zeros(0, np.uint16)), None, np.array([len(p) for p in parts], np.int64)
 
 
-@pytest.mark.parametrize("store", ["bound", "other-database", "linked", "short-map"])
+@pytest.mark.parametrize("store", ["bound", "other-database", "linked", "linked-map", "on-mount", "short-map",
+                                   "map-outside", "bad-meta", "truncated"])
 def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, store):
     """Morgan bit records of catalogue drawings come from the packed isomer store, unpacked, equal to computing them;
     drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database, is
-    linked (Kaggle's input mount) or does not match its meta.json, are computed."""
+    linked or lies on Kaggle's input mount, does not match its meta.json, maps rows outside its fingerprints, or is
+    malformed or truncated, are computed."""
+    # The module the cache's hook imports, also after test_kaggle_writer purges casmi from sys.modules.
     from casmi.chem import pack_morgan
-    from casmi.generate import guided
+    from casmi.inverse import catalogue as live
     from casmi.inverse.catalogue import MORGAN
 
     release = tmp_path / "release"
@@ -294,11 +297,18 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
     np.save(packed, pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
     if store == "linked":
         (isomers / "fp.npy").symlink_to(packed)
-    np.save(isomers / "db_to_row.npy", np.array([1, -1, 0] if store == "short-map" else [1, -1, 0, 2], np.int32))
-    (isomers / "meta.json").write_text(json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
-                                                   "database": {"sha256": "other" if store == "other-database" else "db-fixture",
-                                                                "rows": len(names)}}))
-    monkeypatch.setattr(guided, "ISOMERS", isomers)
+    if store == "truncated":
+        packed.write_bytes(packed.read_bytes()[:-8])
+    row_map = {"short-map": [1, -1, 0], "map-outside": [1, -1, 0, 3]}.get(store, [1, -1, 0, 2])
+    mapped = isomers / ("map-source.npy" if store == "linked-map" else "db_to_row.npy")
+    np.save(mapped, np.array(row_map, np.int32))
+    if store == "linked-map":
+        (isomers / "db_to_row.npy").symlink_to(mapped)
+    meta = json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
+                       "database": {"sha256": "other" if store == "other-database" else "db-fixture", "rows": len(names)}})
+    (isomers / "meta.json").write_text(meta[:-3] if store == "bad-meta" else meta)
+    monkeypatch.setattr(live, "ISOMERS", isomers)
+    monkeypatch.setattr(live, "INPUT_MOUNT", tmp_path if store == "on-mount" else tmp_path / "mount")
 
     normal = FingerprintCache(tmp_path / "normal" / MORGAN, morgan_bits, val_dtype=None)
     mounted = FingerprintCache(tmp_path / "mounted" / MORGAN, morgan_bits, val_dtype=None)
@@ -317,6 +327,18 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
         assert mounted.index().collect().equals(normal.index().collect())
         for key, arr in normal.columns().items():
             np.testing.assert_array_equal(arr, mounted.columns()[key])
+
+
+def test_unpacked_morgan_records_equal_rdkits(tmp_path):
+    """`unpack_morgan` inverts the isomer store's packing of RDKit's own bits (`e2s.isomers` packs with
+    `chem.pack_morgan`): the records `chem._morgan_bits_chunk` computes, an unparsable drawing's empty."""
+    from casmi.chem import _morgan_bits_chunk, pack_morgan
+
+    smiles = ["CCO", "c1ccccc1O", "CC(=O)Oc1ccccc1C(=O)O", "not a molecule", "C[C@H](N)C(=O)O"]
+    idx, _, lens = _morgan_bits_chunk(smiles)
+    got_idx, got_lens = catalogue.unpack_morgan(pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(smiles))))
+    assert got_idx.dtype == idx.dtype and got_lens.tolist() == lens.tolist() and lens[3] == 0
+    np.testing.assert_array_equal(got_idx, idx)
 
 
 def test_coalesced_ranges_are_in_offset_order_with_near_ones_read_as_one():
