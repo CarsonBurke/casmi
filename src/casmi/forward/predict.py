@@ -499,9 +499,10 @@ def forward_scores_with_peaks(
     the loader's default of min(workers, 2); `lease` (k, n) splits the export over n calls, each scoring the k-th
     slice of the parts. Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
     bindings, protocol and part count, leases in order), and only lease n - 1 validates and publishes; the others
-    return None. A lease marks itself running in `started.json` before it scores, so one that failed part way
-    leaves a `.partial` that every later lease refuses up front. `expected` ({"parts", "recipe"}), if given, is the
-    caller's expected packing, checked before any scoring.
+    return None. Every lease marks itself running in `started.json` before anything else, so one that died part way
+    is never mistaken for finished: only a retry of that same lease resumes it, clearing what it had written (each
+    position records the lease that wrote it, `written.npy`) and keeping the earlier leases' slices. `expected`
+    ({"parts", "recipe"}), if given, is the caller's expected packing, checked before any scoring.
     """
     started = time.monotonic()
     ckpt, peaks = Path(ckpt), Path(peaks)
@@ -531,20 +532,28 @@ def forward_scores_with_peaks(
         return cached
     partial = peaks.with_name(peaks.name + ".partial")
     protocol = None if lease is None else {"leases": lease[1], "shuffle_seed": shuffle_seed}
-    resuming = lease is not None and lease[0] > 0
+    # a lease resumes the export lease k - 1 left, or (a retry) the one it left itself part way
+    resuming = lease is not None and partial.exists()
+    mark = 1 if lease is None else lease[0] + 1  # what `written.npy` records for this call's positions
     if resuming:
-        started_record = json.loads((partial / "started.json").read_text()) if partial.exists() else None
-        if (started_record is None or started_record["bindings"] != bindings
-                or started_record.get("protocol") != protocol
+        started_record = json.loads((partial / "started.json").read_text())
+        if (started_record["bindings"] != bindings or started_record.get("protocol") != protocol
                 or started_record.get("done", []) != list(range(lease[0]))
-                or started_record.get("running") is not None):
+                or started_record.get("running") not in (None, lease[0])):
             raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
+        retry = started_record.get("running") == lease[0]
+        started_record |= {"running": lease[0], "retries": started_record.get("retries", 0) + retry}
+        _write_durably(partial / "started.json", started_record)
     elif partial.exists():
         raise ValueError("incomplete peak export .partial exists; inspect it before using a new output path")
+    elif lease is not None and lease[0] > 0:
+        raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
     else:
+        retry = False
         peaks.parent.mkdir(parents=True, exist_ok=True)
         partial.mkdir()
-        started_record = {"bindings": bindings, "protocol": protocol, "done": [], "leases": []}
+        started_record = {"bindings": bindings, "protocol": protocol, "done": [], "leases": [],
+                          "running": None if lease is None else lease[0]}
         _write_durably(partial / "started.json", started_record)
     if staged is None:
         records = candidate_store(cands["smiles"].to_list(), workers) if records is None else records
@@ -567,22 +576,24 @@ def forward_scores_with_peaks(
         loader_workers = min(workers, 2) if loader_workers is None else loader_workers
         plan, loader = host_inputs(partial, cands, qids, query_spectra, spectra, cfg, records, loader_workers,
                                    shuffle_seed=shuffle_seed, lease=lease)
-        if resuming and started_record.get("parts") != plan.parts:
+        if started_record.get("parts", plan.parts) != plan.parts:
             raise ValueError("the resumed export packs a different number of parts")
         if expected is not None and (expected["parts"] != plan.parts or expected["recipe"] != host_recipe(cfg)):
             raise ValueError("the live packing differs from the caller's plan")
-        if lease is not None:
-            started_record |= {"parts": plan.parts, "running": lease[0]}
+        if lease is not None and "parts" not in started_record:
+            started_record |= {"parts": plan.parts}
             _write_durably(partial / "started.json", started_record)
     else:
         loader_workers = 0
         plan, loader = _staged_inputs(staged, partial, header, len(cands), cfg)
     shape, offsets, acquisitions, supported = plan.shape, plan.offsets, plan.acquisitions, plan.supported
     aoff = np.r_[0, acquisitions.cumsum()]
-    mode = "r+" if resuming else "w+"
+    # the arrays exist once a lease got as far as scoring (a retry of lease 0 may find none)
+    reopen = resuming and (partial / "acquisition_written.npy").is_file()
+    mode = "r+" if reopen else "w+"
 
     def array(name, dtype, n):
-        if resuming:
+        if reopen:
             out = np.lib.format.open_memmap(partial / name, mode="r+")
             if out.dtype != dtype or out.shape != (n,):
                 raise ValueError(f"the resumed export's {name} has another layout")
@@ -590,17 +601,22 @@ def forward_scores_with_peaks(
         return np.lib.format.open_memmap(partial / name, mode=mode, dtype=dtype, shape=(n,))
 
     density = array("dens.npy", np.float16, int(offsets[-1]))
-    written = array("written.npy", np.bool_, len(density))
+    written = array("written.npy", np.uint8, len(density))
     per_peak = cfg.architecture != "local" and cfg.model.noise_gate == "peak"
     outputs = PUBLIC + ((NOISE,) if per_peak else ())
     noise = array(NOISE, np.float32, len(density)) if per_peak else None
     ll = array("spec_ll.npy", np.float64, int(aoff[-1]))
     explained = array("spec_explained.npy", np.float64, len(ll))
-    acquisition_written = array("acquisition_written.npy", np.bool_, len(ll))
-    if not resuming:
+    acquisition_written = array("acquisition_written.npy", np.uint8, len(ll))
+    if not reopen:
         density[:] = np.nan
         ll[:] = explained[:] = np.nan
-        written[:] = acquisition_written[:] = False
+        written[:] = acquisition_written[:] = 0
+    elif retry:
+        for owner in (written, acquisition_written):  # the failed attempt's positions are scored again
+            for a in range(0, len(owner), 1 << 24):
+                chunk = owner[a : a + (1 << 24)]
+                chunk[chunk == mark] = 0
     timing = {"blocks": 0, "loader_wait_s": 0.0, "compute_s": 0.0}
     if shape is not None:
         wrapper = _ScoreAndPeaks(model).eval()
@@ -626,11 +642,11 @@ def forward_scores_with_peaks(
             density[pos] = out["peak_dens"].cpu().numpy()[real].astype(np.float16)
             if noise is not None:
                 noise[pos] = out["peak_noise"].float().cpu().numpy()[real]
-            written[pos] = True
+            written[pos] = mark
             n = batch["n_spectra"]
             ll[apos] = out["spec_ll"][:n].double().cpu().numpy()
             explained[apos] = out["explained"][:n].double().cpu().numpy()
-            acquisition_written[apos] = True
+            acquisition_written[apos] = mark
             timing["blocks"] += 1
             timing["compute_s"] += time.monotonic() - computed  # the copies back synchronise the device
     for stored in (density, written, ll, explained, acquisition_written, *(() if noise is None else (noise,))):

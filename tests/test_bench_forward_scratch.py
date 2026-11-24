@@ -2,11 +2,16 @@
 of scratch that never outlives the phase that reads it."""
 
 import json
+import math
 from argparse import Namespace
 
 import pytest
 
 from scripts.bench import refit_forward_run
+
+# a warm stage's stream plan: 768 blocks, a 100 s plan, and a probe collating 1.0 s a block on 3 workers
+STREAM = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "plan_s": 100.0, "peak_pairs": 4 * 10**8,
+          "probe": {"first_block_s": 10.0, "block_s": 1.0, "anon_peak_gb": 3.0}}
 
 
 @pytest.fixture
@@ -23,7 +28,7 @@ def work(tmp_path, monkeypatch):
                 (output / "native/blocks/000000.pt").write_bytes(b"x")
                 native = {"mode": "staged", "blocks": 1}
             else:
-                native = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "plan_s": 100.0}
+                native = STREAM
             (output / "manifest.json").write_text(json.dumps({"native": native}))
         else:
             output.mkdir(parents=True)
@@ -73,18 +78,51 @@ def test_streamed_peaks_run_in_ordered_leases_under_the_cap(work, monkeypatch):
     calls = []
 
     def phase(_a, _history, phase, _done, limit, _common, **kw):
-        calls.append((phase, kw.get("key", phase), limit, kw.get("extra", ())))
+        calls.append((phase, kw.get("key", phase), limit, kw.get("extra", ()), kw.get("job"), kw.get("score")))
         return 1.0
 
     monkeypatch.setattr(refit_forward_run, "donor_phase", phase)
     refit_forward_run.run(a, a.work / "history")
     assert "--stage" not in staged[0] and "--max-pack-gib" not in staged[0]
+    warm = staged[0]
+    assert warm[warm.index("--loader-workers") + 1] == str(refit_forward_run.LOADER_WORKERS)
     peaks = [c for c in calls if c[0] == "peaks"]
     assert [c[1] for c in peaks] == ["peaks-0", "peaks-1"]
     assert [c[3][:2] for c in peaks] == [("--lease", "0/2"), ("--lease", "1/2")]
-    # 48 s setup + the warm plan's 100 s + 384 blocks at 1.4 s
-    assert [c[2] for c in peaks] == [686, 686]
+    # 1.2 x (48 s setup + the 100 s plan + the probe's 10 s start + 384 blocks at the GPU's 1.4 s), and the last
+    # lease's validation of 4e8 pairs (18 s)
+    assert [c[2] for c in peaks] == [835, 857]
+    # the probe's 3.0 GB and the CUDA context's 2.0 GB, at 1.2; the job adds the wrapper and page cache; one CPU
+    # for the scorer and each loader worker
+    assert peaks[0][4] == {"memory": "8G", "vram": 12, "cpus": refit_forward_run.LOADER_WORKERS + 1}
+    assert peaks[0][5]["memory_max"] == "6G"
     assert [c[0] for c in calls] == ["peaks", "peaks", "readout"]
+
+
+def test_later_leases_declare_from_lease_zeros_measurement(tmp_path):
+    history = tmp_path / "history"
+    history.mkdir()
+    started = tmp_path / "forward-peaks/peaks.partial/started.json"
+    started.parent.mkdir(parents=True)
+    timing = {"blocks": 384, "loader_wait_s": 100.0, "compute_s": 476.0, "seconds": 636.0}
+    started.write_text(json.dumps({"done": [0], "leases": [timing]}))
+    (history / "peaks-0.json").write_text(json.dumps({"job": 7, "anon_peak_bytes": 5 * 2**30,
+                                                       "memory_peak_bytes": 9 * 2**30}))
+    measured = refit_forward_run.measured_lease(tmp_path, history)
+    # its own setup (60 s) and 1.5 s a block, plus the validation, at 1.2
+    assert refit_forward_run.lease_limit(STREAM, 1, 2, measured[0]) == math.ceil(1.2 * (60 + 1.5 * 384 + 18))
+    score, job = refit_forward_run.lease_memory(STREAM, measured[1])
+    assert score["memory_max"] == "6G" and job["memory"] == "11G"
+
+
+def test_a_slow_probe_splits_the_export_into_more_leases():
+    slow = STREAM | {"probe": STREAM["probe"] | {"block_s": 2.5}}
+    n = refit_forward_run.peak_leases(slow)
+    fits = [max(refit_forward_run.lease_limit(slow, k, m) for k in range(m)) <= refit_forward_run.LEASE_CAP_S
+            for m in (n - 1, n)]
+    # 1.2 x (158 s setup + 2.5 s x 256 blocks) is 957 s for 3 leases: it takes 4
+    assert n == 4 and fits == [False, True]
+    assert refit_forward_run.peak_leases(STREAM) == 2
 
 
 def test_a_driver_stopped_mid_lease_leaves_the_export_for_its_rerun(work, monkeypatch):
@@ -104,7 +142,7 @@ def test_a_driver_stopped_mid_lease_leaves_the_export_for_its_rerun(work, monkey
     assert partial.exists() and (a.work / "forward-warm/manifest.json").is_file()
 
 
-def leases(tmp_path, monkeypatch, started, live=False):
+def leases(tmp_path, monkeypatch, started, live=False, published=False):
     history = tmp_path / "history"
     history.mkdir()
     for k, job in enumerate((7, 8)):
@@ -113,19 +151,88 @@ def leases(tmp_path, monkeypatch, started, live=False):
     partial.mkdir(parents=True)
     if started is not None:
         (partial / "started.json").write_text(started if isinstance(started, str) else json.dumps(started))
+    if published:  # the last lease renamed its export into place, and no manifest was signed after it
+        (tmp_path / "forward-peaks/peaks").mkdir()
+        (tmp_path / "forward-peaks/peaks/complete.json").write_text("{}")
     monkeypatch.setattr(refit_forward_run, "job_live", lambda _: live)
-    refit_forward_run.reconcile_leases(tmp_path, history)
+    refit_forward_run.reconcile_leases(tmp_path, history, 2)
     return partial, sorted(p.name for p in history.iterdir())
 
 
-def test_a_lease_that_died_part_way_restarts_the_export(tmp_path, monkeypatch):
+def test_a_lease_that_died_part_way_is_retried_alone_on_the_kept_slices(tmp_path, monkeypatch):
     partial, names = leases(tmp_path, monkeypatch, {"done": [0], "running": 1})
+    assert partial.exists() and names == ["peaks-0.json", "peaks-1.failed-8.json"]
+
+
+def test_a_first_lease_that_died_before_any_slice_restarts_the_export(tmp_path, monkeypatch):
+    partial, names = leases(tmp_path, monkeypatch, {"done": [], "running": 0})
     assert not partial.exists() and names == ["peaks-0.failed-7.json", "peaks-1.failed-8.json"]
 
 
 def test_an_unreadable_lease_record_restarts_the_export(tmp_path, monkeypatch):
     partial, names = leases(tmp_path, monkeypatch, '{"done": [0], "runn')
     assert not partial.exists() and names == ["peaks-0.failed-7.json", "peaks-1.failed-8.json"]
+
+
+def test_a_published_export_without_its_manifest_keeps_every_receipt(tmp_path, monkeypatch):
+    _, names = leases(tmp_path, monkeypatch, None, published=True)
+    assert names == ["peaks-0.json", "peaks-1.json"]
+    assert refit_forward_run.lease_done(tmp_path, 0) and refit_forward_run.lease_done(tmp_path, 1)
+
+
+def test_a_live_recovery_lease_is_never_settled_under(tmp_path, monkeypatch):
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "peaks-1-recover0.json").write_text(json.dumps({"job": 9}))
+    (tmp_path / "forward-peaks/peaks.partial").mkdir(parents=True)
+    monkeypatch.setattr(refit_forward_run, "job_live", lambda record: record.name == "peaks-1-recover0.json")
+    refit_forward_run.reconcile_leases(tmp_path, history, 2)
+    assert (tmp_path / "forward-peaks/peaks.partial").exists()
+
+
+def test_a_submission_the_driver_never_receipted_is_resolved_before_settling(tmp_path, monkeypatch):
+    """Stopped between `mlq submit` and its receipt: the rerun completes the submission under the same key (mlq
+    returns the job it made), and that job, still running, keeps its `.partial`."""
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "peaks-0.json").write_text(json.dumps({"job": 7}))
+    argv = ["mlq", "--idempotency-key", "k-1", "submit"]
+    (history / "peaks-1.json").write_text(json.dumps({"intent": argv}))
+    partial = tmp_path / "forward-peaks/peaks.partial"
+    partial.mkdir(parents=True)
+    (partial / "started.json").write_text(json.dumps({"done": [0], "running": 1}))
+    submitted = []
+    monkeypatch.setattr(refit_forward_run.subprocess, "check_output",
+                        lambda args, **_: submitted.append(args) or json.dumps({"id": 8}))
+    monkeypatch.setattr(refit_forward_run, "job_state", lambda job: "running" if job == 8 else "failed")
+    refit_forward_run.reconcile_leases(tmp_path, history, 2)
+    assert submitted == [argv] and json.loads((history / "peaks-1.json").read_text()) == {"job": 8}
+    assert partial.exists() and sorted(p.name for p in history.iterdir()) == ["peaks-0.json", "peaks-1.json"]
+
+
+def test_booked_records_its_intent_before_it_submits(tmp_path, monkeypatch):
+    record = tmp_path / "peaks-0.json"
+
+    def submit(args, **_):
+        assert json.loads(record.read_text()) == {"intent": args}  # durable before mlq sees it
+        raise SystemExit(143)  # the driver stopped mid-submit
+
+    monkeypatch.setattr(refit_forward_run.subprocess, "check_output", submit)
+    with pytest.raises(SystemExit):
+        refit_forward_run.booked(record, ["mlq", "--idempotency-key", "k", "submit"])
+    monkeypatch.setattr(refit_forward_run.subprocess, "check_output", lambda args, **_: json.dumps({"id": 5}))
+    assert refit_forward_run.booked(record, ["other"]) == 5  # the recorded argv, not a new one
+    assert json.loads(record.read_text()) == {"job": 5}
+
+
+def test_a_lease_that_keeps_failing_asks_for_diagnosis(tmp_path):
+    history = tmp_path / "history"
+    history.mkdir()
+    for job in range(refit_forward_run.MAX_RETRIES + 1):
+        (history / f"peaks-1.failed-{job}.json").write_text("{}")
+    a = Namespace(work=tmp_path, run=tmp_path)
+    with pytest.raises(RuntimeError, match="diagnose"):
+        refit_forward_run.donor_phase(a, history, "peaks", lambda: False, 600, [], key="peaks-1")
 
 
 def test_a_lease_that_failed_before_scoring_is_retried_alone(tmp_path, monkeypatch):
@@ -201,3 +308,20 @@ def test_a_sigterm_unwinds_the_temporary_stage(tmp_path):
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert done.returncode == 128 + 15 and done.stdout.strip()
     assert not list(tmp_path.glob(".forward-warm.*"))
+
+
+def test_the_collation_probe_times_its_blocks_and_reads_the_scope():
+    from scripts.bench.refit_forward_scores import probe_collation
+
+    pulled = []
+
+    class Loader:
+        def __iter__(self):
+            for i in range(10):
+                pulled.append(i)
+                yield {"block": i}
+
+    probe = probe_collation(Loader(), 4)
+    assert pulled == [0, 1, 2, 3] and probe["blocks"] == 4
+    assert probe["first_block_s"] >= 0 and probe["block_s"] >= 0
+    assert probe["anon_peak_gb"] is None or probe["anon_peak_gb"] > 0

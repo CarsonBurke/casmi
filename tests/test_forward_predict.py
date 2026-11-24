@@ -406,10 +406,11 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
     os.environ.get("CASMI_PEAK_EXPORT_CUDA_TESTS") != "1",
     reason="root must admit a queued CUDA lease explicitly",
 )
-def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path):
+def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatch):
     """The streamed protocol (seeded order, three leases resuming one `.partial`) publishes the same payload."""
     from dataclasses import asdict
 
+    from casmi.forward import predict
     from casmi.forward.predict import forward_scores_with_peaks
     from casmi.forward.train import build_model
 
@@ -434,20 +435,47 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path):
     with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
         forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                   shuffle_seed=1, lease=(2, 3))
-    # a lease that died part way (its record still marks it running) is refused by the next, up front
-    started = target.with_name("leased.partial") / "started.json"
+    partial = target.with_name("leased.partial")
+    started = partial / "started.json"
     record = json.loads(started.read_text())
-    started.write_text(json.dumps(record | {"running": 2}))
+    assert record["done"] == [0, 1] and record["running"] is None
+    # a record marking another lease running (it died part way) is refused by the next, up front
+    started.write_text(json.dumps(record | {"running": 1}))
     with pytest.raises(ValueError, match="lease 2 of 3 has no matching export"):
         forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                   shuffle_seed=0, lease=(2, 3))
-    started.write_text(json.dumps(record))
+    # lease 2 died part way: its record marks it running and some positions carry its mark and garbage. Its retry
+    # clears them and scores its slice again, keeping leases 0 and 1's
+    started.write_text(json.dumps(record | {"running": 2}))
+    written = np.load(partial / "written.npy", mmap_mode="r+")
+    density = np.load(partial / "dens.npy", mmap_mode="r+")
+    left = np.flatnonzero(written == 0)
+    assert len(left), "lease 2's slice is empty"
+    stale = left[: max(1, len(left) // 2)]
+    written[stale], density[stale] = 3, np.float16(7.0)
+    written.flush(), density.flush()
+    del written, density
     leased = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                        shuffle_seed=0, lease=(2, 3))
-    assert leased.equals(plain)
-    for name in ("dens.npy", "desc.npy", "w.npy", "cands.parquet", "queries.parquet"):
+    # Blocks of other compositions round alike only up to the device's reduction order (about 1e-7 relative: the
+    # plain-vs-shuffled comparison failed 3 of 6 runs before this protocol changed too), so the model's outputs are
+    # compared to that, the host's exactly
+    from polars.testing import assert_frame_equal
+
+    assert_frame_equal(leased, plain, check_exact=False, rel_tol=1e-6, abs_tol=0)
+    dens = [np.load(root / "dens.npy").astype(np.float32) for root in (target, tmp_path / "plain")]
+    assert np.allclose(*dens, rtol=1e-2, atol=1e-3)  # F16: a rounding step apart at most
+    for name in ("desc.npy", "w.npy", "cands.parquet", "queries.parquet"):
         assert _file_hash(target / name) == _file_hash(tmp_path / "plain" / name), name
     manifest = json.loads((target / "complete.json").read_text())
     assert manifest["shuffle_seed"] == 0 and len(manifest["timing"]) == 3
+    # a lease 0 that dies before it scores leaves a record naming it running, never one that looks finished
+    first = tmp_path / "first"
+    monkeypatch.setattr(predict, "load_model", lambda *_: (_ for _ in ()).throw(RuntimeError("killed")))
+    with pytest.raises(RuntimeError, match="killed"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=first,
+                                  shuffle_seed=0, lease=(0, 3))
+    left = json.loads((first.with_name("first.partial") / "started.json").read_text())
+    assert left["done"] == [] and left["running"] == 0
     assert sum(t["blocks"] for t in manifest["timing"]) >= 3
     assert not (target.with_name("leased.partial")).exists()

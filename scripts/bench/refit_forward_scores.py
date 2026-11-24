@@ -38,6 +38,8 @@ WARM_FILES = ("mol-rows.npy", "labels.parquet", "query-weights.parquet")
 # alike neighbours and leaves blocks part full, 1,178 blocks for the donor roster against 768 shuffled.
 SHUFFLE_SEED = 0
 MIN_FREE = 150 * 10**9  # a staged pack never leaves the shared scratch disk with less free
+# The warm stage collates this many shuffled blocks as a lease would, to declare the leases from a measurement.
+PROBE_BLOCKS = 16
 
 
 @dataclass(frozen=True)
@@ -171,22 +173,51 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
             "bytes": stored, "apparent_minimum_bytes": lower_bound, "packed_acquisitions": covered}
 
 
-def plan_stream(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path) -> dict:
-    """The streamed peaks' plan: how many blocks the shuffled live collation packs (each peaks lease's size)."""
+def probe_collation(loader, blocks: int) -> dict:
+    """Collate the first `blocks` blocks as a lease's loader does (its workers, nothing consuming them): the wall to
+    the first block (worker start-up), the steady wall per block after it, and the anonymous memory peak of this
+    job's scope while the workers run (sampled every 0.2 s), which a lease's host side repeats."""
+    with usage.Scope(interval=0.2) as scope:
+        started = time.monotonic()
+        stamps = []
+        batches = iter(loader)
+        for batch in batches:
+            stamps.append(time.monotonic())
+            del batch
+            if len(stamps) == blocks:
+                break
+        del batches  # shuts the workers down inside the sampled window
+    if len(stamps) < 2:
+        raise ValueError("the collation probe needs at least two blocks")
+    report = scope.report()
+    return {"blocks": len(stamps), "first_block_s": stamps[0] - started,
+            "block_s": (stamps[-1] - stamps[0]) / (len(stamps) - 1),
+            "anon_peak_gb": None if report is None else report["anon_peak_gb"], "scope": report}
+
+
+def plan_stream(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
+                loader_workers: int) -> dict:
+    """The streamed peaks' plan: how many blocks the shuffled live collation packs (the leases' sizes), its peak
+    pairs (the last lease's validation), and a probe of the collation with a lease's `loader_workers`."""
     started = time.monotonic()
     queries = donors.acquisitions(spectra)
     cands = donors.candidates.select(*DRAWINGS)
     qids = predict.validate_inputs(cands, queries, spectra)
     with tempfile.TemporaryDirectory(prefix=".plan.", dir=out) as scratch:
-        plan, _ = predict.host_inputs(Path(scratch), cands, qids, queries, spectra, cfg, records, 0,
-                                      shuffle_seed=SHUFFLE_SEED)
+        plan, loader = predict.host_inputs(Path(scratch), cands, qids, queries, spectra, cfg, records,
+                                           loader_workers, shuffle_seed=SHUFFLE_SEED)
+        planned = time.monotonic() - started
+        probe = probe_collation(loader, min(PROBE_BLOCKS, plan.parts)) if plan.parts > 1 else None
+    if probe is not None and probe["anon_peak_gb"] is None:
+        raise RuntimeError("the collation probe needs cgroup v2 accounting to declare the leases")
     return {"mode": "stream", "blocks": plan.parts, "shuffle_seed": SHUFFLE_SEED, "recipe": predict.host_recipe(cfg),
             "shape": asdict(plan.shape) if plan.shape else None, "packed_acquisitions": int(plan.acquisitions.sum()),
-            "plan_s": time.monotonic() - started}
+            "peak_pairs": int(plan.offsets[-1]), "plan_s": planned, "loader_workers": loader_workers,
+            "probe": probe}
 
 
 def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, staged: bool, max_bytes: int,
-         min_free: int) -> dict:
+         min_free: int, loader_workers: int | None = None) -> dict:
     labels, weights = donors.labels_and_weights()
     labels.write_parquet(out / "labels.parquet")
     weights.write_parquet(out / "query-weights.parquet")
@@ -200,7 +231,8 @@ def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, st
     apply_overrides(cfg, fit.manifest["recipe"])
     spectra, records = SpectrumStore(data / "corpus/spectra_store"), (MolStore(cache), rows)
     packed = (stage_native(donors, spectra, cfg, records, out / "native", min(workers, 4), max_bytes, min_free)
-              | {"mode": "staged"} if staged else plan_stream(donors, spectra, cfg, records, out))
+              | {"mode": "staged"} if staged
+              else plan_stream(donors, spectra, cfg, records, out, 2 if loader_workers is None else loader_workers))
     return {"cache_recipe": cache.root.name, "cache_generation": cache.generation(),
             "outputs": {name: receipt.file_digest(out / name) for name in WARM_FILES}, "rows": len(rows),
             "native": packed, "guarded_fit": fit.binding["guarded_forward"]}
@@ -337,7 +369,8 @@ def main() -> None:
     parser.add_argument("--max-pack-gib", type=int, default=96, help="warm --stage: the pack's scratch budget")
     parser.add_argument("--min-free-gb", type=int, default=MIN_FREE // 10**9,
                         help="warm --stage: disk the pack must leave free")
-    parser.add_argument("--loader-workers", type=int, help="streamed peaks: the live collation's workers")
+    parser.add_argument("--loader-workers", type=int, help="streamed peaks (and warm's probe of them): the live "
+                        "collation's workers")
     parser.add_argument("--lease", type=lease_of, help="streamed peaks: export slice K of N (K/N, from 0)")
     args = parser.parse_args()
     if not 1 <= args.workers <= 8 or args.max_pack_gib < 1:
@@ -363,7 +396,7 @@ def main() -> None:
                 donors = Donors.open(work)
                 if args.phase == "warm":
                     report = warm(data, donors, args.prepared.resolve(), stage, args.workers, args.stage,
-                                  args.max_pack_gib << 30, args.min_free_gb * 10**9)
+                                  args.max_pack_gib << 30, args.min_free_gb * 10**9, args.loader_workers)
                 elif args.phase == "peaks":
                     report = peaks(data, donors, work / "forward-warm", args.prepared.resolve(),
                                    args.model_run.resolve(), stage, args.workers, args.loader_workers, args.lease)
