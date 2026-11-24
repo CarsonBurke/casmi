@@ -241,8 +241,9 @@ def test_xgb_twins_of_the_e180_arms():
     for k in twins:
         assert lab.ARMS[k] == lab.replace(lab.ARMS["e" + k[1:]], learner="xgb")
     assert lab.gate_of("x-m1@300") == "xgb" and lab.GUARD_REFS["xgb"] == "x-inc@600"
+    assert lab.gate_of("x-m1&e-m1@300") == "cpu"  # the cross-learner bag, gated as the CPU recipe it averages
     with pytest.raises(ValueError):
-        lab.gate_of("x-m1&e-m1@300")
+        lab.gate_of("x-m1&g-m1@300")  # XGBoost with LightGBM's CUDA learner: no incumbent gates the mix
     assert lab.predicted_wall(lab.ARMS["x-m1"]) < lab.predicted_wall(lab.ARMS["g-m1"])
 
 
