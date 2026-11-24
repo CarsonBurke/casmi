@@ -2,8 +2,8 @@
 date: 2026-11-22
 line: maint
 arm: molstore-compute-on-read
-status: running
-result: unknown
+status: completed
+result: "not swapped: computed reads lose 2.4-3.8x on the W1 mix (24131) and np500's large molecules cost 0.43-2.9 CPU-ms computed vs ~0.1-0.2 ms stored row-order fill; computing wins only at <=25-35 atoms (24227, noisy); a <=35-atom hybrid would free ~590 GB apparent (~90 GB physical) for no serve gain, deferred; append 8x faster computed; hydrogens.bin.partial removed"
 ---
 
 ## 2026-11-22: molstore-compute-on-read (maint)
@@ -122,7 +122,7 @@ Outputs must be equal byte for byte. Then the computed columns' bytes over the w
 - Stored is the full store. Computed is the shadow view (graph columns plus hydrogens.bin.partial).
 - Cold evicts only the sampled rows' byte ranges (widened to 1 MiB), not the shared store's files. The first
   attempt evicted whole files; it is not rerun that way.
-- History: the registered prediction (/var/tmp/maint-probe/molsizes/pred.txt, 16:39) is copied below. mlq 24172
+- History: the registered prediction (data/tmp/maint_20261123/molsizes/pred_1639.txt, 16:39) is copied below. mlq 24172
   failed on a room-dtype bug. mlq 24173 measured classes 31-45 and 46-60, then the agent restart cancelled it. So
   those two classes were seen before this rerun; 1-30 holds no row of call 3 (np500's molecules are large).
 
@@ -180,3 +180,79 @@ reps; wall and process CPU time; np500 classes as above, plus the store's rows s
 - Cold: computed beats stored at 25 atoms or fewer, and loses above 35. Warm: stored wins every class.
 - np500: the same ordering as 24204, with spreads under 0.3.
 - Cost: 6-10 min wall on 4 CPUs, anon under 1.5 GB, page cache under 3 GB.
+
+**Measured: the interleaved rerun, mlq 24227** (570 s, anon 1.04 GB, page cache 3.07 GB of a 5 GB cap; json and log:
+data/tmp/maint_20261123/molsizes/bench_sizes_24227.json, run_24227.log). Digests are equal in all 8 classes.
+Per record, in ms: wall, then process CPU time in brackets.
+
+| sample, atoms | share | stored KB | cold t1, stored / computed | warm t1, stored / computed | warm t4 wall, stored / computed |
+|---|---|---|---|---|---|
+| store 1-15 | 0.04 | 7.7 | 0.355 / 0.136 | 0.101 (0.069) / 0.056 (0.054) | 0.073 / 0.023 |
+| store 16-25 | 0.58 | 21.0 | 0.281 / 0.217 | 0.261 (0.177) / 0.156 (0.154) | 0.280 / 0.205 |
+| store 26-35 | 0.28 | 34.2 | 3.87 / 0.713 | 5.09 (0.728) / 0.568 (0.429) | 0.411 / 0.272 |
+| store 36-45 | 0.04 | 67.9 | 0.998 / 0.931 | 0.457 (0.199) / 0.839 (0.598) | 0.134 / 0.197 |
+| np500 31-45 | 0.42 | 27.1 | 0.406 / 0.415 | 0.380 (0.204) / 0.625 (0.433) | 0.073 / 0.149 |
+| np500 46-60 | 0.37 | 43.0 | 0.474 / 0.781 | 0.522 (0.336) / 1.195 (0.876) | 0.183 / 0.341 |
+| np500 61-80 | 0.17 | 72.4 | 0.977 / 1.643 | 1.223 (0.884) / 2.24 (1.619) | 0.524 / 0.691 |
+| np500 81-128 | 0.05 | 115.6 | 0.354 / 1.759 | 1.635 (0.859) / 3.452 (2.918) | 0.704 / 0.975 |
+
+Bytes of the computed columns above each atom count (of 828 GB apparent): 15: 819. 20: 741. 25: 495. 30: 314.
+35: 237. 40: 193. 45: 158. 60: 47.5. 80: 4.6.
+
+- **The measurement is weak.** Interleaving did not tame the spreads: (max - min) / median was 0.06-8.8, with stored
+  cells worst (store 26-35 has 3.9-5.1 ms outliers). Stored warm CPU of 0.2-0.9 ms for a 27-116 KB copy means pages
+  were not warm: page cache is charged to the cgroup, and the host was loaded (io some 4-9%). The computed CPU column
+  is the most robust number: 0.054, 0.154, 0.43, 0.60 ms by store class; 0.43-2.9 ms on np500. It is superlinear in
+  atoms, as predicted.
+- **Against the prediction:**
+  - Computed beats or ties stored at 25 atoms or fewer, cold and warm: right for cold, wrong for warm, where I
+    predicted stored wins every class.
+  - Stored wins above about 35-45 atoms on CPU and in most wall cells: right.
+  - np500 spreads under 0.3: wrong.
+  - Wall: 570 s against 6-10 min: right.
+- **Where the crossover sits:** at about 35 atoms; computing is cheaper below it, storing above. The 26-35 class
+  leans computed, but its stored cells are the noisiest.
+
+### 2026-11-23: decision: drop the swap, defer the hybrid; the partial file removed
+
+Who started the compaction, and why it stops at hydrogens.bin.partial: it did not fail.
+- This line started it (maint, approved by the lead 2026-11-22 with a coordinated swap).
+- verify writes `hydrogens.bin.partial` as its first step. The verifies were mlq 23456 (22:08-22:31, 8 workers) and
+  23668 (11:00-11:49, 4 workers, compiled kernel). Both passed with 0 exceptions on 26,753,574 rows. The file's
+  11:00 mtime is 23668 starting.
+- 23534 and 23620 were cancelled: one at the lead's end-of-day hold ("no molstore swap tonight: unattended is the
+  wrong time"), and one resubmitted at 4 workers.
+- The `swap` step was never run, for three reasons:
+  1. The lead ordered verify, then merge, then a swap coordinated with omni-scale and ranker.
+  2. At about 12:10 maint was reassigned to the Kaggle catalogue.
+  3. The bench behind the merge (23669: "computed beat stored in all 6 cells") ran at a 4 GB cap that counts page
+     cache, which starved the stored path. Its rerun at 10 GB (24131) reversed the read verdict: computed reads are
+     2.4-3.8x slower.
+
+Decision:
+- **Do not finish the swap.** A computed layout makes serve's reads slower:
+  - np500's molecules are large: call 3's 10th-percentile molecule has 37 atoms.
+  - Computing them costs 0.43-2.9 CPU-ms a record on 1 thread, against omni's measured cold fill of the stored store
+    in row order, 0.09-0.22 ms a record.
+  - At 4 threads, computing a 200k call costs about 70-140 s wall, against a 18-45 s fill.
+  - The W1-shortlist mix loses 2.4-3.8x on reads (24131).
+  - Only append wins (8x). It is rare: 3 rows were added since 11:00.
+- **Do not build the hybrid now.** A store computed at 35 atoms or fewer and stored above would hold 237 GB
+  apparent of 828, freeing about 590 GB apparent. At the sampled zstd ratios (plan.md, about 6x) that is about
+  90 GB physical, against 1.2 TB free on /home.
+  - Serve gains nothing from it: 90% of its rows are stored either way.
+  - Small-molecule reads gain at most 1-2x, at the noise level of this bench.
+  - It needs a new layout: stored-only fragment offsets for the large rows, plus gather_into, verify and rollback
+    support. It also needs about 240 GB of record rewrite I/O on a loaded host.
+  - Revisit it if disk gets tight, or if a hot path is dominated by cold small-molecule reads. The thresholds and
+    byte totals above price it.
+- **Removed:** hydrogens.bin.partial (694,541,350 B) and the shadow view (data/tmp/maint_20261122/molstore/shadow,
+  links only). `casmi.disk gc` kept both: they were cited, named in code, and changed within 12 h. They were
+  removed by hand, as this decision is the owner's.
+  - Nothing had them open (/proc fd and maps scan).
+  - `MolStore(mol_cache())` opens as before: 26,753,577 rows, full layout.
+  - A later swap regenerates the column with `compact_molstore.py verify`. The compute-on-read code on main stays;
+    it serves any store built compact.
+- **Serve's lever is elsewhere.** omni reports about 13x read amplification on the full store, from 128 KiB
+  compressed extents and one record in about 130 rows. The layout lever is to lay the records out in serve's own
+  order, by mass, or to make a per-call record table persistent, not compute-on-read. That is omni's call.
