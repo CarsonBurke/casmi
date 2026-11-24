@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import numpy as np
 import polars as pl
@@ -15,34 +17,51 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
     return [(len(s),) for s in smiles]
 
 
-def test_ordered_cache_results_bound_submissions(monkeypatch):
-    class Pool:
-        inflight = 0
-        high = 0
+class _Slow:
+    """A task that sleeps longer the earlier it comes (results complete out of order) and counts what is running."""
 
-        def __enter__(self):
-            return self
+    def __init__(self):
+        self.lock, self.started, self.yielded, self.ahead = threading.Lock(), 0, 0, 0
 
-        def __exit__(self, *exc):
-            pass
+    def __call__(self, i: int) -> int:
+        with self.lock:
+            self.started += 1
+            self.ahead = max(self.ahead, self.started - self.yielded)
+        time.sleep(0.002 * (i % 5 == 0))
+        return i
 
-        def apply_async(self, fn, args):
-            self.inflight += 1
-            self.high = max(self.high, self.inflight)
-            return self.Result(self, fn, args)
 
-        class Result:
-            def __init__(self, pool, fn, args):
-                self.pool, self.fn, self.args = pool, fn, args
+def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
+    """`_imap_tasks` yields in input order whatever order tasks finish in, and submits at most 4 x workers tasks
+    ahead of what it has yielded."""
+    from multiprocessing.pool import ThreadPool
 
-            def get(self):
-                self.pool.inflight -= 1
-                return self.fn(*self.args)
+    slow = _Slow()
+    with ThreadPool(3) as pool:
+        out = []
+        for r in casmi.cache._imap_tasks(slow, list(range(200)), 3, "cache", pool=pool):
+            out.append(r)
+            with slow.lock:
+                slow.yielded += 1
+            time.sleep(0.0005 * (r % 7 == 0))  # a consumer that sometimes lags (a commit)
+    assert out == list(range(200)) and slow.ahead <= 4 * 3
 
-    pool = Pool()
-    monkeypatch.setattr(casmi.cache.mp, "get_context", lambda _: type("Context", (), {"Pool": lambda _, workers: pool})())
-    assert list(casmi.cache._imap_tasks(int, list(map(str, range(16))), 2, "cache")) == list(range(16))
-    assert (pool.high, pool.inflight) == (4, 0)
+
+def test_a_held_pool_serves_the_next_call_after_a_consumer_leaves():
+    """A consumer that stops early (an exception while writing) leaves the held pool's feeder free: the pool's
+    next call runs."""
+    from multiprocessing.pool import ThreadPool
+
+    with ThreadPool(2) as pool:
+        first = casmi.cache._imap_tasks(int, list(map(str, range(100))), 2, "cache", pool=pool)
+        assert next(first) == 0
+        first.close()
+        got = []
+        second = threading.Thread(target=lambda: got.extend(casmi.cache._imap_tasks(int, ["7", "8"], 2, "c", pool=pool)),
+                                  daemon=True)
+        second.start()
+        second.join(timeout=10)
+        assert got == [7, 8]
 
 
 def _minus_one(smiles: list[str]) -> list[tuple[int]]:
@@ -285,7 +304,6 @@ def test_an_unreadable_key_index_is_not_used_and_is_replaced(tmp_path):
 
 def test_add_appends_only_rows_not_held(tmp_path):
     cache = _Lengths(tmp_path)
-    cache.ADD_CHUNK = 2  # several written chunks an add
     assert cache.add(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}) == 3
     # another run committed WORDS[1:3] meanwhile: its rows stand, and only the rest are added
     assert cache.add(WORDS[1:6], {"n": np.array([-1] * 5)}) == 3
@@ -294,6 +312,20 @@ def test_add_appends_only_rows_not_held(tmp_path):
     found = dict(cache.found(pl.Series(WORDS[:7])).rows())
     assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
     assert cache.add(WORDS[:2], {"n": np.array([0, 0])}) == 0 and len(cache) == 6
+
+
+def test_appending_streams_chunks_commits_each_and_skips_held_rows(tmp_path):
+    """Chunks written under one lock are committed every `commit_rows` (an index part each); `write_new` drops
+    rows held or written before; a failure mid-append keeps the rows committed and written before it."""
+    cache = _Lengths(tmp_path)
+    cache.add(WORDS[:1], {"n": np.array([len(WORDS[0])])})
+    with pytest.raises(RuntimeError), cache.appending(WORDS[:6], commit_rows=2) as out:
+        assert out.write_new(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}, {}) == 2
+        assert out.write_new(WORDS[2:5], {"n": np.array([len(w) for w in WORDS[2:5]])}, {}) == 2
+        raise RuntimeError("interrupted")
+    assert len(cache) == 5 and len(cache.index_parts()) == 3
+    values = cache.columns()["n"]
+    assert {w: int(values[r]) for w, r in cache.found(pl.Series(WORDS[:6])).rows()} == {w: len(w) for w in WORDS[:5]}
 
 
 def _resident_kib(path) -> int:
@@ -326,3 +358,18 @@ def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_pa
     casmi.cache.release_random()
     assert _resident_kib(src) < 64 and _resident_kib(rw) >= 8 << 10
     assert np.array_equal(store, want) and (private == -1).all()
+
+
+def test_a_plain_append_keeps_no_smiles_alive(tmp_path, monkeypatch):
+    """`rows`/`extend` append through `Appender.write`, which nothing dedups against: the appender holds none of
+    their SMILES (a 98.6M-row build would hold every one until it ends)."""
+    from casmi import cache as cache_mod
+
+    held = []
+    close = cache_mod.Appender.close
+    monkeypatch.setattr(cache_mod.Appender, "close", lambda self: (held.append(len(self.held)), close(self))[1])
+    c = CSRCache(tmp_path / "c", None, {None: {"n": (np.int64, ())}})
+    rows = [f"C{i}" for i in range(3000)]
+    c.extend(rows, lambda task: ({"n": np.array([len(s) for s in task], np.int64)}, {}),
+             [rows[i:i + 500] for i in range(0, len(rows), 500)], 500, workers=1, commit_rows=1000)
+    assert held == [0] and len(c) == 3000

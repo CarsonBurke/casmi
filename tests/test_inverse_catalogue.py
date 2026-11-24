@@ -37,35 +37,45 @@ def graphs(names):
     return idx.astype(np.uint8), None, length
 
 
+NAMES = ["CCO", "c1ccccc1O", "CC(=O)Nc1ccccc1", "OCC1OC(O)C(O)C(O)C1O"]  # the catalogue's rows, in order
+
+
 @pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored", "mirrored-through", "mirrored-one-shard"])
 def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, layout):
-    """The mounted catalogue's records fill the writable cache as computing them would. A mirror (`mirror`) holds
-    only its spans' records, holes elsewhere: a hit outside them is computed, so the bytes are the same. A shard no
-    span reaches is never read when mirrored nor opened when planned."""
+    """The mounted catalogue's records fill the writable stores (each one's own `rows`, and fp with molgraph in one
+    `featurise.ensure`) as computing them would, and are copied, not computed: only the structures it lacks are
+    parsed. A mirror (`mirror`) holds only its spans' records, holes elsewhere: a hit outside them is computed, so
+    the bytes are the same. A shard no span reaches is never read when mirrored nor opened when served."""
+    from casmi.graph_records import GraphCache
+    from casmi.inverse.fingerprint import FpCache
+    from casmi.structure import featurise
+    from casmi.structure.graph import DrawnCache
+
     expanded = layout == "expanded"
     release = tmp_path / "release"
     release.mkdir()
-    shards, names = [], ["bbb", "c", "aa", "ddd"]
+    made = featurise.features(NAMES, ["fp", "molgraph"])
+    shards = []
     for i in (0, 2):
         path = release / f"shard-{i}"
         path.mkdir()
-        part = names[i:i + 2]
-        for prefix, producer in (("fp", fingerprints), ("graph", graphs)):
-            idx, val, lens = producer(part)
-            np.save(path / f"{prefix}_off.npy", np.r_[0, np.cumsum(lens)])
-            np.save(path / f"{prefix}_idx.npy", idx)
-            if val is not None:
-                np.save(path / f"{prefix}_val.npy", val)
-        shards.append({"path": path.name, "rows": len(part)})
+        for prefix, store in (("fp", "fp"), ("graph", "molgraph")):
+            values, lengths = made[store]
+            ends = np.r_[0, np.cumsum(lengths["off"])]
+            np.save(path / f"{prefix}_off.npy", ends[i:i + 3] - ends[i])
+            for column in values:
+                np.save(path / f"{prefix}_{column}.npy", values[column][ends[i]:ends[i + 2]])
+        shards.append({"path": path.name, "rows": 2})
     source = tmp_path / "000000000000.parquet"
-    write_part(pl.DataFrame({"smiles": names, "row": range(len(names))}), source)
-    KeyIndex(release).refresh([source], len(names), "db-fixture", workers=1)
+    write_part(pl.DataFrame({"smiles": NAMES, "row": range(len(NAMES))}), source)
+    KeyIndex(release).refresh([source], len(NAMES), "db-fixture", workers=1)
     manifest = {"format": FORMAT, "rdkit": rdkit.__version__, "catalogue_sha256": "db-fixture",
-                "rows": len(names), "shards": shards,
+                "rows": len(NAMES), "shards": shards,
                 "files": {p.relative_to(release).as_posix(): file_digest(p) for p in release.rglob("*") if p.is_file()}}
     marker = release / MANIFEST
     marker.write_text(json.dumps(manifest))
     pin = hashlib.sha256(marker.read_bytes()).hexdigest()
+    held = set(NAMES)
     if expanded:
         (release / packager.METADATA).write_text("{}")
         packed = tmp_path / "upload"
@@ -76,8 +86,8 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         for path in packed.glob("*.zip"):
             with ZipFile(path) as archive:
                 archive.extractall(release / path.stem)
-    one_shard = layout == "mirrored-one-shard"  # row 3 ("ddd") only: shard-0 untouched
-    if layout.startswith("mirrored"):  # rows 0 ("bbb") and 3 ("ddd"), one in each shard
+    one_shard = layout == "mirrored-one-shard"  # row 3 only: shard-0 untouched
+    if layout.startswith("mirrored"):  # rows 0 and 3, one in each shard
         reads = []
         with monkeypatch.context() as context:
             pread = catalogue._pread
@@ -100,26 +110,42 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
                 assert local.stat().st_size == f.stat().st_size and not local.read_bytes().strip(b"\0")
         release = tmp_path / "local"
         if not through and not one_shard:
-            assert not np.load(release / "shard-0/fp_idx.npy")[3:].any()  # "c" left a hole
+            off, idx = np.load(release / "shard-0/fp_off.npy"), np.load(release / "shard-0/fp_idx.npy")
+            assert idx[:off[1]].any() and not idx[off[1]:off[2]].any()  # row 0 copied, row 1 a hole
+        held = {NAMES[3]} if one_shard else {NAMES[0], NAMES[3]}
     opened = []
     open_columns = catalogue.shard_columns.__wrapped__
     monkeypatch.setattr(catalogue, "shard_columns", lambda path, *a: (opened.append(path.name), open_columns(path, *a))[1])
 
-    for name, kwargs in ((FP, {"fingerprint_chunk": fingerprints}),
-                         (GRAPH, {"fingerprint_chunk": graphs, "idx_dtype": np.uint8, "val_dtype": None})):
-        normal = FingerprintCache(tmp_path / "normal" / name, **kwargs)
-        mounted = FingerprintCache(tmp_path / "mounted" / name, **kwargs)
-        for query in (["c", "bbb", "e", "aa", "c"], ["g", "aa", "ddd", "e"]):
-            series = pl.Series("smiles", query)
-            old = normal.rows(series, workers=1, chunk=2)
-            with monkeypatch.context() as context:
-                context.setenv(ENV, str(release))
-                context.setenv(PIN, pin)
-                new = mounted.rows(series, workers=1, chunk=2)
-            np.testing.assert_array_equal(old, new)
-            assert mounted.index().collect().equals(normal.index().collect())
-            for key, arr in normal.columns().items():
-                np.testing.assert_array_equal(arr, mounted.columns()[key])
+    parsed = []
+    parse = featurise.Chem.MolFromSmiles
+    monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or parse(s))
+
+    def stores(name):
+        drawn = DrawnCache(tmp_path / name / "drawn")
+        return {"fp": FpCache(tmp_path / name / FP), "molgraph": GraphCache(tmp_path / name / GRAPH, drawn)}
+
+    normal, mounted, together = stores("normal"), stores("mounted"), stores("together")
+    for query in (["CCN", NAMES[1], "CCCC", NAMES[2], NAMES[0], NAMES[1]], ["CCO", NAMES[3], "c1ccncc1", "CCCC"]):
+        series = pl.Series("smiles", query)
+        old = {n: c.rows(series, workers=1, chunk=2) for n, c in normal.items()}
+        with monkeypatch.context() as context:
+            context.setenv(ENV, str(release))
+            context.setenv(PIN, pin)
+            parsed.clear()
+            new = {n: c.rows(series, workers=1, chunk=2) for n, c in mounted.items()}
+            lacking = {s for s in query if s not in held}
+            assert set(parsed) <= lacking and len(parsed) <= 2 * len(lacking)  # each store parses only its misses
+            parsed.clear()
+            both = featurise.ensure(series, together, workers=1, chunk=2)
+            assert set(parsed) <= lacking and len(parsed) <= len(lacking)  # one parse a miss, for both stores
+        for n in normal:
+            np.testing.assert_array_equal(old[n], new[n])
+            np.testing.assert_array_equal(old[n], both[n])
+            for other in (mounted, together):
+                assert other[n].index().collect().equals(normal[n].index().collect())
+                for key, arr in normal[n].columns().items():
+                    np.testing.assert_array_equal(arr, other[n].columns()[key])
     assert ("shard-0" not in opened) if one_shard else ("shard-0" in opened)
 
     with pytest.raises(ValueError, match="digest mismatch"):

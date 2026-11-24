@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 from rdkit import Chem
 from rdkit.Chem import Descriptors
-from structure_cases import SMILES
+from structure_cases import SMILES, drawn_chunk
 
 from casmi.chem import ELEMENT_INDEX
 from casmi.e2s.graphs import tensors
@@ -24,7 +24,7 @@ from casmi.structure.digests import (
     row_digests,
     structure_digests,
 )
-from casmi.structure.graph import _graph_chunk
+from casmi.structure.graph import DrawnCache
 from casmi.structure.skeleton import SKELETON
 
 EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
@@ -54,7 +54,7 @@ def _rdkit(smiles: str) -> tuple[int, int]:
 
 def _graph_columns(smiles: list[str]) -> dict[str, np.ndarray]:
     """Drawn graph store columns (`casmi.structure.graph`) of `smiles`, as `CSRCache.columns` gives them."""
-    cols, lengths = _graph_chunk(smiles)
+    cols, lengths = drawn_chunk(smiles)
     return {**cols, **{k: np.r_[0, np.cumsum(v)] for k, v in lengths.items()}}
 
 
@@ -175,11 +175,10 @@ def test_structure_digests_route_copy_and_match_products():
 
 def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
     """Database ids first, then `sids` draws and digests structures the stores lack, and reads the rest."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids, skeletons
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     assert graphs.rows(pl.Series(database), workers=1).tolist() == [0, 1, 2]
@@ -213,11 +212,10 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
     """`extend` commits chunk by chunk, in this process or a pool, with the digests a single pass gives; `sids`
     digests up to the largest id it was asked for, leaving rows other paths appended past it to the first caller
     that needs them."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     graphs.rows(pl.Series(database), workers=1)
@@ -249,12 +247,11 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
 def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):
     """`skeletons(extend=False)`: stored skeletons by id where a structure has one, `skeleton_digest` for the rest,
     the stores untouched (evaluation candidates seen once are not worth a structure id)."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, skeletons
     from casmi.structure.skeleton import skeleton_digest
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     graphs.rows(pl.Series(database), workers=1)

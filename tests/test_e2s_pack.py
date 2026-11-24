@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pytest
 from rdkit import Chem
+from structure_cases import drawn_chunk
 from test_e2s_isomers import built  # noqa: F401  (the isomer store fixture)
 
 from casmi.e2s import isomers
@@ -10,7 +11,7 @@ from casmi.e2s.isomers import IsomerStore
 from casmi.e2s.pack import Pack, assemble, build_graphs
 from casmi.generate.products import digests
 from casmi.structure import digests as structure_digests
-from casmi.structure.graph import _graph_chunk, graph_cache
+from casmi.structure.graph import graph_cache
 
 
 @pytest.fixture
@@ -20,7 +21,7 @@ def pack(built, tmp_path, monkeypatch):  # noqa: F811
     # The drawn-graph store's database rows (the store's, in its order) and their digests (`structure.digests.build`).
     smiles = store.smiles(np.arange(len(store)))
     graphs = graph_cache()
-    graphs.extend(smiles, _graph_chunk, [smiles], len(smiles), workers=1)
+    graphs.extend(smiles, drawn_chunk, [smiles], len(smiles), workers=1)
     (graphs.root / "database.json").write_text(json.dumps({"store_build": store.meta["build"], "rows": len(store)}))
     monkeypatch.setattr(isomers, "STORE", store_path)
     structure_digests.build()

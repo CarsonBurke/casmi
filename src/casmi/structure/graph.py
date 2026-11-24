@@ -87,22 +87,53 @@ def _columns(graphs: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[d
              "bond_off": np.array([len(b) for _, b, _ in graphs], np.int64)})
 
 
-def _graph_chunk(smiles: list[str]) -> tuple[dict, dict]:
-    RDLogger.DisableLog("rdApp.*")
-    return _columns([drawn_graph(Chem.MolFromSmiles(s)) for s in smiles])
+# Featuriser digests whose code changed but whose records did not, each to the digest of the store it reads (as
+# `casmi.molstore.SAME_RECORDS`): a refactor shown byte-identical on real structures keeps the store (36 GB, and the
+# digest stores under it) rather than renaming it. A digest absent here names its own store.
+SAME_RECORDS = {
+    # (fastfeat) `_graph_chunk` gone: every record is made by `casmi.structure.featurise`, whose drawn graphs are
+    # `drawn_graph`'s: equal to the store's rows on 3,253 sampled real structures, 0 wrong
+    # (data/tmp/gen_20261122/fastfeat/gate, job 23911)
+    "93b392b73dce": "387346d8e26b",
+    # (fastfeat) a parse's drawn graphs read from RDKit's pickles in numba (`casmi.structure.pickled`, now in the
+    # digest): equal to the store's rows on 32,395 sampled real structures, and to `drawn_graph` on 32,866, 0
+    # wrong (data/tmp/gen_20261122/fastfeat/gate, job 24089)
+    "8ab37bf2f1e1": "387346d8e26b",
+}
 
 
 def _featuriser_digest() -> str:
-    """Identity of the record: its code, the element and hybridisation tables and the layout."""
-    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns, _graph_chunk)]
+    """Identity of the record: its code (`drawn_graph` and the numba reader that makes its records from RDKit's
+    pickles, `casmi.structure.pickled`), the element and hybridisation tables and the layout."""
+    from casmi.structure import pickled
+
+    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns, pickled)]
     return hashlib.sha1("\n".join([*code, repr((ELEMENTS, _HYB, MAX_ATOMS, GROUPS))]).encode()).hexdigest()[:12]
 
 
-def graph_cache(cache: Path | None = None) -> CSRCache:
+def store_digest() -> str:
+    """The digest naming the store: the featuriser's, or the one whose records it is shown to repeat."""
+    digest = _featuriser_digest()
+    return SAME_RECORDS.get(digest, digest)
+
+
+class DrawnCache(CSRCache):
+    """The drawn-graph store: its records are made by `casmi.structure.featurise` (`rows` is its `ensure`)."""
+
+    def __init__(self, root: Path):
+        super().__init__(root, None, GROUPS)
+
+    def rows(self, smiles: pl.Series, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
+        """Store row of every entry of `smiles`, appending the graphs it lacks (unless it is a mount)."""
+        from casmi.structure import featurise
+
+        return featurise.store_rows(self, "drawn", smiles, workers, chunk, commit_rows)
+
+
+def graph_cache(cache: Path | None = None) -> DrawnCache:
     """Drawn graphs cached across runs (`drawn_graph`), keyed by SMILES; the name pins the record."""
     root = CACHE if cache is None else cache / CACHE.name
-    root = root / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{_featuriser_digest()}"
-    return CSRCache(root, _graph_chunk, GROUPS)
+    return DrawnCache(root / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{store_digest()}")
 
 
 # --- the database rows -----------------------------------------------------------------------------------------

@@ -995,7 +995,7 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
            workers: int = 4, log=print) -> pl.DataFrame:
     """Store rows for catalogue rows `prows` (roster/isomer rows), appending the records the store lacks
     (`kpack.append_records`, in place: existing rows keep their ids, so every edge count over them stays valid;
-    made again from their drawn graphs, `molstore.featurise`, not gathered from the shared cache) and
+    made again from their drawn graphs, `casmi.structure.featurise.records`, not gathered from the shared cache) and
     extending `rows.parquet` (`row_map`, cumulative). Returns (prow, row, smiles, appended, featurised) per distinct
     prow, in first-seen order. A prow whose SMILES the store holds already (a kgroups list row, a candidate, an
     earlier append) maps to that row: two prows can share one row, and neither is dropped. `featurised` is false
@@ -1004,8 +1004,8 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
     catalogue row's SMILES (default the isomer store's). Readers of the store must not run while it grows."""
     from casmi.cache import locked
     from casmi.e2s.kpack import append_records, roll_back
-    from casmi.molstore import featurise
     from casmi.omni.evaluate import UNSCORED
+    from casmi.structure.featurise import records
 
     want = pl.Series("prow", np.asarray(prows, np.int64)).unique(maintain_order=True)
     with locked(dest / "append.lock"):
@@ -1038,7 +1038,7 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
         if len(lacking):
             got = pl.DataFrame({"smiles": lacking, "new_row": np.arange(n, n + len(lacking), dtype=np.int64)})
             write_parquet(pl.concat([done, got.rename({"new_row": "row"})]), journal)
-            rows = append_records(dest / "packed", featurise(lacking.to_list(), workers), log=tally.update)
+            rows = append_records(dest / "packed", records(lacking.to_list(), workers=workers), log=tally.update)
             assert (rows == got["new_row"].to_numpy()).all()
             new = (new.join(got, on="smiles", how="left", maintain_order="left")
                    .with_columns(pl.coalesce("row", "new_row").alias("row")).drop("new_row"))

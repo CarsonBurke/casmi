@@ -462,6 +462,8 @@ def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float 
     return (total[torch.searchsorted(spec, inst, right=True)] - total[torch.searchsorted(spec, inst)]), widest, trimmed
 
 
+
+
 class EdgeCount(GraphedStep):
     """`count_edges` at one ragged shape (`casmi.e2s.kpack.CountShape`: the count's columns alone, so a batch's host
     gather and copy carry nothing it does not read), compiled and replayed from one CUDA graph: a batch costs one host-to-device copy and one launch, and never synchronises.
@@ -471,6 +473,7 @@ class EdgeCount(GraphedStep):
 
     def __init__(self, shape, device: torch.device, rows_of=None):
         super().__init__(StaticBatch(shape, device), warmup=2)
+        self.shape = shape
 
         def count(v):
             return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
@@ -478,6 +481,12 @@ class EdgeCount(GraphedStep):
         self.fn = compiled(count, variants=2, fullgraph=True)  # this count's one StaticBatch
         self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
+
+    def reset(self) -> None:
+        """`widest_max` and `trimmed_total` to zero, in place (the captured graph's own tensors): a held counter's
+        next pass accumulates its own batches alone."""
+        self.widest_max.zero_()
+        self.trimmed_total.zero_()
 
     def _body(self) -> None:
         self.counts, self.widest, self.trimmed = self.fn(self.batch.views)
