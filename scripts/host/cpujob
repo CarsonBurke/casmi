@@ -1,0 +1,381 @@
+#!/usr/bin/env -S python3 -I
+"""Run one CPU job of any casmi line as an mlq job, in the foreground: the host's one admission, for CPU work too.
+
+    scripts/host/cpujob --mem 6G [--threads 4] [--name ranker-fit] [--time-limit 2h] -- python scripts/x.py ...
+    scripts/host/cpujob --mem 6G ranker-fit -- python scripts/x.py ...   # the name may also come before `--`
+
+Why: about fifteen lines share this host, and each judging the load for itself froze the desktop (2026-11-21). cpujob
+used to admit CPU jobs through a ledger of its own, beside mlq's. On 2026-11-22 that ledger held a 13 GB head job and
+four small ones behind it for 44 minutes while the host had 26 GB free. mlqd, in controlled admission, admits every
+job on the host (GPU and CPU) on its measured memory, CPU and VRAM, so cpujob now hands the job to it:
+
+    mlq submit --name cpujob-NAME --cwd $PWD --memory MEM --cpus THREADS --vram 0 --priority 2 [--time-limit T]
+               --env ... -- cpujob ... -- CMD
+
+and then acts as the command would in the foreground. The job's stdout and stderr stream to cpujob's (`mlq logs
+--follow`, once it has started). cpujob exits with the job's exit code (128+n for a signal n). SIGINT (Ctrl-C),
+SIGTERM and SIGHUP cancel the job (`mlq cancel`: SIGTERM to the job), and a second one escalates (`--force`). A
+cpujob whose output pipe closes cancels its job, as a job would die writing to it. The job has no stdin (mlq jobs
+read none), and its stdout and stderr reach cpujob's as two streams, so their interleaving is not kept. At exit it prints the job's
+measured peaks against the cap. `mlq show ID` and `mlq status` show a queued job's reason.
+
+--mem is mlq's --memory: a hard cap, the job is killed above it. Admission charges the job its measured peak once mlq
+has one for the command, and the cap until then. mlq cannot start a scope under 256M, so a smaller cap is raised to
+that. --threads is mlq's --cpus: the job sees that many CPUs and its native pools are sized to them. It is at most 4,
+the host's worker limit (`casmi_admission.MAX_WORKERS`), unless `--lead-approved REASON` records the lead's OK: more
+is refused, and a job mlq granted more anyway runs on 4. --priority
+defaults to 2, the casmi norm: mlq starts no job while a higher-priority one waits, so a CPU job at mlq's default of
+0 would wait behind every queued casmi GPU job. --minutes is accepted for old callers and ignored: mlq has no
+small-job lane, and none is needed when admission is by measured use.
+
+The job runs in the caller's environment: everything but MLQ_* and cpujob's own marks, per-process systemd and shell
+variables, and names that look like credentials (TOKEN, SECRET, PASSWORD, CREDENTIAL, API_KEY, PRIVATE_KEY). mlq
+stores a job's environment, so a job that needs a credential reads it from a file. mlq sizes the native thread pools
+(OMP_NUM_THREADS and the like) to the grant, but a caller's smaller value, such as 1 per worker process, is kept. mlq
+starts jobs at nice 0, so the job is reniced to the caller's niceness when that is higher.
+
+No fallback: when mlqd is unreachable, cpujob says so and exits 200 without running the job, as `mlq follow` exits
+200 when mlqd stays unreachable while it follows a job (which then may still be running; `mlq show ID`). It also
+refuses while mlqd admits by count, because a job without --max-parallel-runs would run alone there and hold the
+whole queue.
+
+Inside an mlq job (MLQ_JOB_ID set, which includes the job cpujob submitted) cpujob execs the command at once. mlq has
+already admitted the job, and a nested submit would wait on a lease the caller holds. CASMI_THREADS is set to the
+smaller of --threads and the grant (MLQ_CPUS). Stdlib only, so it starts in milliseconds.
+"""
+import argparse
+import contextlib
+import json
+import math
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
+import casmi_admission as admission  # noqa: E402
+
+PRIORITY = 2  # casmi's priority for queued work (AGENTS.md); mlq's own default 0 waits behind all of it
+MIN_MIB = 256  # mlq's scope refuses a smaller MemoryHigh ("Value specified in MemoryHigh is out of range" at 128M)
+DAEMON_GONE = 200  # `mlq follow`'s exit when mlqd stays unreachable; cpujob's too, for one it cannot reach at all
+NICE, LOCAL = "CASMI_CPUJOB_NICE", "CASMI_CPUJOB_LOCAL"  # LOCAL: an older cpujob's mark, dropped
+CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY", re.IGNORECASE)
+PER_PROCESS = {"PWD", "OLDPWD", "SHLVL", "_", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID",
+               "NOTIFY_SOCKET", "LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES", "MEMORY_PRESSURE_WATCH",
+               "MEMORY_PRESSURE_WRITE", LOCAL}
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+POLL_S = 5.0  # how often a queued job's state is read, for its start (and the logs) and its reason
+NOTICE = "[mlq] attempt"  # mlq logs' own line at an attempt's end, which the exit line replaces
+
+
+def mib(text: str) -> int:
+    """A cap with its unit (a bare number is ambiguous: `3000` meant 3000M once and queued a 3000G job that no host
+    admits), no larger than this host's memory."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm])", text)
+    if not m:
+        raise argparse.ArgumentTypeError(f"memory as 6G or 1500M, not {text!r}")
+    cap = math.ceil(float(m[1]) * (1 if m[2] in ("M", "m") else 1024))
+    host = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+    if cap > host:
+        raise argparse.ArgumentTypeError(f"{text} is more than this host's {host / 1024:.0f}G of memory")
+    return cap
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--mem", type=mib, required=True,
+                   help="a memory cap the job will not hit, e.g. 6G: mlq kills it above the cap (mlq's --memory)")
+    p.add_argument("--threads", type=int, default=admission.MAX_WORKERS,
+                   help="CPUs to grant (mlq's --cpus): worker processes x threads each; sets CASMI_THREADS. At most "
+                        f"{admission.MAX_WORKERS}, the host's worker limit, without --lead-approved")
+    p.add_argument("--lead-approved", metavar="REASON", default=None,
+                   help=f"the lead's explicit OK for more than {admission.MAX_WORKERS} threads, given for a quiet "
+                        f"host; reaches the job as {admission.APPROVAL}")
+    p.add_argument("--name", default=None, help="label: the mlq job is cpujob-NAME")
+    p.add_argument("--time-limit", default=None, help="stop the job after this much run time, e.g. 30m (mlq's)")
+    p.add_argument("--priority", type=int, default=PRIORITY, help=f"mlq scheduling priority (default {PRIORITY})")
+    p.add_argument("--minutes", type=float, default=None, help="ignored; kept for callers of the old small-job lane")
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
+    return p
+
+
+def grant(cpus: str | None, threads: int) -> int:
+    """The threads a job granted `cpus` (MLQ_CPUS, which may be fractional) may use: at most `threads`, at least 1."""
+    try:
+        return max(1, min(threads, math.floor(float(cpus))))
+    except (TypeError, ValueError):
+        return threads
+
+
+def inside(threads: int, cmd: list[str], environ: dict[str, str], execvpe=os.execvpe,
+           clamp=admission.clamp_cpus) -> None:
+    """Exec `cmd` in this mlq job, sized to its grant, at the niceness the submitting cpujob passed on
+    (`forwarded`)."""
+    env = dict(environ)
+    if (granted := clamp(env)) is not None:
+        say(f"granted {granted}; the job runs on {admission.MAX_WORKERS}, the host's worker limit")
+    env["CASMI_THREADS"] = str(grant(env.get("MLQ_CPUS"), threads))
+    if (nice := env.pop(NICE, "")).lstrip("-").isdigit() and (up := int(nice) - os.nice(0)) > 0:
+        os.nice(up)
+    env.pop(LOCAL, None)
+    try:
+        execvpe(cmd[0], cmd, env)
+    except OSError as e:
+        say(f"cannot run {cmd[0]!r}: {e.strerror}")
+        sys.exit(127 if isinstance(e, FileNotFoundError) else 126)
+
+
+def forwarded(environ: dict[str, str]) -> list[str]:
+    """The `--env` entries that carry the caller's environment into the job (see the module doc). Pool sizes
+    (OMP_NUM_THREADS and the like) go as they are: mlq keeps one at or below the grant and lowers a larger one."""
+    env = {k: v for k, v in environ.items()
+           if NAME.fullmatch(k) and not k.startswith("MLQ_") and k not in PER_PROCESS and not CREDENTIAL.search(k)
+           and k not in (NICE, admission.APPROVAL)}  # only --lead-approved carries the approval
+    if (nice := os.nice(0)) > 0:
+        env[NICE] = str(nice)
+    return [f"--env={k}={v}" for k, v in sorted(env.items())]
+
+
+def say(text: str) -> None:
+    """A line on stderr, which may be gone (a closed terminal, a closed pipe): nothing that follows depends on it."""
+    with contextlib.suppress(OSError, ValueError):
+        print(f"cpujob: {text}", file=sys.stderr, flush=True)
+
+
+def mlq(*args: str, timeout: float = 60.0) -> subprocess.CompletedProcess:
+    """One mlq client call, in a process group of its own so a Ctrl-C at the terminal reaches only cpujob."""
+    try:
+        return subprocess.run(["mlq", *args], capture_output=True, text=True, timeout=timeout, process_group=0)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(["mlq", *args], 127, "", "no `mlq` on PATH")
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["mlq", *args], 124, "", f"`mlq {args[0]}` timed out after {timeout:g} s")
+
+
+def controlled() -> int | None:
+    """None if mlqd is reachable and admits by measured use (its status has a controller); else cpujob's exit."""
+    status = mlq("status", "--json")
+    if status.returncode != 0:
+        say(f"mlqd is unreachable, so the job is not run (there is no fallback): {status.stderr.strip()}")
+        return DAEMON_GONE
+    try:
+        state = json.loads(status.stdout)
+        on = state.get("controlled", state.get("controller") is not None)
+    except (ValueError, AttributeError):
+        on = False
+    if not on:
+        say("mlqd is not in controlled admission (`mlq status --json`), where a job without "
+            "--max-parallel-runs runs alone and holds the queue; not queued")
+        return 1
+    return None
+
+
+class Front:
+    """A submitted job followed in the foreground: its outcome (`mlq follow`), its output once it has started (`mlq
+    logs --follow`, stdout and stderr), and the signals that cancel it. The work runs in threads; `run` waits for the
+    outcome in the main thread, where Python delivers signals, and sends the cancels from there."""
+
+    def __init__(self, job: int, name: str) -> None:
+        self.job, self.name = str(job), name
+        self.outcome: dict | None = None  # the finished event
+        self.follow_rc: int | None = None
+        self.done, self.wake = threading.Event(), threading.Event()
+        self.lock = threading.Lock()
+        self.logs: list[subprocess.Popen] = []
+        self.signals: list[int] = []
+        self.cancels, self.cancelled_by, self.piped = 0, 0, False
+        self.said_waiting = False
+
+    def follow(self) -> None:
+        """`mlq follow` until the job is terminal. Its own --timeout is set past any job; should it still expire
+        (124) it is restarted, as is one that fails otherwise, up to 3 times. 200 (mlqd gone: follow has already
+        reconnected for 5 minutes) ends the follow."""
+        failures = 0
+        while self.outcome is None:
+            p = subprocess.Popen(["mlq", "follow", "--json", "--events", "started", "--no-hooks", "--no-checks",
+                                  "--timeout", "100000h", self.job], stdout=subprocess.PIPE, text=True,
+                                 process_group=0)
+            for line in p.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("event") == "started":
+                    self.wake.set()
+                elif event.get("event") == "finished":
+                    self.outcome = event
+            self.follow_rc = p.wait()
+            if self.outcome is None and self.follow_rc != 124:
+                failures += 1
+                if self.follow_rc == DAEMON_GONE or failures > 3:
+                    break
+                time.sleep(2)
+        self.done.set()
+        self.wake.set()
+
+    def watch(self) -> None:
+        """Start the logs once the job has an attempt (`mlq logs` refuses a job that has none yet), checking at once,
+        on `follow`'s started event, and every POLL_S; and say once why a queued job waits."""
+        t0 = time.monotonic()
+        while not self.logs:
+            ended = self.done.is_set()  # read before `show`: a job that ends after it still gets its logs
+            shown = mlq("show", "--json", self.job)
+            try:
+                job = json.loads(shown.stdout) if shown.returncode == 0 else {}
+            except ValueError:
+                job = {}
+            if job.get("attempts"):
+                self.start_logs()
+                return
+            if ended:
+                return
+            if job.get("state") == "queued" and not self.said_waiting and time.monotonic() - t0 >= POLL_S:
+                say(f"{self.name} (mlq job {self.job}) waits: {job.get('eligibility') or 'queued'}")
+                self.said_waiting = True
+            self.wake.wait(POLL_S)
+            self.wake.clear()
+
+    def start_logs(self) -> None:
+        with self.lock:
+            for stream, out in (((), sys.stdout), (("--stderr",), sys.stderr)):
+                out.flush()
+                p = subprocess.Popen(["mlq", "logs", "--follow", *stream, self.job], stdout=out.fileno(),
+                                     stderr=subprocess.PIPE, text=True, process_group=0)
+                self.logs.append(p)
+                threading.Thread(target=self.relay, args=(p,), daemon=True).start()
+
+    def relay(self, p: subprocess.Popen) -> None:
+        """A logs process's own messages, less its end-of-attempt notice; a pipe it found closed cancels the job."""
+        for line in p.stderr:
+            if not line.startswith(NOTICE):
+                say(f"mlq logs: {line.rstrip()}")
+        if p.wait() == -signal.SIGPIPE and not self.done.is_set() and not self.piped:  # both streams may close
+            self.piped = True
+            self.signals.append(signal.SIGPIPE)
+
+    def cancel(self, signum: int) -> None:
+        """Cancel the job; a second signal from someone (not a closed pipe) forces it."""
+        self.cancelled_by = self.cancelled_by or signum
+        if signum != signal.SIGPIPE:
+            self.cancels += 1
+        force = self.cancels > 1
+        out = mlq("cancel", *(["--force"] if force else []), self.job)  # before saying so: stderr may be gone
+        why = "its output pipe closed" if signum == signal.SIGPIPE else signal.Signals(signum).name
+        say(f"{why}: {'force-' if force else ''}cancelled mlq job {self.job} ({self.name})")
+        if out.returncode != 0:
+            say(f"mlq cancel {self.job} failed: {out.stderr.strip()}")
+
+    def run(self) -> int:
+        threads = [threading.Thread(target=self.follow, daemon=True), threading.Thread(target=self.watch, daemon=True)]
+        for t in threads:
+            t.start()
+        t0 = time.monotonic()
+        while not self.done.wait(0.2):
+            while self.signals:
+                self.cancel(self.signals.pop(0))
+        threads[1].join(60)  # a job that ended before its logs were started still gets them, from its last check
+        for p in self.logs:  # they end with the attempt; the grace covers the last of its output
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+        sys.stdout.flush()
+        if self.outcome is None:
+            if self.follow_rc == DAEMON_GONE:
+                say(f"mlqd stayed unreachable while following mlq job {self.job} ({self.name}); it may still be "
+                    f"running, unfollowed: `mlq show {self.job}` once mlqd is back")
+                return DAEMON_GONE
+            say(f"`mlq follow {self.job}` kept exiting {self.follow_rc} without the job's outcome; it may still be "
+                f"running, unfollowed: `mlq show {self.job}`")
+            return self.follow_rc or 1
+        rc = self.outcome.get("exitCode")
+        rc = 1 if rc is None else int(rc)
+        self.report(time.monotonic() - t0, rc)
+        return rc
+
+    def report(self, wall: float, rc: int) -> None:
+        """The exit line: the job's outcome and its measured peaks (mlq's sampling) against the cap."""
+        line = f"{self.name} (mlq job {self.job}) {self.outcome.get('state', '?')}, exit {rc}"
+        if message := self.outcome.get("message"):
+            line += f" ({message})"
+        shown = mlq("show", "--json", self.job)
+        try:
+            job = json.loads(shown.stdout)
+            attempt, cap = job["attempts"][-1], job["resources"]["declared"]["memoryBytes"]  # the cap, not the forecast
+            ran = (attempt.get("finishedAt", 0) - attempt.get("createdAt", 0)) / 1000
+            usage = attempt["resources"].get("usage", {})
+            line += (f"; ran {max(ran, 0):.0f} s of {wall:.0f} s followed, peak anon "
+                     f"{usage.get('anonPeak', 0) / 2**30:.2f} GB, resident {usage.get('residentPeak', 0) / 2**30:.2f}"
+                     f", with page cache {usage.get('memoryPeak', 0) / 2**30:.2f}, of {cap / 2**30:g} declared")
+            if usage.get("oomKills"):
+                line += f"; OOM-killed {usage['oomKills']}x"
+        except (ValueError, KeyError, IndexError, TypeError):
+            pass
+        say(line)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = parser()
+    a = p.parse_args(argv)
+    cmd, name = a.cmd, a.name
+    if cmd[:1] == ["--"]:
+        cmd = cmd[1:]
+    elif len(cmd) > 2 and cmd[1] == "--" and name is None:  # `cpujob --mem 1G NAME -- CMD`: a positional name
+        name, cmd = cmd[0], cmd[2:]
+    if not cmd:
+        p.error("no command after --")
+    if a.threads < 1:
+        p.error("--threads must be at least 1")
+    if "MLQ_JOB_ID" in os.environ:
+        inside(a.threads, cmd, dict(os.environ))
+    if (refused := admission.over_limit("--threads", a.threads, a.lead_approved)) is not None:
+        p.error(refused)
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", name or Path(cmd[0]).name)[:40]
+    if (refused := controlled()) is not None:
+        return refused
+    if a.mem < MIN_MIB:
+        say(f"--mem {a.mem}M raised to {MIN_MIB}M, the smallest cap mlq can start a scope with")
+    mem = max(a.mem, MIN_MIB)
+    me = [sys.executable, "-I", str(Path(__file__).resolve()), "--mem", f"{mem}M", "--threads", str(a.threads),
+          "--name", name, "--"]
+    front = None
+    pending: list[int] = []
+    handled = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+               if signal.getsignal(s) is not signal.SIG_IGN}  # one ignored (nohup's SIGHUP) stays ignored
+    for s in handled:
+        signal.signal(s, lambda signum, _f: (front.signals if front else pending).append(signum))
+    key = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(8)}"
+    try:
+        submit = ["submit", "--json", "--idempotency-key", key, "--name", f"cpujob-{name}", "--cwd", os.getcwd(),
+                  "--memory", f"{mem}M", "--cpus", str(a.threads), "--vram", "0", "--priority", str(a.priority),
+                  *(["--time-limit", a.time_limit] if a.time_limit else []), *forwarded(os.environ),
+                  *([f"--env={admission.APPROVAL}={a.lead_approved}"] if a.lead_approved else []), "--", *me, *cmd]
+        for _ in range(3):  # a timed-out submit may have reached mlqd: the key makes the retry the same job
+            if (out := mlq(*submit)).returncode != 124:
+                break
+        if out.returncode != 0:
+            unreachable = "cannot reach mlqd" in out.stderr
+            say(f"mlq submit failed{', mlqd is unreachable' if unreachable else ''}, so the job is not run (there "
+                f"is no fallback): {out.stderr.strip()}")
+            return DAEMON_GONE if unreachable else out.returncode
+        job = json.loads(out.stdout)["id"]
+        say(f"{name} is mlq job {job} ({mem / 1024:g} GB cap, {a.threads} CPUs, priority {a.priority}); "
+            f"`mlq show {job}`")
+        front = Front(job, name)
+        front.signals.extend(pending)
+        rc = front.run()
+    finally:
+        for s, before in handled.items():  # a caller in process (the tests) gets its own back
+            signal.signal(s, before)
+    if front.cancelled_by and "before start" in (front.outcome or {}).get("message", ""):
+        return 128 + front.cancelled_by  # cancelled before it started, which mlq reports as exit 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

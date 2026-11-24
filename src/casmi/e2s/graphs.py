@@ -12,7 +12,7 @@ under: RDKit's parse order of that string, hydrogens implicit. Removing stereoch
 indices, hydrogen counts and bond orders, so the graph is the parsed string's, in the atom order of
 `casmi.molgraph` records and of `casmi.molstore.MolStore` (atom features, bond endpoints, fragment atom masks)
 for the same string. Two SMILES strings of one structure are two rows with two orders. Everything downstream of
-the tensors (`casmi.e2s.model`) is permutation-equivariant, so the order carries no information to the model.
+the tensors (the retired E2S flow model) is permutation-equivariant, so the order carries no information to the model.
 
 Bond typing. `BOND_TYPES` = none, single, double, triple, aromatic, the codes of `casmi.molstore.bond_features`
 (0 = no bond): RDKit's perceived aromaticity of the parsed molecule is kept as its own type, not kekulised, so a
@@ -152,7 +152,7 @@ def canonical(t: MolTensors) -> tuple[np.ndarray, int]:
     canonical ranking of the graph as the tensors give it: no sanitisation, so every stored graph has one), and
     `digest` 63 bits of the molecule written in that order. Neither depends on the order the atoms are stored
     in: two drawings of a structure differ by a relabelling the ranks undo (symmetric atoms may swap, which
-    changes nothing), so what is derived from them (`casmi.e2s.flow` masks, their random streams) is a function
+    changes nothing), so what is derived from them (the retired E2S flow masks and their random streams) is a function
     of the structure."""
     mol = _unsanitised(t)
     mol.UpdatePropertyCache(strict=False)
@@ -206,7 +206,7 @@ def _graph_chunk(smiles: list[str]) -> tuple[dict, dict]:
 def graph_cache() -> CSRCache:
     """Graphs cached across runs: per structure its `status`, atoms (`atom`: element, hydrogens, charge) and
     bonds (`bond`: the two atoms, i < j, and the type). The name pins the record and the reading. Cache rows are
-    the cache's own: an artefact that stores them (`casmi.e2s.slices.SliceIndex`, `casmi.e2s.wrongs`) records
+    the cache's own: an artefact that stores them (`casmi.e2s.slices.SliceIndex`) records
     the reading, and one built on the canonical-tautomer cache (`e2s_graphs_taut_max96`, no longer read) holds
     rows of another cache (`check_reading`)."""
     return CSRCache(CACHE / f"e2s_graphs_{READING}_max{MAX_ATOMS}", _graph_chunk,
@@ -294,13 +294,14 @@ class Graphs:
 
 def round_trip_report(smiles: list[str], workers: int = 20) -> pl.DataFrame:
     """(smiles, status, outcome): each SMILES's cache status and the `round_trip` of its cached tensors."""
+    import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     graphs = Graphs()
     rows = graphs.rows(pl.Series("smiles", smiles, pl.String), workers)
     stored = [graphs.tensors(int(r)) for r in rows]
     status = [STATUS[s] for s in graphs.status(rows)]
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         outcome = list(pool.map(_stored_round_trip, smiles, stored, status, chunksize=64))
     return pl.DataFrame({"smiles": smiles, "status": status, "outcome": outcome})
 

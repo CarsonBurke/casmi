@@ -1,4 +1,4 @@
-"""The omni trainer: `OmniModel` trained in one run on streams A (NLL) and B (matching), with rung 1's gates, reads,
+"""The omni trainer: `OmniModel` trained in one run on the likelihood and the matching, with rung 1's gates, reads,
 kill lines and loop (`docs/history/omni-model-2026-11-15.md`, "Training" and "Build"; the loop is
 `casmi.e2s.ktrain.train`'s, which every switch off reproduces). Owner: the trainer builder.
 
@@ -7,20 +7,20 @@ kill lines and loop (`docs/history/omni-model-2026-11-15.md`, "Training" and "Bu
   python -m casmi.omni.train read-edges --emission kinetics  # S1's read instances alone (`prepare`'s last part)
   python -m casmi.omni.train lattice --emission kinetics     # lattice rows of every instance, then their edges
     python -m casmi.omni.train train --ladder control           # rung 1's full arm, through omni
-    python -m casmi.omni.train train --ladder matching          # + E, + donor-centred matching on group units
-    python -m casmi.omni.train bench --ladder matching --bench-steps 300   # step time on the real path, no run dir
+    python -m casmi.omni.train train --ladder omni              # the whole model, one unit epoch
+    python -m casmi.omni.train bench --ladder omni --bench-steps 300   # step time on the real path, no run dir
 
-Ladder (`LADDER`; cumulative, each a flag set; any flag given explicitly overrides its preset, which is how a
-removal arm is written: `--ladder readout --emission pair` is the full model without E's kinetics form):
+Presets (`LADDER`; any flag given explicitly overrides its preset, which is how a removal arm is written:
+`--ladder omni --no-readout` is the whole model without R). Rung 1's rank units, cumulative:
 
   arm           flags added                                    reference  reads
   control-mle   --arm mle (every switch off)                   base       S1/S2 as ktrain's mle arm
   control       --arm full (list CE on rank units, prior head) mle        as ktrain's full arm
   emission      --emission kinetics                            mle        needs rung 2's count, then `prepare`
-  matching      --matching donor --units group                 mle        as emission; `--emission pair` runs today
-  query         --query                                        mle        needs Q and the per-query reads
-  readout       --readout (needs the kinetics emission)        mle        needs R and the per-cell reads
-  prior         --prior scalar (no prior head; fitted after)   mle        the fit is `ScalarPrior.fit`'s
+
+and the whole model on group units: "omni" (E's kinetics form, donor matching in one stream, Q, R, the scalar
+prior, warm from rung 2's kin; read against kin's own last read), "omni-control" (Q and R off) and "omni-list" (R's
+list term).
 
 The control equals rung 1's mle / full arm: the same plan (the NLL stream's digest; the rank stream), the same
 collated buffers (`data.OmniCollator` hands `KCollator`'s through), the same network (`OmniModel`, every switch off;
@@ -29,19 +29,21 @@ collated buffers (`data.OmniCollator` hands `KCollator`'s through), the same net
 (the default: rung 1's own mle run, `runs/e2s/ktrain/mle`, valid because the control reproduces it; an omni
 control-mle run may be named instead).
 
-Length. `steps`, or with group units `unit_epochs` (one unit epoch, ~2,920 steps at 3.0M pairs, is the ablation
+Streams (`data`). Rank units: rung 1's two, A (NLL) beside B (the rank units), then phase B (NLL only). Group units:
+one stream, the units' truth cells' NLL plus every other member as a solo NLL item in the same steps, one pass over
+every member an epoch (`OConfig.likelihood` off: the matching alone).
+
+Length. `steps`, or with group units `unit_epochs` (one unit epoch, ~3,020 steps at 3.0M pairs, is "omni"'s
 length); `read_every` and `cull_after` likewise in steps or unit epochs (`EPOCH_TWINS`; the plan sizes them:
 `OConfig.sized`). Both schedules (the run's, cosine to the last step; the warm start's, `warm_lr_scale`) read the
-sized `steps`; the warmup and the averages' horizon count in the NLL epoch at `schedule_pairs`.
-
-NLL source (`OConfig.nll`): "stream", stream A beside the units (rung 1's; the control's); "units", one stream: the
-units' truth cells' NLL plus every other member as a solo NLL item in the same steps, one pass over every member an
-epoch; "none", the matching alone.
+sized `steps`; the warmup and the averages' horizon count in rung 1's NLL epoch at `nll_pairs`.
 
 Objective. loss = NLL / spectra per batch + (alpha (CE + qce_weight QCE) + prior CE) / matching terms per batch
 (`objective`: CE the list CE, or with donor matching the donor-centred candidate direction and QCE the query
 direction; prior CE rung 1's head's). alpha as rung 1: an index into `alphas`, moved at each phase-A read by the NLL
-guard's gap to the reference (`ktrain.next_alpha`). Phase B (the last `phase_b` of the steps) is NLL only.
+guard's gap to the reference (`ktrain.next_alpha`). With rank units phase B (the last `phase_b` of the steps) is
+NLL only. With group units the NLL is the solo items' plus the units' truth cells' ("unit_nll", `nll_terms`), over
+their spectra a step.
 
 Optimisers: one set per `OmniModel.param_sets` entry (parameters partitioned by the losses that reach them: "core"
 every loss, "readout" and the state projections R's matching, "prior" rung 1's head's CE), each with its own
@@ -57,20 +59,24 @@ Each step is one CUDA graph (`OmniStep`: forward, backward, clipping, optimisers
 matching losses on the core parameters is a second graph every `diag_every` steps. All graphs share one pool.
 
 Reads, gates and kill lines are rung 1's (`ktrain.Reader` through `OmniRead`, `casmi.e2s.kread.summarise`): S1
-own and swap reads, the NLL guard, the swap gate, the e180 rule, eligibility; S2, memorisation, probes and fp32 at
-the full reads; under the kinetics emission the read shapes carry each slot's raw peak count (`data.ReadCollator`)
+own and swap reads, the NLL guard, the swap gate, the e180 rule, eligibility; S2, memorisation and probes at the
+full reads, and with `fp32_reads` the fp32 agreement; under the kinetics emission the read shapes carry each slot's raw peak count (`data.ReadCollator`)
 and every edge count is rung 2's (`OConfig.edges_dir`; `prepare` adds the lists'). The NLL guard reads the plain
 log-likelihood; with Q the matching score is rho-weighted and with R it adds R(i, c), so reads of those arms need the
 per-query layout (`contracts`, "Reads."): Q- and R-on reads are refused (`OmniReader`). Lattice rows (`--lattice`)
 read the prepared counts (the `lattice` stage), which size every shape's lattice capacity. Kill lines: overflow, a
 non-finite loss or gradient, GPU idle over `kill_wait` of the wall time (the step graphs' event-timed share) for
 `kill_wait_steps`, S1's NLL over base + `kill_nll` after `kill_nll_after`, the swap gain over `kill_donor` at two
-consecutive reads.
+consecutive reads. A killed run exits `EXIT_KILLED` (3), so mlq records a failure and
+`--after-success` dependents don't start; a culled or paused one exits 0.
 
 Writes `run_dir` (default runs/omni/ladder/<ladder or arm>; it must not exist unless `--resume`) as rung 1 does: config.json,
-plan.json, index.npz, log.jsonl, reads.jsonl, reads/<step>.npz, ema_<step>.pt, ckpt.pt (live weights, every
-optimiser and average, the loop's state; `--resume` continues bitwise: the streams are functions of the step),
-result.json, and tb/ (`OmniBoard`: rung 1's tags plus the omni losses).
+plan.json, index.npz, log.jsonl, reads.jsonl, reads/<step>.npz (a full read's probe states beside it,
+<file>_probes.npy), ema_<step>.pt, ckpt.pt (live weights, every optimiser and average, the loop's state, at every
+read and every `checkpoint_every` seconds; `--resume` continues bitwise: the streams are functions of the step;
+`stop_after` ends a slice there as "paused"), result.json, and tb/ (`OmniBoard`: rung 1's tags plus the omni losses).
+The plan comes from `startup.PlanStore` (data/cache/omni-plans), built only where no run has built it. The scalar
+prior (`--prior scalar`) is fitted after the run, on CPU, by the `fit-prior` stage (`fit_prior_run`).
 """
 
 from __future__ import annotations
@@ -81,9 +87,12 @@ import gc
 import json
 import logging
 import math
+import re
+import sys
 import time
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import MISSING, asdict, dataclass, fields, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -91,10 +100,27 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
+from casmi.batchring import BatchRing
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
-from casmi.e2s import ktrain
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.cuda_graph import (
+    GraphedForward,
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    prewarm,
+    use_blocking_sync,
+    use_expandable_segments,
+)
+from casmi.e2s import kread, ktrain
+from casmi.e2s.kpack import (
+    READ_SNAPPED,
+    SIZE_BITS,
+    PackedSpectra,
+    PackedStore,
+    canonical,
+    rows_id,
+    size_class,
+)
 from casmi.e2s.ktrain import (
     CostTables,
     Groups,
@@ -102,7 +128,6 @@ from casmi.e2s.ktrain import (
     Reader,
     bucket_caps,
     caps_dict,
-    compile_counted,
     held_groups,
     next_alpha,
     numeric_leaves,
@@ -112,13 +137,17 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
-from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
+from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_model
 from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape, cell_sum
+from casmi.omni import shapes as oshapes
+from casmi.omni import startup
+from casmi.omni.acquire import Acquire
+from casmi.omni.contracts import DROP_BITS, OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
-from casmi.training import EMA, Waited, ema_decay, lr_at
+from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
+from casmi.transformer import AttnRes, depth_entropy
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -132,15 +161,12 @@ NEARDUP = ROOT / "data/e2s/omni/s1_neardup.npz"  # `near_duplicates`' flags per 
 EPOCH_TWINS = {"steps": "unit_epochs", "read_every": "read_epochs", "cull_after": "cull_epochs"}
 
 
-# Cumulative presets (module docstring): each arm adds its flags to the previous arm's.
+# Cumulative presets (module docstring): each arm adds its flags to the previous arm's. Rung 1's rank units, the
+# controls; the whole model on group units is "omni" (below).
 LADDER_STEPS = (
     ("control-mle", {"arm": "mle"}),
     ("control", {"arm": "full"}),
     ("emission", {"emission": "kinetics"}),  # lattice rows (`--lattice`) follow S's faster enumeration
-    ("matching", {"matching": "donor", "units": "group"}),
-    ("query", {"query": True, "read_layout": "query"}),  # Q reads per query (`QueryReader`)
-    ("readout", {"readout": True}),
-    ("prior", {"prior": "scalar"}),
 )
 
 
@@ -156,59 +182,35 @@ def ladder(name: str) -> dict:
 
 
 LADDER = {n: ladder(n) for n, _ in LADDER_STEPS}
-# The whole model in one run (no ladder before it): every built part on, the matching a primary objective at a
-# fixed weight (one alpha: the NLL guard is reported, it moves nothing), its units several a step for several passes,
-# warm from rung 2's kinetics run (S and E; Q, R and the prior fresh: `load_kinetics`), read per query (Q and R need
-# it) against that run's own last read (the base read: no reference run), fast S1-subset reads with the full read at
-# the end, and the autocull; its units one dataset class each, their members' spectra as many as the test's queries
-# have (the leakage audit's findings 1 and 5). Its sizes: runs/omni/ladder/omni-full.predictions.json.
+# The whole model (`omni`): every built part on (E's kinetics form, donor-centred matching on group units in one
+# stream with the solo members, Q, R, the scalar prior), the matching a primary objective at a fixed weight (one
+# alpha: the NLL guard is reported, it moves nothing), warm from rung 2's kinetics run (S and E; Q, R and the prior
+# fresh: `load_kinetics`) on the warm start's own schedule (`OConfig.warm_lr_mult`), read per query (Q and R need it)
+# against that run's own last read (the base read: no reference run), the autocull's two fast S1-subset reads at a
+# quarter and a half epoch (`cull_reads`; none with --no-cull) and the full read at the end, the cull counting from
+# the first; its units one dataset class each, their
+# members' spectra as many as the test's queries have (the leakage audit's findings 1 and 5). 3.0M pairs a step (19
+# GiB; 5.0M ran 46% slower a step for 16% more units a second, past the memory budget), one unit epoch (~3,020
+# steps: the two-stream run's sel plateaued by .55 of one, and its units repeating after one moved only the training
+# CE). Measured at one unit epoch (S1's full read, 882 queries, paired): +.011 +- .006 sel over the same run with
+# stream A beside the units (runs/omni/ladder/omni-e1, 4.2 NLL passes an epoch), NLL excess .026 against .042.
 KIN = ktrain.RUNS / "kin"
-LADDER["omni-full"] = LADDER["prior"] | {
+LADDER["omni"] = LADDER["emission"] | {
+    "matching": "donor", "units": "group", "query": True, "readout": True, "prior": "scalar",
     "init": str(KIN / "ema_16400.pt"), "base_dir": str(KIN), "base_read": "reads/16400.npz",
+    "warm_lr_mult": 4.0, "warm_lr_warmup": 100,
     "alphas": (1.0,), "reference": "base", "read_layout": "query", "fast_reads": 1 / 3, "cull": True, "phase_b": 0.0,
     "unit_dataset": True, "unit_spectra_counts": odata.TEST_SPECTRA_COUNTS, "neardup": str(NEARDUP),
-    # Sized to 15 minutes' wall (startup, reads and steps; the predictions file has the budget): 3.0M pairs a step
-    # (19 GiB; 5.0M ran 46% slower a step for 16% more units a second, past the memory budget), the autocull from
-    # the second fast read on.
-    "rank_pairs": 3_000_000, "steps": 4_000, "read_every": 800, "cull_after": 1_600,
-    "diag_every": 0}  # no gradient-cosine graphs: a diagnostic, its compile and capture out of the 15-minute budget
-# Its control at the same steps, units and reads: kin warm with its own gate (Q off) and no R, the library dropped
-# alike, so omni-full minus it is Q's and R's effect, and its step-0 read the library's removal alone.
-LADDER["omni-full-control"] = LADDER["omni-full"] | {"query": False, "readout": False}
-# Both again with the warm start's own schedule (`OConfig.warm_lr_mult`): what was loaded from kin's last rate,
-# what is fresh the run's.
-LADDER["omni-full2"] = LADDER["omni-full"] | {"warm_lr_mult": 4.0, "warm_lr_warmup": 100}
-LADDER["omni-full-control2"] = LADDER["omni-full-control"] | {"warm_lr_mult": 4.0, "warm_lr_warmup": 100}
-
-
-def unit_epochs(preset: dict, epochs: float = 1.0) -> dict:
-    """`preset` sized in unit epochs (`EPOCH_TWINS`): `epochs` of them, a read every quarter (fast; the last reads
-    everything) and the autocull from the second read on (omni-full's 1600 of 800-step reads)."""
-    return {k: v for k, v in preset.items() if k not in EPOCH_TWINS} | {
-        "unit_epochs": epochs, "read_epochs": 0.25, "cull_epochs": 0.5}
-
-
-# The ablation length: one unit epoch (2,920 steps at 3.0M pairs; omni-full2's sel plateaued by .55 of one, and its
-# units repeating after one moved only the training CE). Each the run of its name at that length.
-LADDER["omni-e1"] = unit_epochs(LADDER["omni-full2"])
-LADDER["omni-e1-control"] = unit_epochs(LADDER["omni-full-control2"])
-# The NLL's share, each against omni-e1 at its schedule (warmup and the averages' horizon in 600k-pair epochs).
-# A third of stream A: its members all kept (1.4 NLL passes a unit epoch, from 4.2), ~10% of the step's pairs saved;
-# whether sel needs A's passes or only its coverage.
-LADDER["omni-e1-a200k"] = LADDER["omni-e1"] | {"nll_pairs": 200_000, "schedule_pairs": 600_000}
-# One stream (the design): each member's NLL in its unit's truth cell, the rest of the members solo NLL items in the
-# same steps, one pass over every member an epoch; the likelihood at a single pass, from A's 4.2, with R and the
-# lists' truth forms in it.
-LADDER["omni-e1-units"] = LADDER["omni-e1"] | {"nll": "units", "schedule_pairs": 600_000}
-# The matching alone (no likelihood term anywhere): why have the NLL at all. Its NLL is read, not held to (kill line
-# and cull line off: `OConfig.has_nll`).
-LADDER["omni-e1-match"] = LADDER["omni-e1"] | {"nll": "none", "schedule_pairs": 600_000}
-# List context in R (`readout.py`'s list term; data/tmp/omni_20261116/list_r_design.md): omni-e1 with R_list.
-LADDER["omni-e1-list"] = LADDER["omni-e1"] | {"readout_list": True}
+    "rank_pairs": 3_000_000, "unit_epochs": 1.0, "read_epochs": 0.25, "cull_epochs": 0.25, "cull_reads": 2,
+    "diag_every": 0}  # no gradient-cosine graphs: a diagnostic, its compile and capture out of the run's budget
+# Its control: kin warm with its own gate (Q off) and no R, the library dropped alike, so omni minus it is Q's and
+# R's effect, and its step-0 read the library's removal alone.
+LADDER["omni-control"] = LADDER["omni"] | {"query": False, "readout": False}
+# List context in R (`readout.py`'s list term; data/tmp/omni_20261116/list_r_design.md): R_list, read against omni.
+LADDER["omni-list"] = LADDER["omni"] | {"readout_list": True}
+# The inverse channel J (`casmi.omni.inverse`), added to R's cell term: read against omni (and omni-full2/e1-units).
+LADDER["omni-inv"] = LADDER["omni"] | {"inverse": True}
 assert not any(k in p and t in p for p in LADDER.values() for k, t in EPOCH_TWINS.items()), "a preset gives both twins"
-
-
-NLL_SOURCES = ("stream", "units", "none")  # `OConfig.nll`
 
 
 @dataclass
@@ -219,10 +221,16 @@ class OConfig(KConfig):
 
     ladder: str = ""
     # Loader workers (rung 1's default is 2). Measured per worker and step on the group units (matching-pair, a host
-    # at load ~30 with memory pressure): 14-43 ms announcing the next step's records (`read_ahead`: thousands of
+    # at load ~30 with memory pressure): 14-43 ms announcing a step's records (`read_ahead`: thousands of
     # madvise calls, mostly system time) plus 6-11 ms collating, against a 34 ms step; two workers starved the GPU
     # (killed for GPU idle at 7,400). Six keep the loader ahead under that load, within the eight-worker budget.
     workers: int = 6
+    # Wall time between checkpoints of the live state (ckpt.pt, beside the one every read writes): a slice killed at
+    # its limit loses at most this much (common.md: at least every 5 min). `stop_after` (0: never), seconds from the
+    # trainer's start: checkpoint and stop as "paused" at the first step past it, so a slice ends on its own before
+    # its queue limit and the next resumes from that step (`--resume`, bitwise: the streams are functions of the step).
+    checkpoint_every: float = 300.0
+    stop_after: float = 0.0
     emission: str = "pair"
     lattice: bool = False
     query: bool = False
@@ -232,6 +240,10 @@ class OConfig(KConfig):
     prior: str = "head"  # "head" | "none" | "scalar" (full arm; the mle arm has none)
     readout_grad: bool = False
     readout_list: bool = False  # R's list term (`OmniConfig.readout_list`): reads add it per query (`QueryLayout`)
+    inverse: bool = False  # J (`OmniConfig.inverse`)
+    inverse_grad: bool = False
+    inverse_dim: int = 128
+    inverse_heads: int = 4
     qce_weight: float = 1.0
     # R's gauge pin (`objective.gauge`): its weight in the matching; 0 sizes it at the first combined step to
     # `gauge_share` of that batch's matching loss per nat^2 (the pin is 0 at init: R starts at 0), then fixes it.
@@ -240,6 +252,20 @@ class OConfig(KConfig):
     # The acquisition dropout per bit (domain, adduct; rung 2's `cond_dropout` is .2): 0, both are known at test, and a
     # Q trunk trained to do without the domain learns to recover the dataset from the acquisition (`casmi.omni.query`).
     cond_dropout: float = 0.0
+    # The domain bit's own rate where above cond_dropout (the adduct's stays cond_dropout): one uniform draw per slot
+    # and bit against each bit's rate, so raising it drops the domain of more slots and leaves every other bit's
+    # draw as it was. Trains Q's domain-free path (its calibration offsets, r(x)'s unknown domain) for a test
+    # acquisition no training domain's row describes.
+    drop_domain: float = 0.0
+    # The kinetics acquisition's detection floor (`OmniConfig.floor`): "domain" rung 2's per-domain rows, "density"
+    # a function of the raw peak count alone (seeded from the warm start's domain rows: `load_kinetics`).
+    floor: str = "domain"
+    # Acquisition augmentation (`casmi.omni.acquire`): the count curves of `groups`' spectra ("" off), the target set
+    # the prior matches training to (FILE[:SET], a JSON of its quantiles, `acq_stats.py`'s, "" training itself: no
+    # matched floor or cap), and the share drawn from the broad prior instead.
+    acquire: str = ""
+    acquire_target: str = ""
+    acquire_broad: float = 0.25
     # The kinetics emission's own per-peak gate (`PeakNoise`, Q off), rung 2's `KConfig` sizes: with them the model
     # config is rung 2's kinetics run's field for field (the head, its adducts and the library aside, `GATE_FIELDS`).
     noise_dim: int = 64
@@ -253,6 +279,10 @@ class OConfig(KConfig):
     delete_share: float = 0.55
     delete_near: int = 1
     mined: str = ""
+    # A JSON of combined-step shapes (`train.py plan`'s comb_shapes, e.g. the elementwise max over a fine-tune's
+    # arms) the group plan lays its steps out in instead of its own size classes (`data.pin_shapes`): runs that
+    # should share compiled graphs share them exactly. Raises if a step does not fit.
+    pin_shapes: str = ""
     neardup: str = ""  # `near_duplicates`' flags (`NEARDUP`): full reads also read S1 without those queries
     edges: str = ""
     # The kinetics emission's counted edges (its isotope sub-rows match more peaks than the item rows): rung 2's
@@ -262,6 +292,11 @@ class OConfig(KConfig):
     # (`edges_dir`) for the kinetics emission, kgroups' own (`groups`/edges.npz) for the pair one. A previous
     # prepare's output is a valid base for a store that keeps its rows (kgroups `--all-eligible` appends its lists).
     edges_base: str = ""
+    # What `prepare` counts of the group units: "universe", every list row against every spectrum of each eligible
+    # member (any run on these lists); "plan", only the instances of the units this run's unit epochs draw (a run
+    # given `unit_epochs`, whose units do not depend on the counted edges). A run reading an instance the count lacks
+    # stops at planning (`CostTables.inst`).
+    count_scope: str = "universe"
     lattice_dir: str = str(LATTICE)
     lattice_sample: int = 64  # sampled unselected lattice rows per instance (`OmniShape.lattice_sample`)
     d_row: int = 128
@@ -289,6 +324,19 @@ class OConfig(KConfig):
     # steps had also trained less).
     warm_lr_mult: float = 0.0
     warm_lr_warmup: int = 100
+    # Parameters (comma-separated names, `OmniModel.named_parameters`') trained at `fast_lr_mult` times the rate they
+    # would have, in AdamW groups of their own (no weight decay: none is a Linear weight). The arm the scalar audit
+    # proposed (ABLATIONS 2026-11-21): E's acquisition scalars still moving at the allowed rate at the end of
+    # omni-kin2 and m1 (log_t_domain, floor, log_detect) are LR-limited. "": none.
+    fast_params: str = ""
+    fast_lr_mult: float = 10.0
+    # The decay of both schedules (the run's, `lr_at`; the warm start's, `warm_lr_scale`): "cosine" over every step
+    # after the warm-up, or "wsd" (warmup-stable-decay): each rate held at its peak until the last `decay_share` of
+    # the steps, then 1 - sqrt of their elapsed share down to its floor. A WSD run's checkpoints before the decay are
+    # reads of one schedule at many lengths (their averages stand in for the anneal), which is what a step ladder
+    # needs from one run.
+    schedule: str = "cosine"
+    decay_share: float = 0.2
     # The reads' reference: "mle" (`mle_dir`, a reference run read at every step this run reads) or "base" (fwd-v2's
     # read, `base_dir`: one read, valid at any step).
     reference: str = "mle"
@@ -296,14 +344,37 @@ class OConfig(KConfig):
     # query its spectra and candidates in units of K = 1, which Q and R need).
     read_layout: str = "instance"
     # Fast reads (query layout): the share of S1's queries (stratified by e180, a fixed draw) every read but the
-    # last reads; the last reads everything (S1, S2, memo, probes, fp32). 0: rung 1's schedule.
+    # last reads; the last reads all of S1 (and S2, memo and probes with `kg_reads`; fp32 with `fp32_reads`). 0: rung
+    # 1's schedule.
+    # With fast reads the reads before the last are the autocull's alone, and only with `cull` on: `read_every`'s
+    # first `cull_reads` multiples (0: every multiple, as a config from before the field reads). No run selects a
+    # checkpoint by them: the last step is the one read and served, and in 16 ladder runs it read at or above every
+    # earlier read on the fast queries, within noise (docs/experiments/2026-11-22_omnirow_best-of-epoch.md). With
+    # the cull off a run reads once, at its end. Two reads ("omni": .25 and .5 of its epoch, `cull_epochs` at the
+    # first so the lines count from it) let the lines over two consecutive reads fire at the second; the gain line,
+    # over three reads, needs `cull_reads` 3.
     fast_reads: float = 0.0
+    cull_reads: int = 0
+    # The full reads' fp32 agreement (`kread.fp32_agreement`; rung 1's on by default): off, no fp32 read graph
+    # compiles and no fp32 pass runs (omnirow-c: 69 s of compile and 53 s of read at its last read). It gates nothing.
+    fp32_reads: bool = False
+    # The full reads' kg pass (query layout): S2, memorisation and the probes, one pass (`QueryReader.__call__`).
+    # Diagnostics: no gate, cull or kill line reads them, and outside training nothing does (the verifier, ranker,
+    # kaggle and npchem readers load ema_<step>.pt alone); `fit-prior` fits on S2, so it needs them. Off, the pass
+    # does not run: 107-277 s of the last read (omnirow-b/c, omni-kin2/m1/p512). Its shapes are fitted either way,
+    # so the setting changes no S1 graph or score.
+    kg_reads: bool = False
     # The autocull (from read step `cull_after` on; `cull`): stop when the trajectory is clear. A line over two
     # consecutive reads (sel paired below the reference by more than `cull_se` SE, the NLL guard's excess over its
     # tol + 2 SE) fires only while the read is not moving back by more than `cull_trend_se` SE of its paired
     # difference from the read before; sel's gain over the last two reads fires when under `cull_gain` by more than
     # `cull_trend_se` SE. A culled run takes the full read where it stops.
     cull: bool = False
+    # A control run (its run directory; "" none) of this run's plan and reads, read at every step this run reads: each
+    # read is paired with the control's of its step ("vs_control": sel and the NLL, this run minus the control's), and
+    # the autocull's reference line pairs with it in place of the reference, with no gain line (a control's own
+    # plateau is not this arm's failure). A trunk change arm's same-step cull (casmi-ce, 2026-11-22).
+    control_dir: str = ""
     cull_after: int = 3000
     cull_se: float = 2.0
     cull_gain: float = 0.003
@@ -316,33 +387,32 @@ class OConfig(KConfig):
     unit_epochs: float = 0.0
     read_epochs: float = 0.0
     cull_epochs: float = 0.0
-    # The schedule's epoch (fwd-v2's `warmup_epochs` and `ema_epochs` count in it): the phase-A NLL epoch at this
-    # many pairs a batch (`data.nll_epoch_steps`); 0: at `nll_pairs`. With stream A at `nll_pairs` that is its own
-    # epoch (rung 1's); a run with less of A, or with none, keeps the schedule of the run it varies.
-    schedule_pairs: int = 0
-    # Where the likelihood term comes from (`NLL_SOURCES`):
-    #   "stream"  stream A beside the units, rung 1's NLL stream at `nll_pairs` a step (the control's; group units
-    #             two-stream: the likelihood's members L, several passes a unit epoch at 600k).
-    #   "units"   one stream: per member its spectra's NLL in its truth cell (the units' forward computes it for the
-    #             matching already: `OmniLoss`'s "unit_nll") plus alpha times the matching, and every other training
-    #             member (no list, or alone in its class) a solo item of NLL alone, packed into the same steps
-    #             (`data.solo_epoch`): an epoch one pass over every member, `rank_pairs` a step for both.
-    #   "none"    one stream of units, the matching alone (no likelihood term): whether the NLL is needed at all.
-    nll: str = "stream"
+    # The likelihood term (group units: the solo members' and the unit members' truth cells' NLL, `data` "One stream";
+    # rank units have stream A, always). Off: the matching alone, an ablation (-.020 sel against kin, NLL excess
+    # +2.4 at one unit epoch); the NLL is still read, not held to (no kill line, no cull line on it).
+    likelihood: bool = True
+
     def __post_init__(self):
         super().__post_init__()
-        if min(self.unit_epochs, self.read_epochs, self.cull_epochs, self.schedule_pairs) < 0:
-            raise ValueError("unit_epochs, read_epochs, cull_epochs and schedule_pairs are nonnegative")
-        if self.nll not in NLL_SOURCES:
-            raise ValueError(f"nll in {NLL_SOURCES}")
+        if not (0 <= self.cond_dropout <= 1 and 0 <= self.drop_domain <= 1):
+            raise ValueError("cond_dropout and drop_domain are probabilities")
+        if self.acquire_target and not self.acquire:
+            raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
+        if self.acquire and self.lattice:
+            raise ValueError("lattice rows read the pack's peaks: acquisition variants would contradict them")
+        if not 0 <= self.acquire_broad <= 1:
+            raise ValueError(f"acquire_broad {self.acquire_broad}: a share in [0, 1]")
+        if min(self.unit_epochs, self.read_epochs, self.cull_epochs) < 0:
+            raise ValueError("unit_epochs, read_epochs and cull_epochs are nonnegative")
         group = self.arm == "full" and self.units == "group"
         if (self.unit_epochs or self.read_epochs or self.cull_epochs) and not group:
             raise ValueError("unit epochs are group units': --units group, the full arm")
-        if self.nll != "stream" and (not group or self.phase_b or self.lattice):
-            raise ValueError("one stream (nll units or none): group units, the full arm, no phase B, no lattice rows")
-        if self.nll == "none" and (self.diag_every or len(self.alphas) > 1):
-            raise ValueError("with nll none: diag_every 0 (the gradient cosine pairs the NLL with the matching) and one "
-                             "alpha (the NLL guard would throttle the only loss)")
+        if group and (self.phase_b or self.lattice or self.reference != "base"):
+            raise ValueError("group units train one stream (`data`, \"One stream\"): --phase-b 0 (no NLL-only phase), "
+                             "no lattice rows (the rank units' alone), --reference base (its NLL is not the mle run's)")
+        if not self.likelihood and (not group or self.diag_every or len(self.alphas) > 1):
+            raise ValueError("--no-likelihood: group units, diag_every 0 (the gradient cosine pairs the NLL with the "
+                             "matching) and one alpha (the NLL guard would throttle the only loss)")
         if self.reference not in ("mle", "base") or self.read_layout not in ("instance", "query"):
             raise ValueError("reference is mle or base; read_layout instance or query")
         if (self.query or self.readout) and self.read_layout != "query":
@@ -351,10 +421,16 @@ class OConfig(KConfig):
             raise NotImplementedError("per-query reads of lattice rows: not built (the lattice op has not landed)")
         if not (self.warm_lr_mult == 0 or self.warm_lr_mult >= 1) or self.warm_lr_warmup < 1:
             raise ValueError("warm_lr_mult is 0 (off) or at least 1 (the checkpoint's own rate); warm_lr_warmup a step or more")
+        if self.schedule not in SCHEDULES or not 0 < self.decay_share <= 1:
+            raise ValueError(f"schedule in {SCHEDULES}; decay_share in (0, 1]")
         if self.warm_lr_mult and not self.init:
             raise ValueError("warm_lr_mult schedules what --init loads: give --init")
+        if self.fast_params and self.fast_lr_mult <= 0:
+            raise ValueError("fast_lr_mult is a positive factor")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
             raise ValueError("fast_reads is a share in [0, 1), with the query read layout")
+        if self.cull_reads == 1 or self.cull_reads < 0:
+            raise ValueError("cull_reads is 0 (every read) or 2 or more: every cull line pairs two consecutive reads")
         if self.arm not in ("full", "mle"):
             raise ValueError("arm is full or mle")
         if self.emission not in EMISSIONS or self.matching not in MATCHINGS or self.units not in odata.UNITS:
@@ -374,11 +450,6 @@ class OConfig(KConfig):
     def name(self) -> str:
         return self.ladder or self.arm
 
-    @property
-    def has_nll(self) -> bool:
-        """Whether the run has a likelihood term (`nll` not "none")."""
-        return self.nll != "none"
-
     def sized(self, plan) -> OConfig:
         """This configuration with the step counts its unit-epoch twins (`EPOCH_TWINS`) give, from `plan` (its steps,
         and its unit epoch: `data.pack_units`' epoch 0 batches). The run reads only a sized configuration."""
@@ -391,6 +462,32 @@ class OConfig(KConfig):
 
     def base_path(self) -> Path:
         return Path(self.base_dir) / self.base_read
+
+    def read_steps(self) -> list[int]:
+        """With fast reads, the cull's (`cull_reads` at `read_every`'s spacing, with `cull` on), the phase-B boundary
+        and the last; else rung 1's schedule. Every controller and kill line judges these reads alone: with the cull
+        off, none runs before the end (the NLL guard's alpha, the donor and NLL kill lines)."""
+        if not self.fast_reads:
+            return super().read_steps()
+        early = range(self.read_every, self.steps, self.read_every) if self.cull else range(0)
+        early = early[: self.cull_reads] if self.cull_reads else early
+        return sorted({*early, self.boundary, self.steps})  # rung 1's phase-B boundary read kept (rank units)
+
+    def check_cull(self) -> None:
+        """A sized configuration's cull can fire: its lines pair two consecutive reads at or after `cull_after`, so
+        with the reads capped (`cull_reads`) two of them must fall there (a `cull_after` past the end: held off)."""
+        if self.cull and self.fast_reads and self.cull_reads and self.cull_after < self.steps:
+            counted = [s for s in self.read_steps() if self.cull_after <= s < self.steps]
+            if len(counted) < 2:
+                raise ValueError(f"the cull reads at {self.read_steps()[:-1]} but counts from {self.cull_after}: no two "
+                                 "consecutive reads to fire on (set --cull-after/--cull-epochs at the first read, or "
+                                 "--no-cull)")
+
+    @property
+    def reads_s2(self) -> bool:
+        """Whether the full reads read S2, memo and the probes: the instance layout's always, the query layout's with
+        `kg_reads`."""
+        return self.read_layout != "query" or self.kg_reads
 
     def full_reads(self) -> set[int]:
         """With fast reads, the last read alone reads every set; else rung 1's schedule."""
@@ -416,7 +513,8 @@ class OConfig(KConfig):
                           readout_grad=self.readout_grad, adducts=adducts, d_row=self.d_row, d_psi=self.d_psi,
                           query_dim=self.query_dim, query_layers=self.query_layers, d_z=self.d_z, d_q=self.d_q,
                           readout_dim=self.readout_dim, readout_heads=self.readout_heads,
-                          readout_list=self.readout_list)
+                          readout_list=self.readout_list, inverse=self.inverse, inverse_grad=self.inverse_grad,
+                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads, floor=self.floor)
 
     def edges_path(self) -> Path:
         """`edges`, else: with lattice rows the `lattice` stage's (the lattice rows' edges too); group units' counts
@@ -479,13 +577,14 @@ def corpus_adducts() -> tuple[str, ...]:
     return tuple(AdductVocab((CORPUS / "spectra_store/adducts.txt").read_text().split("\n")).names)
 
 
-def isotope_counter(device) -> callable:
+def isotope_counter(device, adducts: tuple[str, ...] | None = None) -> callable:
     """`gpumatch.count_edges`' `rows` under the kinetics emission: its isotope sub-rows
-    (`casmi.forward.kinetics.isotope_rows`; rung 2's `ktrain.isotope_counter`)."""
+    (`casmi.forward.kinetics.isotope_rows`; rung 2's `ktrain.isotope_counter`), over the adduct vocabulary `adducts`
+    (a network's, `OmniConfig.adducts`; default the corpus's, `corpus_adducts`)."""
     from casmi.forward.isotopes import ISOTOPES
     from casmi.forward.kinetics import adduct_tables, isotope_rows
 
-    tabs = adduct_tables(corpus_adducts())
+    tabs = adduct_tables(corpus_adducts() if adducts is None else adducts)
     carrier = torch.as_tensor(tabs["carrier"], device=device)
     has = torch.as_tensor(tabs["has_carrier"], device=device)
     iso = torch.as_tensor(ISOTOPES, device=device)
@@ -508,6 +607,8 @@ KIN_LIBRARY = ("cond.lib.", "acquisition.r_lib", "acquisition.log_t_lib")
 # The model config fields a rung 2 kinetics network may differ in: the library (it reads one) and the head and its
 # adducts (`OmniConfig` carries them; checked against it apart).
 KIN_FIELDS = frozenset({"library", "head", "adducts"})
+# The density floor's offsets (`OmniConfig.floor`), in the emission's state: what no rung 2 checkpoint holds.
+DENSITY_FLOOR = ("acquisition.floor_density", "acquisition.detect_density")
 
 
 def kinetics_parts(net: OmniModel) -> dict[str, tuple[str, nn.Module]]:
@@ -532,25 +633,53 @@ def kinetics_lr(path: Path) -> dict[str, float]:
     return {"lr": t.lr * scale, "muon_lr": t.muon_lr * scale, "scale": scale}
 
 
-def warm_lr_scale(step: int, total: int, warmup: int, mult: float) -> float:
+def warm_lr_scale(step: int, total: int, warmup: int, mult: float, decay: int = 0) -> float:
     """The loaded parameters' learning rate over the checkpoint's own (`OConfig.warm_lr_mult`): linear from 1 to
-    `mult` over `warmup` steps, then cosine back to 1 at `total`."""
+    `mult` over `warmup` steps, then back to 1 at `total`: by a cosine, or with `decay` steps (WSD) held at `mult`
+    until the last `decay` steps and 1 - sqrt of their elapsed share down (`lr_at`'s two decays)."""
     if step < warmup:
         return 1 + (mult - 1) * (step + 1) / warmup
+    if decay:
+        t = min(1.0, max(0.0, (step - (total - decay)) / decay))
+        return 1 + (mult - 1) * (1 - math.sqrt(t))
     t = min(1.0, (step - warmup) / max(1, total - warmup))
     return 1 + (mult - 1) * 0.5 * (1 + math.cos(math.pi * t))
 
 
-def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None) -> dict[str, list[torch.optim.Optimizer]]:
+def run_schedule(cfg: OConfig, tcfg):
+    """The run's schedule as `lr_at` reads it: fwd-v2's rate and floor (`tcfg`), the decay `cfg` gives (WSD's
+    `decay` in steps of the sized run)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(lr=tcfg.lr, min_lr_frac=tcfg.min_lr_frac, schedule=cfg.schedule, decay=decay_steps(cfg))
+
+
+def decay_steps(cfg: OConfig) -> int:
+    """WSD's decay length in steps (0 under the cosine)."""
+    return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
+
+
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None, fast: dict[str, float] | None = None,
+                    fresh: tuple[str, ...] = ()) -> dict[str, list[torch.optim.Optimizer]]:
     """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
     `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
-    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`)."""
-    warm, lr_scale = set(), None
+    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`). `fast`: parameter name -> a factor on
+    its rate (`OConfig.fast_params`), each AdamW's (a NorMuon matrix is refused), in groups of their own. `fresh`: the
+    parameters (by name) of those parts the checkpoint had none of (`load_kinetics`' record): the run's own, not warm."""
+    warm, lr_scale = set(), {}
+    hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
     if kin is not None:
-        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
-        hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
+        new = {id(p) for n, p in net.named_parameters() if n in set(fresh)}
+        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()} - new
         lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
-    opts = net.optimizers(tcfg, lr_scale)
+    named = dict(net.named_parameters())
+    for name, k in (fast or {}).items():
+        if name not in named:
+            raise ValueError(f"fast parameter {name!r} is not one of the network's")
+        if id(named[name]) in hidden:
+            raise ValueError(f"fast parameter {name!r} is a NorMuon matrix: its updates are orthogonalised, not scaled")
+        lr_scale[id(named[name])] = lr_scale.get(id(named[name]), 1.0) * k
+    opts = net.optimizers(tcfg, lr_scale or None)
     for opt in (o for os in opts.values() for o in os):
         for g in opt.param_groups:
             ids = {id(p) for p in g["params"]}
@@ -574,12 +703,18 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     acquisition, the ppm offset and widths, and with Q off its own gate) into E. Dropped: the library's weights
     (`KIN_LIBRARY`) and, with Q on, the checkpoint's gate (`cond.*`, `peak_noise.*`: Q's replaces it). Any other key,
     a part's key the checkpoint lacks, or a checkpoint of another trunk, head or adduct vocabulary is an error. Q,
-    R and the prior keep their draws. Returns the record: what loaded into which part, what was dropped."""
+    R and the prior keep their draws. The density floor's offsets (`OmniConfig.floor`, `DENSITY_FLOOR`) keep their
+    zeros (fresh: the checkpoint's floor exactly). Returns the record: what loaded into which part, what was dropped,
+    what is fresh."""
     ck = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
-    theirs, mine = ck["model_config"], asdict(net.cfg.model)
+    theirs, mine = recorded_model(ck["model_config"], type(net.cfg.model)), asdict(net.cfg.model)
     if theirs.get("head") != "kinetics" or tuple(theirs.get("adducts", ())) != tuple(net.cfg.adducts):
         raise ValueError(f"{path}: not a kinetics network over this run's adducts")
-    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS if theirs.get(k) != mine.get(k)):
+    # A sum-residual trunk loads into an attention-residual one (`ForwardConfig.attn_res`) with the pseudo-queries
+    # left at their zeros, the same function exactly; the reverse would drop learned weights.
+    grown = not theirs["attn_res"] and mine["attn_res"]
+    if diff := sorted(k for k in (theirs.keys() | mine.keys()) - KIN_FIELDS - ({"attn_res"} if grown else set())
+                      if theirs.get(k) != mine.get(k)):
         raise ValueError(f"{path}: another trunk (fields {diff})")
     if stray := [k for k in ck["model"] if not k.startswith("f.")]:
         raise ValueError(f"{path}: keys outside the forward model: {stray[:5]}")
@@ -592,12 +727,26 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     dropped = sorted(set(state) - set().union(*owned.values()))
     if stray := [k for k in dropped if not k.startswith(KIN_LIBRARY + gate)]:
         raise ValueError(f"{path}: keys of no part: {stray[:5]}")
+    fresh = {pre + n for _, (pre, m) in parts.items() for n in fresh_attn_res(m)} if grown else set()
+    if net.cfg.emission == "kinetics" and net.cfg.floor == "density":  # its offsets: zeros, the checkpoint's floor
+        fresh |= set(DENSITY_FLOOR)
     for name, (pre, m) in parts.items():
-        if missing := sorted(owned[name] - set(state)):
+        if missing := sorted(owned[name] - set(state) - fresh):
             raise ValueError(f"{path}: {name}'s keys missing: {missing[:5]}")
-        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name]})
+        if unfilled := sorted(fresh & owned[name] & set(state)):
+            raise ValueError(f"{path}: a sum-residual trunk carrying attention-residual keys {unfilled[:5]}")
+        # Non-strict for the fresh keys alone: every other key of the part is in the state (`missing` above).
+        m.load_state_dict({k.removeprefix(pre): state[k] for k in owned[name] - fresh}, strict=False)
+    names = {id(t): n for n, t in net.named_parameters()}
     return {"path": str(path), "step": ck.get("step"), "weights": ck.get("weights"),
-            "loaded": {name: len(ks) for name, ks in owned.items()}, "dropped": dropped}
+            "loaded": {name: len(ks - fresh) for name, ks in owned.items()}, "dropped": dropped,
+            "fresh": sorted(names[id(t)] for _, (pre, m) in parts.items() for k, t in m.named_parameters()
+                            if pre + k in fresh)}
+
+
+def fresh_attn_res(m: nn.Module) -> list[str]:
+    """`m`'s `AttnRes` pseudo-queries by state key: what a sum-residual checkpoint has none of (zeros: its function)."""
+    return [f"{n}.query" if n else "query" for n, sub in m.named_modules() if isinstance(sub, AttnRes)]
 
 
 def kinetics_adducts(cfg: OConfig, model_cfg) -> tuple[str, ...]:
@@ -628,27 +777,147 @@ TOTALS_REDUCE = {f"{m}_cap_{k}": k for m in CAPPED for k in CAP_EXTREMES} | {"lo
 class Totals:
     """A log window's totals (`TOTALS`), float64 on the device (`t`): `fold` adds a step's, in place (a CUDA graph
     captures it), `take` reads and restarts them (each reduction's identity: 0 for a sum, -inf for a max, inf for a
-    min)."""
+    min). With `norms` (`GradNorms`), each step's pre-clip gradient norms too, one row a step (`record`, in place:
+    a ring of `cap` rows, so a window longer than `cap` keeps its last `cap`), read with the totals (`take_all`)."""
 
-    def __init__(self, device: torch.device | str):
+    def __init__(self, device: torch.device | str, norms: GradNorms | None = None, cap: int = 0):
         start = {"max": -math.inf, "min": math.inf}
         self.init = torch.tensor([start.get(TOTALS_REDUCE.get(k), 0.0) for k in TOTALS], dtype=torch.float64,
                                  device=device)
         self.t = self.init.clone()
         self.is_max, self.is_min = (torch.tensor([TOTALS_REDUCE.get(k) == r for k in TOTALS], device=device)
                                     for r in ("max", "min"))
+        if norms is not None and cap < 1:
+            raise ValueError("per-step norms need a ring of at least one row")
+        self.norms, self.cap = norms, cap
+        self.rows = torch.zeros((cap, len(norms.cols) if norms else 0), dtype=torch.float32, device=device)
+        self.n = torch.zeros((), dtype=torch.int64, device=device)
 
     def fold(self, now: torch.Tensor) -> None:
         t = self.t
         t.copy_(torch.where(self.is_max, torch.maximum(t, now), torch.where(self.is_min, torch.minimum(t, now), t + now)))
 
+    def record(self, row: torch.Tensor) -> None:
+        """A step's norms (`GradNorms.cols`) as the window's next row."""
+        self.rows.index_copy_(0, torch.remainder(self.n, self.cap).view(1), row.view(1, -1).float())
+        self.n.add_(1)
+
     def reset(self) -> None:
         self.t.copy_(self.init)
+        self.n.zero_()
+
+    def take_all(self) -> tuple[dict[str, float], np.ndarray]:
+        """The window's totals and its steps' norm rows, in step order (the last `cap` of a longer window)."""
+        tot = dict(zip(TOTALS, self.t.tolist(), strict=True))  # synchronises
+        n = int(self.n)
+        rows = self.rows.cpu().numpy()
+        rows = np.roll(rows, -(n % self.cap), axis=0) if n > self.cap else rows[:n].copy()
+        self.reset()
+        return tot, rows
 
     def take(self) -> dict[str, float]:
-        tot = dict(zip(TOTALS, self.t.tolist(), strict=True))  # synchronises
-        self.reset()
-        return tot
+        return self.take_all()[0]
+
+
+def grad_group(name: str) -> str:
+    """A parameter's module for the per-step gradient norms (`GradNorms`): its path to a numbered block of a
+    `layers` or `blocks` list (each transformer block on its own), else to depth two, three in S's encoder."""
+    parts = name.split(".")
+    for i in range(1, len(parts) - 1):
+        if parts[i].isdigit() and parts[i - 1] in ("layers", "blocks"):
+            return ".".join(parts[: i + 1])
+    return ".".join(parts[:3] if len(parts) > 3 and parts[1] == "encoder" else parts[:2])
+
+
+class GradNorms(NamedTuple):
+    """What a step's norm row holds (`cols`): per parameter set its pre-clip gradient norm (`set/<name>`, what the
+    clip reads), then per module (`grad_group`) its gradient's norm (`mod/<group>`), over every trained parameter.
+    A set a step does not train, and the modules only it holds, read NaN that step. `group`: per parameter (by id)
+    its module's column."""
+
+    cols: tuple[str, ...]
+    group: dict[int, int]
+
+    @classmethod
+    def of(cls, net: nn.Module, param_sets: dict) -> GradNorms:
+        trained = {id(p) for ps in param_sets.values() for p in ps.params}
+        names = [(id(p), grad_group(n)) for n, p in net.named_parameters() if id(p) in trained]
+        mods = list(dict.fromkeys(g for _, g in names))
+        cols = (*(f"set/{k}" for k in param_sets), *(f"mod/{g}" for g in mods))
+        at = {c: i for i, c in enumerate(cols)}
+        return cls(cols, {i: at[f"mod/{g}"] for i, g in names})
+
+
+NORMS = "grad_norms.f32"  # a run's per-step norm rows (`open_norms`)
+
+
+def open_norms(out: Path, cols: tuple[str, ...]):
+    """The run's per-step norms file, for appending: float32 rows (step, *cols), the columns in grad_norms.json
+    (a resumed run's must be the same)."""
+    head, cols = out / "grad_norms.json", ["step", *cols]
+    if head.exists():
+        if json.loads(head.read_text())["cols"] != cols:
+            raise ValueError(f"{head} records other norm columns than this run's")
+    else:
+        head.write_text(json.dumps({"cols": cols, "dtype": "float32", "rows": NORMS}, indent=1) + "\n")
+    return (out / NORMS).open("ab")
+
+
+def read_norms(out: Path) -> tuple[np.ndarray, np.ndarray, tuple[str, ...]]:
+    """A run's per-step norms (`open_norms`): steps, rows, columns."""
+    cols = json.loads((out / "grad_norms.json").read_text())["cols"]
+    a = np.fromfile(out / NORMS, np.float32).reshape(-1, len(cols))
+    return a[:, 0].astype(np.int64), a[:, 1:], tuple(cols[1:])
+
+
+def truncate_norms(path: Path, upto: int) -> None:
+    """Drops the rows of steps from `upto` on (a resumed run redoes them; a step's row is step + 1's log)."""
+    if path.exists():
+        cols = len(json.loads((path.parent / "grad_norms.json").read_text())["cols"])
+        a = np.fromfile(path, np.float32).reshape(-1, cols)
+        a[a[:, 0] < upto].tofile(path)
+
+
+def summarise_norms(out: Path, window: int) -> dict:
+    """The run's per-step norms summarised (`norm_summary`, in grad_norms_summary.json); the result keeps per set
+    its max, largest ratio to its window's median, and spike count."""
+    full = norm_summary(*read_norms(out), window=window)
+    (out / "grad_norms_summary.json").write_text(json.dumps(full, indent=1) + "\n")
+    return {c: {k: full[c][k] for k in ("median", "max", "max_ratio", "spikes", "nonfinite")} for c in full
+            if c.startswith("set/")}
+
+
+def norm_summary(steps: np.ndarray, rows: np.ndarray, cols: tuple[str, ...], *, window: int, spike: float = 5.0,
+                 top: int = 5) -> dict:
+    """Per column (`GradNorms.cols`) of a run's per-step norms (`rows`, one a step of `steps`; NaN where the step
+    did not train it, inf where its norm was not finite): the finite norms' mean, median and max, the count of
+    non-finite ones, the `top` largest steps (step, norm), and the spikes: steps over `spike` x the median of their
+    log window (`window` steps, by step // window), and every non-finite step, with the largest ratio
+    (None where some ratio is unbounded: a non-finite norm, or a nonzero one over a window's median of 0)."""
+    out = {}
+    win = steps // window
+    for j, c in enumerate(cols):
+        x = rows[:, j].astype(np.float64)
+        ok = ~np.isnan(x)
+        if not ok.any():
+            continue
+        s, v, w = steps[ok], x[ok], win[ok]
+        fin = np.isfinite(v)
+        _, inv = np.unique(w, return_inverse=True)
+        med = np.array([np.median(v[(inv == k)]) for k in range(inv.max() + 1)])[inv]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(med > 0, v / med, np.where(v > 0, np.inf, 1.0))
+        over = (ratio > spike) | ~fin
+        order = np.argsort(-np.where(fin, v, np.finfo(np.float64).max), kind="stable")[:top]
+        r = ratio[np.isfinite(ratio)]
+        out[c] = {"n": int(ok.sum()), "nonfinite": int((~fin).sum()),
+                  "mean": float(v[fin].mean()) if fin.any() else None,
+                  "median": float(np.median(v[fin])) if fin.any() else None,
+                  "max": float(v[fin].max()) if fin.any() else None,
+                  "top": [[int(s[i]), float(v[i]) if fin[i] else "inf"] for i in order], "spikes": int(over.sum()),
+                  "spike_steps": [int(t) for t in s[over][:top]],
+                  "max_ratio": float(r.max()) if len(r) and np.isfinite(ratio).all() else None}
+    return out
 
 
 def cap_record(tot: dict[str, float]) -> dict[str, float]:
@@ -677,9 +946,11 @@ def step_losses(shape: OmniShape) -> frozenset[str]:
 
 
 def nll_terms(cfg: OConfig) -> tuple[str, ...]:
-    """The `OmniLoss` sums a step's NLL is made of (`OConfig.nll`): stream A's items ("nll"); with one stream the solo
-    items' ("nll") and the units' truth cells' ("unit_nll"); none."""
-    return {"stream": ("nll",), "units": ("nll", "unit_nll"), "none": ()}[cfg.nll]
+    """The `OmniLoss` sums a step's NLL is made of: stream A's items ("nll", rank units); with group units the solo
+    items' ("nll") and the units' truth cells' ("unit_nll"), or none without the likelihood."""
+    if cfg.arm == "full" and cfg.units == "group":
+        return ("nll", "unit_nll") if cfg.likelihood else ()
+    return ("nll",)
 
 
 def step_sets(param_sets: dict, opts: dict, shape: OmniShape) -> list[tuple[str, list, list]]:
@@ -690,7 +961,7 @@ def step_sets(param_sets: dict, opts: dict, shape: OmniShape) -> list[tuple[str,
 
 SCOPE = "omni:"  # the profiler scopes' prefix (`OmniStep`, `profile_parts`)
 # The network's parts (`OmniModel`'s children), as the profile names them.
-PARTS = {"structure": "S", "query": "Q", "emission": "E", "readout": "R", "edit": "G", "prior": "prior",
+PARTS = {"structure": "S", "query": "Q", "emission": "E", "readout": "R", "edit": "G", "inverse": "J", "prior": "prior",
          "scalar_prior": "prior"}
 
 
@@ -705,7 +976,7 @@ class OmniStep(GraphedStep):
     no likelihood term) over `nll_per`."""
 
     def __init__(self, fwd, sets: list[tuple[str, list, list]], emas: list[EMA], batch: StaticBatch, nll_per: float,
-                 units_per: float, alpha: torch.Tensor, qce_weight: float = 1.0, totals: Totals | None = None,
+                 units_per: float, alpha: torch.Tensor, *, qce_weight: float = 1.0, totals: Totals | None = None,
                  pool=lambda: None, max_grad_norm: float = 1.0, warmup: int = 3,
                  gauge_weight: torch.Tensor | None = None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, warmup, pool)
@@ -717,6 +988,40 @@ class OmniStep(GraphedStep):
         dev = alpha.device
         self.totals = Totals(dev) if totals is None else totals
         self.no_cap = cap_empty(dev)  # a capped quantity the step does not report (`cap_stats` of no entries)
+        nm = self.totals.norms
+        if nm is not None:  # the norm row's layout (`GradNorms`): NaN where this step trains nothing
+            at = {c: i for i, c in enumerate(nm.cols)}
+            self.norm_sets = torch.tensor([at[f"set/{k}"] for k, _, ps in sets if ps], device=dev)
+            base = torch.full((len(nm.cols),), math.nan, device=dev)
+            base[self.norm_sets] = 0
+            for _, _, ps in sets:
+                base[[nm.group[id(q)] for q in ps]] = 0
+            self.norm_base = base
+            self.norm_idx: dict[tuple, torch.Tensor] = {}  # per (set, which of its parameters have gradients)
+
+    def _clip(self, name: str, params: list) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Clips the set's gradients to `max_grad_norm` (`clip_grad_norm_`'s ops, so its result bit for bit):
+        their pre-clip norm, and with per-step norms the squares of its parameters' norms summed into their
+        modules' columns."""
+        have = tuple(q.grad is not None for q in params)
+        grads = [q.grad for q in params if q.grad is not None]
+        if not grads:
+            return torch.zeros((), device=self.alpha.device), None
+        if len({(g.device, g.dtype) for g in grads}) > 1:
+            raise ValueError(f"set {name}'s gradients mix devices or dtypes: clip_grad_norm_ would group them")
+        per = torch._foreach_norm(grads)
+        total = torch.linalg.vector_norm(torch.stack(per))
+        torch.nn.utils.clip_grads_with_norm_(params, self.max_grad_norm, total, foreach=True)
+        nm = self.totals.norms
+        if nm is None:
+            return total, None
+        if (name, have) not in self.norm_idx:  # an eager call's (warm-up): a capture makes no host tensors
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError(f"set {name}'s gradients changed at capture: warm the step first")
+            self.norm_idx[name, have] = torch.tensor([nm.group[id(q)] for q, h in zip(params, have, strict=True) if h],
+                                                     device=total.device)
+        sq = torch.zeros(len(nm.cols), device=total.device)
+        return total, sq.index_add_(0, self.norm_idx[name, have], torch.stack(per).float().square())
 
     def _prepare(self) -> None:
         for opt in self.opts:
@@ -737,8 +1042,15 @@ class OmniStep(GraphedStep):
         with torch.profiler.record_function(f"{SCOPE}backward"):
             loss.backward()
         with torch.no_grad(), torch.profiler.record_function(f"{SCOPE}optimiser"):
-            norms = {name: torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm, foreach=True) if params else zero
-                     for name, _, params in self.sets}
+            clipped = {name: self._clip(name, params) if params else (zero, None) for name, _, params in self.sets}
+            norms = {name: n for name, (n, _) in clipped.items()}
+            if self.totals.norms is not None:
+                # NaN is "not trained": a non-finite norm is recorded as inf (the run is killed for it after).
+                inf = lambda x: torch.where(torch.isnan(x), math.inf, x)  # noqa: E731
+                sq = [q for _, q in clipped.values() if q is not None]
+                row = self.norm_base + inf(torch.stack(sq).sum(0).sqrt()) if sq else self.norm_base.clone()
+                at = inf(torch.stack([norms[name] for name, _, ps in self.sets if ps]).float())
+                self.totals.record(row.index_copy_(0, self.norm_sets, at))
             for opt in self.opts:
                 opt.step()
             for ema in self.emas:
@@ -763,7 +1075,7 @@ class GradCosine(GraphedStep):
     """The cosine between the NLL's and the matching loss's (CE + qce_weight QCE) gradients on the core
     parameters, on a batch, without a step (`cos`: cosine, |g_nll|, |g_match|), as rung 1's."""
 
-    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float,
+    def __init__(self, fwd, params: list[nn.Parameter], batch: StaticBatch, nll_per: float, units_per: float, *,
                  qce_weight: float = 1.0, pool=lambda: None, nll_terms: tuple[str, ...] = ("nll",)):
         super().__init__(batch, 2, pool)
         self.nll_terms = nll_terms
@@ -815,7 +1127,8 @@ class OmniReader(Reader):
                 n = (s1 if name.startswith("s1") else kg)(rs.i_mol, rs.i_spec)
                 per = np.add.reduceat(n, np.r_[0, rs.ends[:-1]]) if len(rs.ends) else np.zeros(0, np.int64)
                 for b, x in zip(rs.buckets.tolist(), per.tolist(), strict=True):
-                    caps[b] = max(caps[b], -(-int(max(x, 1)) // 64) * 64)
+                    caps[b] = max(caps[b], int(max(x, 1)))
+            caps = [-(-size_class(c, SIZE_BITS["lattice"]) // 64) * 64 if c else 0 for c in caps]  # as `canonical`
             self.layout["lattice"] = caps
         sample = kg.sample if cfg.lattice else OmniShape.lattice_sample
         if cfg.lattice:
@@ -833,24 +1146,40 @@ class OmniReader(Reader):
         self.collate = {k: [odata.ReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
                         for k, rs in self.sets.items()}
 
-    def warm_inputs(self) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of S1's own set for the fp32
-        graphs, of any set for the bf16 ones; a shape no batch takes is never called."""
-        out = []
-        for fwds, names in ((self.bf16, list(self.sets)), (self.fp32, ["s1_own"])):
-            for k, g in enumerate(fwds):
+    def warm_buffers(self, warmup: startup.Warmup | None = None):
+        for fp32, names in ((False, self.sets), (True, ("s1_own",) if self.cfg.fp32_reads else ())):
+            for k, shape in enumerate(self.shapes):
                 for name in names:
                     rs = self.sets[name]
-                    if g is None or not (hit := np.flatnonzero(rs.buckets == k)).size:
+                    if not (hit := np.flatnonzero(rs.buckets == k)).size:
                         continue
-                    a, e = (int(rs.ends[hit[0] - 1]) if hit[0] else 0), int(rs.ends[hit[0]])
-                    out.append((g, self.collate[name][k](rs.i_mol[a:e], rs.i_spec[a:e])["buf"]))
+                    if warmup is not None:
+                        buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
+                    else:
+                        a, e = (int(rs.ends[hit[0] - 1]) if hit[0] else 0), int(rs.ends[hit[0]])
+                        collate = (self.collate[name][k] if hasattr(self, "collate")
+                                   else odata.ReadCollator(rs.store, rs.spectra, shape, self.raw_peaks))
+                        buf = collate(rs.i_mol[a:e], rs.i_spec[a:e])["buf"]
+                    yield fp32, k, buf
                     break
-        return out
+
+    def warm_inputs(self, warmup: startup.Warmup | None = None, fp32: bool | None = None
+                    ) -> list[tuple[GraphedForward, torch.Tensor]]:
+        """Each read graph's warm-up batch (`prewarm`'s calls) but those warmed already; with `fp32`, the graphs of
+        that precision alone."""
+        inputs = []
+        for is32, k, buf in self.warm_buffers(warmup):
+            if fp32 is not None and is32 != fp32:
+                continue
+            graph = (self.fp32 if is32 else self.bf16)[k]
+            assert graph is not None, f"missing graph for reader bucket {k}, fp32={is32}"
+            if graph.calls < graph.warmup:  # a graph held from an earlier fit (`graphs`) is warm already
+                inputs.append((graph, buf))
+        return inputs
 
     def _compiled(self, net: OmniModel, shape):
         read = OmniRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
 
 class QueryRead(OmniRead):
@@ -870,57 +1199,49 @@ class QueryRead(OmniRead):
         return res
 
 
-class QueryBatches(torch.utils.data.IterableDataset):
-    """A `data.QueryReadSet`'s batches `bs`, round-robin over workers (`ktrain.ReadBatches`' order), each with its
-    shape's index and its distinct molecules (store rows, the collator's order)."""
-
-    def __init__(self, rs: odata.QueryReadSet, collates: list[odata.QueryReadCollator], bs: np.ndarray):
-        self.rs, self.collates, self.bs = rs, collates, bs
-
-    def __iter__(self):
-        info = torch.utils.data.get_worker_info()
-        for j, b in enumerate(self.bs.tolist()):
-            if info is None or j % info.num_workers == info.id:
-                k = int(self.rs.buckets[b])
-                ia, ie = self.rs.instances(b)
-                mols, _ = odata.first_unique(self.rs.i_mol[ia:ie])
-                yield b, k, mols, self.collates[k](self.rs, b)["buf"]
-
-
 class QueryLayout:
     """The per-query read machinery over named read sets (`qsets`: `data.QueryReadSet`s, each with its cost tables in
     `cts`), for a subclass that sets them and `cfg`, `hits`, `device` and `raw_peaks`: one unit shape fitted over
-    every set (`_fit`), `read_shapes` read graphs bucketed by fragment chunks, bf16 and, for the sets in
-    `fp32_sets`, fp32 (`graphs`), and a set's pass (`_run_q`). `QueryReader` holds rung 1's read sets;
+    every set (`_fit`), `read_shapes` read graphs bucketed by fragment chunks, under `amp_dtype` autocast (bf16, as
+    training reads) and, for the sets in `fp32_sets`, fp32 (`graphs`), and a set's pass (`_run_q`). `QueryReader` holds rung 1's read sets;
     `casmi.omni.evaluate.TableReader` a candidate table's."""
 
     fp32_sets: tuple[str, ...] = ()
+    amp_dtype: torch.dtype = torch.bfloat16
 
-    def _fit(self, cfg: OConfig) -> None:
+    def _fit(self, cfg: OConfig, family: oshapes.ShapeFamily | None = None) -> None:
         """One unit shape over every set (`ktrain.stream_caps` at `eval_pairs`; the token rows any one unit needs),
-        each set packed under it, then `read_shapes` shapes bucketed by fragment chunks (`Reader`'s)."""
+        each set packed under it, then `read_shapes` shapes bucketed by fragment chunks (`Reader`'s). The batches are
+        packed under the fitted shape and laid out in its size classes (`kpack.canonical`; each bucket's chunks and
+        rows `size_class`es of its batches' needs), so read sets whose fits differ by a little (another fold, a
+        rebuilt table, a sibling arm's) compile the same graphs and reuse them from the caches.
+
+        `family` (`casmi.omni.shapes`): the sets read in its shapes instead, grown where they need more (the fitted
+        caps and the canonical shape by max, the ladder's top bucket by what no bucket holds), so a table that fits
+        it compiles nothing new. The family the sets read under is `self.family` (None without one)."""
         up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
         caps = np.maximum.reduce([stream_caps(self.cts[n], [rs.parts()], cfg.eval_pairs, cfg.shape_quantile)
                                   for n, rs in self.qsets.items()])
         units = int(caps[-1])
-        shape = OmniShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, units=units, cands=cfg.cands,
-                                    members=1, queries=up(units) if cfg.query else 0,
-                                    raw_peaks=cfg.emission == "kinetics")
+        fitted = OmniShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, units=units, cands=cfg.cands,
+                                     members=1, queries=up(units) if cfg.query else 0,
+                                     raw_peaks=cfg.emission == "kinetics")
         rows = max(odata.unit_rows_of(rs.row, rs.u_off, self.cts[n], cfg.row_len) for n, rs in self.qsets.items())
-        if rows > shape.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
-            shape = replace(shape, rows=rows, atoms=rows * cfg.row_len, chunks=shape.chunks + rows - shape.rows)
-        self.shape = shape
+        if rows > fitted.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
+            fitted = replace(fitted, rows=rows, atoms=rows * cfg.row_len, chunks=fitted.chunks + rows - fitted.rows)
+        if family is not None and family.fitted is not None:
+            fitted = oshapes.merge(family.fitted, fitted)
         need = {}
         for n, rs in self.qsets.items():
             ct = self.cts[n]
-            ends, _, over = pack_items(ct, *rs.parts(), shape.unit_limits(), shape.rows, cfg.row_len)
+            ends, _, over = pack_items(ct, *rs.parts(), fitted.unit_limits(), fitted.rows, cfg.row_len)
             assert not over.any(), f"a unit of read set {n} alone exceeds the read shape"
             rs.ends = ends
             nu = len(rs)
             z = np.zeros(0, np.int64)
             need[n] = ktrain._combined_layout(np.zeros(len(ends), np.int64), z, ends, np.arange(nu), np.arange(nu),
                                               rs.u_off, rs.row, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
-                                              shape.rows + 64)
+                                              fitted.rows + 64)
             assert (need[n][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
         # Slots are per (query, spectrum) (`data.write_slots`), the packer's spectra distinct ones: the shape holds
         # the most any batch needs of either.
@@ -934,54 +1255,110 @@ class QueryLayout:
                 key = np.unique((uq << 32) | rs.i_spec[ia:ie]) if cfg.query else np.unique(rs.i_spec[ia:ie])
                 sp = key & 0xFFFFFFFF
                 slots, peaks = max(slots, len(sp)), max(peaks, int(npk[sp].sum()))
-        if slots > shape.uspectra or peaks > shape.upeaks:
-            shape = replace(shape, uspectra=max(shape.uspectra, -(-slots // 64) * 64),
-                            upeaks=max(shape.upeaks, -(-peaks // 256) * 256))
-        every = np.concatenate(list(need.values()))
-        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every[:, 1])
-        self.shapes = tuple(replace(shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+        shape = canonical(replace(fitted, uspectra=max(fitted.uspectra, slots), upeaks=max(fitted.upeaks, peaks)),
+                          READ_SNAPPED)
+        if cfg.query:
+            shape = replace(shape, queries=up(size_class(shape.units, SIZE_BITS["queries"])))
+        classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
+        every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
+        if family is not None and family.chunks:
+            # Canonical sizes stay canonical under max: the merge is a canonical shape holding both. A ladder short of
+            # `read_shapes` buckets (fitted to a small first table) is refitted over its buckets and these batches;
+            # a full one grows its top bucket alone, so its other graphs stay valid.
+            family = replace(family, fitted=fitted, shape=oshapes.merge(family.shape, shape))
+            family = (family.rebucket(every_class, every[:, 0], cfg.read_shapes) if len(family.chunks) < cfg.read_shapes
+                      else family.grow_ladder(every_class, every[:, 0]))
+        else:
+            chunks = bucket_caps(every_class, cfg.read_shapes)
+            bucket = np.searchsorted(chunks, every_class)
+            rows = [int(size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"])) for b in range(len(chunks))]
+            if family is not None:
+                family = replace(family, fitted=fitted, shape=shape, chunks=tuple(map(int, chunks)), rows=tuple(rows))
+            else:
+                family = oshapes.ShapeFamily(oshapes.key(cfg), fitted, shape, tuple(map(int, chunks)), tuple(rows))
+        self.family, self.shape, self.shapes = family, family.shape, family.shapes()
         for n, rs in self.qsets.items():
-            rs.buckets = np.searchsorted(chunks, need[n][:, 1])
-        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": units,
+            rs.buckets = family.assign(classed[n], need[n][:, 0])
+            assert (rs.buckets >= 0).all(), "a read batch fits no bucket of the grown family"
+        chunks, bucket = np.asarray(family.chunks), np.concatenate([rs.buckets for rs in self.qsets.values()])
+        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": self.shape.units,
                        "batches": {n: len(rs.ends) for n, rs in self.qsets.items()},
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean())}
 
     def graphs(self, net: OmniModel, pool) -> None:
-        """Per read shape a bf16 read graph, and an fp32 one for the shapes the batches of `fp32_sets` take; with
-        R's list term, its head for the reads' post pass (`_run_q`: the same module, so an applied average reads)."""
+        """Per read shape an `amp_dtype` read graph, and an fp32 one for the shapes the batches of `fp32_sets` take; with
+        R's list term, its head for the reads' post pass (`_run_q`: the same module, so an applied average reads).
+        The graphs are held per (network, shape, hits, precision): called again on the same network (a refit under a
+        shape family, `_fit`), a shape it already has keeps its graph, compiled and captured, and only new shapes
+        compile; another network's graphs, and those of a precision this call does not read, are dropped."""
         fp32 = {int(b) for n in self.fp32_sets for b in self.qsets[n].buckets}
         self.list_head = net.readout.lists if net.cfg.readout_list else None
-        self.bf16, self.fp32 = [], []
-        for b, shape in enumerate(self.shapes):
-            batch = StaticBatch(shape, self.device)
-            self.bf16.append(GraphedForward(*self._compiled(net, shape), batch, torch.bfloat16, pool=pool))
-            self.fp32.append(GraphedForward(*self._compiled(net, shape), batch, torch.float32, pool=pool) if b in fp32 else None)
-        self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
+        held = getattr(self, "_held", {})
+        dtypes = {self.amp_dtype, *((torch.float32,) if fp32 else ())}
+        # Only this network's, in the shapes and window rows read now, at the precisions this call reads: the rest
+        # (another network's, a shape a family grew past) are freed before anything new captures.
+        now = set(self.shapes)
+        held = self._held = {k: g for k, g in held.items()
+                             if k[0] is net and k[1] in now and k[2] == self.hits and k[3] in dtypes}
+        batches = {}  # one batch buffer a shape, which its graphs of either precision read
+
+        def graph(shape, dtype):
+            k = (net, shape, self.hits, dtype)
+            if k not in held:
+                batch = batches.get(shape) or next((g.batch for (_, s, *_), g in held.items() if s == shape), None)
+                batches[shape] = batch = batch or StaticBatch(shape, self.device)
+                held[k] = GraphedForward(*self._compiled(net, shape), batch, dtype, pool=pool)
+            return held[k]
+
+        self.amp = [graph(shape, self.amp_dtype) for shape in self.shapes]
+        self.fp32 = [graph(shape, torch.float32) if b in fp32 else None for b, shape in enumerate(self.shapes)]
+        self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks_of(n)) for sh in self.shapes]
                          for n, rs in self.qsets.items()}
 
-    def warm_inputs(self) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of `fp32_sets`' for the fp32
-        graphs, of any set for the bf16 ones; a shape no batch takes is never called."""
-        out = []
-        for fwds, names in ((self.bf16, list(self.qsets)), (self.fp32, list(self.fp32_sets))):
-            for k, g in enumerate(fwds):
+    def raw_peaks_of(self, name: str) -> np.ndarray | None:
+        """Read set `name`'s raw peak count per spectrum (None when the shapes carry none): one store's, `raw_peaks`."""
+        return self.raw_peaks
+
+    def warm_buffers(self, warmup: startup.Warmup | None = None):
+        unread = getattr(self, "unread_sets", ())  # sets no read runs (`QueryReader`: kg without `kg_reads`)
+        for fp32, names in ((False, [n for n in self.qsets if n not in unread]), (True, self.fp32_sets)):
+            for k, shape in enumerate(self.shapes):
                 for name in names:
                     rs = self.qsets[name]
-                    if g is None or not (hit := np.flatnonzero(rs.buckets == k)).size:
+                    if not (hit := np.flatnonzero(rs.buckets == k)).size:
                         continue
-                    out.append((g, self.qcollate[name][k](rs, int(hit[0]))["buf"]))
+                    if warmup is not None:
+                        buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
+                    else:
+                        collate = (self.qcollate[name][k] if getattr(self, "qcollate", None) is not None
+                                   else odata.QueryReadCollator(rs.store, rs.spectra, shape, self.raw_peaks_of(name)))
+                        buf = collate(rs, int(hit[0]))["buf"]
+                    yield fp32, k, buf
                     break
-        return out
+
+    def warm_inputs(self, warmup: startup.Warmup | None = None, fp32: bool | None = None
+                    ) -> list[tuple[GraphedForward, torch.Tensor]]:
+        """Each read graph's warm-up batch (`prewarm`'s calls) but those warmed already; with `fp32`, the graphs of
+        that precision alone."""
+        inputs = []
+        for is32, k, buf in self.warm_buffers(warmup):
+            if fp32 is not None and is32 != fp32:
+                continue
+            graph = (self.fp32 if is32 else self.amp)[k]
+            assert graph is not None, f"missing graph for reader bucket {k}, fp32={is32}"
+            if graph.calls < graph.warmup:  # a graph held from an earlier fit (`graphs`) is warm already
+                inputs.append((graph, buf))
+        return inputs
 
     def _compiled(self, net: OmniModel, shape):
         read = QueryRead(net, shape, self.hits)
-        return read, compile_counted(read, self.cfg.compile_mode)
+        return read, compile_static(read, self.cfg.compile_mode)
 
     def _run_q(self, name: str, fwds: list, glob_rows: np.ndarray | None = None) -> dict:
-        """Every batch of set `name` by `fwds` (a graph a read shape): per instance (the set's order) its
-        log-likelihood and gate; per cell id its score (NaN for ids not in the set); per store row its prior and,
+        """Every batch of set `name` (collated in place by `cfg.workers` processes: `BatchRing`) by `fwds` (a graph a
+        read shape): per instance (the set's order) its
+        log-likelihood and gate; per cell id its score and the score's R parts, "r_cell" and "r_list" (NaN and 0 for
+        ids not in the set; the rest of the score is the rho-weighted log-likelihood); per store row its prior and,
         for `glob_rows`, its state; the overflow count. Outputs stay on the device until the pass ends.
 
         With R's list term the graphs' scores carry R_cell alone: each batch's list inputs ("list_*") go to a
@@ -990,24 +1367,33 @@ class QueryLayout:
         is its diagnostic per query (query, cells, sd, sd shuffled; `ListReads`), else None."""
         rs, C = self.qsets[name], self.cfg.cands
         nb = len(rs.ends)
-        lls, gates, scores, mol_ids, priors, want_ids, globs = [], [], [], [], [], [], []
+        lls, gates, scores, rs_, mol_ids, priors, want_ids, globs = [], [], [], [], [], [], [], []
         over = torch.zeros((), dtype=torch.int64, device=self.device)
-        loader = DataLoader(QueryBatches(rs, self.qcollate[name], np.arange(nb)), batch_size=None,
-                            num_workers=self.cfg.workers, pin_memory=True, prefetch_factor=4 if self.cfg.workers else None)
+        collates = self.qcollate[name]
+        sizes = np.array([collates[k].nbytes for k in rs.buckets[:nb].tolist()], np.int64)
+
+        def fill(b: int, buf: np.ndarray) -> None:
+            collates[int(rs.buckets[b])](rs, b, buf)
+
+        def ahead(b: int) -> None:
+            ia, ie = rs.instances(b)
+            collates[int(rs.buckets[b])].base.read_ahead(rs.i_mol[ia:ie], rs.i_spec[ia:ie])
+
+        ring = BatchRing(sizes, fill, max(self.cfg.workers, 1), self.device, ahead=ahead)
         lists = None if self.list_head is None else ListReads(self.list_head)
         if lists is not None:
             dev = lambda x: torch.from_numpy(np.asarray(x, np.int64)).to(self.device)  # noqa: E731
             i_query = np.repeat(rs.u_query, np.diff(rs.item_off))
             past = int(rs.u_query.max()) + 1 if len(rs) else 0  # after the last batch every query is complete
-        order = []
-        for b, k, mols, buf in loader:
-            out = fwds[k](buf)
+        for b, buf in ring:
+            out = fwds[int(rs.buckets[b])](buf)
             ia, ie = rs.instances(b)
             a, e = rs.batch(b)
-            order.append(b)
+            mols, _ = odata.first_unique(rs.i_mol[ia:ie])
             lls.append(out["spec_ll"][: ie - ia].float().clone())
             gates.append(out["gate"][: ie - ia].float().clone())
             scores.append((out["cell_ll"] + out["cell_r"])[: (e - a) * C].clone())
+            rs_.append(out["cell_r"][: (e - a) * C].clone())
             mol_ids.append(mols)
             priors.append(out["prior"][: len(mols)].float().clone())
             if glob_rows is not None:
@@ -1024,21 +1410,24 @@ class QueryLayout:
                           log_mass=out["list_log_mass"][live], explained=out["list_explained"][live],
                           own=out["list_own"][live], w=out["list_w"][live])
             over += out["edge_overflow"].long() + out["hit_overflow"].long()
-        assert order == list(range(nb)), "read batches arrived out of order"
         ll = torch.cat(lls).cpu().numpy() if lls else np.zeros(0, np.float32)
         gate = torch.cat(gates).cpu().numpy() if gates else np.zeros(0, np.float32)
-        grid = [x.cpu().numpy() for x in scores]
+        grid, rgrid = [x.cpu().numpy() for x in scores], [x.cpu().numpy() for x in rs_]
         score = np.full(int(rs.cell.max()) + 1 if len(rs.cell) else 0, np.nan, np.float64)
+        r_cell, r_list = np.full_like(score, np.nan), np.zeros_like(score)
         for b in range(nb):
             ids, pos = rs.cells_of(b)
             score[ids] = grid[b][pos]
+            r_cell[ids] = rgrid[b][pos]
         diag = None
         if lists is not None:
-            ids, r_list, diag = (x.cpu().numpy() for x in lists.result())
-            score[ids] += r_list
+            ids, listed, diag = (x.cpu().numpy() for x in lists.result())
+            score[ids] += listed
+            r_list[ids] = listed
         prior = dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)) if priors else {}
         glob = dict(zip(np.concatenate(want_ids).tolist(), torch.cat(globs).cpu().numpy(), strict=True)) if globs else {}
-        return {"ll": ll, "gate": gate, "score": score, "prior": prior, "glob": glob, "over": int(over), "lists": diag}
+        return {"ll": ll, "gate": gate, "score": score, "r_cell": r_cell, "r_list": r_list, "prior": prior, "glob": glob,
+                "over": int(over), "lists": diag, "loader_wait_s": ring.waited}
 
 
 class QueryReader(QueryLayout, Reader):
@@ -1047,19 +1436,22 @@ class QueryReader(QueryLayout, Reader):
     `data.QueryReadSet`): a query is one S1 read (query q under read r: its own spectra, or donor r's), one S2 or
     memorisation member; its candidates are its cells. Per cell the score is s = sum_x rho_x ll(x) + R (`QueryRead`;
     rung 1's plain sum with Q and R off), and the NLL guard's spectra read their plain log-likelihood. Sets: "s1"
-    (every S1 read, bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
+    (every S1 read, `amp_dtype`: bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
     fixed, e180-stratified share of S1's queries, every read of each: `fast_queries`).
 
     The swap read every arm is gated on keeps the window rows in donor reads (`ktrain.s1_terms`' keep_window): with
     R's list term a cell's score reads its whole list, so the swap must change the spectra alone, not the list too;
     every other score reads its cell alone and is the same either way. "s1" keeps them (the full reads, so the last
     read's swap gate is the kept-window one, comparable across arms); "s1_fast" drops them as rung 1's reads do (the
-    window is a third of the donor reads' terms: fast reads keep their time and their swap is a trend, not a gate)."""
-
-    fp32_sets = ("s1_own",)
+    window is a third of the donor reads' terms: fast reads keep their time and their swap is a trend, not a gate).
+    "s1_own" is read (fp32: its graphs, its pass) only with `fp32_reads`, and fitted under the read shapes either way,
+    so the setting changes no bf16 graph."""
 
     def __init__(self, cfg: OConfig, g: Groups, hits: int, device, raw_peaks: np.ndarray | None = None):
         super().__init__(cfg, g, hits, device, with_counts=False, edges=cfg.read_edges())
+        self.fp32_sets = ("s1_own",) if cfg.fp32_reads else ()
+        self.kg_reads = cfg.kg_reads
+        self.unread_sets = () if cfg.kg_reads else ("kg",)
         # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`OmniShape.raw_peaks`).
         self.raw_peaks = raw_peaks if cfg.emission == "kinetics" or cfg.query else None
         R, C = self.n_reads, cfg.cands
@@ -1157,36 +1549,40 @@ class QueryReader(QueryLayout, Reader):
     @torch.no_grad()
     def __call__(self, full: bool = True, fast: bool = False) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
         """`Reader.__call__`'s raw read and probe states; `fast` (not with `full`): S1 on the fast set alone, its
-        fields over every cell (NaN off the set: `s1_subset` takes the set's)."""
+        fields over every cell (NaN off the set: `kread.s1_subset` takes the set's)."""
         assert not (full and fast)
         t0 = time.monotonic()
-        res, r1 = self._s1("s1_fast" if fast else "s1", self.bf16)
+        res, r1 = self._s1("s1_fast" if fast else "s1", self.amp)
         res["seconds"] = np.array([time.monotonic() - t0])
         if not full:
             assert res["overflow"] == 0, "a read batch overflowed"
             return res, None
         R, cells = self.n_reads, self.lists.height
         t1 = time.monotonic()
-        rk = self._run_q("kg", self.bf16, glob_rows=self.probe_rows)
+        rk = self._run_q("kg", self.amp, glob_rows=self.probe_rows) if self.kg_reads else None
         t2 = time.monotonic()
-        r32, rf = self._s1("s1_own", self.fp32)
-        t3 = time.monotonic()
-        s1, own = self.qsets["s1"], self.qsets["s1_own"]
-        k1 = ktrain.keys_of(s1.i_cell, s1.i_spec)
-        k32 = ktrain.keys_of(own.i_cell, own.i_spec)
-        o1 = np.argsort(k1)
-        at = o1[np.searchsorted(k1, k32, sorter=o1)]
-        assert (k1[at] == k32).all()
-        res |= {"s1_u32": r32["s1_u"][:, 0], "nll32": r32["nll"],
-                "ll_absdiff_max": np.float32(np.max(np.abs(rf["ll"] - r1["ll"][at]))),
-                "overflow": np.int64(res["overflow"] + rk["over"] + r32["overflow"]),
-                "seconds": np.array([t1 - t0, t2 - t1, t3 - t2])}
+        res |= {"overflow": np.int64(res["overflow"] + (rk["over"] if rk else 0)), "seconds": np.array([t1 - t0, t2 - t1])}
+        if self.fp32_sets:
+            r32, rf = self._s1("s1_own", self.fp32)
+            s1, own = self.qsets["s1"], self.qsets["s1_own"]
+            k1 = ktrain.keys_of(s1.i_cell, s1.i_spec)
+            k32 = ktrain.keys_of(own.i_cell, own.i_spec)
+            o1 = np.argsort(k1)
+            at = o1[np.searchsorted(k1, k32, sorter=o1)]
+            assert (k1[at] == k32).all()
+            res |= {"s1_u32": r32["s1_u"][:, 0], "nll32": r32["nll"],
+                    "ll_absdiff_max": np.float32(np.max(np.abs(rf["ll"] - r1["ll"][at]))),
+                    "overflow": np.int64(res["overflow"] + r32["overflow"]),
+                    "seconds": np.r_[res["seconds"], time.monotonic() - t2]}
         if "s1_conf" in self.qsets:
-            rc = self._run_q("s1_conf", self.bf16)
+            rc = self._run_q("s1_conf", self.amp)
             conf = np.full(cells * R, np.nan)
             conf[: len(rc["score"])] = rc["score"][: cells * R]
             res["s1_conf_u"] = conf.reshape(cells, R)[:, 0].astype(np.float32)
             res["overflow"] = np.int64(res["overflow"] + rc["over"])
+        assert res["overflow"] == 0, "a read batch overflowed"
+        if rk is None:
+            return res, None
         kg = self.qsets["kg"]
         for name, terms, off in (("s2", self.s2_terms, 0), ("memo", self.memo_terms, self.n_s2)):
             nc = int(terms["cell"].max()) + 1
@@ -1197,7 +1593,6 @@ class QueryReader(QueryLayout, Reader):
                                    / np.maximum(np.bincount(c, minlength=nc), 1)).astype(np.float32)
         res["s2_prior"] = np.array([rk["prior"][x] for x in self.index_rows("s2")], np.float32)
         glob = np.stack([rk["glob"][x] for x in self.probe_rows.tolist()]).astype(np.float32)
-        assert res["overflow"] == 0, "a read batch overflowed"
         del cells, R
         return res, glob
 
@@ -1227,7 +1622,6 @@ def conformed_summary(index: dict, raw: dict) -> dict:
     """The test-conformed np read (`QueryReader.conformed_terms`) against the same queries' own read (all their own
     spectra): own RR with every rival ("all", sel's), each query's and the paired delta. Reads without the field
     have none."""
-    from casmi.e2s import kread
 
     q, true, kind = index["s1_q"], index["s1_true"].astype(bool), index["s1_kind"]
     nq = len(index["s1_e180"])
@@ -1241,22 +1635,6 @@ def conformed_summary(index: dict, raw: dict) -> dict:
     conf, own = np.where(read, out["conformed"], np.nan), np.where(read, out["own"], np.nan)
     return {"queries": int(read.sum()), "rr": float(np.nanmean(conf)), "rr_own_spectra": float(np.nanmean(own)),
             "vs_own": kread.paired(conf, own)}
-
-
-def s1_subset(index: dict, raw: dict, keep_q: np.ndarray) -> tuple[dict, dict]:
-    """The index and an S1 read (`Reader.__call__(full=False)`'s fields) restricted to the queries `keep_q`
-    (renumbered in order): what `kread.summarise` reads of a fast read, and of its reference's read."""
-    q = index["s1_q"]
-    cells = keep_q[q]
-    new_q = np.cumsum(keep_q) - 1
-    guard = keep_q[index["nll_q"]]
-    idx = {"s1_q": new_q[q[cells]], "s1_kind": index["s1_kind"][cells], "s1_true": index["s1_true"][cells],
-           "s1_donor_row": index["s1_donor_row"][cells], "s1_e180": index["s1_e180"][keep_q],
-           "s1_window_n": index["s1_window_n"][keep_q], "nll_q": new_q[index["nll_q"][guard]],
-           "probe_rows": index["probe_rows"]}
-    sub = {"s1_u": raw["s1_u"][cells], "s1_gate": raw["s1_gate"][cells], "s1_prior": raw["s1_prior"][cells],
-           "nll": raw["nll"][guard]}
-    return idx, sub | {k: raw[k] for k in ("overflow", "seconds") if k in raw}
 
 
 # ------------------------------------------------------------------------------------------------------ logging
@@ -1299,6 +1677,17 @@ class _Killed(Exception):
     pass
 
 
+# The exit status of a `train` stage whose run a kill line stopped (result.json "status": "killed"), so mlq records
+# the attempt as failed and `--after-success` dependents (a scoring job, the next stage of a chain) don't run against
+# a run that never finished. Culled and paused runs exit 0: a cull is the ladder's verdict on a finished read, and a
+# pause is resumed.
+EXIT_KILLED = 3
+
+
+class _Paused(Exception):
+    """`OConfig.stop_after` passed: the live state is checkpointed at the step, for `--resume`."""
+
+
 @dataclass
 class Inputs:
     """What a run reads: the configuration of fwd-v2's trainer, the model config, the groups, store, lists and
@@ -1315,9 +1704,38 @@ class Inputs:
     plan: odata.OmniPlan
     hits: int
     raw_peaks: np.ndarray | None = None
+    # The groups the reads index, without the training exclusion (`OConfig.exclude`): a read is no training, and
+    # reading the same sets as every earlier run keeps their reads pairable (`ktrain.same_index`). None: `g`.
+    read_g: Groups | None = None
+    # Per S1 query, whether the run's exclusion holds its truth (`kread.s1_held`; None: no exclusion). A guarded
+    # run's reads are also reported without those queries, where it pairs with unguarded runs (theirs: `kread
+    # --held-free`).
+    s1_held: np.ndarray | None = None
+    # The acquisition augmentation (`OConfig.acquire`): training collates apply it; the reads read as recorded.
+    acquire: Acquire | None = None
+
+    @property
+    def reads(self) -> Groups:
+        return self.g if self.read_g is None else self.read_g
 
 
-def inputs(cfg: OConfig, log=print) -> Inputs:
+def plan_digests(info: dict) -> tuple:
+    """What identifies a plan's streams (its info's digests): a resumed run must see the same."""
+    return info["nll"]["digest"], info.get("rank", {}).get("digest"), info.get("units", {}).get("digest")
+
+
+def training_lists(cfg: OConfig) -> tuple[Groups, odata.Lists | None]:
+    """The groups a run trains on (its exclusion applied: `OConfig.excluded`) and, for the full arm's group units,
+    their lists: what `inputs` plans over, so what a plan-scoped `prepare` must count."""
+    groups, sel = Path(cfg.groups), Path(cfg.sel)
+    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
+    if cfg.arm != "full" or cfg.units != "group":
+        return g, None
+    key, vocab = odata.list_keys(groups, g)
+    return g, odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
+
+
+def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage_startup: bool = False) -> Inputs:
     from casmi.forward.score import load_model
 
     groups, sel = Path(cfg.groups), Path(cfg.sel)
@@ -1325,27 +1743,108 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
     omni_cfg = cfg.omni(model_cfg, kinetics_adducts(cfg, model_cfg))
-    g = Groups.load(held_groups(sel, groups), groups)
+    exclude = cfg.excluded()
+    # What feeds the plan reads the plan store's view of the config: the fields it reads key the stored plan.
+    plans = startup.PlanStore(startup.PLANS, cfg) if cache is None else None
+    c = cfg if plans is None else plans.view
+    g, lists = training_lists(c)
+    read_g = None if exclude is None else Groups.load(held_groups(sel, groups), groups)
+    s1_held = None if exclude is None else kread.s1_held(exclude, sel)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-    lists = None
-    if cfg.arm == "full" and cfg.units == "group":
-        key, vocab = odata.list_keys(groups, g)
-        lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
-    lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
-    plan = odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
+    stale_rows(cfg.edges_path(), groups / "packed")
+
+    def build_plan():
+        lattice = odata.LatticeCounts(c.lattice_paths()[0]) if c.lattice else None
+        return odata.build_plan(c, g, CostTables(store, spectra, c.edges_path()), lists, lattice)
+
+    if plans is not None:
+        plan = plans.plan(build_plan, log)
+    elif stage_startup:
+        plan = cache.ensure_plan(cfg, build_plan)
+    else:
+        start = time.perf_counter()
+        plan = cache.load_plan()
+        log(f"startup plan cache: {cache.path.name}, load {time.perf_counter() - start:.3f}s")
     cfg = cfg.sized(plan)
-    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; steps "
+    cfg.check_cull()
+    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
-    raw = odata.corpus_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
-    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw)
+    raw = odata.store_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
+    acquire = None
+    if cfg.acquire:  # a variant only removes peaks: the plan above bounds every batch
+        acquire = Acquire.load(Path(cfg.acquire), groups / "spectra", cfg.acquire_target or None,
+                               broad=cfg.acquire_broad, seed=cfg.seed)
+        log(f"acquire: {cfg.acquire}, target {cfg.acquire_target or 'training'}, prior {json.dumps(acquire.prior.summary())}")
+    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held, acquire)
+
+
+def drop_rates(cfg: OConfig) -> tuple[float, ...]:
+    """Each `DROP_BITS` bit's dropout rate, in its order (`OConfig.drop_domain`)."""
+    rates = {"domain": max(cfg.cond_dropout, cfg.drop_domain)}
+    return tuple(rates.get(k, cfg.cond_dropout) for k in DROP_BITS)
+
+
+def training_collates(inp: Inputs, shapes) -> list[odata.OmniCollator]:
+    return [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists, raw_peaks=inp.raw_peaks,
+                               dropout=drop_rates(inp.cfg), seed=inp.cfg.seed, acquire=inp.acquire)
+            for sh in shapes]
+
+
+# Loader workers collating the step store (`prepare_startup`): a bulk CPU job's share (common.md), not the trainer's
+# `workers`. Nothing waits on the pace there; what each worker costs is its reads of the molecule store.
+PREPARE_WORKERS = 4
+
+
+def prepare_startup(cfg: OConfig, root: Path, cursor: int | None = None) -> None:
+    start = time.perf_counter()
+    source = startup.package_source()  # the code this process runs, not what is on disk once it has packed
+    cache = startup.Cache(root, cfg)
+    if cursor is None and cfg.resume:
+        path = Path(cfg.run_dir or RUNS / cfg.name) / "ckpt.pt"
+        cursor = startup.checkpoint_cursor(path)
+    cursor = 0 if cursor is None else cursor
+    inp = inputs(cfg, cache=cache, stage_startup=True)
+    if not 0 <= cursor < inp.cfg.steps:
+        raise ValueError(f"Omni warmup cursor {cursor} is outside the training plan")
+
+    workers = min(cfg.workers, PREPARE_WORKERS)
+
+    def steps():
+        # Collated in loader workers, as training would collate them (`Run.steps`), compressed there too.
+        for _, begin, end, with_rank in startup.phases(inp.cfg, cursor):
+            if begin >= end:
+                continue
+            shapes = inp.plan.comb_shapes if with_rank else (inp.plan.nll_shape,)
+            packed = startup.PackedSteps(inp.plan, training_collates(inp, shapes), begin, end, with_rank)
+            yield from DataLoader(packed, batch_size=None, num_workers=workers, prefetch_factor=4 if workers else None)
+
+    plan_s = time.perf_counter() - start
+    start = time.perf_counter()
+    cache.save_steps(cursor, steps, cfg, inp.plan, inp.cfg)
+    train_s = time.perf_counter() - start
+
+    def reader_batches():
+        reader_type = QueryReader if inp.cfg.read_layout == "query" else OmniReader
+        # Both precisions' buffers (`fp32_reads` is in no binding): a run either way trains from this cache.
+        reader = reader_type(replace(inp.cfg, fp32_reads=True), getattr(inp, "reads", inp.g), inp.hits,
+                             torch.device("cpu"), inp.raw_peaks)
+        for fp32, bucket, buf in reader.warm_buffers():
+            yield startup.read_key(fp32, bucket), buf
+
+    start = time.perf_counter()
+    cache.save_batches("readers", reader_batches, cfg, source)
+    print(json.dumps({"startup_cache": str(cache.path), "cursor": cursor,
+                      "plan_and_inputs_s": plan_s, "train_steps_s": train_s,
+                      "reader_layout_and_buffers_s": time.perf_counter() - start}), flush=True)
 
 
 class Run:
     """The network, its optimiser sets and averages, and one step graph per shape (shared pool), over a plan."""
 
-    def __init__(self, cfg: OConfig, inp: Inputs, device: torch.device):
-        self.cfg, self.inp, self.device = cfg, inp, device
+    def __init__(self, cfg: OConfig, inp: Inputs, device: torch.device, stored: startup.Steps | None = None):
+        """`stored`: the plan's steps collated ahead (`prepare-startup`), read in place of collating them."""
+        self.cfg, self.inp, self.device, self.stored = cfg, inp, device, stored
         assert len(inp.plan.nll.ends) == cfg.steps, "a configuration the plan has not sized (`Inputs.cfg`)"
         torch.manual_seed(cfg.seed)  # rung 1's: the trunk first, the prior after it, new parts from forks
         self.net = OmniModel(inp.omni_cfg).to(device)
@@ -1354,15 +1853,18 @@ class Run:
         self.param_sets = self.net.param_sets()  # in checkpoint order (core first, prior last: rung 1's)
         if self.init is not None and cfg.warm_lr_mult:
             self.init["lr"] = kinetics_lr(Path(cfg.init))
-        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None)
+        fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
+        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
+                                        fast, tuple(self.init["fresh"]) if self.init else ())
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
         self.warmup = max(1, round(inp.tcfg.warmup_epochs * inp.plan.steps_per_epoch))
+        self.schedule = run_schedule(cfg, inp.tcfg)
         self.alpha = torch.tensor(cfg.alphas[0], device=device)
         self.gauge_weight = torch.tensor(cfg.gauge_weight, device=device)
         # Without R, or without donor matching (whose objective is the only one with the pin), there is none to weigh.
-        self.gauge_sized = cfg.gauge_weight > 0 or not cfg.readout or cfg.matching != "donor"
+        self.gauge_sized = cfg.gauge_weight > 0 or not (cfg.readout or cfg.inverse) or cfg.matching != "donor"
         self.counts = odata.step_counts(inp.plan, inp.g, inp.lists)
         # Data passes through each step: an NLL item is one phase's member (L in phase A, L and R in B); a unit one
         # of an epoch's units (group units).
@@ -1373,7 +1875,8 @@ class Run:
         units = info.get("units", {})
         per_epoch = units["counts"]["units"] / units["epochs"] if units else 0
         self.unit_epochs = np.cumsum(self.counts["units"]) / per_epoch if per_epoch else None
-        self.totals = Totals(device)
+        self.norms = GradNorms.of(self.net, self.param_sets)
+        self.totals = Totals(device, self.norms, cfg.log_every)  # a window is log_every steps at most
         self.graphs: dict[tuple, tuple] = {}
         handle = torch.cuda.graph_pool_handle()
         self.pool = lambda: handle
@@ -1401,15 +1904,31 @@ class Run:
         if key not in self.graphs:
             plan, cfg = self.inp.plan, self.cfg
             batch = StaticBatch(shape, self.device)
-            fwd = compile_counted(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
+            fwd = compile_static(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
-            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha, cfg.qce_weight,
-                            self.totals, self.pool, gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
-            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch, cfg.qce_weight,
-                               self.pool, nll_terms(cfg)) if shape.units and cfg.diag_every else None)
+            step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
+                            qce_weight=cfg.qce_weight, totals=self.totals, pool=self.pool,
+                            gauge_weight=self.gauge_weight, nll_terms=nll_terms(cfg))
+            diag = (GradCosine(fwd, self.param_sets["core"].params, batch, plan.nll_per_batch, plan.units_per_batch,
+                               qce_weight=cfg.qce_weight, pool=self.pool, nll_terms=nll_terms(cfg))
+                    if shape.units and cfg.diag_every else None)
             self.graphs[key] = (step, diag)
         return self.graphs[key]
+
+    def depth_entropy(self) -> dict | None:
+        """The trunk's attention residuals' depth-weight entropy per reader (`casmi.transformer.depth_entropy`: 1
+        uniform, the sum residual; 0 one source) on the first step graph's last training batch, eagerly under the
+        live weights and the step's autocast, over its atoms and global tokens; None without attention residuals or
+        before any step graph."""
+        if not any(isinstance(m, AttnRes) for m in self.net.modules()) or not self.graphs:
+            return None
+        key, (step, _) = next(iter(self.graphs.items()))
+        shape = self.inp.plan.comb_shapes[key[1]] if key[0] == "comb" else self.inp.plan.nll_shape
+        loss = OmniLoss(self.net, shape, self.inp.hits)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            ent = depth_entropy(self.net, lambda: loss(step.batch.views))
+        return {"graph": "/".join(map(str, key)), **ent}
 
     def size_gauge(self, shape: OmniShape, step: OmniStep, buf: torch.Tensor) -> float:
         """The gauge pin's weight (`OConfig.gauge_weight` 0): `gauge_share` x L0 / (1 nat^2), L0 = (CE + qce_weight
@@ -1464,12 +1983,12 @@ class Run:
 
     def warm_scale(self, step: int) -> float:
         """The loaded parameters' rate at `step` over the checkpoint's last (`warm_lr_scale`)."""
-        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult)
+        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult, decay_steps(self.cfg))
 
     def set_lrs(self, step: int) -> None:
         """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
         their own (`warm_scale`) over their base, the checkpoint's last rates."""
-        fresh = lr_at(step, self.cfg.steps, self.warmup, self.inp.tcfg) / self.inp.tcfg.lr
+        fresh = lr_at(step, self.cfg.steps, self.warmup, self.schedule) / self.schedule.lr
         set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
 
     def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
@@ -1485,17 +2004,22 @@ class Run:
             if start >= stop:
                 continue
             shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
-            buckets = plan.comb_bucket[start:stop] if with_rank else np.zeros(stop - start, np.int64)
-            collates = self.collates(shapes)
-            for b in np.unique(buckets).tolist():
-                s = start + int(np.flatnonzero(buckets == b)[0])
-                _, _, batch = next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))
+            collates = self.collates(shapes) if self.stored is None else None
+
+            def get_buffer(s, b, with_rank=with_rank, shapes=shapes, collates=collates):
+                if self.stored is not None:
+                    return self.stored.load(s, shapes[b].layout()[1])
+                return next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))[2]["buf"]
+
+            for b, s in startup.warm_steps(plan, start, stop, with_rank):
+                buf = get_buffer(s, b)
                 step, diag = self.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
-                if with_rank and not self.gauge_sized:  # `steps`' rule: the phase's first step sizes it
-                    _, _, first = next(iter(odata.OmniStepBatches(plan, collates, start, start + 1, with_rank)))
-                    self.size_gauge(shapes[int(buckets[0])], self.step_graph(("comb", int(buckets[0])),
-                                                                             shapes[int(buckets[0])])[0], first["buf"])
-                calls += [(g, batch["buf"]) for g in (step, diag) if g is not None and all(g is not c for c, _ in calls)]
+                if with_rank and not self.gauge_sized:  # size the gauge on the phase's first batch
+                    first_bucket = int(plan.comb_bucket[start])
+                    first = buf if start == s else get_buffer(start, first_bucket)
+                    self.size_gauge(shapes[first_bucket], self.step_graph(("comb", first_bucket),
+                                                                         shapes[first_bucket])[0], first)
+                calls += [(g, buf) for g in (step, diag) if g is not None and all(g is not c for c, _ in calls)]
         torch.cuda.synchronize()
         batches_s = time.perf_counter() - t  # the batches collated in-process, the gauge sized
         torch.cuda.empty_cache()
@@ -1512,23 +2036,26 @@ class Run:
                 "pairs_cap": max(sh.pairs for sh in plan.comb_shapes) if plan.comb_shapes else plan.nll_shape.pairs}
 
     def collates(self, shapes) -> list[odata.OmniCollator]:
-        i, cfg = self.inp, self.cfg
-        return [odata.OmniCollator(i.store, i.spectra, sh, i.g, i.lists, raw_peaks=i.raw_peaks, dropout=cfg.cond_dropout,
-                                   seed=cfg.seed) for sh in shapes]
+        return training_collates(self.inp, shapes)
 
     def phases(self) -> list[tuple[str, int, int, bool]]:
-        cfg = self.cfg
-        return [("A", 0, cfg.boundary, cfg.arm == "full"), ("B", cfg.boundary, cfg.steps, False)]
+        return startup.phases(self.cfg)
 
-    def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None) -> None:
+    def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None,
+              closes: frozenset[int] = frozenset()) -> None:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
-        the phase's end, and where a gradient cosine was taken) `on_log(step, record, totals)`; after every step
+        the phase's end, where a gradient cosine was taken, and after each step count in `closes`: the reads, so a
+        checkpoint there leaves no window's totals unread) `on_log(step, record, totals, (idle, wall), norms)`,
+        `norms` the window's steps' rows (`Totals.take_all`: steps step + 1 - len(norms) .. step); after every step
         `on_step(step)`, which may raise to stop."""
-        cfg, plan, tcfg = self.cfg, self.inp.plan, self.inp.tcfg
+        cfg, plan = self.cfg, self.inp.plan
         shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
-        loader = Waited(DataLoader(odata.OmniStepBatches(plan, self.collates(shapes), start, stop, with_rank),
-                                   batch_size=None, num_workers=cfg.workers, pin_memory=True,
-                                   prefetch_factor=4 if cfg.workers else None))
+        if self.stored is not None:  # one worker decompresses a stored step in a few ms
+            steps, workers = self.stored.batches(start, stop, [sh.layout()[1] for sh in shapes]), 1
+        else:
+            steps, workers = odata.OmniStepBatches(plan, self.collates(shapes), start, stop, with_rank), cfg.workers
+        loader = Waited(DataLoader(steps, batch_size=None, num_workers=workers, pin_memory=True,
+                                   prefetch_factor=4 if workers else None))
         # GPU busy time per log window from events around each step's work (rung 1's measure: replays are
         # asynchronous, so the host's wait on the loader is reported but is not the GPU's idle time).
         marks = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(cfg.log_every)]
@@ -1557,14 +2084,14 @@ class Run:
             if n_marked < len(marks):
                 marks[n_marked][1].record()
                 n_marked += 1
-            if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None:
-                tot = self.totals.take()  # synchronises
+            if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None or step + 1 in closes:
+                tot, norms = self.totals.take_all()  # synchronises
                 wall, wait = time.monotonic() - t_log, loader.take()
                 t_log = time.monotonic()
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
                 n_marked = 0
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
-                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, tcfg)}
+                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, self.schedule)}
                 if self.init is not None and cfg.warm_lr_mult:
                     rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
                 rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / tot["n_nll"] if tot["n_nll"] else math.nan,
@@ -1576,21 +2103,24 @@ class Run:
                        "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"],
                        "instances_per_s": inst / max(wall, 1e-9), "nll_epochs": float(self.nll_epochs[step]),
                        "first_window": step + 1 - start <= cfg.log_every} | cap_record(tot)
+                for j, col in enumerate(self.norms.cols[:len(self.param_sets)]):  # the window's largest pre-clip norms
+                    if len(norms) and not np.isnan(norms[:, j]).all():
+                        rec[f"{col.removeprefix('set/')}_grad_norm_max"] = float(np.nanmax(norms[:, j]))
                 inst = 0
                 if with_rank:  # C1: ce and train_top1 are what training ranks (donor-centred under donor matching)
-                    # The units' truth cells' NLL per spectrum (a loss with `nll` "units", else a diagnostic).
+                    # The units' truth cells' NLL per spectrum (with group units part of the likelihood).
                     rec["unit_nll"] = tot["unit_nll"] / max(tot["n_unit_nll"], 1)
                     rec |= {"raw_ce": tot[raw[0]] / units, "raw_top1": tot[raw[1]] / units,
                             "neg_bare_share": float(neg[1] / max(neg[0], 1))}
                     neg[:] = 0
                     if self.unit_epochs is not None:
                         rec["unit_epochs"] = float(self.unit_epochs[step])
-                    if cfg.readout:
+                    if cfg.readout or cfg.inverse:
                         rec |= {"gauge": tot["gauge"] / units, "gauge_spread": tot["gauge_spread"] / units,
                                 "gauge_weight": float(self.gauge_weight)}
                 if cos is not None:
                     rec |= dict(zip(("grad_cos", "grad_nll", "grad_ce"), cos, strict=True))  # rung 1's keys
-                on_log(step, rec, tot, (max(wall - busy, 0.0), wall))
+                on_log(step, rec, tot, (max(wall - busy, 0.0), wall), norms)
                 t_log = time.monotonic()
             if on_step is not None and on_step(step):
                 t_log = time.monotonic()
@@ -1598,9 +2128,8 @@ class Run:
         assert expect == stop, f"phase {phase} ended at step {expect}, not {stop}"
 
 
-def train(cfg: OConfig) -> None:
-    from casmi.e2s import kread
-
+def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: bool = False,
+          startup_cache: Path | None = None) -> dict:
     _Bypasses.installed()  # before any compile
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1609,21 +2138,45 @@ def train(cfg: OConfig) -> None:
     if cfg.resume:
         assert (out / "ckpt.pt").exists(), f"nothing to resume in {out}"
     else:
+        if defer_read_warmup:
+            raise ValueError("deferred reader warmup is only supported when resuming a run")
         assert not out.exists(), f"{out} exists: a run directory is opened fresh (or pass --resume)"
     device = torch.device("cuda")
     # Everything that can refuse the run is checked before its directory exists.
     if cfg.read_layout == "instance":
         OmniReader.check(cfg)
-    inp = inputs(cfg, log)
+    cache = read_warmup = stored = staged_cursor = None
+    if startup_cache is not None:
+        start = time.perf_counter()
+        cache = startup.Cache(startup_cache, cfg)
+        log(f"startup cache binding: {time.perf_counter() - start:.3f}s")
+    inp = inputs(cfg, log, cache=cache) if cache is not None else inputs(cfg, log)
     cfg, plan = inp.cfg, inp.plan
+    if cache is not None:
+        staged_cursor = startup.checkpoint_cursor(out / "ckpt.pt") if cfg.resume else 0
+        if not 0 <= staged_cursor <= cfg.steps:
+            raise ValueError(f"Omni checkpoint cursor {staged_cursor} is outside the training plan")
+        if staged_cursor < cfg.steps:
+            stored = cache.open_steps(staged_cursor)
+            stored.check(plan, cfg)
+        read_warmup = cache.open_batches("readers", startup.package_source())
     if cfg.read_layout == "query":
-        reader = QueryReader(cfg, inp.g, inp.hits, device, inp.raw_peaks)
+        reader = QueryReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
     else:
-        reader = OmniReader(cfg, inp.g, inp.hits, device, inp.raw_peaks)
+        reader = OmniReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
     against_mle = cfg.arm == "full" and cfg.reference == "mle"
+    control_dir = Path(cfg.control_dir) if cfg.control_dir else None
+    if control_dir is not None:
+        same_index(index, control_dir / "index.npz", "the control")
+        theirs = json.loads((control_dir / "config.json").read_text())
+        if (theirs["read_every"], theirs["steps"], theirs["fast_reads"]) != (cfg.read_every, cfg.steps, cfg.fast_reads):
+            raise ValueError(f"{control_dir}: another read schedule (read_every, steps, fast_reads) than this run's")
+        their_plan = json.loads((control_dir / "plan.json").read_text())
+        if any(their_plan.get(k, {}).get("digest") != plan.info.get(k, {}).get("digest") for k in ("nll", "units")):
+            raise ValueError(f"{control_dir}: another plan (its streams' digests differ): a step is not the same step")
     if against_mle:
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the reference saw another NLL stream"
@@ -1631,20 +2184,28 @@ def train(cfg: OConfig) -> None:
             "the reference is another model: it must be this arm's trunk size"
         mle_reads = [json.loads(r) for r in (mle_dir / "reads.jsonl").read_text().splitlines()]
         assert set(cfg.read_steps()) <= {r["step"] for r in mle_reads}, "the reference has not read at every step this arm reads"
-        assert cfg.full_reads() <= {r["step"] for r in mle_reads if "s2" in r}, \
+        assert cfg.full_reads() <= {r["step"] for r in mle_reads if r.get("read") == "full" or "s2" in r}, \
+            "the reference has not read in full at every step this arm does"
+        assert not cfg.reads_s2 or cfg.full_reads() <= {r["step"] for r in mle_reads if "s2" in r}, \
             "the reference has not read S2 at every step this arm reads it"
         same_index(index, mle_dir / "index.npz", "the reference")
-    digests = lambda info: (info["nll"]["digest"], info.get("rank", {}).get("digest"), info.get("units", {}).get("digest"))  # noqa: E731
     if cfg.resume:
         saved = json.loads((out / "plan.json").read_text())
-        assert digests(saved) == digests(plan.info), "the plan differs from the run's: a resumed run must see its streams"
+        assert plan_digests(saved) == plan_digests(plan.info), "the plan differs from the run's: a resumed run must see its streams"
         run_cfg = json.loads((out / "config.json").read_text())
-        schedule = ("steps", "phase_b", "read_every", "full_read_every")
+        schedule = ("steps", "phase_b", "read_every", "full_read_every", "schedule", "decay_share")
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
-        same = ("seed", "cond_dropout", "qce_weight", "alphas", "nll")
-        assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg[k] for k in same), f"a resumed run keeps its {same}"
-        assert run_cfg["model"] == asdict(inp.model_cfg) and run_cfg["omni"] == _omni_record(inp.omni_cfg), \
+        same = ("seed", "cond_dropout", "drop_domain", "acquire", "acquire_target", "acquire_broad", "qce_weight", "alphas", "likelihood")
+        default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
+        assert all(json.loads(json.dumps(getattr(cfg, k))) == run_cfg.get(k, default[k].default) for k in same), \
+            f"a resumed run keeps its {same}"
+        # The reads before the end, but whether the cull is on (a resume may turn it off, and so its reads).
+        reads = ("fast_reads", "cull_reads", "cull_after")
+        assert all(getattr(cfg, k) == run_cfg.get(k, default[k].default) for k in reads), \
+            f"a resumed run keeps its {reads}: a run from before `cull_reads` resumes with --cull-reads 0 and its own cull_after (an omni run: --cull-epochs 0.5)"
+        assert (recorded_model(run_cfg["model"], type(inp.model_cfg)) == asdict(inp.model_cfg)
+                and recorded_omni(run_cfg["omni"]) == _omni_record(inp.omni_cfg)), \
             "a resumed run keeps its network"
     else:
         (out / "reads").mkdir(parents=True)
@@ -1662,21 +2223,24 @@ def train(cfg: OConfig) -> None:
         qid = reader.queries["qid"].to_numpy()
         assert len(nd["qid"]) == len(qid) and (nd["qid"] == qid).all(), "near-duplicate flags of other S1 queries"
         clean = ~nd["near"]
-    fast = None  # the fast reads' index and base read (`s1_subset`)
+    fast = None  # the fast reads' index and base read (`kread.s1_subset`)
     if cfg.fast_reads:
-        fast = s1_subset(index, base_raw, reader.fast_q)
+        fast = kread.s1_subset(index, base_raw, reader.fast_q)
 
     result: dict = {"status": "running"}
     state = {"alpha_i": 0, "donor_high": 0, "step": 0, "edge_overflow": 0, "hit_overflow": 0,
              "alpha_steps": [0] * len(cfg.alphas),  # combined steps trained at each alpha (the guard's throttle)
              "cull": json.loads(json.dumps(CULL_STATE)), "gauge_weight": None}
     progress = [0]
-    last_full: dict = {}  # the last full read (`fit_prior` reads it)
-    reads_log = train_log = board = None
+    reads_log = train_log = board = norms_log = None
     try:
-        run = Run(cfg, inp, device)
+        run = Run(cfg, inp, device, stored)
         if cfg.resume:  # before any capture: every tensor a graph reads is loaded in place
-            state = run.load(torch.load(out / "ckpt.pt", map_location=device, weights_only=False))
+            saved = torch.load(out / "ckpt.pt", map_location=device, weights_only=False)
+            if staged_cursor is not None and saved["state"]["step"] != staged_cursor:
+                raise ValueError("Omni checkpoint cursor changed after startup cache validation")
+            state = run.load(saved)
+            del saved
             state.setdefault("cull", json.loads(json.dumps(CULL_STATE)))
             if "trail" not in state["cull"]:  # a checkpoint from before the cull's trends: its reads rebuild it
                 state["cull"]["trail"] = cull_trail(out, cfg, state["step"], index, fast, reader.fast_q)
@@ -1685,11 +2249,13 @@ def train(cfg: OConfig) -> None:
                 run.gauge_sized = True
             for name in ("log.jsonl", "reads.jsonl"):
                 truncate_jsonl(out / name, state["step"])
+            truncate_norms(out / NORMS, state["step"])
             log(f"resumed at step {state['step']}")
         elif run.init:
             log(f"init: {json.dumps(run.init | {'dropped': len(run.init['dropped'])})}")
         progress[0] = state["step"]
         reads_log, train_log = (out / "reads.jsonl").open("a"), (out / "log.jsonl").open("a")
+        norms_log = open_norms(out, run.norms.cols)
         board = OmniBoard(out)
         run.alpha.fill_(cfg.alphas[state["alpha_i"]])
         read_at, full_reads = set(cfg.read_steps()), cfg.full_reads()
@@ -1699,6 +2265,13 @@ def train(cfg: OConfig) -> None:
             result.update(status="killed", reason=reason, step=step)
             raise _Killed(reason)
 
+        # The precisions whose read graphs are warm. The fp32 graphs serve the full reads alone, and only with
+        # `fp32_reads` (`kread`: fp32 agreement is a full read's diagnostic), so they compile at the first full read,
+        # not before training: an arm that never reads in full (killed, culled, or reading S1 alone until its end)
+        # never compiles them.
+        reader_warm = set() if defer_read_warmup else {False}
+        full_precisions = {False, True} if cfg.fp32_reads else {False}
+
         def do_read(step: int, full: bool | None = None, control: bool = True, note: dict | None = None) -> dict:
             """The read of `step` (full per `full_reads` unless `full` says), its record (with `note`) and
             checkpoint; with `control` the controllers' updates and the autocull's verdict on it ("cull" in the
@@ -1706,43 +2279,53 @@ def train(cfg: OConfig) -> None:
             or the warm start's step 0, which no cull line counts)."""
             t = time.monotonic()
             full = step in full_reads if full is None else full
+            if todo := sorted((full_precisions if full else {False}) - reader_warm):
+                seconds = prewarm([c for fp32 in todo for c in reader.warm_inputs(read_warmup, fp32)])
+                log(f"deferred reader warmup ({'+'.join(['amp', 'fp32'][f] for f in todo)}): "
+                    f"{json.dumps({'seconds': seconds, 'compile': compile_record()})}")
+                reader_warm.update(todo)
             is_fast = fast is not None and not full
             with contextlib.ExitStack() as averaged:
                 for ema in run.emas.values():
                     averaged.enter_context(ema.applied())
+                # The averaged weights are kept before the read, so a slice killed mid-read keeps the step's model.
+                save_atomic({"model": {k: v.detach().cpu() for k, v in run.net.state_dict().items()}, "weights": "ema",
+                             "step": step, "config": asdict(cfg), "model_config": asdict(inp.model_cfg),
+                             "omni": _omni_record(inp.omni_cfg)}, out / f"ema_{step}.pt")
                 raw, glob = reader(full=full, fast=True) if is_fast else reader(full=full)
-                ema_weights = {k: v.detach().cpu() for k, v in run.net.state_dict().items()}
+                entropy = run.depth_entropy() if step else None  # step 0: no batch has loaded
             # An uncontrolled read beside the step's controlled one, not over it: the cull's full read after a fast
             # one, the warm start's step-0 read.
             kind = "fast" if is_fast else "full" if full else "s1"
-            np.savez(out / "reads" / f"{step}{'' if control else '_' + kind}.npz", **raw)
-            # No reference read at step 0 (a reference run reads from `read_every` on): the warm start's is judged
-            # against base alone.
-            mle_raw = dict(np.load(mle_dir / "reads" / f"{step}.npz")) if against_mle and step else None
-            if full and mle_raw is not None and "s2_u" not in mle_raw:
-                # The reference read this step fast (the cull's full read off the full-read steps): no full read to
-                # pair with, so this one is judged against base (its record's "reference" says so).
-                mle_raw = None
-            if full:
-                last_full.update(step=step, raw=raw, glob=glob, mle=mle_raw)
+            name = f"{step}{'' if control else '_' + kind}"
+            np.savez(out / "reads" / f"{name}.npz", **raw)
+            if glob is not None:  # the probe states, which `fit_prior_run` summarises again
+                np.save(out / "reads" / f"{name}_probes.npy", glob)
+            mle_raw = reference_read(cfg, step, full, "s2_u" in raw) if against_mle else None
             lists = list_summary(raw["s1_lists"], reader.n_reads) if "s1_lists" in raw else None
             idx, base = index, base_raw
             if is_fast:
                 idx, base = fast
-                raw = s1_subset(index, raw, reader.fast_q)[1]
-                mle_raw = None if mle_raw is None else s1_subset(index, mle_raw, reader.fast_q)[1]
+                raw = kread.s1_subset(index, raw, reader.fast_q)[1]
+                mle_raw = None if mle_raw is None else kread.s1_subset(index, mle_raw, reader.fast_q)[1]
             summ = kread.summarise(idx, raw, base, cfg.lambdas, mle=mle_raw, glob=glob, tol=cfg.nll_tol)
+            if control_dir is not None and step and (control_dir / "reads" / f"{step}.npz").is_file():
+                summ["vs_control"] = vs_control(idx, raw, summ, control_dir, step, cfg, base,
+                                                reader.fast_q if is_fast else None, index)
             if "s1_conf_u" in raw:  # the test-conformed np read beside its queries' own read
                 summ["np_conformed"] = conformed_summary(index, raw)
-            if clean is not None and not is_fast:  # S1 without the near-duplicate queries, against base's alike
-                ci, cr = s1_subset(index, raw, clean)
-                cs = kread.summarise(ci, cr, s1_subset(index, base_raw, clean)[1], cfg.lambdas, tol=cfg.nll_tol)
-                summ["no_neardup"] = {"queries": int(clean.sum()), "sel": cs["sel"]["sel"], "vs_base": cs["vs_ref"]["sel"]}
+            # S1 without the near-duplicate queries, and without the truths the exclusion holds, against base's alike
+            if clean is not None and not is_fast:
+                summ["no_neardup"] = kread.subset_sel(index, raw, base_raw, clean, cfg.lambdas)
+            if inp.s1_held is not None and not is_fast:
+                summ["held_free"] = kread.subset_sel(index, raw, base_raw, ~inp.s1_held, cfg.lambdas)
             summ |= {"step": step, "alpha": float(run.alpha.item()), "read_seconds": time.monotonic() - t,
-                     "read": kind, "queries": int(len(idx["s1_e180"])),
+                     "read": kind, "file": name, "queries": int(len(idx["s1_e180"])),
                      "train_overflow": {k: state[k] for k in ("edge_overflow", "hit_overflow")}} | (note or {})
             if lists is not None:
                 summ["lists"] = lists
+            if entropy is not None:
+                summ["depth_entropy"] = entropy
             # The autocull reads the reads of one population: the fast reads' subset when there are fast reads, the
             # last read (every query, after training) left out.
             same = is_fast or fast is None
@@ -1750,9 +2333,6 @@ def train(cfg: OConfig) -> None:
             if control and same and step < cfg.steps:
                 summ["cull"] = cull(cfg, state["cull"], step, summ, cull_trace(idx, raw, summ))
                 summ["cull_trend"] = state["cull"]["trend"]
-            save_atomic({"model": ema_weights, "weights": "ema", "step": step, "config": asdict(cfg),
-                         "model_config": asdict(inp.model_cfg), "omni": _omni_record(inp.omni_cfg)},
-                        out / f"ema_{step}.pt")
             reads_log.write(json.dumps(summ, default=float) + "\n")
             reads_log.flush()
             board.read(json.loads(json.dumps(summ, default=float)))
@@ -1766,15 +2346,16 @@ def train(cfg: OConfig) -> None:
                     run.alpha.fill_(cfg.alphas[i])
             if control:
                 state["donor_high"] = state["donor_high"] + 1 if summ["swap_gate"]["gain"] > cfg.kill_donor else 0
-            state["step"] = step
-            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and cfg.readout else None
             result["last_read"] = {k: summ.get(k) for k in ("step", "read", "sel", "vs_ref", "vs_base", "nll", "swap_gate", "pass")}
-            save_atomic(run.checkpoint(state), out / "ckpt.pt")
+            save_live(step)
             return summ
 
-        def on_log(step, rec, tot, idle_wall):
+        def on_log(step, rec, tot, idle_wall, norms):
             if not rec.pop("first_window"):  # a loader's first window is its startup (workers, cold pages)
                 waits.append((step, *idle_wall))
+            ids = np.arange(step + 1 - len(norms), step + 1, dtype=np.float32)
+            norms_log.write(np.column_stack([ids, norms]).astype(np.float32).tobytes())
+            norms_log.flush()
             for k in ("edge_overflow", "hit_overflow"):
                 state[k] += int(tot[k])
             train_log.write(json.dumps(rec) + "\n")
@@ -1788,15 +2369,43 @@ def train(cfg: OConfig) -> None:
             if step - phase_start[0] >= cfg.kill_wait_steps and sum(w for w, _ in recent) > cfg.kill_wait * sum(t for _, t in recent):
                 kill("GPU idle", step + 1)
 
+        saved = [time.monotonic()]  # the live state's last checkpoint
+
+        def save_live(step: int) -> None:
+            """The live state at `step` (ckpt.pt). Only where a log window just closed (`on_log` ran: its totals,
+            the overflow counts and the kill lines, are in `state` and checked), so a resume continues as if the
+            run had not stopped."""
+            state["step"] = step
+            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and (cfg.readout or cfg.inverse) else None
+            save_atomic(run.checkpoint(state), out / "ckpt.pt")
+            saved[0] = time.monotonic()
+
         def on_step(step) -> bool:
+            if time_first_step and step == first:
+                torch.cuda.synchronize(device)
+                log(f"first update complete: {json.dumps({'step': step + 1, 'compile': compile_record()})}")
             progress[0] = step + 1
             if in_rank[0]:
                 state["alpha_steps"][state["alpha_i"]] += 1
-            if step + 1 not in read_at:
-                return False
-            summ = do_read(step + 1)
-            # A run without a likelihood term (`nll` "none") reads its NLL but is not held to it.
-            if cfg.has_nll and step + 1 >= cfg.kill_nll_after * cfg.steps and summ["nll"]["base"]["excess"] > cfg.kill_nll:
+            read = step + 1 in read_at
+            if read:
+                check_read(step, do_read(step + 1))
+            elif (step + 1) % cfg.log_every:
+                return False  # mid-window: no checkpoint (`save_live`)
+            if cfg.stop_after and time.monotonic() - t_start >= cfg.stop_after and step + 1 < cfg.steps:
+                if not read:
+                    save_live(step + 1)
+                result.update(status="paused", step=step + 1)
+                raise _Paused
+            if read or time.monotonic() - saved[0] < cfg.checkpoint_every:
+                return read  # a read's wall time is not the loader's or the GPU's (Run.steps restarts its window)
+            save_live(step + 1)
+            return True  # nor is the checkpoint's
+
+        def check_read(step: int, summ: dict) -> None:
+            """The kill lines and the autocull on the read of `step + 1`."""
+            # A run without a likelihood term (`likelihood` off) reads its NLL but is not held to it.
+            if cfg.likelihood and step + 1 >= cfg.kill_nll_after * cfg.steps and summ["nll"]["base"]["excess"] > cfg.kill_nll:
                 kill("NLL over base + kill_nll", step + 1)
             if cfg.arm == "full" and state["donor_high"] >= 2:
                 kill("donor gain over kill_donor at two consecutive reads", step + 1)
@@ -1805,26 +2414,27 @@ def train(cfg: OConfig) -> None:
                     do_read(step + 1, full=True, control=False)
                 result.update(status="culled", reason=reason, step=step + 1)
                 raise _Killed(reason)
-            return True
 
         phase_start, in_rank = [0], [False]
         first = state["step"]
         todo = [(phase, max(start, first), stop, with_rank) for phase, start, stop, with_rank in run.phases()]
         reader.graphs(run.net, run.pool)
-        log(f"prewarm: {json.dumps(run.prewarm(todo, reader.warm_inputs()) | {'compile': compile_record()})}")
-        if run.init is not None and not cfg.resume:
+        reader_inputs = () if defer_read_warmup else reader.warm_inputs(read_warmup, fp32=False)
+        log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs) | {'compile': compile_record()})}")
+        if run.init is not None and not cfg.resume and (cfg.cull or not cfg.fast_reads):
             # The warm start before any update, against the base read: the shift the init itself makes (the library
             # dropped; with Q on, Q's fresh gate for the checkpoint's), apart from what training moves.
-            # "init_shift" names what that shift holds, so it is not read as the library's alone.
+            # "init_shift" names what that shift holds, so it is not read as the library's alone. A run reading
+            # only at its end (fast reads, no cull) skips it with the cull's reads.
             do_read(0, full=False, control=False, note={"init_shift": "library+gate" if cfg.query else "library"})
         for phase, start, stop, with_rank in todo:
             if start >= stop:
                 continue
             phase_start[0], in_rank[0] = start, with_rank
             waits.clear()
-            run.steps(phase, start, stop, with_rank, on_log, on_step)
+            run.steps(phase, start, stop, with_rank, on_log, on_step, closes=frozenset(read_at))
         result.update(status="done", step=cfg.steps)
-    except _Killed:
+    except (_Killed, _Paused):
         pass
     except BaseException as e:  # a crash still leaves its status
         import traceback
@@ -1832,25 +2442,71 @@ def train(cfg: OConfig) -> None:
         result.update(status="crashed", error=repr(e), traceback=traceback.format_exc(), step=progress[0])
         raise
     finally:
-        if cfg.prior == "scalar" and last_full and result["status"] in ("done", "culled"):
-            try:  # the run's result stands without it
-                s2c = s2_classes(index, inp.g, Path(cfg.groups))
-                result["with_prior"] = fit_prior(cfg, index, last_full, base_raw, reader.lists["ik14"], s2c, out)
-                log(f"prior fit at read {last_full['step']}: {json.dumps(result['with_prior'], default=float)}")
-            except Exception as e:  # noqa: BLE001
-                import traceback
-
-                result["with_prior"] = {"error": repr(e), "traceback": traceback.format_exc()}
         result["checkpoint_step"] = state["step"]
         result["matching_weight"] = matching_weight(cfg, state["alpha_steps"])
         result["gauge_weight"] = state.get("gauge_weight")
         result["seconds"] = time.monotonic() - t_start
         result["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
-        (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
-        for f in (reads_log, train_log, board):
+        for f in (reads_log, train_log, board, norms_log):
             if f is not None:
                 f.close()
+        if (out / NORMS).exists():
+            result["grad_norms"] = summarise_norms(out, cfg.log_every)
+        (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     log(json.dumps(result))
+    return result
+
+
+def reference_read(cfg: OConfig, step: int, full: bool, s2: bool) -> dict | None:
+    """The reference run's read at `step` (`mle_dir`), the one a read of this step pairs with: none at step 0 (a
+    reference run reads from `read_every` on: the warm start's is judged against base alone), nor for a full read
+    where the reference read fast (the cull's full read off the full-read steps: judged against base, as its
+    record's "reference" says) or without the S2 this read (`s2`: it read S2) pairs with it."""
+    if not step:
+        return None
+    ref = dict(np.load(Path(cfg.mle_dir) / "reads" / f"{step}.npz"))
+    return None if full and (not read_whole(ref) or (s2 and "s2_u" not in ref)) else ref
+
+
+def read_whole(raw: dict) -> bool:
+    """Whether read `raw` read all of S1 (a full read; a fast one leaves its own scores NaN off the fast set), with
+    or without the kg pass (`kg_reads`)."""
+    return bool(np.isfinite(raw["s1_u"][:, 0]).all())
+
+
+def fit_prior_run(run: Path) -> dict:
+    """The scalar prior fitted on run `run`'s last full read (`fit_prior`; `--prior scalar` runs), on CPU after the
+    run rather than in its GPU slot (8 min of omnirow-b's 38, on cold pages): writes what `fit_prior` writes and
+    returns its result. The config is the run's own (`evaluate.run_config`)."""
+    from casmi.omni.evaluate import run_config
+
+    status = json.loads((run / "result.json").read_text()).get("status") if (run / "result.json").exists() else None
+    if status not in ("done", "culled"):  # as the in-train fit: a paused or crashed run's last read is not its end
+        raise ValueError(f"{run} is {status or 'unfinished'}: the prior is fitted on a done or culled run")
+    cfg = run_config(json.loads((run / "config.json").read_text()))
+    if cfg.prior != "scalar":
+        raise ValueError(f"{run} has prior {cfg.prior!r}: the scalar prior is fitted on --prior scalar runs")
+    reads = [json.loads(x) for x in (run / "reads.jsonl").read_text().splitlines()]
+    if not (full := [r for r in reads if r["read"] == "full"]):
+        raise ValueError(f"{run} has no full read to fit the prior on")
+    step = full[-1]["step"]
+    # Runs before the record named its file: the controlled read's, `<step>`, unless a fast read took that name
+    # (a cull's uncontrolled full read was saved as `<step>_full`).
+    name = full[-1].get("file") or (f"{step}_full" if (run / "reads" / f"{step}_full.npz").exists() else str(step))
+    probes = run / "reads" / f"{name}_probes.npy"
+    raw = dict(np.load(run / "reads" / f"{name}.npz"))
+    if "s2_u" not in raw:
+        raise ValueError(f"{run} read no S2 at its last read (`kg_reads` off): the scalar prior fits on S2")
+    read = {"step": step, "raw": raw,
+            "glob": np.load(probes) if probes.exists() else None,
+            "mle": reference_read(cfg, step, True, True) if cfg.arm == "full" and cfg.reference == "mle" else None}
+    index = dict(np.load(run / "index.npz"))
+    groups, sel = Path(cfg.groups), Path(cfg.sel)
+    reads_g = Groups.load(held_groups(sel, groups), groups)  # the reads' groups (`Inputs.reads`: no exclusion)
+    s1_ik14 = ktrain.s1_tables(sel)[0]["ik14"]  # the readers' S1 lists (`ktrain.Reader.lists`)
+    res = fit_prior(cfg, index, read, dict(np.load(cfg.base_path())), s1_ik14, s2_classes(index, reads_g, groups), run)
+    print(f"prior fit at read {step}: {json.dumps(res, default=float)}", flush=True)
+    return res
 
 
 def s2_classes(index: dict, g: Groups, groups: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -1872,7 +2528,6 @@ def _rr_by_source(score: np.ndarray, q: np.ndarray, true: np.ndarray, generated:
                   e180: np.ndarray | None = None) -> dict:
     """Own RR per query against every rival (cells of finite score), the database rivals alone and the generated
     ones alone (a query whose set is empty reads NaN): the mean (sel's halves where `e180` is given)."""
-    from casmi.e2s import kread
 
     out = {}
     cand = ~true & np.isfinite(score)  # NaN: not in the read's rival set
@@ -1898,7 +2553,6 @@ def fit_prior(cfg: OConfig, index: dict, read: dict, base_raw: dict, s1_ik14, s2
     and prior the own RR by rival source (database rows, generated rows); per fit the truth share its posterior
     implies outside "natural" (`ScalarPrior.implied_share`) on each set, beside each set's own truths' share.
     Writes reads/<step>_prior.npz (S1 with the S2 fit) and prior_fit.json."""
-    from casmi.e2s import kread
     from casmi.omni.contracts import PRIOR_CLASSES
 
     raw = read["raw"]
@@ -1997,17 +2651,32 @@ def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
     """A read as the autocull pairs it with the reads before it (`cull`; `idx`, `raw` the read `summ` summarises):
     per query its own RR at the read's cross-fitted lambdas (sel's), per spectrum the guard's NLL, and what pairs
     them: the queries' e180 flags and each spectrum's query (the guard's clusters)."""
-    from casmi.e2s import kread
 
     s = kread.S1(idx, raw)
     return {"rr": s.own_x("all", tuple(summ["sel"]["lambda_halves"]))["rr"], "nll": raw["nll"].astype(np.float64),
             "e180": s.e180, "nll_q": np.asarray(idx["nll_q"])}
 
 
+def vs_control(idx: dict, raw: dict, summ: dict, control: Path, step: int, cfg: OConfig, base: dict,
+               fast_q: np.ndarray | None, index: dict) -> dict:
+    """This read (`raw`, summarised as `summ`, over `idx`) minus the control run's read of its step, paired
+    (`OConfig.control_dir`): sel at each run's own cross-fitted lambdas, e180-balanced as the reference comparison,
+    and the guard's NLL, cluster-robust by query (tol 0: the excess is the difference). A fast read pairs the
+    control's on the fast queries (`fast_q`, of the full `index`)."""
+    theirs = dict(np.load(control / "reads" / f"{step}.npz"))
+    if fast_q is not None:
+        theirs = kread.s1_subset(index, theirs, fast_q)[1]
+    their = kread.summarise(idx, theirs, base, cfg.lambdas, tol=cfg.nll_tol)
+    d = cull_trend(cull_trace(idx, raw, summ), cull_trace(idx, theirs, their))
+    # Whether both read the same S1 rows (a read's unread rows are NaN): a fast draw or layout of another plan would not.
+    same_rows = bool(np.array_equal(np.isnan(raw["s1_u"]).any(1), np.isnan(theirs["s1_u"]).any(1)))
+    return {"control": str(control), "sel": d["sel"], "nll": d["nll"], "control_sel": their["sel"]["sel"],
+            "same_rows": same_rows}
+
+
 def cull_trend(now: dict, before: dict) -> dict:
     """Read `now` minus read `before` (`cull_trace`s of one population), paired: sel (e180-balanced, as the
     reference comparison) and the guard's NLL (cluster-robust by query); each {"mean", "se"}."""
-    from casmi.e2s import kread
 
     sel = kread.paired_sel(now["rr"], before["rr"], now["e180"])
     nll = kread.nll_guard(now["nll"], before["nll"], 0.0, now["nll_q"])
@@ -2021,7 +2690,7 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     - sel paired below the reference by over `cull_se` SE at two consecutive reads, and not rising since the read
       before (its paired difference under `cull_trend_se` SE);
     - the NLL guard's excess over its tol + 2 SE at two consecutive reads, and not falling since the read before
-      (only with a likelihood term: `OConfig.has_nll`);
+      (only with a likelihood term: `OConfig.likelihood`);
     - the swap control's share of the own-spectra gain over 1/3 at two consecutive reads (C1's gate; RR against the
       reference, while the own gain is positive);
     - sel's paired gain since two reads before under `cull_gain` by over `cull_trend_se` SE.
@@ -2036,10 +2705,11 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     c["trend"] = {"vs_last": trend[-1] if trend else None, "vs_two_before": trend[0] if len(trend) == 2 else None}
     if not cfg.cull or step < cfg.cull_after:
         return None
-    vs, g = summ["vs_ref"]["sel"], summ["nll"]["guard"]
+    controlled = "vs_control" in summ
+    vs, g = summ["vs_control" if controlled else "vs_ref"]["sel"], summ["nll"]["guard"]
     own, swap = summ["s1"]["all"]["own_vs_ref"]["rr"]["mean"], summ["swap_gate"]["gain"]
     c["below"] = c["below"] + 1 if vs["mean"] + cfg.cull_se * vs["se"] < 0 else 0
-    c["nll_over"] = c["nll_over"] + 1 if cfg.has_nll and g["excess"] > g["tol"] + 2 * g["se"] else 0
+    c["nll_over"] = c["nll_over"] + 1 if cfg.likelihood and g["excess"] > g["tol"] + 2 * g["se"] else 0
     c["swap_over"] = c["swap_over"] + 1 if own > 0 and swap > own / 3 else 0
     last, two = c["trend"]["vs_last"], c["trend"]["vs_two_before"]
     k = cfg.cull_trend_se
@@ -2048,12 +2718,12 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     rising = last is not None and math.isfinite(last["sel"]["se"]) and last["sel"]["mean"] > k * last["sel"]["se"]
     falling = last is not None and math.isfinite(last["nll"]["se"]) and last["nll"]["mean"] < -k * last["nll"]["se"]
     if c["below"] >= 2 and not rising:
-        return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads, not rising"
+        return f"sel below the {'control' if controlled else 'reference'} by over {cfg.cull_se} SE at two consecutive reads, not rising"
     if c["nll_over"] >= 2 and not falling:
         return "NLL excess over tol + 2 SE at two consecutive reads, not falling"
     if c["swap_over"] >= 2:
         return "swap share of the own-spectra gain over 1/3 at two consecutive reads"
-    if two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
+    if not controlled and two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
         return f"sel gained under {cfg.cull_gain} by over {k} SE over two reads"
     return None
 
@@ -2069,7 +2739,7 @@ def cull_trail(out: Path, cfg: OConfig, step: int, index: dict, fast: tuple | No
     for s in steps[-2:]:
         raw, idx = dict(np.load(out / "reads" / f"{s}.npz")), index
         if fast is not None:
-            idx, raw = fast[0], s1_subset(index, raw, fast_q)[1]
+            idx, raw = fast[0], kread.s1_subset(index, raw, fast_q)[1]
         kind = "fast" if fast is not None else "full" if s in full else "s1"  # `do_read`'s
         trail.append(cull_trace(idx, raw, recs[(s, kind)]))
     return trail
@@ -2084,6 +2754,12 @@ def matching_weight(cfg: OConfig, alpha_steps: list[int]) -> dict | None:
     n = sum(alpha_steps)
     return {"steps": {str(a): k for a, k in zip(cfg.alphas, alpha_steps, strict=True)}, "combined_steps": n,
             "zero_share": sum(k for a, k in zip(cfg.alphas, alpha_steps, strict=True) if a == 0) / max(n, 1)}
+
+
+def recorded_omni(rec: dict) -> dict:
+    """A run's recorded `OmniConfig` (`_omni_record`'s) with any field newer than the record at its default: the run
+    had it. A field the record holds that today's config lacks stays, and differs."""
+    return {f.name: f.default for f in fields(OmniConfig) if f.name != "model" and f.default is not MISSING} | rec
 
 
 def _omni_record(oc: OmniConfig) -> dict:
@@ -2208,7 +2884,7 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
             sets = step_sets(run.param_sets, run.opt_sets, shapes[b])
             steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits), sets, [run.emas[s] for s, _, _ in sets],
                                 StaticBatch(shapes[b], run.device), plan.nll_per_batch, plan.units_per_batch,
-                                run.alpha, cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
+                                run.alpha, qce_weight=cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
         return steps[b]
 
     batches = list(odata.OmniStepBatches(plan, run.collates(shapes), start, stop, with_rank))
@@ -2258,10 +2934,139 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
             "by_part_share": {k: v / kernel for k, v in sorted(by_part.items(), key=lambda kv: -kv[1])} if kernel else {}}
 
 
+_PART_IN_PATH = re.compile(r"(?:\.|_modules\[')(" + "|".join(sorted(PARTS, key=len, reverse=True)) + r")\b")
+_FRAME = re.compile(r'File "([^"]*/src/casmi/[^"]*)", line (\d+)')
+
+
+def _source_tag(node_schedule, descriptive_names) -> str:
+    """An inductor kernel's name by where its nodes come from (`source_kernel_names`): the commonest of its nodes'
+    part (`PARTS`, from the module stack: a backward node's is its forward's), direction (f: a forward node, also
+    when the partitioner recomputes it in the backward; b: backward) and innermost casmi frame (file stem and
+    line), e.g. E_b_kinetic_rows412."""
+    from collections import Counter
+
+    from torch._inductor.utils import aggregate_origins
+
+    tags = Counter()
+    for o in aggregate_origins(node_schedule):
+        if o.op != "call_function":
+            continue
+        bwd = o.meta.get("fwd_nn_module_stack") is not None
+        stack = o.meta.get("fwd_nn_module_stack" if bwd else "nn_module_stack") or {}
+        part = next((PARTS[m.group(1)] for path, _ in reversed(list(stack.values()))
+                     if (m := _PART_IN_PATH.search(str(path)))), "other")
+        frames = _FRAME.findall(o.meta.get("stack_trace") or "")
+        where = f"{Path(frames[-1][0]).stem}{frames[-1][1]}" if frames else "nostack"
+        tags[f"{part}_{'b' if bwd else 'f'}_{where}"] += 1
+    return tags.most_common(1)[0][0] if tags else "unknown"
+
+
+@contextlib.contextmanager
+def source_kernel_names():
+    """Inductor's kernels compiled in the block named by source (`_source_tag`) instead of by their aten ops, with
+    inductor's and AOTAutograd's caches off: a cached graph would keep its old names, and the renamed code must not
+    enter the shared cache. A CUDA graph's replay has no host ops to attribute its kernels by, so its kernels must
+    carry their source themselves (`profile_graph`)."""
+    from torch._inductor import config as inductor_config
+    from torch._inductor.codegen import triton as triton_codegen
+
+    was = triton_codegen.get_fused_kernel_name
+    triton_codegen.get_fused_kernel_name = _source_tag
+    try:
+        with inductor_config.patch(force_disable_caches=True):
+            yield
+    finally:
+        triton_codegen.get_fused_kernel_name = was
+
+
+_TAGGED = re.compile(r"^triton_(?:poi|red|per|tem|for|sco)_(.+)_\d+$")
+
+
+def profile_graph(run: Run, phase_steps: tuple[int, int], with_rank: bool, replays: int, top: int = 40) -> dict:
+    """The captured step graphs' own kernels, as training replays them (compiled, fused, graphed): per shape of
+    the phase (each on the first step of `phase_steps` that takes it) the replay's wall time (CUDA events, no
+    profiler), the sum of its kernels' times and their count (one profiled replay set of `replays`), so the gap
+    between the two is the graph's idle time; its costliest kernels by name; and the kernel time by source tag
+    (`source_kernel_names`; a kernel without one, an extern or a hand-written kernel, takes the tag of the inductor
+    kernel launched last before it, marked "~"); and for the first shape one replay's kernels in launch order (tag,
+    name, microseconds). The steps' weights (how many of the whole plan's steps each shape takes) give the step's mean.
+    The graphs' replays step the weights: run inside `Run.undone`."""
+    from torch.profiler import ProfilerActivity, profile
+
+    plan = run.inp.plan
+    start, stop = phase_steps
+    shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
+    buckets = plan.comb_bucket[start:stop] if with_rank else np.zeros(stop - start, np.int64)
+    weights = np.bincount(plan.comb_bucket if with_rank else np.zeros(1, np.int64), minlength=len(shapes))
+    collates = run.collates(shapes)
+    per_shape = {}
+    for b in np.unique(buckets).tolist():
+        s = start + int(np.flatnonzero(buckets == b)[0])
+        _, _, batch = next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))
+        step, _ = run.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
+        if step.graph is None:
+            continue  # not captured in the bench's steps
+        step(batch["buf"])
+        torch.cuda.synchronize()
+        marks = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(replays)]
+        for a, e in marks:
+            a.record()
+            step.graph.replay()
+            e.record()
+        torch.cuda.synchronize()
+        walls = sorted(a.elapsed_time(e) for a, e in marks)
+        with profile(activities=[ProfilerActivity.CUDA]) as prof:
+            for _ in range(replays):
+                step.graph.replay()
+            torch.cuda.synchronize()
+        kernels = sorted((e for e in prof.profiler.kineto_results.events()
+                          if e.device_type() == torch.autograd.DeviceType.CUDA and e.duration_ns() > 0),
+                         key=lambda e: e.start_ns())
+        by_name, by_tag, tag, sequence = {}, {}, "start", []
+        first = len(kernels) // replays  # one replay's launches, in order
+        for i, e in enumerate(kernels):
+            name, ms = e.name(), e.duration_ns() / 1e6 / replays
+            if m := _TAGGED.match(name):
+                tag = m.group(1)
+                key = tag
+            else:
+                key = f"~{tag}"
+            n_ms = by_name.setdefault(name[:160], [0.0, 0])
+            n_ms[0] += ms
+            n_ms[1] += 1
+            by_tag[key] = by_tag.get(key, 0.0) + ms
+            if i < first and not per_shape:
+                sequence.append((key, name[:60], round(e.duration_ns() / 1e3, 1)))
+        kernel_ms = sum(v for v, _ in by_name.values())
+        part_ms: dict[str, float] = {}
+        for k, v in by_tag.items():
+            p = k.lstrip("~").split("_")[0] + ("_b" if "_b_" in k else "_f" if "_f_" in k else "")
+            part_ms[p] = part_ms.get(p, 0.0) + v
+        per_shape[b] = {
+            "steps": int(weights[b]), "replay_ms_median": walls[len(walls) // 2], "replay_ms_min": walls[0],
+            "kernel_ms": kernel_ms, "kernels": len(kernels) // replays,
+            "by_part_ms": dict(sorted(part_ms.items(), key=lambda kv: -kv[1])),
+            "by_tag_ms": dict(sorted(by_tag.items(), key=lambda kv: -kv[1])[:4 * top]),
+            "top_kernels": {k: {"ms": v, "calls": c // replays}
+                            for k, (v, c) in sorted(by_name.items(), key=lambda kv: -kv[1][0])[:top]}}
+        if sequence:
+            per_shape[b]["sequence"] = sequence
+    w = {b: r["steps"] for b, r in per_shape.items()}
+    mean = lambda key: sum(w[b] * r[key] for b, r in per_shape.items()) / max(sum(w.values()), 1)  # noqa: E731
+    parts = {}
+    for b, r in per_shape.items():
+        for k, v in r["by_part_ms"].items():
+            parts[k] = parts.get(k, 0.0) + w[b] * v / max(sum(w.values()), 1)
+    return {"replays": replays, "replay_ms_mean": mean("replay_ms_median"), "kernel_ms_mean": mean("kernel_ms"),
+            "by_part_ms_mean": dict(sorted(parts.items(), key=lambda kv: -kv[1])), "shapes": per_shape}
+
+
 # Dynamo's compile stages a record keeps (`compile_times`' names): the whole compile, tracing, AOTAutograd (which
-# a cache hit skips into), inductor's lowering and its kernels' compile, the guards.
+# a cache hit skips into), inductor's lowering and its kernels' compile, the guards, and the kernels' autotuning
+# (Triton configs benchmarked on their first run, after the compile: outside "total").
 COMPILE_STAGES = {"total": "_compile.compile_inner", "trace": "bytecode_tracing", "aot": "create_aot_dispatcher_function",
-                  "inductor": "compile_fx_inner", "kernels": "async_compile.wait", "guards": "build_guards"}
+                  "inductor": "compile_fx_inner", "kernels": "async_compile.wait", "guards": "build_guards",
+                  "autotune": "CachingAutotuner.benchmark_all_configs"}
 
 
 class _Above(logging.Handler):
@@ -2309,58 +3114,70 @@ class _Bypasses(logging.Handler):
         return mine[0]
 
 
-def compile_record() -> dict:
+def compile_record(since: dict | None = None) -> dict:
     """The process's compiles so far: seconds by compile stage (Dynamo's `compile_times`, summed over calls) and
-    the persistent caches' hits and misses (inductor's FX graph cache, AOTAutograd's), which a warm start reads."""
+    the persistent caches' hits and misses (inductor's FX graph cache, AOTAutograd's), which a warm start reads.
+    `since`: an earlier record, for the compiles between the two alone (a process that compiles several networks)."""
     from torch._dynamo.utils import compile_times, counters
 
     names, values = compile_times(repr="csv", aggregate=True)
     seconds = dict(zip(names, map(float, values), strict=True))
     caches = {k: v for k, v in (*counters["inductor"].items(), *counters["aot_autograd"].items())
               if k.startswith(("fxgraph_cache", "autograd_cache"))}
-    return {"seconds": {k: seconds[n] for k, n in COMPILE_STAGES.items() if n in seconds}, "caches": caches,
-            "aot_bypass_reasons": dict(_Bypasses.installed().reasons)}
+    out = {"seconds": {k: seconds[n] for k, n in COMPILE_STAGES.items() if n in seconds}, "caches": caches,
+           "aot_bypass_reasons": dict(_Bypasses.installed().reasons)}
+    if since is not None:
+        out = {part: {k: d for k, v in now.items() if (d := v - since[part].get(k, 0))} for part, now in out.items()}
+    return out
 
 
-def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
+def profile_reads(cfg: OConfig, inp: Inputs, run: Run, *, cache_only: bool = False) -> dict:
     """A read's seconds by stage on the real path, the network as it stands (a read's time does not depend on its
     weights): the reader's setup, its graphs (compile and capture), a fast read twice (the first after the graphs)
     and a full read, each read's summary (`kread.summarise`) apart."""
-    from casmi.e2s import kread
 
     t = time.monotonic()
     lap = lambda: time.monotonic() - t  # noqa: E731
     out = {}
-    reader = (QueryReader if cfg.read_layout == "query" else OmniReader)(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
-    index = reader.index()
-    base_raw = dict(np.load(cfg.base_path()))
+    reader = (QueryReader if cfg.read_layout == "query" else OmniReader)(cfg, inp.reads, inp.hits, run.device, inp.raw_peaks)
+    if not cache_only:
+        index = reader.index()
+        base_raw = dict(np.load(cfg.base_path()))
     out["setup_s"] = lap()
     t = time.monotonic()
     reader.graphs(run.net, run.pool)
-    prewarm(reader.warm_inputs())
+    warm_inputs = reader.warm_inputs()
+    prewarm(warm_inputs)
     out["graphs_s"] = lap()  # compiled and warmed (`Run.prewarm`'s reads part); each first read captures
-    out["graphs"] = len(reader.warm_inputs())
+    out["graphs"] = len(warm_inputs)
+    del warm_inputs
     out["compile"] = compile_record()
+    if cache_only:
+        return out
     if cfg.fast_reads:
-        fast = s1_subset(index, base_raw, reader.fast_q)
+        fast = kread.s1_subset(index, base_raw, reader.fast_q)
         for i in range(2):
             t = time.monotonic()
             raw, glob = reader(full=False, fast=True)
             out[f"fast_{i}_s"] = lap()
         t = time.monotonic()
         f_index, f_base = fast
-        kread.summarise(f_index, s1_subset(index, raw, reader.fast_q)[1], f_base, cfg.lambdas, glob=glob,
+        kread.summarise(f_index, kread.s1_subset(index, raw, reader.fast_q)[1], f_base, cfg.lambdas, glob=glob,
                         tol=cfg.nll_tol)
         out["fast_summary_s"] = lap()
     t = time.monotonic()
     raw, glob = reader(full=True)
     out["full_s"] = lap()
+    # The reader's passes (`QueryReader`: s1, kg (0 s without kg_reads), with fp32_reads s1_own).
+    out["full_sets_s"] = raw["seconds"].tolist()
+    out["layout"] = getattr(reader, "layout", None)
     t = time.monotonic()
     kread.summarise(index, raw, base_raw, cfg.lambdas, glob=glob, tol=cfg.nll_tol)
     out["full_summary_s"] = lap()
-    t = time.monotonic()  # its parts: the linear probes on the molecule states, and the rest
-    kread.probes(index, raw, glob)
-    out["full_summary_probes_s"] = lap()
+    if glob is not None:  # its parts (`kg_reads`): the linear probes on the molecule states, and the rest
+        t = time.monotonic()
+        kread.probes(index, raw, glob)
+        out["full_summary_probes_s"] = lap()
     t = time.monotonic()
     kread.summarise(index, raw, base_raw, cfg.lambdas, glob=None, tol=cfg.nll_tol)
     out["full_summary_without_glob_s"] = lap()
@@ -2370,12 +3187,15 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     return out
 
 
-def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool = True) -> dict:
+def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool = True, graph_replays: int = 0,
+          startup_cache: Path | None = None) -> dict:
     """Step time on the real path (the plan, loader, collation and step graphs of steps [start, start + n) of the
     phase holding `start`), no run directory: per log window ms per step, the GPU-idle share and the loader wait,
-    the first window (compile, capture, cold pages) reported apart. Then, each apart and each optional, the step's
-    kernel time by part over `profile_steps` eager steps (`profile_parts`) and the reads' seconds by stage
-    (`profile_reads`). The step timing is printed before either runs."""
+    the first window (compile, capture, cold pages) reported apart. Then, each apart and each optional, the step
+    graphs' kernels by source over `graph_replays` replays (`profile_graph`: the step graphs compile cold, under
+    `source_kernel_names`), the step's kernel time by part over `profile_steps` eager steps (`profile_parts`) and
+    the reads' seconds by stage (`profile_reads`). The step timing is printed before any of them runs. With
+    `startup_cache`, the plan and the steps are `prepare-startup`'s (`startup.Steps`), as `train` reads them."""
     _Bypasses.installed()
     t0 = time.monotonic()
     t = [t0]
@@ -2386,20 +3206,26 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
 
     seconds = {}
     device = torch.device("cuda")
-    inp = inputs(cfg)
+    cache = startup.Cache(startup_cache, cfg) if startup_cache is not None else None
+    inp = inputs(cfg, cache=cache) if cache is not None else inputs(cfg)
     cfg = inp.cfg
+    stored = cache.open_steps(start) if cache is not None else None
+    if stored is not None:
+        stored.check(inp.plan, cfg)
     seconds["inputs"] = lap()
-    run = Run(cfg, inp, device)
+    run = Run(cfg, inp, device, stored)
     seconds["run"] = lap()
     phase, a, b, with_rank = next(p for p in run.phases() if p[1] <= start < p[2])
     stop = min(start + n, b)
-    warm = run.prewarm([(phase, start, stop, with_rank)])
-    seconds["prewarm"] = lap()  # compile and the warm-up calls; each graph captures in its first step
-    warm["compile"] = compile_record()
-    windows = []
-    run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw: windows.append(rec))
-    seconds["steps"] = lap()
-    out = {"ladder": cfg.name, "phase": phase, "steps": [start, stop], "windows": windows,
+    named = source_kernel_names() if graph_replays else contextlib.nullcontext()
+    with named:
+        warm = run.prewarm([(phase, start, stop, with_rank)])
+        seconds["prewarm"] = lap()  # compile and the warm-up calls; each graph captures in its first step
+        warm["compile"] = compile_record()
+        windows = []
+        run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw, norms: windows.append(rec))
+        seconds["steps"] = lap()
+    out = {"ladder": cfg.name, "phase": phase, "stored_steps": stored is not None, "steps": [start, stop], "windows": windows,
            "steady": steady(windows),
            "shapes": [asdict(sh) for sh in (inp.plan.comb_shapes if with_rank else (inp.plan.nll_shape,))],
            "plan_info": {k: inp.plan.info.get(k) for k in ("comb", "units", "rank")}, "prewarm": warm,
@@ -2407,6 +3233,15 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
            "reserved_gib": torch.cuda.memory_reserved() / 2**30, "phase_seconds": seconds,
            "seconds": time.monotonic() - t0}
     print(json.dumps(out, default=float), flush=True)
+    if graph_replays:
+        try:
+            with run.undone():
+                out["graph"] = profile_graph(run, (start, stop), with_rank, graph_replays)
+        except Exception as e:  # noqa: BLE001  a profile's failure leaves the timing standing
+            import traceback
+
+            out["graph"] = {"error": repr(e), "traceback": traceback.format_exc()}
+        print(json.dumps({"graph": out["graph"]}, default=float), flush=True)
     # The step graphs' pool out of the way: the eager profile's activations would otherwise sit on top of it. The
     # reads capture into a fresh pool: the old one went with its graphs (capturing into it trips the allocator).
     run.graphs.clear()
@@ -2431,6 +3266,35 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
     return out
 
 
+def count_rung(cfg: OConfig) -> None:
+    """The rung 2 counts omni's kinetics emission reads (`OConfig.edges_dir`: kgroups.npz, ksel.npz, count.json with
+    the window cap `hits`), counted again on this tree's packs (`groups`, `sel`): rung 2's `ktrain count` (rung2k's
+    `count_isotopes`), on the compiled count. Every instance the likelihood may score (each member not held out
+    against all its spectra, the exclusion left out: a superset) and the kgroups reads', and ksel's reads'; under the
+    kinetics head's isotope sub-rows. For a pack under another peak cap (`casmi.e2s.repack`), then `prepare`."""
+    t0 = time.monotonic()
+    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
+    groups, sel, out = Path(cfg.groups), Path(cfg.sel), Path(cfg.edges_dir)
+    out.mkdir(parents=True, exist_ok=False)
+    g = Groups.load(held_groups(sel, groups), groups)
+    reader = Reader(cfg, g, hits=0, device=torch.device("cuda"), with_counts=False)
+    n = np.diff(g.spec_off)
+    live = np.repeat(~g.held, n)
+    kg = np.unique(np.r_[ktrain.keys_of(np.repeat(g.row, n)[live], g.spec[live]), reader.sets["kg"].keys])
+    log(f"kgroups universe: {len(kg)} instances")
+    rows = isotope_counter(torch.device("cuda"))
+    res = {"kgroups": ktrain.count_universe(reader.sets["kg"].store, reader.sets["kg"].spectra, kg, cfg, out / "kgroups.npz",
+                                     log, rows)}
+    log(json.dumps(res["kgroups"]))
+    s1 = reader.sets["s1"]
+    res["ksel"] = ktrain.count_universe(s1.store, s1.spectra, s1.keys, cfg, out / "ksel.npz", log, rows)
+    log(json.dumps(res["ksel"]))
+    res |= {"hits": max(res["kgroups"]["widest"], res["ksel"]["widest"], 1), "count_hits": cfg.count_hits,
+            "groups": str(groups), "sel": str(sel), "seconds": time.monotonic() - t0,
+            "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30}
+    (out / "count.json").write_text(json.dumps(res, indent=1) + "\n")
+
+
 def prepare(cfg: OConfig) -> None:
     """Edge counts of every instance an omni plan may score on kgroups' store (`OConfig.edges_path`): a base count
     plus the instances it lacks, counted the same way (`ktrain.count_universe`) and merged. The pair emission's base
@@ -2449,16 +3313,28 @@ def prepare(cfg: OConfig) -> None:
         raise ValueError("the kinetics mle arm reads rung 2's count as it is: nothing to prepare")
     base = Path(cfg.edges_base) if cfg.edges_base else Path(cfg.edges_dir) / "kgroups.npz" if kinetics else groups / "edges.npz"
     out = Path(cfg.edges) if cfg.edges else EDGES_KINETICS if kinetics else EDGES
-    g = Groups.load(held_groups(sel, groups), groups)
-    key, vocab = odata.list_keys(groups, g)
-    lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
-    universe = [odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS]
+    g = Groups.load(held_groups(sel, groups), groups)  # every group, the held ones' too: a superset of the run's
+    store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
+    if cfg.count_scope == "plan":
+        if not cfg.unit_epochs:
+            raise ValueError("a plan-scoped count needs the run's length in unit epochs: a step count's units depend "
+                             "on the counted edges")
+        # The run's own epochs: drawn from its groups and lists (exclusion applied), units and solo members both.
+        tg, lists = training_lists(cfg)
+        ct, ucfg = CostTables(store, spectra, None), odata.unit_config(cfg)
+        universe = [odata.epoch_keys(odata.epoch_items(tg, lists, ct, ucfg, e, cfg.likelihood), lists)
+                    for e in range(math.ceil(cfg.unit_epochs))]
+    elif cfg.count_scope == "universe":
+        key, vocab = odata.list_keys(groups, g)
+        lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
+        universe = [odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS]
+    else:
+        raise ValueError(f"count_scope is universe or plan, not {cfg.count_scope!r}")
     if kinetics:  # rung 2's count has no lists: the rank units' too (with the NLL and reads, already in it)
         universe.append(ktrain.kgroups_universe(g, Reader(cfg, g, hits=0, device=torch.device("cuda"),
                                                           with_counts=False), cfg))
     keys = np.unique(np.concatenate(universe))
-    store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-    top_up(cfg, base, out, keys, store, spectra, log, t0)
+    top_up(cfg, base, out, keys, store, spectra, groups / "packed", log, t0)
     if cfg.read_layout == "query":
         prepare_read_edges(cfg, log)
 
@@ -2475,22 +3351,37 @@ def prepare_read_edges(cfg: OConfig, log=print) -> None:
     t = ktrain.s1_terms(*ktrain.s1_tables(sel), keep_window=True)
     keys = np.unique(ktrain.keys_of(t["row"].to_numpy(), t["spectrum"].to_numpy()))
     top_up(cfg, base, cfg.query_read_edges(), keys, PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"),
-           log)
+           sel / "packed", log)
+
+
+def stale_rows(edges: Path, packed: Path) -> str | None:
+    """The rows id of the store at `packed` (`kpack.rows_id`), refusing the edge count `edges` if its .json record
+    (`top_up`'s) was counted over this same store under another rows id: keyed by row ids the store has since
+    permuted (`mine.reorder`). A count over another store (kgroups' under kmine, whose first rows are kgroups' and
+    never move) is taken as it is, as is one without a record or from before records named their store."""
+    rows, record = rows_id(packed), edges.with_suffix(".json")
+    made = json.loads(record.read_text()) if record.exists() else {}
+    if "store" in made and Path(made["store"]).resolve() == packed.resolve() and made.get("rows_id") != rows:
+        raise ValueError(f"{edges} was counted over other row ids of {packed}: re-row it (`mine reorder`) or recount")
+    return rows
 
 
 def top_up(cfg: OConfig, base: Path, out: Path, keys: np.ndarray, store: PackedStore, spectra: PackedSpectra,
-           log, t0: float | None = None) -> None:
+           packed: Path, log, t0: float | None = None) -> None:
     """`out` (and its .json record, its seconds since `t0`: the caller's start, else its own): `base`'s counted
     edges plus those of the `keys` (unique, sorted) it lacks, counted as it was (`ktrain.count_universe` at its
-    window cap; the kinetics emission's isotope rows)."""
+    window cap; the kinetics emission's isotope rows). `store` is the one at `packed`, whose rows id the record
+    names (`stale_rows`)."""
     t0 = time.monotonic() if t0 is None else t0
     assert out != base, "a top-up writes its own edge file, not its base"
+    rows = stale_rows(base, packed)
     have = np.load(base)
     missing = np.setdiff1d(keys, have["keys"], assume_unique=True)
     log(f"{out.name}: {len(keys)} instances, {len(missing)} not in {base}")
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.stem + "_new.npz")
-    res = {"base": str(base), "base_counted": len(have["keys"]), "missing": len(missing), "emission": cfg.emission}
+    res = {"base": str(base), "base_counted": len(have["keys"]), "missing": len(missing), "emission": cfg.emission,
+           "store": str(packed.resolve()), "rows_id": rows}
     if len(missing):
         rows = isotope_counter(torch.device("cuda")) if cfg.emission == "kinetics" else None
         res["count"] = ktrain.count_universe(store, spectra, missing, replace(cfg, count_hits=int(have["hits"])), part,
@@ -2536,8 +3427,8 @@ def near_duplicates(cfg: OConfig, out: Path = NEARDUP, workers: int = 8) -> np.n
 
 def prepare_lattice(cfg: OConfig) -> None:
     """Lattice rows of every instance an omni plan or read may score (`data.count_lattice`: `Lattice.counts`, the
-    collator's own function, at `lattice_sample`), over `workers` processes: on kgroups' store the NLL, rank units,
-    group units (both member sets) and kg reads; on ksel's the S1 reads. Then their edges with the lattice rows
+    collator's own function, at `lattice_sample`), over `workers` processes: on kgroups' store the NLL, rank units
+    and kg reads (group units have no lattice rows: `OConfig`); on ksel's the S1 reads. Then their edges with the lattice rows
     (`count_lattice_edges`, GPU), which every lattice arm's training and reads size by. Into `lattice_dir`
     (kgroups.npz, ksel.npz, edges_kgroups.npz, edges_ksel.npz, edges.json with the window cap `hits`,
     lattice.json)."""
@@ -2548,11 +3439,8 @@ def prepare_lattice(cfg: OConfig) -> None:
     groups, sel, out = Path(cfg.groups), Path(cfg.sel), Path(cfg.lattice_dir)
     out.mkdir(parents=True, exist_ok=False)
     g = Groups.load(held_groups(sel, groups), groups)
-    key, vocab = odata.list_keys(groups, g)
-    lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
     reader = Reader(cfg, g, hits=0, device=torch.device("cpu"), with_counts=False)
-    kg = np.unique(np.concatenate([ktrain.kgroups_universe(g, reader, cfg),
-                                   *(odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS)]))
+    kg = ktrain.kgroups_universe(g, reader, cfg)
     res = {}
     for name, keys, d in (("kgroups", kg, groups), ("ksel", reader.sets["s1"].keys, sel)):
         log(f"{name}: {len(keys)} instances")
@@ -2589,9 +3477,8 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
     shape = OmniShape(**asdict(base), lattice=-(-int(per.max()) // 64) * 64, lattice_sample=lc.sample)
     em = Emission(adducts or corpus_adducts(), lattice=True, table=False).cuda()
     t0 = time.monotonic()
-    loader = DataLoader(ktrain.CountBatches(i_mol, i_spec, ends, odata.ReadCollator(store, spectra, shape)),
-                        batch_size=None, num_workers=cfg.workers, pin_memory=True,
-                        prefetch_factor=4 if cfg.workers else None)
+    loader = ktrain.CountBatches(i_mol, i_spec, ends, odata.ReadCollator(store, spectra, shape), cfg.workers,
+                                 torch.device("cuda"))
     edges, widest = ktrain.count_pass(shape, loader, len(keys), log, out.name, lambda v: em.edge_rows(v, shape))
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
@@ -2603,11 +3490,19 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
 def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespace]:
     """The stage and the run's configuration: a ladder preset (`--ladder`), then every flag given explicitly."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench", "tb"))
+    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan",
+                                      "bench", "prime-read-cache", "prepare-startup", "tb", "fit-prior"))
     ap.add_argument("--bench-start", type=int, default=0)
     ap.add_argument("--bench-steps", type=int, default=300)
     ap.add_argument("--bench-profile-steps", type=int, default=4, help="eager steps profiled by part (0: none)")
     ap.add_argument("--bench-reads", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--bench-graph-replays", type=int, default=0,
+                    help="step-graph replays profiled by kernel source (0: none; compiles cold)")
+    ap.add_argument("--defer-read-warmup", action="store_true", help="warm cached readers when a resumed run first reads")
+    ap.add_argument("--time-first-step", action="store_true", help="synchronize and log when training's first update completes")
+    ap.add_argument("--startup-cache", type=Path,
+                    help="directory of CPU-staged plans, stored training steps and read warmup batches")
+    ap.add_argument("--startup-step", type=int, help="checkpoint cursor to stage (defaults to the resume cursor)")
     defaults = asdict(OConfig())
     for f, v in defaults.items():
         name = f"--{f.replace('_', '-')}"
@@ -2626,13 +3521,31 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
         for k, twin in ((steps, epochs), (epochs, steps)):
             if k in given:
                 preset.pop(twin, None)
-    return args.stage, OConfig(**(preset | given)), args
+    cfg = OConfig(**(preset | given))
+    if args.defer_read_warmup and not (args.stage == "train" and cfg.resume):
+        ap.error("--defer-read-warmup requires train --resume")
+    if args.stage == "prepare-startup" and args.startup_cache is None:
+        ap.error("prepare-startup requires --startup-cache")
+    if args.startup_step is not None and args.stage != "prepare-startup":
+        ap.error("--startup-step is only supported by prepare-startup")
+    if args.startup_cache is not None and args.stage not in ("prepare-startup", "train", "bench"):
+        ap.error("--startup-cache requires prepare-startup, train or bench")
+    return args.stage, cfg, args
 
 
 def main() -> None:
     stage, cfg, args = parse()
-    use_expandable_segments()
-    if stage == "prepare":
+    if stage == "prepare-startup":
+        prepare_startup(cfg, args.startup_cache, args.startup_step)
+        return
+    if stage == "fit-prior":  # CPU, on a finished run: its directory alone (`--run-dir`, or the ladder's default)
+        fit_prior_run(Path(cfg.run_dir or RUNS / cfg.name))
+        return
+    use_expandable_segments()  # the process's allocator and device schedule, before CUDA starts
+    use_blocking_sync()
+    if stage == "count":
+        count_rung(cfg)
+    elif stage == "prepare":
         prepare(cfg)
     elif stage == "read-edges":
         prepare_read_edges(cfg)
@@ -2641,19 +3554,24 @@ def main() -> None:
     elif stage == "neardup":
         print(f"near-duplicate S1 queries: {int(near_duplicates(cfg).sum())}")
     elif stage == "train":
-        train(cfg)
+        result = train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step,
+                       startup_cache=args.startup_cache)
+        if result["status"] == "killed":
+            sys.exit(EXIT_KILLED)
     elif stage == "bench":
-        bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads)
+        bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
+              args.bench_graph_replays, args.startup_cache)
+    elif stage == "prime-read-cache":
+        _Bypasses.installed()
+        inp = inputs(cfg)
+        run = Run(inp.cfg, inp, torch.device("cuda"))
+        print(json.dumps(profile_reads(inp.cfg, inp, run, cache_only=True)), flush=True)
     elif stage == "tb":
         OmniBoard(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU)
         groups = Path(cfg.groups)
-        g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
+        g, lists = training_lists(cfg)
         store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-        lists = None
-        if cfg.arm == "full" and cfg.units == "group":
-            key, vocab = odata.list_keys(groups, g)
-            lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
         edges = cfg.edges_path()
         plan = odata.build_plan(cfg, g, CostTables(store, spectra, edges if edges.exists() else None), lists)
         sized = cfg.sized(plan)
@@ -2664,7 +3582,8 @@ def main() -> None:
 
 
 __all__ = ["LADDER", "GradCosine", "OConfig", "OmniBoard", "OmniReader", "OmniStep", "Run", "bench", "numeric_leaves",
-           "parse", "prepare", "prepare_read_edges", "step_losses", "step_sets", "train"]
+           "count_rung", "parse", "plan_digests", "prepare", "prepare_read_edges", "step_losses", "step_sets",
+           "train"]
 
 if __name__ == "__main__":
     main()

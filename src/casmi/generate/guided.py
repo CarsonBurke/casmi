@@ -41,6 +41,7 @@ from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 ISOMERS = ROOT / "data/e2s/isomers"
+MORGAN_ROWS = ROOT / "data/e2s/morgan_rows"  # `casmi.generate.morgan_rows`: the catalogue shipped to Kaggle
 SPARE = 4
 # The edits whose seeds regenerate missed C3 truths (`c3_reach`: attach methyl, hydroxyl and methoxy, the
 # redox pairs and the moves cover all but a handful). Detach is left out: its seed would be the truth with a
@@ -75,25 +76,60 @@ def window_seeds(windows: pl.DataFrame, threads: int, *, indexed: bool = False) 
         WHERE d.mono BETWEEN w.lo AND w.hi GROUP BY w.qid, w.edit, d.ik14""").pl()
 
 
-def catalogue_fingerprints(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
-    """Open the packed Morgan fingerprints and their physical database row map."""
+class DenseRows:
+    """`isomers/fp.npy` (packed, in the isomer store's order) through its database row map: the catalogue where the
+    isomer store is (bound to the database by its SHA-256)."""
+
+    def __init__(self, fp: np.ndarray, row_map: np.ndarray):
+        self.fp, self.row_map = fp, row_map
+
+    def lookup(self, db_rows: np.ndarray, smiles: pl.Series) -> tuple[np.ndarray, np.ndarray]:
+        rows = self.row_map[db_rows].astype(np.int64)
+        if rows.min(initial=-1) < -1 or rows.max(initial=-1) >= len(self.fp):
+            raise ValueError("guided database rows map outside the packed fingerprint store")
+        return self.fp, rows
+
+
+class CompactRows:
+    """`casmi.generate.morgan_rows`, the database's bits by physical row, each row bound to its drawing by its
+    SMILES hash: the catalogue on Kaggle, which has no isomer store and another copy of the database file."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def lookup(self, db_rows: np.ndarray, smiles: pl.Series) -> tuple[np.ndarray, np.ndarray]:
+        fp, ok = self.store.fingerprints(db_rows, smiles.to_arrow())
+        # Rows it does not vouch for are exact through the cache, only slow: say how many, so a store that stopped
+        # matching its database (every row through RDKit, hours on Kaggle) shows in the log.
+        print(f"seeds: morgan-rows vouched for {int(ok.sum())}/{len(ok)} window structures", flush=True)
+        return fp, np.where(ok, np.arange(len(db_rows)), -1)
+
+
+def catalogue_fingerprints(path: Path, compact: Path | None = None) -> DenseRows | CompactRows | None:
+    """The database's packed Morgan fingerprints by physical row: the isomer store's at `path` when it is of this
+    database, else the morgan-rows store at `compact` (`MORGAN_ROWS`), else None (every seed through the cache)."""
     header = path / "meta.json"
-    if not header.is_file():
-        return None
-    meta = json.loads(header.read_text())
-    if meta.get("fingerprint") != f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits":
-        raise ValueError(f"incompatible fingerprint definition at {path}")
-    source = meta["database"]
-    with pipeline.DB.open("rb") as db:
-        if hashlib.file_digest(db, "sha256").hexdigest() != source["sha256"]:
-            return None
-    fp = np.asarray(np.load(path / "fp.npy", mmap_mode="r"))
-    rows = np.asarray(np.load(path / "db_to_row.npy", mmap_mode="r"))
-    if fp.shape != (meta["rows"], MORGAN_BITS // 64) or fp.dtype != np.uint64:
-        raise ValueError(f"invalid packed fingerprints at {path}")
-    if rows.shape != (source["rows"],) or rows.dtype != np.int32:
-        raise ValueError(f"invalid database row map at {path}")
-    return fp, rows
+    if header.is_file():
+        meta = json.loads(header.read_text())
+        if meta.get("fingerprint") != f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits":
+            raise ValueError(f"incompatible fingerprint definition at {path}")
+        source = meta["database"]
+        with pipeline.DB.open("rb") as db:
+            if hashlib.file_digest(db, "sha256").hexdigest() == source["sha256"]:
+                fp = np.asarray(np.load(path / "fp.npy", mmap_mode="r"))
+                rows = np.asarray(np.load(path / "db_to_row.npy", mmap_mode="r"))
+                if fp.shape != (meta["rows"], MORGAN_BITS // 64) or fp.dtype != np.uint64:
+                    raise ValueError(f"invalid packed fingerprints at {path}")
+                if rows.shape != (source["rows"],) or rows.dtype != np.int32:
+                    raise ValueError(f"invalid database row map at {path}")
+                return DenseRows(fp, rows)
+    if compact is not None:
+        from casmi.generate.morgan_rows import open_store
+
+        store = open_store(compact)
+        if store is not None:
+            return CompactRows(store)
+    return None
 
 
 def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, workers: int) -> np.ndarray:
@@ -102,15 +138,13 @@ def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, worker
     if seeds.is_empty() or refs.is_empty():
         return sim
     s_q, r_q = seeds["qid"].to_numpy(), refs["qid"].to_numpy()
+    scored = np.isin(s_q, r_q)
+    rows = np.full(seeds.height, -1, np.int64)
     if catalogue is None:
         fp = np.empty((0, MORGAN_BITS // 64), np.uint64)
-        rows = np.full(seeds.height, -1, np.int64)
     else:
-        fp, row_map = catalogue
-        rows = row_map[seeds["db_row"].to_numpy()]
-        if rows.min(initial=-1) < -1 or rows.max(initial=-1) >= len(fp):
-            raise ValueError("guided database rows map outside the packed fingerprint store")
-    missing = (rows < 0) & np.isin(s_q, r_q)
+        fp, rows[scored] = catalogue.lookup(seeds["db_row"].to_numpy()[scored], seeds["seed_smiles"].filter(scored))
+    missing = (rows < 0) & scored
     requested = pl.concat([seeds["seed_smiles"].filter(missing).rename("smiles"), refs["smiles"]]).unique()
     cache = morgan_cache()
     fallback = np.empty((len(requested), MORGAN_BITS // 64), np.uint64)
@@ -149,10 +183,13 @@ def _nearest_reference(fp, fallback, rows, refs, out):
 
 
 def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, workers: int,
-                 chunk_queries: int = 64, *, isomers: Path | None = None) -> pl.DataFrame:
+                 chunk_queries: int = 64, *, isomers: Path | None = None,
+                 morgan_rows: Path | None = None) -> pl.DataFrame:
     """Per (query, guided edit), the `k` structures of the edit's mass window most similar (Morgan
     Tanimoto, max over the references) to the query's references; with that similarity (`seed_sim`).
-    `masses` is (qid, query_mass), `refs` (qid, smiles)."""
+    `masses` is (qid, query_mass), `refs` (qid, smiles). The window structures' fingerprints come from the
+    catalogue (`catalogue_fingerprints`: `isomers`, default `ISOMERS`, else `morgan_rows`, default `MORGAN_ROWS`)
+    and, for those it lacks, the Morgan cache; the result does not depend on which."""
     # Edits of one formula delta share a window (the moves; each redox pair): scanned and ranked once.
     edits = pl.DataFrame({"edit": np.array(GUIDED_EDITS, np.int64),
                           "delta": [round(float(EDITS[i].mass), 6) for i in GUIDED_EDITS]})
@@ -160,7 +197,7 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
     edits = edits.join(deltas, on="delta")
     windows = masses.join(deltas, how="cross").with_columns(target=pl.col("query_mass") - pl.col("delta")).select(
         "qid", pl.col("window").alias("edit"), lo=pl.col("target") * (1 - ppm * 1e-6), hi=pl.col("target") * (1 + ppm * 1e-6))
-    catalogue = catalogue_fingerprints(ISOMERS if isomers is None else isomers)
+    catalogue = catalogue_fingerprints(isomers or ISOMERS, morgan_rows or MORGAN_ROWS)
     # Chunks of queries close in mass share window structures.
     qids = masses.sort("query_mass", "qid")["qid"].unique(maintain_order=True).to_numpy()
     out, t0 = [], time.perf_counter()

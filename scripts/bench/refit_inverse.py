@@ -147,8 +147,8 @@ def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
 def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.Series, heavy: set,
                    external_signatures: set, workers: int, *, ordinary_formulas: list[str] | None = None,
                    selection_owners: np.ndarray | None = None, scaffold_guard=None, prior: dict | None = None) -> dict:
-    from casmi.cache import cached_values
-    from casmi.eval.candidates import _keys
+    from casmi.chem import MetricKeys
+    from casmi.eval.candidates import metric_keys
     from casmi.inverse.exclusions import heavy_composition
     from scripts.bench.key_fill import _db, _parts, cache_root
 
@@ -208,7 +208,8 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
                                   " ORDER BY smiles").fetchnumpy()["smiles"].tolist()
             print(f"{len(missing):,} distinct candidate labels absent from the shared metric-key cache", flush=True)
             if missing:
-                fresh = cached_values(cache, missing, _keys, {"key": pl.String}, workers)
+                # The legacy parts are read as registered; keys they lack come from the shared key store beside them.
+                fresh = metric_keys(missing, workers, store=cache.parent / MetricKeys.NAME)
                 if len(fresh) != len(missing):
                     raise RuntimeError("metric key audit did not resolve every requested drawing")
                 con.register("fresh", fresh.to_arrow())
@@ -366,26 +367,34 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
         raise ValueError("CPU preflight requires the same source snapshot as the GPU fit")
     cfg = parse_config(native.InverseTrainConfig(), ["--config", str(prepared / "config.json")])
     native.validate_objective_config(cfg)
-    spectra, mols, train, val = native.training_input(cfg)
-    groups = native.group_by_mol(np.flatnonzero(train), spectra.mol_id)
-    production = native.ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed)
-    production_shape = native.make_shape(cfg, *native.fit_capacity(production))
+    from casmi.inverse.collate import HostCollator
+    from casmi.inverse.data import spectrum_sizes
+    from casmi.spectra import SpectrumStore
+
+    spectra = SpectrumStore()
+    mols, pop = native.populations(cfg, spectra)
+    train, val, groups = pop.train, pop.val, pop.groups
+    production = native.contrastive_batches(
+        cfg, mols, pop, lambda ids, drop=None: spectrum_sizes(spectra, np.asarray(ids, np.int64), cfg.max_peaks, drop),
+        native.acquisition_population(spectra))
+    production_shape = production.shape
 
     small = replace(cfg, batch_mols=2, decoys=3, val_spectra_per_mol=1, workers=0, run_dir=str(published),
                     model=replace(cfg.model, n_adducts=len(spectra.adducts),
                                   d_model=64, graph_d=64, d_embed=64, mol_hidden=128))
-    ds = native.ContrastiveBatches(groups, mols, spectra, small, small.seed)
+    ds = native.ContrastiveBatches(groups, mols, small, small.seed)
     slots = small.batch_mols * (small.decoys + 1)
     ds.shape = native.make_shape(small, slots * native.FP_DIM, small.batch_mols, slots)
+    collator = HostCollator(ds.shape, spectra, mols)  # the GPU fit collates the same batches on the device
     item = ds.plan(0)
-    training = ds.shape.views(ds.build(*item))
+    training = ds.shape.views(ds.build(collator, *item))
     for row in val:
         owner = int(spectra.mol_id[row])
         if 0 < len(mols.decoy_rows(owner, train=False)) <= 12:
             break
     else:
         raise ValueError("no guarded validation scan has a small nonempty real candidate set")
-    validation = native.IsomerEval(np.array([row]), spectra.mol_id, mols, spectra, ds.shape, 1, 0)
+    validation = native.IsomerEval(np.array([row]), spectra.mol_id, mols, collator, 1)
 
     torch.set_num_threads(1)
     torch.manual_seed(small.seed)
@@ -429,9 +438,8 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
     resumed = native.restore_training_checkpoint(last, model, opts, hook, ema, following, ds.shape, binding)
     if resumed != progress:
         raise ValueError("the real CPU inverse fixture did not restore its cursor")
-    ds.epoch, ds.skip, ds.stop = resumed["epoch"], resumed["in_epoch"], resumed["in_epoch"] + 1
-    next_batch = iter(native.DataLoader(ds, batch_size=None, num_workers=following.workers))
-    if next(next_batch)["index"] != resumed["in_epoch"]:
+    ds.epoch = resumed["epoch"]
+    if next(ds.batches(collator, resumed["in_epoch"], resumed["in_epoch"] + 1))[0] != resumed["in_epoch"]:
         raise ValueError("the real CPU inverse fixture did not resume at the next guarded batch")
     best_state = torch.load(out / "best.pt", map_location="cpu", weights_only=False)
     if best_state["split_binding"] != binding or best_state["selection_value"] != best:
@@ -447,8 +455,7 @@ def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | 
 def execute(prepared: Path, phase: str, out: Path | None = None, resume_workers: int | None = None) -> None:
     binding = check_prepared(prepared, require_whole_source=phase == "train")
     env = {**os.environ, "PYTHONPATH": str(prepared / "runtime/src"), "POLARS_MAX_THREADS": "2",
-           "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
-           "TORCHINDUCTOR_COMPILE_THREADS": "2"}
+           "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
     if phase == "preflight":
         env["CUDA_VISIBLE_DEVICES"] = ""
         args = [str(Path(__file__).resolve()), "_probe", "--prepared", str(prepared), "--out", str(out)]

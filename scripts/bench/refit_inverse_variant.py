@@ -12,36 +12,19 @@ from pathlib import Path
 from casmi import receipt, usage
 from scripts.bench.refit_inverse import check_prepared
 
-MODULES = ("model", "train", "data")
+MODULES = ("model", "train", "data", "collate", "store")
 
 
 def seal(base: Path, patch: Path, out: Path, *, modules: tuple[str, ...] = ("model",),
-         loader_workers: int | None = None, staged_batches: Path | None = None,
-         staged_selection: bool = False, ema_epochs: list[int] | None = None,
-         eval_reserve_minutes: float | None = None) -> None:
+         loader_workers: int | None = None, ema_epochs: list[int] | None = None) -> None:
     original = check_prepared(base)
     sources = {f"runtime/src/casmi/inverse/{module}.py" for module in modules}
     allowed = set(sources)
     config_overrides = {}
     if loader_workers is not None:
         config_overrides["workers"] = loader_workers
-    if staged_batches is not None:
-        config_overrides["staged_batches"] = str(staged_batches)
-    if staged_selection:
-        if staged_batches is None:
-            raise ValueError("staged selection requires the matching training spool")
-        selected = staged_batches / "selection/manifest.json"
-        if json.loads(selected.read_text())["prepared"] != receipt.file_digest(base / "manifest.json"):
-            raise ValueError("staged selection describes a different prepared inverse")
-        config_overrides["staged_selection_sha256"] = receipt.file_digest(selected)["sha256"]
-    if ema_epochs:
-        if not staged_selection:
-            raise ValueError("EMA-only selection requires the selected manifest")
-        config_overrides["staged_ema_epochs"] = ema_epochs
-    if eval_reserve_minutes is not None:
-        if not staged_selection or eval_reserve_minutes <= 0:
-            raise ValueError("a positive revised reserve requires staged selection")
-        config_overrides["session_eval_reserve_minutes"] = eval_reserve_minutes
+    if ema_epochs:  # epoch selection: raw and EMA candidates at these epochs' ends (`InverseTrainConfig`)
+        config_overrides["ema_selection_epochs"] = ema_epochs
     if config_overrides:
         allowed.add("config.json")
     with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
@@ -88,18 +71,13 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--module", choices=MODULES, action="append")
     p.add_argument("--loader-workers", type=int, choices=range(1, 13))
-    p.add_argument("--staged-batches", type=Path)
-    p.add_argument("--staged-selection", action="store_true")
     p.add_argument("--ema-selection-epochs", type=int, nargs="+")
-    p.add_argument("--eval-reserve-minutes", type=float)
     a = p.parse_args()
     base, patch, out = a.base.resolve(), a.patch.resolve(), a.out.resolve()
     if out.exists():
         raise FileExistsError(out)
     seal(base, patch, out, modules=tuple(a.module or ["model"]), loader_workers=a.loader_workers,
-         staged_batches=a.staged_batches.resolve() if a.staged_batches is not None else None,
-         staged_selection=a.staged_selection, ema_epochs=a.ema_selection_epochs,
-         eval_reserve_minutes=a.eval_reserve_minutes)
+         ema_epochs=a.ema_selection_epochs)
 
 
 if __name__ == "__main__":

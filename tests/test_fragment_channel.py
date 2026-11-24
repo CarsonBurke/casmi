@@ -1,11 +1,17 @@
+import json
+
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from casmi.e2s.explain import PEAK_WIDTH
-from casmi.e2s.fragment_channel import FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, expand_fragments
+from casmi.e2s.fragment_channel import (
+    FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, PeakAxisChannel, expand_fragments,
+)
 from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
-from scripts.physics.fragment_bank import bind_views
+from casmi.receipt import file_digest
+from scripts.physics.fragment_bank import bind_views, extend_peak_basis, reusable_views
 
 
 def bank():
@@ -25,6 +31,19 @@ def bank():
     )
 
 
+def test_molecule_control_uses_bound_graph_features_without_hidden_state():
+    from scripts.physics.joint_judge import MOLECULE_WIDTH, MoleculeFragmentChannel
+
+    channel = MoleculeFragmentChannel(width=10)
+    features = np.arange(3 * MOLECULE_WIDTH, dtype=np.float32).reshape(3, MOLECULE_WIDTH) / MOLECULE_WIDTH
+    channel.use_features(features)
+    out = channel(torch.tensor([2, 0, 2]), torch.zeros(3, 128))
+    assert out.shape == (3, 10)
+    torch.testing.assert_close(out[0], out[2])
+    torch.testing.assert_close(channel(torch.tensor([0, 2]), torch.ones(2, 128)), out[[1, 0]])
+    assert "features" not in channel.state_dict()
+
+
 def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     channel = FragmentChannel(bank(), d=8, heads=2)
     got = channel(torch.tensor([3, 1, 0, 2]), torch.zeros(4, 5))
@@ -36,6 +55,125 @@ def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
     got[:, :-2].square().sum().backward()
     assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_extend_peak_basis_matches_repeated_coordinates_and_rejects_loss():
+    shared, added = extend_peak_basis(np.array([10., 20., 20., 30.]),
+                                      np.array([5., 10., 20., 20., 20., 30., 40.]))
+    np.testing.assert_array_equal(shared, [1, 2, 3, 5])
+    np.testing.assert_array_equal(added, [0, 4, 6])
+    with pytest.raises(ValueError, match="lost a cached physical peak"):
+        extend_peak_basis(np.array([10., 20., 20.]), np.array([10., 20., 30.]))
+
+
+def test_reusable_views_match_exact_drawings_and_scans_in_requested_order(tmp_path, monkeypatch):
+    views = pl.DataFrame({"row": [8, 9], "spectrum_row": [12, 12], "view": [0, 1]})
+    views.write_parquet(tmp_path / "views.parquet")
+    np.save(tmp_path / "peak_mz.npy", [100.])
+    stamps = {"mz.npy": (1, 2, 3, 4, 5)}
+    receipt = {
+        "spectra_source": {"stamps": stamps},
+        "fragment_generation": "main", "overflow_generation": "extra", "overflow_rows": 2,
+        "peak_basis": {name: file_digest(tmp_path / name) for name in ("views.parquet", "peak_mz.npy")},
+    }
+    (tmp_path / "build.json").write_text(json.dumps(receipt))
+    original = bank()
+    monkeypatch.setattr(FragmentBank, "open", lambda path: original)
+    requests = pl.DataFrame({"row": [9, 8, 8, 10], "spectrum_row": [12, 13, 12, 12]})
+    stored, match = reusable_views(tmp_path, requests, stamps, ("main", "extra", 2))
+    assert stored is original
+    np.testing.assert_array_equal(match, [1, -1, 0, -1])
+    with pytest.raises(ValueError, match="generations"):
+        reusable_views(tmp_path, requests, stamps, ("main", "different", 2))
+
+
+def test_peak_cap_remaps_edges_without_changing_physical_indices_or_weights():
+    b = bank()
+    b.weight = np.array([.001, .009])
+    b.view_spectrum_row = np.array([90, 90])
+    b.peak_mz = np.array([100., 200.])
+    packet = b.gather(np.array([0, 1, 2]), peak_keys=True, peak_mask=b.peak_mask(1))
+    np.testing.assert_array_equal(packet["peak_index"], [1, 1])
+    np.testing.assert_array_equal(packet["peak_mz"], [200., 200.])
+    np.testing.assert_array_equal(packet["weight"], [.009, .009])
+    np.testing.assert_array_equal(packet["edge_peak"], [0])
+    np.testing.assert_array_equal(packet["ion"], np.ones((1, ION_WIDTH)))
+    np.testing.assert_array_equal(packet["view_pair"], [0, 0, 1])
+    np.testing.assert_array_equal(packet["requested"], [1, 2, 1])
+
+
+def test_channel_cap_applies_to_pooled_and_peak_outputs_after_bank_switch():
+    full = bank()
+    full.view_spectrum_row = np.array([90, 90])
+    capped = FragmentChannel(full, d=8, heads=2, max_peaks=1)
+    complete = FragmentChannel(full, d=8, heads=2, max_peaks=2)
+    complete.load_state_dict(capped.state_dict())
+    ids, hidden = torch.tensor([0]), torch.zeros(1, 128)
+    assert capped(ids, hidden).shape == (1, 10)
+    assert not torch.equal(capped(ids, hidden), complete(ids, hidden))
+    assert capped.peak_features(ids, hidden).peak_index.tolist() == [0]
+    assert complete.peak_features(ids, hidden).peak_index.tolist() == [0, 1]
+
+    swapped = bank()
+    swapped.view_spectrum_row = full.view_spectrum_row
+    swapped.weight = full.weight[::-1].copy()
+    capped.use_bank(swapped, np.array([0]))
+    features = capped.peak_features(ids, hidden)
+    assert features.peak_index.tolist() == [1]
+    assert features.pair.tolist() == [0]
+    assert features.view_pair.tolist() == features.peak_view.tolist() == [0]
+
+
+def test_peak_axis_mixes_candidates_within_physical_peaks_and_lists():
+    b = bank()
+    b.pair_qid = np.array([7, 7, 7, 8])
+    axial = PeakAxisChannel(b, d=8, heads=2, across_candidates=True)
+    pooled = PeakAxisChannel(b, d=8, heads=2)
+    pooled.load_state_dict(axial.state_dict())
+    ids, hidden = torch.arange(4), torch.zeros(4, 3)
+    result = axial(ids, hidden)
+    # An observed, unexplained candidate sees its peers; an unavailable view
+    # has no cells and contributes no support or context.
+    assert result[2, :-2].abs().sum() > 0
+    torch.testing.assert_close(pooled(ids, hidden)[2, :-2], torch.zeros(8))
+    torch.testing.assert_close(result[3], torch.zeros(10))
+    perm = torch.tensor([2, 0, 3, 1])
+    torch.testing.assert_close(axial(ids[perm], hidden[perm]), result[perm])
+    result.square().sum().backward()
+    assert axial.axis_key.weight.grad.abs().sum() > 0
+    b.pair_qid = np.array([7, 7, 8, 8])
+    torch.testing.assert_close(axial(ids, hidden)[2, :-2], torch.zeros(8))
+    torch.testing.assert_close(axial(ids[3:], hidden[3:]), torch.zeros(1, 10))
+
+
+def test_peak_axis_keeps_unexplained_groups_neutral():
+    channel = PeakAxisChannel(bank(), d=8, heads=2, across_candidates=True)
+    hidden = torch.randn(4, 8)
+    result = channel.peer_cells(hidden, torch.zeros(4, dtype=torch.bool), torch.tensor([0, 0, 1, 1]), 2)
+    torch.testing.assert_close(result, torch.zeros_like(hidden))
+
+
+def test_peak_axis_rejects_duplicate_physical_scan_cells():
+    import pytest
+
+    b = bank()
+    b.pair_qid = np.array([7, 7, 7, 8])
+    b.pair_view[2] = b.pair_view[1]
+    with pytest.raises(ValueError, match="same physical scan"):
+        b.gather(np.array([1]), candidate_cells=True)
+
+
+def test_control_ranks_average_ties_and_require_complete_scored_lists():
+    import pytest
+
+    from scripts.physics.read_control import ranks
+
+    roster = pl.DataFrame({"qid": [0, 0, 1, 1], "drawing_id": [0, 1, 0, 1],
+                           "bag_id": ["a", "a", "b", "b"], "is_true": [True, False] * 2})
+    scores = roster.select("qid", "drawing_id").head(2).with_columns(score=pl.lit(0.))
+    assert ranks(roster, scores).select("bag_id", "rr", "top1").rows() == [("a", .75, .5)]
+    with pytest.raises(ValueError, match="Partially scored"):
+        ranks(roster, scores.head(1))
 
 
 def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
@@ -50,13 +188,13 @@ def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
 
 
 def test_fragment_bank_keeps_truncated_records_and_preserves_pair_order():
-    roster = pl.DataFrame({"qid": [2, 1, 1], "drawing_id": [3, 1, 2],
-                           "row": [8, 7, None], "fragment_status": [1, 0, -1],
-                           "spectrum_rows": [[3, 2], [2], [2, 3]]})
+    roster = pl.DataFrame({"qid": [2, 1, 1, 3], "drawing_id": [3, 1, 2, 3],
+                           "row": [8, 7, None, 8], "fragment_status": [1, 0, -1, -1],
+                           "spectrum_rows": [[3, 2], [2], [2, 3], [3]]})
     views, offs, index = bind_views(roster)
     assert views.select("row", "spectrum_row").rows() == [(7, 2), (8, 2), (8, 3)]
-    np.testing.assert_array_equal(offs, [0, 2, 3, 5])
-    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1])
+    np.testing.assert_array_equal(offs, [0, 2, 3, 5, 6])
+    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1, -1])
 
 
 def test_simulated_peaks_merge_duplicate_masses_without_reapplying_intensity_power():
@@ -83,14 +221,19 @@ def test_synthetic_roster_draws_distinct_same_formula_alternatives():
 def test_joint_batching_preserves_lists_under_sparse_edge_budget():
     import pytest
 
-    from scripts.physics.train_joint import pack_lists, pair_cost
+    from scripts.physics.train_joint import pack_lists, pair_cells, pair_cost
 
     channel = FragmentChannel(bank(), d=8, heads=2)
     np.testing.assert_array_equal(pair_cost(channel), [2, 2, 0, 0])
     groups = [[0, 2], [1, 3]]
     assert list(pack_lists(groups, pair_cost(channel), 4, 3, 2)) == [[[0, 2]], [[1, 3]]]
+    np.testing.assert_array_equal(pair_cells(channel), [2, 2, 2, 0])
+    assert list(pack_lists(groups, pair_cost(channel), 4, 9, 2,
+                           cells=pair_cells(channel), cell_budget=5)) == [[[0, 2]], [[1, 3]]]
     with pytest.raises(ValueError, match="priced batch budget"):
         list(pack_lists(groups, pair_cost(channel), 4, 1, 2))
+    with pytest.raises(ValueError, match="candidate-peak cells"):
+        list(pack_lists(groups, pair_cost(channel), 4, 9, 2, cells=pair_cells(channel), cell_budget=3))
 
 
 def test_fragment_sham_preserves_views_fragments_and_ion_relations():

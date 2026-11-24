@@ -310,8 +310,14 @@ def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypat
     def generic(batch):
         return batch
     monkeypatch.setattr(cuda_graph.torch, 'compile', lambda *a, **k: calls.append((a, k)) or 'compiled')
-    assert cuda_graph.compile_static(generic) == 'compiled'
-    assert calls == [((generic,), {'dynamic': False, 'mode': 'default'})]
+    out = cuda_graph.compile_static(generic)  # `compiled`'s route: the model's default declaration of 2
+    if cuda_graph._REGION_BUDGETS:
+        assert out == 'compiled'
+        assert calls == [((generic,), {'mode': 'default', 'fullgraph': False, 'dynamic': False,
+                                       'recompile_limit': 2, 'isolate_recompiles': True})]
+    else:
+        assert out._compiled == 'compiled'
+        assert calls == [((generic,), {'mode': 'default', 'fullgraph': False, 'dynamic': False})]
     with pytest.raises(ValueError, match='explicit admitted'):
         cuda_graph.compile_static(generic, fullgraph=True)
     invalid = SimpleNamespace(_static_forward=lambda: (generic, None))

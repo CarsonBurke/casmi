@@ -44,7 +44,7 @@ def test_malformed_mask_dtypes_and_word_counts_are_rejected():
         unpack_atom_masks(torch.zeros(16, dtype=torch.int64))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for compiled bit decoding')
+@pytest.mark.gpu
 def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     from casmi.cuda_graph import compile_static
 
@@ -69,14 +69,24 @@ def test_full_production_shape_compiled_captured_byte_decode_is_exact():
     assert torch.equal(captured, expected)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for head parity')
-def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradients():
+@pytest.mark.gpu
+def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradients(monkeypatch):
+    """The packed alternative masks give the frozen fast_v3 head's (boolean atoms) outputs and gradients. The frozen
+    head predates the last block run for the condition token alone (972a9107; `test_inverse_cross_head` checks it
+    against the full stack), so both heads run every block whole: what differs is the mask representation alone,
+    and the outputs agree bit for bit (job 24104). With the shortcut on, the bf16 read-out state moves by up to
+    8.8e-3 (other GEMM shapes, other accumulation orders), within either path's own bf16 error against float32
+    (1.1e-2 frozen, 1.2e-2 shortcut)."""
     import importlib.util
     import sys
     from pathlib import Path
 
     from casmi.cuda_graph import compile_static
     from casmi.inverse.model import CrossHead, InverseConfig
+    from casmi.transformer import TransformerBlock
+
+    whole = TransformerBlock.forward
+    monkeypatch.setattr(TransformerBlock, "forward", lambda self, x, mask, queries=None: whole(self, x, mask))
 
     frozen = Path(__file__).resolve().parents[1]/'data/tmp/inverse_architecture_fast_v3/profile_snapshot/src/casmi/inverse/model.py'
     if not frozen.is_file():
@@ -155,16 +165,18 @@ def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradie
         torch.testing.assert_close(observed, expected, atol=.004, rtol=.004)
 
 
-def test_collated_logical_fields_equal_preserved_boolean_source():
+def test_collated_logical_fields_equal_preserved_boolean_source(monkeypatch):
     import importlib.util
     import sys
     from pathlib import Path
 
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
+    from casmi.inverse import fingerprint as fingerprints
+    from casmi.inverse import model
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.model import fingerprint
-    from casmi.molgraph import GraphStore, encode
+    from casmi.inverse.fingerprint import fingerprint
+    from casmi.molgraph import GraphStore, encode, graph_pairs
     from casmi.spectra import MAX_CE_VALUES
 
     frozen = Path(__file__).resolve().parents[1]/'data/tmp/inverse_architecture_fast_v3/profile_snapshot/src/casmi/inverse/data.py'
@@ -172,8 +184,18 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
         pytest.skip('local source-bound reference proof requires preserved fast_v3 source')
     spec = importlib.util.spec_from_file_location('inverse_mask_reference_data', frozen)
     reference = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = reference
+    monkeypatch.setitem(sys.modules, spec.name, reference)
+    for name in ("FP_MORGAN", "FP_MORGAN_RADIUS", "FP_PAIR", "FP_TORSION", "fingerprint"):
+        # the snapshot imports these from casmi.inverse.model, where they lived until casmi.inverse.fingerprint
+        monkeypatch.setattr(model, name, getattr(fingerprints, name), raising=False)
     spec.loader.exec_module(reference)
+    # The reference collates graphs with its own molgraph, whose host build wrote the pair codes (`g_pair`) that the
+    # current batch replaces by bonds the device builds them from (`casmi.molgraph.graph_pairs`).
+    spec = importlib.util.spec_from_file_location('inverse_mask_reference_molgraph', frozen.parents[1]/'molgraph.py')
+    reference_graphs = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, reference_graphs)
+    spec.loader.exec_module(reference_graphs)
+    reference.pack_graphs, reference.reset_graphs = reference_graphs.pack_graphs, reference_graphs.reset_graphs
     rng = np.random.default_rng(2)
     spectra = ToySpectra(1, rng)
     plant_fragment_ions(spectra, 0, SMILES[4], 5, rng)
@@ -192,6 +214,8 @@ def test_collated_logical_fields_equal_preserved_boolean_source():
     expected = old_shape.views(old_buf.numpy())
     observed = new_shape.views(new_buf.numpy())
     observed['x_alt_atoms'] = unpack_atom_masks(torch.from_numpy(observed.pop('x_alt_mask'))).numpy()
+    observed['g_pair'] = graph_pairs({k: torch.from_numpy(v) for k, v in observed.items() if k.startswith('g_')}).numpy()
+    del observed['g_bond'], observed['g_bond_pos']
     assert expected.keys() == observed.keys()
     for name in expected:
         assert expected[name].dtype == observed[name].dtype, name

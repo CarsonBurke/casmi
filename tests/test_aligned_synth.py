@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 import torch
 from rdkit import Chem
+from rdkit.Chem import Descriptors
 
 from casmi.aligned import synth
 from casmi.aligned.synth import (
@@ -167,7 +168,7 @@ def conditions(n_units: int, per: int, masses: np.ndarray) -> Conditions:
 
 def packed(per: int, pair_budget: int, missing: tuple[int, ...] = (), chunk: int = 2):
     records = [None if i in missing else process_smiles(s) for i, s in enumerate(SMILES * 2)]
-    masses = np.array([Chem.Descriptors.ExactMolWt(Chem.MolFromSmiles(s)) for s in SMILES * 2])
+    masses = np.array([Descriptors.ExactMolWt(Chem.MolFromSmiles(s)) for s in SMILES * 2])
     source, n = Records(records), len(records)
     spec_n = np.full(n, per, np.int64)
     cfg = TrainConfig()

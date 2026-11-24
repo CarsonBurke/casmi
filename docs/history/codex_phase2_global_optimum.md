@@ -19,7 +19,7 @@ Feature status at 19:46 UTC: all 22 feature-arm readouts and the selected fusion
 are complete, but the C3 producer/ranking follow-on is not. Both main and archived-reference
 calibration probes failed the unchanged numerical envelope; heads were skipped and no chimera
 ranking MRR exists. Thus the Phase 1 completion gate is still closed. See the
-[feature synthesis and failure record](../../ABLATIONS.md#november-7-1946-utc-feature-program-complete-synthesis-and-calibration-decision)
+[feature synthesis and failure record](../experiments/2026-11-12_legacy_november-7-19-46-utc-feature-program-complete-synthesis-and.md)
 and [durable paired results](refactor-poe-results-2026-11-06.json). This draft remains unimplemented.
 
 Resource history: CleanRL `18294` was made exclusive at the user's request; overlapping CSLS
@@ -465,7 +465,7 @@ only 63 np/pub carry positive headline weight: 60/full and 55/route-free have po
 199/200 and 193/200 e180 rescues contribute zero headline/LB mass. Restored heads completed
 in 26.275332 s and preparation in 29.992266 s; old non-readout values and null/non-C3 policy are
 preserved, but raw readout/context shifts remain. The restored four-fit comparison is pending.
-See the [dated Iteration 2 record](../../ABLATIONS.md#november-7-iteration-2-explicit-continuation-override-and-first-outcomes)
+See the [dated Iteration 2 record](../experiments/2026-11-12_legacy_november-7-iteration-2-explicit-continuation-override-and.md)
 for all cells, mandatory original-reference comparisons and weighted cohorts.
 
 Fresh one-site metric-before-budget reach is also measured. A3 pub M0 K20 stays 62/156 and its

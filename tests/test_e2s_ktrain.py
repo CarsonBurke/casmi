@@ -303,6 +303,59 @@ def test_swap_leaves_the_donor_structure_out():
     assert kread.S1(index, raw).swap("all")["top1"][0] == 0
 
 
+def test_s1_held_marks_queries_by_their_corpus_structure_or_listed_truth_key(tmp_path):
+    from casmi.data.held_panels import Exclusion
+
+    pl.DataFrame({"qid": pl.Series([30, 10, 20, 40], dtype=pl.UInt32), "mol_id": [3, 1, 2, 4]}
+                 ).write_parquet(tmp_path / "queries.parquet")
+    pl.DataFrame({"qid": pl.Series([10, 10, 20, 20, 30, 40], dtype=pl.UInt32),
+                  "ik14": ["A", "X", "B", "A", "C", "D"], "is_true": [True, False, True, False, True, True]}
+                 ).write_parquet(tmp_path / "lists.parquet")
+    ex = Exclusion(spectra=np.zeros(0, bool), mols=np.array([1], np.uint32), keys=pl.Series(["A", "C"]))
+    # By qid: 10 held by its structure (and key A), 20's truth B is free (A is only its rival), 30 held by key alone.
+    assert kread.s1_held(ex, tmp_path).tolist() == [True, False, True, False]
+    pl.DataFrame({"qid": pl.Series([10, 20, 30], dtype=pl.UInt32), "ik14": ["A", "B", "C"], "is_true": [True] * 3}
+                 ).write_parquet(tmp_path / "lists.parquet")
+    with pytest.raises(ValueError, match="exactly one truth"):
+        kread.s1_held(ex, tmp_path)
+
+
+def test_subset_sel_reads_and_pairs_only_the_kept_queries():
+    """The truth ranks first in queries 0-3 and last in 4-7 (two e180, two other each); kept 0-3, sel is 1 and the
+    pairing with a read that ranks it last there gains 1-1/3."""
+    nq = 8
+    kinds = [np.array([0, 1, 2])] * nq
+    win, lose = np.array([1.0, 0, 0]), np.array([-1.0, 0, 0])
+    index, raw = s1_case([win] * 4 + [lose] * 4, [], kinds)
+    _, base = s1_case([lose] * nq, [], kinds)
+    index |= {"nll_q": np.arange(nq), "probe_rows": np.zeros(0, np.int64)}
+    for r in (raw, base):
+        r |= {"s1_gate": np.zeros(3 * nq), "nll": np.ones(nq), "overflow": np.int64(0), "seconds": np.zeros(1)}
+    keep = np.arange(nq) < 4
+    s = kread.subset_sel(index, raw, base, keep, (0.0,))
+    assert s["queries"] == 4 and s["sel"] == pytest.approx(1.0)
+    assert s["vs_base"]["mean"] == pytest.approx(1 - 1 / 3) and s["vs_base"]["n"] == 4
+    assert kread.subset_sel(index, raw, base, ~keep, (0.0,))["sel"] == pytest.approx(1 / 3)
+
+
+def test_held_free_reads_count_only_the_queries_a_read_covered(tmp_path):
+    """A fast read (NaN off its queries) is reported on the queries it read, with and without the held ones."""
+    nq = 8
+    index, raw = s1_case([np.array([1.0, 0, 0])] * nq, [], [np.array([0, 1, 2])] * nq)
+    index |= {"nll_q": np.arange(nq), "probe_rows": np.zeros(0, np.int64)}
+    raw |= {"s1_gate": np.zeros(3 * nq), "nll": np.ones(nq), "overflow": np.int64(0), "seconds": np.zeros(1)}
+    (tmp_path / "reads").mkdir()
+    np.savez(tmp_path / "index.npz", **index)
+    np.savez(tmp_path / "reads/10.npz", **raw)
+    fast = dict(raw, s1_u=np.where(np.repeat(np.arange(nq) < 4, 3)[:, None], raw["s1_u"], np.nan))
+    np.savez(tmp_path / "reads/5.npz", **fast)
+    held = np.arange(nq) % 4 == 0  # queries 0 and 4
+    got = kread.held_free(tmp_path, held, None, (0.0,))
+    assert [(r["step"], r["read"], r["all"]["queries"], r["held_free"]["queries"]) for r in got] == [
+        (5, "fast", 4, 3), (10, "full", 8, 6)]
+    assert got[1]["held_free"]["sel"] == pytest.approx(1.0)
+
+
 def test_lambda_is_cross_fitted_over_query_halves():
     """Each half is read at the lambda the other half chose: a prior that helps only one half's queries moves
     the other half's lambda, not its own."""
@@ -532,9 +585,10 @@ def test_step_batches_read_ahead_yields_the_same_batches_byte_for_byte(step_plan
         assert run(a, b, with_rank, True) == want
 
 
-def test_step_batches_read_ahead_announces_each_next_step_before_collating_it(step_plan, monkeypatch):
-    """In one process: before collating step s it has asked for s and s + 1, each step's rows and spectra exactly once,
-    in step order; and nothing without read-ahead."""
+def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(step_plan, monkeypatch):
+    """In one process: each step's rows and spectra asked for exactly once, in step order, right before it collates
+    and not before the step is asked of the worker (its pages would wait out the prefetch limit in the page cache);
+    and nothing without read-ahead."""
     from casmi.e2s.ktrain import StepBatches
 
     store, ps, g, shape, plan, mols = step_plan
@@ -555,7 +609,11 @@ def test_step_batches_read_ahead_announces_each_next_step_before_collating_it(st
     assert [x for x in log if x[0] == "store"] == want
     assert [x for x in log if x[0] == "spectra"] == [("spectra", spectra_of(s)) for s in (4, 5, 6)]
     kinds = [x[0] for x in log if x[0] != "spectra"]
-    assert kinds == ["store", "store", "collate", "store", "collate", "collate"]
+    assert kinds == ["store", "collate"] * 3
+    log.clear()
+    it = iter(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True))
+    next(it)
+    assert [x[0] for x in log if x[0] != "spectra"] == ["store", "collate"]  # step 5 not asked for while 4 waits
     log.clear()
     assert len(list(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True, read_ahead=False))) == 3
     assert log == [("collate",)] * 3
@@ -630,13 +688,13 @@ KG_CANDS = [  # group, kind, key, owner, row, drawn
 TOY_MOL = (2, 0, 1, 0, 2, 1)
 
 
-def write_kgroups(out) -> None:
+def write_kgroups(out, extra_cands=()) -> None:
     rows = [r for _, _, _, r, _ in KG_MEMBERS]
     pl.DataFrame({"mol_id": [m for m, *_ in KG_MEMBERS], "group": [g for _, g, *_ in KG_MEMBERS],
                   "split": [s for _, _, s, _, _ in KG_MEMBERS], "row": rows, "list_row": rows,
                   "e180": [e for *_, e in KG_MEMBERS], "spectra": [[3 * TOY_MOL[r] + a for a in range(3)] for r in rows]},
                  schema_overrides={"spectra": pl.List(pl.Int64)}).write_parquet(out / "members.parquet")
-    pl.DataFrame(KG_CANDS, schema={"group": pl.Int64, "kind": pl.UInt8, "key": pl.String, "owner": pl.Int64,
+    pl.DataFrame(KG_CANDS + list(extra_cands), schema={"group": pl.Int64, "kind": pl.UInt8, "key": pl.String, "owner": pl.Int64,
                                    "row": pl.Int64, "drawn": pl.Boolean}, orient="row").write_parquet(out / "cands.parquet")
 
 
@@ -648,6 +706,58 @@ def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
     assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 1, 2, 5]
     assert g.held.tolist() == [False, False, False, True, True, False, False, False]
     assert g.truth_pos.tolist() == [0, 1, 2, 0, 1, 0, 1, -1]
+
+
+def test_list_keys_are_computed_once_per_version_of_the_smiles(tmp_path, monkeypatch):
+    import os
+
+    from casmi import cache
+    from casmi.e2s import isomers
+    from casmi.e2s.ktrain import list_keys
+
+    monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
+    calls = []
+
+    def keys_of(smiles, workers=1):
+        calls.append(list(smiles))
+        return np.asarray([s.lower() for s in smiles], "S14")
+
+    monkeypatch.setattr(isomers, "metric_keys_of", keys_of)
+    pl.DataFrame({"row": [5, 2], "smiles": ["CCO", "C1CC1"]}).write_parquet(tmp_path / "smiles.parquet")
+    first = list_keys(tmp_path)
+    assert first.to_dicts() == [{"row": 5, "key": "cco"}, {"row": 2, "key": "c1cc1"}]
+    assert list_keys(tmp_path).equals(first) and len(calls) == 1  # the second load reads the array
+    pl.DataFrame({"row": [5], "smiles": ["CCN"]}).write_parquet(tmp_path / "smiles.parquet")
+    os.utime(tmp_path / "smiles.parquet", ns=(1, 1))  # a new version, whatever the clock's resolution
+    assert list_keys(tmp_path)["key"].to_list() == ["ccn"] and len(calls) == 2
+
+
+def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_path, monkeypatch):
+    from casmi.data.held_panels import Exclusion
+    from casmi.e2s import ktrain
+
+    # Group 2 also lists two held structures its stored keys miss: a drawn copy without a key (row 6) and a row keyed
+    # otherwise than its structure (row 7). Only their structures' own keys (`list_keys`) say so.
+    write_kgroups(tmp_path, [(2, 3, "", 105, 6, True), (2, 3, "Y7", 106, 7, False)])
+    monkeypatch.setattr(ktrain, "list_keys", lambda groups: pl.DataFrame(
+        {"row": range(8), "key": ["R0", "R1", "R2", "R3", "R4", "R5", "H6", "H7"]}))
+    spectra = np.zeros(9, bool)
+    spectra[[3, 7]] = True  # one of molecule 1's scans and one of molecule 2's
+    # Held structures: member 101 (K101, its truth row in group 0), S2's member 104 (read, never trained: untouched),
+    # the rival X4 of group 2 and the structures H6 and H7.
+    ex = Exclusion(spectra=spectra, mols=np.array([101, 104]), keys=pl.Series(["K101", "K104", "X4", "H6", "H7"]))
+    g = Groups.load(np.array([1]), tmp_path, ex)
+    got = [g.spec[g.spec_off[i] : g.spec_off[i + 1]].tolist() for i in range(len(g.mol_id))]
+    assert got == [[6, 8], [], [4, 5], [0, 1, 2], [6, 7, 8], [4, 5], [6, 8], [0, 1, 2]]  # S2 (103, 104) keeps all
+    assert g.excluded == 3 + 1 + 1 + 1 + 1
+    # Group 0 loses K101 by key; group 2 loses X4 by key, its keyless row 1, which is 101's database form (as S2's
+    # rows go), and rows 6 and 7 by their structures. S2's list is whole.
+    assert g.guarded == 1 + 4 and np.diff(g.g_off).tolist() == [3, 6, 2, 0]
+    assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 2, 5]
+    assert g.truth_pos.tolist() == [0, -1, 1, 0, 1, 0, 1, -1]
+    assert g.trains.tolist() == [True, False, True, False, False, True, True, True]
+    whole = Groups.load(np.array([1]), tmp_path)
+    assert whole.excluded == whole.guarded == 0 and whole.trains.tolist() == (~whole.held).tolist()
 
 
 def test_donors_skip_the_truths_structure_and_match_adduct_and_energy():
@@ -742,7 +852,7 @@ def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
     return net.cuda()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
     """The read path: `KRead` compiled and captured, in fp32 (the agreement read; autocast to fp32 must be fp32) and
@@ -775,7 +885,7 @@ def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
     assert fp32.graph is not None and bf16.graph is not None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_captured_kstep_follows_uncaptured_steps(toy):
     """The training step: compiled `KLoss` equals eager in fp32; the captured step differs from the same compiled
     step uncaptured no more than two uncaptured runs differ from each other (atomics), and far less than a change of
@@ -821,7 +931,7 @@ def test_captured_kstep_follows_uncaptured_steps(toy):
     torch.testing.assert_close(tb[:4], ta[:4], rtol=1e-3, atol=1e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_prior_trains_in_phase_a_and_is_frozen_in_phase_b(toy):
     """The real optimisers (`KNet.optimizers`: NorMuon + AdamW on the likelihood model, AdamW on the prior): captured
     steps on a rank batch move the prior; then steps on an NLL-only batch leave it and its average bitwise as they
@@ -908,7 +1018,6 @@ def kdirs(setup, tmp_path_factory):  # noqa: F811
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     """`prepare`, then `train` of the mle arm, a killed and resumed copy of it, and the full arm, on the toy stores:
     41 steps (phase B from step 31), reads at 10, 20, 30, 31, 40 and 41 (full at 30, 31 and 41), gradient cosines every 5 phase-A steps. A
@@ -928,7 +1037,7 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"))
+                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
     prepare(KConfig(arm="mle", **base))
     prep = json.loads((root / "base/prepare.json").read_text())
     assert prep["dropped_s2_rows"] == 2 and prep["hits"] >= 1

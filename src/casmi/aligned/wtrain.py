@@ -73,9 +73,9 @@ from casmi.aligned.wdata import (
 from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_of, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
-from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
+from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, prewarm, use_expandable_segments
 from casmi.spectra import MAX_CE_VALUES
-from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale, take
 
 
 @dataclass
@@ -284,7 +284,7 @@ def read_checkpoints(paths: list[Path], out: Path, pack_path: Path) -> None:
     config = config_of(torch.load(paths[0], map_location="cpu", weights_only=False, mmap=True)["config"])
     model = Writer(config, pack.vocab).to(device).eval()
     handle = torch.cuda.graph_pool_handle()
-    development = DevRead(model, compiled(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
+    development = DevRead(model, compile_static(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
                           bool(config.board))
     labels: dict[str, int] = {}
     for path in paths:
@@ -459,13 +459,13 @@ def run(args: argparse.Namespace) -> None:
 
     buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
     shapes = [Shape(b, config) for b in buckets]
-    forward = compiled(model, variants=len(shapes) + len(BUCKETS))
+    forward = compile_static(model, variants=len(shapes) + len(BUCKETS))
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
     list_totals = torch.zeros(len(BOARD_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
-        guess = compiled(Guess(model).to(device), variants=len(LIST_BUCKETS))
+        guess = compile_static(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
     development = DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists)
@@ -552,8 +552,7 @@ def run(args: argparse.Namespace) -> None:
         if recipe.keep_every and step % recipe.keep_every == 0:
             checkpoints.save(state(), out / f"step{step}.pt")
         if step % recipe.log_every == 0:
-            sums = totals.cpu().numpy()
-            totals.zero_()
+            sums = take(totals)
             if not np.isfinite(sums).all():
                 raise FloatingPointError(f"non-finite training loss by step {step}")
             seconds = time.perf_counter() - began
@@ -562,8 +561,7 @@ def run(args: argparse.Namespace) -> None:
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
             if recipe.lists:
-                x = dict(zip(BOARD_TOTALS, list_totals.cpu().numpy(), strict=True))
-                list_totals.zero_()
+                x = dict(zip(BOARD_TOTALS, take(list_totals), strict=True))
                 if not np.isfinite(x["nll"]):
                     raise FloatingPointError(f"non-finite board loss by step {step}")
                 turn = ("a training turn of the guessing game (casmi.aligned.writer.Guess): the truth read given the "

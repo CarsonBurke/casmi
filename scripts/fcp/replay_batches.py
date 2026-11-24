@@ -5,7 +5,7 @@ The buffers are a cache of `prepare.py`'s collation: deleting them to free disk 
 without touching the frozen protocol (`protocol.json`, `batches.json`, the query and candidate tables). A hash
 mismatch means the collation code no longer reproduces the protocol byte for byte; the script then stops.
 
-    mlq submit --name fcp-replay --max-parallel-runs 2 --cwd REPO -- .venv/bin/python scripts/fcp/replay_batches.py
+    mlq submit --memory SIZE --name fcp-replay --cwd REPO -- .venv/bin/python scripts/fcp/replay_batches.py
 """
 from __future__ import annotations
 

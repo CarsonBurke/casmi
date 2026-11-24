@@ -111,7 +111,8 @@ def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon
     sentinel = [object(), object()]
     seen = []
 
-    def legacy_factory(m, h, c):
+    def legacy_factory(m, h, c, lr_scale=None, blocks=None):
+        assert not lr_scale and not blocks, "without muon_parity every hidden matrix is stepped as one"
         seen.append((m, h, c))
         return sentinel
 
@@ -128,10 +129,21 @@ def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon
 def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
     cfg = asdict(InverseTrainConfig(iso_infonce_weight=1.0, csls_alpha=1.0, csls_topk=32, sigreg_weight=0.05))
     legacy = {k: v for k, v in cfg.items() if k not in {"fp_weight_decay", "fp_bit_dropout"}}
-    assert canonical_objective_config(legacy) == cfg
+    assert canonical_objective_config(legacy) == canonical_objective_config(cfg)
     changed = dict(legacy, fp_weight_decay=0.1)
-    assert canonical_objective_config(changed) != cfg
+    assert canonical_objective_config(changed) != canonical_objective_config(cfg)
+    moved = dict(legacy, spectra_on_host=not cfg["spectra_on_host"])  # placement: a resume may change it
+    assert canonical_objective_config(moved) == canonical_objective_config(cfg)
+    moved = dict(legacy, molecules_on_host=not cfg["molecules_on_host"])
+    assert canonical_objective_config(moved) == canonical_objective_config(cfg)
+    assert canonical_objective_config({k: v for k, v in legacy.items() if k != "molecules_on_host"}) == \
+        canonical_objective_config(cfg)  # a run recorded before the field
     assert canonical_objective_config(dict(legacy, unknown_legacy_field=9))["unknown_legacy_field"] == 9
+    older_model = dict(legacy, model={k: v for k, v in cfg["model"].items() if k != "condition"})
+    assert canonical_objective_config(older_model) == canonical_objective_config(cfg)  # a model field added since
+    physics = dict(cfg, model=dict(cfg["model"], condition="physics", lib_dropout=0.0, domain_dropout=0.0,
+                                   serve_domain=""))
+    assert canonical_objective_config(physics) != canonical_objective_config(cfg)
 
 
 @pytest.mark.parametrize(
@@ -143,6 +155,9 @@ def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
         ("fp_bit_dropout", -0.1),
         ("fp_bit_dropout", 1.0),
         ("fp_bit_dropout", float("nan")),
+        ("max_grad_norm", 0.0),
+        ("max_grad_norm", float("nan")),
+        ("max_grad_norm", True),
     ],
 )
 def test_invalid_fingerprint_recipe_is_rejected_before_neural_execution(name, value):
@@ -288,3 +303,167 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
         losses.append(loss.item())
     assert all(np.isfinite(losses)) and len(set(losses)) > 1
     assert encoder.fp_weight.grad.isfinite().all()
+
+
+def test_ema_selection_epochs_schedule_and_guards():
+    from casmi.inverse.train import evaluation_steps
+
+    assert evaluation_steps(InverseTrainConfig(epochs=7.0), 10, 70) == [10, 20, 30, 40, 50, 60, 70]
+    staged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7])
+    validate_objective_config(staged)
+    assert evaluation_steps(staged, 10, 70) == [50, 70]
+    assert evaluation_steps(InverseTrainConfig(epochs=7.5, ema_selection_epochs=[5]), 10, 75) == [50, 75]
+    # ema_eval_epochs are more selection epochs: every evaluated epoch is a candidate
+    logged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7], ema_eval_epochs=[1, 2, 3, 4, 5, 6, 7])
+    validate_objective_config(logged)
+    assert evaluation_steps(logged, 10, 70) == [10, 20, 30, 40, 50, 60, 70]
+    for bad in (dict(ema_eval_epochs=[0]), dict(ema_eval_epochs=[3.0]), dict(ema_eval_epochs=[2], ema_selection_epochs=[])):
+        with pytest.raises(ValueError, match="ema_eval_epochs"):
+            validate_objective_config(InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad)))
+    for bad in (dict(ema_epochs=0.0), dict(init_model="runs/x/best.pt"), dict(ema_selection_epochs=[0]),
+                dict(ema_selection_epochs=[8]), dict(ema_selection_epochs=[5.0]), dict(ema_selection_epochs=[True])):
+        cfg = InverseTrainConfig(epochs=7.0, **({"ema_selection_epochs": [5, 7]} | bad))
+        with pytest.raises(ValueError, match="epoch selection"):
+            validate_objective_config(cfg)
+
+
+def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypatch):
+    """val_mix_mrr searches the cross head's weight, so a checkpoint ranks the same at any learned scale the grid
+    spans (here 16x apart: 16 grid steps), where the plain sum (val_mrr) moves with it; the weight moves with the
+    scale. Every metric is a finite float, as the JSON record requires."""
+    from types import SimpleNamespace
+
+    from casmi.inverse.train import DECOY, OWNER, IsomerEval
+
+    ev = object.__new__(IsomerEval)
+    ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY})
+    ev.cand_src = np.array([OWNER, DECOY, DECOY] * 2)
+    ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1], 3), np.array([0, 3]), np.arange(2)
+    ev.cand_row = np.arange(len(ev.cand_src))  # the per-spectrum ranks key each spectrum by its truth's row
+    cos = torch.tensor([0.9, 0.5, 0.95, 0.2, 0.8, 0.1])  # the cosine ranks both truths 2nd
+    cross = torch.tensor([3.0, 0.0, 0.0, 2.0, 0.0, 1.0])  # the cross head ranks both first
+    got = {}
+    for scale in (5.0, 80.0):
+        monkeypatch.setattr(ev, "scores", lambda *_, s=scale: (s * cos, cross))
+        got[scale] = ev(None, scale, "cpu")
+        assert all(np.isfinite(v) for v in got[scale].values())
+    assert got[5.0]["val_sum_mrr"] != got[80.0]["val_sum_mrr"]
+    assert got[5.0]["val_mix_mrr"] == got[80.0]["val_mix_mrr"] == 1.0
+    w = {k: m["val_mix_cross_share"] / (1 - m["val_mix_cross_share"]) for k, m in got.items()}
+    assert w[5.0] == pytest.approx(2 ** (3 / 4)) and w[80.0] == pytest.approx(16 * w[5.0])  # first w past 0.3 scale
+    ce = [got[5.0][f"val_isomer_ce_x{f:g}"] for f in (0.5, 1, 2)]
+    assert ce[1] == got[5.0]["val_isomer_ce"] and len(set(ce)) == 3
+
+
+def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.inverse.train import DECOY, FOREIGN, OWNER, IsomerEval
+    from casmi.spectra import LIBS
+
+    ev = object.__new__(IsomerEval)
+    ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY, FOREIGN})
+    ev.cand_src = np.array([OWNER, DECOY, DECOY] * 3)
+    ev.cand_spec, ev.first, ev.specs = np.repeat([0, 1, 2], 3), np.array([0, 3, 6]), np.arange(3)
+    ev.cand_row = np.arange(len(ev.cand_src))
+    ev.libs = np.array([2, 5, 2])
+    score = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 2.0, 0.0])  # ranks 1, 3, 2
+    monkeypatch.setattr(ev, "scores", lambda *_: (score, None))
+    m = ev(None, 1.0, "cpu")
+    assert m[f"val_lib/{LIBS[2]}_mrr"] == pytest.approx((1 + 1 / 2) / 2)
+    assert m[f"val_lib/{LIBS[5]}_mrr"] == pytest.approx(1 / 3)
+    assert "val_mixed_isomer_mrr" in m
+    ev.same_formula_only, ev.prefix = True, "fit"
+    m = ev(None, 1.0, "cpu")
+    assert not any(k.startswith(("fit_mixed", "val")) for k in m) and f"fit_lib/{LIBS[2]}_mrr" in m
+
+
+def test_unclipped_runs_validate_and_older_runs_resume_clipped():
+    from casmi.inverse.train import canonical_objective_config
+
+    validate_objective_config(InverseTrainConfig(max_grad_norm=float("inf")))
+    recorded = asdict(InverseTrainConfig())
+    del recorded["max_grad_norm"]  # a run from before the field: it clipped at 1
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(InverseTrainConfig()))
+    assert canonical_objective_config(recorded) != canonical_objective_config(asdict(InverseTrainConfig(max_grad_norm=float("inf"))))
+
+
+def test_gradient_norms_of_the_spectrum_encoders_children_and_layers_add_up():
+    """grad/spec stays, and its children's and layers' norms (expanded) make it up."""
+    from casmi.inverse.model import InverseModel
+    from casmi.training import GradNorms
+
+    torch.manual_seed(0)
+    model = InverseModel(InverseConfig(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3))
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    norms = GradNorms(model, ("spec", "spec.layers"))
+    got = dict(zip(norms.names, (v.item() for v in norms()), strict=True))
+    assert {"grad/spec", "grad/mol", "grad/spec.layers", "grad/spec.layers.0", "grad/spec.layers.1", "grad/spec.cond",
+            "grad/spec.peak_in", "grad/spec.out"} <= set(got)
+    children = [v for k, v in got.items() if k.startswith("grad/spec.") and k.count(".") == 1]
+    assert np.isclose(np.sqrt(np.sum(np.square(children))), got["grad/spec"], rtol=1e-5)
+    layers = [got["grad/spec.layers.0"], got["grad/spec.layers.1"]]
+    assert np.isclose(np.hypot(*layers), got["grad/spec.layers"], rtol=1e-5)
+    assert GradNorms(model).names == [k for k in norms.names if "." not in k]
+    with pytest.raises(ValueError, match="no submodules"):
+        GradNorms(model, ("spectrum",))
+
+
+def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
+    from casmi.inverse.model import CrossAttention
+    from casmi.optim import Muon
+    from casmi.transformer import TransformerBlock
+
+    model = InverseModel(InverseConfig(d_model=32, n_layers=1, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3,
+                                       mol_tower="graph", cross_layers=1))
+    blocks = [m for m in model.modules() if isinstance(m, TransformerBlock)]
+    cross = [m for m in model.modules() if isinstance(m, CrossAttention)]
+    assert blocks and cross
+    plain = make_inverse_optimizers(model, InverseTrainConfig(model=model.cfg))[0]
+    assert {g["blocks"] for g in plain.param_groups} == {1}
+    muon = make_inverse_optimizers(model, InverseTrainConfig(model=model.cfg, muon_parity=True))[0]
+    assert isinstance(muon, Muon)
+    group = {id(p): g for g in muon.param_groups for p in g["params"]}
+    shape_scale = lambda w: max(1.0, w.shape[0] / w.shape[1]) ** 0.5  # noqa: E731
+    for m in blocks:
+        assert group[id(m.qkv.weight)]["blocks"] == 3 and group[id(m.out.weight)]["blocks"] == 1
+        fc, proj = m.ffn[0].weight, m.ffn[-1].weight
+        # The step's rate: the group's learning rate times Muon's shape scale.
+        assert group[id(proj)]["base_lr"] * shape_scale(proj) == pytest.approx(2 * group[id(fc)]["base_lr"] * shape_scale(fc))
+    assert all(group[id(m.kv.weight)]["blocks"] == 2 and group[id(m.q.weight)]["blocks"] == 1 for m in cross)
+
+
+def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monkeypatch, capfd):
+    import time
+
+    from casmi.inverse.train import STALL_DUMP, progress, watching_stalls
+
+    monkeypatch.setenv(STALL_DUMP, "0.1")
+    with watching_stalls():
+        for _ in range(6):  # progress more often than the period: no dump
+            time.sleep(0.03)
+            progress()
+        assert "most recent call first" not in capfd.readouterr().err
+        time.sleep(0.35)  # a stall: a dump, repeated
+    assert capfd.readouterr().err.count("most recent call first") >= 2
+    time.sleep(0.15)  # cancelled on leaving
+    assert capfd.readouterr().err == ""
+    monkeypatch.delenv(STALL_DUMP)
+    monkeypatch.delenv("MLQ_JOB_ID", raising=False)
+    with watching_stalls():  # off outside mlq by default
+        time.sleep(0.15)
+    assert capfd.readouterr().err == ""
+
+
+def test_the_cull_reference_curve_takes_the_better_of_raw_and_ema_at_each_step(tmp_path):
+    import json
+
+    from casmi.inverse.train import reference_curve
+
+    rows = [{"step": 10, "metrics": {"ema_val_mix_mrr": 0.7}},
+            {"step": 20, "metrics": {"val_mix_mrr": 0.75, "ema_val_mix_mrr": 0.72}},
+            {"step": 30, "metrics": {"val_mrr": 0.5}}]
+    (tmp_path / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    cfg = InverseTrainConfig(select="val_mix_mrr", cull_reference=str(tmp_path))
+    assert reference_curve(cfg) == {10: 0.7, 20: 0.75}

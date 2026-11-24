@@ -192,6 +192,7 @@ def bind(root: Path) -> dict:
     return profile
 
 
+# Dead: casmi.forward.readout no longer defines peak_rows, PeakTable or predict; kept as bench's incumbent reference.
 def prepare_readout(out: Path, source: Path, packed: Path | None = None) -> dict:
     from casmi.forward.readout import KEYS, peak_rows
 
@@ -214,6 +215,7 @@ def prepare_readout(out: Path, source: Path, packed: Path | None = None) -> dict
     return {"rows": len(cands), "scored": len(scored), "queries": len(qids)}
 
 
+# Dead: casmi.forward.readout no longer defines peak_rows, PeakTable or predict; kept as bench's incumbent reference.
 def readout(out: Path, source: Path, packed: Path, model: Path, device_name: str = "cuda") -> dict:
     import torch
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import zlib
 from dataclasses import InitVar, asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -13,30 +14,32 @@ from numba import njit
 from tqdm import tqdm
 
 from casmi.batchbuf import Fields, Layout, layout, views
-from casmi.cache import CACHE, FingerprintCache
+from casmi.cache import FingerprintCache
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
+from casmi.inverse.fingerprint import (  # noqa: F401
+    FP_MORGAN,
+    FP_MORGAN_RADIUS,
+    FP_PAIR,
+    FP_TORSION,
+    _fp_chunk,
+    fingerprint,
+    fp_cache,
+)
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
     alternatives,
     match_fragments,
     molecule_fragments,
 )
-from casmi.inverse.model import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, TOWER_TOKENS, fingerprint
-from casmi.molgraph import MAX_ATOMS, GraphStore, pack_graphs, reset_graphs
-from casmi.molstore import N_ATOM_FEAT
+from casmi.inverse.model import TOWER_TOKENS
+from casmi.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
 from casmi.spectra import SpectrumStore
 
 
 def key_hash(key: str) -> int:
     """Stable signed 63-bit hash of a metric key, for in-batch duplicate masking."""
     return (zlib.crc32(key.encode()) << 31) ^ zlib.adler32(key.encode())
-
-
-def _fp_chunk(smiles: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    parts = [fingerprint(x) for x in smiles]
-    return (np.concatenate([i for i, _ in parts]), np.concatenate([v for _, v in parts]),
-            np.array([len(i) for i, _ in parts], np.int64))
 
 
 def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 4096) -> None:
@@ -54,12 +57,6 @@ def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int =
     np.save(out / "idx.npy", np.concatenate(idx_parts) if idx_parts else np.zeros(0, np.uint16))
     np.save(out / "val.npy", np.concatenate(val_parts) if val_parts else np.zeros(0, np.uint8))
     np.save(out / "off.npy", np.concatenate([[0], np.cumsum(lens)]).astype(np.int64))
-
-
-def fp_cache() -> FingerprintCache:
-    """Candidate fingerprints, cached across runs; the name pins the fingerprint definition (count
-    Morgan, atom-pair and topological-torsion generators and their sizes)."""
-    return FingerprintCache(CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
 
 
 @dataclass
@@ -116,13 +113,18 @@ class FingerprintStore:
         """Entries per row."""
         return self.off[rows + 1] - self.off[rows]
 
-    def gather(self, rows: np.ndarray) -> FingerprintRows:
-        """Arbitrary rows, vectorised over the CSR arrays."""
+    def take(self, rows: np.ndarray) -> FingerprintStore:
+        """These rows as a store in memory (row i = rows[i]), vectorised over the CSR arrays."""
         starts = self.off[rows]
         lens = self.off[rows + 1] - starts
-        out_off = np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(np.int64)
-        pos = np.arange(int(lens.sum()), dtype=np.int64) + np.repeat(starts - out_off, lens)
-        return FingerprintRows.from_lengths(self.idx[pos], self.val[pos], lens)
+        off = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
+        pos = np.arange(int(off[-1]), dtype=np.int64) + np.repeat(starts - off[:-1], lens)
+        return FingerprintStore(np.asarray(self.idx[pos]), None if self.val is None else np.asarray(self.val[pos]), off)
+
+    def gather(self, rows: np.ndarray) -> FingerprintRows:
+        """Arbitrary rows as model entries."""
+        part = self.take(rows)
+        return FingerprintRows.from_lengths(part.idx, part.val, np.diff(part.off))
 
 
 def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> FingerprintRows:
@@ -337,16 +339,7 @@ class InverseShape:
         if self._formula_metadata:
             fields["mol_formula"] = (np.int16, (M, N_ELEMENTS))
         if self.graph_rows:
-            G, GL = self.graph_rows, self.graph_row_len
-            fields |= {
-                "g_feat": (np.uint8, (G * GL, N_ATOM_FEAT)),
-                "g_kind": (np.uint8, (G * GL,)),
-                "g_mol": (np.int16, (G * GL,)),
-                "g_pair": (np.uint8, (G, GL, GL)),
-                "g_mol_tok": (np.int32, (M,)),
-                "g_tok": (np.int32, (M, TOWER_TOKENS)),
-                "g_len": (np.int16, (M,)),
-            }
+            fields |= graph_fields(self.graph_rows, self.graph_row_len, M, TOWER_TOKENS)
         if self.cross_peaks:
             fields |= {
                 "x_tok": (np.int32, (S, 1 + self.cross_peaks)),
@@ -393,7 +386,8 @@ class InverseShape:
     def collate(self, spectra: SpectrumStore, spec_ids: list[int], mols: MolBatch | None,
                 target_hash: np.ndarray | None = None, drop: np.ndarray | None = None,
                 formulas: np.ndarray | None = None, pair_mol: np.ndarray | None = None,
-                pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
+                pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None,
+                out: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
         """One flat uint8 batch and how many of `mols` it left out. Spectra go in the first slots (those
         that fit no row are invalid), molecules in their `slots` (molecules beyond the graph rows are
         left out, i.e. invalid). `target_hash` (metric keys of the spectra's true structures) and peak
@@ -402,13 +396,14 @@ class InverseShape:
         are annotated against pair by pair. With shared lists (`pairs`), `pair_mol` (spectra, pairs) holds
         the molecule slot of each list slot (-1: none) and `pair_pos` (spectra,) each spectrum's own slot;
         without them every spectrum's list is its own C slots, as in the training layout. `cross_only`: molecule
-        slots that are negatives of the cross head alone (`mol_cross_only`)."""
-        nbytes = self.layout()[1]
-        buf = np.zeros(nbytes, np.uint8)
+        slots that are negatives of the cross head alone (`mol_cross_only`). With `out` (a uint8 buffer of the
+        layout's size, e.g. a slot a loader reuses), the batch is collated there in place of a new buffer."""
+        if out is None:
+            buf = empty_batch(self).copy()
+        else:
+            buf = out
+            np.copyto(buf, empty_batch(self))
         v = self.views(buf)
-        if self.fragment_alternatives:
-            v["x_alt_query"][:] = -1
-        v["tok_spec"][:] = -1
         n = len(spec_ids)
         assert n <= self.spectra
         if n:
@@ -419,9 +414,6 @@ class InverseShape:
                     v[k][:n] = a
             if target_hash is not None:
                 v["target_hash"][:n] = target_hash
-        v["fp_row"][:] = self.mols - 1  # padding entries: zero counts on the dummy molecule
-        if self.graph_rows:
-            reset_graphs(v, self.mols - 1)
         dropped = 0
         if mols is not None:
             fps, slots = mols.fps, np.asarray(mols.slots, np.int64)
@@ -545,3 +537,19 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parents[3]
     smiles = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["smiles"])["smiles"].to_list()
     build_fp_store(smiles, root / "data/corpus/fp")
+
+
+@lru_cache(maxsize=8)
+def empty_batch(shape: InverseShape) -> np.ndarray:
+    """A shape's flat batch with every field at its empty value, built once per shape and process and copied by
+    `InverseShape.collate` (a copy is a fraction of zeroing the buffer and resetting its graph pair matrix)."""
+    buf = np.zeros(shape.layout()[1], np.uint8)
+    v = shape.views(buf)
+    if shape.fragment_alternatives:
+        v["x_alt_query"][:] = -1
+    v["tok_spec"][:] = -1
+    v["fp_row"][:] = shape.mols - 1  # padding entries: zero counts on the dummy molecule
+    if shape.graph_rows:
+        reset_graphs(v, shape.mols - 1)
+    buf.flags.writeable = False
+    return buf

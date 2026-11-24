@@ -109,9 +109,9 @@ def test_the_copy_takes_the_new_ions_where_written_and_keeps_the_rest_byte_for_b
     src = store(tmp_path / "src")
     before = read(src)
     out = tmp_path / "out"
-    fsynth.copy_store(src, out, reflink="auto")  # /tmp is not btrfs; the job copies with --reflink=always
+    fsynth.copy_store(src, out, fallback=True)  # /tmp is not btrfs; the job shares extents or fails
     with pytest.raises(FileExistsError):
-        fsynth.copy_store(src, out, reflink="auto")
+        fsynth.copy_store(src, out, fallback=True)
     new_mz = np.array([[200.0, 210.0, 0, 0], [0, 0, 0, 0]])  # row 0: condition 0 rewritten, condition 1 no ion
     new_lp = np.log(np.array([[0.9, 0.1, 0, 0], [0, 0, 0, 0]]))
     counts = fsynth.write(out, np.array([0, 0]), np.array([0, 1]), new_mz, new_lp, np.array([2]))
@@ -166,8 +166,8 @@ def test_streamed_ions_match_store_layout_and_track_conditions(tmp_path):
 
     src, old, stream = (tmp_path / name for name in ("source", "old", "stream"))
     store(src)
-    fsynth.copy_store(src, old, reflink="auto")
-    fsynth.copy_store(src, stream, reflink="auto")
+    fsynth.copy_store(src, old, fallback=True)
+    fsynth.copy_store(src, stream, fallback=True)
     rows, cond = np.array([0, 0]), np.array([0, 1])
     mz = np.array([[200.0, 210.0, 0, 0], [0, 0, 0, 0]])
     lp = np.array([[-0.1, -2.0, -np.inf, -np.inf], [-np.inf] * 4], np.float32)

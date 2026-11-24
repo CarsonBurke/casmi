@@ -1,0 +1,12 @@
+[Unit]
+Description=casmi: cancel a casmi mlq job thrashing at its own memory cap, and throttle or stop the one driving the host's I/O or memory pressure (scripts/host/capwatch)
+
+[Service]
+Slice=agents-casmi.slice
+Nice=19
+ExecStart=%h/Documents/repositories/casmi/scripts/host/capwatch --act
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

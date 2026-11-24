@@ -33,6 +33,13 @@ def read(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def write(path: Path, value: dict) -> None:
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
@@ -296,6 +303,7 @@ def main() -> None:
     parser.add_argument('--captured-step-job', type=int, default=12593)
     parser.add_argument('--mark-source-ready', action='store_true', help='mark reviewed source after acquisition fixes are final')
     parser.add_argument('--summarize-experiment', type=Path, help='queued CPU report stage')
+    parser.add_argument('--memory', help='each queued job\'s measured peak plus 25%%, e.g. 6G (required to queue)')
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -328,6 +336,7 @@ def main() -> None:
     if state.get('experiment_name', args.experiment_name) != args.experiment_name:
         raise ValueError('restart experiment name differs from journal')
     state['experiment_name'] = args.experiment_name
+    memory = declared(vars(args), '--memory')  # refused here, before any wait on a prerequisite, not at the first submit
     prerequisites = {'audit': args.audit_job, 'capacity': args.capacity_job,
                      'correctness': args.correctness_job, 'captured_step': args.captured_step_job}
     if state.get('prerequisites', prerequisites) != prerequisites:
@@ -354,11 +363,12 @@ def main() -> None:
 
     def queued(name, command, snapshot):
         if name not in state['jobs']:
-            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-{args.experiment_name}-{name}',
-                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--max-parallel-runs', '1',
+            submission = subprocess.run(['mlq', 'submit', '--json', '--memory', memory,
+                '--name', f'casmi-{args.experiment_name}-{name}',
+                '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--cpus', '4',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',
-                '--env', 'POLARS_MAX_THREADS=8', '--env', 'OMP_NUM_THREADS=4', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+                '--env', 'POLARS_MAX_THREADS=4', '--env', 'OMP_NUM_THREADS=4', '--env', 'PYTHONDONTWRITEBYTECODE=1',
                 '--', str(python), *command], check=True, text=True, capture_output=True)
             response = json.loads(submission.stdout)
             job = response.get('id', response.get('jobId', response.get('job', {}).get('id')))
@@ -476,7 +486,7 @@ def main() -> None:
             phase('awaiting_checkpoint_storage', storage_gate=storage)
             return
         phase('freezing_feasible_training_recipe', storage_gate=storage)
-        env = os.environ | {'PYTHONPATH': str(snapshot / 'src'), 'POLARS_MAX_THREADS': '8', 'OMP_NUM_THREADS': '4'}
+        env = os.environ | {'PYTHONPATH': str(snapshot / 'src'), 'POLARS_MAX_THREADS': '4', 'OMP_NUM_THREADS': '4'}
         if not (out / 'experiment.json').exists():
             queued("freeze", ["scripts/inverse_architecture/freeze.py", "--out", str(out),
                               "--tested-snapshot", str(snapshot), "--experiment-name", args.experiment_name], snapshot)

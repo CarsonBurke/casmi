@@ -160,7 +160,9 @@ def conditional_rr(
 
 
 def main() -> None:
-    from casmi.eval.candidates import KEY_CACHE, metric_keys
+    from casmi.cache import CACHE
+    from casmi.chem import MetricKeys
+    from casmi.eval.candidates import metric_keys
 
     parser = argparse.ArgumentParser(description="Resolve benchmark metric keys and score the truth-formula shortlist")
     parser.add_argument("smiles", type=Path)
@@ -172,7 +174,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, required=True)
     args = parser.parse_args()
     drawings = pl.read_parquet(args.smiles)["smiles"].unique().to_list()
-    keys = metric_keys(drawings, args.workers, cache=args.data / "cache" / KEY_CACHE.parent.name / KEY_CACHE.name)
+    keys = metric_keys(drawings, args.workers, store=args.data / "cache" / CACHE.name / MetricKeys.NAME)
     keys.write_parquet(args.out)
     result, rows = conditional_rr(pl.read_parquet(args.shortlist), keys, tuple(args.channels))
     result.write_parquet(args.conditional)

@@ -33,10 +33,8 @@ FORWARD_SCORE = {"memory_max": "4G", "vram": 12}
 INVERSE_READ_JOB = {"memory": "7G", "vram": INVERSE_READ["vram"], "cpus": 2}
 FORWARD_JOB = {"memory": "8G", "vram": FORWARD_SCORE["vram"], "cpus": 2}
 INVERSE_TRAIN_JOB = {"memory": "8G", "vram": 28, "cpus": 4}
-COMPILER = ROOT.parents[1] / "data/tmp/bench_20261120/refit/compiler"
-COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
-                "TRITON_CACHE_DIR": str(COMPILER / "triton"),
-                "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
+# No compile directory of its own: Inductor's is the host's one shared cache (`casmi.compile_cache`), keyed by
+# content, and Numba's is its default (beside the source, or the user's cache for a read-only snapshot).
 
 
 JOB_SCOPES = ("/agents-casmi.slice/cpujob-", "/mlqueue.slice/mlq-")
@@ -67,8 +65,7 @@ def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
                  "--property=IOWeight=1", f"--property=MemoryMax={memory_max or '6G'}", "--property=MemorySwapMax=0"]
     return [*scope, "env",
             f"PYTHONPATH={source}:{ROOT}", f"POLARS_MAX_THREADS={polars_threads}", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
-            "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
-            *(f"{name}={path}" for name, path in COMPILER_ENV.items()),
+            "NUMBA_NUM_THREADS=2",
             sys.executable, str(Path(__file__).with_name("run_priority.py")), str(target),
             sys.executable, "-m", module, *map(str, args)]
 
@@ -239,7 +236,7 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path)
     p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
-    p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
+    p.add_argument("--workers", type=int, default=2, choices=range(1, 5))  # the host's worker limit
     p.add_argument("--without-library", action="store_true")
     p.add_argument("--prepare-only", type=int, default=0, metavar="PARTS", help="stage bounded CPU inputs without a lease")
     a = p.parse_args()

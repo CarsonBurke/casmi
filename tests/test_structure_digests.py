@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 from rdkit import Chem
 from rdkit.Chem import Descriptors
-from structure_cases import SMILES
+from structure_cases import SMILES, drawn_chunk
 
 from casmi.chem import ELEMENT_INDEX
 from casmi.e2s.graphs import tensors
@@ -24,7 +24,7 @@ from casmi.structure.digests import (
     row_digests,
     structure_digests,
 )
-from casmi.structure.graph import _graph_chunk
+from casmi.structure.graph import DrawnCache
 from casmi.structure.skeleton import SKELETON
 
 EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
@@ -54,7 +54,7 @@ def _rdkit(smiles: str) -> tuple[int, int]:
 
 def _graph_columns(smiles: list[str]) -> dict[str, np.ndarray]:
     """Drawn graph store columns (`casmi.structure.graph`) of `smiles`, as `CSRCache.columns` gives them."""
-    cols, lengths = _graph_chunk(smiles)
+    cols, lengths = drawn_chunk(smiles)
     return {**cols, **{k: np.r_[0, np.cumsum(v)] for k, v in lengths.items()}}
 
 
@@ -63,6 +63,54 @@ def test_digests_match_products(smiles):
     skeleton, ident, flags = _kernel(*_pack_form(smiles))
     assert flags == 0
     assert (int(skeleton), int(ident)) == _rdkit(smiles)
+
+
+# One metric key, drawn with the metal bonded and as a salt: the InChI main layer disconnects metal bonds.
+METAL_DRAWINGS = [("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"), ("CC(=O)O[K]", "CC(=O)[O-].[K+]")]
+
+
+@pytest.mark.parametrize("bonded,salt", METAL_DRAWINGS)
+def test_skeleton_cuts_metal_bonds(bonded, salt):
+    from casmi.chem import metric_key
+    from casmi.structure.skeleton import skeleton_digest
+
+    assert metric_key(bonded) == metric_key(salt) is not None
+    kernel = [int(_kernel(*_pack_form(s))[0]) for s in (bonded, salt)]
+    assert kernel[0] == kernel[1] == _rdkit(bonded)[0] == _rdkit(salt)[0] == skeleton_digest(bonded) == skeleton_digest(salt)
+    assert skeleton_digest(bonded) != skeleton_digest("CC(=O)O[Na].C")  # the cut keeps the metal atom
+
+
+def test_skeleton_of_metal_free_graph_is_certificate_v1():
+    """certificate-v2 differs from v1 only by cutting metal bonds: on a graph without one it is v1's digest, which is
+    why stores of v1 read as v2's (`casmi.structure.skeleton.SAME_AS`)."""
+    from casmi.structure.certify import SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
+    from casmi.structure.skeleton import skeleton_digest
+
+    for smiles in SMILES[:20]:
+        mol = Chem.RemoveHs(Chem.MolFromSmiles(smiles))
+        element = np.array([a.GetAtomicNum() for a in mol.GetAtoms()], np.int64)
+        ends = np.array([(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()], np.int64).reshape(-1, 2)
+        off, nbr, lab = csr_of(len(element), ends, np.full(len(ends), SKELETON_BOND, np.int64))
+        v1 = certificate(element, off, nbr, lab, SKELETON_RADIX)
+        if len(v1):
+            assert int(digest(v1)) == skeleton_digest(smiles), smiles
+
+
+def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
+    """The digest store holds a row with a bond to a metal (an undrawn organotin), so its v1 copy is not v2's."""
+    from casmi.structure.digests import DigestStore
+    from casmi.structure.skeleton import SAME_AS
+
+    assert "certificate-v1" in SAME_AS
+    for tag, ok in (("certificate-v1", False), (SKELETON, True)):
+        (tmp_path / "meta.json").write_text(json.dumps({"rows": 0, "appends": [], "skeleton": tag}))
+        if ok:
+            DigestStore(tmp_path).check()
+        else:
+            with pytest.raises(ValueError, match="skeleton_v2"):
+                DigestStore(tmp_path).check()
+    rdkit_v2 = rdkit_digests("CCCC[Sn](CCCC)(CCCC)c1ccccc1")[0]
+    assert rdkit_v2 == rdkit_digests("CCCC.CCCC.CCCC.c1ccccc1[Sn]")[0]  # the Sn-C bonds are cut
 
 
 def test_kept_hydrogen_is_flagged():
@@ -127,11 +175,10 @@ def test_structure_digests_route_copy_and_match_products():
 
 def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
     """Database ids first, then `sids` draws and digests structures the stores lack, and reads the rest."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids, skeletons
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     assert graphs.rows(pl.Series(database), workers=1).tolist() == [0, 1, 2]
@@ -165,11 +212,10 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
     """`extend` commits chunk by chunk, in this process or a pool, with the digests a single pass gives; `sids`
     digests up to the largest id it was asked for, leaving rows other paths appended past it to the first caller
     that needs them."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     graphs.rows(pl.Series(database), workers=1)
@@ -201,12 +247,11 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
 def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):
     """`skeletons(extend=False)`: stored skeletons by id where a structure has one, `skeleton_digest` for the rest,
     the stores untouched (evaluation candidates seen once are not worth a structure id)."""
-    from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, skeletons
     from casmi.structure.skeleton import skeleton_digest
 
-    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
     database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
     graphs.rows(pl.Series(database), workers=1)

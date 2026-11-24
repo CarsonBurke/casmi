@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -58,10 +57,11 @@ import torch
 from torch import nn
 
 from casmi.checkpoint import save_atomic
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata
 from casmi.one.forward import Forward, ForwardConfig
 from casmi.one.trunk import Graph, Trunk, TrunkConfig
-from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 GROUPS = ROOT / "data/e2s/kgroups"
@@ -159,16 +159,6 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
     owner = np.repeat(np.flatnonzero(ok), n[ok])
     ok[np.unique(owner[bad])] = False
     return ok
-
-
-def cap_compile_pool() -> None:
-    """Inductor's compile pool at 2 workers unless the job sets TORCHINDUCTOR_COMPILE_THREADS: its default is one
-    worker a core, and beside other jobs' builds that took the shared machine into swap (2026-11-18 22:01, mlqd
-    killed by systemd-oomd). scripts/omni/snap_submit.py sets the variable too."""
-    if "TORCHINDUCTOR_COMPILE_THREADS" not in os.environ:
-        import torch._inductor.config
-
-        torch._inductor.config.compile_threads = 2
 
 
 def check_holdout(recipe: Recipe) -> None:
@@ -608,7 +598,6 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     from torch.utils.tensorboard import SummaryWriter
 
     start = time.monotonic()
-    cap_compile_pool()
     out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
@@ -624,6 +613,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     step, best, last_full = 0, -float("inf"), 0
     if saved:
         model.load_state_dict(saved["model"])
+        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs
@@ -637,8 +627,9 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
-    train_step = torch.compile(step_fn, dynamic=False, mode=recipe.compile_mode)
-    read_step = torch.compile(read_fn, dynamic=False)
+    # Over the recipe's buckets, declared at Dynamo's default limit (8), past which a shape is an error.
+    train_step = compile_fn(step_fn, variants=8, mode=recipe.compile_mode)
+    read_step = compile_fn(read_fn, variants=8)
     reads = Reads(recipe.read_workers, ROOT / recipe.holdout)
     base = dict(np.load(BASE / "read.npz"))
     baselines = dict(np.load(BASELINES))

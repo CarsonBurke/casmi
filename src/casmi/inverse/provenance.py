@@ -50,7 +50,9 @@ def negative_exclusion_masks(root: Path, manifest_path: Path, held_out, sizes: d
 
 def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
                                  tables: dict[str, str] | None = None):
-    """Read training masks and optional, separate checkpoint-selection masks from one verified receipt."""
+    """The training exclusion masks (`corrected_exclusion_mask`) and, where a source's record has one, its separate
+    checkpoint-selection mask (`selection_exclusion_mask`: the rows validation must not rank against), from one
+    verified receipt: per source name, (rows,) bool, True where excluded."""
     import json
 
     import numpy as np
@@ -86,6 +88,51 @@ def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, size
                 raise ValueError(f'invalid negative exclusion mask dtype or shape: {name}/{field}')
             masks[name] = mask
     return training, selection
+
+
+def exclusion_shortfall(root: Path, run_manifest: Path, initialiser_manifest: Path) -> list[str]:
+    """Where the negative-exclusion manifest `run_manifest` fails to exclude what `initialiser_manifest` does.
+
+    Empty when the run's manifest provably contains the initialiser's: the same corrected splits and, for every
+    source the initialiser masks, the same table, and each of its masks (training and selection) a superset of
+    the initialiser's. Then the run's negatives from those tables pass the initialiser's exclusions too; tables
+    only the run masks are covered by the run's own masks alone. Every mask is verified against the digest its
+    manifest records."""
+    import json
+
+    import numpy as np
+
+    run, initial = (json.loads((root / path).read_text()) for path in (run_manifest, initialiser_manifest))
+
+    def mask(record: dict, rows: int):
+        if file_digest(root / record['path']) != record['sha256']:
+            raise ValueError(f"frozen negative exclusion mask changed: {record['path']}")
+        values = np.load(root / record['path'])
+        if values.dtype != np.bool_ or values.shape != (rows,):
+            raise ValueError(f"invalid negative exclusion mask dtype or shape: {record['path']}")
+        return values
+
+    def digests(manifest: dict) -> dict[str, str]:
+        return {name: record['sha256'] for name, record in manifest['corrected_splits'].items()}
+
+    shortfall = [] if digests(run) == digests(initial) else ['corrected splits differ']
+    for name, source in initial['sources'].items():
+        other = run['sources'].get(name)
+        if other is None:
+            shortfall.append(f'{name}: not in the run manifest')
+            continue
+        if (other['rows'], other['table']['sha256']) != (source['rows'], source['table']['sha256']):
+            shortfall.append(f'{name}: another table')
+            continue
+        for field, record in source.items():
+            if not field.endswith('_mask'):
+                continue
+            if field not in other:
+                shortfall.append(f'{name}/{field}: not in the run manifest')
+                continue
+            if missed := int((mask(record, source['rows']) & ~mask(other[field], other['rows'])).sum()):
+                shortfall.append(f'{name}/{field}: {missed} rows excluded only for the initialiser')
+    return shortfall
 
 
 def verify_corrected_splits(root: Path, manifest_path: Path, splits_dir: Path) -> None:

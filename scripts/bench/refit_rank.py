@@ -290,7 +290,7 @@ def base(data: Path, work: Path, reference: Path, out: Path, workers: int, previ
 def shared_guided_paths(data: Path):
     """Use the registered caches and catalogue from an isolated worktree."""
     from casmi.cache import CACHE
-    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, _morgan_bits_chunk
+    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, MetricKeys, _morgan_bits_chunk
     from casmi.eval import candidates
     from casmi.generate import guided, pipeline
     from casmi.structure import graph
@@ -302,7 +302,7 @@ def shared_guided_paths(data: Path):
         """The shared cache by default. A caller's own cache stands: modules first imported here bind this name, and
         they pass their cache positionally."""
         return original_graph(data / "cache" if cache is None else cache)
-    metric_keys = partial(candidates.metric_keys, cache=cache / "metric_keys_nostereo")
+    metric_keys = partial(candidates.metric_keys, store=cache / MetricKeys.NAME)
     settings = (
         (pipeline, "DB", data / "db/structures.parquet"),
         (pipeline, "EDIT_CACHE", cache / pipeline.EDIT_CACHE.name),
@@ -501,7 +501,8 @@ def write_base_oof(args, out, inputs, base_path, donors, fold_map):
 
     def ranked(frame):
         nonlocal count
-        oof, cleared = rank.score_oof(frame, models, fold_map=fold_map, num_threads=args.workers)
+        oof, cleared = rank.score_oof(frame, models, fold_map=fold_map, num_threads=args.workers,
+                                       device=args.score_device)
         ids = frame["qid"].to_numpy()
         folds = rank.folds_of(ids, fold_map, RECIPE["folds"]).astype(np.int8)
         count += len(frame)
@@ -690,7 +691,8 @@ def refit(args, out: Path) -> dict | None:
                                sample_out=samples if args.prepare_samples else None)
     if args.train_folds is not None or args.prepare_samples:
         return None
-    oof, non_np = rank.score_oof(cands, models, fold_map=fold_map, num_threads=args.workers)
+    oof, non_np = rank.score_oof(cands, models, fold_map=fold_map, num_threads=args.workers,
+                                 device=args.score_device)
     if stage2:
         cands = rank.above_stage1(ranked, short, oof, non_np)
     else:
@@ -723,6 +725,8 @@ def main() -> None:
     parser.add_argument("--previous-work", type=Path, help="incrementally restrict an existing signed donor work directory")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--train-folds", type=int, nargs="+")
+    parser.add_argument("--score-device", choices=rank.DEVICES, default="cpu",
+                        help="walk the OOF trees on this device (cuda: casmi.forest, LightGBM's scores bit for bit)")
     stages = parser.add_mutually_exclusive_group()
     stages.add_argument("--prepare-samples", action="store_true")
     stages.add_argument("--fit-samples", action="store_true")

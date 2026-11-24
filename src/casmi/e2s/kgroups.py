@@ -81,7 +81,7 @@ from casmi.e2s.isomers import STORE, IsomerStore, split_identity
 from casmi.e2s.kdraw import drawings, scaffold_split
 from casmi.e2s.slices import INDEX, SliceIndex, prefix
 from casmi.generate.reach import ROWS, VERSION
-from casmi.holdout import STRUCTURES
+from casmi.holdout import STRUCTURES, held_out_keys
 from casmi.molstore import GROUPS, MolStore, _record_columns, mol_cache
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
@@ -123,7 +123,6 @@ def a3_keys() -> tuple[np.ndarray, np.ndarray]:
 def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
     """fwd-v2's own training spectra (`casmi.forward.train.main`; `fwd_cfg` its training config), less any
     structure E2S holds out, by mol id."""
-    from casmi.e2s.data import held_out_keys
     from casmi.training import eligible_spectra, group_by_mol
 
     corpus = MolStore(ROOT / fwd_cfg.molstore)
@@ -139,12 +138,18 @@ def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
 
 def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     """The shared molecule cache's (`mol_cache`) row of every distinct SMILES of `smiles` (columns smiles, idx),
-    featurising and appending those it lacks (at most 8 processes). Open the cache's `MolStore` after this, so its
-    view covers the appended rows."""
+    featurising and appending those it lacks on `workers` processes (`casmi.structure.featurise.ensure`: one parse
+    each, the drawn store fed from it). Open the cache's `MolStore` after this, so its view covers the appended
+    rows."""
     cache, distinct = mol_cache(), smiles.unique()
-    cached = len(cache.found(distinct))
+    found = cache.found(distinct)
+    cached = len(found)
     log(f"{len(distinct)} distinct structures; {cached} in the shared molecule cache, {len(distinct) - cached} to featurise into it")
-    idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
+    if cached == len(distinct):
+        return (distinct.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")
+                .rename({"row": "idx"}))
+    del found
+    idx = cache.rows(distinct, workers)
     log("featurised")
     return pl.DataFrame({"smiles": distinct, "idx": idx})
 
@@ -545,7 +550,6 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: i
 
     import torch
 
-    from casmi.e2s.data import held_out_keys
     from casmi.e2s.kpack import PackedSpectra, pack_store
     from casmi.forward.score import load_model
 

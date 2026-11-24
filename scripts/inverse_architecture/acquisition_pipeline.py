@@ -29,6 +29,13 @@ def workflow(root=ROOT):
     return module
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.json.tmp')
@@ -98,6 +105,7 @@ def main():
     parser.add_argument('--disk-budget-bytes', type=int)
     parser.add_argument('--disk-reserve-bytes', type=int)
     parser.add_argument('--fit-artifact-bytes', type=int)
+    parser.add_argument('--memory', help="each stage's measured peak plus 25%%, e.g. 6G (required to queue)")
     args = parser.parse_args()
     if args.mark_ready == args.run:
         parser.error('choose --mark-ready or --run')
@@ -191,9 +199,10 @@ def main():
         existing = next((e for e in journal['events'] if e['stage'] == name), None)
         if existing is None:
             key = f"inverse-acquisition-{journal['signature'][:12]}-{name}"
-            result = command_json(['mlq', 'submit', '--json', '--idempotency-key', key,
+            result = command_json(['mlq', 'submit', '--json', '--memory', declared(vars(args), '--memory'),
+                                   '--idempotency-key', key,
                                    '--name', 'acquisition-' + name, '--cwd', str(ROOT),
-                                   '--max-parallel-runs', '1', '--priority', str(journal.get('priority', 0)), '--time-limit', limit,
+                                   '--priority', str(journal.get('priority', 0)), '--time-limit', limit,
                                    '--env', environment, '--', *map(str, command)])
             job = result.get('id', result.get('jobId', result.get('job', {}).get('id')))
             if job is None:

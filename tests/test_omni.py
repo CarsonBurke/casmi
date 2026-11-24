@@ -85,10 +85,23 @@ def test_omni_shape_is_kshape_byte_for_byte(toy):  # noqa: F811
     assert lay["q_prior"][1] == (shape.units * 3 * shape.cands,) and lay["q_mol"][1] == base["q_mol"][1]
 
 
+@pytest.fixture
+def one_thread():
+    """Bitwise comparisons on the CPU run at one intra-op thread. Reductions split across threads may sum in another
+    order on each run: backward kernels (index_add's and scatter's: KLoss against itself differs by ~1e-8 at 8
+    threads), and the read forward once the process has compiled and run CUDA work (after `test_omni_train`'s GPU
+    tests, `KRead` against `OmniRead` differed by 7e-7 in 2 of 64 spec_ll at 12 threads, under deterministic
+    algorithms too; never in a fresh process). One thread fixes the order."""
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(n)
+
+
 @pytest.mark.parametrize("frag_layers", [0, 1])
-def test_all_off_read_is_rung1_read(packed, frag_layers):  # noqa: F811
+def test_all_off_read_is_rung1_read(packed, frag_layers, one_thread):  # noqa: F811
     """`OmniRead` with every switch off returns `KRead`'s (without the library embedding) outputs exactly (no
-    tolerance) from the same weights, whatever the spectra's libraries."""
+    tolerance) from the same weights, whatever the spectra's libraries (at one thread: `one_thread`)."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     net, omni = pair(len(spectra.adducts), frag_layers=frag_layers)
@@ -105,16 +118,6 @@ def test_all_off_read_is_rung1_read(packed, frag_layers):  # noqa: F811
         c = OmniRead(omni, as_omni(rs), 4)(v | {"s_lib": (v["s_lib"] + 1) % len(LIBS)})
     for k in a:
         torch.testing.assert_close(c[k], a[k], rtol=0, atol=0, msg=k)
-
-
-@pytest.fixture
-def one_thread():
-    """CPU backward kernels (index_add's and scatter's) split their reductions across threads, so two runs of the same
-    graph differ in the last bits (KLoss against itself: ~1e-8 at 8 threads); one thread fixes the order."""
-    n = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(n)
 
 
 @pytest.mark.parametrize("gate_detach", [False, True])
@@ -499,7 +502,7 @@ def test_edit_ce_against_a_brute_force_reference():
     assert out["edit_pairs"].item() == 3
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.gpu
 def test_all_off_on_the_gpu_is_rung1_compiled_and_captured(toy):  # noqa: F811
     """On CUDA (the fused fragment, pair and match kernels `KForward.emit` dispatches to): the all-off `OmniRead`,
     compiled and captured in fp32, and the all-off `OmniLoss`, compiled, equal rung 1's eager outputs; the eager

@@ -1,6 +1,6 @@
 """Freeze inverse audit/evaluation inputs; run substantial work through mlq.
 
-    mlq submit --name inverse-architecture-audit --max-parallel-runs 1 \\
+    mlq submit --memory SIZE --name inverse-architecture-audit \\
       --time-limit 2h --cwd REPO -- .venv/bin/python scripts/inverse_architecture/prepare.py
 
 Historical W1 supplies real candidates, never truth-inserted files. Existing FCP
@@ -18,7 +18,8 @@ import numpy as np
 import polars as pl
 
 import casmi
-from casmi.eval.candidates import KEY_CACHE, metric_keys
+from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
+from casmi.eval.candidates import metric_keys
 from casmi.forward.ranking import CELLS, query_ranks, ranking_metrics, sha256
 from casmi.fragments import enumerate_fragments
 from casmi.inverse.annotate import ion_deltas

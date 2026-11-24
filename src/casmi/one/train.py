@@ -17,7 +17,8 @@ weights at the lowest held-out z negative ELBO with spectra: the objective is ge
 no training row holds, so in-distribution loss never selects. Everything goes to TensorBoard (OUT/tb): train/*,
 read/<cell>/{nelbo,nelbo_formula,evidence}.
 
-An invocation runs for `--minutes` and saves last.pt; the same command resumes it (weights, moments, averages,
+The hold-out file's sha256 is kept in every checkpoint; a resume under another hold-out is refused. An invocation
+runs for `--minutes` and saves last.pt; the same command resumes it (weights, moments, averages,
 step, the stream's position), so a run is a chain of 15-minute jobs. Outputs: last.pt, best.pt, status.json,
 reads.jsonl, tb/.
 """
@@ -34,9 +35,10 @@ import numpy as np
 import torch
 
 from casmi.checkpoint import save_atomic
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one.diffusion import Denoiser, levels
 from casmi.one.trunk import EVIDENCE, Condition, Graph, TrunkConfig
-from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 LOSS_SCALE = 100.0  # nats per structure; the loss's scale only
@@ -185,6 +187,11 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     last = out / "last.pt"
     saved = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
     recipe = Recipe(**saved["recipe"]) if saved else Recipe(**overrides)
+    from casmi.aligned.holdout import digest
+
+    held = digest(ROOT / recipe.holdout)
+    if saved and saved.get("holdout_sha256") != held:
+        raise SystemExit(f"{last} was trained under another hold-out ({saved.get('holdout_sha256')}, now {held})")
     config = TrunkConfig(**recipe.model)
     model = Denoiser(config).to(device)
     hidden = model.hidden_matrices()
@@ -194,6 +201,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     step, best = 0, float("inf")
     if saved:
         model.load_state_dict(saved["model"])
+        require_saved_order(model, params, saved["model"])  # EMA and optimiser state are positional
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
         from casmi.training import device_lrs
@@ -206,7 +214,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
                      start=step, holdout=ROOT / recipe.holdout)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, persistent_workers=False, multiprocessing_context="forkserver")
-    loss_fn = torch.compile(batch_loss, dynamic=False)
+    loss_fn = compile_fn(batch_loss, variants=8)  # over the recipe's buckets, at Dynamo's default limit
     reads = Reads(recipe, config)
     board = SummaryWriter(out / "tb")
     deadline = start + 60 * minutes
@@ -234,11 +242,12 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
             best = z
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "recipe": asdict(recipe), "step": step,
-                             "holdout_z_nelbo": z}, out / "best.pt")
+                             "holdout_z_nelbo": z, "holdout_sha256": held}, out / "best.pt")
 
     def save() -> None:
         save_atomic({"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
-                     "config": asdict(config), "recipe": asdict(recipe), "step": step, "best": best}, last)
+                     "config": asdict(config), "recipe": asdict(recipe), "step": step, "best": best,
+                     "holdout_sha256": held}, last)
         (out / "status.json").write_text(json.dumps({"step": step, "best": best, "done": step >= recipe.steps,
                                                      "seconds": time.monotonic() - start}) + "\n")
 

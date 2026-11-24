@@ -22,7 +22,8 @@ def make_lists(drawings, present, queries, rivals):
         raise ValueError("Duplicate simulated prior-row drawing")
     if not len(drawings):
         raise ValueError("No registered synth2 drawings on eligible formulas")
-    bound = drawings.sort("formula", "prior_row").unique(["formula", "metric_key"], keep="first", maintain_order=True)
+    identity = "identity_row" if "identity_row" in drawings.columns else "metric_key"
+    bound = drawings.sort("formula", "prior_row").unique(["formula", identity], keep="first", maintain_order=True)
     formula = bound["formula"].to_numpy()
     row = bound["row"].to_numpy()
     prior = bound["prior_row"].to_numpy()
@@ -50,7 +51,7 @@ def make_lists(drawings, present, queries, rivals):
     return roster.with_columns(spectrum_rows=pl.concat_list("spectrum_row")).drop("spectrum_row")
 
 
-def run(drawings_path, synth, out, queries, rivals):
+def run(drawings_path, synth, out, queries, rivals, control=None):
     source_path = drawings_path.with_name("binding.json")
     source = json.loads(source_path.read_text())
     binding = {"kind": "synth2", "build": file_digest(synth / "build.json")}
@@ -62,8 +63,19 @@ def run(drawings_path, synth, out, queries, rivals):
     s2 = pl.read_parquet(S2, columns=["group"])["group"].unique().implode()
     held = (pl.scan_parquet(KG / "members.parquet").filter(pl.col("group").is_in(s2))
             .select("formula").unique().collect()["formula"])
-    formulas = pl.concat([held, *(pl.read_parquet(p, columns=["formula"])["formula"] for p in PROTECTED)])
-    columns = ["prior_row", "row", "metric_key", "formula"]
+    eval_lists = pl.read_parquet(PROTECTED[0], columns=["formula", "w1_formula"])
+    formula_parts = [held, eval_lists["formula"], eval_lists["w1_formula"],
+                     *(pl.read_parquet(p, columns=["formula"])["formula"] for p in PROTECTED[1:])]
+    extra_inputs = ()
+    if control is not None:
+        seal = control.with_name("split.json")
+        receipt = json.loads(seal.read_text())
+        if receipt["outputs"][control.stem] != file_digest(control):
+            raise ValueError("The formula holdout differs from the signed independent control")
+        formula_parts.append(pl.read_parquet(control, columns=["formula"])["formula"])
+        extra_inputs = control, seal
+    formulas = pl.concat(formula_parts)
+    columns = ["prior_row", "row", "metric_key", "formula", "identity_row"]
     allowed = (pl.scan_parquet(drawings_path).select(columns).drop_nulls()
                .filter(~pl.col("formula").is_in(formulas.drop_nulls().unique().implode())).collect(engine="streaming"))
     cache_row = allowed["row"].to_numpy()
@@ -79,7 +91,7 @@ def run(drawings_path, synth, out, queries, rivals):
     return {
         "fragment_cache": cache.root.name, "cache_generation": cache.generation(), "spectra_namespace": binding,
         "queries": roster["qid"].n_unique(), "pairs": len(roster), "rivals_per_query_max": rivals,
-        "inputs": {str(p): file_digest(p) for p in (source_path, S2, *PROTECTED)},
+        "inputs": {str(p): file_digest(p) for p in (source_path, S2, *PROTECTED, *extra_inputs)},
     }
 
 
@@ -90,6 +102,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--queries", type=int, required=True)
     parser.add_argument("--rivals", type=int, required=True)
+    parser.add_argument("--control", type=Path, help="Signed independent control manifest whose formulas are excluded")
     args = parser.parse_args()
     if args.queries < 1 or args.rivals < 1:
         parser.error("queries and rivals must be positive")
@@ -97,7 +110,7 @@ def main():
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory")
     with usage.Scope() as scope:
-        report = run(args.drawings, args.synth2, args.out, args.queries, args.rivals)
+        report = run(args.drawings, args.synth2, args.out, args.queries, args.rivals, args.control)
     report.update(scope=scope.report(), main=usage.process())
     (args.out / "usage.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

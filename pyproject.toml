@@ -23,10 +23,17 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.4", "ruff>=0.12"]
+dev = ["pytest>=8.4", "ruff>=0.12", "packaging>=24"]  # packaging: kaggle/build_assets.py reads uv.lock's wheels
+ranker = [
+    "cupy-cuda13x==14.2.0",
+    "xgboost==3.4.1",
+]
 
 [tool.uv]
 package = true
+# ranker: the lab's XGBoost GPU learner (casmi.xgbrank) and CuPy, the device arrays it reads. A group, not a
+# dependency, so kaggle/build_assets.py (which ships the lock's runtime wheels) leaves them out of the kernel.
+default-groups = ["dev", "ranker"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu130" }
@@ -53,4 +60,5 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["gpu: requires explicit queued GPU admission"]
+pythonpath = ["src"]  # this tree's casmi in the pytest process, however pytest is started (tests/conftest.py)
+markers = ["gpu: needs a CUDA device: runs in an mlq job, skips elsewhere (tests/conftest.py)"]

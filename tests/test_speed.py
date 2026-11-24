@@ -29,6 +29,7 @@ def test_file_arrays_compute_once_per_version_of_the_file(tmp_path):
     assert len(calls) == 1 and first.keys() == again.keys() == {"double", "pairs"}
     assert all(a.dtype == b.dtype and (a == b).all() for a, b in zip(first.values(), again.values(), strict=True))
     assert first["double"].tolist() == [0, 2, 4, 6, 8] and first["pairs"].shape == (5, 2)
+    assert isinstance(again["double"].base, np.memmap) and not again["double"].flags.writeable  # shared pages
     source.write_bytes(bytes(range(7)))  # another version: computed again, and the old one's arrays are gone
     assert len(file_arrays(root, source, compute)["double"]) == 7 and len(calls) == 2
     assert len([p for p in root.iterdir() if p.is_dir()]) == 1
@@ -54,7 +55,7 @@ def test_page_spans_cover_every_span_with_the_fewest_calls_the_gap_allows():
     first = rng.integers(0, 1_000_000, 2_000)
     end = first + rng.integers(-5, 3_000, 2_000)  # some empty
     for gap in (0, 4096, 65_536):
-        a, e = map(np.array, page_spans(first, end, gap))
+        a, e = map(np.array, page_spans(first, end, gap, chunk=1 << 40))
         assert (a[1:] > e[:-1] + gap).all() and (e > a).all()  # in order, disjoint, apart by more than the gap
         live = end > first
         at = np.searchsorted(a, first[live], side="right") - 1
@@ -65,6 +66,15 @@ def test_page_spans_cover_every_span_with_the_fewest_calls_the_gap_allows():
         assert all(covered[x] and covered[y - 1] for x, y in zip(a, e, strict=True))  # nothing asked beyond them
     assert page_spans(np.array([0]), np.array([0])) == ([], [])
     assert page_spans(np.array([8192, 0, 100]), np.array([9000, 4000, 200]), 0) == ([0, 8192], [4000, 9000])
+
+
+def test_page_spans_cut_a_long_span_into_chunks_the_kernel_reads_whole():
+    # One madvise(MADV_WILLNEED) reads only about the read-ahead window; a span of a batch read in row order is
+    # megabytes, asked for in pieces of at most `chunk` that tile it exactly.
+    chunk = 4 * 4096
+    a, e = page_spans(np.array([0, 100_000, 200_000]), np.array([3 * chunk + 5, 100_000 + chunk, 200_001]), 0, chunk)
+    assert a == [0, chunk, 2 * chunk, 3 * chunk, 100_000, 200_000]
+    assert e == [chunk, 2 * chunk, 3 * chunk, 3 * chunk + 5, 100_000 + chunk, 200_001]
 
 
 def test_store_read_ahead_leaves_the_records_as_they_are():

@@ -42,6 +42,7 @@ from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import STRUCTURES, WriterPack
 from casmi.aligned.wdata import evidence_rows
 from casmi.aligned.writer import EVIDENCE, Writer, config_of
+from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.tokens import Vocab
 from casmi.device import inference_autocast_dtype, require_fp32_matmul
@@ -127,7 +128,8 @@ class Decoder:
         self.device = next(model.parameters()).device
         self.fp32 = fp32
         self.dtype = inference_autocast_dtype(self.device, fp32=fp32)
-        self.encode = torch.compile(model.encode_formula if formula_only else model.encode, fullgraph=True)
+        self.encode = compiled(model.encode_formula if formula_only else model.encode, variants=8, fullgraph=True,
+                               dynamic=None)  # automatic dynamic over the formulas' lengths
         self.ws: DecodeWorkspace | None = None
         self.seconds = 0.0  # in the decode itself
 

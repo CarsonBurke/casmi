@@ -11,14 +11,14 @@
 #   across    2b with seeds one small group away in formula (CH2, O, H2, C2H2O, hexose), unmatched
 #             atoms counted: ~1,000 targets (all without a same-formula or NP seed), ~40k pairs; the
 #             prep fingerprints the shifted world (a few million structures, parent ~3 GiB)     (~8 min)
-# Times are for WORKERS=12 processes (the pair coupling spends its 20 ms budget on ~90 % of pairs); each
+# Times are for WORKERS=12 processes (now 4, about 3x longer) (the pair coupling spends its 20 ms budget on ~90 % of pairs); each
 # process holds ~0.3 GiB, the temporal prep's parent ~3 GiB. Every step skips what exists (pair tables;
 # coupled parts of 20,000 pairs; quality chunks of 100), so a rerun resumes. Every step prints its peak RSS.
 set -euo pipefail
 M=/home/marvin/Documents/repositories/casmi; cd "$M"
 W=data/tmp/e2s_20261109/coupling
 PY="uv run --no-sync python"
-WORKERS=${WORKERS:-12}
+WORKERS=${WORKERS:-4}  # the host's worker limit; more needs the lead's OK
 pairs() { $PY -m casmi.e2s.coupling pairs --pairs "$W/$1.parquet" --out "$W/$1_coupled" --workers "$WORKERS"; }
 case $1 in
   quality)

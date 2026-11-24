@@ -4,16 +4,18 @@ domain dropout and the serving domain, and the split binding of a run started fr
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 
 import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from test_inverse import JOINT, SMILES, TOY, ToySpectra, plant_fragment_ions, slot_formulas
+from inverse_toys import SMILES, ToyMolecules, ToySpectra, fp_store
+from test_inverse import JOINT, TOY, plant_fragment_ions, slot_formulas
 
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, build_fp_store, collate_spectra
+from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.molgraph import GraphStore, encode
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
@@ -21,9 +23,7 @@ from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
 
 @pytest.fixture(scope="module")
 def store(tmp_path_factory) -> FingerprintStore:
-    out = tmp_path_factory.mktemp("fp")
-    build_fp_store(SMILES, out, workers=2, chunk=2)
-    return FingerprintStore.load(out)
+    return fp_store(tmp_path_factory.mktemp("fp"))
 
 
 @pytest.fixture(scope="module")
@@ -99,39 +99,6 @@ def test_list_loss_matches_brute_force():
     assert torch.allclose(stats[6], torch.tensor(3.0))
 
 
-class ToyMolecules:
-    """A MoleculeData stand-in: structures 0..n-1 (formula m // 4, so four per formula; hash m), each with five
-    generated, three hard and six mined same-formula rows and a formula decoy pool, hashes unique per row."""
-
-    def __init__(self, n: int = 12, store: FingerprintStore | None = None):
-        self.n, self.store = n, store
-        self.formulas = [np.repeat(np.arange(n) // 4, 1)[:, None].astype(np.int16)] + [None] * 5
-        self.hashes = [np.arange(n), 1000 + np.arange(40 * n), np.zeros(0, np.int64), 2000 + np.arange(3 * n),
-                       3000 + np.arange(6 * n), 4000 + np.arange(5 * n)]
-        self.enabled_sources = frozenset(range(6))
-        self.ok = {k: np.ones(len(h), bool) for k, h in enumerate(self.hashes)}
-        self.ok[5][::5] = False  # every structure's first generated row is held out
-
-    @property
-    def formula(self):
-        return self.formulas[0]
-
-    def _per_source(self, table, src, rows):
-        return np.array([table[s][r] for s, r in zip(src.tolist(), rows.tolist(), strict=True)], np.int64)
-
-    def owned_rows(self, source, m, train=True, same_formula=False):
-        per = {3: 3, 4: 6, 5: 5}[source]
-        rows = np.arange(per * m, per * m + per)
-        return rows[self.ok[source][rows]] if train else rows
-
-    def hard_rows(self, m, train=True):
-        return self.owned_rows(3, m, train)
-
-    def decoy_rows(self, m, train=True):
-        f = m // 4
-        return np.arange(40 * 4 * f, 40 * 4 * f + 40)
-
-
 def test_list_batches_hold_group_structures_then_distinct_rivals():
     from casmi.inverse.lists import GENERATED, OWNER, ListBatches, Rivals
     from casmi.inverse.train import InverseTrainConfig
@@ -161,6 +128,15 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
             k = np.flatnonzero(p["slots"] == target_slot)[0]
             assert p["src"][k] == OWNER and mols.hashes[0][p["rows"][k]] == p["target"][i]
             assert groups[int(p["rows"][k])].tolist().count(p["spec"][i]) == 1  # its own structure's spectrum
+    # The input proof's key of a batch is its plan's: the same for the same seed, other for another seed or epoch.
+    again = ListBatches(groups, mols, None, cfg, seed=0, weights=np.full(12, 1 / 12))
+    again.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) == again.plan_key(0, again.plan(0))
+    other = ListBatches(groups, mols, None, cfg, seed=1, weights=np.full(12, 1 / 12))
+    other.rivals = ds.rivals
+    assert ds.plan_key(0, ds.plan(0)) != other.plan_key(0, other.plan(0))
+    ds.epoch = 1
+    assert ds.plan_key(0, ds.plan(0)) != again.plan_key(0, again.plan(0))
 
 
 def test_anchor_weights_balance_novelty_bins(tmp_path):
@@ -180,18 +156,8 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
 def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
     """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
     lands at that spectrum's candidate, as with one spectrum per unit."""
-    import pyarrow as pa
-
-    from casmi import receipt
-    from casmi.inverse.provenance import file_stat
-    from casmi.inverse.train import (
-        DECOY,
-        OWNER,
-        InverseTrainConfig,
-        IsomerEval,
-        StagedContrastiveInputs,
-        staged_batch_recipe,
-    )
+    from casmi.inverse.collate import HostCollator
+    from casmi.inverse.train import DECOY, OWNER, IsomerEval
 
     class Mols(ToyMolecules):
         def fp_lengths(self, src, rows):
@@ -226,33 +192,23 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, 
 
     results = {}
     for name, shape in shapes.items():
-        ev = IsomerEval(np.arange(30), mol_id, mols, spectra, shape, per_mol=3, workers=0)
+        ev = IsomerEval(np.arange(30), mol_id, mols, HostCollator(shape, spectra, mols), per_mol=3)
         if name == "shared":
-            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, spectra, shapes["own"], 3, 0).units)
+            own = HostCollator(shapes["own"], spectra, mols)
+            assert len(ev.units) < len(IsomerEval(np.arange(30), mol_id, mols, own, 3).units)
         bi, _ = ev.scores(forward, 1.0, "cpu")
         hashes = mols._per_source(mols.hashes, ev.cand_src, ev.cand_row)
         prec = spectra.precursor_mz[ev.specs[ev.cand_spec]].astype(np.float32)
         expect = np.cos(prec) * np.cos(hashes * 0.37) + np.sin(prec) * np.sin(hashes * 0.37)
         assert np.allclose(bi.numpy(), expect, atol=1e-4)
         assert (ev.cand_src[ev.first] == OWNER).all() and (ev.cand_src == DECOY).sum() == 30 * 40
-        stage = tmp_path / name
-        stage.mkdir()
-        files = {}
-        for i in range(len(ev)):
-            path = stage / f"{i:08d}.lz4"
-            path.write_bytes(pa.compress(ev[i]["buf"].numpy(), codec="lz4", asbytes=True))
-            files[path.name] = {"stat": file_stat(path)}
-        cfg = InverseTrainConfig()
-        binding = ev.staged_binding({"split": "val"})
-        receipt.write(stage / "manifest.json", {
-            "format": 1, "codec": "lz4", "shape": shape.record(), "binding": binding,
-            "recipe": staged_batch_recipe(cfg), "batch_bytes": shape.layout()[1],
-            "steps_per_epoch": len(ev), "start_step": 0, "stop_step": len(ev), "outputs": files,
-        })
-        ev.staged = StagedContrastiveInputs(stage, cfg, shape, binding, len(ev))
-        staged_bi, _ = ev.scores(forward, 1.0, "cpu")
-        torch.testing.assert_close(staged_bi, bi, rtol=0.0, atol=0.0)
         results[name] = bi
+        # the per-spectrum reciprocal ranks a paired read between runs takes: their mean is the logged MRR
+        metrics = ev(forward, 1.0, "cpu")
+        ev.save_ranks(tmp_path / f"{name}.npz")
+        per = np.load(tmp_path / f"{name}.npz")
+        assert (per["spectrum"] == ev.specs).all() and len(per["val_isomer_rr"]) == len(ev.specs)
+        assert np.isclose(per["val_isomer_rr"].mean(), metrics["val_isomer_mrr"])
     assert torch.allclose(results["own"], results["shared"])
 
 
@@ -301,12 +257,49 @@ def test_run_from_a_whole_model_records_its_weaker_exclusions(tmp_path):
         initialised_binding(tmp_path / "x.pt", masks, run | {"held_out": "other"}, "data/splits", "")
 
 
+def test_run_under_a_containing_manifest_records_the_initialisers_exclusions(tmp_path):
+    from casmi.holdout import initialised_binding
+    from casmi.receipt import file_digest
+
+    def record(path, value):
+        np.save(path, value) if isinstance(value, np.ndarray) else path.write_bytes(value)
+        return {"path": str(path), "sha256": file_digest(path)["sha256"]}
+
+    split = record(tmp_path / "queries.parquet", b"q")
+    table = record(tmp_path / "hard.parquet", b"t")
+
+    def manifest(name, train, selection, extra=None):
+        masks = {"corrected_exclusion_mask": record(tmp_path / f"{name}-train.npy", np.array(train)),
+                 "selection_exclusion_mask": record(tmp_path / f"{name}-selection.npy", np.array(selection))}
+        sources = {"hard": {"rows": 4, "table": table} | masks} | (extra or {})
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({"corrected_splits": {"queries.parquet": split}, "sources": sources}))
+        return path, file_digest(path)["sha256"]
+
+    initial, seen = manifest("initial", [True, False, False, False], [True, True, False, False])
+    generated = {"rows": 2, "table": table, "corrected_exclusion_mask": {"path": "unread", "sha256": ""}}
+    wider, wider_digest = manifest("wider", [True, True, False, False], [True, True, True, False], generated)
+    narrower, narrower_digest = manifest("narrower", [False, True, False, False], [True, True, False, False])
+    identity = {"splits": {"a": "1"}, "held_out": "h", "queries": "q", "selected_on": None}
+    state = {"split_binding": identity | {"negatives": seen},
+             "config": {"splits": "data/splits", "negative_exclusions": str(initial)}}
+
+    run = identity | {"negatives": wider_digest}  # a source only the run masks is its own, never the initialiser's
+    assert initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)["negatives"] == seen
+    with pytest.raises(ValueError, match="hard/corrected_exclusion_mask: 1 rows"):
+        initialised_binding(tmp_path / "x.pt", state, identity | {"negatives": narrower_digest}, "data/splits",
+                            None, narrower)
+    initial.write_text(initial.read_text() + " ")  # no longer the manifest the initialiser trained under
+    with pytest.raises(ValueError, match="cannot be checked"):
+        initialised_binding(tmp_path / "x.pt", state, run, "data/splits", None, wider)
+
+
 def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
     from casmi.inverse.train import OBJECTIVE_DEFAULTS, InverseTrainConfig, canonical_objective_config
 
     cfg = InverseTrainConfig(mined=8, mined_retrieval=False)
     recorded = {k: v for k, v in asdict(cfg).items() if k not in OBJECTIVE_DEFAULTS or k in ("mined", "mined_retrieval")}
-    assert canonical_objective_config(recorded) == asdict(cfg)
+    assert canonical_objective_config(recorded) == canonical_objective_config(asdict(cfg))
     shape = InverseShape(spectra=2, rows=1, row_len=8, peaks=1, mols=5, entries=8, ce_values=1)
     assert "pairs" not in shape.record() and "cross_only" not in shape.record()
     assert InverseShape(**shape.record()) == shape
@@ -337,7 +330,6 @@ def test_rival_rounds_belong_to_their_attempt(tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="mining runs the compiled bf16 model on CUDA")
 def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
     """`mine_rivals` (compiled, bf16, loader workers): each structure's rivals are trainable molecules of its mining
     pool, one per metric key and never its own, at most `refresh_keep`, in decreasing retrieval score."""

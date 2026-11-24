@@ -15,7 +15,7 @@ The cuts are `casmi.generate.cuts`'.
         --vocabulary data/tmp/mmp_20261109/vocabulary.parquet --out OUT.parquet
 
 SEEDS is (qid, rank, seed_ik14, seed_smiles), FORMULAS (qid, formula). OUT has one row per (qid, ik14), the
-table `casmi.e2s.score --table` reads: qid, ik14, smiles, formula, source, and the provenance of the product's
+candidate table: qid, ik14, smiles, formula, source, and the provenance of the product's
 best-placed route (seed, seed_rank, sub: the substituent put on, cores: its vocabulary count, n_routes), in the
 order a product budget cuts them (`ORDER`).
 """

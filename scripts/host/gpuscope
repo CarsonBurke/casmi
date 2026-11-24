@@ -1,0 +1,295 @@
+#!/usr/bin/env -S python3 -I
+"""Admit a GPU (mlq) job by its declared host memory and VRAM, then run it in its own capped scope in `mlq-jobs.slice`.
+
+    scripts/host/gpuscope --mem 6G --vram 8 [--time-limit 15m] -- python -m casmi.omni.train ...
+
+Why admission here: mlq admits by job count only (`--max-parallel-runs`). An omni trainer can hold 8-12 GB of host
+anon, so nearly every job declared 2, and two ~3 GB jobs ran while ten waited and the card idled for about 40% of
+queued time (gpulog, 2026-11-21). So each job declares its peak host memory (`--mem`) and VRAM (`--vram`), and waits
+in a ledger shared by every gpuscope (CASMI_GPU_LEDGER, default $XDG_RUNTIME_DIR/casmi-gpujob; `casmi_admission`)
+until both fit: oldest waiter first, with a younger job that fits starting beside an oldest one
+that doesn't (backfill) until the oldest has waited 20 minutes (`casmi_admission.STARVE_S`). The job count stays
+mlq's, as a backstop.
+
+The rule, per resource (host: GiB that reclaim can't take back, i.e. anon + shmem + kernel, memory.current less
+reclaimable page cache; VRAM: GiB as nvidia-smi counts it, CUDA context and allocator reserve included):
+
+    held = sum over admitted jobs of max(declared, measured) + (measured total - sum of admitted jobs' measured)
+    a job fits when held + declared <= budget, for host and VRAM both
+
+The second term is what the ledger cannot see: GPU jobs from snapshots older than this ledger, and for VRAM any other
+process on the card (the desktop, an agent's GPU test). Host totals are `mlq-jobs.slice`'s; VRAM totals the card's.
+A job that cannot fit even beside what never leaves (the display's and the desktop's VRAM, about 2.2 GiB) runs
+alone: once no job is admitted and the unseen use is down to that, and its declaration then keeps every other job
+out. A resource a job declares none of (`--vram 0`) never holds it back. Budgets:
+CASMI_GPU_MEM_BUDGET (GiB, default 18: the slice's MemoryHigh, above which the kernel throttles every GPU job) and
+CASMI_GPU_VRAM_BUDGET (GiB, default 30 of the 5090's 31.8; the display and desktop hold about 2.2 GiB of it, counted
+as unseen, so jobs get about 28. The 1.8 GiB never granted absorbs a job outgrowing its declaration between two
+checks, since running past the card's memory fails whichever job allocates next, not the one that overreached).
+
+Declare from measurements: `scripts/chain_sf/rss.py` (which snap_submit wraps around every job) prints the scope's
+peak anon and peak VRAM against the declaration. `--mem` is also the scope's MemoryMax; MemoryHigh sits a slack below it
+(`memory_high`: 5%, at least 128 MiB), so a job declared at about 1.25x its anon peak keeps about 19% of headroom
+before the kernel throttles it. An under-declaration takes room
+other jobs were promised; an over-declaration idles the card.
+
+The wait counts against the mlq attempt's `--time-limit` (measured from spawn). So while it waits, gpuscope keeps
+the live attempt's limit at the job's own limit plus the wait (`mlq set-time-limit`, refreshed every 30 s with 2 min
+of slack), and on admission sets it to exactly the job's limit plus the wait. The job's limit is `--time-limit`
+(snap_submit passes its LIMIT) or else the attempt's limit as mlq shows it before gpuscope first raises it.
+
+The scope: `~/.config/systemd/user/run-.scope.d/10-agents.conf` sets `Slice=agents.slice` on every transient scope
+named `run-*`, which a bare `systemd-run --scope` creates, and a unit drop-in overrides `--slice`. So this names the
+scope `casmi-gpu-<mlq job>-<attempt>`. It gets MemoryMax=--mem, MemoryHigh a slack below it (page cache from
+mmapped stores is reclaimed before a kill, without throttling a job running at its measured peak) and no swap. It needs the user bus, which mlq does not pass by default, so
+XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS default to the user's. Stdlib only. It execs systemd-run, which execs
+the command, so the pid that holds the ledger entry is the command's (its exit releases the entry), and signals and
+the exit code are the command's.
+"""
+import argparse
+import functools
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
+import casmi_admission as admission  # noqa: E402
+
+SLICE = "mlq-jobs.slice"
+SLICE_DIR = admission.USER_CGROUP / "mlq.slice" / SLICE
+JOB_CGROUPS = tuple(f"/{admission.USER_CGROUP.relative_to('/sys/fs/cgroup') / s}/"
+                    for s in ("mlq.slice", "agents.slice"))  # where jobs run; the desktop's VRAM is elsewhere
+IDLE_GIB = 0.25  # unseen use at or below this, beyond what never leaves, counts as no other job
+SCALE_MIB = {"K": 2**-10, "M": 1, "G": 2**10, "T": 2**20}
+POLL_S = 5.0
+REPORT_EVERY_S = 300.0
+EXTEND_EVERY_S, EXTEND_SLACK_S = 30.0, 120.0
+DURATION_S = {unit: scale for names, scale in (("ms msec millis", 1e-3), ("s sec secs second seconds", 1),
+                                               ("m min mins minute minutes", 60), ("h hr hrs hour hours", 3600),
+                                               ("d day days", 86400)) for unit in names.split()}
+
+
+def mib(size: str) -> float:
+    """A systemd memory size (24G, 6000M, or bytes) in MiB."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([KMGT]?)", size)  # upper case only, as systemd parses it
+    if not m:
+        raise argparse.ArgumentTypeError(f"memory as 16G, 6000M or bytes, not {size!r}")
+    return float(m[1]) * SCALE_MIB[m[2]] if m[2] else float(m[1]) / 2**20
+
+
+def vram_gib(size: str) -> float:
+    """A VRAM declaration in GiB: 8, 8G, 7.5 or 6000M."""
+    return mib(size.upper() if size[-1:].isalpha() else size + "G") / 1024
+
+
+def seconds(limit: str) -> float:
+    """An mlq duration (15m, 1h30m, 1h 30min, 90s) in seconds."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+)", limit)
+    if (not parts or re.sub(r"\s", "", limit) != "".join(n + u for n, u in parts)
+            or any(u not in DURATION_S for _, u in parts)):
+        raise argparse.ArgumentTypeError(f"a duration as 15m, 1h30m or 90s, not {limit!r}")
+    return sum(float(n) * DURATION_S[u] for n, u in parts)
+
+
+def memory_high(memory_max: str) -> str:
+    """Where the kernel starts reclaiming (and, past it, throttling) the scope, in MiB: `memory_max` less 5%, at
+    least 128 MiB. A fraction like 80% throttled a job at its measured anon peak under the 1.25x declaration rule
+    (2026-11-22, 22885: 800k memory.high events, 6 min in D state), since 1.25 x 0.8 = 1.0; the cap's purpose is
+    only to drop page cache before a kill."""
+    total = mib(memory_max)
+    return f"{int(total - max(128, 0.05 * total))}M"
+
+
+USAGE = "gpuscope --mem SIZE --vram GIB [--time-limit T] -- COMMAND..."
+SCOPE_PREFIX = "casmi-gpu-"  # tests/conftest.py's: a process in such a scope was admitted to the card
+
+
+def unit() -> str:
+    """A scope name unique per mlq attempt (per process outside mlq), outside the `run-*` drop-in's reach."""
+    job, attempt = os.environ.get("MLQ_JOB_ID"), os.environ.get("MLQ_ATTEMPT", "1")
+    return f"{SCOPE_PREFIX}{job}-{attempt}" if job else f"{SCOPE_PREFIX}p{os.getpid()}-{time.time_ns()}"
+
+
+def argv(name: str, memory_max: str, cmd: list[str]) -> list[str]:
+    return ["systemd-run", "--user", "--scope", "--quiet", f"--slice={SLICE}", f"--unit={name}",
+            "-p", f"MemoryMax={memory_max}", "-p", f"MemoryHigh={memory_high(memory_max)}", "-p", "MemorySwapMax=0",
+            *cmd]
+
+
+def held(running: list[dict], key: str, measured: dict[str, float], total: float) -> tuple[float, float]:
+    """(the admitted jobs' share, each at the larger of its declaration and its measured use; the rest of the
+    measured `total`, which the ledger cannot see)."""
+    used = [measured.get(j["unit"], 0.0) for j in running]
+    return sum(max(j[key], u) for j, u in zip(running, used)), max(0.0, total - sum(used))
+
+
+def decide(job: dict, running: list[dict], readings: dict, budgets: dict) -> tuple[bool, dict]:
+    """Whether `job` fits beside the admitted `running` jobs (the FIFO head check is the ledger's). `readings` maps
+    "mem" and "vram" to (measured total, measured use by unit, the part of the total no job holds, which never
+    leaves), or None if unmeasured (then the declarations alone count). A resource the job declares none of never
+    holds it back. With no job admitted, a job that does not fit beside what the ledger cannot see starts once that
+    is down to what never leaves: it runs alone, and its declaration keeps every other job out. Returns the verdict
+    and, per resource, (ledger share, unseen share, never-leaving part of it, budget)."""
+    normal, alone, shares = True, not running, {}
+    for k, budget in budgets.items():
+        total, measured, fixed = readings[k] or (0.0, {}, 0.0)
+        mine, other = held(running, k, measured, total)
+        shares[k] = (mine, other, fixed, budget)
+        fits = job[k] <= 0 or mine + other + job[k] <= budget
+        normal &= fits
+        alone &= fits or other - fixed <= IDLE_GIB
+    return normal or alone, shares
+
+
+def measure(running: list[dict]) -> dict:
+    """The slice's and the card's current readings for `decide`. Everything in the slice is a job's. On the card,
+    what no process holds (the display) and the processes outside the slices jobs run in (the desktop's) never
+    leave."""
+    host = admission.resident_gib(SLICE_DIR)
+    scopes = {j["unit"]: admission.resident_gib(SLICE_DIR / f"{j['unit']}.scope") for j in running}
+    readings = {"mem": None if host is None else (host, {u: g for u, g in scopes.items() if g is not None}, 0.0)}
+    card = admission.gpu_memory()
+    if card is None:
+        readings["vram"] = None
+    else:
+        used, _total, by = card
+        scoped = {f"{j['unit']}.scope": j["unit"] for j in running}
+        desktop = sum(gib for cg, gib in by.items() if not cg.startswith(JOB_CGROUPS))
+        readings["vram"] = (used, {scoped[Path(cg).name]: gib for cg, gib in by.items() if Path(cg).name in scoped},
+                            max(0.0, used - sum(by.values())) + desktop)
+    return readings
+
+
+class Deadline:
+    """Keeps the admission wait off the mlq attempt's time limit (see the module doc)."""
+
+    def __init__(self, limit_s: float | None) -> None:
+        self.job, self.given = os.environ.get("MLQ_JOB_ID"), limit_s
+        self.last, self.warned = -math.inf, False
+
+    @functools.cached_property
+    def base(self) -> float | None:
+        """The job's own limit in seconds: `--time-limit`, else the attempt's as mlq shows it (on a retry that
+        includes the previous attempt's wait); None outside mlq or without a limit."""
+        if not self.job or self.given is not None:
+            return self.given if self.job else None
+        try:
+            out = subprocess.run(["mlq", "show", self.job, "--json"], capture_output=True, text=True, timeout=30)
+            ms = json.loads(out.stdout).get("timeLimitMs")
+            return None if ms is None else ms / 1000
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            self._warn("could not read the attempt's time limit from mlq")
+            return None
+
+    def _warn(self, why: str) -> None:
+        if not self.warned:
+            print(f"gpuscope: WARNING: {why}; the admission wait counts against the mlq time limit",
+                  file=sys.stderr, flush=True)
+            self.warned = True
+
+    def cover(self, waited: float, slack: float) -> int | None:
+        """Set the attempt's limit to its own plus `waited` plus `slack`; returns the new limit in seconds."""
+        if self.base is None:
+            return None
+        want = math.ceil(self.base + waited + slack)
+        try:
+            out = subprocess.run(["mlq", "set-time-limit", self.job, f"{want}s"], capture_output=True, text=True,
+                                 timeout=30)
+            failed = out.returncode != 0 and (out.stderr.strip()[:200] or f"exit {out.returncode}")
+        except (OSError, subprocess.SubprocessError) as e:
+            failed = str(e)
+        if failed:
+            self._warn(f"mlq set-time-limit failed ({failed})")
+            return None
+        self.last = waited
+        return want
+
+    def waiting(self, waited: float) -> None:
+        if waited - self.last >= EXTEND_EVERY_S:
+            self.cover(waited, EXTEND_SLACK_S)
+
+
+def describe(shares: dict) -> str:
+    (m, mo, _, mb), (v, vo, vf, vb) = shares["mem"], shares["vram"]
+    return (f"admitted GPU jobs hold {m:.1f} GiB host and {v:.1f} GiB VRAM (declared or measured, whichever is more), "
+            f"use outside the ledger {mo:.1f} and {vo:.1f} ({vf:.1f} of it the display's and desktop's), "
+            f"of {mb:g} and {vb:g}")
+
+
+def main() -> None:
+    if "--" not in sys.argv:
+        raise SystemExit(__doc__)
+    split = sys.argv.index("--")
+    # The docstring is the description, not the usage: argparse %-formats a usage, and the docstring holds a "%".
+    parser = argparse.ArgumentParser(prog="gpuscope", usage=USAGE, description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mem", required=True, type=lambda s: (mib(s), s)[1],
+                        help="peak host memory plus margin, e.g. 6G: the admission declaration and the MemoryMax")
+    parser.add_argument("--vram", required=True, type=vram_gib, help="peak VRAM in GiB as nvidia-smi counts it")
+    parser.add_argument("--time-limit", type=seconds, default=None,
+                        help="the job's own mlq limit (15m); the attempt's limit is raised by the wait")
+    args = parser.parse_args(sys.argv[1:split])
+    cmd = sys.argv[split + 1:]
+    if not cmd:
+        raise SystemExit("gpuscope: no command after --")
+    if os.environ.get("MLQ_ADMISSION") == "controlled":
+        # mlq admitted this job on its measured (or declared) VRAM and memory, in a capped scope of its own: a
+        # second ledger would only hold the lease while it waits. Run the command as it is, on the host's worker
+        # limit of CPUs unless the lead approved more (`admission.clamp_cpus`).
+        if (why := admission.undeclared(mib(args.mem), admission.own_cap())) is not None:
+            raise SystemExit(f"gpuscope: {why}")
+        if (granted := admission.clamp_cpus(os.environ)) is not None:
+            print(f"gpuscope: granted {granted}; the job runs on {admission.MAX_WORKERS}, the host's worker limit "
+                  f"(snap_submit --lead-approved REASON lifts it)", file=sys.stderr, flush=True)
+        os.execvp(cmd[0], cmd)
+    uid = os.getuid()
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    name = unit()
+    job = {"pid": os.getpid(), "mem": mib(args.mem) / 1024, "vram": args.vram, "name": name, "unit": name,
+           "cwd": os.getcwd(), "since": time.time()}
+    budgets = {"mem": float(os.environ.get("CASMI_GPU_MEM_BUDGET", 18)),
+               "vram": float(os.environ.get("CASMI_GPU_VRAM_BUDGET", 30))}
+    deadline = Deadline(args.time_limit)
+    said = [-math.inf]
+
+    def assess(s: dict, ticket: str):
+        running = list(s["running"].values())
+        readings = measure(running)
+        fits, shares = decide(job, running, readings, budgets)
+        unmeasured = [k for k in ("mem", "vram") if readings[k] is None]
+        older = sum(t < ticket for t in s["waiting"])
+        return (lambda j: "main" if decide(j, running, readings, budgets)[0] else None), (
+            (f"{'fits, but ' if fits else ''}behind {older} older GPU job{'s' * (older > 1)}; " if older else "")
+            + describe(shares)
+            + (f"; {' and '.join(unmeasured)} unmeasured, declarations only" if unmeasured else ""))
+
+    def waiting(detail: str, waited: float) -> None:
+        if waited - said[0] >= REPORT_EVERY_S:
+            print(f"gpuscope: {name} ({job['mem']:g} GiB host, {job['vram']:g} GiB VRAM) "
+                  f"{'waits' if said[0] < 0 else f'still waits after {waited / 60:.0f} min'} ({detail})",
+                  file=sys.stderr, flush=True)
+            said[0] = waited
+        deadline.waiting(waited)
+
+    t0 = time.monotonic()
+    book = admission.Ledger(Path(os.environ.get("CASMI_GPU_LEDGER", admission.runtime_dir() / "casmi-gpujob")))
+    admission.admit(book, job, assess, waiting, poll=POLL_S)
+    waited = time.monotonic() - t0
+    if said[0] > -math.inf or os.environ.get("MLQ_ATTEMPT", "1") != "1":  # a retry inherits the last wait's limit
+        limit = deadline.cover(waited, 0.0)
+        if said[0] > -math.inf:
+            print(f"gpuscope: {name} admitted after {waited:.0f} s"
+                  + ("" if limit is None else f"; mlq attempt limit now {limit} s, its own plus the wait"),
+                  file=sys.stderr, flush=True)
+    full = argv(name, args.mem, cmd)
+    os.execvp(full[0], full)
+
+
+if __name__ == "__main__":
+    main()

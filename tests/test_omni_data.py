@@ -5,9 +5,11 @@ them), the control's plan and buffers as rung 1's, and the per-query slot layout
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import polars as pl
 import pytest
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
@@ -19,7 +21,16 @@ from casmi.e2s.ktrain import CostTables, Groups, KCollator, KConfig
 from casmi.forward.data import BatchOverflow
 from casmi.omni import data as odata
 from casmi.omni.contracts import DROP_BITS, OmniShape
-from casmi.omni.data import NEAREST, TRUTH, Lists, OmniCollator, UnitConfig, unit_epoch, unit_instances
+from casmi.omni.data import (
+    NEAREST,
+    TEST_SPECTRA_COUNTS,
+    TRUTH,
+    Lists,
+    OmniCollator,
+    UnitConfig,
+    unit_epoch,
+    unit_instances,
+)
 
 a = lambda *x: np.array(x, np.int64)  # noqa: E731
 
@@ -70,9 +81,32 @@ def test_truth_deletion_removes_exactly_the_deleted_members_near_rows(share, nea
 def test_mined_near_column_is_what_deletion_reads():
     """With a mined table's lists, a deleted member loses every row marked near it, whatever delete_near."""
     g, lists, ct = hand()
-    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), weighted=True)
+    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), marked=True)
     us, counts = one_unit(g, mined, ct, delete_share=1.0, delete_near=1)
     assert us.col.tolist() == [0, 1, 2, 6, 9] and counts["near_rows_deleted"] == 3
+
+
+def test_mined_table_of_zero_weights_reads_as_kgroups_lists(tmp_path):
+    """A table of kgroups' own non-truth rows at log-weight 0, each list's first NEAREST row of an owner marked near
+    it: the same units as kgroups' lists at delete_near 1, unweighted (the shape kgroups' lists have)."""
+    g, lists, ct = hand()
+    vocab = np.array([f"K{i}" for i in range(9)])
+    rest = [(i, e) for i, e in enumerate(HAND) if e[1] != TRUTH]
+    firsts = {}
+    for i, e in rest:
+        if e[1] == NEAREST:
+            firsts.setdefault(e[2], i)
+    pl.DataFrame({"group": [int(np.searchsorted(g.g_off, i, side="right") - 1) for i, _ in rest],
+                  "row": [e[0] for _, e in rest], "logw": 0.0, "kind": [e[1] for _, e in rest],
+                  "key": [vocab[e[3]] if e[3] >= 0 else "" for _, e in rest],
+                  "near": [e[2] if firsts.get(e[2]) == i else -1 for i, e in rest]}).write_parquet(tmp_path / "m.parquet")
+    mined = Lists.mined(g, lists.key, tmp_path / "m.parquet", vocab)
+    assert mined.marked and not mined.weighted
+    assert (mined.row == lists.row).all() and (mined.key == lists.key).all() and (mined.kind == lists.kind).all()
+    for share in (0.0, 1.0):
+        a_, _ = one_unit(g, lists, ct, delete_share=share, delete_near=1)
+        b_, _ = one_unit(g, mined, ct, delete_share=share, delete_near=1)
+        assert a_.col.tolist() == b_.col.tolist()
 
 
 def test_r_only_units_and_budget():
@@ -127,15 +161,20 @@ def toy_cfg(**kw) -> KConfig:
                       "cands": 8, "members": 3} | kw)
 
 
+def group_cfg(**kw) -> KConfig:
+    """`toy_cfg` with group units: one stream, so no phase B and the base read as the reference."""
+    return toy_cfg(**{"arm": "full", "units": "group", "matching": "donor", "phase_b": 0.0, "reference": "base"} | kw)
+
+
 def test_unit_stream_epochs_and_packing(kg):
     """Group units over the toy: groups 0 (members 100-102) and 2 (105, 106) each epoch, group 1 (S2) never; units
     whole in batches under the shape's limits; the stream a function of the seed."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
-    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    cfg = group_cfg()
     plan = odata.build_plan(cfg, g, ct, lists)
     us = plan.rank
-    assert plan.units == "group" and len(us.ends) == cfg.boundary
+    assert plan.units == "group" and len(us.ends) == len(plan.nll.ends) == cfg.steps
     ep = plan.info["units"]["epochs"]
     assert sorted(us.group[:2].tolist()) == [0, 2] and set(us.group.tolist()) == {0, 2}
     assert len(us) <= 2 * ep and plan.info["units"]["members_k"] == 3
@@ -148,43 +187,40 @@ def test_unit_stream_epochs_and_packing(kg):
         sh = plan.comb_shapes[plan.comb_bucket[b]]
         part = us.batch(b)
         assert len(part) <= sh.units and (part.k <= sh.members).all() and (part.n <= sh.cands).all()
-    again = odata.build_plan(cfg, g, ct, lists).rank
-    assert again.digest() == us.digest() and plan.info["nll"]["digest"] == ktrain.build_plan(
-        dataclasses.replace(cfg, arm="mle"), g, ct).info["nll"]["digest"]
+    again = odata.build_plan(cfg, g, ct, lists)
+    assert again.rank.digest() == us.digest() and again.nll.digest() == plan.nll.digest()
     other = odata.build_plan(dataclasses.replace(cfg, seed=1), g, ct, lists).rank
     assert other.digest() != us.digest()
 
 
 def test_unit_epochs_size_the_run_and_pack_no_more_than_they_need(kg):
     """`unit_epochs` packs that many epochs of units (the last cut at its share of its batches) and the run is their
-    batches plus phase B's share; the step counts' twins follow (`OConfig.sized`); the NLL stream is rung 1's at the
-    sized steps."""
+    batches; the step counts' twins follow (`OConfig.sized`)."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
-    cfg = toy_cfg(arm="full", units="group", matching="donor", phase_b=0.25, rank_pairs=15_000)  # two steps a unit epoch
+    cfg = group_cfg(rank_pairs=15_000)  # two steps a unit epoch
     one = odata.build_plan(dataclasses.replace(cfg, unit_epochs=1.0), g, ct, lists)
     E = one.info["units"]["epoch_steps"]
-    assert one.info["units"]["epochs"] == 1 and len(one.rank.ends) == E > 1
-    steps = len(one.nll.ends)
-    assert round(steps * 0.75) == E and round((steps - 1) * 0.75) < E  # the fewest steps whose phase A is E
-    assert one.nll.digest() == ktrain.build_plan(dataclasses.replace(cfg, arm="mle", steps=steps), g, ct).nll.digest()
+    assert one.info["units"]["epochs"] == 1 and len(one.rank.ends) == len(one.nll.ends) == E > 1
+    two = odata.build_plan(dataclasses.replace(cfg, unit_epochs=2.0), g, ct, lists)
+    E1 = len(two.rank.ends) - E  # epoch 1's own batches (its solos and spectra drawn anew)
     half = odata.build_plan(dataclasses.replace(cfg, unit_epochs=1.5), g, ct, lists)
-    assert half.info["units"]["epochs"] == 2 and len(half.rank.ends) == E + max(1, round(0.5 * E))
+    assert half.info["units"]["epochs"] == 2 and len(half.rank.ends) == E + max(1, round(0.5 * E1))
     assert half.rank.slice(0, int(one.rank.ends[-1])).digest() == dataclasses.replace(one.rank, ends=a()).digest()
     sized = dataclasses.replace(cfg, unit_epochs=1.0, read_epochs=0.25, cull_epochs=0.5).sized(one)
-    assert sized.steps == steps and sized.read_every == -(-E // 4) and sized.cull_after == round(E / 2)
-    assert sized.read_steps()[-1] == steps and steps - sized.read_steps()[-2] >= 1
+    assert sized.steps == E and sized.read_every == -(-E // 4) and sized.cull_after == round(E / 2)
+    assert sized.read_steps()[-1] == E and E - sized.read_steps()[-2] >= 1
     assert cfg.sized(one) is cfg  # nothing in unit epochs: as given
 
 
 def test_one_stream_passes_every_member_once_an_epoch(kg):
-    """`nll="units"`: an epoch is its units and every other training member as a solo item (database form), each
+    """Group units: an epoch is its units and every other training member as a solo item (database form), each
     once, interleaved into the same steps under one budget; the NLL's normaliser is the solo instances plus the
-    truth spectra a step. `nll="none"`: the units alone, no NLL items."""
+    truth spectra a step. Without the likelihood: the same units alone, no NLL items."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
-    cfg = toy_cfg(arm="full", units="group", matching="donor", phase_b=0.0, rank_pairs=15_000, unit_epochs=1.0)
-    plan = odata.build_plan(dataclasses.replace(cfg, nll="units"), g, ct, lists)
+    cfg = group_cfg(rank_pairs=15_000, unit_epochs=1.0)
+    plan = odata.build_plan(cfg, g, ct, lists)
     us, solo = plan.rank, plan.nll
     assert plan.nll_shape is None and len(solo.ends) == len(us.ends) == plan.info["units"]["epoch_steps"]
     alone = ~g.held & (np.diff(g.spec_off) > 0)
@@ -195,25 +231,52 @@ def test_one_stream_passes_every_member_once_an_epoch(kg):
     truths = np.add.reduceat(np.diff(us.spec_off), us.m_off[:-1])
     per = [solo.batch(b)[1][-1] + truths[(us.ends[b - 1] if b else 0) : us.ends[b]].sum() for b in range(len(us.ends))]
     assert plan.nll_per_batch == pytest.approx(np.mean(per))
-    none = odata.build_plan(dataclasses.replace(cfg, nll="none", diag_every=0, alphas=(1.0,)), g, ct, lists)
-    assert len(none.nll.item) == 0 and none.nll_per_batch == 0 and none.rank.digest() == odata.build_plan(
-        cfg, g, ct, lists).rank.digest()  # the units of the two-stream run, alone
+    none = odata.build_plan(dataclasses.replace(cfg, likelihood=False, diag_every=0, alphas=(1.0,)), g, ct, lists)
+    assert len(none.nll.item) == 0 and none.nll_per_batch == 0
+    assert dataclasses.replace(none.rank, ends=a()).digest() == dataclasses.replace(us, ends=a()).digest()
 
 
-def test_schedule_epoch_is_rung_1s_at_schedule_pairs(kg):
-    """The schedule's epoch at `schedule_pairs` is rung 1's own count for a run of that batch, whatever the run's
-    NLL share; at its own batch the stream's."""
+def test_schedule_epoch_is_rung_1s_at_nll_pairs(kg):
+    """One stream has no NLL epoch of its own: the schedule's (warmup, the averages' horizon) is rung 1's own count
+    for a run of `nll_pairs` (`nll_epoch_steps`), whatever the units."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
-    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    cfg = group_cfg()
     for pairs in (1_000, 8_000):  # two steps an NLL epoch, one
         assert odata.nll_epoch_steps(cfg, g, ct, pairs) == ktrain.build_plan(
-            dataclasses.replace(cfg, arm="mle", nll_pairs=pairs), g, ct).steps_per_epoch
-    small = odata.build_plan(dataclasses.replace(cfg, nll_pairs=1_000, schedule_pairs=8_000), g, ct, lists)
-    assert small.steps_per_epoch == odata.build_plan(cfg, g, ct, lists).steps_per_epoch
-    assert small.info["nll"]["steps_per_epoch_a"] > small.steps_per_epoch
-    one = odata.build_plan(dataclasses.replace(cfg, nll="units", phase_b=0.0), g, ct, lists)
-    assert one.steps_per_epoch == odata.nll_epoch_steps(cfg, g, ct, cfg.nll_pairs)
+            dataclasses.replace(cfg, arm="mle", nll_pairs=pairs, phase_b=0.25), g, ct).steps_per_epoch
+        plan = odata.build_plan(dataclasses.replace(cfg, nll_pairs=pairs), g, ct, lists)
+        assert plan.steps_per_epoch == plan.info["schedule"]["steps_per_epoch"] == odata.nll_epoch_steps(cfg, g, ct, pairs)
+
+
+@pytest.mark.parametrize("query", [False, True])
+def test_one_stream_steps_fit_their_shapes_slot_for_slot(kg, query):
+    """Every packed step of the one stream (units and solos mixed, under several budgets) collates within its
+    shape: with Q a step lays its spectra out per (query, spectrum) slot (`write_slots`), so a spectrum two queries
+    of a step share (the toy's members share theirs) takes two slots, and the packer counts slots, not spectra
+    (`ktrain.pack_items`' `query`)."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    assert len(np.unique(g.spec[: g.spec_off[-1]])) < g.spec_off[-1]  # the toy's members share spectra
+    for pairs in (15_000, 20_000, 40_000):
+        cfg = group_cfg(rank_pairs=pairs, unit_epochs=2.0, query=query, read_layout="query" if query else "instance",
+                        unit_spectra_counts=TEST_SPECTRA_COUNTS, members=3)
+        plan = odata.build_plan(cfg, g, ct, lists)
+        raw = np.diff(ps.off).astype(np.int32)  # Q's shapes carry raw peak counts: the toy's are its counts
+        coll = [OmniCollator(store, ps, sh, g, lists, raw_peaks=raw) for sh in plan.comb_shapes]
+        for s in range(len(plan.rank.ends)):
+            b = int(plan.comb_bucket[s])
+            nll, us = plan.nll.batch(s), plan.rank.batch(s)
+            if query:  # the slots a step lays out, against its shape's
+                n_mol, n_spec, n_off = odata.nll_instances(*nll)
+                _, r_spec, r_off, mem, _ = unit_instances(us, lists)
+                unit_of = np.repeat(np.arange(len(us)), np.diff(r_off))
+                q = np.r_[np.repeat(np.arange(len(nll[0])), np.diff(n_off)), len(nll[0]) + us.m_off[unit_of] + mem]
+                slots = np.unique((q << 32) | np.r_[n_spec, r_spec])
+                spec = slots & 0xFFFFFFFF
+                sh = plan.comb_shapes[b]
+                assert len(slots) <= sh.uspectra and np.diff(ps.off)[spec].sum() <= sh.upeaks, (pairs, s)
+            coll[b](nll, us, step=s)  # raises `BatchOverflow` past any capacity
 
 
 @pytest.mark.parametrize("units", ["group", "rank"])
@@ -229,7 +292,7 @@ def test_step_negatives_count_every_terms_rows_without_spectra(kg, units, monkey
     assert np.isin(lists.row, measured).all()
     monkeypatch.setattr(odata, "spectral_rows", lambda g: measured[::2])
     spectral = set(measured[::2].tolist())
-    cfg = toy_cfg(arm="full", units=units, **({"matching": "donor"} if units == "group" else {}))
+    cfg = group_cfg() if units == "group" else toy_cfg(arm="full")
     plan = odata.build_plan(cfg, g, ct, lists)
     want = []
     for s in range(cfg.boundary):
@@ -362,6 +425,110 @@ def test_omni_loss_reads_collated_units(kg):
         assert out["unit_nll"].item() == pytest.approx(want.item(), rel=1e-4), matching
 
 
+def test_omni_loss_is_the_same_in_a_padded_shape(kg):
+    """A group-unit plan lays its steps out in size-class shapes (`canonical`), larger than the fitted ones: padding
+    is inert, so the loss and its gradient on a batch are the same in a shape with every capacity grown (token rows,
+    chunks, units and queries included), to summation order."""
+    from casmi.e2s.kpack import SNAPPED
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    # Q's slots: a spectrum once per query that holds it, so room for every instance's own.
+    sh = dataclasses.replace(sh, queries=8, raw_peaks=True, uspectra=sh.spectra,
+                             upeaks=sh.spectra * int(np.diff(ps.off).max()))
+    grow = {d: getattr(sh, d) * 3 // 2 + 64 for d in SNAPPED}
+    rows, chunks = sh.rows + 3, sh.chunks + 5  # fragments and pair codes as `build_plan` sizes them from these
+    big = dataclasses.replace(sh, **grow, rows=rows, atoms=rows * sh.row_len, codes=rows * sh.row_len**2,
+                              chunks=chunks, frags=chunks * sh.chunk_len, units=sh.units + 2, queries=sh.queries + 64)
+    assert big.frags > sh.frags and big.codes > sh.codes
+    raw = np.diff(ps.off).astype(np.int32)
+    mc = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=int(ps.adduct_id.max()) + 1)
+    torch.manual_seed(0)
+    net = OmniModel(OmniConfig(mc, matching="donor", query=True, prior="head", prior_hidden=16))
+    outs, grads = [], []
+    for shape in (sh, big):
+        v = shape.views(OmniCollator(store, ps, shape, g, lists, raw_peaks=raw)(nll, us)["buf"])
+        out = OmniLoss(net, shape, 8)(v)
+        net.zero_grad()
+        (out["nll"] + out["unit_nll"] + out["ce"] + out["qce"] + out["prior_ce"]).backward()
+        outs.append(out)
+        grads.append({n: p.grad.clone() for n, p in net.named_parameters() if p.grad is not None})
+    for k in ("nll", "n_nll", "unit_nll", "n_unit_nll", "ce", "qce", "prior_ce", "units", "top1"):
+        torch.testing.assert_close(outs[1][k], outs[0][k], rtol=1e-5, atol=1e-6, msg=k)
+    assert grads[0].keys() == grads[1].keys() and len(grads[0]) > 10
+    for n, t in grads[0].items():
+        torch.testing.assert_close(grads[1][n], t, rtol=1e-4, atol=1e-6, msg=n)
+
+
+def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch):
+    """A group-unit plan's shapes: every fitted capacity a size class (`SIZE_BITS`), the counts multiples of 64, none
+    below the fitted plan's (bits past any count: each value its own class); atoms, fragments and pair codes what
+    the rows and chunks hold; the pair budget the run's. The steps are the fitted plan's, each collated in its
+    shape."""
+    from casmi.e2s.kpack import SIZE_BITS, SNAPPED, size_class
+
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = group_cfg(rank_pairs=15_000, unit_epochs=2.0, query=True, read_layout="query", members=3)
+    bits = {d: SIZE_BITS[d] for d in (*SNAPPED, "units", "queries", "rows", "chunks")}  # a plan's (no read's alone)
+    plan = odata.build_plan(cfg, g, ct, lists)
+    for d in SIZE_BITS:  # in place: `kpack.canonical` and `build_plan` read the one table
+        monkeypatch.setitem(SIZE_BITS, d, 63)
+    fitted = odata.build_plan(cfg, g, ct, lists)
+    assert plan.rank.digest() == fitted.rank.digest() and plan.nll.digest() == fitted.nll.digest()
+    assert fitted.comb_shapes != plan.comb_shapes
+    top = fitted.comb_shapes[-1]
+    for sh in plan.comb_shapes:
+        assert sh.pairs == top.pairs and sh.atoms == sh.rows * sh.row_len
+        assert sh.frags == sh.chunks * sh.chunk_len and sh.codes == sh.rows * sh.row_len**2
+        for d, b in bits.items():
+            x = getattr(sh, d)
+            assert size_class(x, b) == x and (d in ("rows", "chunks", "units") or x % 64 == 0), (d, x)
+            assert d in ("rows", "chunks") or x >= getattr(top, d), (d, x)
+    assert max(sh.chunks for sh in plan.comb_shapes) >= top.chunks and max(sh.rows for sh in plan.comb_shapes) >= top.rows
+    raw = np.diff(ps.off).astype(np.int32)
+    coll = [OmniCollator(store, ps, sh, g, lists, raw_peaks=raw) for sh in plan.comb_shapes]
+    for s in range(len(plan.rank.ends)):
+        coll[int(plan.comb_bucket[s])](plan.nll.batch(s), plan.rank.batch(s), step=s)  # raises past any capacity
+
+
+def test_a_pinned_plan_keeps_its_steps_in_the_pinned_shapes(kg, tmp_path):
+    """`--pin-shapes`: the group plan's steps are packed as without the pin (same digests), then each goes to the
+    smallest pinned shape holding its chunks and rows, and collates there; every other capacity grows to the pin's.
+    A pin any step overflows raises instead of truncating."""
+    import json
+
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    kw = dict(rank_pairs=15_000, unit_epochs=2.0, query=True, read_layout="query", members=3)
+    own = odata.build_plan(group_cfg(**kw), g, ct, lists)
+    # The union of a bigger sibling's shapes: one more molecule class, every bucket's rows and chunks grown.
+    grown = tuple(dataclasses.replace(sh, mols=sh.mols + 64, rows=sh.rows + 8, atoms=(sh.rows + 8) * sh.row_len,
+                                      codes=(sh.rows + 8) * sh.row_len**2, chunks=sh.chunks + 32,
+                                      frags=(sh.chunks + 32) * sh.chunk_len) for sh in own.comb_shapes)
+    path = tmp_path / "pin.json"
+    path.write_text(json.dumps({"comb_shapes": [dataclasses.asdict(sh) for sh in grown]}))
+    plan = odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+    assert plan.rank.digest() == own.rank.digest() and plan.nll.digest() == own.nll.digest()
+    assert plan.comb_shapes == grown and plan.info["comb"]["pinned"] == str(path)
+    # Each pinned bucket holds its own bucket's steps, so a step lands there or in a smaller one that also holds it.
+    assert (plan.comb_bucket <= own.comb_bucket).all()
+    raw = np.diff(ps.off).astype(np.int32)
+    coll = [OmniCollator(store, ps, sh, g, lists, raw_peaks=raw) for sh in plan.comb_shapes]
+    for s in range(len(plan.rank.ends)):
+        coll[int(plan.comb_bucket[s])](plan.nll.batch(s), plan.rank.batch(s), step=s)  # raises past any capacity
+    small = [dataclasses.asdict(dataclasses.replace(sh, mols=sh.mols - 64)) for sh in own.comb_shapes]
+    path.write_text(json.dumps(small))
+    with pytest.raises(ValueError, match="mols"):
+        odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+    top = own.comb_shapes[-1]  # every capacity but chunks the plan's largest: steps overflow on chunks alone
+    tight = [dataclasses.asdict(dataclasses.replace(top, chunks=1, frags=top.chunk_len))]
+    path.write_text(json.dumps(tight))
+    with pytest.raises(ValueError, match="steps need up to"):
+        odata.build_plan(group_cfg(**kw, pin_shapes=str(path)), g, ct, lists)
+
+
 def test_query_slots_keep_each_query_contiguous_and_point_at_its_spectra(kg):
     _, store, ps, g, _, _ = kg
     nll = (a(0, 1, 3), a(0, 2, 4, 6), a(0, 1, 3, 4, 3, 5))  # rows 0, 1, 3; row 3 shares spectrum 3 with row 1
@@ -395,6 +562,32 @@ def test_omni_universe_holds_every_unit_instance(kg):
     assert len(keys) == len(np.unique(keys)) and not np.isin(
         ktrain.keys_of(np.repeat(g.row[g.held], 1), g.spec[g.spec_off[np.flatnonzero(g.held)]]), keys).all()
 
+
+def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
+    """A plan-scoped count (`train.OConfig.count_scope`): the epoch's own instances, which the universe holds, and
+    the same whatever edges the cost tables carry (units read fragments, not edges)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    us, _ = unit_epoch(g, lists, CostTables(store, ps, None), ucfg, 0)
+    keys = odata.unit_keys(us, lists)
+    i_mol, i_spec, *_ = unit_instances(us, lists)
+    assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    universe = odata.omni_universe(g, lists, "all")
+    assert np.isin(keys, universe).all() and len(keys) < len(universe)
+
+
+def test_epoch_keys_are_every_instance_the_epochs_steps_read(kg):
+    """A plan-scoped count holds every instance the packer is given for the epoch, its solo members' with its units'
+    (a count of the units alone left the solos' instances out)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    ct = CostTables(store, ps, None)
+    for solos in (False, True):
+        items = odata.epoch_items(g, lists, ct, ucfg, 0, solos)
+        i_mol, i_spec, *_ = odata.epoch_parts(items, lists, False)
+        keys = odata.epoch_keys(items, lists)
+        assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    assert len(items["solo"][0]) and len(keys) > len(odata.unit_keys(items["units"], lists))
 
 def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
     """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
@@ -511,7 +704,7 @@ def test_read_collation_is_raggeds_plus_raw_peaks(kg):
 
 def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):  # noqa: F811
     """Prepared lattice counts (`count_lattice`, over worker processes) are `Lattice.counts`; the plan's lattice
-    capacities hold every step (NLL and combined); each step collates its instances' rows whole (selected plus
+    capacities hold every step (NLL and combined, rank units: group units have no lattice rows); each step collates its instances' rows whole (selected plus
     sampled: the prepared counts), its draws a function of the step, and a fresh batch holds no non-finite number
     anywhere."""
     from test_e2s_kpack import ORDER
@@ -525,10 +718,9 @@ def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):
     store = odata.PackedStore(store_dir)
     ps.save(tmp_path / "spectra")
     ps = PackedSpectra.load(tmp_path / "spectra")
-    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    cfg = toy_cfg(arm="full")
     ct = CostTables(store, ps, None)
-    keys = np.unique(np.r_[ktrain.kgroups_universe(g, SimpleNamespace(sets={"kg": SimpleNamespace(keys=np.zeros(0, np.int64))}),
-                                                   cfg), odata.omni_universe(g, lists, "all")])
+    keys = ktrain.kgroups_universe(g, SimpleNamespace(sets={"kg": SimpleNamespace(keys=np.zeros(0, np.int64))}), cfg)
     n = odata.count_lattice(store_dir, tmp_path / "spectra", keys, 8, workers=2, chunk=7, log=lambda m: None)
     assert np.array_equal(n, Lattice(store, ps, 8).counts(keys >> 32, keys & 0xFFFFFFFF)) and n.sum() > 0
     np.savez(tmp_path / "lattice.npz", keys=keys, lattice=n, sample=np.int64(8))
@@ -541,7 +733,7 @@ def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):
         b = int(plan.comb_bucket[s])
         sh, nll, us = plan.comb_shapes[b], plan.nll.batch(s), plan.rank.batch(s)
         v = sh.views(coll[b](nll, us, step=s)["buf"].numpy())
-        r_mol, r_spec, *_ = unit_instances(us, lists)
+        r_mol, r_spec, *_ = ktrain.rank_instances(g, *us)
         i_mol, i_spec, _ = ktrain.nll_instances(*nll)
         want = lc(np.r_[i_mol, r_mol], np.r_[i_spec, r_spec])
         got = v["i_lattice"] + v["i_lattice_rest"]  # selected + sampled rows: the prepared count
@@ -560,7 +752,6 @@ def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F811
     """`train.count_lattice_edges`: per key the edges over formula and selected lattice rows (and their isotope
     sub-rows), so never fewer than the formula rows' alone (`isotope_rows`, rung 2's count), and more where a
@@ -594,7 +785,7 @@ def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F81
     assert lat["lattice_cap"] >= n.sum() // max(lat["batches"], 1) and (a >= b).all() and (a > b).any()
 
 
-def test_corpus_counts_mark_the_corpus_cut(tmp_path, monkeypatch, kg):
+def test_store_counts_mark_the_store_cut(tmp_path, monkeypatch, kg):
     """A spectrum the corpus holds at its own cap (512) reads as cut (513 > any kept count); the rest as they are."""
     import casmi.spectra
 
@@ -604,11 +795,12 @@ def test_corpus_counts_mark_the_corpus_cut(tmp_path, monkeypatch, kg):
     (tmp_path / "spectra_store").mkdir()
     np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts)])
     monkeypatch.setattr(casmi.spectra, "CORPUS", tmp_path)
-    got = odata.corpus_peak_counts(ps)
+    got = odata.store_peak_counts(ps)
     assert got.tolist() == [*counts[:-1].tolist(), 513]
+    assert odata.store_peak_counts(ps, tmp_path / "spectra_store").tolist() == got.tolist()  # a store given by path
     np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts[:-1])])
     with pytest.raises(ValueError, match="not its rows"):
-        odata.corpus_peak_counts(ps)
+        odata.store_peak_counts(ps)
 
 
 def test_unit_shape_rows_place_every_unit_and_overflow_is_signalled(kg):
@@ -722,3 +914,108 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, units=3), raw)(rs, 0)
     with pytest.raises(ValueError, match="per-query read shape"):
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)
+
+
+def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_path):
+    """With the augmentation on (`casmi.omni.acquire`), a prior that loses nothing leaves a step byte for byte; a
+    floored one thins its spectra (never past the base pack's peaks: the plan's capacities stand), draws a step's
+    variants from the step alone, and reads each spectrum alike in every slot."""
+    from casmi.omni import acquire as aq
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    ps.save(tmp_path / "spectra")
+    src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
+    src.mkdir()
+    np.save(src / "peak_off.npy", np.asarray(ps.off))
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / aq.PEAK_POWER)).astype(np.float32))
+    aq.build(tmp_path / "spectra", tmp_path / "acq", src, chunk=5, log=lambda _: None)
+    ps = PackedSpectra.load(tmp_path / "spectra")
+
+    def collate(prior, step=2):
+        acq = None if prior is None else aq.Acquire.load(tmp_path / "acq", tmp_path / "spectra", **prior)
+        return OmniCollator(store, ps, sh, g, lists, acquire=acq)(nll, us, step=step)["buf"].numpy()
+
+    none = {"broad": 1.0, "floor_range": (1e-30, 1e-30), "cap_range": (1e9, 1e9), "width_max": 0.0, "scatter_max": 0.0}
+    base = collate(None)
+    assert collate(none).tobytes() == base.tobytes()
+    hard = {"broad": 1.0, "floor_range": (0.05, 0.05), "scatter_max": 0.0}
+    thin, again, other = collate(hard), collate(hard), collate(hard, step=3)
+    assert thin.tobytes() == again.tobytes() and thin.tobytes() != other.tobytes()
+    b, t = sh.views(base), sh.views(thin)
+    assert (t["s_peaks"] <= b["s_peaks"]).all() and t["s_peaks"].sum() < b["s_peaks"].sum()
+    off = np.r_[0, np.cumsum(t["s_peaks"])]
+    seen = {}
+    for s in range(int((b["s_peaks"] > 0).sum())):
+        key = b["p_mz"][np.r_[0, np.cumsum(b["s_peaks"])][s]:][: b["s_peaks"][s]].tobytes()
+        got = (t["p_mz"][off[s]:off[s + 1]].tobytes(), t["p_w"][off[s]:off[s + 1]].tobytes())
+        assert seen.setdefault(key, got) == got
+    with pytest.raises(ValueError, match="step"):
+        collate(hard, step=-1)
+
+
+@pytest.mark.parametrize("cfg", [
+    toy_cfg(arm="full"),  # rung 1's layout (no omni extras): rank units in phase A, the NLL shape alone in phase B
+    group_cfg(rank_pairs=15_000, unit_epochs=2.0, cond_dropout=0.5),  # group units, each step's own dropout bits
+], ids=["rank", "group"])
+def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monkeypatch):
+    """Every step of a plan stored (`startup.PackedSteps`, through loader workers as `prepare-startup` packs them)
+    and read back (`Steps.batches` through a loader worker as `Run.steps` reads them, and `Steps.load`) is the
+    buffer the live loader yields for it (`OmniStepBatches`, padding included: every buffer starts from zeros), in
+    its phase's shape. A resume's staging reuses the store that covers it, and reads on in it. The store is keyed by
+    the source that makes it alone (`startup.source_closure`, `startup.GLUE`): an edit to the model, the trainer's
+    loop or the evaluation finds the same store; one to a collation module, another."""
+    from torch.utils.data import DataLoader
+
+    from casmi import receipt
+    from casmi.omni import startup
+
+    _, store, ps, g, lists, _ = kg
+    plan = odata.build_plan(cfg, g, CostTables(store, ps, None), lists)
+    sized = cfg.sized(plan)
+    # The real binding's source parts; the toy run's inputs are not files the binding could list.
+    monkeypatch.setattr(startup, "binding", lambda cfg: {"source": startup.source_closure(), "glue": startup.glue_source()})
+    cache = startup.Cache(tmp_path, cfg)
+    cache.path.mkdir()
+    phases = [(b, e, r) for _, b, e, r in startup.phases(sized) if b < e]
+    assert len(phases) == (2 if cfg.units == "rank" else 1)
+    colls = {r: [OmniCollator(store, ps, sh, g, lists, dropout=cfg.cond_dropout, seed=cfg.seed)
+                 for sh in (plan.comb_shapes if r else (plan.nll_shape,))] for _, _, r in phases}
+    assert (cfg.units == "rank") == (not any(c.extras for cs in colls.values() for c in cs))
+
+    def make():
+        for b, e, r in phases:
+            yield from DataLoader(startup.PackedSteps(plan, colls[r], b, e, r), batch_size=None, num_workers=2)
+
+    stored = cache.save_steps(0, make, cfg, plan, sized)
+    resumed = cache.save_steps(3, lambda: pytest.fail("a covered resume is not packed again"), cfg, plan, sized)
+    assert resumed.first == 0 and resumed.stop == sized.steps and not (cache.path / "steps-3").exists()
+    digest = receipt.file_digest
+
+    def edited(*names):
+        return lambda path: "edited" if Path(path).relative_to(startup.PACKAGE).as_posix() in names else digest(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(receipt, "file_digest", edited("omni/model.py", "omni/train.py", "omni/evaluate.py", "omni/query.py"))
+        again = startup.Cache(tmp_path, cfg)
+        assert again.path == cache.path
+        again.save_steps(0, lambda: pytest.fail("an edit off the data path is not packed again"), cfg, plan, sized)
+        m.setattr(receipt, "file_digest", edited("e2s/kpack.py"))
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+        m.setattr(receipt, "file_digest", edited("omni/acquire.py"))  # applied by the collators, never imported
+        assert startup.Cache(tmp_path, cfg).path != cache.path
+    for b, e, r in phases:
+        nbytes = [c.nbytes for c in colls[r]]
+        got = list(DataLoader(stored.batches(b, e, nbytes), batch_size=None, num_workers=1))
+        live = list(odata.OmniStepBatches(plan, colls[r], b, e, r))
+        assert [s for s, _, _ in got] == [s for s, _, _ in live] == list(range(b, e))
+        for (s, k, batch), (_, k_live, want) in zip(got, live, strict=True):
+            assert k == k_live and torch.equal(batch["buf"], want["buf"]), s
+            assert torch.equal(stored.load(s, nbytes[k]), want["buf"])
+    with pytest.raises(ValueError, match="bytes where its shape has"):
+        stored.load(0, int(stored.nbytes[0]) + 1)
+    stored.bucket[-1] += 1
+    with pytest.raises(ValueError, match="does not hold the plan's steps"):
+        stored.check(plan, sized)
+    (stored.path / "steps.bin").write_bytes(b"")
+    with pytest.raises(ValueError, match="changed"):
+        cache.open_steps(0)

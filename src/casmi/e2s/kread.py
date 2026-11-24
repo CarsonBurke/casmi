@@ -3,6 +3,7 @@ sections 3, 5 and 7): from a raw read (per-cell summed log-likelihoods, prior sc
 guard's spectra) and its static index, everything a checkpoint reports and the gates that make it eligible.
 
     python -m casmi.e2s.kread runs/e2s/ktrain/full     # the run's reads, summarised
+    python -m casmi.e2s.kread RUN --held-free [--reference READ.npz]  # sel with and without the guard's S1 truths
 
 Reference. A read is judged against a reference read at the same step: the full arm against the mle arm (the
 matched control: same model, data, steps and schedule), the mle arm against fwd-v2's base read. Base is reported
@@ -38,7 +39,8 @@ member of the list, both truths left out of the rivals) RR and top1, split by wh
            from database rows (P1 by the gate) would let the CE use the gate as a source cue.
 Memorisation: the truth-minus-best-rival margin per spectrum of R training members (memo) against S2 members'.
 fp32: top1 agreement and Spearman per query of bf16 against fp32 on S1's own lists; max |d log-likelihood|.
-S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them.
+S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them,
+and fp32 only those read with `KConfig.fp32_reads`.
 """
 
 from __future__ import annotations
@@ -52,7 +54,8 @@ import numpy as np
 import polars as pl
 from scipy.stats import rankdata
 
-from casmi.metric import expected_rr
+from casmi.data.held_panels import Exclusion
+from casmi.metric import expected_rr, place
 
 RIVALS = {"all": (1, 2), "generated": (2,), "slice": (1,), "multi": (1, 2, 3)}
 SWAP_RIVALS = ("all", "generated", "slice")
@@ -74,12 +77,13 @@ def nll_noise(nll: np.ndarray, halves: int = 1000, seed: int = 0) -> float:
 
 
 def ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, rival: np.ndarray, nq: int):
-    """Per query: rivals strictly better than the truth, rivals tied with it, and whether the read exists."""
+    """Per query: rivals above the truth, rivals tied with it (`casmi.metric.place`), and whether the read exists."""
     t = np.full(nq, np.nan)
     t[q[is_true]] = score[is_true]
     tq = t[q]
-    better = np.bincount(q, weights=rival & (score > tq), minlength=nq).astype(np.int64)
-    tied = np.bincount(q, weights=rival & (score == tq), minlength=nq).astype(np.int64)
+    above, level = place(score, tq)
+    better = np.bincount(q, weights=rival & above, minlength=nq).astype(np.int64)
+    tied = np.bincount(q, weights=rival & level, minlength=nq).astype(np.int64)
     return better, tied, np.isfinite(t)
 
 
@@ -172,6 +176,43 @@ class S1:
             warnings.simplefilter("ignore", RuntimeWarning)
             return {k: np.nanmean(np.stack([p[k] for p in per]), 0) if per else np.full(self.nq, np.nan)
                     for k in ("rr", "top1")}
+
+
+def s1_subset(index: dict, raw: dict, keep_q: np.ndarray) -> tuple[dict, dict]:
+    """The index and an S1 read (`Reader.__call__(full=False)`'s fields) restricted to the queries `keep_q`
+    (renumbered in order): what `kread.summarise` reads of a fast read, and of its reference's read."""
+    q = index["s1_q"]
+    cells = keep_q[q]
+    new_q = np.cumsum(keep_q) - 1
+    guard = keep_q[index["nll_q"]]
+    idx = {"s1_q": new_q[q[cells]], "s1_kind": index["s1_kind"][cells], "s1_true": index["s1_true"][cells],
+           "s1_donor_row": index["s1_donor_row"][cells], "s1_e180": index["s1_e180"][keep_q],
+           "s1_window_n": index["s1_window_n"][keep_q], "nll_q": new_q[index["nll_q"][guard]],
+           "probe_rows": index["probe_rows"]}
+    sub = {"s1_u": raw["s1_u"][cells], "s1_gate": raw["s1_gate"][cells], "s1_prior": raw["s1_prior"][cells],
+           "nll": raw["nll"][guard]}
+    return idx, sub | {k: raw[k] for k in ("overflow", "seconds") if k in raw}
+
+
+def s1_held(exclude: Exclusion, sel: Path) -> np.ndarray:
+    """Per S1 query (the reads' order: by qid) whether `exclude` holds its truth: its corpus structure, or the key
+    its list gives the truth (49 of ksel's 882 list keys differ from the corpus's; 7 of the series guard's 102 held
+    truths are held by the corpus's alone). A guarded run never trained on these truths and an unguarded one may
+    have, so runs are also paired without them (`subset_sel`)."""
+    q = pl.read_parquet(sel / "queries.parquet", columns=["qid", "mol_id"]).sort("qid")
+    truth = pl.read_parquet(sel / "lists.parquet", columns=["qid", "ik14", "is_true"]).filter("is_true")
+    t = q.join(truth, on="qid", how="left", maintain_order="left")
+    if t.height != q.height or t["ik14"].null_count():
+        raise ValueError(f"{sel}: every S1 query must list exactly one truth")
+    mols = pl.Series(exclude.mols.astype(np.int64)).implode()
+    return (t["mol_id"].cast(pl.Int64).is_in(mols) | t["ik14"].is_in(exclude.keys.implode())).to_numpy()
+
+
+def subset_sel(index: dict, raw: dict, base: dict, keep_q: np.ndarray, lambdas) -> dict:
+    """sel on the S1 queries `keep_q` alone (lambda cross-fitted within them) and its paired delta over `base` there."""
+    ci, cr = s1_subset(index, raw, keep_q)
+    s = summarise(ci, cr, s1_subset(index, base, keep_q)[1], lambdas)
+    return {"queries": int(keep_q.sum()), "sel": s["sel"]["sel"], "vs_base": s["vs_ref"]["sel"]}
 
 
 def auc_se(score: np.ndarray, label: np.ndarray) -> dict:
@@ -275,8 +316,9 @@ def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
     def rank(rows: np.ndarray, of: np.ndarray, t: np.ndarray, rival: np.ndarray, n: int):
         """RR and top1 per unit `of` (n of them) of score row `t`'s u among rows `rows` that are rivals."""
         v, vt = u[rows], u[t]
-        better = np.bincount(of, weights=rival & (v > vt), minlength=n).astype(np.int64)
-        tied = np.bincount(of, weights=rival & (v == vt), minlength=n).astype(np.int64)
+        above, level = place(v, vt)
+        better = np.bincount(of, weights=rival & above, minlength=n).astype(np.int64)
+        tied = np.bincount(of, weights=rival & level, minlength=n).astype(np.int64)
         return rr_top1(better, tied)
 
     rows = np.arange(len(m))
@@ -379,9 +421,10 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     out["gate"] = gate_means(index, raw)
     out["overflow"] = int(raw["overflow"])
     out["read_seconds_gpu"] = raw["seconds"].tolist()
-    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`): the diagnostics below are not in it
+    if "s1_u32" in raw:  # read with `fp32_reads`
+        out["fp32"] = fp32_agreement(index, raw)
+    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`; omni's without `kg_reads`): the diagnostics below are not in it
         return out
-    out["fp32"] = fp32_agreement(index, raw)
     out["probe"] = probes(index, raw, glob)
     # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)
@@ -397,13 +440,59 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     return out
 
 
+def run_index(read: Path) -> dict:
+    """The static index a read file pairs with: its run's (reads/<step>.npz) or its base directory's (read.npz)."""
+    for d in (read.parent, read.parent.parent):
+        if (d / "index.npz").exists():
+            return dict(np.load(d / "index.npz"))
+    raise FileNotFoundError(f"no index.npz beside {read} or its run")
+
+
+def held_free(run: Path, held: np.ndarray, reference: Path | None, lambdas) -> list[dict]:
+    """Every read of `run` (reads/<step>.npz) on the S1 queries it read (all of them, or a fast read's subset: its
+    truths' own scores finite) and on those of them `held` does not mark, each paired with `reference` (a read on
+    the same index) where one is given."""
+    index = dict(np.load(run / "index.npz"))
+    ref = None
+    if reference is not None:
+        ref, ref_index = dict(np.load(reference)), run_index(reference)
+        if any(not np.array_equal(index[k], ref_index[k]) for k in ("s1_q", "s1_kind", "s1_true", "s1_e180")):
+            raise ValueError(f"{reference} reads another S1 index than {run}")
+    if len(held) != len(index["s1_e180"]):
+        raise ValueError(f"{len(held)} held flags for {len(index['s1_e180'])} S1 queries")
+    out = []
+    for path in sorted((p for p in (run / "reads").glob("*.npz") if p.stem.isdigit()), key=lambda p: int(p.stem)):
+        raw = dict(np.load(path))
+        read = np.zeros(len(held), bool)
+        read[index["s1_q"][index["s1_true"].astype(bool) & np.isfinite(raw["s1_u"][:, 0])]] = True
+        row: dict = {"step": int(path.stem), "read": "full" if read.all() else "fast"}
+        for name, keep in (("all", read), ("held_free", read & ~held)):
+            s = subset_sel(index, raw, raw if ref is None else ref, keep, lambdas)
+            row[name] = s if ref is not None else {k: s[k] for k in ("queries", "sel")}
+        out.append(row)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run", type=Path)
+    ap.add_argument("--held-free", action="store_true",
+                    help="each read's sel on all S1 queries and on those the series guard does not hold the truth of")
+    ap.add_argument("--reference", type=Path, help="--held-free: a read (npz) on the same index every read pairs with")
+    ap.add_argument("--sel", type=Path, help="--held-free: ksel's directory (default: the repository's)")
     args = ap.parse_args()
+    if args.held_free:
+        from casmi.data.held_panels import SERIES, exclusion
+        from casmi.spectra import ROOT
+
+        lambdas = json.loads((args.run / "config.json").read_text())["lambdas"]
+        held = s1_held(exclusion((SERIES,)), args.sel or ROOT / "data/e2s/ksel")
+        for r in held_free(args.run, held, args.reference, lambdas):
+            print(json.dumps(r, default=float))
+        return
     reads = [json.loads(r) for r in (args.run / "reads.jsonl").read_text().splitlines()]
     keep = ("step", "alpha", "reference", "sel", "vs_ref", "nll", "swap_gate", "e180_rule", "pass", "eligible", "fp32",
-            "probe", "gate", "memo")
+            "probe", "gate", "memo", "no_neardup", "held_free")
     for r in reads:
         print(json.dumps({k: r.get(k) for k in keep}, default=float))
 

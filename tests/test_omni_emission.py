@@ -11,7 +11,14 @@
   scales it; it explains no peak.
 - `OmniModel` runs the kinetics emission end to end, S's row head included (and its lattice head).
 - The fused row path (`casmi.kernels.kinetic_rows`) is the dense one: logits, the largest |logit|, the caps' depth
-  and every gradient, lattice rows' plain items included."""
+  and every gradient, lattice rows' plain items included, with and without item prices, and under prices far past
+  the cap.
+- The energy normaliser is max-shifted: it is the float64 log-sum-exp at logits float32's exp() overflows, log FLOOR
+  for an instance without valid items, with finite gradients throughout.
+- Item prices (`contracts.ItemPrice`, the emission's `price` hook): a zero price is no price; a price on one table
+  row moves exactly the instances holding a row of it; a price on every item alike cancels, however large; priced by table row, a lattice row weighs in the normaliser
+  as a sampled row what it does as a matched one (the partition is priced as the items are); priced item rows over
+  unpriced normaliser rows are refused."""
 
 from __future__ import annotations
 
@@ -25,6 +32,7 @@ import torch
 import torch.nn.functional as F
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
 from test_e2s_ktrain import holding_shape
+from torch import nn
 
 from casmi.e2s.gpumatch import columns, count_edges, expand, item_table
 from casmi.e2s.kpack import PackedSpectra, RaggedCollator
@@ -401,7 +409,7 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
         torch.testing.assert_close(other[k], read[k], rtol=0, atol=0, msg=k)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.gpu
 def test_compiled_graphed_emission_equals_the_cpu_reference(case):
     """The emission compiled (fullgraph, static shapes), under bf16 autocast and captured in a CUDA graph, against the
     eager CPU path (`gpumatch.match` and `mixture_likelihood`): likelihoods, edge table and the row terms' gradient;
@@ -476,13 +484,15 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
     assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_the_fused_row_path_is_the_dense_one(case):
+@pytest.mark.gpu
+@pytest.mark.parametrize("price_shift", [None, 0.0, 120.0], ids=["unpriced", "priced", "priced-past-overflow"])
+def test_the_fused_row_path_is_the_dense_one(case, price_shift):
     """`casmi.kernels.kinetic_rows` against `casmi.forward.kinetics.Emission`'s dense row path, both on CUDA: the
     sorted sub-row logits, the largest |logit| before the cap, the valid logits' depth in it (`cap_stats`; row terms
     scaled so some pass the cap), and a random readout's gradient in the row terms and every acquisition term. With
     lattice rows, their item rows (a lattice row's plain items) without the sampled normaliser rows, which the fused
-    path does not take."""
+    path does not take. Priced: random item prices (`row_price`), their gradient compared too; shifted by 120, every
+    unshifted exp() of a logit would overflow float32."""
     from casmi.forward.model import CAP_STATS
 
     em, shape, v, batch, _ = case
@@ -495,6 +505,9 @@ def test_the_fused_row_path_is_the_dense_one(case):
     with torch.no_grad():
         spec = gem.spectrum_terms(gb, gv, None)
     up = torch.randn(3 * gb["row_spec"].shape[0], ITEMS, device=dev, generator=torch.Generator(dev).manual_seed(2))
+    with_price = price_shift is not None
+    price = (torch.randn(gb["row_spec"].shape[0], ITEMS, device=dev, generator=torch.Generator(dev).manual_seed(4))
+             + price_shift if with_price else None)
     for scale in (1.0, 30.0):
         terms = (terms_of(shape) * scale).detach().to(dev)
         got = {}
@@ -502,14 +515,169 @@ def test_the_fused_row_path_is_the_dense_one(case):
             gem.observe.fused = fused
             t = terms.clone().requires_grad_()
             sp = type(spec)(*(x.clone().requires_grad_() for x in spec))
-            _, logits, extra, absmax, cap = gem.observe.row_logits(t, sp, gb)
+            pr = price.clone().requires_grad_() if with_price else None
+            _, logits, extra, absmax, cap = gem.observe.row_logits(t, sp, gb | ({"row_price": pr} if with_price else {}))
             assert extra is None
             (logits * up).sum().backward()
             got[fused] = {"logits": logits.detach(), "absmax": absmax, "cap": cap, "terms": t.grad} | {
-                k: x.grad for k, x in zip(sp._fields, sp, strict=True)}
+                k: x.grad for k, x in zip(sp._fields, sp, strict=True)} | ({"price": pr.grad} if with_price else {})
         assert got[True]["cap"].dtype == torch.float64
         if scale > 1:  # the caps' counts see logits on both sides of the cap
             over = dict(zip(CAP_STATS, got[False]["cap"].tolist(), strict=True))["over"]
             assert 0 < over < dict(zip(CAP_STATS, got[False]["cap"].tolist(), strict=True))["n"]
+        # float32's spacing grows with the logits' magnitude: a uniform shift cancels in the softmax, but each term
+        # carries about (1 + shift / cap) times the rounding it has at the cap (job 22474: 2.3e-4 on 1 of 528k
+        # gradient elements at +120)
+        tol = 1e-4 * (1 + (price_shift or 0.0) / 30.0)
         for k, ref in got[False].items():
-            torch.testing.assert_close(got[True][k], ref, rtol=1e-4, atol=1e-4, msg=lambda m, k=k, s=scale: f"{k} x{s}: {m}")
+            if k not in ("absmax", "cap"):
+                assert torch.isfinite(ref).all(), k
+            torch.testing.assert_close(got[True][k], ref, rtol=tol, atol=tol, msg=lambda m, k=k, s=scale: f"{k} x{s}: {m}")
+
+
+def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range():
+    """Logits around +200 and -200 (an unshifted exp() gives inf and 0 in float32): z is the float64 log-sum-exp
+    over each instance's valid items, log FLOOR for an instance whose rows have none (instance 2) or that has no rows
+    (instance 3), and the gradient is finite and the softmax's."""
+    from casmi.forward.kinetics import energy_normaliser
+    from casmi.kernels.kinetic_rows import FLOOR
+
+    g = torch.Generator().manual_seed(0)
+    n, K = 7, 4
+    rs = torch.tensor([0, 0, 0, 1, 1, 2, 2])
+    capped = (torch.randn(n, ITEMS, K, generator=g) * 5 + torch.tensor([200.0, 200, 200, -200, -200, 0, 0])[:, None, None])
+    valid = torch.rand(n, ITEMS, generator=g) < 0.5
+    valid[5:] = False
+    x = capped.clone().requires_grad_()
+    z = energy_normaliser(x, valid, rs, 4)
+    ref = torch.stack([torch.logsumexp(capped.double()[rs == s][valid[rs == s]], 0) for s in (0, 1)])
+    torch.testing.assert_close(z[:2].double(), ref, rtol=0, atol=1e-4)
+    assert (z[2:] == math.log(FLOOR)).all()
+    z[:2].sum().backward()
+    assert torch.isfinite(x.grad).all() and (x.grad[~valid] == 0).all() and (x.grad[5:] == 0).all()
+    for s in (0, 1):  # per energy the softmax over the instance's valid items: sums to 1
+        torch.testing.assert_close(x.grad[rs == s].sum((0, 1)), torch.ones(K))
+    nan = capped.clone()
+    nan[0, valid[0].nonzero()[0, 0], 1] = torch.nan  # a NaN logit poisons its instance's z at its energy alone
+    z = energy_normaliser(nan, valid, rs, 4)
+    assert z[0, 1].isnan() and not z[0, [0, 2, 3]].isnan().any() and not z[1:].isnan().any()
+
+
+class TablePrice(nn.Module):
+    """An `ItemPrice` by structure table row: every item of a row of table row r priced P[r, item], a materialised
+    normaliser row alike (`norm`: False leaves those unpriced). Keeps the last batch it priced."""
+
+    def __init__(self, P: torch.Tensor, norm: bool = True):
+        super().__init__()
+        self.P, self.norm, self.seen = P, norm, None
+
+    def forward(self, s, q, b, v, shape):
+        self.seen = b
+        out = {"row_price": self.P[b["row_formula"]]}
+        if self.norm and "norm_spec" in b:
+            out["norm_price"] = self.P[b["norm_formula"]]
+        return out
+
+
+def priced(em, P, norm: bool = True):
+    pem = copy.deepcopy(em)
+    pem.price = TablePrice(P, norm)
+    return pem
+
+
+def test_a_zero_price_is_no_price(case):
+    em, shape, v, batch, _ = case
+    terms = terms_of(shape)
+    off = run(em, shape, v, batch, terms)
+    on = run(priced(em, torch.zeros(table_rows(shape), ITEMS)), shape, v, batch, terms)
+    assert torch.equal(off.spec_ll, on.spec_ll)
+
+
+def test_a_price_on_every_item_alike_cancels_however_large(case):
+    """+200 on every item of every row, item and normaliser rows alike: each energy's softmax and every normaliser
+    cancel it, so the likelihood and its gradient are the unpriced ones (unshifted, exp(230) overflows float32)."""
+    em, shape, v, batch, _ = case
+    got = []
+    for pem in (em, priced(em, torch.full((table_rows(shape), ITEMS), 200.0))):
+        terms = terms_of(shape)
+        out = run(pem, shape, v, batch, terms)
+        out.spec_ll.sum().backward()
+        got.append((out.spec_ll.detach(), terms.grad))
+    for off, on in zip(*got, strict=True):
+        assert torch.isfinite(on).all()
+        torch.testing.assert_close(on, off, rtol=1e-5, atol=1e-4)  # measured: ~1e-5 at most, gradients included
+
+
+def test_a_price_on_one_table_row_moves_its_instances_alone(case):
+    """A price on table row r's items changes the likelihood of exactly the instances with a row of r (in their
+    item rows or their normaliser rows); the price's gradient reaches r and no table row the instances do not hold."""
+    em, shape, v, batch, _ = case
+    terms = terms_of(shape)
+    S = int(v["n"][1])
+    base = run(em, shape, v, batch, terms).spec_ll[:S]
+    pem = priced(em, torch.zeros(table_rows(shape), ITEMS))
+    run(pem, shape, v, batch, terms)
+    b = pem.price.seen
+    rows = [(b["row_spec"], b["row_formula"])] + ([(b["norm_spec"], b["norm_formula"])] if "norm_spec" in b else [])
+    tried = 0
+    for r in torch.cat([f[sp < S] for sp, f in rows]).unique().tolist()[:6]:
+        P = torch.zeros(table_rows(shape), ITEMS)
+        P[r] = 0.8
+        P.requires_grad_()
+        pem.price.P = P
+        moved = run(pem, shape, v, batch, terms).spec_ll[:S]
+        holds = torch.zeros(S, dtype=torch.bool)
+        for sp, f in rows:
+            holds[sp[(f == r) & (sp < S)]] = True
+        changed = (moved - base).abs() > 1e-6
+        assert changed.any() and torch.equal(changed, holds), r
+        g = torch.autograd.grad(moved.sum(), P)[0].abs().sum(1)
+        held = torch.zeros(table_rows(shape), dtype=torch.bool)
+        for sp, f in rows:
+            held[f[sp < S]] = True
+        assert g[r] > 0 and not g[~held].any()  # the instances' own table rows alone, padding rows none
+        tried += 1
+    assert tried
+
+
+def test_a_priced_lattice_row_weighs_in_the_normaliser_what_it_does_as_an_item_row(packed, case):  # noqa: F811
+    """`test_a_sampled_row_weighs_in_the_normaliser_what_it_does_as_an_item_row` under prices by table row: a
+    lattice row shipped as a sampled row of weight 1 leaves every formula edge's predicted share as it is matched,
+    so the normaliser rows are priced as the item rows are (and the price is not merely added to one of them)."""
+    em, shape, v, batch, _ = lattice_case(case)
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, max_peaks=64)
+    lat = Lattice(store, ps, shape.lattice_sample)
+    U = shape.formulas
+    terms = terms_of(shape)
+    P = 0.5 * torch.randn(table_rows(shape), ITEMS, generator=torch.Generator().manual_seed(3))
+    pem = priced(em, P)
+    out = {}
+    for name, k in {"matched": 0, "sampled": 1}.items():
+        vv = collate(store, ps, shape, lat, k, k)
+        b, x = expand(vv, shape)
+        bb = {kk: t.long() if kk in INDEX_FIELDS else t for kk, t in (b | x).items()}
+        out[name] = run(pem, shape, vv, bb, terms)
+    matched, sampled = (edge_shares(out[k].table, U) for k in ("matched", "sampled"))
+    assert matched.keys() == sampled.keys()
+    unpriced = edge_shares(run(em, shape, *collate_expand(store, ps, shape, lat), terms).table, U)
+    assert max(abs(unpriced[k] - matched[k]) for k in matched) > 1e-3  # the prices move the shares
+    for key, share in matched.items():
+        assert abs(sampled[key] - share) < 1e-5, key
+
+
+def collate_expand(store, ps, shape, lat):
+    vv = collate(store, ps, shape, lat, 0, 0)
+    b, x = expand(vv, shape)
+    return vv, {kk: t.long() if kk in INDEX_FIELDS else t for kk, t in (b | x).items()}
+
+
+def test_priced_item_rows_over_unpriced_normaliser_rows_are_refused(packed, case):  # noqa: F811
+    em, shape, v, batch, _ = lattice_case(case)
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, max_peaks=64)
+    vv = collate(store, ps, shape, Lattice(store, ps, shape.lattice_sample), 1, 1)  # sampled rows: normaliser rows
+    b, x = expand(vv, shape)
+    bb = {kk: t.long() if kk in INDEX_FIELDS else t for kk, t in (b | x).items()}
+    with pytest.raises(ValueError, match="norm_price"):
+        run(priced(em, torch.zeros(table_rows(shape), ITEMS), norm=False), shape, vv, bb, terms_of(shape))

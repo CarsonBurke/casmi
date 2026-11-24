@@ -463,12 +463,13 @@ def physical_records(drawings, workers):
     from casmi import usage
     from casmi.e2s.fragment_overflow import ExactFragmentStore
     from casmi.molstore import mol_cache
+    from casmi.structure import featurise
     from casmi.structure.graph import graph_cache
 
     cache = mol_cache()
     graphs = graph_cache()
-    rows = cache.rows(drawings["smiles"], workers=workers, chunk=8)
-    sids = graphs.rows(drawings["smiles"], workers=workers, chunk=128)
+    both = featurise.ensure(drawings["smiles"], {"molstore": cache, "drawn": graphs}, workers=workers, write_drawn=True)
+    rows, sids = both["molstore"], both["drawn"]
     exact = ExactFragmentStore(cache)
     states = exact.status[rows].copy()
     recovered = np.isin(rows, list(exact.extra))

@@ -247,7 +247,7 @@ def permuted_edges(c: Case, perm: torch.Tensor) -> EmissionOut:
     return c.table(**{f: getattr(t, f)[perm] for f in EdgeTable._fields if f != "n"})
 
 
-def test_edge_order_within_and_across_peaks_does_not_matter():
+def test_edge_order_within_a_peak_does_not_matter_and_across_peaks_is_required():
     c = case(3)
     r = perturbed(3)
     base = c.run(r)
@@ -258,9 +258,10 @@ def test_edge_order_within_and_across_peaks_does_not_matter():
     key = t.peak[:n].double() + torch.rand(n, generator=g, dtype=torch.float64) * 0.5
     within = torch.cat([torch.argsort(key), torch.arange(n, E)])
     torch.testing.assert_close(c.run(r, e=permuted_edges(c, within)), base, rtol=1e-6, atol=1e-6)
-    # Any order of the real edges.
+    # Real edges out of peak order break the contract R's presorted segment sums rely on: refused, not misread.
     anyorder = torch.cat([torch.randperm(n, generator=g), torch.arange(n, E)])
-    torch.testing.assert_close(c.run(r, e=permuted_edges(c, anyorder)), base, rtol=1e-6, atol=1e-6)
+    with pytest.raises(ValueError, match="presorted"):
+        c.run(r, e=permuted_edges(c, anyorder))
 
 
 def test_padding_edges_have_no_effect():
@@ -433,8 +434,9 @@ def model_cfg(names) -> ForwardConfig:
 def omni(names, **kw):
     from casmi.omni.model import OmniConfig, OmniModel
 
-    cfg = OmniConfig(model_cfg(names), emission="kinetics", adducts=names, query=True, readout=True, matching="donor",
-                     prior="none", d_row=24, query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4, **kw)
+    cfg = OmniConfig(model_cfg(names), **dict(
+        emission="kinetics", adducts=names, query=True, readout=True, matching="donor", prior="none", d_row=24,
+        query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4) | kw)
     torch.manual_seed(0)
     return OmniModel(cfg)
 
@@ -597,7 +599,7 @@ def rebuild_likelihood(net, out, q, batch, v):
 
 # ------------------------------------------------------------------------------------------------------- GPU
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+needs_cuda = pytest.mark.gpu
 
 
 def on(c: Case, dev) -> Case:
@@ -675,7 +677,7 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
     """The fused kinetics kernels' edge table into R, under bf16 autocast, compiled as the trainer compiles the step:
     finite matching CEs, R exactly 0 at initialisation and nonzero on live cells only once trained weights move it,
     compiled equal to eager."""
-    from casmi.e2s.ktrain import compile_counted
+    from casmi.cuda_graph import compile_static
     from casmi.omni.model import OmniLoss
 
     names, shape, v = units_case
@@ -686,7 +688,7 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
         assert not net.forward_parts(v, shape, 16).readout.any()
     perturb(net)
     loss = OmniLoss(net, shape, 16)
-    comp = compile_counted(loss, "default")
+    comp = compile_static(loss, "default")
     with torch.autocast("cuda", dtype=torch.bfloat16):
         ref = loss(v)
         got = comp(v)
@@ -714,3 +716,13 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
         q = net.query(v, shape, {k: batch[k] for k in ("u_valid", "up_spec", "up_valid")})
         rebuilt, real_spec = rebuild_likelihood(net, out, q, batch, v)
     torch.testing.assert_close(rebuilt[real_spec], out.e.spec_ll.float()[real_spec], rtol=1e-5, atol=1e-3)
+
+
+def test_r_attention_has_no_bias_and_loads_a_checkpoint_that_had_one():
+    """R's pooling logits carry no bias (a per-head constant cancels in each cell's softmax: its gradient is 0);
+    a checkpoint from before, with that inert bias, still loads strictly."""
+    from casmi.omni.readout import Readout
+
+    r = Readout(16, 16, 16, 4)
+    assert r.attn.bias is None
+    r.load_state_dict(r.state_dict() | {"attn.bias": torch.ones(4)})

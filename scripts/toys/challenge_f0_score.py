@@ -352,11 +352,12 @@ class CachedStream(fread.Stream):
         yield from super().__iter__()
 
 
-def batch_loader(out, jobs, *, workers=4, profile=False, optimized=False, pin_memory=True, read_ahead=True):
+def batch_loader(out, jobs, *, workers=4, profile=False, optimized=False, pin_memory=True, read_ahead=True,
+                 coalesce=False):
     stream = CachedStream(out, jobs, wire=True)
     stream.profile_batches = profile
     stream.read_ahead_fragments = read_ahead
-    return wire_batch_loader(stream, workers, optimized=optimized, pin_memory=pin_memory)
+    return wire_batch_loader(stream, workers, optimized=optimized, pin_memory=pin_memory, coalesce=coalesce)
 
 
 def stratify(jobs, mrow):
@@ -463,7 +464,6 @@ def gpu(
 
     from casmi.one import fread_fixed
     from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import cap_compile_pool
 
     if fixed_lookup and (aot or dynamo is True or lookup_padding):
         raise ValueError("fixed lookup archives require their registered table capacities")
@@ -488,7 +488,6 @@ def gpu(
             jobs.append((int(bk[i]), inst))
             mine[inst] = True
             minimum[bk[i]] += [ng[i], len(inst)]
-    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     planned = time.monotonic()
@@ -520,11 +519,14 @@ def gpu(
         paths = {k: path for k, path in paths.items() if path.is_file()}
     legacy = used - paths.keys()
     resolved_backend = time.monotonic()
-    loader = batch_loader(OUT, jobs, profile=profile, optimized=optimized_loader)
+    loader = batch_loader(OUT, jobs, profile=profile, optimized=optimized_loader,
+                          coalesce=optimized_loader and (fixed_lookup or auto_fixed))
     batches = iter(loader) if optimized_loader else loader
     del jobs, idx, off, bk, ng
     launched = time.monotonic()
-    if paths and not legacy and not auto_fixed:
+    if fixed_lookup or auto_fixed:
+        model = f0_runtime.load_ema(RUN, device).requires_grad_(True)
+    elif paths and not legacy:
         model = f0_runtime.load_ema(RUN, device)
     else:
         model, saved = fread.load(RUN, device)

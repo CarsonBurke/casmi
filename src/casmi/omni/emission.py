@@ -49,7 +49,15 @@ from casmi.forward.model import (
     cap_stats,
 )
 from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, lattice_index
+from casmi.omni.contracts import (
+    EdgeTable,
+    EmissionOut,
+    ItemPrice,
+    OmniShape,
+    QueryOut,
+    StructureOut,
+    lattice_index,
+)
 
 
 class PairHead(FusedPairHead, nn.Module):
@@ -101,13 +109,16 @@ class Emission(nn.Module):
     gate, the emission's own per-peak gate (`gate`: the fwd-v2 config of rung 2's `ConditionEncoder` + `PeakNoise`
     over device peak features, candidate-free). The structure numbers arrive from S. `adducts`: the spectra's adduct
     vocabulary (its classes and carriers); `lattice`: the structure table holds lattice rows (`merge_lattice`);
-    `table`: export the edges (R runs)."""
+    `table`: export the edges (R runs); `price`: priced explanations (`contracts.ItemPrice`), None for none;
+    `floor`: the acquisition's detection floor form (`Acquisition`'s: by domain, or by the raw peak count)."""
 
-    def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None):
+    def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
+                 price: ItemPrice | None = None, floor: str = "domain"):
         super().__init__()
+        self.price = price
         self.adducts, self.with_lattice, self.with_table = tuple(adducts), lattice, table
         self.output_layers: tuple[nn.Linear, ...] = ()  # no learned projection: S's row terms are the numbers
-        self.acquisition = Acquisition(self.adducts)
+        self.acquisition = Acquisition(self.adducts, floor=floor)
         self.observe = KineticEmission(self.adducts)
         D = len(DOMAINS)
         self.offset_ppm = nn.Parameter(torch.zeros(D, 2))
@@ -142,11 +153,13 @@ class Emission(nn.Module):
                        q: QueryOut | None) -> SpectrumTerms:
         """The acquisition's terms per distinct spectrum slot, plus Q's offsets (added, never replacing: Q's zero
         initialisation is the acquisition alone). A slot was cut where the shape ships its raw peak count and that
-        exceeds its kept peaks (`OmniShape.queries`'s s_raw_peaks); else by rung 2's rule (`MAX_PEAKS` kept)."""
-        cut = None
+        exceeds its kept peaks (`OmniShape.queries`'s s_raw_peaks); else by rung 2's rule (`MAX_PEAKS` kept). The
+        density floor reads the raw count where shipped, else the kept one."""
+        cut = peaks = None
         if "s_raw_peaks" in v:
             cut = (v["s_raw_peaks"] > v["s_peaks"]) & batch["u_valid"]
-        spec = self.acquisition(batch, cut)
+            peaks = torch.maximum(v["s_raw_peaks"], v["s_peaks"])
+        spec = self.acquisition(batch, cut, peaks)
         if q is None:
             return spec
         return spec._replace(u1=spec.u1 + q.du1.float()[:, None], u2=spec.u2 + q.du2.float()[:, None],
@@ -180,6 +193,8 @@ class Emission(nn.Module):
             b = batch | merge_lattice(batch, v, shape, index, sampled=s.norm is None)
         elif s.norm is not None:
             raise ValueError("an unseen-lattice normaliser (StructureOut.norm) without lattice rows")
+        if self.price is not None:
+            b = b | self.price(s, q, b, v, shape)
         out = self.observe(s.row_terms, self.spectrum_terms(batch, v, q), gate,
                            (self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs), b, edges, hits,
                            table=self.with_table, norm=s.norm)

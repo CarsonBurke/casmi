@@ -201,3 +201,75 @@ def test_contenders_keep_the_metrics():
     for f in (truth_popularity, *(lambda c, s=s: true_ranks(c, s) for s in ("prior", "rank_score", "rank_score_non_np")),
               lambda c: reciprocal_ranks(c, "rank_score")):
         assert f(few).sort("qid").equals(f(cands).sort("qid"))
+
+
+def test_cached_datasets_train_the_same_boosters(tmp_path):
+    """Fits through the Dataset cache equal the uncached fit bitwise, and a refit that differs only in weights reuses
+    every stored set (and equals its own uncached fit)."""
+    from casmi.rank import fit_boosters
+
+    cands, queries = _pool()
+    cache = tmp_path / "sets"
+    kw = dict(folds=3, rounds=15, max_neg=None, non_np_share=0.3)
+    x = features(cands)[0].select(fit_boosters(cands, queries, rounds=1, folds=3, max_neg=None)[0].feature_name())
+    x = x.to_numpy()
+    for pools in ({"np": 1.0, "pub": 1.0}, {"np": 1.0, "pub": 0.3}):
+        plain = fit_boosters(cands, queries, pools=pools, **kw)
+        first = sorted(cache.glob("*.bin")) if cache.exists() else []
+        cached = fit_boosters(cands, queries, pools=pools, dataset_cache=cache, **kw)
+        stored = sorted(cache.glob("*.bin"))
+        assert len(stored) == 3 and (not first or stored == first)
+        for a, b in zip(plain, cached, strict=True):
+            assert np.array_equal(a.predict(x), b.predict(x))
+
+
+def test_predict_ladder_matches_separate_predictions():
+    from casmi.rank import fit_boosters, predict_ladder
+
+    cands, queries = _pool()
+    (b, *_) = fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None)
+    x = features(cands)[0].select(b.feature_name()).to_numpy()
+    ladder = [5, 12, 30]
+    out = predict_ladder(b, x, ladder)
+    assert out.shape == (3, len(x))
+    for j, k in enumerate(ladder):
+        assert np.allclose(out[j], b.predict(x, num_iteration=k, raw_score=True), rtol=0, atol=1e-10)
+    with pytest.raises(ValueError):
+        predict_ladder(b, x, [12, 5])
+
+
+def test_device_params():
+    from casmi.rank import device_params
+
+    assert device_params(PARAMS, "cpu") is PARAMS
+    assert device_params(PARAMS, "cuda")["device_type"] == "cuda"
+    with pytest.raises(ValueError, match="monotone"):
+        device_params({**PARAMS, "monotone_constraints": [0, 1]}, "cuda")
+    with pytest.raises(ValueError):
+        device_params(PARAMS, "gpu")
+
+
+@pytest.mark.gpu
+def test_gpu_scoring_equals_lightgbms(tmp_path):
+    """score_oof and predict on the GPU (`casmi.forest`) give LightGBM's CPU scores bit for bit."""
+    from casmi import rank
+
+    cands, queries = _pool()
+    boosters = rank.fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None, non_np_share=0.3)
+    cands = cands.sort("qid")
+    for a, b in zip(rank.score_oof(cands, boosters), rank.score_oof(cands, boosters, device="cuda"), strict=True):
+        np.testing.assert_array_equal(a, b)
+    rank.save_boosters(boosters, tmp_path / "model", {"test": True})
+    held = np.random.default_rng(1).integers(-1, 3, cands.height)
+    for h in (None, held):
+        np.testing.assert_array_equal(rank.predict(tmp_path / "model", cands, h),
+                                      rank.predict(tmp_path / "model", cands, h, device="cuda"))
+
+
+def test_scoring_refuses_an_unknown_device():
+    from casmi import rank
+
+    cands, queries = _pool(n_q=20)
+    boosters = rank.fit_boosters(cands, queries, folds=2, rounds=2, max_neg=None)
+    with pytest.raises(ValueError, match="device"):
+        rank.score_oof(cands.sort("qid"), boosters, device="gpu")

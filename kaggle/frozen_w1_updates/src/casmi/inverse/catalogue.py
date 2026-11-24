@@ -1,0 +1,349 @@
+"""Read-only catalogue records for the original writable W1 cache append."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import rdkit
+from numba import njit
+
+from casmi.cache import KEY_ARRAYS, KeyIndex
+
+MANIFEST = "casmi-inverse-catalogue.json"
+FORMAT = "casmi.inverse-catalogue.v1"
+ENV = "CASMI_INVERSE_CATALOGUE"
+PIN = "CASMI_INVERSE_CATALOGUE_SHA256"
+FP = "fp_morgan3-4096_ap2048_tt1024"
+GRAPH = "molgraph_a9_b3_max128"
+KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
+# Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
+# packed fingerprint in the isomer store (`plan_morgan`).
+MORGAN = "morgan2-2048"
+SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
+# The manifest and key-index ZIP take two of Kaggle's 50 data entries.
+MAX_SHARD_ARCHIVES = 48
+# A local mirror's catalogue rows (`mirror`), as sorted disjoint [start, stop) intervals: a key hit outside them is a
+# miss, computed as without a catalogue.
+SPANS = "mirror-spans.npy"
+MIRROR_REQUEST = 32 << 20  # bytes a mount read asks for (Kaggle's input mount: ~100 MB/s at 32-64 MiB, 2 MB/s at 1 MiB)
+
+
+def shards_per_archive(count: int) -> int:
+    return -(-count // MAX_SHARD_ARCHIVES)
+
+
+def archive_stem(number: int) -> str:
+    return f"payload-{number:03d}"
+
+
+def payload_roots(root: Path, shards: list[dict]) -> dict[str, Path]:
+    """Kaggle expands the archives into directories named after their ZIP stems."""
+    if (root / "keys").is_dir():
+        return dict.fromkeys([*(s["path"] for s in shards), "keys"], root)
+    width = shards_per_archive(len(shards))
+    count = -(-len(shards) // width)
+    paths = {s["path"]: root / archive_stem(i // width) for i, s in enumerate(shards)}
+    return paths | {"keys": root / archive_stem(count)}
+
+
+@lru_cache(maxsize=4)
+def open_catalogue(root: Path, digest: str):
+    """The published digest pins the manifest and its payload receipts."""
+    raw = (root / MANIFEST).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("inverse catalogue manifest digest mismatch")
+    manifest = json.loads(raw)
+    if manifest["format"] != FORMAT or manifest["rdkit"] != rdkit.__version__:
+        raise ValueError("inverse catalogue format or RDKit version mismatch")
+    shards = manifest["shards"]
+    if not shards or any(Path(s["path"]).name != s["path"] or s["rows"] <= 0 for s in shards):
+        raise ValueError("invalid inverse catalogue shard")
+    payload = payload_roots(root, shards)
+    key_path = f"keys/{manifest['rows']:012d}"
+    required = {f"{s['path']}/{name}" for s in shards for name in SHARD_FILES}
+    required |= {f"{key_path}/{name}.npy" for name in KEY_ARRAYS} | {f"{key_path}/keys.json"}
+    if not required <= manifest["files"].keys():
+        raise ValueError("inverse catalogue receipt lacks required files")
+    for name, receipt in manifest["files"].items():
+        path = Path(name)
+        if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in payload
+                or (payload[path.parts[0]] / path).stat().st_size != receipt["bytes"]):
+            raise ValueError(f"inverse catalogue payload mismatch: {name}")
+    index = KeyIndex(payload["keys"])
+    count, key_arrays = index.open(manifest["catalogue_sha256"])
+    dtypes = {"hash": np.uint64, "check": np.uint64, "row": np.int64}
+    if (count != manifest["rows"] or key_arrays is None
+            or any(a.shape != (count,) or a.dtype != dtypes[k] for k, a in key_arrays.items())):
+        raise ValueError("inverse catalogue key index is incomplete")
+    ends = np.cumsum([s["rows"] for s in shards], dtype=np.int64)
+    if not len(ends) or ends[-1] != count:
+        raise ValueError("inverse catalogue shard lengths do not match the key index")
+    return manifest, index, key_arrays, ends
+
+
+@lru_cache(maxsize=192)
+def shard_columns(path: Path, kind: tuple[str, ...], count: int) -> dict[str, np.ndarray]:
+    prefix, *names = kind
+    cols = {name: np.load(path / f"{prefix}_{name}.npy", mmap_mode="r") for name in ("off", *names)}
+    off = cols["off"]
+    idx = np.uint16 if prefix == "fp" else np.uint8
+    if (off.shape != (count + 1,) or off.dtype != np.int64 or off[0] != 0
+            or cols["idx"].shape != (off[-1],) or cols["idx"].dtype != idx
+            or ("val" in cols and (cols["val"].shape != (off[-1],) or cols["val"].dtype != np.uint8))):
+        raise ValueError(f"invalid inverse catalogue CSR layout: {path}")
+    return cols
+
+
+def spans(columns: dict[str, np.ndarray], rows: np.ndarray):
+    offsets = columns["off"]
+    starts = offsets[rows]
+    lengths = offsets[rows + 1] - starts
+    if ((starts < 0) | (lengths < 0) | (starts + lengths > offsets[-1])).any():
+        raise ValueError("inverse catalogue record offsets outside payload")
+    return starts, lengths
+
+
+@njit(cache=True, nogil=True)
+def copy_records(source, starts, lengths, destination, offsets):
+    for i in range(len(starts)):
+        start, length, offset = starts[i], lengths[i], offsets[i]
+        destination[offset:offset + length] = source[start:start + length]
+
+
+def gather(columns: dict[str, np.ndarray], rows: np.ndarray):
+    starts, lengths = spans(columns, rows)
+    offsets = np.cumsum(lengths) - lengths
+    values = {}
+    for name, array in columns.items():
+        if name != "off":
+            output = np.empty(lengths.sum(), array.dtype)
+            copy_records(array, starts, lengths, output, offsets)
+            values[name] = output
+    return values, lengths
+
+
+def restore_order(parts, size, names):
+    length = np.empty(size, np.int64)
+    for positions, _, _, lengths in parts:
+        length[positions] = lengths
+    starts = np.cumsum(length) - length
+    values = {name: np.empty(length.sum(), parts[0][1][name].dtype) for name in names}
+    for positions, data, offsets, lengths in parts:
+        for name, array in values.items():
+            copy_records(data[name], offsets, lengths, array, starts[positions])
+    return values, {"off": length}
+
+
+def _catalogue_chunk(task):
+    root, digest, kind, rows, fallback, arg = task
+    manifest, index, _, ends = open_catalogue(root, digest)
+    which = np.searchsorted(ends, rows, side="right")
+    parts = []
+    for shard in np.unique(which[rows >= 0]):
+        positions = np.flatnonzero((which == shard) & (rows >= 0))
+        base = ends[shard - 1] if shard else 0
+        spec = manifest["shards"][shard]
+        parent = root
+        if index.root.parent != root:
+            parent /= archive_stem(shard // shards_per_archive(len(ends)))
+        columns = shard_columns(parent / spec["path"], kind, spec["rows"])
+        offsets, lengths = spans(columns, rows[positions] - base)
+        parts.append((positions, columns, offsets, lengths))
+    missing = np.flatnonzero(rows < 0)
+    if len(missing):
+        values, lengths = fallback(arg)
+        lengths = lengths["off"]
+        parts.append((missing, values, np.cumsum(lengths) - lengths, lengths))
+    return restore_order(parts, len(rows), kind[1:])
+
+
+def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
+    """A plan for the same sorted append slots, from catalogue hits and ordinary misses."""
+    if cache.root.name == MORGAN:
+        return plan_morgan(cache, smiles, chunk, workers, root)
+    digest = os.environ[PIN]
+    _, index, arrays, _ = open_catalogue(root, digest)
+    rows = np.full(len(smiles), -1, np.int64)
+    for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
+        pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
+        if ((records < 0) | (records >= len(arrays["row"]))).any():
+            raise ValueError("inverse catalogue row outside the payload")
+        rows[start + pos] = records
+    spans = root / SPANS
+    if spans.is_file():
+        rows[~in_spans(rows, np.load(spans))] = -1
+    tasks = []
+    for start in range(0, len(smiles), chunk):
+        part = rows[start:start + chunk]
+        missing = [smiles[start + j] for j in np.flatnonzero(part < 0)]
+        compute, args = cache.plan(missing, chunk, workers) if missing else (None, None)
+        if compute is None:
+            compute, arg = cache.compute_chunk, missing
+        else:
+            arg, = args
+        tasks.append((root, digest, KINDS[cache.root.name], part, compute, arg))
+    return _catalogue_chunk, tasks
+
+
+def isomer_store(manifest: dict) -> Path | None:
+    """The packed Morgan store (`generate.guided.ISOMERS`) when it covers this catalogue's database, rows for rows:
+    its meta.json names the database digest the manifest is bound to, and the catalogue holds every database row
+    from the first."""
+    from casmi.generate.guided import ISOMERS
+
+    header = ISOMERS / "meta.json"
+    if not header.is_file() or manifest.get("first_group", 0) != 0 or manifest["rows"] != manifest.get("catalogue_rows"):
+        return None
+    meta = json.loads(header.read_text())
+    if meta.get("fingerprint") != "morgan2-2048 bits" or meta["database"]["sha256"] != manifest["catalogue_sha256"]:
+        return None
+    return ISOMERS
+
+
+@lru_cache(maxsize=2)
+def _isomer_arrays(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    fp = np.load(path / "fp.npy", mmap_mode="r")
+    rows = np.load(path / "db_to_row.npy", mmap_mode="r")
+    if fp.ndim != 2 or fp.shape[1] != 32 or fp.dtype != np.uint64 or rows.dtype != np.int32:
+        raise ValueError(f"invalid packed fingerprints at {path}")
+    return fp, rows
+
+
+def unpack_morgan(fp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(on-bit indices, concatenated, as uint16; per-row counts) of packed rows `fp`: `chem.pack_morgan` inverted, so
+    the records `chem._morgan_bits_chunk` computes (ascending bits; an unparsable drawing's zero row is empty)."""
+    bits = np.unpackbits(np.ascontiguousarray(fp).view(np.uint8), axis=1)
+    _, idx = np.nonzero(bits)
+    return idx.astype(np.uint16), bits.sum(1, dtype=np.int64)
+
+
+def _morgan_chunk(task):
+    path, iso, fallback, arg = task
+    fp, _ = _isomer_arrays(path)
+    hit = np.flatnonzero(iso >= 0)
+    idx, lengths = unpack_morgan(fp[iso[hit]])
+    parts = [(hit, {"idx": idx}, np.cumsum(lengths) - lengths, lengths)]
+    missing = np.flatnonzero(iso < 0)
+    if len(missing):
+        values, lengths = fallback(arg)
+        lengths = lengths["off"]
+        parts.append((missing, values, np.cumsum(lengths) - lengths, lengths))
+    return restore_order(parts, len(iso), ("idx",))
+
+
+def plan_morgan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
+    """`plan` for the Morgan bit cache: catalogue drawings' records unpacked from the isomer store by database row
+    (catalogue row = database row; `isomer_store`); drawings off the catalogue, rows the store dropped, and every
+    drawing when there is no matching store, computed. A mirror's spans do not apply: the store is read whole."""
+    digest = os.environ[PIN]
+    manifest, index, arrays, _ = open_catalogue(root, digest)
+    path = isomer_store(manifest)
+    if path is None:
+        return cache.plan(smiles, chunk, workers)
+    fp, db_to_row = _isomer_arrays(path)
+    iso = np.full(len(smiles), -1, np.int64)
+    for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
+        pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
+        if ((records < 0) | (records >= len(db_to_row))).any():
+            raise ValueError("inverse catalogue row outside the isomer store's database")
+        order = np.argsort(records)  # the row map read in order
+        iso[start + pos[order]] = db_to_row[records[order]]
+    if iso.max(initial=-1) >= len(fp):
+        raise ValueError("isomer store row map outside its fingerprints")
+    tasks = []
+    for start in range(0, len(smiles), chunk):
+        part = iso[start:start + chunk]
+        tasks.append((path, part, cache.compute_chunk, [smiles[start + j] for j in np.flatnonzero(part < 0)]))
+    return _morgan_chunk, tasks
+
+
+def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
+    """Whether each of `rows` lies in one of `spans`, sorted disjoint [start, stop) intervals."""
+    at = np.searchsorted(spans[:, 0], rows, side="right") - 1
+    return (at >= 0) & (rows < spans[np.maximum(at, 0), 1])
+
+
+def _pread(fd: int, buffer: memoryview, offset: int) -> None:
+    done = 0
+    while done < len(buffer):
+        got = os.preadv(fd, [buffer[done:]], offset + done)
+        if got == 0:
+            raise EOFError(f"inverse catalogue mirror: short read at {offset + done}")
+        done += got
+
+
+def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], pool, request: int) -> int:
+    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), in reads of
+    at most `request` bytes on `pool`'s threads; returns the bytes copied."""
+    size = source.stat().st_size
+    src, dst = os.open(source, os.O_RDONLY), os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(dst, size)
+
+        def piece(a: int, b: int) -> int:
+            buffer = memoryview(bytearray(b - a))
+            _pread(src, buffer, a)
+            os.pwrite(dst, buffer, a)
+            return b - a
+
+        jobs = [pool.submit(piece, a, min(b, a + request)) for start, stop in ranges
+                for a, b in ((x, stop) for x in range(start, stop, request))]
+        return sum(job.result() for job in jobs)
+    finally:
+        os.close(src)
+        os.close(dst)
+
+
+def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, threads: int = 8,
+           request: int = MIRROR_REQUEST) -> dict:
+    """A local copy at `destination` of the catalogue at `source` (a Kaggle mount) holding only the records of
+    catalogue rows `spans` (sorted disjoint [start, stop) intervals; the catalogue is in database row order, so a
+    query's mass window is one), read in large requests on `threads` threads: the mount reads scattered pages at a
+    small fraction of its sequential rate. Offsets, keys and the manifest are copied whole, payloads as files of
+    their full size with holes outside the spans, which `plan` never reads (`SPANS`: a hit outside is a miss).
+    Built beside `destination` and renamed into place, so a partial mirror is never opened. Returns tallies."""
+    manifest, _, _, ends = open_catalogue(source, digest)
+    spans = np.asarray(spans, np.int64).reshape(-1, 2)
+    if len(spans) and ((spans[:, 1] <= spans[:, 0]).any() or (spans[1:, 0] < spans[:-1, 1]).any()
+                       or spans[0, 0] < 0 or spans[-1, 1] > ends[-1]):
+        raise ValueError("mirror spans must be sorted, disjoint, non-empty catalogue row intervals")
+    payload = payload_roots(source, manifest["shards"])
+    partial = destination.with_name(destination.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
+    copied = whole = 0
+    with ThreadPoolExecutor(threads) as pool:
+        # Offsets first: a payload's spans are read off the local copy of its offsets.
+        for name in sorted(manifest["files"], key=lambda n: not n.endswith("_off.npy")):
+            path = Path(name)
+            src, dst = payload[path.parts[0]] / path, partial / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            size = src.stat().st_size
+            shard = next((i for i, s in enumerate(manifest["shards"]) if s["path"] == path.parts[0]), None)
+            if shard is None or path.name.endswith("_off.npy") or not path.name.endswith(".npy"):
+                ranges = [(0, size)]  # keys, offsets, receipts: whole
+                whole += size
+            else:
+                base = int(ends[shard - 1]) if shard else 0
+                rows = manifest["shards"][shard]["rows"]
+                off = np.load(partial / path.parts[0] / f"{path.name.split('_')[0]}_off.npy", mmap_mode="r")
+                item = np.load(src, mmap_mode="r")
+                lo = np.clip(spans[:, 0] - base, 0, rows)
+                hi = np.clip(spans[:, 1] - base, 0, rows)
+                keep = hi > lo
+                ranges = [(item.offset + int(off[a]) * item.itemsize, item.offset + int(off[b]) * item.itemsize)
+                          for a, b in zip(lo[keep], hi[keep], strict=True) if off[b] > off[a]]
+                ranges.insert(0, (0, item.offset))  # the .npy header
+            copied += _copy_ranges(src, dst, ranges, pool, request)
+    shutil.copyfile(source / MANIFEST, partial / MANIFEST)
+    np.save(partial / SPANS, spans)
+    shutil.rmtree(destination, ignore_errors=True)
+    partial.rename(destination)
+    return {"bytes": copied, "whole_bytes": whole, "spans": len(spans), "rows": int((spans[:, 1] - spans[:, 0]).sum())}

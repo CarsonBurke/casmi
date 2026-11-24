@@ -1,7 +1,8 @@
 """Queue an mlq job against a frozen copy of this worktree's code, so a queued job tests exactly the code it was
 planned against while anyone keeps landing CPU-tested changes in the live tree.
 
-    snap_submit.py NAME LIMIT [--snapshot HASH] [--memory-max SIZE] [--compile-threads N] [mlq submit options ...]
+    snap_submit.py NAME LIMIT --memory-max SIZE --vram GIB [--snapshot HASH] [--compile-threads N] [--line LINE]
+        [--no-check] [--lead-approved REASON] [mlq submit options ...]
         -- COMMAND ...
     snap_submit.py --prune
 
@@ -13,12 +14,14 @@ runs/ paths resolve, and outputs land where the live tree's would. The snapshots
 make no cycle for anything that walks data/. The job runs with --cwd the snapshot and PYTHONPATH=<snapshot>/src
 (ahead of the venv's editable install), so relative paths in COMMAND (tests/..., scripts/...) are the snapshot's.
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
-it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
+it. As `scripts/e2s/submit.sh`: priority 2 unless given; no --max-parallel-runs (mlq's controlled admission sizes concurrency), output teed to .snap/logs/NAME.log, wall time and peak
 RSS to .snap/rss.jsonl. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
 compile in a new snapshot misses only for graphs whose content changed (job 20787: the same bytes at another path
-hit every fx and aot entry, with prewarm unchanged). Run from inside a snapshot (its own
+hit every fx and aot entry, with prewarm unchanged). Jobs pass the same absolute per-user cache directory
+across worktrees and snapshots. Set `TORCHINDUCTOR_CACHE_DIR` when a benchmark needs a separate cache.
+Run from inside a snapshot (its own
 scripts/omni/snap_submit.py), this script still freezes and records against the worktree that holds the snapshot
 (`TREE`).
 
@@ -30,17 +33,36 @@ snapshot and not to the submit. A reuse (an unchanged tree, or `--snapshot HASH`
 because the live tree's HEAD and patch may have moved since (a checkpoint commit leaves the code and so the hash
 alone). A build retries if the tree's HEAD or patch changed while it was copied.
 
-Every job is capped, because the machine is shared and its swap is not a budget: at 22:01 on 2026-11-18
-systemd-oomd killed mlqd with swap at 54 of 60 GB, while a writer slice compiled beside a 7 GB CPU build.
-  - The command runs in its own `systemd-run --user --scope` with MemoryMax=SIZE (default `MEMORY_MAX`) and
+Every job declares its peak host memory and VRAM, and is admitted and capped by them, because the machine is
+shared and its swap is not a budget: at 22:01 on 2026-11-18 systemd-oomd killed mlqd with swap at 54 of 60 GB,
+while a writer slice compiled beside a 7 GB CPU build.
+  - The command runs under scripts/host/gpuscope, which waits until the declarations fit beside the GPU jobs
+    already running (host and VRAM budgets, oldest first) and then runs it in its own scope with MemoryMax=SIZE and
     MemorySwapMax=0. A job past its cap is OOM-killed alone, instead of pushing the machine into swap, and
-    scripts/chain_sf/rss.py reports the scope as the job's own (`dedicated`).
-  - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
+    scripts/chain_sf/rss.py reports the scope as the job's own (`dedicated`) with its peaks against the
+    declarations. The admission wait does not count against LIMIT (gpuscope raises the attempt's limit by it).
+  - There are no default declarations. SIZE is both the admission charge and the hard cap, so any default is
+    wrong for most jobs: at a trainer's 16G no second job fits in the 18 GB budget, and at the median job's 4G it
+    kills every trainer (2026-11-21 audit of 123 scoped runs: anon peak median 3.4 GB, p90 7.0, omni trainers
+    10.6-12.6; VRAM median 5.8 GiB, trainers 12-16, crosshead benches 24). Declare the predicted peak plus margin
+    (SIZE about 1.25x the anon peak: MemoryHigh sits 5% below it), then the measured one.
+  - torch.compile's worker pool is the job's CPU grant (mlq's `--cpus`, else the grant mlq learned; `casmi` sizes it
+    on import, `casmi.compile_cache.size_compile_pool`). `--compile-threads N` asks for fewer.
+  - The job's PATH starts with the venv's bin (`job_path`), so a bare `python` in COMMAND is the venv's.
+  - A score (`python -m casmi.omni.evaluate score ...`) is checked before it is queued: the same command with
+    `--check`, from the snapshot, under scripts/host/cpujob at the job's own memory declaration, makes every check
+    the read makes before reading (tables, checkpoints, edge counts) on the host, and a failure refuses the submit.
+    On 2026-11-22, 22957 and 22958 waited 9.7 h and then failed on an edge-count check that takes seconds on the
+    CPU. `--no-check` skips it.
     A job that needs more memory or workers says so on its own line."""
 
 from __future__ import annotations
 
+import argparse
+import getpass
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -58,8 +80,31 @@ SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
 LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
-MEMORY_MAX = "24G"  # a writer slice peaks at ~10 GB anon (one-profile3, one-components2) plus its page cache
-COMPILE_THREADS = 2
+GPUSCOPE = _HOME / "scripts/host/gpuscope"
+DECLARE = ("declare the job's peak host memory and VRAM: --memory-max SIZE (anon peak plus at least 25%, e.g. 5G; the "
+           "admission charge and the hard cap) and --vram GIB (as nvidia-smi counts it, 0 for no GPU). "
+           "scripts/chain_sf/rss.py prints both peaks at the end of every job")
+
+
+def gpuscope():
+    """scripts/host/gpuscope as a module, to check declarations here rather than fail the job at its start."""
+    loader = importlib.machinery.SourceFileLoader("gpuscope", str(GPUSCOPE))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("gpuscope", loader))
+    loader.exec_module(module)
+    return module
+
+
+def job_path() -> str:
+    """The job's PATH: the venv's bin first, so a bare `python` (COMMAND's, or one inside a `bash -c` or a
+    `#!/usr/bin/env python` script) is the venv's interpreter, as in an activated shell, not the system's, which has
+    none of the project's packages (invfast lost a batch to a missing numba, 2026-11-21)."""
+    rest = [p for p in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep) if p and p != str(Path(PYTHON).parent)]
+    return os.pathsep.join([str(Path(PYTHON).parent), *rest])
+
+
+def compiler_cache() -> Path:
+    configured = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
+    return Path(configured or f"/var/tmp/torchinductor_{getpass.getuser()}").resolve()
 
 
 def files() -> list[Path]:
@@ -159,49 +204,144 @@ def prune() -> list[str]:
     return gone
 
 
+CHECK_MEM_CAP = 8 * 1024  # MiB: the check holds the job's host side (tables, networks), never more
+
+
+def is_score(cmd: list[str]) -> bool | None:
+    """Whether COMMAND is a `casmi.omni.evaluate score` (`... -m casmi.omni.evaluate [options] score ...`); None when
+    it names the module some other way this cannot read (inside a `bash -c` string, a script), so a score there is
+    neither checked nor waved through unnoticed."""
+    for i in range(len(cmd) - 1):
+        if cmd[i : i + 2] == ["-m", "casmi.omni.evaluate"]:
+            return "score" in cmd[i + 2 :]
+    return None if any("casmi.omni.evaluate" in a or "casmi/omni/evaluate" in a for a in cmd) else False
+
+
+def precheck(name: str, cmd: list[str], snap: Path, memory_max: str, mib: float, env: dict[str, str]) -> None:
+    """A score's `--check` run as the job runs it (the snapshot's code and cwd, the job's environment), with no GPU
+    visible, under the project's CPU admission at the job's memory declaration (`mib` of it), capped at
+    `CHECK_MEM_CAP` (an mlq job, through cpujob, so it waits for room as any job does). A failure refuses the submit
+    with the check's output's tail; a pass prints its plan. A snapshot from before `--check` is not checked."""
+    if '"--check"' not in (snap / "src/casmi/omni/evaluate.py").read_text() or not (snap / "scripts/host/cpujob").exists():
+        print(f"snap_submit: snapshot {snap.name} predates `score --check`; {name} is queued unchecked", file=sys.stderr)
+        return
+    mem = memory_max if mib <= CHECK_MEM_CAP else f"{CHECK_MEM_CAP}M"
+    job = [str(snap / "scripts/host/cpujob"), "--mem", mem, "--threads", "2", "--name", f"check-{name}", "--", *cmd,
+           "--check"]
+    out = subprocess.run(job, cwd=snap, env=os.environ | env | {"CUDA_VISIBLE_DEVICES": ""}, capture_output=True, text=True)
+    lines = (out.stdout + out.stderr).splitlines()
+    if out.returncode:
+        tail = "\n".join(lines[-25:])
+        raise SystemExit(f"snap_submit: {name}'s score check failed (exit {out.returncode}), not queued "
+                         f"(--no-check skips it):\n{tail}")
+    plan = [x for x in lines if "check passed" in x or " | " in x]
+    print("\n".join([f"snap_submit: {name}'s score check passed", *plan]), file=sys.stderr)
+
+
+def take(opts: list[str], flag: str, default=None):
+    """Remove `flag VALUE` or `flag=VALUE` from `opts` (so it isn't passed to mlq) and return VALUE, or `default` if
+    absent."""
+    for i, o in enumerate(opts):
+        if o.startswith(f"{flag}="):
+            del opts[i]
+            return o.split("=", 1)[1]
+        if o == flag:
+            if i + 1 == len(opts):
+                raise SystemExit(f"snap_submit: {flag} takes a value")
+            value = opts[i + 1]
+            del opts[i : i + 2]
+            return value
+    return default
+
+
 def submit(argv: list[str]) -> None:
     name, limit, rest = argv[0], argv[1], argv[2:]
     split = rest.index("--")
     opts, cmd = rest[:split], rest[split + 1 :]
+    memory_max, vram = take(opts, "--memory-max"), take(opts, "--vram")
+    if memory_max is None or vram is None:
+        raise SystemExit(f"snap_submit: {DECLARE}")
+    line = take(opts, "--line", "omni")  # the job is named casmi-LINE-NAME and its usage row LINE/NAME
+    compile_threads = take(opts, "--compile-threads")  # fewer workers than the grant; casmi caps more to it
+    pool = "" if compile_threads is None else f"export TORCHINDUCTOR_COMPILE_THREADS={int(compile_threads)}; "
+    skip_check = "--no-check" in opts
+    if skip_check:
+        opts.remove("--no-check")
+    check = gpuscope()
+    # The host's worker limit (scripts/host/casmi_admission.py): more than MAX_WORKERS CPUs needs the lead's OK, which
+    # reaches the job as APPROVAL; gpuscope narrows a job without it to MAX_WORKERS whatever mlq grants.
+    approved = take(opts, "--lead-approved")
+    if (given := take(opts, "--cpus")) is not None:
+        try:
+            cpus = float(given)
+        except ValueError:
+            raise SystemExit("snap_submit: --cpus takes a number of CPUs") from None
+        if (refused := check.admission.over_limit("--cpus", cpus, approved)) is not None:
+            raise SystemExit(f"snap_submit: {refused}")
+        opts += ["--cpus", given]
+    try:
+        check.mib(memory_max), check.vram_gib(vram)
+    except argparse.ArgumentTypeError as e:
+        raise SystemExit(f"snap_submit: {e}; {DECLARE}") from None
+    try:  # gpuscope keeps the admission wait off this limit; one it can't parse it reads back from mlq
+        own_limit = ["--time-limit", limit] if check.seconds(limit) else []
+    except argparse.ArgumentTypeError:
+        own_limit = []
     prune()  # first: what this submit uses is then never pruned under it
-    if "--snapshot" in opts:
-        i = opts.index("--snapshot")
-        snap = SNAP / opts[i + 1]
-        del opts[i : i + 2]
+    if (given := take(opts, "--snapshot")) is not None:
+        snap = SNAP / given
         if not snap.is_dir():
             raise SystemExit(f"no snapshot {snap.name} under {SNAP}")
         os.utime(snap)
     else:
         snap = snapshot()
     record = stamp(snap)
-    memory_max, compile_threads = MEMORY_MAX, COMPILE_THREADS
-    if "--memory-max" in opts:
-        i = opts.index("--memory-max")
-        memory_max = opts[i + 1]
-        del opts[i : i + 2]
-    if "--compile-threads" in opts:
-        i = opts.index("--compile-threads")
-        compile_threads = int(opts[i + 1])
-        del opts[i : i + 2]
+    env = {"PYTHONPATH": str(snap / "src"), "TORCHINDUCTOR_CACHE_DIR": str(compiler_cache()), "PATH": job_path()}
+    if approved:
+        env[check.admission.APPROVAL] = approved
+    scored = is_score(cmd)
+    if scored is None and not skip_check:
+        raise SystemExit("snap_submit: COMMAND names casmi.omni.evaluate in a form the score check cannot read (a "
+                         "`bash -c` string?); run it as `python -m casmi.omni.evaluate score ...`, or pass --no-check")
+    if scored and not skip_check:
+        precheck(name, cmd, snap, memory_max, check.mib(memory_max), env)
     if "--priority" not in opts:
         opts += ["--priority", "2"]
+    # No --max-parallel-runs unless the caller gives one: under controlled admission mlq sizes concurrency from measured
+    # headroom, and a fixed N would hold the job until the queue shrinks to N - 1.
+    # mlq charges a command never measured its declarations, then its measured peaks; under controlled admission
+    # gpuscope steps aside (MLQ_ADMISSION) and these are the job's only admission. --memory is also its cap.
+    if (snap / "scripts/host/casmi_admission.py").exists() and "--vram" not in opts:
+        opts += ["--vram", f"{vram}G"]
+    if "--memory" not in opts:
+        opts += ["--memory", memory_max]
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
-    scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
-    run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
+    cache = compiler_cache()
+    # scripts/host/gpuscope admits the command by its declarations, then puts it in its own scope in mlq-jobs.slice
+    # (which caps all GPU jobs' host memory together), named so the host's run-*.scope drop-in can't move it to
+    # agents.slice; MemoryHigh reclaims page cache before a kill.
+    if (snap / "scripts/host/casmi_admission.py").exists():
+        declare = ["--mem", memory_max, "--vram", vram, *own_limit]
+    else:  # a `--snapshot` from before admission: its gpuscope takes --mem only, and the ledger counts it as unseen
+        declare = ["--mem", memory_max]
+        print(f"snap_submit: snapshot {snap.name} predates GPU admission; its job runs unadmitted", file=sys.stderr)
+    scope = [str(snap / "scripts/host/gpuscope"), *declare, "--"]
+    run = ['bash', '-c', f'set -o pipefail; {pool}'
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
-           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
-    out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-omni-{name}", "--time-limit", limit,
-                          "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
+           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
+    out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,
+                          "--cwd", str(snap), *(x for k, v in env.items() for x in ("--env", f"{k}={v}")),
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
                          capture_output=True, text=True, check=True)
     job = json.loads(out.stdout)["id"]
     with open(SNAP / "jobs.jsonl", "a") as f:
-        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time(), **record}) + "\n")
+        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time(),
+                            "compiler_cache": str(cache), **record}) + "\n")
     print(json.dumps({"job": job, "snapshot": snap.name, "cwd": str(snap), "log": str(logs / f"{name}.log"),
-                      "head": record["head"], "dirty": record["dirty"]}))
+                      "compiler_cache": str(cache), "head": record["head"], "dirty": record["dirty"]}))
 
 
 if __name__ == "__main__":

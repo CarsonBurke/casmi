@@ -9,13 +9,14 @@ queries are used for selection, so standalone reports should also read e180 with
 Batches are collated with the per-peak spectrum features (`casmi.forward.data.peak_features`), which models
 with the fwd-v2 gate ignore, so one manifest ranks both. The equal-cell macro covers all six cells.
 
-    mlq submit --max-parallel-runs 2 -- .venv/bin/python -m casmi.studies.fgate_dev
+    mlq submit --memory SIZE -- .venv/bin/python -m casmi.studies.fgate_dev
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -61,7 +62,7 @@ def audit(sample: pl.DataFrame, cfg: TrainConfig, spectra: SpectrumStore, worker
     if not (np.isin(acquisitions, list(excluded_spectra)) | np.isin(spectra.mol_id[acquisitions], list(excluded))).all():
         raise ValueError("an e180 dev acquisition is not training-excluded")
     structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         keys = list(pool.map(metric_key, structures["smiles"].to_list(), chunksize=512))
     keyed = structures.with_columns(pl.Series("metric_key", keys, dtype=pl.String))
     equivalents = keyed.filter(pl.col("metric_key").is_in(sample["metric_key"].to_list()))

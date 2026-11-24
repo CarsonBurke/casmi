@@ -53,21 +53,63 @@ It is neither assets nor an overlay: the kernel `kaggle/writer` attaches it besi
 it reorders within formula, so the frozen release's own datasets stay the bytes that were scored.
 
     uv run python kaggle/build_assets.py --writer casmi-writer-c2 --run runs/aligned/c2 --weight 2
+
+A slot-fill release (`casmi.aligned.serve --policy slot_fill`) also carries the independent writer's checkpoint
+(`--aprime RUN`: `aprime/best.pt`), the scorer's weights (`--slot-fill WEIGHTS`: `slot_fill.json`) and, where those
+read F0, F0's weights (`--f0 FILE`, `casmi.one.fserve export`'s: `f0/f0.pt`), named in its arguments relative to the
+release:
+
+    uv run python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 \
+        --out data/tmp/writer_20261120/f0_step4737.pt
+    uv run python kaggle/build_assets.py --writer casmi-writer-c2-slotfill --run runs/aligned/c2 --weight 2 \
+        --stage policy=slot_fill draws=512 insert=50 bias=-0.5 --aprime runs/aligned/ab/novel-z-a1 \
+        --slot-fill data/tmp/writer_20261120/place_v3/weights_indep.json \
+        --f0 data/tmp/writer_20261120/f0_step4737.pt
+
+`--qualification SLUG --spec SPEC --runner COMMIT --bench COMMIT [--pin ARM=COMMIT ...]` stages gpufast's T4 serving
+qualification (`stage_qualification`): the runner, the bench tree, and every input SPEC names, under a manifest
+relative to itself (`casmi-t4-qualification.json`), which the writer kernel runs after its submission on the commit
+run only:
+
+    uv run python kaggle/build_assets.py --qualification casmi-t4-qualification \
+        --spec data/tmp/gpufast_20261120/t4-serving/sm75-preflight/spec-rehearsal-pinned.json --runner 8188e0d \
+        --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390
+
+`--runtime SLUG` stages the torch the project locks (uv.lock: torch and its closure on the Kaggle image, its CUDA 13
+libraries and triton included), installed into one site directory and tarred, under `casmi-torch.json`. The writer
+kernel unpacks it ahead of the image's torch when attached, so serving runs the torch dev measured;
+scripts/kaggle/preflight.py fails a bundle that would not:
+
+    uv run python kaggle/build_assets.py --runtime casmi-torch
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
+import tomllib
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote
+from urllib.request import urlopen
+
+from packaging import tags
+from packaging.markers import Marker
+from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from casmi.cache import locked
 from casmi.data import curated as curated_db
+from casmi.data.domains import DOMAINS
 from casmi.data.library import STORE_FILES
 from casmi.inverse.catalogue import FORMAT as INVERSE_CATALOGUE_FORMAT
 from casmi.inverse.catalogue import MANIFEST as INVERSE_CATALOGUE_MANIFEST
@@ -94,10 +136,38 @@ MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
 RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
-    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
-    "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
+    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py", "fingerprint_bits.py",
+    "generate/guided.py", "inverse/catalogue.py",
 )
+# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records) and
+# generate/morgan_rows.py (4e1076f5). They enter with the next restage, copied in below together with the cache.py
+# that imports them, once that bundle passes its smoke (`kaggle/bundle_smoke.py`).
+# Where the frozen W1 copy's updates come from: checked-in copies, not the live tree. They are a49464dd's, the
+# tree the S2o-nbL overlay staged and its e2e passed, plus servefast's worker cap in cache.py (5e02714d). The live
+# tree's molgraph.py moved to device-built graph pairs (f268987a) while the frozen inverse/data.py still collates
+# the host-built ones, so the S2o-nbL-mk and e-m1 overlays, staged later from the live tree, failed every inverse
+# batch on Kaggle (casmi-w1-writer v6: KeyError 'g_bond'). Update a copy here only together with what it serves.
+FROZEN_W1_SOURCE = Path("kaggle/frozen_w1_updates/src/casmi")
+# The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook and its analog call, rank.py's omni and
+# withheld-analog features, analogs.py's withholding), and the features those add to the frozen stage 2's: omni's
+# seven score channels relativised as `casmi.rank.SCORES` are, and the count of the spectra omni read. S2o-nbL also
+# reads the analog features with each candidate's own structure withheld (anb_*) in place of ana_*.
+S2O_PATCH = ROOT / "kaggle/overlay_s2o/src"
+RELATIVE = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")
+OMNI_SCORES = ("omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec_max", "omni_spec_mean", "omni_spec_min")
+S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES for suffix in RELATIVE)})
+WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "wmean", "t1", "tmax5")
+                                           for suffix in RELATIVE)})
+# omni's release: its commit's `src` read from the run's tree beside W1's, with the overlay's pack driver at its top;
+# files omni opens under that tree (its checkpoint's recorded fwd-v2, the corpus's adduct vocabulary its edge count
+# reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
+OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
+# The same bits as the compact store guided selection reads where the isomer store is absent
+# (`casmi.generate.morgan_rows`, 4.6 GB instead of 23.6 GB, each row bound to its drawing by its SMILES hash rather
+# than to the database file's bytes, which the Kaggle copy does not share).
+MORGAN_ROWS_FILES = frozenset(f"data/e2s/morgan_rows/{name}"
+                              for name in ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
@@ -321,8 +391,48 @@ def require_data(roots: list[Path]) -> None:
             raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
 
 
-def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path) -> dict:
-    """Stage the signed native-equivalent index for the released reference corpus."""
+# What of `casmi/analogs.py` the analog index does not depend on: the candidate features computed from the analogs a
+# search returned. A served analogs.py may differ from the one an index was built under only there (and by new
+# definitions and imports none of the rest reads), as S2o-nbL's withholding does (`search_equivalent`).
+ANALOG_FEATURE_SIDE = frozenset({"_feature_chunk", "analog_features"})
+
+
+def _top_level(tree: ast.Module) -> tuple[dict[str, str], set[str], list[str]]:
+    """A module's top-level definitions and assignments by name (as AST dumps), the names its imports bind, and
+    every other top-level statement (a docstring included), in order."""
+    named, imported, rest = {}, set(), []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            named[node.name] = ast.dump(node)
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                named[ast.unparse(t)] = ast.dump(node)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and node is tree.body[0]):
+            rest.append(ast.dump(node))
+    return named, imported, rest
+
+
+def search_equivalent(native: str, served: str) -> list[str]:
+    """The definitions in which `served` (an analogs.py) differs from `native`, the one an index was built under,
+    when it differs only in `ANALOG_FEATURE_SIDE` and in additions: every other definition, assignment and top-level
+    statement of `native` is the same AST in `served`, and nothing `served` adds (a definition, an imported name)
+    rebinds a name `native` had. Raises otherwise."""
+    (n_named, n_imported, n_rest), (s_named, s_imported, s_rest) = (_top_level(ast.parse(t)) for t in (native, served))
+    changed = sorted(k for k in n_named if s_named.get(k) != n_named[k])
+    added = sorted((set(s_named) | s_imported) - set(n_named) - n_imported)
+    rebinds = (s_imported & set(n_named)) | ((set(s_named) - set(n_named)) & n_imported)
+    if set(changed) - ANALOG_FEATURE_SIDE or not n_imported <= s_imported or n_rest != s_rest or rebinds:
+        raise ValueError(f"served analogs.py differs from the index's beyond the feature side: changed {changed}")
+    return [*changed, *added]
+
+
+def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path,
+                            frozen_w1: Path | None = None) -> dict:
+    """Stage the signed native-equivalent index for the released reference corpus. The staged tree's spectrum
+    reader must be the one the index was built under; its analogs.py too, or else the frozen W1 tree's must be and
+    the staged one only differ from it on the feature side (`search_equivalent`, recorded in the binding)."""
     marker = reference / "complete.json"
     recorded_marker = file_digest(marker)
     receipt = json.loads(marker.read_text())
@@ -331,9 +441,17 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
         raise ValueError("entropy projection does not match its native runtime receipt")
     runtime = json.loads(mount.read_text())
     assets = file_digest(base / RELEASE)
-    sources = ("casmi/analogs.py", "casmi/spectra.py")
+    pinned = runtime["native_source"]
+    equivalent = {}
+    analogs = staged_w1 / "src/casmi/analogs.py"
+    if (frozen_w1 is not None and file_digest(analogs) != pinned["casmi/analogs.py"]
+            and file_digest(frozen_w1 / "src/casmi/analogs.py") == pinned["casmi/analogs.py"]):
+        equivalent["casmi/analogs.py"] = {
+            "native_sha256": pinned["casmi/analogs.py"]["sha256"], "served_sha256": file_digest(analogs)["sha256"],
+            "differs_in": search_equivalent((frozen_w1 / "src/casmi/analogs.py").read_text(), analogs.read_text())}
     if (assets != runtime["assets_manifest"]
-            or any(file_digest(staged_w1 / "src" / name) != runtime["native_source"][name] for name in sources)
+            or any(file_digest(staged_w1 / "src" / name) != pinned[name]
+                   for name in ("casmi/analogs.py", "casmi/spectra.py") if name not in equivalent)
             or (staged_w1 / "data/corpus/spectra_store").exists()):
         raise ValueError("entropy projection belongs to another frozen reference corpus or search implementation")
     snapshot(reference, target)
@@ -343,7 +461,8 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
              if p.is_file() and p != target / "complete.json"}
     if files != receipt["outputs"]:
         raise ValueError("entropy projection payload differs from its receipt")
-    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"]}
+    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"],
+            **({"search_equivalent": equivalent} if equivalent else {})}
 
 
 def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Path | None, forward: Path | None,
@@ -352,8 +471,14 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
-                  entropy_reference: Path | None = None) -> None:
-    """Stage overlay `slug` for the staged base assets `base`."""
+                  entropy_reference: Path | None = None, s2o: Path | None = None,
+                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None) -> None:
+    """Stage overlay `slug` for the staged base assets `base`.
+
+    `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
+    S2o: `stage_s2o`; `omni_checkpoint` serves another checkpoint of the same network in place of the one S2o's channels
+    came from (a checkpoint probe: S2o's boosters read its channels unrefitted). `smoke`: a frozen W1 copy is published only if the CPU smoke on its staged tree passes
+    (`kaggle/bundle_smoke.py`: real test queries through the served inverse scoring and both stages' boosters)."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
     data_root = ROOT / "data" if data_root is None else data_root
@@ -370,11 +495,21 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     packed = GUIDED_FINGERPRINT_FILES.intersection(data)
     if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
         raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
+    compact = MORGAN_ROWS_FILES.intersection(data)
+    if frozen_w1 is not None and compact and compact != MORGAN_ROWS_FILES:
+        raise ValueError(f"stage the complete morgan-rows store ({', '.join(sorted(MORGAN_ROWS_FILES))})")
+    if frozen_w1 is not None and compact and "generate/morgan_rows.py" not in FROZEN_W1_UPDATES:
+        raise ValueError("the frozen W1 updates don't carry generate/morgan_rows.py yet, so its guided.py would not "
+                         "read the morgan-rows store: vendor them together first (see FROZEN_W1_UPDATES)")
     catalogue_pin = None
     if inverse_catalogue is not None and frozen_w1 is None:
         raise ValueError("the inverse catalogue asset requires --frozen-w1")
     if entropy_reference is not None and frozen_w1 is None:
         raise ValueError("the entropy reference asset requires --frozen-w1")
+    if (s2o is None) != (omni is None) or (s2o is not None and frozen_w1 is None):
+        raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
+    if omni_checkpoint is not None and s2o is None:
+        raise ValueError("an omni checkpoint override needs S2o's omni release")
     if frozen_w1 is not None and (packed or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
@@ -392,7 +527,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             path = Path(rel)
             graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
                      and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
-            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES):
+            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES | MORGAN_ROWS_FILES):
                 raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:
@@ -407,8 +542,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             snapshot(frozen_w1 / "src", out / "src", exclude=("__pycache__",))
             snapshot(frozen_w1 / "data", out / "data")
             for name in FROZEN_W1_UPDATES:
-                rel = Path("src/casmi") / name
-                snapshot(ROOT / rel, out / rel)
+                snapshot(ROOT / FROZEN_W1_SOURCE / name, out / "src/casmi" / name)
             for rel in data:
                 snapshot(data_root / Path(rel).relative_to("data"), out / rel)
             if packed:
@@ -418,11 +552,17 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
+            if s2o is not None:
+                header["stage2_omni"] = stage_s2o(out, s2o, omni, omni_checkpoint)
+            # After S2o's patch: the index must match the analogs.py the run serves, not the one the patch replaced.
             if entropy_reference is not None:
-                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
+                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base,
+                                                                      out, frozen_w1)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+            if smoke:
+                print("bundle smoke:", json.dumps(bundle_smoke().smoke(out, base)), flush=True)
             return
         copy_source(out)
         validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
@@ -443,6 +583,218 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     publish(destination, build)
 
 
+def bundle_smoke():
+    """kaggle/bundle_smoke.py, which is a script beside this one, not a package module."""
+    spec = importlib.util.spec_from_file_location("casmi_bundle_smoke", Path(__file__).with_name("bundle_smoke.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def resolve_commit(name: str) -> str:
+    return subprocess.run(["git", "rev-parse", "--verify", f"{name}^{{commit}}"], cwd=ROOT, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def extract(commit: str, path: str, dst: Path) -> None:
+    """`path` as committed at `commit` (this repository's), under `dst` at its repository-relative place."""
+    tree = subprocess.run(["git", "archive", "--format=tar", commit, path], cwd=ROOT, check=True, capture_output=True)
+    with tarfile.open(fileobj=io.BytesIO(tree.stdout)) as archive:
+        archive.extractall(dst, filter="data")
+
+
+def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None) -> dict:
+    """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
+    `base.json` beside it; the patch's other files are new to the frozen tree, e.g. `casmi/structure/`, links to this
+    repository's own modules, copied as they are at staging and recorded in the header's `patch` digests),
+    `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
+    ones plus `S2O_FEATURES`, and for S2o-nbL `WITHHELD_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
+    it: `omni_commit`'s `src` (this repository's), whose serve call (`casmi.omni.serve`) reads the channels, the
+    checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_PRECISION`). The serve
+    call must import from its own tree. `override`: a checkpoint of the same network (its `model_config` equal to the
+    fitted one's) served in its place, recorded as `omni_checkpoint_override`.
+    Returns the header's record."""
+    import lightgbm as lgb
+
+    cut_from = json.loads((S2O_PATCH.parent / "base.json").read_text())["files"]
+    for rel, sha in cut_from.items():
+        if file_digest(out / "src" / rel)["sha256"] != sha:
+            raise ValueError(f"the frozen W1's {rel} is not the one the S2o patch was cut from")
+    if (out / "data/models/omni").exists():
+        raise ValueError("the frozen W1 copy already carries an omni release")
+
+    folds = sorted(boosters.glob("fold*.txt"))
+    frozen = sorted((out / "data/models/ranker_s2").glob("fold*.txt"))
+    if len(folds) != 5 or len(frozen) != 5:
+        raise ValueError("S2o and the frozen stage 2 are five fold boosters each")
+    names = {tuple(lgb.Booster(model_file=str(f)).feature_name()) for f in folds}
+    if len(names) != 1:
+        raise ValueError("S2o's fold boosters read different features")
+    added = set(next(iter(names))) - set(lgb.Booster(model_file=str(frozen[0])).feature_name())
+    withheld = bool(added & WITHHELD_FEATURES)
+    expected = S2O_FEATURES | WITHHELD_FEATURES if withheld else S2O_FEATURES
+    if added != expected:
+        reads = "omni's and the withheld analogs'" if withheld else "omni's"
+        raise ValueError(f"S2o's features beyond the frozen stage 2's are not {reads}: {sorted(added ^ expected)}")
+    fitted = json.loads((boosters / CONTRACT).read_text())["receipt"]["config"]["omni_checkpoint"]
+    if len(fitted) != 1 or not (ROOT / fitted[0]).is_file():
+        raise ValueError(f"S2o's contract names no one omni checkpoint here ({fitted})")
+    checkpoint = ROOT / fitted[0]
+    if override is not None:
+        import torch
+
+        configs = [torch.load(c, map_location="cpu", weights_only=False)["model_config"] for c in (checkpoint, override)]
+        if configs[0] != configs[1]:
+            raise ValueError(f"{override} is not the network S2o's channels came from")
+        checkpoint = override
+    commit = resolve_commit(omni_commit)
+    header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION}
+    with tempfile.TemporaryDirectory() as scratch:
+        release = Path(scratch) / "omni"
+        extract(commit, "src", release)
+        if not (release / "src/casmi/omni/serve.py").is_file():
+            raise ValueError(f"{commit} has no casmi.omni.serve")
+        imported = subprocess.run([sys.executable, "-c", "import casmi.omni.serve"], cwd=scratch, capture_output=True,
+                                  text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
+        if imported.returncode:
+            raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
+        (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
+        for f in sorted(S2O_PATCH.rglob("*.py")):  # a file not cut from the frozen tree is new to it
+            rel = Path("src") / f.relative_to(S2O_PATCH)
+            if str(f.relative_to(S2O_PATCH)) in cut_from:
+                (out / rel).unlink()
+            elif (out / rel).exists():
+                raise ValueError(f"the S2o patch adds {rel}, which the frozen W1 already has: list it in base.json")
+            snapshot(f, out / rel)
+        for f in frozen:
+            f.unlink()
+        for f in folds:
+            snapshot(f, out / "data/models/ranker_s2" / f.name)
+        snapshot(boosters / CONTRACT, out / "data/models/ranker_s2" / CONTRACT)
+        snapshot(release, out / "data/models/omni", exclude=("__pycache__",))
+    snapshot(checkpoint, out / "data/models/omni" / checkpoint.name)
+    return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
+            "features": len(next(iter(names))), "withheld_analogs": withheld, "omni": header, "omni_checkpoint": fitted[0],
+            "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
+            **({"omni_checkpoint_override": str(override)} if override is not None else {}),
+            "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
+
+
+QUALIFICATION = "casmi-t4-qualification.json"  # the kernel's marker, and the runner's manifest
+QUALIFICATION_RUNNER = ("t4_qualification.py", "precision_metrics.py", "omni_labelled_precision.py")
+QUALIFICATION_FIELDS = {"inverse": {"src", "pack", "checkpoint", "spectra", "reference"},
+                        **{arm: {"src", "pack", "checkpoint", "reference"} for arm in ("omni128", "omni512", "f0")}}
+# The omni gate is an MRR@25 delta of .005 on 128 queries, below bf16's own read-to-read spread (.0066), so its
+# reference must be a read at T4 precision or finer, as its read's receipt declares.
+OMNI_REFERENCE_PRECISION = {"float32", "fp32", "float16", "fp16"}
+
+
+def reference_precision(reference: Path) -> str | None:
+    """The precision an omni score read declares in its receipt beside it (`X.json` for `X.parquet` or
+    `X_channels.parquet`); None when there is no receipt or it declares none (reads before b598b23 were bf16 and
+    recorded no precision)."""
+    receipt = reference.with_name(reference.name.removesuffix(".parquet").removesuffix("_channels") + ".json")
+    if not receipt.is_file():
+        return None
+    return json.loads(receipt.read_text()).get("precision")
+
+
+def stage_qualification(slug: str, spec: Path, runner: str, bench: str, pins: dict[str, str],
+                        data_root: Path | None = None) -> None:
+    """Stage the T4 serving qualification dataset `slug`: gpufast's runner (`QUALIFICATION_RUNNER` from
+    scripts/serving_parity at `runner`), the bench tree its inverse arm imports (scripts/bench at `bench`, under
+    bench/), and every input `spec` names (its arms' sources, packs, checkpoints, references and spectra), with the
+    manifest rewritten relative to itself as `QUALIFICATION`, which the kernel finds and runs after its submission.
+
+    An arm in `pins` (arm=commit) reads `src` as committed there, and its spec's source must be exactly that tree;
+    an unpinned arm's source is snapshotted (never what sits beside it: a reader's tree root holds only its src, so a
+    read of the tree's data/ fails here as on Kaggle). Arms on one source share one copy. The staged copy must pass
+    the runner's own preflight from it alone."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("qualification slug must be a single dataset name other than assets")
+    cfg = json.loads(spec.read_text())
+    if not cfg or set(cfg) - set(QUALIFICATION_FIELDS):
+        raise ValueError(f"{spec} names arms outside {sorted(QUALIFICATION_FIELDS)}")
+    for arm, fields in cfg.items():
+        if set(fields) != QUALIFICATION_FIELDS[arm]:
+            raise ValueError(f"{spec}'s {arm} needs {sorted(QUALIFICATION_FIELDS[arm])}")
+    if unknown := set(pins) - set(cfg):
+        raise ValueError(f"pins for arms the spec lacks: {sorted(unknown)}")
+    for arm, fields in cfg.items():
+        if not arm.startswith("omni"):
+            continue
+        reference = (spec.parent / fields["reference"]).resolve(strict=True)
+        if (precision := reference_precision(reference)) not in OMNI_REFERENCE_PRECISION:
+            raise ValueError(f"{arm}'s reference {reference} declares precision {precision!r}; its MRR gate needs "
+                             f"one of {sorted(OMNI_REFERENCE_PRECISION)}")
+    references = [(spec.parent / fields["reference"]).resolve(strict=True) for fields in cfg.values()]
+    if len({file_digest(r)["sha256"] for r in references}) != len(references):
+        raise ValueError("two arms share one reference read")
+    runner, bench = resolve_commit(runner), resolve_commit(bench)
+    pins = {arm: resolve_commit(commit) for arm, commit in pins.items()}
+    sources: dict[Path, str | None] = {}
+    for arm, fields in cfg.items():
+        src = (spec.parent / fields["src"]).resolve(strict=True)
+        if sources.setdefault(src, pins.get(arm)) != pins.get(arm):
+            raise ValueError(f"arms reading {src} are pinned differently")
+
+    def build(out: Path) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            extract(runner, "scripts/serving_parity", Path(scratch))
+            for name in QUALIFICATION_RUNNER:
+                snapshot(Path(scratch) / "scripts/serving_parity" / name, out / name)
+        extract(bench, "scripts/bench", out / "bench")
+        if not (out / "bench/scripts/bench/refit_inverse_scores.py").is_file():
+            raise ValueError(f"{bench}'s scripts/bench lacks the signed pack reader")
+        staged_src = {}
+        for src, commit in sources.items():
+            name = f"{len(staged_src)}-{commit[:12]}" if commit else f"{len(staged_src)}-snapshot"
+            target = out / "sources" / name
+            if commit is None:
+                snapshot(src, target / "src", exclude=("__pycache__",))
+            else:
+                extract(commit, "src", target)
+                with tempfile.TemporaryDirectory() as scratch:
+                    snapshot(src, Path(scratch) / "src", exclude=("__pycache__",))
+                    differ = subprocess.run(["diff", "-rq", str(Path(scratch) / "src"), str(target / "src")],
+                                            capture_output=True, text=True)
+                if differ.returncode:
+                    raise ValueError(f"{src} is not src at {commit}:\n{differ.stdout[-2000:]}")
+            staged_src[src] = (target / "src").relative_to(out).as_posix()
+        manifest = {}
+        for arm, fields in cfg.items():
+            manifest[arm] = {}
+            for field, value in fields.items():
+                path = (spec.parent / value).resolve(strict=True)
+                if field == "src":
+                    manifest[arm][field] = staged_src[path]
+                    continue
+                rel = Path("arms") / arm / (field if path.is_dir() else f"{field}{''.join(path.suffixes)}")
+                if path.is_dir():  # a pack may be a farm of links to its parts: each part's own bytes
+                    for part in sorted(path.iterdir()):
+                        snapshot(part.resolve(strict=True), out / rel / part.name)
+                else:
+                    snapshot(path, out / rel)
+                manifest[arm][field] = rel.as_posix()
+        _write_json(out / QUALIFICATION, manifest)
+        _write_json(out / "casmi-t4-provenance.json", {
+            "spec": str(spec.resolve()), "spec_sha256": file_digest(spec)["sha256"], "runner": runner, "bench": bench,
+            "sources": {staged_src[src]: {"from": str(src), "commit": commit} for src, commit in sources.items()}})
+        with tempfile.TemporaryDirectory() as scratch:  # the runner's own resolution, from the staged copy alone
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            checked = subprocess.run([sys.executable, str(out / QUALIFICATION_RUNNER[0]), "--spec", str(out / QUALIFICATION),
+                                      "--bench-src", str(out / "bench"), "--preflight"], cwd=scratch, env=env,
+                                     capture_output=True, text=True)
+        if checked.returncode:
+            raise ValueError(f"the staged qualification fails its preflight:\n{checked.stderr[-2000:]}")
+        for arm, fields in json.loads(checked.stdout).items():
+            if outside := [v for v in fields.values() if not Path(v).is_relative_to(out.resolve())]:
+                raise ValueError(f"the staged {arm} resolves outside the release: {outside}")
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
 WRITER = ROOT / "kaggle/writer/w1.py"
 
 
@@ -457,20 +809,31 @@ def committed_source() -> str:
 
 
 def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
-                 *, frozen: Path | None = None, data_root: Path | None = None) -> None:
+                 *, frozen: Path | None = None, data_root: Path | None = None, aprime: Path | None = None,
+                 slot_fill: Path | None = None, f0: Path | None = None, commit_queries: int | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
-    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
+    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist).
+
+    `commit_queries` makes the kernel's commit run answer only that many visible molecules (the rest get the fallback),
+    pinned to the visible test set's digest so that no other test set is ever cut; the scoring rerun answers all."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("writer slug must be a single dataset name other than assets")
-    destination = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    data = ROOT / "data" if data_root is None else data_root
+    destination = data / "kaggle" / slug
+    if commit_queries is not None and commit_queries < 1:
+        raise ValueError("a reduced commit run answers at least one molecule")
     if frozen is not None:
         if frozen.resolve() == destination.resolve():
             raise ValueError("use a separate slug for the frozen writer performance release")
-        if run is not None or weight is not None or stage:
+        if run is not None or weight is not None or stage or aprime is not None or slot_fill is not None or f0 is not None:
             raise ValueError("a frozen writer retains its original checkpoint and arguments")
         checkpoint = frozen / "run/best.pt"
         header = json.loads((frozen / "casmi-writer.json").read_text())
+        if "aprime" in header:  # a slot-fill release keeps its independent writer and weights
+            aprime, slot_fill = frozen / "aprime", frozen / "slot_fill.json"
+        if "f0" in header:
+            f0 = frozen / "f0/f0.pt"
         if not isinstance(header.get("arguments"), dict):
             raise ValueError("frozen writer header lacks its original stage arguments")
         frozen_files = json.loads((frozen / RELEASE).read_text())["files"]
@@ -484,6 +847,30 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
         checkpoint = run / "best.pt"
         step = int(torch.load(checkpoint, map_location="cpu", weights_only=False)["step"])
         header = {"run": str(run), "step": step, "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head}
+        if (aprime is None) != (slot_fill is None) or ((aprime is not None) != ((stage or {}).get("policy") == "slot_fill")):
+            raise ValueError("a slot_fill policy, and only it, takes both --aprime and --slot-fill")
+        if aprime is not None:
+            header["arguments"] |= {"aprime": "aprime", "slot-fill": "slot_fill.json"}
+            header["aprime"] = {"run": str(aprime), "step": int(torch.load(aprime / "best.pt", map_location="cpu",
+                                                                             weights_only=False)["step"])}
+            from casmi.absent.slotfill import Weights, check_stage
+
+            weights = Weights.load(slot_fill)
+            check_stage(weights, header["arguments"])
+            reads_f0 = any(n.startswith("f0") for n in weights.names)
+            if reads_f0 != (f0 is not None):
+                raise ValueError("--f0 is given exactly when the slot fill's weights read F0")
+        elif f0 is not None:
+            raise ValueError("only a slot_fill release takes --f0")
+        if f0 is not None:
+            header["arguments"]["f0"] = "f0/f0.pt"
+            saved = torch.load(f0, map_location="cpu", mmap=True, weights_only=True)
+            header["f0"] = {"file": str(f0), "step": int(saved["step"]), "source": saved["source"]}
+    header.pop("probe", None)  # probes are their own datasets (`stage_probe`)
+    header.pop("commit_queries", None)
+    if commit_queries is not None:  # read by the kernel (`casmi_w1_writer.py`), never passed to the stage
+        visible = file_digest(data / "raw/competition/test.parquet")["sha256"]
+        header["commit_queries"] = {"molecules": commit_queries, "test_sha256": visible}
 
     def build(out: Path) -> None:
         if frozen is None:
@@ -496,6 +883,19 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
                 raise ValueError("frozen writer source does not match its release receipt")
         snapshot(checkpoint, out / "run/best.pt")
         digest = file_digest(out / "run/best.pt")
+        if aprime is not None:
+            snapshot(aprime / "best.pt", out / "aprime/best.pt")
+            snapshot(slot_fill, out / "slot_fill.json")
+            digests = file_digest(out / "aprime/best.pt"), file_digest(out / "slot_fill.json")
+            if frozen is not None and digests != (header["aprime"]["sha256"], header["slot_fill_sha256"]):
+                raise ValueError("frozen writer slot-fill digest mismatch")
+            header["aprime"]["sha256"], header["slot_fill_sha256"] = digests
+        if f0 is not None:
+            snapshot(f0, out / "f0/f0.pt")
+            digest_f0 = file_digest(out / "f0/f0.pt")
+            if frozen is not None and digest_f0 != header["f0"]["sha256"]:
+                raise ValueError("frozen writer F0 digest mismatch")
+            header["f0"]["sha256"] = digest_f0
         if frozen is not None and digest != header["checkpoint"]:
             raise ValueError("frozen writer checkpoint digest mismatch")
         snapshot(WRITER, out / WRITER.name)
@@ -507,6 +907,231 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
     publish(destination, build)
 
 
+def stage_probe(slug: str, probe: str, data_root: Path | None = None) -> None:
+    """Stage probe dataset `slug`: `casmi-probe.json` naming one of the writer entry point's `PROBES`, which the kernel
+    passes to it (`w1.py --probe`) beside an unchanged writer release."""
+    if probe not in writer_probes():
+        raise ValueError(f"unknown probe {probe!r}")
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("probe slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / "casmi-probe.json", {"probe": probe})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
+def stage_token_probe(slug: str, domain: str, data_root: Path | None = None, omni_domain: str | None = None,
+                      full: bool = False) -> None:
+    """Stage token probe dataset `slug`: `casmi-token-probe.json` naming the domain whose token the kernel has the
+    inverse models read every test spectrum under (`casmi_w1_writer.token_env`), beside an unchanged release. `full`:
+    the release's whole stack ranks (`"stack": "full"`), not the inverse alone; `omni_domain` (full only): the domain
+    omni reads every test spectrum under."""
+    if domain not in DOMAINS or (omni_domain is not None and omni_domain not in DOMAINS):
+        raise ValueError(f"unknown domain {domain!r} or {omni_domain!r}")
+    if omni_domain is not None and not full:
+        raise ValueError("omni's domain applies only to the full stack")
+    marker = {"inverse_domain": domain} | ({"omni_domain": omni_domain} if omni_domain else {}) | (
+        {"stack": "full"} if full else {})
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("token probe slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / "casmi-token-probe.json", marker)
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
+FALLBACK_MARKER = "casmi-fallback-marker.json"  # kaggle/writer/casmi_w1_writer.py's MARKER
+
+
+def stage_fallback_marker(slug: str, data_root: Path | None = None) -> None:
+    """Stage fallback-marker dataset `slug`: `casmi-fallback-marker.json`, which a probe attaches beside an unchanged
+    release so the score names the first stage that raised on the hidden set (`casmi_w1_writer.MARK`: that stage's
+    share of molecules answered with the fallback). Never attached to a release meant to place: without it the kernel
+    falls back silently and drops nothing."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("fallback-marker slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / FALLBACK_MARKER, {"marker": True})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+# The Kaggle image a release serves on (kaggle/writer/kernel-metadata.json's): CPython 3.12 on x86_64, glibc 2.35, and
+# a CUDA 13.0 driver (580.178, read by a T4 run on it, 2026-11-22: ABLATIONS "e2e 22746").
+RUNTIME = "casmi-torch.json"
+RUNTIME_ROOT = "torch"
+# Not an archive extension: Kaggle expands archives it recognises on upload, and the kernel streams this one itself.
+RUNTIME_SITE = "torch-site.bin"
+RUNTIME_MARKERS = {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
+                   "python_version": "3.12", "python_full_version": "3.12.13", "implementation_name": "cpython",
+                   "platform_python_implementation": "CPython"}
+RUNTIME_PLATFORMS = (*(f"manylinux_2_{minor}_x86_64" for minor in range(35, 4, -1)), "manylinux2014_x86_64",
+                     "manylinux2010_x86_64", "manylinux1_x86_64", "linux_x86_64")
+
+
+def runtime_closure(locked: list[dict] | None = None, root: str = RUNTIME_ROOT) -> dict[str, dict]:
+    """`root` and everything it needs on the Kaggle image (`RUNTIME_MARKERS`), as locked (uv.lock's packages, by
+    default this tree's): name to its lock entry."""
+    if locked is None:
+        locked = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+    packages = {canonicalize_name(p["name"]): p for p in locked}
+    closure: dict[str, dict] = {}
+    extras: dict[str, set[str]] = {}
+    pending = [(canonicalize_name(root), frozenset())]
+    while pending:
+        name, wanted = pending.pop()
+        if name in closure and wanted <= extras[name]:
+            continue
+        package = packages[name]
+        closure[name] = package
+        extras.setdefault(name, set()).update(wanted)
+        for dep in [*package.get("dependencies", ()),
+                    *(d for e in wanted for d in package.get("optional-dependencies", {}).get(e, ()))]:
+            if "marker" not in dep or Marker(dep["marker"]).evaluate(RUNTIME_MARKERS):
+                pending.append((canonicalize_name(dep["name"]), frozenset(dep.get("extra", ()))))
+    return closure
+
+
+def runtime_wheel(package: dict) -> dict:
+    """The lock's wheel of `package` the image installs: its most specific tag the image supports."""
+    supported = [*tags.cpython_tags((3, 12), platforms=RUNTIME_PLATFORMS),
+                 *tags.compatible_tags((3, 12), platforms=RUNTIME_PLATFORMS)]
+    rank = {tag: i for i, tag in enumerate(supported)}
+    scored = []
+    for wheel in package.get("wheels", ()):
+        _, _, _, wheel_tags = parse_wheel_filename(unquote(wheel["url"].rsplit("/", 1)[-1]))
+        if hits := [rank[t] for t in wheel_tags if t in rank]:
+            scored.append((min(hits), wheel))
+    if not scored:
+        raise ValueError(f"no locked wheel of {package['name']} {package['version']} installs on the image")
+    return min(scored, key=lambda s: s[0])[1]
+
+
+def fetch_wheel(wheel: dict, cache: Path) -> Path:
+    """A locked wheel (`runtime_wheel`) in `cache`, downloaded once and checked against uv.lock's sha256."""
+    file = unquote(wheel["url"].rsplit("/", 1)[-1])
+    target, (algorithm, digest) = cache / file, wheel["hash"].split(":", 1)
+    if algorithm != "sha256":
+        raise ValueError(f"{file}: the lock's hash is {algorithm}, not sha256")
+    if not (target.is_file() and file_digest(target)["sha256"] == digest):
+        cache.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{file}.{uuid.uuid4().hex}")
+        with urlopen(wheel["url"]) as response, partial.open("wb") as stream:
+            shutil.copyfileobj(response, stream, 1 << 24)
+        partial.replace(target)
+        if file_digest(target)["sha256"] != digest:
+            raise ValueError(f"{file} does not match uv.lock's {digest}")
+    return target
+
+
+def stage_runtime(slug: str, data_root: Path | None = None) -> None:
+    """Stage the torch runtime dataset `slug`: torch's closure as uv.lock pins it for the image (its CUDA 13
+    libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than the
+    image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746").
+
+    The wheels are installed here, once, into one site directory with its bytecode compiled for the image's Python,
+    and shipped as a plain tar (`RUNTIME_SITE`) that the kernel unpacks and puts first on the path: pip-installing
+    the wheels on Kaggle took 223 s of v7's run, unpacking the tar about 7 s locally against pip's 68.
+    `RUNTIME` names each package with its version. The wheels are kept under data/cache/kaggle-wheels."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("runtime slug must be a single dataset name other than assets")
+    data = ROOT / "data" if data_root is None else data_root
+    out = data / "kaggle" / slug
+    closure = runtime_closure()
+    wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
+
+    def build(staging: Path) -> None:
+        with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
+            site = Path(tmp) / "site"
+            subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
+                            "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
+                            *map(str, wheels)], check=True)
+            # Modes kept (triton's ptxas is executable) and mtimes (each .pyc is checked against its source's).
+            subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
+                            "-cf", str(staging / RUNTIME_SITE), "."], check=True)
+        _write_json(staging / RUNTIME, {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
+                                        "packages": {n: closure[n]["version"] for n in sorted(closure)},
+                                        "site": RUNTIME_SITE})
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(out, build)
+
+
+ISOMERS = "casmi-isomers.json"  # the kernel's marker (`casmi_w1_writer.ISOMERS`)
+ISOMERS_FILES = ("fp.npy", "db_to_row.npy", "meta.json")  # `casmi.generate.guided.catalogue_fingerprints` reads
+
+
+def stage_isomers(slug: str, data_root: Path | None = None) -> None:
+    """Stage the guided seeds' fingerprint catalogue `slug`: data/e2s/isomers's packed Morgan bits by database row,
+    as the frozen guided stage reads them in place of computing (kernel `mount_isomers`; maint's gate 23772 found
+    them byte-equal to the frozen `_morgan_chunk`). Refused unless they were built from the assets' database: the
+    frozen reader ignores them otherwise. The files are reflinked where the filesystem can."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("isomers slug must be a single dataset name other than assets")
+    data = ROOT / "data" if data_root is None else data_root
+    source = data / "e2s/isomers"
+    meta = json.loads((source / "meta.json").read_text())
+    db = "data/db/structures.parquet"
+    assets = json.loads((data / "kaggle/assets" / RELEASE).read_text())["files"][db]["sha256"]
+    if meta["database"]["sha256"] != assets:
+        raise ValueError(f"{source} was built from database {meta['database']['sha256'][:8]}, the assets hold {assets[:8]}")
+
+    def build(staging: Path) -> None:
+        for name in ISOMERS_FILES:
+            subprocess.run(["cp", "--reflink=auto", str(source / name), str(staging / name)], check=True)
+        _write_json(staging / ISOMERS, {"root": "data/e2s/isomers", "files": list(ISOMERS_FILES), "database": db,
+                                        "database_sha256": assets, "fingerprint": meta["fingerprint"]})
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(data / "kaggle" / slug, build)
+
+
+COMPILE_CACHE = "casmi-compile-cache.json"  # the kernel's harvest manifest (`casmi_w1_writer.COMPILE_CACHE`)
+
+
+def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None) -> None:
+    """Stage a commit run's harvested compile caches (its output's `compile-cache/`: `casmi_w1_writer
+    .harvest_compile_caches`) as dataset `slug`, which a later run restores before its stages under the same runtime.
+    Refused unless every tar the manifest names is there with its digest, and nothing else is."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("compile cache slug must be a single dataset name other than assets")
+    manifest = json.loads((harvest / COMPILE_CACHE).read_text())
+    archives = {entry["archive"]: entry["sha256"] for entry in manifest["roots"].values()}
+    if not archives:
+        raise ValueError(f"{harvest} harvested no compile cache")
+    if expanded := [n for n in archives if Path(n).suffix in {".tar", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z"}]:
+        raise ValueError(f"{expanded}: Kaggle expands archives it recognises on upload")
+    present = {p.name for p in harvest.iterdir()} - {COMPILE_CACHE}
+    if present != set(archives):
+        raise ValueError(f"{harvest}: missing {sorted(set(archives) - present)}, unexpected {sorted(present - set(archives))}")
+    for name, digest in archives.items():
+        if file_digest(harvest / name)["sha256"] != digest:
+            raise ValueError(f"{harvest / name}: SHA256 mismatch against the harvest's manifest")
+
+    def build(staging: Path) -> None:
+        for name in (*archives, COMPILE_CACHE):
+            subprocess.run(["cp", "--reflink=auto", str(harvest / name), str(staging / name)], check=True)
+        _write_json(staging / "dataset-metadata.json",
+                    {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
+
+
+def writer_probes() -> dict:
+    """The probes the writer entry point knows, from the entry point itself."""
+    spec = importlib.util.spec_from_file_location("writer_entry", WRITER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.PROBES
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--writer", metavar="SLUG", help="stage a writer release from a run or a frozen writer")
@@ -516,6 +1141,9 @@ def main() -> None:
     ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
     ap.add_argument("--stage", nargs="*", default=[], metavar="KEY=VALUE",
                     help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, bias)")
+    ap.add_argument("--aprime", type=Path, help="slot_fill: the independent writer's run directory (its best.pt)")
+    ap.add_argument("--slot-fill", type=Path, help="slot_fill: the scorer's weights (`casmi.absent.place --fit`)")
+    ap.add_argument("--f0", type=Path, help="slot_fill: F0's weights (`casmi.one.fserve export`), if the scorer reads F0")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
@@ -530,10 +1158,36 @@ def main() -> None:
     ap.add_argument("--prior-shift", type=Path,
                     help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
+    ap.add_argument("--probe-release", metavar="SLUG", help="stage a leaderboard probe dataset (with --probe)")
+    ap.add_argument("--probe", choices=sorted(writer_probes()), help="the probe it names (`kaggle/writer/w1.py` PROBES)")
+    ap.add_argument("--commit-queries", type=int, metavar="N",
+                    help="the kernel's commit run answers only the first N visible molecules; the scoring rerun all")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
+    ap.add_argument("--no-smoke", action="store_true",
+                    help="publish a frozen W1 copy without its CPU bundle smoke (kaggle/bundle_smoke.py)")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
+    ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
+    ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
+    ap.add_argument("--omni-checkpoint", type=Path,
+                    help="frozen W1 copy (with --s2o): serve this checkpoint of the same omni network in place of S2o's")
+    ap.add_argument("--token-probe", metavar="SLUG", help="stage a token probe dataset (with --inverse-domain)")
+    ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
+    ap.add_argument("--omni-domain", choices=DOMAINS, help="token probe (with --full-stack): the domain omni reads them as")
+    ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
+    ap.add_argument("--fallback-marker", metavar="SLUG",
+                    help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
+    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
+    ap.add_argument("--isomers", metavar="SLUG", help="stage the guided seeds' fingerprint catalogue (data/e2s/isomers)")
+    ap.add_argument("--compile-cache", metavar="SLUG", help="stage a commit run's harvested compile caches (with --harvest)")
+    ap.add_argument("--harvest", type=Path, help="compile cache: the run output's compile-cache directory")
+    ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
+    ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
+    ap.add_argument("--runner", help="qualification: the commit of scripts/serving_parity's runner")
+    ap.add_argument("--bench", help="qualification: the commit of scripts/bench, which the inverse arm imports")
+    ap.add_argument("--pin", nargs="*", default=[], metavar="ARM=COMMIT",
+                    help="qualification: arms whose source is src at a commit (checked against the spec's)")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
@@ -545,15 +1199,68 @@ def main() -> None:
         ap.error("--inverse-catalogue requires --frozen-w1")
     if args.entropy_reference is not None and args.frozen_w1 is None:
         ap.error("--entropy-reference requires --frozen-w1")
+    if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
+        ap.error("--s2o and --omni go together and require --frozen-w1")
+    if (args.token_probe is None) != (args.inverse_domain is None):
+        ap.error("--token-probe and --inverse-domain go together")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
-    if args.data_root is not None and not (args.overlay or args.writer):
-        ap.error("--data-root requires --overlay or --writer")
+    if (args.probe is None) != (args.probe_release is None):
+        ap.error("--probe-release and --probe go together")
+    if args.commit_queries is not None and not args.writer:
+        ap.error("--commit-queries requires --writer")
+    if args.probe_release and (args.writer or args.overlay):
+        ap.error("a probe dataset is staged on its own")
+    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
+                                           or args.runtime or args.isomers or args.token_probe
+                                           or args.fallback_marker or args.compile_cache):
+        ap.error("--data-root requires --overlay, --writer, --probe-release, --token-probe, --fallback-marker, "
+                 "--qualification, --runtime, --isomers or --compile-cache")
+    if (args.compile_cache is None) != (args.harvest is None):
+        ap.error("--compile-cache and --harvest go together")
+    if args.compile_cache:
+        if args.writer or args.overlay or args.probe_release or args.qualification or args.runtime or args.isomers:
+            ap.error("a compile cache dataset is staged on its own")
+        stage_compile_cache(args.compile_cache, args.harvest, data_root=args.data_root)
+        return
+    if args.fallback_marker:
+        if args.writer or args.overlay or args.probe_release or args.token_probe or args.qualification or args.runtime:
+            ap.error("a fallback-marker dataset is staged on its own")
+        stage_fallback_marker(args.fallback_marker, data_root=args.data_root)
+        return
+    if args.isomers:
+        if args.writer or args.overlay or args.probe_release or args.qualification or args.runtime:
+            ap.error("an isomers dataset is staged on its own")
+        stage_isomers(args.isomers, data_root=args.data_root)
+        return
+    if args.runtime:
+        if args.writer or args.overlay or args.probe_release or args.qualification:
+            ap.error("a runtime dataset is staged on its own")
+        stage_runtime(args.runtime, data_root=args.data_root)
+        return
+    if args.qualification:
+        if args.spec is None or args.runner is None or args.bench is None:
+            ap.error("--qualification requires --spec, --runner and --bench")
+        if args.writer or args.overlay or args.probe_release:
+            ap.error("a qualification dataset is staged on its own")
+        stage_qualification(args.qualification, args.spec, args.runner, args.bench,
+                            dict(x.split("=", 1) for x in args.pin), data_root=args.data_root)
+        return
+    if args.probe_release:
+        stage_probe(args.probe_release, args.probe, data_root=args.data_root)
+        return
+    if args.token_probe:
+        if args.writer or args.overlay:
+            ap.error("a token probe dataset is staged on its own")
+        stage_token_probe(args.token_probe, args.inverse_domain, data_root=args.data_root, omni_domain=args.omni_domain,
+                          full=args.full_stack)
+        return
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
         stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
-                     frozen=args.frozen_writer, data_root=args.data_root)
+                     frozen=args.frozen_writer, data_root=args.data_root, aprime=args.aprime, slot_fill=args.slot_fill,
+                     f0=args.f0, commit_queries=args.commit_queries)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
@@ -579,7 +1286,8 @@ def main() -> None:
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
-                      args.inverse_catalogue, args.entropy_reference)
+                      args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
+                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

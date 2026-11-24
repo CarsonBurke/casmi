@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -119,8 +120,129 @@ def test_jobs_record_carries_the_stamp(snap, monkeypatch, capsys):
 
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
-    snap.submit(["n", "1m", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
     row = json.loads((snap.TREE / ".snap/jobs.jsonl").read_text().splitlines()[-1])
     out = snap.SNAP / row["hash"]
     assert row["job"] == 7 and {k: row[k] for k in snap.stamp(out)} == snap.stamp(out)
     assert row["diff_sha256"] == hashlib.sha256((out / "WORKTREE.diff").read_bytes()).hexdigest()
+
+
+def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
+    """The job's PATH puts the venv's bin first, so COMMAND's `python` (or one in a `bash -c`) has the project's
+    packages; the system python has none of them."""
+    seen = {}
+
+    def mlq(args, **kw):
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 8}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "python", "-c", "pass"])
+    env = dict(a.split("=", 1) for a, flag in zip(seen["args"][1:], seen["args"]) if flag == "--env")
+    path = env["PATH"].split(":")
+    assert path[0] == str(Path(snap.PYTHON).parent) and path[1:] == ["/usr/bin", "/bin"]
+    assert Path(shutil.which("python", path=env["PATH"])).parent == Path(snap.PYTHON).parent
+
+
+def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, capsys):
+    """A `casmi.omni.evaluate score` runs with `--check` under cpujob, from the snapshot and in the job's environment
+    with no GPU visible, before `mlq submit`; a pass prints its plan, a failure queues nothing, `--no-check` skips
+    it, a declaration past CHECK_MEM_CAP is capped, other commands are not checked, a score in a form the check
+    cannot read is refused, and a snapshot from before the check is queued unchecked."""
+    (snap.TREE / "src/casmi/omni").mkdir(parents=True)
+    (snap.TREE / "src/casmi/omni/evaluate.py").write_text('ARGS = ["--check"]\n')
+    (snap.TREE / "scripts/host").mkdir(parents=True)
+    (snap.TREE / "scripts/host/cpujob").write_text("")
+    calls = []
+
+    def fake(args, **kw):
+        if args[0] == "mlq" and args[1] != "submit":  # prune's `mlq show`: no such job
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        calls.append((args, kw))
+        if args[0] == "mlq":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+        said = "[ 3s] check passed: 1 networks\n[ 3s]   a.pt | t: {'reuse': True}" if fake.check_exit == 0 else \
+            "AssertionError: edges.npz counts other"
+        return subprocess.CompletedProcess(args, fake.check_exit, stdout=said, stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run",
+                        lambda args, **kw: fake(args, **kw) if args[0] == "mlq" or args[0].endswith("cpujob") else real(args, **kw))
+    score = ["python", "-m", "casmi.omni.evaluate", "score", "--table", "t", "--read", "a=a.pt"]
+    fake.check_exit = 0
+    snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
+    (check, kw), (queued, _) = calls
+    assert check[0].endswith("scripts/host/cpujob") and check[check.index("--") + 1:] == [*score, "--check"]
+    assert check[check.index("--mem") + 1] == "3G"
+    snap_dir = Path(kw["cwd"])
+    assert snap_dir.parent == snap.SNAP and kw["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    job_env = dict(a.split("=", 1) for a, flag in zip(queued[1:], queued, strict=False) if flag == "--env")
+    assert job_env["PYTHONPATH"] == str(snap_dir / "src") and all(kw["env"][k] == v for k, v in job_env.items())
+    assert queued[:2] == ["mlq", "submit"] and "--no-check" not in queued
+    assert "a.pt | t: {'reuse': True}" in capsys.readouterr().err
+    calls.clear()
+    fake.check_exit = 1
+    with pytest.raises(SystemExit, match="score check failed.*\n.*counts other"):
+        snap.submit(["n", "1m", "--memory-max", "16G", "--vram", "1", "--", *score])
+    assert len(calls) == 1 and calls[0][0][calls[0][0].index("--mem") + 1] == "8192M"
+    calls.clear()
+    snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--no-check", "--", *score])
+    snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--", "python", "-m", "casmi.omni.train"])
+    assert [c[0][0] for c in calls] == ["mlq", "mlq"] and all("--no-check" not in c[0] for c in calls)
+    with pytest.raises(SystemExit, match="cannot read"):
+        snap.submit(["n", "1m", "--memory-max", "6G", "--vram", "1", "--", "bash", "-c", "python -m casmi.omni.evaluate score"])
+    assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "--table", "t", "score"])
+    assert snap.is_score(["python", "-m", "casmi.omni.evaluate", "report"]) is False
+    calls.clear()
+    (snap.TREE / "src/casmi/omni/evaluate.py").write_text("ARGS = []\n")  # a new snapshot, from before the check
+    snap.submit(["n", "1m", "--memory-max", "3G", "--vram", "1", "--", *score])
+    assert [c[0][0] for c in calls] == ["mlq"] and "queued unchecked" in capsys.readouterr().err
+
+
+def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
+    """Under controlled admission mlq sizes concurrency from measured headroom, so snap_submit passes no
+    --max-parallel-runs of its own; a caller's value is passed through unchanged."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--max-parallel-runs", "1", "--", "true"])
+    heads = [args[:args.index("--")] for args in seen]
+    assert "--max-parallel-runs" not in heads[0]
+    assert heads[1][heads[1].index("--max-parallel-runs") + 1] == "1"
+
+
+def test_more_cpus_than_the_hosts_limit_need_the_leads_approval(snap, monkeypatch):
+    """23741 declared --cpus 6 for a 6-worker serve; the lead's rule is 4 or fewer without an explicit OK, which then
+    reaches the job (gpuscope narrows a job without it)."""
+    seen = []
+
+    def mlq(args, **kw):
+        if args[:2] != ["mlq", "submit"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"id": 9}), stderr="")
+
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: mlq(args, **kw) if args[0] == "mlq" else real(args, **kw))
+    for cpus in (["--cpus", "6"], ["--cpus=6"]):
+        with pytest.raises(SystemExit, match="--lead-approved"):
+            snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", *cpus, "--", "true"])
+    with pytest.raises(SystemExit, match="takes a value"):
+        snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--lead-approved", "--", "true"])
+    assert not seen
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "4", "--", "true"])
+    snap.submit(["n", "1m", "--memory-max", "2G", "--vram", "1", "--cpus", "6", "--lead-approved=lead ok", "--",
+                 "true"])
+    approval = snap.gpuscope().admission.APPROVAL
+    assert f"{approval}=lead ok" not in seen[0] and f"{approval}=lead ok" in seen[1]
+    assert "--lead-approved" not in seen[1]

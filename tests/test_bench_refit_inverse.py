@@ -82,105 +82,20 @@ def test_prior_preparation_cannot_admit_a_new_fit(tmp_path: Path):
         check_prepared(tmp_path, require_whole_source=True)
 
 
-def test_staged_native_batch_checks_shape_and_restores_bytes(tmp_path: Path):
-    import pyarrow as pa
+def test_verify_inputs_refuses_without_the_staged_code_and_names_its_tag(tmp_path: Path, monkeypatch):
+    """The staged replay of the signed whole-source fit runs only from tag inverse-staged-replay; here the mode
+    refuses before reading anything, and says how to run it there."""
+    from scripts.bench import refit_inverse_run
 
-    from casmi.inverse.data import InverseShape
-    from casmi.inverse.provenance import file_stat
-    from casmi.inverse.train import InverseTrainConfig, StagedContrastiveInputs, staged_batch_recipe
-
-    cfg = InverseTrainConfig(batch_mols=2, decoys=0)
-    shape = InverseShape(spectra=2, rows=2, row_len=4, peaks=2, mols=3, entries=16, ce_values=1)
-    nbytes = shape.layout()[1]
-    payload = np.random.default_rng(0).integers(0, 256, nbytes, dtype=np.uint8)
-    packed = tmp_path / "00000003.lz4"
-    packed.write_bytes(pa.compress(payload, codec="lz4", asbytes=True))
-    report = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": nbytes, "binding": {},
-              "recipe": staged_batch_recipe(cfg), "steps_per_epoch": 6, "start_step": 3, "stop_step": 4,
-              "outputs": {packed.name: {"stat": file_stat(packed)}}}
-    index = tmp_path / "manifest.json"
-    index.write_text(json.dumps(report))
-    source = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
-    np.testing.assert_array_equal(source.read(3).numpy(), payload)
-    item, = source.batches(3, 4, workers=2)
-    assert item["index"] == 3
-    np.testing.assert_array_equal(item["buf"].numpy(), payload)
-    with pytest.raises(ValueError, match="missing for update"):
-        source.read(4)
-    packed.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="staged input changed"):
-        source.read(3)
-    with pytest.raises(ValueError, match="different training recipe, split or shape"):
-        StagedContrastiveInputs(tmp_path, cfg, shape, {"other": True}, 6)
-
-
-def test_staged_native_batch_reads_appended_part_in_epoch_order(tmp_path: Path):
-    import pyarrow as pa
-
-    from casmi.inverse.data import InverseShape
-    from casmi.inverse.provenance import file_stat
-    from casmi.inverse.train import InverseTrainConfig, StagedContrastiveInputs, staged_batch_recipe
-
-    cfg = InverseTrainConfig(batch_mols=2, decoys=0)
-    shape = InverseShape(spectra=2, rows=2, row_len=4, peaks=2, mols=3, entries=16, ce_values=1)
-    nbytes = shape.layout()[1]
-    index = tmp_path / "manifest.json"
-    manifest = {"format": 1, "codec": "lz4", "shape": shape.record(), "batch_bytes": nbytes, "binding": {},
-                "recipe": staged_batch_recipe(cfg), "steps_per_epoch": 6, "start_step": 5, "stop_step": 5,
-                "target_stop_step": 7, "outputs": {}}
-    for step in (5, 6):
-        block = tmp_path / f"part-{step}"
-        block.mkdir()
-        frame = block / f"{step:08d}.lz4"
-        frame.write_bytes(pa.compress(bytes([step]) * nbytes, codec="lz4", asbytes=True))
-        manifest["outputs"][frame.name] = {"path": str(frame.relative_to(tmp_path)), "stat": file_stat(frame)}
-        manifest["stop_step"] = step + 1
-        index.write_text(json.dumps(manifest))
-        if step == 5:
-            prefix = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
-
-    extended = StagedContrastiveInputs(tmp_path, cfg, shape, {}, 6)
-    assert prefix.stop == 6
-    assert prefix.files["00000005.lz4"] == extended.files["00000005.lz4"]
-    assert extended.target == 7
-    items = list(extended.batches(5, 7, workers=2))
-    assert [item["index"] for item in items] == [5, 0]
-    assert [item["buf"].numpy().tobytes() for item in items] == [bytes([step]) * nbytes for step in (5, 6)]
-
-
-def test_staged_lease_binds_actual_append_only_prefixes(tmp_path: Path):
-    from casmi import receipt
-    from scripts.bench.refit_inverse_run import staged_lease_inputs
-
-    snapshots = tmp_path / "snapshots"
-    snapshots.mkdir()
-    manifest = {"format": 1, "start_step": 6, "target_stop_step": 10, "prepared": {"sha256": "base"},
-                "outputs": {}, "chunks": []}
-    prefixes = []
-    for step in range(7, 11):
-        manifest["outputs"][f"{step - 1:08d}.lz4"] = {"sha256": str(step)}
-        manifest["chunks"].append({"stop_step": step})
-        path = snapshots / f"{step:08d}.json"
-        receipt.write(path, manifest | {"stop_step": step})
-        prefixes.append({"stop_step": step, "sha256": receipt.file_digest(path)["sha256"]})
-
-    log = (f"staged inverse inputs [6, 8) {prefixes[1]['sha256']}\n"
-           f"extended staged inverse inputs to 9 {prefixes[2]['sha256']}\n")
-    result = staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=9)
-    assert result["trainer_prefixes"] == prefixes[1:3]
-    with pytest.raises(ValueError, match="do not cover"):
-        staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=10)
-
-    path = snapshots / "00000009.json"
-    changed = json.loads(path.read_text())
-    changed["outputs"]["00000006.lz4"]["sha256"] = "changed"
-    original_digest = receipt.file_digest(path)["sha256"]
-    receipt.write(path, changed)
-    digest = receipt.file_digest(path)["sha256"]
-    with pytest.raises(ValueError, match="snapshot changed"):
-        staged_lease_inputs(tmp_path, prefixes[0], log, start=6, stop=9)
-    with pytest.raises(ValueError, match="prefix changed"):
-        staged_lease_inputs(tmp_path, prefixes[0], log.replace(original_digest, digest), start=6, stop=9)
+    monkeypatch.setattr("sys.argv", ["refit_inverse_run", "verify-inputs", "--prepared", str(tmp_path / "absent"),
+                                     "--out", str(tmp_path / "leases")])
+    with pytest.raises(SystemExit) as refused:
+        refit_inverse_run.main()
+    message = str(refused.value)
+    assert refit_inverse_run.STAGED_REPLAY_TAG == "inverse-staged-replay"
+    assert "git worktree add .worktrees/inverse-staged-replay inverse-staged-replay" in message
+    assert f"verify-inputs --prepared {tmp_path / 'absent'}" in message
+    assert not (tmp_path / "leases").exists()
 
 
 def test_selection_mask_is_signed_separately(tmp_path: Path):

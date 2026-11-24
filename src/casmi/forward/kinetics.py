@@ -55,8 +55,8 @@ from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM,
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
 from casmi.kernels import kinetic_rows
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.kinetic_rows import kinetic_row_logits
+from casmi.kernels.gather import gather, segment_amax, segment_pool
+from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
 
@@ -302,17 +302,33 @@ class SpectrumTerms(NamedTuple):
     log_t: torch.Tensor  # (Su, 2) log transmissions of the precursor's +1, +2 isotopologues by the isolation
 
 
+# The detection floor's forms (`Acquisition`'s `floor`) and the density form's knots: log2 peak counts 0..9, 1 to
+# 512 peaks before the packing's cut (a count past 512 reads the last knot).
+FLOORS = ("domain", "density")
+DENSITY_KNOTS = 10
+
+
 class Acquisition(nn.Module):
     """Rung 2's query side (`SpectrumTerms` from the acquisition fields alone): per energy u1 = 1 / T and u2 with
     their mixture weights; r(x); the rho splines' knot values and the precursor bin's terms; the detection floor and
     scale; the precursor isolation's isotope transmissions. Indexed per (domain, adduct class), per domain or per
     adduct, never per library (rung 2's r(x) and transmissions read one); small tables read through one-hot products (`lookup`). `max_peaks`: the packing's peak cut (a
-    spectrum holding that many peaks was cut, and its floor is the cut's, not the instrument's)."""
+    spectrum holding that many peaks was cut, and its floor is the cut's, not the instrument's).
 
-    def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS):
+    `floor`: the detection floor's and scale's form. "domain" (rung 2's): a table row per domain (`floor` [domain,
+    cut], `log_detect`). "density": that row plus a function of the spectrum's peak count, piecewise linear in log2
+    of it over `DENSITY_KNOTS` (`floor_density` [cut, knot], `detect_density`), flat past the last knot, and zero at
+    its initialisation (a domain-table checkpoint loads as the same function). How deep a spectrum was read shows in
+    how many peaks it kept, and a domain's row holds only its training spectra's average depth. With the row there,
+    the curve is fitted from depth variation within domains, not from the depth differences between them (cut
+    spectra are mostly one instrument's), so it does not relearn the domain."""
+
+    def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS, floor: str = "domain"):
         super().__init__()
         D, C, K = len(DOMAINS), len(ADDUCT_CLASSES), len(ENERGY_KNOTS)
-        self.max_peaks = max_peaks
+        if floor not in FLOORS:
+            raise ValueError(f"floor in {FLOORS}")
+        self.max_peaks, self.floor_by = max_peaks, floor
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS])
         self.register_buffer("knots", torch.tensor(ENERGY_KNOTS), persistent=False)
         self.register_buffer("adduct_cls", torch.as_tensor(adduct_tables(adducts)["cls"]), persistent=False)
@@ -336,6 +352,10 @@ class Acquisition(nn.Module):
         self.precursor_slope = nn.Parameter(torch.zeros(D, C))
         self.floor = nn.Parameter(torch.zeros(D, 2))  # log floor over the weakest kept peak's weight; [domain, cut]
         self.log_detect = nn.Parameter(torch.full((D,), math.log(0.5)))
+        if floor == "density":  # offsets of the domain row by peak count, zero at the start
+            self.floor_density = nn.Parameter(torch.zeros(2, DENSITY_KNOTS))  # [cut, knot]
+            self.detect_density = nn.Parameter(torch.zeros(DENSITY_KNOTS))
+            self.register_buffer("density_knots", torch.arange(DENSITY_KNOTS, dtype=torch.float32), persistent=False)
         self.log_t_domain = nn.Parameter(torch.zeros(D, 2))  # log transmission of precursor orders 1, 2
 
     def temperature(self, e: torch.Tensor, t0: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
@@ -377,22 +397,53 @@ class Acquisition(nn.Module):
         unk = lambda t, i, bit: torch.where((drop & bit) > 0, t.shape[0] - 1, i)  # noqa: E731
         return lookup(self.r_domain, unk(self.r_domain, dom, 2)) + lookup(self.r_adduct, unk(self.r_adduct, adduct, 4))
 
-    def forward(self, b: dict[str, torch.Tensor], cut: torch.Tensor | None = None) -> SpectrumTerms:
+    def density_weights(self, peaks: torch.Tensor) -> torch.Tensor:
+        """(S, DENSITY_KNOTS) float32 piecewise-linear (hat) weights of each spectrum's log2 peak count over the
+        knots, clamped into their span (a count below 1 reads the first knot): a row sums to 1."""
+        d = torch.log2(peaks.float().clamp(min=1.0)).clamp(max=DENSITY_KNOTS - 1)
+        return F.relu(1 - (d[:, None] - self.density_knots).abs())
+
+    def detection(self, dom: torch.Tensor, cut: torch.Tensor, peaks: torch.Tensor):
+        """(floor_shift, log_detect) per spectrum (S,): its domain's row, plus with `floor` "density" the offset its
+        peak count reads."""
+        floor_shift, log_detect = lookup(self.floor.view(-1), dom * 2 + cut), lookup(self.log_detect, dom)
+        if self.floor_by == "domain":
+            return floor_shift, log_detect
+        w = self.density_weights(peaks)
+        return floor_shift + (w * lookup(self.floor_density, cut)).sum(-1), log_detect + w @ self.detect_density
+
+    def forward(self, b: dict[str, torch.Tensor], cut: torch.Tensor | None = None,
+                peaks: torch.Tensor | None = None) -> SpectrumTerms:
         """The `SpectrumTerms` of a ragged batch's distinct spectra (its `u_*` fields), float32 under any autocast.
         `cut` (Su,) bool: whether each spectrum lost peaks to the packing's cut (its floor is then the cut's), where
-        the batch knows it (omni's s_raw_peaks > s_peaks); None: a spectrum holding `max_peaks` peaks was cut."""
+        the batch knows it (omni's s_raw_peaks > s_peaks); None: a spectrum holding `max_peaks` peaks was cut.
+        `peaks` (Su,): each spectrum's peak count before any cut, which the density offsets read (omni's
+        s_raw_peaks); None: its kept peaks (u_peaks)."""
         with torch.autocast(b["u_pmz"].device.type, enabled=False):
             ua, dom = b["u_adduct"], b["u_domain"]
             cls = self.adduct_cls[ua]
             dc = dom * len(ADDUCT_CLASSES) + cls
             u1, u2, log_pi = self.energies(b["u_ce"], b["u_pmz"], dom, cls)
             cut = (b["u_peaks"] >= self.max_peaks if cut is None else cut).long()
+            floor_shift, log_detect = self.detection(dom, cut, b["u_peaks"] if peaks is None else peaks)
             return SpectrumTerms(
                 u1=u1, u2=u2, log_pi=log_pi, r=self.embedding(dom, ua, b["u_drop"]),
                 tau=lookup(self.tau, dom), tau_slope=lookup(self.tau_slope, dom),
                 precursor=lookup(self.precursor.view(-1), dc), precursor_slope=lookup(self.precursor_slope.view(-1), dc),
-                floor_shift=lookup(self.floor.view(-1), dom * 2 + cut), log_detect=lookup(self.log_detect, dom),
-                log_t=lookup(self.log_t_domain, dom))
+                floor_shift=floor_shift, log_detect=log_detect, log_t=lookup(self.log_t_domain, dom))
+
+
+def energy_normaliser(capped: torch.Tensor, valid: torch.Tensor, rs: torch.Tensor, S: int) -> torch.Tensor:
+    """(S, N_ENERGIES) float32: per instance the log of its item rows' summed exp(logit) over valid items, per energy
+    (the energy softmax's normaliser z), from the rows' logits `capped` (n, ITEMS, K), validity `valid` (n, ITEMS)
+    and instances `rs` (n,); log FLOOR where an instance has no valid item. Max-shifted per instance: an item price
+    is not bounded by the soft cap, and an unshifted exp() overflows float32 past a logit of 88 whatever the sum."""
+    x = torch.where(valid[..., None], capped, -torch.inf)
+    top = segment_amax(x.amax(1), rs, S)
+    total = segment_pool(torch.exp(x - gather(top, rs)[:, None, :]).sum(1), rs, S)
+    # Each nonempty instance's largest term is exp(0), so the clamp moves only empty ones (whose log would be -inf
+    # with an infinite gradient behind the where); a NaN logit's NaN carries into z.
+    return torch.where(total != 0, torch.log(total.clamp(min=1.0)) + top, math.log(FLOOR))
 
 
 class _RowKinetics(NamedTuple):
@@ -563,12 +614,15 @@ class Emission(nn.Module):
         top = torch.full((S,), -torch.inf, device=logits.device).scatter_reduce(0, rs, row_lse.detach(), "amax")
         top = torch.maximum(top, ex.detach())
         top = torch.where(torch.isfinite(top), top, 0.0)
-        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S)[:, 0] + torch.exp(ex - top)
+        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S, presorted=True)[:, 0] + torch.exp(ex - top)
         z = torch.log(total.clamp(min=1e-30)) + top
         # The edge's sub-row, then its column: a gather over the flat (sub-row, item) logits would make its backward
         # a segment sum over every item of every row, nearly all empty (~16 ms a step at real sizes).
         own = torch.gather(gather(logits, sub), 1, col[:, None])[:, 0]
-        share = own - gather(z[:, None], rs[sub])[:, 0]
+        # Sorted (the gathers' backward sorts skipped): the sub-rows by instance (`isotope_rows`), the edges by peak
+        # (`match_likelihood`), each real edge on a sub-row of its peak's instance, the padding edges last, on the
+        # dummy peak and the last sub-row (whose instance is the largest).
+        share = own - gather(z[:, None], rs[sub], presorted=True)[:, 0]
         with torch.no_grad():
             offset_ppm, log_sigma_ppm, log_sigma_abs = (m.float() for m in measure)
             ps = b["peak_spec"].long()[peak]
@@ -582,7 +636,7 @@ class Emission(nn.Module):
         return {"peak": torch.where(real, peak, Q), "row": torch.where(real, b["row_formula"][orig % R1], table_rows),
                 "iso": torch.where(real, orig // R1, 0), "col": torch.where(real, col, 0),
                 "log_share": torch.where(real, share, zero), "ppm": torch.where(real, ppm, zero),
-                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak)[:, 0], zero),
+                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak, presorted=True)[:, 0], zero),
                 "n": n}
 
     def rows(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -595,6 +649,8 @@ class Emission(nn.Module):
             return None
         nb = {"row_spec": b["norm_spec"], "row_mass": b["norm_mass"], "row_h": b["norm_h"], "row_o": b["norm_o"],
               "row_formula": b["norm_formula"], "row_lattice": torch.ones_like(b["norm_spec"], dtype=torch.bool)}
+        if "norm_price" in b:  # the item prices of the materialised rows, as `row_price` the item rows'
+            nb["row_price"] = b["norm_price"]
         return NormaliserRows(self, b, nb, b["norm_logw"])
 
     def row_logits(self, terms: torch.Tensor, spec: SpectrumTerms, b: dict[str, torch.Tensor], norm=None):
@@ -618,13 +674,17 @@ class Emission(nn.Module):
         log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
+        if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):
+            # Priced item rows over an unpriced partition would not be one distribution: materialised normaliser rows
+            # need their own prices (norm_price), and an enumerated normaliser (`LatticeNorm`) never materialises its
+            # rows, so no (row, item) price can reach them.
+            raise ValueError("row prices need priced normaliser rows (norm_price), not unpriced or enumerated ones")
         if norm is None and self.fused and terms.is_cuda:
             return self._fused_row_logits(terms, per_u, cls, b)
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
         item = self._kinetics(terms, inst, cls, b, b)
-        total = segment_pool(torch.where(item.valid[..., None], torch.exp(item.capped), 0.0).sum(1), item.rs, S)
+        z = energy_normaliser(item.capped, item.valid, item.rs, S)  # (S, K)
         absmax, cap = item.absmax, item.cap
-        z = torch.log(total.clamp(min=1e-30))  # (S, K)
         extra = None
         if norm is not None:  # one call: a fused op runs one backward pass over its rows for both outputs
             z, extra = norm.normalise(terms, inst, cls, z)
@@ -682,14 +742,18 @@ class Emission(nn.Module):
         logits, absmax, cap = kinetic_row_logits(
             terms.contiguous(), per_u.contiguous(), rs, b["inst_spec"].long(), fidx, cls[rs], vbits, pbits,
             b["row_mass"].float(), charge, carrier_mass, b["spec_pmz"].clamp(min=1.0).float(), iso, sform,
-            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos)
+            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos,
+            b.get("row_price"))
         return rows, logits, None, absmax, cap
 
     def _kinetics(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, b: dict[str, torch.Tensor],
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
-        row_formula, optional row_lattice) of the batch `b`, `inst` the per-instance acquisition terms and `cls`
-        each instance's adduct class."""
+        row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row a term added to each
+        item's soft-capped logit at every energy (a log factor on the item's share, which the cap does not bound),
+        before the validity mask, so it reaches every normaliser (the energy z, the normaliser rows' kinetic mass,
+        the item share, the isotope sub-items, detection and the detected mass) as the row's own logits do."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -727,7 +791,10 @@ class Emission(nn.Module):
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
         raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
         absmax = raw.detach().abs().amax()
-        return _RowKinetics(rs, fidx, LOGIT_CAP * torch.tanh(raw / LOGIT_CAP), valid, lpi, lf, ld, lt1, lt2, absmax,
+        capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+        if "row_price" in r:
+            capped = capped + r["row_price"].float()[..., None]
+        return _RowKinetics(rs, fidx, capped, valid, lpi, lf, ld, lt1, lt2, absmax,
                             cap_stats(raw, LOGIT_CAP, valid[..., None]))
 
     def _detected(self, b: dict[str, torch.Tensor], k: _RowKinetics, z: torch.Tensor) -> torch.Tensor:

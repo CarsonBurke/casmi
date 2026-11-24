@@ -27,6 +27,13 @@ def write_json(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def job_id(response: dict) -> int:
     if "id" in response:
         return int(response["id"])
@@ -102,6 +109,7 @@ def main() -> None:
     if file_digest(args.experiment.resolve().parent / "common_init.pt") != experiment["common_init_sha256"]:
         raise SystemExit("Frozen common initialization changed")
     verify_snapshot()
+    memory = declared(experiment, "the experiment")  # refused before following a session, not at the next submit
 
     # An interrupted orchestrator resumes its already-submitted session rather
     # than submitting a second process against the same checkpoint.
@@ -142,11 +150,12 @@ def main() -> None:
                 return
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
             command = [
-                "mlq", "submit", "--json", "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
+                "mlq", "submit", "--json", "--memory", memory,
+                "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
-                "--max-parallel-runs", "1", "--time-limit", "29m", "--cwd", str(snapshot),
+                "--cpus", "4", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",
-                "--env", "POLARS_MAX_THREADS=8", "--env", "OMP_NUM_THREADS=4",
+                "--env", "POLARS_MAX_THREADS=4", "--env", "OMP_NUM_THREADS=4",
                 "--env", "PYTHONDONTWRITEBYTECODE=1",
                 "--", python, str(snapshot / "scripts/inverse_architecture/execute.py"),
                 str(args.experiment.resolve()), "--worker-config", arm["config"],
