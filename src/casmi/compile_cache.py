@@ -153,7 +153,11 @@ def entry(parts: tuple[str, ...]) -> int:
     return DEPTH.get(head, 2 if len(head) == 2 else 1 if head.startswith("tmp") else 0)
 
 
-def _hook(event: str, args: tuple) -> None:
+def _hook(event: str, args: tuple, _finalizing=sys.is_finalizing) -> None:
+    # An audit hook outlives the module: from interpreter shutdown on, this module's globals may already be None, so
+    # the check is bound at definition and comes first (the cache needs no stamps once the process is exiting).
+    if _finalizing():
+        return
     if event not in EVENTS or getattr(_inside, "busy", False) or not args or not isinstance(path := args[0], (str, bytes, os.PathLike)):
         return
     _inside.busy = True
