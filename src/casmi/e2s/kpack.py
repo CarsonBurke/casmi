@@ -405,6 +405,18 @@ class GatheredStore:
     def read_ahead(self, mols: np.ndarray) -> None:
         self.store.read_ahead(self.rows[np.asarray(mols, np.int64)])
 
+    def copy(self, mols: np.ndarray) -> dict[str, np.ndarray]:
+        """Molecules `mols`' records (packed rows, in this order) gathered into arrays of their own: every packed
+        column, each in its dtype and row shape (`gather_views`'), its offsets from 0 as `layout_of` lays them."""
+        mols = np.asarray(mols, np.int64)
+        offs = layout_of(self.store, self.rows[mols])
+        out = {}
+        for name, group in GROUP_OF.items():
+            dtype, shape = (np.dtype(np.uint8), ()) if name == "code" else (np.dtype(COLUMNS[name][0]), COLUMNS[name][1])
+            out[name] = np.empty((int(offs[group][-1]), *shape), dtype)
+        self.gather(mols, out)
+        return out
+
 
 def gather_views(views: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """A batch's record fields (`RaggedShape.fields`' names of every packed column) as `gather_into`'s `out`: each

@@ -3,10 +3,14 @@ an argument (nothing read relative to the working directory). The molecule recor
 cache's, featurised into it where absent (`kgroups.records`, as `evaluate.prepare` takes them), and stay there for a
 later stage to find. A call's graph records are read from the cache once, in row order, into memory
 (`graphtable.molstore_window`), and each count and read batch gathers its records from that table
-(`kpack.GatheredStore`): no batch waits on a page fault of the store, and no copy of the records is written.
+(`kpack.GatheredStore`): no batch waits on a page fault of the store, and no copy of the records is written. A
+call over a built table's rows (`--pool`, `evaluate.pack`'s: np500's, W1's) gathers them in place from that table's
+own packed store (`Pool`), which holds a call's records in a few runs where the cache scatters them across its
+rows: no fill at all. A pool that is not exactly the call's falls back to the window, and the log says which path
+served the call.
 
     python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
-        --work DIR --out C.parquet [--precision fp16] [--workers 2] [--shapes FAMILY.json]
+        --work DIR --out C.parquet [--precision fp16] [--workers 2] [--shapes FAMILY.json] [--pool TABLE_DIR]
 
 The CLI is one call of `OmniServer`, the path held in a process (gen's beam holds one and calls it a round): the
 network on the GPU, its graphs compiled and captured once, its tables read in one shape family
@@ -84,6 +88,76 @@ def checked(t: pl.DataFrame, q: pl.DataFrame, spectra, names: tuple = ("the tabl
     return t, readable_queries(q, spectra, t.schema["qid"])
 
 
+class Pool:
+    """A built table (`evaluate.pack`'s directory: table.parquet's (qid, ik14) and packed `row`, its `packed/`
+    store) whose records a call reads in place of the molecule cache's (`OmniServer.score`'s `pool`): gathered a
+    batch at a time from its map (`kpack.GatheredStore` over its `PackedStore`), as the window's are gathered from
+    memory. Opening it refuses a compact store (another layout's columns), a table built over other row ids of its
+    store (`rows_id`, as `evaluate.load_table` refuses one), a store failing its canary, a repeated (qid, ik14)
+    (ik14 drops stereo: two stereoisomers of a query would be one key, so no first match is taken) and a row outside
+    the store. Its maps are read-only and file-backed: held between calls, they pin no memory."""
+
+    SAMPLE = 64  # records compared byte for byte with the cache's on each call (`rows`)
+
+    def __init__(self, path: Path):
+        from casmi.e2s.kpack import PackedStore, rows_id
+
+        path = Path(path)
+        packed = path / "packed"
+        if json.loads((packed / "packed.json").read_text()).get("compact"):
+            raise ValueError("its packed store is compact: a gather reads a full store's columns")
+        if json.loads((path / "build.json").read_text()).get("rows_id") != rows_id(packed):
+            raise ValueError("its table was built over other row ids of its packed store")
+        keys = pl.read_parquet(path / "table.parquet", columns=[*ev.KEYS, "row"])
+        self.store = PackedStore(packed)
+        try:  # the window's guarantee (`molstore_window` checks its source's), here a stored store's: no file, no check
+            self.store.check_canary()
+        except RuntimeError as e:
+            raise ValueError(f"its packed store fails its canary: {e}") from e
+        if keys.select(pl.struct(ev.KEYS).is_duplicated().any()).item():
+            raise ValueError("its table repeats a (qid, ik14)")
+        if keys["row"].null_count() or keys["row"].min() < 0 or keys["row"].max() >= len(self.store):
+            raise ValueError("its table names rows outside its packed store")
+        self.path, self.stamp = path, Pool.stamp_of(path)
+        self.keys = keys.select(pl.col("qid").cast(pl.Int64), "ik14", pool_row="row")
+
+    @staticmethod
+    def stamp_of(path: Path) -> tuple:
+        """What a held pool is reopened on a change of: its table's and its store's files (an append or a
+        permute rewrites packed.json; a rebuild, table.parquet and build.json)."""
+        return tuple((s.st_mtime_ns, s.st_size, s.st_ino) for s in
+                     (Path(path, f).stat() for f in ("table.parquet", "build.json", "packed/packed.json")))
+
+    def rows(self, t: pl.DataFrame, mols, rows: np.ndarray) -> np.ndarray:
+        """The pool's packed row of each of the call's records (`ev.prepare`'s: `t`'s `row` indexes `rows`, their
+        rows of the cache `mols`), or ValueError saying why the pool is not exactly the call's: a (qid, ik14) not in
+        it; two of the call's records one of the pool's, or one two (the call's records and their pool rows not one
+        to one); a status that is not the cache's; or a sampled record (`SAMPLE`, spread over the call) not the
+        cache's byte for byte, which a pool packed under another featuriser fails on every record."""
+        from casmi.e2s.kpack import GatheredStore
+
+        j = t.select(pl.col("qid").cast(pl.Int64), "ik14", "row").join(self.keys, on=ev.KEYS, how="left",
+                                                                       maintain_order="left")
+        if missing := j["pool_row"].null_count():
+            raise ValueError(f"{missing} of the call's {t.height} rows are not the pool's")
+        at = np.full(len(rows), -1, np.int64)
+        r, got = j["row"].to_numpy(), j["pool_row"].to_numpy().astype(np.int64)
+        at[r] = got
+        pairs = len(np.unique(rows.astype(np.int64) << 32 | at))  # each below 2**31: one key a pair
+        if (at < 0).any() or not np.array_equal(at[r], got) or not (
+                pairs == len(np.unique(rows)) == len(np.unique(at))):
+            raise ValueError("the call's records and the pool's rows are not one to one")
+        if not np.array_equal(np.asarray(self.store.status)[at], np.asarray(mols.status)[rows]):
+            raise ValueError("the pool's records' status is not the cache's")
+        s = np.unique(np.linspace(0, len(rows) - 1, min(Pool.SAMPLE, len(rows))).astype(np.int64))
+        if len(s):
+            want = GatheredStore(mols, rows[s]).copy(np.arange(len(s)))
+            have = GatheredStore(self.store, at[s]).copy(np.arange(len(s)))
+            if any(not np.array_equal(have[k], want[k]) for k in want):
+                raise ValueError("a sampled record of the pool is not the cache's")
+        return at
+
+
 class OmniServer:
     """omni's serve path held in one process: the network on the GPU, its read graphs compiled and captured once and
     kept, and its shape family (`casmi.omni.shapes`), so each `score` after the first pays its tables' pack, count
@@ -124,6 +198,43 @@ class OmniServer:
         self.counter = None  # the edge count's graph, held while the family's count shape stands
         self.reader = None
         self.calls = 0
+        self.pools: dict[Path, Pool] = {}  # the pools calls named, held open (`pool_of`)
+
+    def pool_of(self, path: Path) -> Pool:
+        """The pool at `path` (`Pool`), held from the call that first named it until its files change."""
+        path = Path(path).resolve()
+        held = self.pools.get(path)
+        if held is None or held.stamp != Pool.stamp_of(path):
+            self.pools.pop(path, None)
+            held = self.pools[path] = Pool(path)
+        return held
+
+    def records(self, p: ev.Prepared, pool: Path | None) -> tuple:
+        """Where a call's batches gather its records (`p`'s, `ev.prepare`'s) from: (store, bytes pinned, path,
+        why the pool was refused or None). The path is "pool" (`pool`'s packed store in place, where `Pool.rows`
+        finds it exactly the call's), else "window" (`graphtable.molstore_window`, `self.table`) or "map" (the
+        cache's own). Logged, so a call's log says which served it."""
+        from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
+        from casmi.e2s.kpack import GatheredStore
+
+        refused = None
+        if pool is not None:
+            try:
+                held = self.pool_of(pool)
+                store = GatheredStore(held.store, held.rows(p.t, p.mols, p.rows))
+            except (OSError, ValueError, KeyError, pl.exceptions.PolarsError) as e:
+                refused = f"{type(e).__name__}: {e}"
+            else:
+                self.log(f"records: pool {held.path}")
+                return store, 0, "pool", None
+        if self.table:
+            distinct, at = np.unique(p.rows, return_inverse=True)
+            window = molstore_window(p.mols, distinct, threads=min(THREADS, compile_cache.grant()))
+            store, pinned, served = GatheredStore(window, at), pinned_bytes(window), "window"
+        else:
+            store, pinned, served = GatheredStore(p.mols, p.rows), 0, "map"
+        self.log(f"records: {served}" + (f"; the pool {pool} refused: {refused}" if refused else ""))
+        return store, pinned, served, refused
 
     def count_graph(self, shape):
         """The edge count at `shape` (`kpack.CountShape`): the held one while the family's count shape stands, so
@@ -135,14 +246,15 @@ class OmniServer:
             self.counter = EdgeCount(shape, self.device, lambda v: self.rows)
         return self.counter
 
-    def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path) -> pl.DataFrame:
-        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. The call's graph records
-        are read once, ascending, into memory (`graphtable.molstore_window`; with `self.table` false, each batch's
-        straight from the cache's map), and each batch's records gathered from them (`kpack.GatheredStore`); `work`
-        holds the call's edge count alone, deleted once read. `self.last`: the call's seconds by stage, what it
-        compiled, and the table's bytes."""
-        from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
-        from casmi.e2s.kpack import GatheredStore
+    def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path, pool: Path | None = None
+              ) -> pl.DataFrame:
+        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. Each batch's records are
+        gathered (`kpack.GatheredStore`) from the built table `pool`'s packed store, in place, where it is exactly
+        the call's (`Pool.rows`); else from the call's graph records read once, ascending, into memory
+        (`graphtable.molstore_window`; with `self.table` false, straight from the cache's map). The log and
+        `self.last["records"]` say which (pool, window or map), and `self.last["pool_refused"]` why a pool was not.
+        `work` holds the call's edge count alone, deleted once read. `self.last`: the call's seconds by stage, what
+        it compiled, and the window's bytes."""
         from casmi.e2s.ktrain import count_universe, keys_of
         from casmi.omni import data as odata
         from casmi.omni import shapes as oshapes
@@ -159,7 +271,7 @@ class OmniServer:
         t, q = checked(table, queries, self.spectra)
         self.last = None  # set when the call returns
         work.mkdir(parents=True, exist_ok=True)
-        layout, waited, pinned = None, 0.0, 0
+        layout, waited, pinned, served, refused = None, 0.0, 0, None, None
         c0 = otrain.compile_record()
         p = ev.prepare(t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), self.workers, self.log)
         lap("prepare")
@@ -167,13 +279,9 @@ class OmniServer:
         if not len(cells.cell):  # no cell to read: every row unscored
             channels = ev.channels(p.t, np.zeros(0, np.int64), ev.nothing_read())
         else:
-            if self.table:
-                distinct, at = np.unique(p.rows, return_inverse=True)
-                window = molstore_window(p.mols, distinct, threads=min(THREADS, compile_cache.grant()))
-                store, pinned = GatheredStore(window, at), pinned_bytes(window)
+            store, pinned, served, refused = self.records(p, pool)
+            if served != "map":
                 lap("table")
-            else:
-                store = GatheredStore(p.mols, p.rows)
             raw = odata.store_peak_counts(p.spectra, self.spectra.path)
             rs = odata.QueryReadSet(str(work), store, p.spectra, cells, self.cfg.cands)
             keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
@@ -215,14 +323,15 @@ class OmniServer:
         self.calls += 1
         self.last = {"seconds": seconds, "compile": otrain.compile_record(c0), "rows": t.height,
                      "scored": int(channels["score"].is_not_null().sum()), "layout": layout, "loader_wait_s": waited,
-                     "table_bytes": pinned}
+                     "table_bytes": pinned, "records": served, "pool_refused": refused}
         return channels
 
 
 def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
-          workers: int, shapes: Path | None = None) -> dict:
+          workers: int, shapes: Path | None = None, pool: Path | None = None) -> dict:
     """`out`: `table`'s rows' channels under `ckpt` (module docstring), by one `OmniServer` call; `work` holds its
-    edge count. Every input is checked before the network is built or anything packed."""
+    edge count; `pool`, a built table whose records the call may read (`OmniServer.score`). Every input is checked
+    before the network is built or anything packed."""
     from casmi.spectra import SpectrumStore
 
     t0 = time.monotonic()
@@ -231,11 +340,12 @@ def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: 
     q = pl.read_parquet(queries, columns=["qid", "spectra"])
     checked(t, q, SpectrumStore(store), (table, queries))
     server = OmniServer(ckpt, store, amp, shapes, workers)
-    channels = server.score(t, q, work)
+    channels = server.score(t, q, work, pool)
     out.parent.mkdir(parents=True, exist_ok=True)
     channels.write_parquet(out)
     return {"rows": t.height, "scored": server.last["scored"], "precision": str(amp).removeprefix("torch."),
             "read_seconds": server.last["seconds"], "compile": server.last["compile"],
+            "records": server.last["records"], "pool_refused": server.last["pool_refused"],
             "seconds": time.monotonic() - t0}
 
 
@@ -252,10 +362,13 @@ def main() -> None:
                     help="processes featurising the records: at most the CPU grant, and "
                          f"{compile_cache.SERVE_WORKERS} without the lead's approval (CASMI_LEAD_APPROVED)")
     ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.omni.shapes`; default the cache's)")
+    ap.add_argument("--pool", type=Path, help="a built table (`evaluate.pack`'s) holding the call's records: read "
+                                              "in place where it is exactly the call's, else the cache's (`Pool`)")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}
     print(json.dumps(serve(**paths, amp=ev.PRECISIONS[args.precision], workers=args.workers,
-                           shapes=args.shapes.resolve() if args.shapes else None), default=float))
+                           shapes=args.shapes.resolve() if args.shapes else None,
+                           pool=args.pool.resolve() if args.pool else None), default=float))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,9 @@ held server's channels joined to the table's recorded read of the same network a
 --ab A,B,...: the graph-record table's paired before/after in the held server instead. It takes the calls given
 (e.g. 0,1). It scores them in ABBA order: map then table on the first, table then map on the next, alternating, so
 that the page cache a leg leaves warms the other order on the next call. Each call's channels must be the same
-under both; bench.json gets each leg's stage seconds and table bytes.
+under both; bench.json gets each leg's stage seconds and table bytes. With --pool, the legs are the window (A)
+and the table's own packed store read in place (B, `serve.Pool`, --src the pool), ABBA as above, and then the
+window again on each call: the pool's channels are judged by the window's own run-to-run spread, beside them.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ def main() -> None:
     ap.add_argument("--before-src", type=Path)
     ap.add_argument("--ab", help="calls to score with the table off and on, ABBA order (e.g. 0,1)")
     ap.add_argument("--control", action="store_true", help="--ab's legs both with the table: the read's own spread")
+    ap.add_argument("--pool", action="store_true", help="--ab's legs the window against --src as the call's pool "
+                    "(`serve.Pool`), then the window again: the read's own spread beside the pool's")
     ap.add_argument("--shapes", type=Path, help="a fitted family to start from (copied into --work)")
     a = ap.parse_args()
 
@@ -92,21 +96,29 @@ def main() -> None:
         legs.append({"warmup": warm.height} | server.last | {"total_s": time.monotonic() - c0})
         print(json.dumps(legs[-1], default=float), flush=True)
         for k, i in enumerate(int(x) for x in a.ab.split(",")):
+            if a.pool:  # window against pool, ABBA, then the window again: the read's own spread beside it
+                order = (("window", "pool") if k % 2 == 0 else ("pool", "window")) + ("window2",)
+            else:
+                order = ("map", "table") if k % 2 == 0 else ("table", "map")
             got = {}
-            for leg in ((False, True) if k % 2 == 0 else (True, False)):
-                table = True if a.control else leg
+            for leg in order:
+                table = True if a.control else leg != "map"
                 server.table = table
                 c0 = time.monotonic()
-                got[leg] = server.score(calls[i], q, a.work / f"ab{i}{'AB'[leg]}")
-                legs.append({"call": i, "table": table} | server.last | {"total_s": time.monotonic() - c0})
+                got[leg] = server.score(calls[i], q, a.work / f"ab{i}{leg}", a.src if leg == "pool" else None)
+                legs.append({"call": i, "leg": leg, "table": table} | server.last | {"total_s": time.monotonic() - c0})
                 print(json.dumps(legs[-1], default=float), flush=True)
-            equal = got[False].equals(got[True])  # nulls equal nulls (channels hold no NaN: `ev.channels`)
-            num = [c for c, d in got[False].schema.items() if d.is_numeric()]
-            gap = lambda c, g=got: (g[False][c].cast(pl.Float64) - g[True][c].cast(pl.Float64)).abs()  # noqa: E731
-            diff = {c: (float(gap(c).max() or 0.0), int(gap(c).is_nan().sum()),
-                        int((got[False][c].is_null() != got[True][c].is_null()).sum())) for c in num}
-            legs.append({"call": i, "channels_equal": equal, "max_abs_diff_nan_nullmismatch": diff})
-            print(json.dumps(legs[-1]), flush=True)
+                if leg == "pool" and server.last["records"] != "pool":
+                    raise AssertionError(f"call {i}'s pool leg fell back: {server.last['pool_refused']}")
+            pairs = (("window", "pool"), ("window", "window2")) if a.pool else (("map", "table"),)
+            for x, y in pairs:
+                equal = got[x].equals(got[y])  # nulls equal nulls (channels hold no NaN: `ev.channels`)
+                num = [c for c, d in got[x].schema.items() if d.is_numeric()]
+                gap = lambda c, g=got, x=x, y=y: (g[x][c].cast(pl.Float64) - g[y][c].cast(pl.Float64)).abs()  # noqa: E731
+                diff = {c: (float(gap(c).max() or 0.0), int(gap(c).is_nan().sum()),
+                            int((got[x][c].is_null() != got[y][c].is_null()).sum())) for c in num}
+                legs.append({"call": i, "pair": [x, y], "channels_equal": equal, "max_abs_diff_nan_nullmismatch": diff})
+                print(json.dumps(legs[-1]), flush=True)
         out["ab"] = legs
         out["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
         (a.work / "bench.json").write_text(json.dumps(out, indent=1, default=float) + "\n")
