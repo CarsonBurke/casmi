@@ -1823,6 +1823,23 @@ The Occam missing-support audit adds about 668 KiB. `missing-support-rows.parque
 The [stage-transfer audit](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) joins the 154 external H1 and 1,428 historical C2 frozen stage ledgers. In the linked directory, `turnover/owners.parquet` holds all 1,582 owner trajectories through issuance. `components/comparison_edges.parquet` holds 31,732 stage/owner/slot comparisons for the 105 external and 372 historical final failures with midrank truths or omitted shortlist survivors. Builders and field definitions are in the two subdirectories. `stage1_evidence` contains the matched rank-25 endpoints and raw paired NP annotation inputs. `h1_features` holds 5,357 stage-two higher-rival comparisons on the 105 focal owners plus five recovered heads, per-feature estimates, per-family bounds, 26 feature-exchange controls and 154 forward-neutralization ranks. `historical_features` contains 4,613 comparable higher-rival pairs, exact held-out-fold features and contributions, boundary TreeSHAP, masked-feature checks and 1,428 forward-neutralization ranks. Root-level `head_margins.parquet` holds the stage-one leader and strongest wrong score on 926 correct leaders, while `starting_rank_cells.tsv` and `preservation.tsv` retain the adjustment and earlier-rank price. These are evidence for the C2 ranking objective. Per-read receipts bind sources, output sizes or hashes, compute and memory. The [candidate-specific NP fill](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/h1_features/fill_np.json) reads 50 distinct drawings through the registered shared NP-score store, adding one 36-row part (2,199 B). The complete audit directory is approximately 32 MB.
 
 The [combined issued blocker ledger](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/missed_blockers/all_blockers.parquet) contains 3,238 physical comparisons (269,777 B). The 35 H1 and 31 historical missed shortlist survivors add 1,650 distinct submitted query–rank pairs to the 1,588 midrank comparisons. The builder `transfer/missed_blockers/combine.py` joins the signed endpoints, frozen/current reference and catalogue witnesses, elemental and one-cut comparisons and the prior midrank ledger. `chem/cut_sides.parquet` (351,406 B) retains the newly required drawn graph cut digests alongside the registered midrank cache. The [build report](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/missed_blockers/RESULT.md) uses these rows, native and uniform weighted shares in `cohorts.tsv` (77,197 B), and the 128 protected TRAIN trajectories in `mined_owner_stages.parquet`.
+### Inverse encoder yardstick (genrank's stage-0 rounds)
+
+`data/tmp/inverse_yardstick_20261123/cache/` (202 MiB, plus `featcache/`: 1.2 GiB reflinked from gen's beam cache)
+holds the encoder-independent part of genrank's stage 0 (`data/tmp/gen_20261122/far/adraw/stage0/`), built once by
+`scripts/inverse2/yardstick/build.py` (job 24245, 96 s, 1.03 GB, 4 workers). It covers the 684,700 round rows of 668
+rounds (`rows.parquet`: guide-free columns, query index, noisy rungs). `child.npz` and `diff.npz` are the rows'
+switch-fingerprint bits and signed edit bits as CSR, from RDKit once per each of 887,300 distinct structures.
+`flips.npy` holds the bit flip rates. Also in the cache:
+- probe.py's 118,396 training structures with bits and bit frequencies, and its 738 S1-P-never-trained structures;
+- the 344 eval queries' spectra and their truths' bits;
+- the inverse's candidate table over the round rows (684,681);
+- the 688 z truths, for the leakage check.
+
+`manifest.json` binds the inputs' sha256 and the switch/beam code (gen 291e6a61). Consumer:
+`scripts/inverse2/yardstick/yardstick.py run` (one GPU job per encoder, outputs in `runs/<name>/`). It reads
+`featcache/` as `CASMI_CACHE_ROOT`. Record: docs/experiments/2026-11-23_inverse2_inverse-yardstick.md.
+
 ## Candidate scorer bench
 
 `data/bench/v3/` (330 MiB) packs 2,750 historical queries with 1,496,054 physical
