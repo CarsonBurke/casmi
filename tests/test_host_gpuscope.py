@@ -65,3 +65,38 @@ def test_memory_high_leaves_headroom_at_the_declared_peak():
     for peak_mib in (2400, 8000, 20000):
         high = int(mod.memory_high(f"{int(peak_mib * 1.25)}M")[:-1])
         assert high >= peak_mib * 1.15
+
+
+def test_declarations_may_come_from_the_environment_and_do_not_reach_the_command(monkeypatch):
+    """snap_submit passes them so, to keep them out of mlq's history key (the job's argv). A flag still wins, and the
+    command does not inherit them: a gpuscope it runs declares its own."""
+    mod = load()
+    seen = {}
+
+    def execvp(file, argv):
+        seen["argv"], seen["env"] = argv, dict(os.environ)
+        raise SystemExit(0)
+
+    checked = []
+    monkeypatch.setattr(mod.admission, "undeclared", lambda mib, cap: checked.append(mib))
+    monkeypatch.setattr(mod.admission, "clamp_cpus", lambda env: None)
+    monkeypatch.setattr(mod.os, "execvp", execvp)
+    monkeypatch.setenv("MLQ_ADMISSION", "controlled")
+    for var, value in (("CASMI_GPUSCOPE_MEM", "6G"), ("CASMI_GPUSCOPE_VRAM", "3"), ("CASMI_GPUSCOPE_TIME_LIMIT", "35m")):
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(sys, "argv", ["gpuscope", "--", "true"])
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert checked == [6144] and seen["argv"] == ["true"]
+    assert not any(k.startswith("CASMI_GPUSCOPE_") for k in seen["env"])
+    monkeypatch.setenv("CASMI_GPUSCOPE_MEM", "6G")
+    monkeypatch.setenv("CASMI_GPUSCOPE_VRAM", "3")
+    monkeypatch.setattr(sys, "argv", ["gpuscope", "--mem", "2G", "--", "true"])
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert checked[-1] == 2048
+    for var in ("CASMI_GPUSCOPE_MEM", "CASMI_GPUSCOPE_VRAM", "CASMI_GPUSCOPE_TIME_LIMIT"):
+        monkeypatch.delenv(var, raising=False)
+    out = subprocess.run([str(GPUSCOPE), "--", "true"], capture_output=True, text=True,
+                         env={k: v for k, v in os.environ.items() if not k.startswith("CASMI_GPUSCOPE_")})
+    assert out.returncode == 2 and "the following arguments are required: --mem, --vram" in out.stderr

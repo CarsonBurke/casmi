@@ -101,9 +101,13 @@ def dedicated(path: Path) -> bool:
     """Whether every process in the cgroup, and in no child cgroup, is this process, one of its ancestors or one of
     its descendants (one that exited while being looked at is not counted against it). Asked once, when a job's
     reading starts: a process joins a cgroup by being forked there, so later ones are the job's own (an orphan of
-    the job, reparented out of its ancestry in teardown, still is)."""
+    the job, reparented out of its ancestry in teardown, still is). An mlq attempt's scope (mlqd makes one per
+    attempt, `mlq-<job>-<attempt>-<token>.scope`) is this job's whole, a sibling like the `| tee` of its log included."""
     if _nested(path):
         return False
+    job = os.environ.get("MLQ_JOB_ID")
+    if job and path.name.startswith(f"mlq-{job}-") and path.name.endswith(".scope"):
+        return True
     me, above = os.getpid(), set(_ancestry(os.getpid()))
     for pid in (int(p) for p in (path / "cgroup.procs").read_text().split()):
         if pid not in above and me not in _ancestry(pid) and Path(f"/proc/{pid}").exists():

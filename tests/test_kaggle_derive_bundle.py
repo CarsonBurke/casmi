@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("derive_bundle", Path(__file__).parents[1] / "scripts/kaggle/derive_bundle.py")
@@ -68,3 +69,35 @@ def test_an_inverse_catalogue_of_another_database_is_refused(tmp_path):
     else:
         raise AssertionError("a catalogue of another database must be refused")
     assert not (tmp_path / "data/kaggle/casmi-overlay-x-cat").exists()
+
+
+def test_every_replace_flag_is_derived_not_only_the_last(monkeypatch, tmp_path):
+    """`--replace` given once per file (as the usage shows) and once for several: all of them reach `derive` (a
+    repeated flag once kept only its last, deriving an overlay with the other fixes silently missing)."""
+    seen = {}
+    monkeypatch.setattr(derive_bundle, "derive", lambda source, slug, replace, *rest: seen.update(replace))
+    monkeypatch.setattr(sys, "argv", ["derive_bundle.py", str(tmp_path), "x", "--replace", "a.py=/f/a", "b.py=/f/b",
+                                      "--replace", "c.py=/f/c"])
+    derive_bundle.main()
+    assert seen == {"a.py": Path("/f/a"), "b.py": Path("/f/b"), "c.py": Path("/f/c")}
+
+
+def test_only_the_releases_own_files_are_derived_and_a_changed_one_is_refused(tmp_path):
+    source = tmp_path / "data/kaggle/casmi-writer-x"
+    derive_bundle.publish(source, lambda staging: [
+        (staging / "src/casmi").mkdir(parents=True), (staging / "src/casmi/serve.py").write_text("kept\n"),
+        (staging / "casmi-writer.json").write_text("{}\n")])
+    (source / "src/casmi/__pycache__").mkdir()  # written by an import of the staged tree after it was published
+    (source / "src/casmi/__pycache__/serve.cpython-312.pyc").write_bytes(b"stale")
+    fix = tmp_path / "serve.py"
+    fix.write_text("new\n")
+    out = derive_bundle.derive(source, "casmi-writer-x-fix", {"src/casmi/serve.py": fix}, tmp_path / "data")
+    assert not (out / "src/casmi/__pycache__").exists()
+    assert set(json.loads((out / "casmi-release.json").read_text())["files"]) == {"src/casmi/serve.py", "casmi-writer.json"}
+    (source / "casmi-writer.json").write_text('{"edited": true}\n')
+    try:
+        derive_bundle.derive(source, "casmi-writer-x-fix2", {"src/casmi/serve.py": fix}, tmp_path / "data")
+    except SystemExit as refusal:
+        assert "is not the file its release lists" in str(refusal)
+    else:
+        raise AssertionError("a source file changed since its release was derived")

@@ -73,12 +73,24 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, c
         raise SystemExit("derive into another slug")
 
     def build(staging: Path) -> None:
+        # The release's own files only, each checked against its receipt: whatever was written into the staged
+        # directory since (bytecode from an import of its tree, 2026-11-24) is not carried into the derived one.
         # Reflinked where the filesystem can (btrfs here), so a 3 GB overlay costs no copy; symlinks followed, as a
         # release holds regular files only.
         subprocess.run(["cp", "-rL", "--reflink=auto", f"{source}/.", str(staging)], check=True)
         # cp keeps modes, and a source mounted by a running local_e2e.sh is read-only for the run: the copy is ours.
         subprocess.run(["chmod", "-R", "u+w", str(staging)], check=True)
-        (staging / RELEASE).unlink()
+        keep = {*files, header_name, "dataset-metadata.json"}
+        for path in sorted(staging.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            rel = path.relative_to(staging).as_posix()
+            if path.is_dir():
+                if not any(path.iterdir()):
+                    path.rmdir()
+            elif rel not in keep:
+                path.unlink()
+        for rel, receipt in files.items():
+            if not (staging / rel).is_file() or digest(staging / rel) != receipt["sha256"]:
+                raise SystemExit(f"{source / rel} is not the file its release lists")
         for rel, file in replace.items():
             (staging / rel).unlink()
             shutil.copyfile(file, staging / rel)
@@ -106,7 +118,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", type=Path)
     ap.add_argument("slug")
-    ap.add_argument("--replace", nargs="+", default=[], metavar="REL=FILE")
+    ap.add_argument("--replace", nargs="+", action="extend", default=[], metavar="REL=FILE")  # repeatable
     ap.add_argument("--inverse-catalogue", type=Path, help="pin the overlay to this inverse catalogue dataset")
     ap.add_argument("--data-root", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data"))
     a = ap.parse_args()

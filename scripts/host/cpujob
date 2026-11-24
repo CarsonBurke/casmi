@@ -88,8 +88,9 @@ def mib(text: str) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--mem", type=mib, required=True,
-                   help="a memory cap the job will not hit, e.g. 6G: mlq kills it above the cap (mlq's --memory)")
+    p.add_argument("--mem", type=mib, default=None,
+                   help="required: a memory cap the job will not hit, e.g. 6G: mlq kills it above the cap (mlq's "
+                        "--memory)")
     p.add_argument("--threads", type=int, default=admission.MAX_WORKERS,
                    help="CPUs to grant (mlq's --cpus): worker processes x threads each; sets CASMI_THREADS. At most "
                         f"{admission.MAX_WORKERS}, the host's worker limit, without --lead-approved")
@@ -333,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--threads must be at least 1")
     if "MLQ_JOB_ID" in os.environ:
         inside(a.threads, cmd, dict(os.environ))
+    if a.mem is None:
+        p.error("the following arguments are required: --mem")
     if (refused := admission.over_limit("--threads", a.threads, a.lead_approved)) is not None:
         p.error(refused)
     name = re.sub(r"[^A-Za-z0-9_.-]", "-", name or Path(cmd[0]).name)[:40]
@@ -341,8 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.mem < MIN_MIB:
         say(f"--mem {a.mem}M raised to {MIN_MIB}M, the smallest cap mlq can start a scope with")
     mem = max(a.mem, MIN_MIB)
-    me = [sys.executable, "-I", str(Path(__file__).resolve()), "--mem", f"{mem}M", "--threads", str(a.threads),
-          "--name", name, "--"]
+    # The job's argv is mlq's history key (`resources::command_keys`): the cap and the name stay out of it, so a rerun
+    # under another cap or label is charged the peak mlq measured, not its declaration. The cap is mlq's --memory.
+    me = [sys.executable, "-I", str(Path(__file__).resolve()), "--threads", str(a.threads), "--"]
     front = None
     pending: list[int] = []
     handled = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
