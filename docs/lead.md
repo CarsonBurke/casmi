@@ -130,6 +130,10 @@ The strategy analyst died at the suspend. This plan is the lead's synthesis of i
         53.8 leak-free against 9.6;
      4. the simulated spectra train the reader on chemistry that has no measured spectra, and the loop repeats;
      5. a simpler stack: provenance becomes one coarse prior term instead of many stage-2 features.
+     The pseudo-label pool passes its coverage check already (ideation probe 8, 11-20): one GeMS shard of ten (C.0,
+     20M spectra, positive mode, 60 peaks) holds cosine ≥ .8 matches for 42.8% of the 250 NP eval molecules
+     (49% of the positive-mode ones), against 15.6% for the public-library ones. The catch: MassIVE is mostly
+     Orbitrap, not timsTOF, so labels carry NP chemistry, not the hidden instrument.
      Requirements this puts on IsoFormer now: scores calibrated across lists, so they work as confidences for
      pseudo-labels and as a reward; no dependence on candidate provenance or source; and per-peak grounding output
      to filter labels.
