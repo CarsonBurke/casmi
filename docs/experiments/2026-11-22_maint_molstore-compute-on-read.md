@@ -150,3 +150,33 @@ the rerun:
 - Disk: of about 780 GB apparent (about 130 GB physical, zstd), rows above 45 atoms hold 40-60% of the bytes.
 - Cost: about 10 min wall, 4 CPUs, under 2 GB anon. The page cache of the warm reps (2,000 rows x 15 files x
   128 KiB extents, about 4 GB) is inside a 6 GB cap, so warm stays warm.
+
+**Measured: mlq 24204** (209 s, anon 1.16 GB, page cache 2.49 GB of a 6 GB cap; per-row eviction; 3 reps a cell; paths
+run one after the other; log and json: data/tmp/maint_20261123/molsizes/run_24204.log, bench_sizes_24204.json).
+Digests are equal in every class. ms a record:
+
+| atoms (np500 call 3) | share | stored KB | stored cold t1 | stored warm t1 / t4 | computed cold t1 | computed warm t1 / t4 |
+|---|---|---|---|---|---|---|
+| 31-45 | 0.42 | 26.4 | 0.744 | 0.151 / 0.436 | 0.973 | 1.535 / 0.160 |
+| 46-60 | 0.37 | 42.1 | 0.403 | 0.256 / 0.166 | 0.732 | 0.834 / 0.300 |
+| 61-80 | 0.17 | 73.7 | 0.680 | 0.339 / 0.540 | 1.305 | 1.312 / 0.640 |
+| 81-128 | 0.05 | 118.6 | 0.313 | 0.294 / 0.277 | 3.207 | 2.719 / 1.111 |
+
+- The computed columns hold 828 GB apparent (1e9 B) over the store's 26,753,577 rows. The bytes above an atom count:
+  30: 4.30M rows, 313.8 GB. 45: 1.35M, 158.3 GB. 60: 0.48M, 47.5 GB. 80: 64k, 4.6 GB.
+- So my disk prediction was wrong in direction. Small molecules hold most of the bytes (62% at 30 atoms or fewer),
+  because there are many of them. A hybrid computing below 30-45 atoms would free 514-670 GB apparent, not just the
+  small molecules' share.
+- The cells are noisy. Warm t1 is above cold t1 for computed 31-45, and stored t4 is above stored t1 in two classes.
+  Host contention is the cause: the paths ran minutes apart, so each saw a different load. Stored is still at or below
+  computed in 11 of 12 cells.
+- No store-wide sample was taken, so the class a hybrid would compute (1-30) is unpriced. Hence the rerun below.
+
+**Prediction for the rerun** (interleaved: within each rep the two paths alternate, the order flipping every rep; 5
+reps; wall and process CPU time; np500 classes as above, plus the store's rows sampled uniformly in classes 1-15,
+16-25, 26-35 and 36-45; byte totals above 15/20/25/30/35/40/45/60/80 atoms):
+- Store sample, computed warm t1: 0.05-0.15 (1-15), 0.1-0.3 (16-25), 0.2-0.6 (26-35), 0.4-1.0 (36-45). Stored warm
+  t1: 0.03-0.15 in each. Stored cold t1: 0.2-0.7.
+- Cold: computed beats stored at 25 atoms or fewer, and loses above 35. Warm: stored wins every class.
+- np500: the same ordering as 24204, with spreads under 0.3.
+- Cost: 6-10 min wall on 4 CPUs, anon under 1.5 GB, page cache under 3 GB.
