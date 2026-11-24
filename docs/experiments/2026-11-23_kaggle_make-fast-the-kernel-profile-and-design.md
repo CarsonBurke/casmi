@@ -734,3 +734,16 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     - Anon peak 4–7 GiB; VRAM peak under 6 GiB (writer and F0 only).
   - Declared under the lease rule: VRAM 8G (the writer and F0 peaked at about 2.1 GiB each; no prior-only peak is
     measured yet); host 10G.
+- **Every column the writer reads, against a prior-level ranking (lead).**
+  - The writer stage reads the ranking once, in `casmi.aligned.serve.main`:
+    `read_parquet(args.ranked, columns=[*RANKING, *FLAGS])`. Every later table is derived from that one.
+    - `RANKING` = qid, ik14, smiles, formula, score.
+    - `FLAGS` = in_pubchem, in_coconut, in_lotus, generated (read with a slot fill).
+    - The bundle's serve.py and the repository's have the same constants and the same read.
+  - w1.py hands the stage only `KEYS`, smiles, formula, score and the `FLAGS` present.
+  - The overlay's prior mode gives qid, ik14, smiles, formula, score, in_pubchem, in_coconut and in_lotus (24246's
+    log). So `generated` was the only column missing, and no other read can fail on the prior's level.
+  - The probes' `in_library` filters read the release's own ranking, not the stage's. They run only under a probe
+    dataset.
+  - Test: a ranking with exactly the prior's eight columns gives the stage every `RANKING` and `FLAGS` column, with
+    the flags Boolean and free of nulls. The column sets come from `casmi.aligned.serve` itself, not a copy.

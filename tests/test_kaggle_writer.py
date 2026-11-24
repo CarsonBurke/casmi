@@ -135,6 +135,26 @@ def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_a
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
 
 
+# A prior-level ranking as the overlay's prior mode hands it to w1.py: its columns exactly (24246's log).
+PRIOR_COLUMNS = ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]
+
+
+def test_every_column_the_writer_stage_reads_is_in_what_it_gets_from_a_prior_level_ranking(trees):
+    """The stage reads the ranking's `RANKING` columns and, for a slot fill, its `FLAGS`
+    (`casmi.aligned.serve.main`: `read_parquet(columns=[*RANKING, *FLAGS])`; nothing else of the ranking). From a
+    prior-level ranking it gets every one, the flags with no nulls."""
+    from casmi.aligned.serve import FLAGS, RANKING
+
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    cands.select(PRIOR_COLUMNS).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    given = pl.read_parquet(root / "keep/ranked.parquet")
+    assert {*RANKING, *FLAGS} <= set(given.columns), sorted({*RANKING, *FLAGS} - set(given.columns))
+    assert all(given.schema[f] == pl.Boolean and given[f].null_count() == 0 for f in FLAGS)
+
+
 @pytest.mark.slow(reason="runs the seam three times as subprocesses (one whole, two parts), about 4 CPU-s")
 def test_the_stage_split_into_parts_answers_as_one_process_does(trees, monkeypatch):
     root, run = trees
