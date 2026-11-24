@@ -53,7 +53,10 @@ sd is .005 or .010.
   1. the hidden np truths are mostly not catalogue members;
   2. they are members, but so are their rivals, so membership doesn't separate them.
 - Either way, on the board, provenance does not do the work it does on dev. This agrees with two other reads:
-  - noprov's dev boardw (.502) sits near the board (.518);
+  - v7's dev boardw .767 maps to about .59 on the board (board ≈ .77 × dev), and the board gave .518. That is a
+    shortfall of about .07 beyond the usual shrinkage, which is where an overweighted provenance would show. (An
+    earlier draft compared noprov's dev .502 with the board's .518 directly. That comparison mixes scales and is
+    withdrawn.)
   - the spectral readers' standalone RR is weak (inverse .06-.15, forward .29-.38, analogs .24-.6; dev np, lead
     headroom analysis), against .69 fused.
 - So dev's np panel, 61% members, overweights the cells where provenance wins.
