@@ -102,20 +102,23 @@ The strategy analyst died at the suspend. This plan is the lead's synthesis of i
   - community: inserting PubChem candidates helped locally and lowered the leaderboard.
 - **Losses are per-query collapses** (the worst 5% of queries hold 67-80% of outranks), not a per-rival rate. The
   question to ask is why the truth's score collapses below most of its formula.
-- **Forward simulation is the best-documented isomer ranker.**
-  - On MassSpecGym formula-matched Hit@1, ICEBERG gets 46 against 10-12 for MIST and JESTR.
-  - MIST trained with ICEBERG-simulated spectra gets 53.8, leak-free.
-  - Our omni physics log-likelihood is flat on NP: within-query SD .57, against 1.94 on e180. Our forward reading
-    on NP is therefore the gap, not a solved part.
+- **Forward simulation is not the missing piece here, despite the literature.** ICEBERG leads MassSpecGym
+  formula-matched Hit@1 (46, against 10-12 for MIST and JESTR). But our own measurements (model.md §2.11) show:
+  - learned forward models (omni, fwd-v2) read NP spectra flat in every public library (ll SD .57 against 1.94 on
+    e180, at matched peak count);
+  - ≤ 3-cut fragments explain the truth and its top rival equally;
+  - about half of omni's NP gap is the data's identifiability.
+  NP evidence has to come from in-regime training: dense NP spectra and served-composition negatives (omni's lists
+  hold about 10% NP negatives, against 34% served).
 - **The public board is about 130 molecules.** The SE of one absolute probe is about .04, and of a paired delta about
   .01. Mixture fits stacked on probes look more precise than they are.
 
 **Directions, in priority order.**
 1. **A spectral reader that wins without provenance** (Gemini lead, IsoFormer).
    - Gate: the np·non and noprov cells, not boardw alone.
-   - Next to it: a forward simulator that discriminates NP isomers (fragment-tree, ICEBERG-class). Train it on
-     public non-e180 data with NP coverage, and evaluate it on structures absent from its training data. It is
-     also the scorer for generated candidates, which have no provenance at all.
+   - The training data matters more than the architecture: NP spectra beyond e180 and served-composition NP
+     negatives. A forward simulator is not funded: see above. (An earlier version of this plan funded it; corrected
+     the same day.)
 2. **Generation for C3**, sized by a. If genrank's r implies a ≥ .3, generation is the only route above about .6,
    and it gets equal standing with (1).
    - The generator proposes one-step and few-step NP derivatives, which the reader in (1) and the forward model
