@@ -14,6 +14,13 @@ Under `scripts/host/gpuscope` the command first waits for GPU admission in this 
 the scope is awaited without a deadline and the wait is recorded apart (`wait_s`; `wall_s` includes it). The scope's
 VRAM (nvidia-smi's per-process memory, summed over its processes, sampled every `VRAM_INTERVAL` seconds) is recorded
 as `vram_peak_gib`, and both peaks are printed against gpuscope's `--mem` and `--vram` declarations (`declared`).
+Under mlq's controlled admission gpuscope runs the command in place, in the attempt's own scope, so that scope is the
+one watched (VRAM included; until 2026-11-23 none was, and every such job read "VRAM peak 0% of it").
+
+`memory_full_s` is the time every process of the scope stalled on memory together (memory.pressure `full` total),
+and its share of the wall is printed. It is the cost of a cap the job's working set (anon plus the file pages it
+rereads) does not fit in: 24146 (omni w1support, 2026-11-23) held anon at 46% of its 8G and reclaimed page cache at
+MemoryHigh 1.67M times, stalled at memory full ~23%, and was told the reclaims cost nothing.
 """
 import json
 import math
@@ -35,6 +42,7 @@ import casmi_admission  # noqa: E402
 INTERVAL = 0.5
 VRAM_INTERVAL = 2.0
 GIB_PER = {"K": 2**-20, "M": 2**-10, "G": 1, "T": 2**10}
+STALL_SHARE = 0.05  # of the wall stalled on memory: above it, the cap costs the job real time
 MOVE_WAIT_S = 30.0  # how long systemd-run may take to move the command into its scope (gpuscope: no limit)
 
 
@@ -44,8 +52,8 @@ def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
     mine = cgroup()
     gpuscope = os.path.basename(cmd[0]) == "gpuscope"
     scoped = gpuscope or (os.path.basename(cmd[0]) == "systemd-run" and "--scope" in cmd)
-    if not scoped or mine is None:
-        return None
+    if not scoped or mine is None or (gpuscope and os.environ.get("MLQ_ADMISSION") == "controlled"):
+        return None  # under controlled admission gpuscope execs the command here, in the attempt's own scope
     t0 = time.monotonic()
     while child.poll() is None and (gpuscope or time.monotonic() < t0 + MOVE_WAIT_S):
         path = cgroup(child.pid)
@@ -77,19 +85,46 @@ def declared(cmd: list[str]) -> dict:
     return out
 
 
-def watch_vram(path: Path, stop: threading.Event, peak: list, high: list) -> None:
+def full_us(path: Path) -> int | None:
+    """The cgroup's memory.pressure `full` total: microseconds all its processes stalled on memory together."""
+    try:
+        line = next(x for x in (path / "memory.pressure").read_text().splitlines() if x.startswith("full"))
+        return int(line.rsplit("total=", 1)[1])
+    except (OSError, StopIteration, IndexError, ValueError):
+        return None
+
+
+def high_events(path: Path) -> int | None:
+    """The cgroup's memory.events `high`: times it was throttled at MemoryHigh."""
+    try:
+        return int(dict(line.split() for line in (path / "memory.events").read_text().splitlines())["high"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def limit_gib(path: Path, name: str) -> float | None:
+    """The cgroup's memory.max or memory.high in GiB, None when unlimited or gone."""
+    try:
+        text = (path / name).read_text().strip()
+        return None if text == "max" else int(text) / 2**30
+    except (OSError, ValueError):
+        return None
+
+
+def watch_vram(path: Path, stop: threading.Event, peak: list, high: list, full: list) -> None:
     """Until `stop`: the largest sum of nvidia-smi's per-process memory over the processes in cgroup `path` into
-    `peak[0]`, and the cgroup's memory.events `high` count (times it was throttled at MemoryHigh) into `high[0]`."""
+    `peak[0]`, the cgroup's memory.events `high` count (times it was throttled at MemoryHigh) into `high[0]`, and its
+    memory-full stall since the watch began, in seconds, into `full[0]`."""
     key = "/" + str(path.relative_to("/sys/fs/cgroup"))
+    first, high0 = full_us(path), high_events(path)  # an mlq attempt's scope may have reclaimed before the command
     while True:
+        if first is not None and (now := full_us(path)) is not None:
+            full[0] = (now - first) / 1e6
         card = casmi_admission.gpu_memory()
         if card is not None:
             peak[0] = max(peak[0], card[2].get(key, 0.0))
-        try:
-            events = dict(line.split() for line in (path / "memory.events").read_text().splitlines())
-            high[0] = max(high[0], int(events["high"]))
-        except (OSError, ValueError, KeyError):
-            pass
+        if high0 is not None and (now := high_events(path)) is not None:
+            high[0] = max(high[0], now - high0)
         if stop.wait(VRAM_INTERVAL):
             return
 
@@ -101,16 +136,20 @@ own = Scope(INTERVAL)  # started before the command, in case it never leaves thi
 child = subprocess.Popen(cmd)
 for s in (signal.SIGTERM, signal.SIGINT):
     signal.signal(s, lambda n, _f: child.send_signal(n))
-scope, wait, vram, high, stop = own, None, [0.0], [0], threading.Event()
+scope, wait, vram, high, full, stop = own, None, [0.0], [0], [0.0], threading.Event()
 if (path := moved(child, cmd)) is not None:
     own.stop()
     scope = Scope(INTERVAL, path=path, whole=True)
     wait = time.time() - start
-    threading.Thread(target=watch_vram, args=(path, stop, vram, high), daemon=True).start()
+elif own.path is not None and own.alone:  # this cgroup is the job's alone (an mlq attempt's scope): watch it as one
+    path = own.path
+if path is not None:
+    threading.Thread(target=watch_vram, args=(path, stop, vram, high, full), daemon=True).start()
 code = child.wait()
 stop.set()
 scope.stop()
 report = scope.report()
+memory_high = None if path is None else limit_gib(path, "memory.high") or limit_gib(path, "memory.max")
 claim = declared(cmd)
 waited = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20  # KiB -> GiB
 with open(out, "a") as f:
@@ -118,7 +157,8 @@ with open(out, "a") as f:
                         "largest_waited_rss_gb": round(waited, 2), "scope": report,
                         "wait_s": None if wait is None else round(wait, 1),
                         "vram_peak_gib": None if path is None else round(vram[0], 2),
-                        "memory_high_events": None if path is None else high[0], "declared": claim or None,
+                        "memory_high_events": None if path is None else high[0],
+                        "memory_full_s": None if path is None else round(full[0], 1), "declared": claim or None,
                         "ended": time.strftime("%F %T")}) + "\n")
 summary = "no cgroup accounting" if report is None else (
     f"CPU {report['cpu_s']:.0f} s, anon peak {report['anon_peak_gb']:.1f} GiB, memory.peak "
@@ -138,12 +178,21 @@ if path is not None and high[0]:
     # memory.events `high` counts every reclaim at MemoryHigh, page cache included: a job reading mmapped stores
     # logs many at no cost. It is a throttle only when the job's own memory (anon) nears MemoryHigh, which gpuscope
     # sets 5% (at least 128 MiB) below the cap.
+    # The limit in force: gpuscope's scope's, or mlq's attempt scope's (controlled admission: gpuscope's --mem is
+    # then only checked against it); read at exit, so a scope gone by then falls back to gpuscope's rule.
     cap = claim.get("mem_gib")
-    near = report is not None and cap and report["anon_peak_gb"] >= 0.9 * (cap - max(0.125, 0.05 * cap))
+    high_gib = memory_high or (cap and cap - max(0.125, 0.05 * cap))
+    near = report is not None and high_gib and report["anon_peak_gb"] >= 0.9 * high_gib
+    stalled = full[0] / max(time.time() - start - (wait or 0), 1)
     summary += (f"; WARNING: throttled at MemoryHigh {high[0]} times with anon near it (the job slowed, it did not "
                 f"fail): declare --memory-max higher, or shrink its memory" if near else
-                f"; page cache reclaimed at MemoryHigh {high[0]} times (anon well below it, so no throttle: "
-                f"don't raise the cap for this)")
+                f"; WARNING: stalled on memory {stalled:.0%} of its run, rereading page cache its cap evicted (or the "
+                f"host's reclaim did: check host pressure) "
+                f"({high[0]} reclaims at MemoryHigh, anon {report['anon_peak_gb']:.1f} GiB): its working set, anon "
+                f"plus the file pages it rereads, does not fit; read less of the files (projection, a filter, one "
+                f"shared map) or declare the cap it needs" if report is not None and stalled >= STALL_SHARE else
+                f"; page cache reclaimed at MemoryHigh {high[0]} times at no cost (stalled {stalled:.0%} of its "
+                f"run): don't raise the cap for this")
 if wait is not None and wait > 10:
     summary += f"; {wait:.0f} s of the wall waiting for admission"
 print(f"[rss] {label}: exit {code}, {time.time() - start:.0f} s, {summary}; largest waited process {waited:.1f} GiB",
