@@ -148,6 +148,19 @@ def watch_vram(path: Path, stop: threading.Event, peak: list, high: list, full: 
             return
 
 
+def vram_claim(declared_gib: float | None, peak_gib: float | None) -> str:
+    """The VRAM declaration against the peak; with no cgroup watched (`peak_gib` None: the command shared this
+    wrapper's cgroup with other jobs), a warning that neither the peak nor the busy share was measured, not "0%"
+    (24414's summary read "VRAM peak 0% of it" and no busy share for a job its own cgroup was never watched for)."""
+    if not declared_gib:
+        return ""
+    if peak_gib is None:
+        return (f", {declared_gib:g} GiB VRAM; WARNING: its VRAM and GPU busy share were not measured (no cgroup of "
+                f"its own was watched): `scripts/host/gpulog busy {os.environ.get('MLQ_JOB_ID', 'JOB')}` has its busy "
+                f"share")
+    return f", {declared_gib:g} GiB VRAM (peak {peak_gib / declared_gib:.0%} of it)"
+
+
 def lease_warnings(declared_gib: float | None, peak_gib: float, busy_share: float | None) -> str:
     """The loud part of a GPU job's summary: a lease the card spent mostly idle, or a VRAM declaration over
     OVER_DECLARED times the peak. On 2026-11-23, 3.6 of 8.3 GPU lease-hours were jobs the card ran 6% of the time or
@@ -206,8 +219,7 @@ def main() -> int:
     if claim.get("mem_gib") and report is not None:
         summary += (f"; declared {claim['mem_gib']:g} GiB host (anon peak {report['anon_peak_gb'] / claim['mem_gib']:.0%} "
                     f"of it)")
-    if claim.get("vram_gib"):
-        summary += f", {claim['vram_gib']:g} GiB VRAM (peak {vram[0] / claim['vram_gib']:.0%} of it)"
+    summary += vram_claim(claim.get("vram_gib"), None if path is None else vram[0])
     gpu_job = bool(claim.get("vram_gib")) or vram[0] > 0
     if gpu_job and busy_share is not None:
         summary += f", GPU busy {busy_share:.0%} of its lease"

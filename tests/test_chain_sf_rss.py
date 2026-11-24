@@ -24,3 +24,11 @@ def test_a_lease_under_the_busy_floor_and_an_inflated_vram_declaration_warn():
 def test_a_jobs_share_sums_its_cgroup_and_the_cgroups_under_it():
     by = {"/a/mlq-1.scope": 30.0, "/a/mlq-1.scope/w": 20.0, "/a/mlq-1.scopex": 50.0, "/b": 9.0}
     assert rss.mine(by, "/a/mlq-1.scope") == 50.0
+
+
+def test_an_unwatched_job_says_its_vram_and_busy_share_were_not_measured_not_zero(monkeypatch):
+    monkeypatch.setenv("MLQ_JOB_ID", "24414")
+    assert rss.vram_claim(10.0, 4.0) == ", 10 GiB VRAM (peak 40% of it)"
+    unwatched = rss.vram_claim(10.0, None)
+    assert "0%" not in unwatched and "not measured" in unwatched and "gpulog busy 24414" in unwatched
+    assert rss.vram_claim(None, None) == ""
