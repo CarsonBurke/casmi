@@ -168,3 +168,28 @@ Verdicts:
 - About 23% of hidden queries score 0 because their truth is never listed, per genrank's board fit. Encoder gains
   can therefore only reach the listed-truth part. This is context next to the .022 ceiling and doesn't change the
   rule.
+
+### Changes to placement and declarations after the control ran (before any other arm trained)
+These change resources only. Every arm's config, steps, seeds and the read are as registered.
+- **VRAM is declared at the card's ceiling, not at the peak x 1.25.**
+  - The control (mlq 24528) peaked at 24.2 GiB as nvidia-smi counts it. That is 8.24 GiB of molecule store on the
+    device plus the step. The pricing's 15.4 GiB was wrong.
+  - Peak x 1.25 is 30 GiB. mlq reports that the card gives 24.8-25.0 GiB beside the display, so any declaration
+    above that never runs.
+  - control-seed1 and bits are therefore declared at 24.5 GiB and run alone on the card. S1-P's own runs were
+    declared the same way, at 23-23.5 GiB against a 22.4 GiB peak.
+- **The switch arm's molecule store is on the host** (`molecules_on_host: true`).
+  - On the device, the switch part's 3.6 GiB would take the step to about 27.8 GiB, past the card.
+  - On the host the collator gathers the same values in the same order, so batches are byte-for-byte the same
+    (casmi.inverse.collate).
+  - The parts (about 12.1 GiB: owner .8, formula decoys 7.5, hard/mined .1, switch 3.6) must stay in the page
+    cache. Otherwise each gather becomes random 4 KiB reads at 2-10 s a batch (the wsd record's molhost probe).
+  - The job therefore declares 18 GiB host and 20 GiB VRAM (about 16 x 1.25), and reads the parts sequentially
+    into its own cgroup's page cache before training.
+- **Yardstick leases.**
+  - The control's yardstick lease (mlq 24547) was 7.7% busy and took 401 s. It ran without `CASMI_CACHE_ROOT`, so
+    it featurised the round candidates on two CPUs. That cost about 170 s of the first seed's 232 s scoring.
+  - It peaked at 23.2 GiB of VRAM (torch reserved 22.6), against the yardstick record's 6.57 GiB.
+  - From here, one lease scores every remaining arm with the featcache. The control is rerun in that same lease.
+    Its first-lease outputs are kept beside it (`yard/control-nofc-s*`) and compared, as a check that
+    featurisation does not change the read.
