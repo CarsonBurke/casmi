@@ -231,3 +231,40 @@ curves; analog library rows add little: median 2 of 25 seeds reach the truth). 2
 exact and cheap; isomer discrimination needs the candidate graph). 3 late, small residual (judge J/JD .174 alone,
 +.009 beyond forward+inverse). 4 survives as self-mined hard negatives; distance bins auxiliary at most. 5 drop
 (one candidate's residual is its likelihood). 6 drop (reach is seed-limited, M4). 7, 8 keep.
+
+## Pass 2026-11-23 (ideate): where the board is lost, and what attacks it
+
+Record: `experiments/2026-11-23_ideate_selection-and-ionisation-falsifiers.md`.
+
+The loss model. On dev with today's served rows, the truth is listed for .96 of queries and the top 25 holds .919
+(genrank). Dev board-weighted RR is .731 against the board's .510, and H1 reproduces the drop (.370 against .811). So
+the .32 never-listed budget doesn't hold on dev. What caps the board is how hidden truths differ from dev truths:
+present truths rank worse (RR_p .56-.62 against .78-.89). Three assumptions carry that deficit:
+1. **The selection prior is learned from labelled truths, which are famous.** np-ex truths are 98% above literature
+   10; board prior-only scores .121. Popularity, membership and the structure offsets in q and the inverse all
+   encode "is a labelled truth". If the hidden NPs are obscure, all of them are mispriced at once. This is the
+   largest unmeasured fact, and one board probe decides it.
+2. **Dev windows are narrow and their rivals far** (median 205 identities against 767 on hidden-like NP; nearest
+   rival Tanimoto .66 against .73). Thinning bench to dev widths lifts .26 to .55.
+3. **Acquisition × NP chemistry is unseen in training**: every training timsTOF spectrum is e180. The token-free
+   inverse (S1-P) is addressing this.
+
+Ranked directions (expected board gain per iteration-hour):
+1. **Board probe `rows_lowlit_np`** (D1 in the record). It attacks the deficit directly, since it measures
+   whether hidden present truths are obscure. Predictions: famous world .02 [.005, .035], obscure world >= .07. Each
+   outcome triggers a different refit. Cost: one submission.
+2. **Conditional on (1) reading obscure:** an obscure-NP transfer panel, plus a ranker refit with popularity
+   monotone-capped. Then a second probe, `rows_lowlit_np & np_vendor`, against the offline vendor share.
+3. **Conditional on (1) reading famous:** price popularity x membership on np-ex at the board mix. Close the
+   vendor prior.
+
+Tested or withdrawn this pass (don't re-propose without a new reason):
+- `[dead: red team]` A vendor/depositor prior read on pub. Pub libraries are vendor plates, so the deposit marks
+  the measured library. np-ex has no genuine low-literature truths to decide it.
+- `[dead: red team]` The ionisation outcome as evidence (which polarities and adducts formed). The host subsamples
+  scans (median 3), never ships multimers, and adduct rates are protocol-specific, so the model learns "is e180".
+- `[dead: red team]` Absolute response (MS2 base peak): pos/neg correlation .17, log-ratio SD about 1 decade.
+- `[dead: 2026-11-11 fragment-kinetics E1/E2]` CE lability (truth .996 against rival .995).
+- `[tested: null]` Protocol-cell weighting of the bag's per-view f0 log likelihoods: np -.0002 [-.009, +.009],
+  board mix -.0004. Views of a bag rank candidates near-identically. It stays open only inside an end-to-end bag
+  model.

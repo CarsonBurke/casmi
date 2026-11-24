@@ -54,7 +54,8 @@ ap.add_argument("--workers", type=int)
 args = ap.parse_args()
 assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
-assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus", "generated"]
+assert t["generated"].null_count() == 0  # the slot fill reads it (casmi.aligned.serve)
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
 new = new.filter(pl.col("qid").is_in(t["qid"].unique().implode()))  # a part of the queries writes for its own
@@ -62,6 +63,7 @@ pl.concat([out, new]).head(ROWS(out.height + new.height)).write_parquet(args.out
 new.write_parquet(args.work / "written.parquet")
 (args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
                                                    "written": {"decoded_queries": new.height}, "workers": args.workers,
+                                                   "generated": t.sort("qid", "ik14")["generated"].to_list(),
                                                    "device": os.environ.get("CUDA_VISIBLE_DEVICES")}))
 """
 
@@ -114,6 +116,43 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
     assert pl.read_parquet(root / "keep/answers.parquet").height == 7
     assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
+
+
+@pytest.mark.parametrize("level", ["prior", "stage2"])
+def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_as_they_are(trees, level):
+    """A ranking of the prior's level (stage 1 lost) has no `generated` column: the stage gets it False, exact for
+    database candidates, and runs; a later level's column reaches the stage unchanged."""
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    generated = [False, True, False, True, False]  # by (qid, ik14): A B C E F
+    if level == "stage2":
+        cands.with_columns(generated=pl.Series(generated)).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    assert "FALLBACK" not in done.stdout + done.stderr  # the writer's answers, not the ranking's
+    report = json.loads((root / "keep/report.json").read_text())
+    assert report["generated"] == ([False] * 5 if level == "prior" else generated)
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+
+
+# A prior-level ranking as the overlay's prior mode hands it to w1.py: its columns exactly (24246's log).
+PRIOR_COLUMNS = ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]
+
+
+def test_every_column_the_writer_stage_reads_is_in_what_it_gets_from_a_prior_level_ranking(trees):
+    """The stage reads the ranking's `RANKING` columns and, for a slot fill, its `FLAGS`
+    (`casmi.aligned.serve.main`: `read_parquet(columns=[*RANKING, *FLAGS])`; nothing else of the ranking). From a
+    prior-level ranking it gets every one, the flags with no nulls."""
+    from casmi.aligned.serve import FLAGS, RANKING
+
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    cands.select(PRIOR_COLUMNS).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    given = pl.read_parquet(root / "keep/ranked.parquet")
+    assert {*RANKING, *FLAGS} <= set(given.columns), sorted({*RANKING, *FLAGS} - set(given.columns))
+    assert all(given.schema[f] == pl.Boolean and given[f].null_count() == 0 for f in FLAGS)
 
 
 @pytest.mark.slow(reason="runs the seam three times as subprocesses (one whole, two parts), about 4 CPU-s")
@@ -201,6 +240,25 @@ def test_a_row_mask_and_its_complement_partition_every_list_position():
     assert having == [["w", "[Ne]"], ["[He]", "e"], []] and lacking == [["[He]", "b"], ["x", "[Ne]"], []]
     for a, b, full in zip(having, lacking, chosen["smiles"].to_list()):
         assert [x if x not in w1.PLACEHOLDERS else y for x, y in zip(a, b)] == full
+
+
+def test_the_lowlit_np_mask_keeps_only_obscure_pubchem_natural_products():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Per position: A obscure PubChem COCONUT member (10 records, at the bound); B the same in LOTUS with no count (the
+    # frozen ranking fills it 0); C a cited one (11); D obscure but in neither NP catalogue; E an NP member that is not
+    # in PubChem (a library-only row); "w" a written structure, no ranking row.
+    chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["a", "b", "c"], ["d", "e", "w"]]})
+    table = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1], "ik14": ["A", "B", "C", "D", "E", "W"],
+                          "smiles": ["a", "b", "c", "d", "e", "w"]})
+    cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": ["A", "B", "C", "D", "E"],
+                          "in_pubchem": [True, True, True, True, False], "pc_literature": [10.0, None, 11.0, 0.0, 0.0],
+                          "in_coconut": [True, False, True, False, True], "in_lotus": [False, True, False, False, False]})
+    having = w1.probed(chosen, table, cands, "rows_lowlit_np")["smiles"].to_list()
+    lacking = w1.probed(chosen, table, cands, "rows_not_lowlit_np")["smiles"].to_list()
+    assert having == [["a", "b", "[Ar]"], ["[He]", "[Ne]", "[Ar]"]]
+    assert lacking == [["[He]", "[Ne]", "c"], ["d", "e", "w"]]
 
 
 def test_placeholders_are_valid_structures_with_distinct_competition_keys():

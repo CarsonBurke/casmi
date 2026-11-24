@@ -355,6 +355,9 @@ def pytest_runtest_setup(item) -> None:
 
         if not torch.cuda.is_available():
             pytest.skip("a GPU test: this mlq job has no CUDA device")
+        # Cached for the process, and False if first asked while a CPU test stubbed `torch.cuda.is_available`
+        # (test_cuda_graph's host_dynamo, ...): every later GPU test's Inductor compile would then fail TritonMissing.
+        torch.utils._triton.has_triton.cache_clear()
     torch = sys.modules.get("torch")
     if torch is not None:
         torch.use_deterministic_algorithms(not gpu)

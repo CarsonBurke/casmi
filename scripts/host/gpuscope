@@ -106,6 +106,10 @@ def memory_high(memory_max: str) -> str:
 
 
 USAGE = "gpuscope --mem SIZE --vram GIB [--time-limit T] -- COMMAND..."
+# Each declaration may come from the environment instead (a flag wins). snap_submit passes them so: a job's argv is
+# mlq's history key (`resources::command_keys`), and declarations in it make a rerun under another cap, VRAM or time
+# limit a command mlq never measured, charged its declaration rather than its peak.
+DECLARE_ENV = {"--mem": "CASMI_GPUSCOPE_MEM", "--vram": "CASMI_GPUSCOPE_VRAM", "--time-limit": "CASMI_GPUSCOPE_TIME_LIMIT"}
 SCOPE_PREFIX = "casmi-gpu-"  # tests/conftest.py's: a process in such a scope was admitted to the card
 
 
@@ -228,12 +232,18 @@ def main() -> None:
     # The docstring is the description, not the usage: argparse %-formats a usage, and the docstring holds a "%".
     parser = argparse.ArgumentParser(prog="gpuscope", usage=USAGE, description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mem", required=True, type=lambda s: (mib(s), s)[1],
-                        help="peak host memory plus margin, e.g. 6G: the admission declaration and the MemoryMax")
-    parser.add_argument("--vram", required=True, type=vram_gib, help="peak VRAM in GiB as nvidia-smi counts it")
-    parser.add_argument("--time-limit", type=seconds, default=None,
-                        help="the job's own mlq limit (15m); the attempt's limit is raised by the wait")
+    env = {flag: os.environ.get(var) or None for flag, var in DECLARE_ENV.items()}
+    parser.add_argument("--mem", required=env["--mem"] is None, default=env["--mem"], type=lambda s: (mib(s), s)[1],
+                        help="peak host memory plus margin, e.g. 6G: the admission declaration and the MemoryMax "
+                             f"(or {DECLARE_ENV['--mem']})")
+    parser.add_argument("--vram", required=env["--vram"] is None, default=env["--vram"], type=vram_gib,
+                        help=f"peak VRAM in GiB as nvidia-smi counts it (or {DECLARE_ENV['--vram']})")
+    parser.add_argument("--time-limit", type=seconds, default=env["--time-limit"],
+                        help="the job's own mlq limit (15m); the attempt's limit is raised by the wait "
+                             f"(or {DECLARE_ENV['--time-limit']})")
     args = parser.parse_args(sys.argv[1:split])
+    for var in DECLARE_ENV.values():  # this job's, not its command's: a gpuscope the command runs declares its own
+        os.environ.pop(var, None)
     cmd = sys.argv[split + 1:]
     if not cmd:
         raise SystemExit("gpuscope: no command after --")

@@ -680,3 +680,138 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - The kernel is now eebd68f9 (snapshot `casmi_w1_writer-eebd68f9.py`). After maint's report, the isomers copy
     replaces a directory of overlay links with rmtree, where unlink raised IsADirectoryError.
   - Predictions as above, plus maint's mirror time on this cut: 49–58 s logged.
+
+### 2026-11-24 · v7-fix and fsi-fix pushed
+
+- **v7fix-base2 (24222) passed.** Rank parity `bit_equal`, and its receipt d2b9ba17 is of the bundle as uploaded
+  (p = .97 held). Anon peak 8.3 GiB.
+  - Pushed as `casmi-arm-v7fix` v1, its stress receipts waived on the lead's gates (24166, 24167).
+  - Its submission is armed for when the commit run completes, keeping a slot free.
+  - Prediction as registered: public .515 [.500, .532]; 3.5–4.2 T4-h.
+- **fsi-fix risky (24202) passed.** 24/24 with no fallback (p = .95), top 1 24/24 against fsi-risky (p = .8), 6/24
+  identical (inside the A/A). 849 s (predicted 1,112 ± 200: faster). Anon peak 8.5 GiB.
+- With base, ood-cases and risky passed, fsi-fix is pushed as `casmi-arm-fsi-fix` v1 (kernel 1f72f14c, receipt
+  e6c246c3, stress waived on the trio). Its submission waits for big150 (24246) and a free slot.
+  - Prediction: no stage fallback on the hidden set, p = .85. 2.6–3.4 T4-h against v7's 3.9. That is v7's 14,080 s less the GPU forest (about 1,650 s), the site torch (190 s) and the isomers copy's guided seeds (about 1,300 s), about 10,900 s.
+  - Public score within .01 of v7-fix's, p = .8: the same models, so only run-to-run noise separates them.
+
+### 2026-11-24 · big150 writer-only failed in its harness; rerun with the prior's flag filled · registered before the rerun
+
+- **24246 failed at 59 s, before any writer read.** In prior mode the overlay's ranking has no `generated` column.
+  w1.py passes on only the flags present, and the slot fill (`casmi.aligned.serve`, line 407) reads `generated`, so
+  it raised `ColumnNotFoundError`. That is a harness failure, not a size result: the writer never ran.
+  - The same holds in a real run that reaches only the prior (stage 1 lost). There the writer fails as well and
+    the run answers from the prior's ranking, which is what v7's design does. It does no harm, but the writer is
+    lost on that path. I have not changed the release for it: a fix would change hidden-run behaviour untested.
+- **Rerun:** the same job, with the writer `casmi-writer-c2-slotfill-safe-nr-fix-priorflags`. It is test-only,
+  under `data/tmp/kaggle_stress/derived`, never uploaded. Its w1.py adds `generated = False` when the ranking lacks
+  it, which is exact for the prior (every candidate is a database one); its serving code is the release's.
+  - Predictions as registered for big150.
+  - Declarations as queued (14G, 13G VRAM): the lead's lease rule applies from the next runs.
+  - Its measured peaks set the next declaration: VRAM at the peak × 1.25.
+
+### 2026-11-24 · the writer on a prior-only ranking (lead: in B+C+X4's writer) · registered before its runs
+
+- **Fix (8ad86f18, kaggle/writer/w1.py):** when the ranking has no `generated` column, the writer stage gets it as
+  False, which is exact for the prior's database candidates. A later level's ranking carries the column and is
+  passed as it is.
+  - Before this fix, a run that lost stage 1 also lost the writer, on exactly the path where the writer matters
+    most.
+  - Test: the writer runs on a prior-only ranking (flags False, no FALLBACK) and on a stage-2 one (its flags
+    unchanged). The prior case fails without the fix.
+- **In the bundle:** `casmi-writer-c2-slotfill-safe-nr-fix` is re-derived from `-safe-nr` with both fixes (spectra.py
+  above, and w1.py with the same lines). The bundle's w1.py predates the repository's per-GPU shards, so the patch
+  is applied to its own copy. Nothing was uploaded before the re-derivation; bcx-base (24311) was held during it.
+  - The normal path's ranking has the column, so B+C+X4's base parity gate covers it (bit_equal, as registered).
+- **Stress case `fault:stage1` (stress_e2e.sh):**
+  - A raising stage other than the prior or the writer must leave the writer answering. The run fails if the writer
+    falls back too or no writer stage report is logged.
+  - It runs on the e2e cut, as a scoring rerun with the marker, on B+C+X4's bundle (kernel eebd68f9).
+  - Predictions:
+    - exit 0, `fell_back` = [stage1], the writer stage reports, p = .85. The residual risk is another column the
+      prior's ranking lacks.
+    - Wall 250–450 s, since stage 1's inverse is gone.
+    - Anon peak 4–7 GiB; VRAM peak under 6 GiB (writer and F0 only).
+  - Declared under the lease rule: VRAM 8G (the writer and F0 peaked at about 2.1 GiB each; no prior-only peak is
+    measured yet); host 10G.
+- **Every column the writer reads, against a prior-level ranking (lead).**
+  - The writer stage reads the ranking once, in `casmi.aligned.serve.main`:
+    `read_parquet(args.ranked, columns=[*RANKING, *FLAGS])`. Every later table is derived from that one.
+    - `RANKING` = qid, ik14, smiles, formula, score.
+    - `FLAGS` = in_pubchem, in_coconut, in_lotus, generated (read with a slot fill).
+    - The bundle's serve.py and the repository's have the same constants and the same read.
+  - w1.py hands the stage only `KEYS`, smiles, formula, score and the `FLAGS` present.
+  - The overlay's prior mode gives qid, ik14, smiles, formula, score, in_pubchem, in_coconut and in_lotus (24246's
+    log). So `generated` was the only column missing, and no other read can fail on the prior's level.
+  - The probes' `in_library` filters read the release's own ranking, not the stage's. They run only under a probe
+    dataset.
+  - Test: a ranking with exactly the prior's eight columns gives the stage every `RANKING` and `FLAGS` column, with
+    the flags Boolean and free of nulls. The column sets come from `casmi.aligned.serve` itself, not a copy.
+
+### 2026-11-24 · B+C+X4 run 1 (bcx-base, 24311): passes; run 2 registered
+
+- **The kernel's run passed:** 437 s with no fallback, reaching prior, stage1, guided and stage2. Anon peak 7.6 GiB;
+  VRAM peak 12.5 GiB under the 15 GiB cap. The card was busy 9% of its lease.
+  - The job still exited 1. `bundle_receipt write` refused the catalogue mount, which has no casmi-release.json.
+  - A sealed catalogue's own manifest pins every shard file, and the overlay pins its digest. bundle_receipt now
+    takes that manifest as the catalogue's identity, locally and as downloaded from Kaggle (tested).
+  - The receipt (7a4dfe13) and rank parity were then run on the run's own scratch; the kernel was not rerun.
+- **Against the predictions:**
+  - Rank parity `bit_equal` (p = .9): held, 0 rows differ, and the writer's ranking order matches.
+  - Mirror LOADED before stage 1 (p = .9): held. 2.7 GB of 16 spans in 3 s locally (911 MB/s). maint's 49–58 s is
+    for Kaggle's mount, so it is read on Kaggle, not here.
+  - No mount stray (p = .9): held. Lane: setup 16 s, mirror 3 s, isomers copy 37 s, qualification 8 s.
+  - "Inverse graphs under 40 s" (p = .6): missed, and mislabelled. The 95.6 s I registered was omni's
+    `read_seconds.graphs`, not the inverse's. Here it is 78.3 s (fsifix-base 93.6). The catalogue's records cover
+    the inverse featurisation, which shows in the wall.
+  - Top 1 is 16/16 against fsifix-base, 9/16 identical (inside the A/A). Wall 437 s against fsifix-base's 537
+    (−19%), below the predicted 480–800 s.
+  - The local qualification failed as it always does locally (no SM75). The submission stands.
+- **Harvest:** 794 MB in 3 s (inductor 467 MB, triton 327 MB), staged as test-only
+  `derived/kaggle/casmi-compile-cache-bcx-local`.
+- **Run 2 (bcx-warm):** the same path (bcx-base, so the frozen trees' cache keys match), cold, with the harvest
+  attached. Run 1's submission is kept at `bcx-base.run1.submission.csv`.
+  - Predictions as registered for X4: LOADED p = .95; compile seconds on the inverse, writer and omni first calls
+    down 60–85%; parity within the A/A, p = .9.
+  - Wall 437 → 250–350 s.
+  - Declared under the lease rule: VRAM 16G (12.5 × 1.25), host 12G.
+
+### 2026-11-24 · big150, the stage-1 fault and B+C+X4 run 2, against their predictions
+
+- **big150 writer-only (24363, the priorflags rerun): passes.** 150/150 answered in prior mode, no fallback, and no
+  recompile-limit warning (p = .9: held).
+  - Writer stage about 410 s against the predicted 900–1,600 s; job wall 469 s against 1,300–2,100 s; anon peak
+    6.8 GiB against 9–12 GiB; VRAM peak 7.3 GiB. All three were overpredicted.
+  - The miss is in my scaling. I scaled per query from 24167's ranker-mode ranking. Prior mode gives 148 rows per
+    query (22,170 rows), and most of the stage's wall is fixed: 22 queries took 309 s, 150 take about 410 s.
+  - Linear in queries, 1,200 prior-mode queries come to about 1,250 s for the writer stage. A ranker-mode ranking
+    (500 rows per query) is not covered by this point.
+- **fault:stage1 (24374): the kernel run passed, and my check failed it.** Exit 0 in 120 s; `fell_back` [stage1],
+  reached [prior], marked (share .8); anon peak 1.1 GiB, VRAM 0.
+  - "The writer stage reports" (p = .85) was wrong in its mechanism, not in its residual risk. A stage-1 raise ends
+    w1.py (CalledProcessError), and the kernel answers from the prior's checkpoint with no writer pass. The writer
+    runs on a prior-level ranking only in prior mode. The `generated` fill (8ad86f18) matters there, and the tests
+    cover it.
+  - So stress_e2e.sh now checks for the writer only on the faults that w1 catches (guided, stage2). It no longer
+    checks after a stage-1 raise.
+  - A writer pass on the prior's checkpoint after a stage-1 loss would need a kernel change: a second w1 call in
+    prior mode. That is untested on hidden data and has not been made.
+- **B+C+X4 run 2 (bcx-warm, 24398).**
+  - Held:
+    - LOADED: 794 MB in 4 s.
+    - bit_equal against run 1; 13/16 top 1 identical.
+    - F0 first calls 3.5 s and 2.9 s against 31.8 s and 30.2 s (−89%, past the predicted 60–85%).
+  - Missed: the wall was 759 s against a predicted 250–350 s.
+  - Most of the miss is host I/O and reclaim, not the caches.
+    - Every stage the caches cannot touch was 3–4x slower than in run 1:
+      - localize: 13 s at 693 MB/s, against 3 s at 2,952 MB/s;
+      - test-set conversion: 8 s against 2 s;
+      - catalogue mirror: 252 MB/s against 911 MB/s;
+      - isomers copy: 55 s against 37 s;
+      - lane setup: 38 s against 16 s.
+    - The job was reclaimed at MemoryHigh 1,535,581 times, against 18,836 in run 1.
+    - The same window's stage-1 fault run took 108 s for lane setup.
+  - The stage-1 span (pool at 13 s, inverse scores at 499 s, against 10 s and 61 s) is where the wall went. Its
+    progress bars total about 40 s of featurising and scoring. The other roughly 400 s print no line, so the stall
+    is not located.
+  - So X4's wall gain is not measured here. It needs a run 2 on a quiet host, with the stage-1 span timed.

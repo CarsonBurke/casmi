@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -19,7 +20,7 @@ from scripts.bench.incumbent_drive import lease_receipt
 ROOT = Path(__file__).resolve().parents[2]
 REFIT_PRIORITY = 2
 LIVE = {"queued", "held", "running"}
-GPUSCOPE = ROOT.parents[1] / "scripts/host/gpuscope"
+GPUSCOPE = ROOT / "scripts/host/gpuscope"
 # Inverse reads on the clean W1 stack (2026-11-21, 52 parts): anon peak 2.23 GB, reserved VRAM 9.44 GiB.
 INVERSE_READ = {"memory_max": "2800M", "vram": 10}
 # Forward peaks, readout and stage-2 shortlist scoring have no GPU measurement yet: the old 4 GiB scope cap and a VRAM
@@ -48,16 +49,17 @@ def in_job_scope() -> bool:
 
 
 def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
-           source: Path = ROOT / "src", polars_threads: int = 2) -> list[str]:
+           source: Path = ROOT / "src", polars_threads: int = 2, job_scope: bool | None = None) -> list[str]:
     """A bounded command for one stage. A GPU stage declares its measured host memory and VRAM to gpuscope, which
     admits it beside other mlq jobs and runs it in its own capped scope. A CPU stage gets an idle-weight scope of its
-    own, or, inside a cpujob, runs in the job's scope."""
+    own, or, inside a cpujob, runs in the job's scope. `job_scope` says the command will run in a job's scope (a
+    cpujob this process submits) whatever this process's own."""
     target = 10 if gpu else 19
     if gpu:
         if memory_max is None or vram is None:
             raise ValueError(f"GPU stage {module} must declare its measured host memory and VRAM")
         scope = [str(GPUSCOPE), "--mem", memory_max, "--vram", str(vram), "--"]
-    elif in_job_scope():
+    elif job_scope or job_scope is None and in_job_scope():
         scope = []  # the job's own scope caps and measures the stage; its declaration covers the largest stage
     else:
         scope = ["systemd-run", "--user", "--scope", "--slice=agents.slice", "--property=CPUWeight=idle",
@@ -69,9 +71,33 @@ def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None,
             sys.executable, "-m", module, *map(str, args)]
 
 
+def _terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def exit_on_sigterm() -> None:
+    """mlq cancels a job with SIGTERM, whose default action skips every `finally` and context exit. As SystemExit it
+    unwinds them, so a cancelled stage removes its scratch and temporary directories."""
+    signal.signal(signal.SIGTERM, _terminate)
+
+
 def stage(command: list[str], out: Path) -> None:
-    if not (out / "manifest.json").is_file():
-        subprocess.run(command, cwd=ROOT, check=True)
+    """Run a CPU stage unless its output is signed. If the driver is stopped, the child gets SIGTERM (its own
+    cleanup runs), not subprocess.run's SIGKILL."""
+    if (out / "manifest.json").is_file():
+        return
+    with subprocess.Popen(command, cwd=ROOT) as child:
+        try:
+            code = child.wait()
+        except BaseException:
+            child.terminate()
+            try:
+                child.wait(120)
+            except subprocess.TimeoutExpired:
+                child.kill()
+            raise
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
 def submission(key: str, name: str, limit_s: int, command: list, *, memory: str, vram: int, cpus: int,
@@ -84,13 +110,32 @@ def submission(key: str, name: str, limit_s: int, command: list, *, memory: str,
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *map(str, command)]
 
 
+# How long `job_state` waits out an unreachable mlqd (a restart takes seconds) before it gives up.
+REACH_TRIES, REACH_EVERY_S = 60, 10
+
+
+def job_state(job: int) -> str | None:
+    """The job's mlq state, or None if mlq does not know it (never submitted, or pruned: in neither case running).
+    An unreachable daemon is waited out for REACH_TRIES checks, then an error: never taken for either answer."""
+    for _ in range(REACH_TRIES):
+        shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
+        if shown.returncode == 0:
+            return json.loads(shown.stdout)["state"]
+        if "not_found" in shown.stderr:
+            return None
+        time.sleep(REACH_EVERY_S)
+    raise RuntimeError(f"mlqd stayed unreachable for {REACH_TRIES * REACH_EVERY_S} s while showing job {job}")
+
+
 def follow(job: int) -> subprocess.CompletedProcess:
     """`mlq follow` until the job is terminal. A daemon restart ends a subscription with an error while the job lives
-    on, so an exit is believed only once `mlq show` reports a terminal state."""
+    on, so an exit is believed only once `mlq show` reports a terminal state. A job mlq does not know is an error."""
     while True:
         finished = subprocess.run(["mlq", "follow", str(job)], check=False)
-        shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
-        if shown.returncode == 0 and json.loads(shown.stdout)["state"] not in LIVE:
+        state = job_state(job)
+        if state is None:
+            raise RuntimeError(f"mlq does not know job {job} (pruned, or a stale receipt): it cannot be followed")
+        if state not in LIVE:
             return finished
         time.sleep(10)
 

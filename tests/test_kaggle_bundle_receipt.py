@@ -51,7 +51,8 @@ def scratch(tmp_path: Path, rows: list[str], datasets: dict[str, Path], test: st
 
 
 def fake_kaggle(tmp_path: Path, monkeypatch, uploads: dict[str, str]) -> None:
-    """A `kaggle` on PATH whose `datasets download SLUG -f casmi-release.json -p OUT` writes `uploads[SLUG]`."""
+    """A `kaggle` on PATH whose `datasets download SLUG -f casmi-release.json -p OUT` writes `uploads[SLUG]`, and
+    whose `-f NAME` for another file writes `uploads["SLUG|NAME"]`."""
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     (tmp_path / "uploads.json").write_text(json.dumps(uploads))
@@ -61,10 +62,11 @@ import json, sys
 from pathlib import Path
 a = sys.argv[1:]
 uploads = json.loads(Path({str(tmp_path / "uploads.json")!r}).read_text())
-slug, out = a[2], Path(a[a.index("-p") + 1])
-if slug not in uploads:
+slug, name, out = a[2], a[a.index("-f") + 1], Path(a[a.index("-p") + 1])
+key = slug if name == "casmi-release.json" else slug + "|" + name
+if key not in uploads:
     sys.exit("404")
-(out / "casmi-release.json").write_text(uploads[slug])
+(out / name).write_text(uploads[key])
 """)
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     if not os.environ["PATH"].startswith(f"{bin_}{os.pathsep}"):
@@ -112,7 +114,7 @@ def test_a_run_that_leaves_an_answer_out_writes_no_receipt(receipt, tmp_path):
 def test_a_mount_without_a_release_manifest_has_no_identity(receipt, tmp_path):
     bare = tmp_path / "ds/bare"
     bare.mkdir(parents=True)
-    with pytest.raises(SystemExit, match="has no casmi-release.json or dataset-metadata.json"):
+    with pytest.raises(SystemExit, match="has no casmi-release.json \\(or casmi-inverse-catalogue.json\\) or dataset-metadata.json"):
         receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], {"bare": bare}))
 
 
@@ -146,3 +148,25 @@ def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_p
     monkeypatch.setenv("STRESS_SET", "big")
     receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds, test="big"))
     assert receipt.check(meta, kernel) == base.stem
+
+
+def test_a_sealed_inverse_catalogue_is_known_by_its_own_manifest(receipt, tmp_path, monkeypatch):
+    """A catalogue has no casmi-release.json; its manifest, which pins every shard file, is its identity locally
+    and as uploaded."""
+    cat = tmp_path / "ds/inverse-catalogue-v1"
+    cat.mkdir(parents=True)
+    (cat / "casmi-inverse-catalogue.json").write_text("manifest d52f")
+    (cat / "dataset-metadata.json").write_text(json.dumps({"id": "marvintmb/casmi-inverse-catalogue-v1"}))
+    ds = {"assets": dataset(tmp_path / "ds", "assets", "assets v1"), "inverse-catalogue-v1": cat}
+    written = receipt.write(scratch(tmp_path, ["m1,CCO", "m2,CC"], ds))
+    (tmp_path / "push").mkdir()
+    meta = tmp_path / "push/kernel-metadata.json"
+    meta.write_text(json.dumps({"dataset_sources": ["marvintmb/casmi-assets", "marvintmb/casmi-inverse-catalogue-v1"]}))
+    kernel = tmp_path / "push/casmi_w1_writer.py"
+    kernel.write_text("kernel v1\n")
+    slug = "marvintmb/casmi-inverse-catalogue-v1"
+    fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1", f"{slug}|casmi-inverse-catalogue.json": "manifest d52f"})
+    assert receipt.check(meta, kernel) == written.stem
+    fake_kaggle(tmp_path, monkeypatch, {"marvintmb/casmi-assets": "assets v1", f"{slug}|casmi-inverse-catalogue.json": "manifest old"})
+    with pytest.raises(SystemExit, match="differs in marvintmb/casmi-inverse-catalogue-v1"):
+        receipt.check(meta, kernel)

@@ -218,3 +218,16 @@ def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):
     monkeypatch.delenv("MLQ_JOB_ID", raising=False)
     monkeypatch.delenv(cc.APPROVAL, raising=False)
     assert cc.pool_size(4, most=cc.SERVE_WORKERS) == 4
+
+
+def test_the_audit_hook_stays_quiet_through_interpreter_shutdown():
+    """The hook outlives its module: a path event raised while modules are torn down (here a finaliser that lists a
+    directory as this module's globals are cleared) once raised from the hook ("argument of type 'NoneType' is not
+    iterable", 14 times a suite), so the hook stands down once the interpreter is finalizing."""
+    import subprocess
+    import sys
+
+    code = ("import os\nimport casmi.compile_cache as m\nclass D:\n    def __del__(self, _ls=os.listdir):\n"
+            "        _ls('/')\nm._zz_keep = D()\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stderr == ""

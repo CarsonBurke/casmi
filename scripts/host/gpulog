@@ -3,6 +3,7 @@
 
     scripts/host/gpulog record            # the casmi-gpulog user service runs this
     scripts/host/gpulog report [--hours 6]
+    scripts/host/gpulog busy JOB...        # one job's busy share of its run, from the host's samples
 
 Why: per-job efficiency (GPU-s against each job's analytic minimum) never counted the card's spare capacity. On
 2026-11-21 the RTX 5090 sat at 60 W while one exclusive benchmark compiled with caches disabled and eleven jobs
@@ -23,7 +24,16 @@ memory.pressure `full` avg10 is at least STALL_PCT, with that pressure, its anon
 and whether it sits at its cap (memory.current at AT_CAP of memory.max). mlqd's "jobs memory full" gate reads these
 scopes' PSI: a scope at its own limit is left out, but its presence makes every other stalling scope count. Without
 them the gate's 36% of idle-while-queued time on 2026-11-23 (15:02-17:36) could not be put on any job. The report
-puts the idle time each gate held on the job stalling most in that sample. Stdlib only.
+puts the idle time each gate held on the job stalling most in that sample. And `charges` (job: [what mlqd charged it,
+its resident], GiB) with `vram_free_gib` (the card's free VRAM as mlqd read it), so that scripts/host/admission_replay.py
+need not model either. And `running_gpu` (running jobs that declare VRAM) with `sm` (job: its processes' mean SM %
+over the window, nvidia-smi pmon every 2 s): the report's per-line lease table (lease-hours, busy share, idle
+lease-hours), which puts the card's idle on the jobs holding it.
+
+busy: each job's busy share from those samples alone, so it is the same measurement whatever code the job ran. A
+job's own rss.py summary prints its busy share too, but only if its snapshot's rss.py has it (a468266b) and watches
+mlq's attempt scope (3a057e0a): 24414 (inverse2 devbatch, 2026-11-23) ran a snapshot of a branch without either, and
+printed no busy share and "VRAM peak 0%". gpulog runs from the main tree, so quote this. Stdlib only.
 """
 import argparse
 import json
@@ -35,6 +45,9 @@ import threading
 import time
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path
+import casmi_admission as admission  # noqa: E402
 
 LOG = Path.home() / ".local/state/casmi/gpu.jsonl"
 GAP_S = 60.0  # a window this much longer than the 10 s period is a suspend or a stalled stream, not a sample
@@ -77,18 +90,58 @@ def stalls(root: Path = USER_CGROUP) -> dict[str, list]:
     return out
 
 
+def job_of(cgroup: str) -> str | None:
+    """The mlq job a cgroup path belongs to: its mlq attempt scope's, or gpuscope's casmi-gpu scope's."""
+    for part in reversed(cgroup.split("/")):
+        if m := SCOPE.match(part):
+            return m[1]
+    return None
+
+
+def sm_by_job(by_cgroup: dict[str, float]) -> dict[str, float]:
+    """`admission.gpu_sm`'s SM % by cgroup, summed by mlq job (at most 100)."""
+    out: dict[str, float] = {}
+    for cg, sm in by_cgroup.items():
+        if (job := job_of(cg)) is not None:
+            out[job] = min(100.0, out.get(job, 0.0) + sm)
+    return out
+
+
+def follow_sm(acc: dict, lock: threading.Lock) -> None:
+    """Every 2 s, add each job's SM % to acc["sum"] and count the reading in acc["n"]."""
+    while True:
+        if (by := admission.gpu_sm()) is not None:
+            with lock:
+                acc["n"] += 1
+                for job, sm in sm_by_job(by).items():
+                    acc["sum"][job] = acc["sum"].get(job, 0.0) + sm
+        time.sleep(2)
+
+
+def line_of(name: str) -> str:
+    """The casmi line (or project) a job name belongs to: its first word past casmi-/cpujob-."""
+    return re.split(r"[-_]", re.sub(r"^(casmi|cpujob)-", "", name), maxsplit=1)[0] or name
+
+
 def snapshot_fields(snap: dict) -> dict:
     """The fields a sample keeps from one `mlq subscribe` snapshot."""
     jobs = snap["jobs"]
     queued = [j for j in jobs if j["state"] == "queued"]
     ctl = snap.get("controller") or {}
     return {"running": sorted(j["id"] for j in jobs if j["state"] == "running"),
+            "running_gpu": sorted(j["id"] for j in jobs if j["state"] == "running"
+                                  and ((j.get("resources") or {}).get("declared") or {}).get("vramBytes")),
             "queued": sorted(j["id"] for j in queued),
             "queued_gpu": sorted(j["id"] for j in queued
                                  if ((j.get("resources") or {}).get("declared") or {}).get("vramBytes")),
             "names": {j["id"]: j["name"] for j in jobs if j["state"] == "running"},
             "gate": ctl.get("gate"), "headroom_gib": None if ctl.get("memoryHeadroom") is None
-            else round(ctl["memoryHeadroom"] / 2**30, 2)}
+            else round(ctl["memoryHeadroom"] / 2**30, 2),
+            # what mlqd charged each running job and the card's free VRAM as it read it: an admission replay
+            # (scripts/host/admission_replay.py) otherwise has to model both
+            "charges": {str(c["job"]): [round(c["charge"] / 2**30, 2), round(c["resident"] / 2**30, 2)]
+                        for c in ctl.get("memoryCharges") or [] if "job" in c},
+            "vram_free_gib": None if ctl.get("vramFree") is None else round(ctl["vramFree"] / 2**30, 2)}
 
 
 def gate_kind(gate: str | None) -> str:
@@ -117,8 +170,11 @@ def follow_queue(latest: dict) -> None:
 
 def record() -> int:
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    latest = {"running": [], "queued": [], "queued_gpu": [], "names": {}, "gate": None, "headroom_gib": None}
+    latest = {"running": [], "running_gpu": [], "queued": [], "queued_gpu": [], "names": {}, "gate": None,
+              "headroom_gib": None, "charges": {}, "vram_free_gib": None}
     threading.Thread(target=follow_queue, args=(latest,), daemon=True).start()
+    acc, lock = {"sum": {}, "n": 0}, threading.Lock()
+    threading.Thread(target=follow_sm, args=(acc, lock), daemon=True).start()
     smi = subprocess.Popen(["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits", "-lms", "2000"],
                            stdout=subprocess.PIPE, text=True)
     window, t0 = [], time.time()
@@ -133,11 +189,16 @@ def record() -> int:
                 continue
             n = len(window)
             power, util, mem, sm = (sum(col) / n for col in zip(*window))
+            with lock:
+                busy = {job: round(v / acc["n"], 1) for job, v in acc["sum"].items()} if acc["n"] else None
+                acc["sum"], acc["n"] = {}, 0
             out.write(json.dumps({"t": round(now), "dt": round(now - t0, 1), "w": round(power, 1),
                                   "util": round(util, 1), "mem_gib": round(mem / 1024, 2), "sm_mhz": round(sm),
-                                  "running": latest["running"], "queued": len(latest["queued"]),
+                                  "running": latest["running"], "running_gpu": latest["running_gpu"],
+                                  "sm": busy, "queued": len(latest["queued"]),
                                   "queued_gpu": latest["queued_gpu"], "gate": latest["gate"],
-                                  "headroom_gib": latest["headroom_gib"], "stalls": stalls(),
+                                  "headroom_gib": latest["headroom_gib"], "charges": latest["charges"],
+                                  "vram_free_gib": latest["vram_free_gib"], "stalls": stalls(),
                                   "names": {str(k): v for k, v in latest["names"].items()}}) + "\n")
             window, t0 = [], now
     return smi.wait()
@@ -171,6 +232,49 @@ def summarise(rows: list[dict]) -> dict:
     return out
 
 
+def lease_table(rows: list[dict]) -> dict[str, list]:
+    """{line: [jobs, lease-hours, busy-hours]} over samples that carry per-job SM % (`sm`, since 2026-11-23 19:00):
+    a lease is a running job that declares VRAM, busy its SM % of the sample."""
+    out: dict[str, list] = defaultdict(lambda: [set(), 0.0, 0.0])
+    for r in rows:
+        if r["dt"] > GAP_S or r.get("sm") is None:
+            continue
+        for job in r.get("running_gpu", []):
+            line = out[line_of(r["names"].get(str(job), str(job)))]
+            line[0].add(job)
+            line[1] += r["dt"] / 3600
+            line[2] += r["dt"] / 3600 * min(100.0, r["sm"].get(str(job), 0.0)) / 100
+    return {k: [len(v[0]), v[1], v[2]] for k, v in out.items()}
+
+
+def job_busy(rows: list[dict], job: str) -> tuple[float, float, str]:
+    """(seconds sampled while `job` ran, of them the seconds its kernels ran, its name) over samples with per-job
+    SM % (`sm`); gaps (GAP_S) are left out."""
+    lease = busy = 0.0
+    name = ""
+    for r in rows:
+        if r["dt"] > GAP_S or r.get("sm") is None or int(job) not in r.get("running", []):
+            continue
+        lease += r["dt"]
+        busy += r["dt"] * min(100.0, r["sm"].get(job, 0.0)) / 100
+        name = name or r.get("names", {}).get(job, "")
+    return lease, busy, name
+
+
+def busy(jobs: list[str]) -> int:
+    rows = list(map(json.loads, LOG.open()))
+    found = 0
+    for job in jobs:
+        lease, ran, name = job_busy(rows, job)
+        if not lease:
+            print(f"{job}: no samples with per-job SM while it ran ({LOG})")
+            continue
+        found += 1
+        print(f"{job} {name}: busy {ran / lease:.1%} of {lease:.0f} s sampled while it ran "
+              f"({lease - ran:.0f} s of it idle on the card)")
+    return 0 if found == len(jobs) else 1
+
+
 def report(hours: float) -> int:
     since = time.time() - hours * 3600
     rows = [r for r in map(json.loads, LOG.open()) if r["t"] >= since]
@@ -198,6 +302,12 @@ def report(hours: float) -> int:
         b = by[key]
         b[0] += r["dt"]; b[1] += r["w"] * r["dt"]; b[2] += r["util"] * r["dt"]; b[3] = max(b[3], r["mem_gib"])
         b[4] = b[4] or "; ".join(r["names"].values())
+    leases = lease_table(rows)
+    if leases:
+        print("GPU leases by line (running jobs that declare VRAM; busy: their kernels' SM %, nvidia-smi pmon):")
+        print(f"  {'line':<14}{'jobs':>5}{'lease h':>9}{'busy':>7}{'idle lease h':>14}")
+        for line, (jobs, h, b) in sorted(leases.items(), key=lambda kv: -(kv[1][1] - kv[1][2])):
+            print(f"  {line:<14}{jobs:>5}{h:>9.2f}{b / max(h, 1e-9):>7.0%}{h - b:>14.2f}")
     print(f"{'running':<24}{'min':>7}{'mean W':>8}{'util %':>8}{'max GiB':>9}  names")
     for key, (dt, e, u, m, names) in sorted(by.items(), key=lambda kv: -kv[1][0]):
         print(f"{key:<24}{dt / 60:>7.1f}{e / dt:>8.0f}{u / dt:>8.0f}{m:>9.1f}  {names[:80]}")
@@ -210,8 +320,10 @@ def main() -> int:
     sub.add_parser("record")
     r = sub.add_parser("report")
     r.add_argument("--hours", type=float, default=6.0)
+    b = sub.add_parser("busy")
+    b.add_argument("jobs", nargs="+", type=lambda s: str(int(s)))
     a = p.parse_args()
-    return record() if a.cmd == "record" else report(a.hours)
+    return record() if a.cmd == "record" else report(a.hours) if a.cmd == "report" else busy(a.jobs)
 
 
 if __name__ == "__main__":

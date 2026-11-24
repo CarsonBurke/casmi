@@ -15,6 +15,7 @@ activations ever sit beside a captured pool.
 from __future__ import annotations
 
 import functools
+import gc
 import importlib.util
 import inspect
 import itertools
@@ -254,6 +255,8 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
                 out = compile_(variants + left)
             finally:
                 eval_frame._next_isolate_recompiles_id = held
+            if rid_of(out) is None:  # a stand-in, as in the fresh branch: no Dynamo region, so it holds none
+                return out
             if rid_of(out) != region.rid:
                 raise RuntimeError("torch.compile no longer takes its region id from eval_frame's counter")
         region.users.add(out)
@@ -332,6 +335,17 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
+    """`fn` captured into a new CUDA graph (in `pool`, if given).
+
+    Dead reference cycles are collected first, which torch's capture no longer does (`force_cudagraph_gc`). The
+    cycle to fear is a compile's own garbage. Dynamo and AOTAutograd tracing leave cycles that hold the call's real
+    inputs. For a region compiled alone (inverse-fast's `casmi.inverse.model.Regions`), those inputs are earlier
+    regions' outputs, with their autograd graph and every parameter's AccumulateGrad node behind it. A node outlives
+    its call that way until the collector runs, and keeps the stream it was made on. A capture that meets a node on
+    the default stream fails ("stale reference to the default stream": inverse-fast's replay test, job 24343; the
+    cycle found by GPU probes 24355-24373, in docs/experiments/2026-11-23_inverse2_bagfast-cond-peaks-step.md). The
+    cycle also holds that call's activations on the device."""
+    gc.collect()
     graph = torch.cuda.CUDAGraph()
     # thread_local: the DataLoader's pin-memory thread keeps calling CUDA while the graph is captured.
     with torch.cuda.graph(graph, pool=pool, capture_error_mode="thread_local"):
