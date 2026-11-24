@@ -125,7 +125,6 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
     if cache_path is not None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         save_atomic(
-            cache_path,
             {
                 "epochs": cfg.epochs,
                 "max_units": cfg.max_units,
@@ -134,6 +133,7 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
                 "val_pack": val_pack,
                 "train_epochs": train_epochs,
             },
+            cache_path,
         )
         print(f"Saved cached unit plan to {cache_path}", flush=True)
     return val_pack, train_epochs
@@ -517,10 +517,10 @@ def run_train(cfg: TrainConfig) -> None:
                     "val": vm,
                     "model": ema_sd,
                 }
-                save_atomic(run_dir / "ema_last.pt", ckpt_payload)
+                save_atomic(ckpt_payload, run_dir / "ema_last.pt")
                 if vm["val_ce"] < best_val_ce:
                     best_val_ce = vm["val_ce"]
-                    save_atomic(run_dir / "ema_best.pt", ckpt_payload)
+                    save_atomic(ckpt_payload, run_dir / "ema_best.pt")
 
             if cfg.stop_after_sec > 0 and (time.monotonic() - t_start_wall) >= cfg.stop_after_sec:
                 print(f"Reached stop_after_sec={cfg.stop_after_sec:.0f}s at step {opt_step}; stopping cleanly.", flush=True)
