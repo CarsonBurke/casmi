@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: npneg
 arm: served-rivals
-status: running
-result: "composition: S1-P .75% unmeasured NP local slots vs 11.87% W1 np full and 37.56% strict same-formula outranks (query macro); np500 holdout 500/500; prepared public NP exposure 2.19% → 9.58%; training read pending"
+status: completed
+result: "gate fails: joint np500 .51199 vs S1-P .51768 (−.00569 [−.01977,+.00793], seed gap +.00311); W1 joint boardw +.03590 [.01934,.06041]; noprov+2q boardw −.00502 [−.02104,+.01119], seed gap +.00025; public NP exposure 2.19% → 9.58%"
 topics: inverse, training-recipe, np-chemistry, shortcut-leakage
 code: scripts/inverse2/npneg/composition.py
 ---
@@ -385,3 +385,112 @@ score zero.
 Control fits 24754 and 24752 used 665 and 624 CPU-s, respectively, with
 2.68 and 2.72 GiB peak anon. The report used 10.4 CPU-s and 0.90 GiB peak
 anon. [Matched control report](../../data/tmp/npneg_20261124/eval-controls/read.json)
+
+### Completed fine-tune
+
+Job 24736 completed all 955 steps in 298 lease-s and 140 CPU-s.
+It used 4.4 GiB peak anon, 21.3 GiB peak VRAM and 60% GPU busy share,
+or about 179 busy GPU-s against the 174-s update forecast. The device
+molecule store was 5.32 GiB. The audited initializer binding passed.
+The first validation mix RR was .77496. Final EMA mix RR was .77004
+against .77155 for editft control and .76796 for control-seed1 on that
+diagnostic split. The registered read uses the step-955 EMA.
+
+Export 24746 completed with 3.67 CPU-s and .71 GiB peak anon.
+Checkpoint `runs/inverse/npneg-served-rivals/ema-final.pt` SHA-256
+`924c6eca716c1464daace19872e438224cd8ab84881c6469477f5a15f6de48c7`.
+The [input receipt](../../runs/inverse/npneg-served-rivals/inputs.jsonl)
+records 955 batches with the fixed rival plan.
+
+### Standalone treatment read
+
+Score job 24749 has published all 303,162 np500 rows. Read the registered
+standalone panel while W1 scores and its refit complete. Use the same
+0.005 CPU-h and 2 GiB cap as the control-only np500 read, 0 GPU-s.
+
+Job 24779 found .51199 joint expected RR@25 on all 500 truths.
+Treatment minus S1-P was −.00569 [−.01977, +.00793] and treatment
+minus editft control was +.00496 [−.01223, +.02274]. The same read's
+control-seed gap was +.00311 [−.01312, +.01868]. The standalone
+gate of +.030 over S1-P fails. The cross head moved −.01099 versus
+the control, within its −.01433 seed gap. Retrieval moved +.00163
+versus control, within its +.00726 seed gap. [Standalone receipt](../../data/tmp/npneg_20261124/eval/treatment-np500.json)
+
+### W1 blocker diagnostic
+
+Read the registered standalone joint scores on the frozen same-formula,
+strict plain-W1 blockers. Use the best drawing per metric key and average
+the within-source outrank fraction over queries that have a blocker of that
+type. Split by true NP membership to distinguish a general NP penalty from
+improved ordering of NP pairs. Predict a lower treatment NP-rival outrank
+fraction on non-member truths versus editft control, with no comparable
+fall on NP-member truths. This diagnostic reuses the four existing score
+tables on approximately 10k blocker keys and the frozen W1 truths.
+Minimum one column projection of each score table and grouped counts,
+0.015 CPU-h budget, 0 GPU-s, peak 1.5 GiB estimate, 4 GiB cap, two CPUs.
+
+Job 24780 used 3.94 CPU-s and .90 GiB peak anon. The table estimates the
+fraction of baseline W1 blockers that still outrank the truth under the
+joint inverse score. Lower is better. Seed gap and treatment delta are
+against editft control, in percentage points.
+
+| Truth cell, rival type | Queries | Blocker keys | S1-P | Control | Treatment | Treatment delta | Seed gap |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| np·non, unmeasured NP | 50 | 559 | 32.67% | 34.92% | 32.56% | −2.37 | −4.58 |
+| pub·non, unmeasured NP | 209 | 1,353 | 34.33% | 31.31% | 31.41% | +.10 | +2.24 |
+| np·member, unmeasured NP | 17 | 64 | 57.02% | 57.94% | 50.55% | −7.39 | −8.87 |
+| pub·member, unmeasured NP | 210 | 980 | 45.62% | 45.78% | 46.55% | +.77 | −1.81 |
+| np·non, generated | 31 | 650 | 39.71% | 42.08% | 38.74% | −3.35 | −8.51 |
+| pub·non, generated | 180 | 2,877 | 43.58% | 42.47% | 39.65% | −2.82 | −1.04 |
+| pub·member, generated | 94 | 1,326 | 52.99% | 53.38% | 49.48% | −3.90 | −.19 |
+
+The NP-blocker changes stay inside the observed seed gaps and do not
+consistently favour non-member truths. On pub, the larger clear direction
+in the point estimates is fewer generated blockers outranking the truth.
+This changes the interpretation of the arm. The largest absolute exposure
+change on public owners was introducing generated negatives (0% → 22.51%).
+NP exposure increased from 2.19% to 9.58%. This read resolves neither an
+NP-specific ordering gain nor a global NP penalty under this recipe.
+[Blocker receipt](../../data/tmp/npneg_20261124/eval/blockers.json)
+
+## 2026-11-24 · Matched W1 and noprov results
+
+All arms score the same frozen rows and acquisitions. The ranker swaps
+all six inverse score columns, refits the same five family-OOF folds
+for 300 rounds, then applies the frozen writer's +2q within formula.
+Metrics are expected RR@25 by metric identity. The numbers in brackets
+are paired 95% intervals. The seed gap always means control-seed1
+minus editft control.
+
+| Read | S1-P | Control | Seed1 | Treatment | Treatment − S1-P [95%] | Treatment − control [95%] | Seed gap |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| np500 joint (500) | .51768 | .50703 | .51014 | .51199 | −.00569 [−.01977, +.00793] | +.00496 [−.01223, +.02274] | +.00311 |
+| W1 joint, np·non (97) | .13417 | .12776 | .13811 | .16034 | +.02616 [−.00055, +.05851] | +.03258 [+.00959, +.06119] | +.01035 |
+| W1 joint, pub·non (598) | .18225 | .18932 | .17965 | .20123 | +.01898 [+.00662, +.03255] | +.01191 [−.00147, +.02712] | −.00967 |
+| W1 joint, boardw | .14787 | .15400 | .15308 | .18377 | +.03590 [+.01934, +.06041] | +.02977 [+.01601, +.04794] | −.00091 |
+| W1 noprov, boardw | .50995 | .48963 | .51160 | .52093 | +.01099 [−.00827, +.03041] | +.03130 [+.00904, +.06019] | +.02197 |
+| W1 noprov+2q, np·non | .63988 | .65648 | .65173 | .64498 | +.00510 [−.02688, +.03849] | −.01149 [−.04007, +.01360] | −.00475 |
+| W1 noprov+2q, pub·non | .48073 | .48076 | .48341 | .48135 | +.00062 [−.01075, +.01230] | +.00059 [−.01059, +.01136] | +.00265 |
+| W1 noprov+2q, boardw | .62530 | .62066 | .62091 | .62028 | −.00502 [−.02104, +.01119] | −.00038 [−.01790, +.01581] | +.00025 |
+
+**Gate fails.** Standalone np500 missed +.03 and the fused boardw
+point estimate was negative. The treatment read improved standalone joint
+RR on the W1 shortlist, including both non-member cells. It also gained
+against the matched editft control on raw noprov boardw. The +2q read
+absorbed that gain. The blocker diagnostic puts the clearest change on
+generated rivals in pub, alongside seed-sized changes on NP blockers.
+The arm altered generated and NP exposure together, and available
+same-formula NP candidates limited the achieved NP exposure. The result
+constrains this one-epoch recipe on those panels.
+
+Treatment score 24749 used 144 lease-s, 258 CPU-s, 3.4 GiB peak anon
+and 6.9 GiB peak VRAM, scoring 303,162 np500 DB candidates and 1,371,319
+W1 candidates. Fit 24753 used 580 CPU-s and 2.80 GiB peak anon. Final
+report 24755 used 18.6 CPU-s and 0.84 GiB peak anon.
+The score matrices, params, output models and per-query receipts are retained.
+Removed the regenerated ranker feature matrices, binned sets and duplicate
+partial per-query reports after the final read.
+[Full read and intervals](../../data/tmp/npneg_20261124/eval/read.json)
+· [np500 per query](../../data/tmp/npneg_20261124/eval/np500-per-query.parquet)
+· [W1 per query](../../data/tmp/npneg_20261124/eval/w1-per-query.parquet)
+· [Treatment score receipt](../../data/tmp/npneg_20261124/eval/npneg/scores.json)
