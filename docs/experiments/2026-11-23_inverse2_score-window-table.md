@@ -66,3 +66,33 @@ B over A after init: cold 0.6 [0.35, 0.95], warm 0.6 [0.45, 0.85]. Main-process 
 s). Outputs: every column of every leg bitwise equal (p = .97). Job: anon peak 4.4 GB [3.6, 5.0] (declared 6G =
 1.25 x 4.8), VRAM reserved <= 8 GiB (declared 10); lease 7-10 min (limit 20 min), of which the analytic GPU minimum is
 the kernels, about 7 s x 8 legs = 55 GPU-s; the rest is the CPU work the job measures, compile and setup.
+
+### Sizes and the fill alone [M] (cpujobs 24241, 24247, 24248; scratch devbatch/sizes.json)
+Table bytes from the caches' offsets (`MoleculeTable.nbytes`), windows of 262,144 candidates in cache order:
+
+| pool | candidates | windows | bytes a window | a molecule |
+|---|---|---|---|---|
+| np500 (the gate) | 815,084 (500 queries, all distinct) | 4 | 0.25, 0.37, 0.39, 0.04 GB | 0.96-1.50 KB |
+| frozen retrieved pool (Kaggle-shaped, DB molecules) | 501,836 (40 queries) | 2 | 0.26, 0.23 GB | 0.97-1.00 KB |
+| the A/B slice (np500's first 100 queries) | 220,445 | 1 | 0.22 GB | 1.01 KB |
+
+Below the prediction (2.0 KB [1.5, 3.5] for np500; Kaggle's 1.0 KB inside). At Kaggle's 5.6M-row pool that is 22
+windows of about 0.26 GB, at most two resident: about 0.5 GB on a 30 GB host. At the gate, at most 0.76 GB. It fits
+the host rule with room, so one table per window serves the plan, the tower parts and the pair parts.
+
+The reads are not dense. The slice's 220k molecules sit over all 114M fingerprint rows (median row gap 7, so in
+clusters), so its 0.22 GB of records lie on about 1.1 GB of distinct 4 KiB pages, 4.5 GB of `read_ahead`'s merged
+spans (16-page gaps) and 125k distinct 128 KiB blocks of the zstd-compressed files (16 GB uncompressed-equivalent).
+The fill alone, 4 threads (24241 at a 5G cap; 24248 at 9G, three cold/warm pairs in sequence):
+- cold 24.7 s (5G); then 30.8, 13.2 and 11.1 s (9G), each after evicting the slice's pages. The first cold fill of a
+  job also reads btrfs metadata (extent and checksum trees) that later "cold" fills find cached: order dominates,
+  and the 16-page against 0-page gap variants (30.8 / 11.1 against 13.2 s) do not separate. No change made.
+- warm 23.3 s (5G), 17.8, 6.1 and 2.7 s (9G). After a fill only about 40% of the sampled pages were resident: the
+  job's page cache is charged to its cgroup and was at its cap (4.75 of 5, 8.55 of 9 GB), so a "warm" leg re-reads
+  what its cap evicted. Main-process CPU 2.4-7.2 s a fill.
+- Peak anon 0.99 GB (predicted 1.5-2.5).
+
+Revised before the A/B (registered now, the first predictions above stand as made): B's plan (with its fill) cold
+10-35 s, warm 3-20 s at the A/B's 6G cap, so B over A after init cold 0.8 [0.5, 1.1], warm 0.7 [0.4, 1.0]. The
+cold leg is bounded by the store's layout: about 125k compressed blocks read for 0.22 GB of records, the same blocks
+the map path faults in.
