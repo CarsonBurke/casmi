@@ -54,7 +54,8 @@ ap.add_argument("--workers", type=int)
 args = ap.parse_args()
 assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
-assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus"]  # FLAGS present
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_coconut", "in_lotus", "generated"]
+assert t["generated"].null_count() == 0  # the slot fill reads it (casmi.aligned.serve)
 out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
 new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
 new = new.filter(pl.col("qid").is_in(t["qid"].unique().implode()))  # a part of the queries writes for its own
@@ -62,6 +63,7 @@ pl.concat([out, new]).head(ROWS(out.height + new.height)).write_parquet(args.out
 new.write_parquet(args.work / "written.parquet")
 (args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
                                                    "written": {"decoded_queries": new.height}, "workers": args.workers,
+                                                   "generated": t.sort("qid", "ik14")["generated"].to_list(),
                                                    "device": os.environ.get("CUDA_VISIBLE_DEVICES")}))
 """
 
@@ -114,6 +116,23 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
     assert pl.read_parquet(root / "keep/answers.parquet").height == 7
     assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
+
+
+@pytest.mark.parametrize("level", ["prior", "stage2"])
+def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_as_they_are(trees, level):
+    """A ranking of the prior's level (stage 1 lost) has no `generated` column: the stage gets it False, exact for
+    database candidates, and runs; a later level's column reaches the stage unchanged."""
+    root, run = trees
+    cands = pl.read_parquet(root / "test/cands.parquet")
+    generated = [False, True, False, True, False]  # by (qid, ik14): A B C E F
+    if level == "stage2":
+        cands.with_columns(generated=pl.Series(generated)).write_parquet(root / "test/cands.parquet")
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    assert "FALLBACK" not in done.stdout + done.stderr  # the writer's answers, not the ranking's
+    report = json.loads((root / "keep/report.json").read_text())
+    assert report["generated"] == ([False] * 5 if level == "prior" else generated)
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
 
 
 @pytest.mark.slow(reason="runs the seam three times as subprocesses (one whole, two parts), about 4 CPU-s")

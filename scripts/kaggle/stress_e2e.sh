@@ -6,7 +6,8 @@
 #
 # Then FAULTS: the fallback chain itself, on the 16-molecule e2e cut as a scoring rerun (KAGGLE_IS_COMPETITION_RERUN),
 # with each stage made to raise or be killed (CASMI_FAULT), and the marker on: every run must exit 0, answer every
-# row, and drop the first raising stage's share (MARK). These runs write no receipt (FAULT_RECEIPT=0).
+# row, and drop the first raising stage's share (MARK); a raising stage other than the writer leaves the writer
+# answering from the earlier level's ranking. These runs write no receipt (FAULT_RECEIPT=0).
 #
 # usage: stress_e2e.sh SCRATCH SETS -- OVERLAY [DATASET ...]
 #   SETS: comma-separated stress sets and faults, e.g. `ood,big` or `fault:stage2,fault:kill-writer`.
@@ -33,7 +34,14 @@ for set in "${SETS[@]}"; do
         "$HERE/scripts/kaggle/local_e2e.sh" "$D/faults" "$R/data/tmp/kaggle_20261121/e2e/test" "$@" "$MARKER" \
         > "$D/$set.log" 2>&1 || { tail -30 "$D/$set.log"; echo "stress $set: the run failed ($D/$set.log)"; exit 1; }
       grep -q "submission written: .*\"marked\"" "$D/$set.log" ||
-        { grep "submission written" "$D/$set.log"; echo "stress $set: no mark in the submission"; exit 1; } ;;
+        { grep "submission written" "$D/$set.log"; echo "stress $set: no mark in the submission"; exit 1; }
+      # A stage that raises leaves the run at an earlier level, and the writer still answers from its ranking
+      # (fault:stage1: the prior's, which has no generated column; w1.py fills it).
+      case $fault in kill-*|writer|prior) ;; *)  # no ranking to write from, or the writer itself
+        grep "submission written" "$D/$set.log" | grep -q '"writer"' &&
+          { grep "submission written" "$D/$set.log"; echo "stress $set: the writer fell back too"; exit 1; }
+        grep -q "^writer stage: {" "$D/$set.log" || { echo "stress $set: no writer stage report"; exit 1; } ;;
+      esac ;;
     *)
       [ -f "$STRESS/$set/test.parquet" ] || { echo "no stress set $set under $STRESS (stress_sets.py)" >&2; exit 2; }
       STRESS_SET=$set MEM=${MEM:-29G} VRAM=${VRAM:-14} \

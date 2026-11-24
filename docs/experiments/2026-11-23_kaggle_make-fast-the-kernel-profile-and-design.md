@@ -709,3 +709,28 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Predictions as registered for big150.
   - Declarations as queued (14G, 13G VRAM): the lead's lease rule applies from the next runs.
   - Its measured peaks set the next declaration: VRAM at the peak × 1.25.
+
+### 2026-11-24 · the writer on a prior-only ranking (lead: in B+C+X4's writer) · registered before its runs
+
+- **Fix (8ad86f18, kaggle/writer/w1.py):** when the ranking has no `generated` column, the writer stage gets it as
+  False, which is exact for the prior's database candidates. A later level's ranking carries the column and is
+  passed as it is.
+  - Before this fix, a run that lost stage 1 also lost the writer, on exactly the path where the writer matters
+    most.
+  - Test: the writer runs on a prior-only ranking (flags False, no FALLBACK) and on a stage-2 one (its flags
+    unchanged). The prior case fails without the fix.
+- **In the bundle:** `casmi-writer-c2-slotfill-safe-nr-fix` is re-derived from `-safe-nr` with both fixes (spectra.py
+  above, and w1.py with the same lines). The bundle's w1.py predates the repository's per-GPU shards, so the patch
+  is applied to its own copy. Nothing was uploaded before the re-derivation; bcx-base (24311) was held during it.
+  - The normal path's ranking has the column, so B+C+X4's base parity gate covers it (bit_equal, as registered).
+- **Stress case `fault:stage1` (stress_e2e.sh):**
+  - A raising stage other than the prior or the writer must leave the writer answering. The run fails if the writer
+    falls back too or no writer stage report is logged.
+  - It runs on the e2e cut, as a scoring rerun with the marker, on B+C+X4's bundle (kernel eebd68f9).
+  - Predictions:
+    - exit 0, `fell_back` = [stage1], the writer stage reports, p = .85. The residual risk is another column the
+      prior's ranking lacks.
+    - Wall 250–450 s, since stage 1's inverse is gone.
+    - Anon peak 4–7 GiB; VRAM peak under 6 GiB (writer and F0 only).
+  - Declared under the lease rule: VRAM 8G (the writer and F0 peaked at about 2.1 GiB each; no prior-only peak is
+    measured yet); host 10G.
