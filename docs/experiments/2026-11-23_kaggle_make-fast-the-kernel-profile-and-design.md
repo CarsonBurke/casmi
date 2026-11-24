@@ -597,3 +597,28 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - Writer-stage wall 900–1,600 s; the job's wall 1,300–2,100 s.
   - Anon peak 9–12 GiB. The writer share grows with the rows, so the extrapolation to 1,200 queries is linear
     from 22 → 150.
+
+### 2026-11-24 · fsi-fix ood-cases passes; the writer's own spectra.py fixed; the catalogue packaged · upload registered
+
+- **fsi-fix ood-cases (24201): passes.** 38/38 answered, `fell_back` [], reached prior, stage1, guided and stage2,
+  in 584 s (predicted 650–950: faster). Anon peak 7.9 GiB (predicted about 8.4). The `es_instrument_null` case that
+  lost fsi's stage 1 (23905) now runs through it. No stage fallback held (p = .88).
+- **The writer bundle's `spectra.py`, fixed (lead: in the next version).** `casmi-writer-c2-slotfill-safe-fix` is
+  `-safe` with `src/casmi/spectra.py` replaced (`derive_bundle.py`). It takes the overlay's fix: `replace_strict`
+  defaults to unknown for lib and domain, and `SpectrumStore` checks its id tables and peak offsets on the host. It
+  keeps the writer's own LIB_ALIASES and plain memmap views.
+  - Check (`data/tmp/kaggle_stress/writerfix/check.py`): on fsifix-base's corpus store (2,184,776 spectra) and test
+    store (63), every id array, mol_id, precursor_mz and high_res is equal to the shipped one's, dtype included. On
+    a copy with a null domain_id, the shipped store gives NaN (an int cast makes it INT_MIN) and the fixed one
+    gives unknown (6), logged.
+  - So the writer's answers do not change; it rides in the next push (B+C+X4) without its own parity run.
+- **Catalogue packaged (24205).** 92 shards in 47 ZIPs (46 of shards, 1 of keys), 40.4 GB to upload for 105.8 GB
+  unpacked; manifest d52f708b, as sealed. 1,104 s, anon peak 0.08 GB.
+- **Upload, registered.** One mlq job, alone on the uplink: `casmi-writer-c2-slotfill-safe-fix` (new dataset), then
+  the catalogue as a new version of `marvintmb/casmi-inverse-catalogue-v1` (its v1 is a 9.9 MB, one-shard
+  2026-11-20 test).
+  - The analytic minimum is the uplink: 40.4 GB at the measured 8.5 MB/s (casmi-isomers-morgan2: 23.6 GB in
+    2,773 s) is 4,750 s. The job therefore has a 4 h limit, past the 30-minute rule.
+  - Predictions: the upload is sent in 4,000–6,500 s, p = .8. Kaggle reports ready within 2 h of sending, p = .7;
+    its unpacking of 105.8 GB is unmeasured. Once ready, the served manifest is 72,934 bytes and has digest d52f708b,
+    p = .9. The 47 archives unpack into their `payload-NNN` and keys directories, as v1's one archive did.
