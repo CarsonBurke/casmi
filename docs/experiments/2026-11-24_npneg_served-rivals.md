@@ -260,3 +260,29 @@ the 9 GiB scope's reclaim threshold during the sequential part build.
 The ordinary decoy part has 1,175,286 rows and 3.31 GiB, from copying packed
 records. The generated part has 260,866 rows and 1.06 GiB. Total molecule
 part size is 5.39 GiB, including offsets.
+
+Training job 24736, snapshot `fb6fd0738a8c`, and score jobs 24726/24728,
+snapshot `18cdddaea28d`, are in priority-2 admission.
+
+While the GPUs wait, read the archived S1-P level alone through the same
+metric-key and fused path. This yields the baseline for all panels and
+checks the archived standard before any new score is compared. Budget
+0.025 CPU-h versus a minimum of one feature/identity projection and grouped
+RR, 2 GiB peak anon estimate, 4 GiB cap and two threads, 0 GPU-s.
+
+The baseline job 24737 reached uncached literal key generation for much of
+np500. The frozen DB pool already uses the isomer store's metric identity
+representatives within each truth formula, so cancel the full key fill.
+The retry verifies the physical row bindings and uniqueness of those stored
+identities, then resolves freshly checked metric keys for only the 500
+labelled truth drawings. The expected-RR inputs still bind to the original
+scores and formula-key representatives. Same CPU and memory budget.
+
+Baseline job 24739 passed the identity, shortlist order and checkpoint
+binding checks in 7.32 CPU-s (0.63 GiB peak anon, 3.80 GiB with file pages).
+S1-P on np500 is .51768 joint, .53833 cross, .43720 retrieval. All 500
+truths were scored. The registered joint target is at least .54768.
+W1 np·non (97) is .13417 joint and .63988 noprov+2q. W1 pub·non (598)
+is .18225 joint and .48073 noprov+2q. S1-P's boardw is .50995 noprov
+and .62530 noprov+2q. All are expected RR@25 by metric identity.
+[Reference read](../../data/tmp/npneg_20261124/eval-reference/read.json)
