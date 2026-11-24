@@ -214,3 +214,36 @@ Predicted seconds by gap threshold. Each cell is 300 MB/s / 150 MB/s.
 
 Builder follow-up (low priority, noted under the part B result): copy with explicit pwrite and periodic
 sync_file_range, not through a dirty memmap, so the high-mass tail's items run near the read rate.
+
+### 2026-11-23: part C review, hardening; mirror follow-up
+
+- **Correction to "Not yet merged into kaggle" above:** dacfe6ff is on kaggle (9f14a42d). Kaggle's mirror now reads
+  no file of a shard that no span reaches, and reads through gaps of up to 32 MiB (38a1d89e). That is the
+  "untouched shards skipped, 32 MiB" column of the prediction: e2e16 about 49-58 s, visible400 211-267 s, hidden398
+  277-330 s. Keys (2.19 GB) and the touched shards' offsets are still read whole. The check against the kernel's
+  logged mirror time is still open.
+- **Independent review of 18c9acc1 and dacfe6ff** (a fresh reviewer, code only). No blocking finding.
+  - For every store state, the served Morgan records are byte-equal to computing them. These were checked: bit
+    order and dtype against `chem.pack_morgan` and the isomers builder, the db_to_row mapping, restore order,
+    missing keys, and rehearsal or partial catalogues.
+  - No Morgan path and no `plan()` opens a shard left as a hole by 38a1d89e.
+  - Findings, and their fixes on maint-catalogue:
+    - Medium, latent: the isomer store's meta.json carries no RDKit version. Not fixed: the kernel pins the dataset by
+      sha, so it cannot change under it. Its next build should record `rdkit.__version__`, and the reader should then
+      compare it.
+    - Low: a hand-built or corrupt store could raise inside the cache lock, or serve another row (a db_to_row entry
+      below -1). Fixed in 304798e2: the row map's range is checked once a process, before workers read it. A malformed
+      meta.json, a truncated array, a linked row map, an array resolving into the input mount, or catalogue rows
+      outside the store's database all give no store, so the rows are computed.
+    - Low: the store's path no longer comes from importing generate.guided's stack inside the lock; it is named from
+      `casmi.cache.ROOT`, the same path.
+    - Low, a second review: an empty CASMI_INPUT resolved to the working directory, which rejected every store. Fixed
+      in fed528a5.
+    - Low, the tests: added RDKit parity for `unpack_morgan` and five more store states. 3f28c9aa makes the test patch
+      the live module.
+- **Tests:** test_inverse_catalogue alone, 18 passed. The kaggle set (writer, assets, derive_bundle,
+  bench_catalogue, inverse_catalogue) gave 170 passed and 10 failed; kaggle's base b81bbe0a gives the same 10
+  failures (164 passed).
+  - The 10 are caused by kaggle's tests: test_kaggle_writer.py:786 purges casmi from sys.modules, so later tests
+    patch stale modules (test_mount_preserves_writable_append_order_and_bytes).
+  - The release-run test needs a test.parquet input.
