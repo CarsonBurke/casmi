@@ -689,6 +689,15 @@ TIER2 = {
     "nocopy": dict(non_np_share=0.0),
 }
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v in TIER2.items()}
+# Iterations on the release candidate's recipe (lead, after the XGBoost parity): e-m1's training weights have a Kish
+# ESS of 352 of 1,927 trained queries, and dev np MRR still rises with the list count, so tempering the importance
+# factor (alpha .5, 0) buys effective lists at the price of the obscurity emphasis the reads keep. The key-level
+# objectives count a truth once, at its best drawing, as the scorer does (`objectives`), with RR@25 or NDCG@25 deltas;
+# LightGBM only, so on the CPU. All to the release rung (300), which keeps a CPU fit (five folds on four threads) under
+# the lead's 30 minutes.
+ARMS |= {f"e-m1-{k}": Arm(folds="family", rounds=300, wscale="mean1", pools=E180, **TIER2[k])
+         for k in ("a.5", "a0", "kmrr", "kndcg", "kndcg-rows")}
+ARMS |= {"e-m1-anagate-r300": replace(ARMS["e-m1-anagate"], rounds=300)}  # x-m1-anagate's CPU confirmation, in 30 min
 # The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
 # membership, with dropping them as the control.
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) for k in ("noana", "anagate")}
@@ -729,7 +738,8 @@ ARMS |= {"g-unw": Arm(folds="family", pools=E180, wscale="ones", device="cuda"),
 # (diag/makefast/gpu_price.json), so unlike g-* a single fit reads against its e-* twin; parity is read before any x-*
 # arm stands in for its twin (docs/experiments/2026-11-23_ranker_x-m1-mk.md).
 ARMS |= {"x" + k[1:]: replace(v, learner="xgb") for k, v in list(ARMS.items())
-         if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"}
+         if k.startswith("e-") and v.constrain is None and v.learner == "gbdt" and v.device == "cpu"
+         and v.objective == "lambdarank"}
 
 # The set ranker (`setrank`; lead: the line's main build): the e180 setup's rows, weights, copies and family folds, read
 # against e-inc (the gate) and e-m1 (the best GBDT recipe). n-row is its control without attention across the list
@@ -1064,7 +1074,7 @@ def fit_gbdt(name: str, t: Training, out: Path, ladder: list[int], t0: float,
         # LGBM_BoosterCreate corrupts the heap (an m1-l2_10 abort in Dataset::GetMultiBinFromSparseFeatures under
         # SerialTreeLearner::Init).
         made = [booster(f) for f in range(FOLDS)]
-        with ThreadPoolExecutor(FOLDS) as pool:
+        with ThreadPoolExecutor(min(FOLDS, THREADS)) as pool:  # one thread per fold, within the job's grant
             boosters = list(pool.map(lambda f: train(f, *made[f]), range(FOLDS)))
         del made
     print(f"{name}: folds trained in {time.time() - t0:.0f}s", flush=True)
@@ -1562,11 +1572,13 @@ GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concr
 def gate_of(spec: str) -> str:
     """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: GBDT arms the incumbent on their own learner
     ("cpu" or "cuda" for LightGBM, "xgb" for XGBoost), set-ranker arms the CPU incumbent (e-inc: the recipe they must
-    beat); a bag mixing them is refused. omni-full's S2o-nbL is a CPU fit."""
+    beat); a bag mixing them is refused, except XGBoost with CPU LightGBM (gated as CPU). omni-full's S2o-nbL is a CPU fit."""
     if spec == "S2o-nbL":
         return "cpu"
     kind = {"set": lambda a: "cpu", "xgb": lambda a: "xgb", "gbdt": lambda a: a.device}
     found = {kind[arm_of(a).learner](arm_of(a)) for a in spec.partition("@")[0].split("&")}
+    if found == {"cpu", "xgb"}:  # the cross-learner bag (both deterministic): gated as the CPU recipe it averages
+        return "cpu"
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
     return found.pop()

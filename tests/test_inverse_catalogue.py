@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 from zipfile import ZipFile
 
@@ -9,6 +10,7 @@ import pytest
 import rdkit
 
 from casmi.cache import FingerprintCache, KeyIndex, write_part
+from casmi.inverse import catalogue
 from casmi.inverse.catalogue import (
     ENV,
     FORMAT,
@@ -38,12 +40,12 @@ def graphs(names):
 NAMES = ["CCO", "c1ccccc1O", "CC(=O)Nc1ccccc1", "OCC1OC(O)C(O)C(O)C1O"]  # the catalogue's rows, in order
 
 
-@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored"])
+@pytest.mark.parametrize("layout", ["plain", "expanded", "mirrored", "mirrored-through", "mirrored-one-shard"])
 def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, layout):
     """The mounted catalogue's records fill the writable stores (each one's own `rows`, and fp with molgraph in one
     `featurise.ensure`) as computing them would, and are copied, not computed: only the structures it lacks are
     parsed. A mirror (`mirror`) holds only its spans' records, holes elsewhere: a hit outside them is computed, so
-    the bytes are the same."""
+    the bytes are the same. A shard no span reaches is never read when mirrored nor opened when served."""
     from casmi.graph_records import GraphCache
     from casmi.inverse.fingerprint import FpCache
     from casmi.structure import featurise
@@ -84,13 +86,36 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
         for path in packed.glob("*.zip"):
             with ZipFile(path) as archive:
                 archive.extractall(release / path.stem)
-    if layout == "mirrored":  # rows 0 and 3, one in each shard
-        tally = mirror(release, tmp_path / "local", pin, np.array([[0, 1], [3, 4]]), threads=2, request=3)
-        assert tally["rows"] == 2 and tally["spans"] == 2
+    one_shard = layout == "mirrored-one-shard"  # row 3 only: shard-0 untouched
+    if layout.startswith("mirrored"):  # rows 0 and 3, one in each shard
+        reads = []
+        with monkeypatch.context() as context:
+            pread = catalogue._pread
+            context.setattr(catalogue, "_pread", lambda fd, buffer, at: (
+                reads.append((os.readlink(f"/proc/self/fd/{fd}"), at, len(buffer))), pread(fd, buffer, at)))
+            through = layout == "mirrored-through"  # gaps read through: the same answers, fewer requests
+            tally = mirror(release, tmp_path / "local", pin, np.array([[3, 4]] if one_shard else [[0, 1], [3, 4]]),
+                           request=3, gap=1 << 20 if through else 0)
+        assert tally["rows"] == tally["spans"] == (1 if one_shard else 2)
+        # one file at a time, each in rising offsets, no request over `request`
+        files = [f for f, _, _ in reads]
+        assert all(f not in files[:i] or files[i - 1] == f for i, f in enumerate(files)), files  # a file at a time
+        for name in set(files):
+            mine = [(at, n) for f, at, n in reads if f == name]
+            assert all(a + n <= b for (a, n), (b, _) in zip(mine, mine[1:], strict=False)) and all(n <= 3 for _, n in mine)
+        if one_shard:
+            assert not any("/shard-0/" in f for f in files) and any("/shard-2/" in f for f in files)
+            for f in (release / "shard-0").iterdir():  # holes of the shard's sizes: the manifest's receipts still hold
+                local = tmp_path / "local/shard-0" / f.name
+                assert local.stat().st_size == f.stat().st_size and not local.read_bytes().strip(b"\0")
         release = tmp_path / "local"
-        off, idx = np.load(release / "shard-0/fp_off.npy"), np.load(release / "shard-0/fp_idx.npy")
-        assert idx[:off[1]].any() and not idx[off[1]:off[2]].any()  # row 0 copied, row 1 a hole
-        held = {NAMES[0], NAMES[3]}
+        if not through and not one_shard:
+            off, idx = np.load(release / "shard-0/fp_off.npy"), np.load(release / "shard-0/fp_idx.npy")
+            assert idx[:off[1]].any() and not idx[off[1]:off[2]].any()  # row 0 copied, row 1 a hole
+        held = {NAMES[3]} if one_shard else {NAMES[0], NAMES[3]}
+    opened = []
+    open_columns = catalogue.shard_columns.__wrapped__
+    monkeypatch.setattr(catalogue, "shard_columns", lambda path, *a: (opened.append(path.name), open_columns(path, *a))[1])
 
     parsed = []
     parse = featurise.Chem.MolFromSmiles
@@ -121,6 +146,7 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, 
                 assert other[n].index().collect().equals(normal[n].index().collect())
                 for key, arr in normal[n].columns().items():
                     np.testing.assert_array_equal(arr, other[n].columns()[key])
+    assert ("shard-0" not in opened) if one_shard else ("shard-0" in opened)
 
     with pytest.raises(ValueError, match="digest mismatch"):
         open_catalogue(release, "bad-pin")
@@ -231,13 +257,16 @@ def morgan_bits(names):
     return (np.concatenate(parts) if parts else np.zeros(0, np.uint16)), None, np.array([len(p) for p in parts], np.int64)
 
 
-@pytest.mark.parametrize("bound", [True, False])
-def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, bound):
+@pytest.mark.parametrize("store", ["bound", "other-database", "linked", "linked-map", "on-mount", "short-map",
+                                   "map-outside", "bad-meta", "truncated"])
+def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, monkeypatch, store):
     """Morgan bit records of catalogue drawings come from the packed isomer store, unpacked, equal to computing them;
-    drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database,
-    are computed."""
+    drawings off the catalogue, rows the store dropped, and everything when the store belongs to another database, is
+    linked or lies on Kaggle's input mount, does not match its meta.json, maps rows outside its fingerprints, or is
+    malformed or truncated, are computed."""
+    # The module the cache's hook imports, also after test_kaggle_writer purges casmi from sys.modules.
     from casmi.chem import pack_morgan
-    from casmi.generate import guided
+    from casmi.inverse import catalogue as live
     from casmi.inverse.catalogue import MORGAN
 
     release = tmp_path / "release"
@@ -264,17 +293,27 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
     isomers.mkdir()
     order = [2, 0, 3]
     idx, _, lens = morgan_bits([names[i] for i in order])
-    np.save(isomers / "fp.npy", pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
-    np.save(isomers / "db_to_row.npy", np.array([1, -1, 0, 2], np.int32))
-    (isomers / "meta.json").write_text(json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
-                                                   "database": {"sha256": "db-fixture" if bound else "other",
-                                                                "rows": len(names)}}))
-    monkeypatch.setattr(guided, "ISOMERS", isomers)
+    packed = isomers / ("fp-source.npy" if store == "linked" else "fp.npy")
+    np.save(packed, pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(order))))
+    if store == "linked":
+        (isomers / "fp.npy").symlink_to(packed)
+    if store == "truncated":
+        packed.write_bytes(packed.read_bytes()[:-8])
+    row_map = {"short-map": [1, -1, 0], "map-outside": [1, -1, 0, 3]}.get(store, [1, -1, 0, 2])
+    mapped = isomers / ("map-source.npy" if store == "linked-map" else "db_to_row.npy")
+    np.save(mapped, np.array(row_map, np.int32))
+    if store == "linked-map":
+        (isomers / "db_to_row.npy").symlink_to(mapped)
+    meta = json.dumps({"fingerprint": "morgan2-2048 bits", "rows": len(order),
+                       "database": {"sha256": "other" if store == "other-database" else "db-fixture", "rows": len(names)}})
+    (isomers / "meta.json").write_text(meta[:-3] if store == "bad-meta" else meta)
+    monkeypatch.setattr(live, "ISOMERS", isomers)
+    monkeypatch.setattr(live, "INPUT_MOUNT", tmp_path if store == "on-mount" else tmp_path / "mount")
 
     normal = FingerprintCache(tmp_path / "normal" / MORGAN, morgan_bits, val_dtype=None)
     mounted = FingerprintCache(tmp_path / "mounted" / MORGAN, morgan_bits, val_dtype=None)
     # computed: the new drawings the store does not serve ("c" dropped, "e" and "g" off the catalogue)
-    served = [["c", "e"], ["g"]] if bound else [["aa", "bbb", "c", "e"], ["ddd", "g"]]
+    served = [["c", "e"], ["g"]] if store == "bound" else [["aa", "bbb", "c", "e"], ["ddd", "g"]]
     for query, want in zip((["c", "bbb", "e", "aa", "c"], ["g", "aa", "ddd", "e"]), served, strict=True):
         series = pl.Series("smiles", query)
         old = normal.rows(series, workers=1, chunk=2)
@@ -288,3 +327,24 @@ def test_morgan_records_unpack_from_the_isomer_store_by_database_row(tmp_path, m
         assert mounted.index().collect().equals(normal.index().collect())
         for key, arr in normal.columns().items():
             np.testing.assert_array_equal(arr, mounted.columns()[key])
+
+
+def test_unpacked_morgan_records_equal_rdkits(tmp_path):
+    """`unpack_morgan` inverts the isomer store's packing of RDKit's own bits (`e2s.isomers` packs with
+    `chem.pack_morgan`): the records `chem._morgan_bits_chunk` computes, an unparsable drawing's empty."""
+    from casmi.chem import _morgan_bits_chunk, pack_morgan
+
+    smiles = ["CCO", "c1ccccc1O", "CC(=O)Oc1ccccc1C(=O)O", "not a molecule", "C[C@H](N)C(=O)O"]
+    idx, _, lens = _morgan_bits_chunk(smiles)
+    got_idx, got_lens = catalogue.unpack_morgan(pack_morgan(idx, np.r_[0, np.cumsum(lens)], np.arange(len(smiles))))
+    assert got_idx.dtype == idx.dtype and got_lens.tolist() == lens.tolist() and lens[3] == 0
+    np.testing.assert_array_equal(got_idx, idx)
+
+
+def test_coalesced_ranges_are_in_offset_order_with_near_ones_read_as_one():
+    ranges = [(50, 60), (0, 10), (12, 20), (20, 20), (30, 35), (8, 11)]
+    assert catalogue.coalesced(ranges, 0) == [(0, 11), (12, 20), (30, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 2) == [(0, 20), (30, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 14) == [(0, 35), (50, 60)]
+    assert catalogue.coalesced(ranges, 15) == [(0, 60)]
+    assert catalogue.coalesced([], 8) == []
