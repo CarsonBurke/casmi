@@ -153,3 +153,15 @@ Verdicts:
 - **Reject:** Δ <= -.03, or rule 2 fails with Δ < +.05. If Δ >= +.05 and rule 2 fails, the trade is reported and
   the lead decides.
 - **Bits arm:** a gain counts only together with no retrieval cost, because of the caveat above.
+
+### Addendum before any arm ran (lead, via inverse2)
+- **Noise bar.** Each arm's b_edit_pmi gain over the control is compared with the larger of two noise estimates:
+  the probe-seed noise (±.02) and the training-noise gap |control - control-seed1| on the same read.
+  - Rule 1's +.03 floor is stricter than ±.02, and it already takes that maximum (`read.py`, `verdict`).
+  - The report quotes both noise estimates next to each Δ.
+- **Board framing (calibration from genrank).** On dev, the never-listed truths one switch from a reachable seed
+  are worth at most .022 of the board. The dev-to-board gap is a population deficit that dev can't see.
+  - Each b_edit_pmi gain is reported as its share of that .022 ceiling, never as a board gain.
+  - The scaling is crude. On the inner depth >= 2 rounds, a recall@1% gain of Δ against the bar's .883 lifts at
+    most Δ / .883 of the reachable mass, so it is worth at most .022 x Δ / .883 of the board.
+- **Priority.** At the lead's OK, the arms run at priority 3, behind the build, which holds the protected drain.
