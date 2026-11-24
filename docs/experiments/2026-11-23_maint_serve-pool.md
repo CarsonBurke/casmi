@@ -57,3 +57,55 @@ evicted whole, since it is shared.
 
 Call 3 (9.85 GB, the largest records) follows as its own job. Its memory is declared from call 0's measured peak
 plus its window (9.27 GB), so its predictions are registered once call 0 has run.
+
+## 2026-11-23: the red-team's gap, closed before any run
+
+**Finding (independent review; omni raised it too).** Matching by (qid, ik14) plus a 64-record sample let through
+a pool whose records are partly other molecules. ik14 drops stereo, and SMILES spelling varies. At 1% such rows,
+about 0.99^64 = 53% of calls would pass with wrong records. Job 24350 was cancelled before it started, since it ran
+the old check.
+
+**Fix (58950121).**
+- `pack_store` now records each packed row's cache row (`source_rows.npy`, and packed.json "source": the cache's
+  resolved root). `append_store` extends it from the same cache, `permute_store` permutes it, and `append_records`
+  or an append from any other store drops it.
+- `kpack.name_source` backfills an older store, after checking every row's graph.
+- `Pool.rows` requires every record to be its cache row's: by source row where the pool names the same cache, and
+  else (or for a row naming another cache row) by `same_graphs` over the cache's graph columns. With the same
+  featuriser, equal graph arrays are the record. An enantiomer drawn in the same atom order is the same record,
+  byte for byte, and is accepted; alanine drawn in another atom order is refused, and a test shows both.
+- The 64-record byte sample stays, as the featuriser's check.
+- Omni's per-group length check is subsumed: equal graphs or equal source rows imply equal lengths.
+- Also fixed: an empty pool falls back instead of raising TypeError; the stamp is taken before reading; the sample
+  compares bytes; the dead canary check is removed (a packed store is never computed). The one-to-one test is
+  replaced by the per-record check, so a cache row that two of the call's SMILES name is no longer refused.
+
+**Pre-registered: the backfill (cpujob, 4 threads).** np500's table is reflink-copied to
+data/tmp/maint_20261123/servepool/np500, and its packed rows are named by `cache.found` over rows.parquet's SMILES.
+1. All 815,084 rows have equal graphs (`same == rows`). Any mismatch means np500's records are not the cache's
+   current ones, and that alone would stop the pool path for np500.
+2. Lookup 5-60 s. The graph check of every row, cold: 20-200 s. Graph columns are about 3% of a record's bytes, but
+   they are read at the shared store's amplification. A pool without source rows pays a quarter of that a call.
+
+**Measured: the backfill (cpujob 24382, 43 s, peak anon 0.96 GB).**
+1. Holds. All 815,084 of np500's packed rows have the graphs of their SMILES's cache rows, and the copy's packed
+   store now names them (`source_ok`).
+2. Lookup 0.8 s, below the range. The graph check of every row took 3.3 s of read-ahead plus 16.5 s of
+   `same_graphs`, within the range. Rerun warm inside `name_source`, it took 16.7 s again, so the time is the
+   comparison itself (about 20 us a row), not the read. Page cache sat at 7.6 GB of the 8 GB cap, so some re-reads
+   cannot be ruled out. A pool without source rows therefore pays about 4-5 s a 200k-row call. A pool with them
+   pays a gather of one int64 per row.
+
+**Pre-registered: the paired parity and before/after, call 0 (serve_bench --ab 0 --pool COPY NP500).** One held
+server, 2 workers, omni-kin2 ema_2822 at fp16, the family from 23725. A warm-up call (4 queries) comes first. Then
+on np500 call 0 (203,572 rows), in order: the window; pool0, the copy (checked by source rows); pool1, np500 itself
+(checked by graphs); the window again. First, both pools' files are dropped from the page cache, and so are the
+shared cache's pages holding call 0's rows (per row, padded 1 MiB). The window leg is therefore cold. Pool1's graph
+check reads graph pages the window leg just warmed.
+1. Both pool legs are served by their pools (the bench asserts it). The match stage (`table` lap) takes at most
+   1.5 s on pool0 and 2-8 s on pool1.
+2. Each pool against the window: no null mismatches, and each channel's max |diff| at most 2x the window-window
+   spread on the call (24155: 1.05e-4 score, 4.6e-5 ll).
+3. Pool count + read within 25% of the window leg's. Loader wait under 20% of the read.
+4. Pool0 total 15-35 s (the GPU floor). Window leg: the same plus a cold fill of 10-45 s.
+5. Peak anon at most 5.5 GB, VRAM at most 14 GiB.
