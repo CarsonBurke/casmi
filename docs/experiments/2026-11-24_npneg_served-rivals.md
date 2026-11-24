@@ -385,3 +385,19 @@ score zero.
 Control fits 24754 and 24752 used 665 and 624 CPU-s, respectively, with
 2.68 and 2.72 GiB peak anon. The report used 10.4 CPU-s and 0.90 GiB peak
 anon. [Matched control report](../../data/tmp/npneg_20261124/eval-controls/read.json)
+
+### Completed fine-tune
+
+Job 24736 completed all 955 steps in 298 lease-s and 140 CPU-s.
+It used 4.4 GiB peak anon, 21.3 GiB peak VRAM and 60% GPU busy share,
+or about 179 busy GPU-s against the 174-s update forecast. The device
+molecule store was 5.32 GiB. The audited initializer binding passed.
+The first validation mix RR was .77496. Final EMA mix RR was .77004
+against .77155 for editft control and .76796 for control-seed1 on that
+diagnostic split. The registered read uses the step-955 EMA.
+
+Export 24746 completed with 3.67 CPU-s and .71 GiB peak anon.
+Checkpoint `runs/inverse/npneg-served-rivals/ema-final.pt` SHA-256
+`924c6eca716c1464daace19872e438224cd8ab84881c6469477f5a15f6de48c7`.
+The [input receipt](../../runs/inverse/npneg-served-rivals/inputs.jsonl)
+records 955 batches with the fixed rival plan.
