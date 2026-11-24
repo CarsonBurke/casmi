@@ -399,6 +399,38 @@ def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(ho
             region(torch.zeros(9))
 
 
+@pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
+def test_a_stand_in_compile_at_a_site_with_a_free_region_leaves_the_region_free(host_dynamo, monkeypatch):
+    """A test's stand-in for `torch.compile` (one returning the function itself) at a site whose region a real compile
+    left free is no Dynamo region: it runs as given and claims nothing, as at a site with no region yet, and the next
+    real compile there still takes over the free region and its entries. (A stand-in there once raised "torch.compile
+    no longer takes its region id", in tests/test_inverse_scoring_context.py after a GPU test had compiled scoring's
+    bodies, which depended on whether a visible GPU had run that test and on when its region's users were collected.)"""
+    import gc
+
+    from torch._dynamo import eval_frame
+
+    cuda_graph = host_dynamo
+
+    def double(x):
+        return x * 2
+
+    fn = cuda_graph.compiled(double, variants=2, fullgraph=True)
+    fn(torch.ones(3))
+    (region,) = next(iter(cuda_graph._REGIONS.values()))
+    del fn
+    gc.collect()
+    compile = torch.compile
+    with monkeypatch.context() as patch:
+        patch.setattr(torch, "compile", lambda fn, **kw: fn)
+        assert cuda_graph.compiled(double, variants=2, fullgraph=True) is double
+    assert not region.users
+    again = cuda_graph.compiled(double, variants=2, fullgraph=True)
+    assert again.__wrapped__ is double and torch.equal(again(torch.ones(3)), torch.full((3,), 2.0))
+    assert set(region.users) == {again} and torch.compile is compile
+    assert eval_frame._get_total_cache_entry_count(double.__code__) == 1
+
+
 def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_caller(host_dynamo, monkeypatch):
     """torch 2.10: a `compiled` region called while Dynamo traces another (`fragset._flex` inside a compiled model)
     is its source in the caller's graph, as the plain `torch.compile` it replaces is, not a graph break (an error
