@@ -551,3 +551,21 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   - completes and scores: p = .9;
   - public score equal to safe v7's within the run-to-run term (≲ .002), so .515 [.500, .532], the safe-v7 forecast;
   - commit run 3.5–4.2 T4-h, as safe v7.
+
+### 2026-11-24 · the fast candidate with the null fix (fast-safe-fix): a fresh trio · registered before the runs
+
+- `casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix` = fast-safe with v7-fix's three files replaced (`derive_bundle.py`).
+  fast-safe's `spectra.py`, `data/test_set.py` and `inverse/score.py` were v7safe's byte for byte, and fast's
+  `inverse/data.py` keeps the `pack_spectra` API that `query_batch` calls. It runs with the tested fast kernel
+  (ceac9717 snapshot, sha 1f72f14c), `-safe-nr`, `casmi-torch-site` and `casmi-isomers-morgan2`, all uploaded.
+- Each prediction is against fsi's own trio (23903–23905). By v7-fix's read above, answers are compared within the
+  A/A, not byte for byte.
+  - **base** (DUMP, the 2026-11-21 cut): passes with rank parity `bit_equal` and a receipt, p = .95. The converted
+    test set is byte-equal to fsi-base's, apart from `work/peaks`. Top 1 is 16/16 against fsi-base. Wall
+    709 ± 150 s; anon peak about 7.5 GiB.
+  - **ood-cases:** no stage fallback, p = .88; the residual risk is a fast-only path behind the first failure.
+    Wall 650–950 s; anon peak about 8.4 GiB.
+  - **risky:** 24/24 with no fallback, p = .95; top 1 against fsi-risky 24/24, p = .8. Wall 1,112 ± 200 s; anon
+    peak about 8.4 GiB.
+- Then: upload the overlay and push as its own kernel (`casmi-arm-fsi-fix`, the push-fsi kernel with the overlay
+  replaced). Submit under the gates once v7-fix's commit run is in and a slot stays free.
