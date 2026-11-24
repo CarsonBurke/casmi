@@ -448,6 +448,18 @@ class _ScoreAndPeaks(PeakExport):
         return self._tensor(batch)
 
 
+# What a `.partial` export holds beside its payload: removed before it is published.
+_SCRATCH = ("started.json", "written.npy", "spec_ll.npy", "spec_explained.npy", "acquisition_written.npy")
+
+
+def _fsync_directory(path: Path) -> None:
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _write_durably(path: Path, record: dict) -> None:
     """Replace a JSON record atomically: written and synced beside it, renamed over it, the directory synced."""
     temporary = path.with_name(f".{path.name}.tmp")
@@ -528,9 +540,15 @@ def forward_scores_with_peaks(
         raise RuntimeError("peak export requires a queued CUDA job; no CPU model fallback")
     precision = amp_dtype()
     bindings = _bindings(ckpt, host, precision)
+    partial = peaks.with_name(peaks.name + ".partial")
+    if (partial / "complete.json").is_file() and not peaks.exists():
+        # an export that died between its receipt and its rename: finish publishing it (reuse checks every hash)
+        for name in _SCRATCH:
+            (partial / name).unlink(missing_ok=True)
+        partial.rename(peaks)
+        _fsync_directory(peaks.parent)
     if (cached := _reuse(peaks, bindings)) is not None:
         return cached
-    partial = peaks.with_name(peaks.name + ".partial")
     protocol = None if lease is None else {"leases": lease[1], "shuffle_seed": shuffle_seed}
     # a lease resumes the export lease k - 1 left, or (a retry) the one it left itself part way
     resuming = lease is not None and partial.exists()
@@ -542,6 +560,8 @@ def forward_scores_with_peaks(
                 or started_record.get("running") not in (None, lease[0])):
             raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
         retry = started_record.get("running") == lease[0]
+        # the last lease's slice is durable and only its validation or publishing died: it is not scored again
+        scored = retry and started_record.get("scored") == lease[0]
         started_record |= {"running": lease[0], "retries": started_record.get("retries", 0) + retry}
         _write_durably(partial / "started.json", started_record)
     elif partial.exists():
@@ -549,7 +569,7 @@ def forward_scores_with_peaks(
     elif lease is not None and lease[0] > 0:
         raise ValueError(f"lease {lease[0]} of {lease[1]} has no matching export left by lease {lease[0] - 1}")
     else:
-        retry = False
+        retry = scored = False
         peaks.parent.mkdir(parents=True, exist_ok=True)
         partial.mkdir()
         started_record = {"bindings": bindings, "protocol": protocol, "done": [], "leases": [],
@@ -612,13 +632,13 @@ def forward_scores_with_peaks(
         density[:] = np.nan
         ll[:] = explained[:] = np.nan
         written[:] = acquisition_written[:] = 0
-    elif retry:
+    elif retry and not scored:
         for owner in (written, acquisition_written):  # the failed attempt's positions are scored again
             for a in range(0, len(owner), 1 << 24):
                 chunk = owner[a : a + (1 << 24)]
                 chunk[chunk == mark] = 0
     timing = {"blocks": 0, "loader_wait_s": 0.0, "compute_s": 0.0}
-    if shape is not None:
+    if shape is not None and not scored:
         wrapper = _ScoreAndPeaks(model).eval()
         forward = GraphedForward(
             wrapper,
@@ -652,14 +672,17 @@ def forward_scores_with_peaks(
     for stored in (density, written, ll, explained, acquisition_written, *(() if noise is None else (noise,))):
         stored.flush()
     timing["seconds"] = time.monotonic() - started
-    if lease is not None:
-        # the slice is durable before the record that says so
+    if lease is not None and not scored:
+        # the slice is durable before the record that says so. The last lease is done only once it publishes: till
+        # then it stays running, its slice marked scored, so a retry goes straight to the validation
         _durable_files(partial, (*(n for n in outputs if n != "scores.parquet"), "written.npy",
                                  "acquisition_written.npy", "spec_ll.npy", "spec_explained.npy"))
-        started_record |= {"running": None, "done": [*started_record["done"], lease[0]],
-                           "leases": [*started_record["leases"], timing]}
+        final = lease[0] == lease[1] - 1
+        started_record |= ({"scored": lease[0]} if final else
+                           {"running": None, "done": [*started_record["done"], lease[0]]})
+        started_record |= {"leases": [*started_record["leases"], timing]}
         _write_durably(partial / "started.json", started_record)
-        if lease[0] < lease[1] - 1:
+        if not final:
             return None
     for a in range(0, len(density), 1 << 20):
         values = density[a : a + (1 << 20)]
@@ -711,23 +734,9 @@ def forward_scores_with_peaks(
     with receipt.open("rb") as stream:
         os.fsync(stream.fileno())
     del density, written, ll, explained, acquisition_written
-    for name in (
-        "started.json",
-        "written.npy",
-        "spec_ll.npy",
-        "spec_explained.npy",
-        "acquisition_written.npy",
-    ):
+    for name in _SCRATCH:
         (partial / name).unlink()
-    directory = os.open(partial, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    _fsync_directory(partial)
     partial.rename(peaks)
-    directory = os.open(peaks.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    _fsync_directory(peaks.parent)
     return scores

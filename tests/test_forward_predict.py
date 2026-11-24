@@ -455,6 +455,17 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     written[stale], density[stale] = 3, np.float16(7.0)
     written.flush(), density.flush()
     del written, density
+    # the retry scores its slice, then dies validating: it stays running with its slice marked scored
+    summed = predict._sum_acquisitions
+    monkeypatch.setattr(predict, "_sum_acquisitions", lambda *_: (_ for _ in ()).throw(RuntimeError("time limit")))
+    with pytest.raises(RuntimeError, match="time limit"):
+        forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                  shuffle_seed=0, lease=(2, 3))
+    record = json.loads(started.read_text())
+    assert record["done"] == [0, 1] and record["running"] == 2 and record["scored"] == 2
+    # its next retry goes straight to the validation, scoring nothing again
+    monkeypatch.setattr(predict, "_sum_acquisitions", summed)
+    monkeypatch.setattr(predict, "GraphedForward", lambda *_: pytest.fail("a scored slice was scored again"))
     leased = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                        shuffle_seed=0, lease=(2, 3))
     # Blocks of other compositions round alike only up to the device's reduction order (about 1e-7 relative: the
@@ -479,3 +490,8 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     assert left["done"] == [] and left["running"] == 0
     assert sum(t["blocks"] for t in manifest["timing"]) >= 3
     assert not (target.with_name("leased.partial")).exists()
+    # an export that died between its receipt and its rename is published by the next call, its hashes checked
+    target.rename(partial)
+    again = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
+                                      shuffle_seed=0, lease=(2, 3))
+    assert again.equals(leased) and not partial.exists()

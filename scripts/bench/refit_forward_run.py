@@ -33,6 +33,9 @@ TERMINAL = {"completed", "culled"}
 # the warm stage's collation probe (`refit_forward_scores.probe_collation`, LOADER_WORKERS workers on the warm job's
 # CPUs); every later lease's from lease 0's own measurement (its timing in `started.json`, its peak in mlq).
 LEASE_CAP_S = 900
+# The probe plans the leases to this share of the cap, so a lease 0 slower than its probe leaves the later leases,
+# declared from its measurement, room under the cap.
+PLAN_SHARE = 0.85
 PEAK_SETUP_S = 48  # checkpoint, stores and the CUDA graph's capture (staged reads)
 PEAK_BLOCK_S = 1.4  # GPU time per full block (staged reads): the floor however fast the collation
 MARGIN = 1.2
@@ -53,10 +56,12 @@ MAX_RETRIES = 2
 
 
 def peak_leases(native: dict) -> int:
-    """How many leases the export takes: the fewest (at least 2) whose every slice fits LEASE_CAP_S at the probe's
-    rate. Fixed by the warm manifest, so every rerun splits alike."""
+    """How many leases the export takes: the fewest (at least 2) whose every slice fits PLAN_SHARE of LEASE_CAP_S at
+    the probe's rate. Fixed by the warm manifest, so every rerun splits alike."""
+    if "probe" not in native:
+        raise ValueError("the warm plan predates the collation probe: remove forward-warm and run it again")
     for n in range(2, 16):
-        if max(lease_limit(native, k, n) for k in range(n)) <= LEASE_CAP_S:
+        if max(lease_limit(native, k, n) for k in range(n)) <= PLAN_SHARE * LEASE_CAP_S:
             return n
     raise ValueError("the streamed export would need more than 15 leases under the cap; profile the collation")
 
@@ -71,18 +76,24 @@ def validation_s(native: dict) -> float:
 
 def lease_limit(native: dict, k: int, n: int, measured: dict | None = None) -> int:
     """Lease k's time limit. From the warm probe: setup, the plan, the loader's start, and the slice at the slower of
-    the GPU (PEAK_BLOCK_S) and the probed collation. From a measured lease (its `started.json` timing): its own setup
-    (all but its block loop) and its block rate. The last lease adds the validation."""
+    the GPU (PEAK_BLOCK_S) and the probed collation. From a measured lease (its `started.json` timing and mlq
+    receipt): its own setup (its attempt's wall but its block loop) and its block rate. The last lease adds the
+    validation. A measured limit above the cap is held at it: a lease that then runs out ends in MAX_RETRIES and
+    diagnosis, not a driver that refuses every rerun."""
     size = slice_blocks(native["blocks"], k, n)
     if measured is None:
         probe = native["probe"]
         setup = PEAK_SETUP_S + native["plan_s"] + probe["first_block_s"]
         rate = max(PEAK_BLOCK_S, probe["block_s"])
     else:
-        loop = measured["loader_wait_s"] + measured["compute_s"]
-        setup, rate = measured["seconds"] - loop, loop / measured["blocks"]
+        timing, saved = measured
+        loop = timing["loader_wait_s"] + timing["compute_s"]
+        # the attempt's wall also holds the imports, the checkpoint and stores before the export's own clock starts
+        wall = max(timing["seconds"], saved.get("leased_gpu_s", 0.0))
+        setup, rate = wall - loop, loop / timing["blocks"]
     final = validation_s(native) if k == n - 1 else 0.0
-    return math.ceil(MARGIN * (setup + rate * size + final))
+    limit = math.ceil(MARGIN * (setup + rate * size + final))
+    return limit if measured is None else min(limit, LEASE_CAP_S)
 
 
 def lease_memory(native: dict, measured: dict | None = None) -> tuple[dict, dict]:
@@ -173,26 +184,33 @@ def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *,
     args = submission(f"{name}-{shortlist[:16]}-{model[:16]}" + (f"-retry{attempt}" if attempt else ""), name, limit,
                       command, **job)
     number = booked(record, args)
+    known = job_state(number) is not None  # a job mlq pruned has ended: nothing to follow or measure
     if not done():
-        result = follow(number)
-        raw = a.work / "forward-peaks/peaks/complete.json"
-        if recover and not done() and raw.is_file():
-            # The export is complete and its manifest is not: re-sign it from the reused export. Its bindings name
-            # the GPU, so this is a short GPU lease of its own, not a CPU pass.
-            again = submission(f"{name}-{shortlist[:16]}-{model[:16]}-recover{attempt}", f"{name}-recover",
-                               RECOVER_S, command, **job)
-            follow(booked(history / f"{key}-recover{attempt}.json", again))
+        result = follow(number) if known else None
+        # The export is complete and its manifest is not: re-sign it from the reused export. Its bindings name the
+        # GPU, so this is a short GPU lease of its own, not a CPU pass. A recovery that failed is followed by the next.
+        for r in range(MAX_RETRIES + 1) if recover else ():
+            if done() or not exported(a.work):
+                break
+            again = submission(f"{name}-{shortlist[:16]}-{model[:16]}-recover{r}", f"{name}-recover", RECOVER_S,
+                               command, **job)
+            recovery = booked(history / f"{key}-recover{r}.json", again)
+            if job_state(recovery) is not None:
+                follow(recovery)
         if not done():
-            result.check_returncode()
+            if result is not None:
+                result.check_returncode()
             raise RuntimeError(f"{key} exited without its signed output")
-    measured = lease_receipt(number)
+    measured = lease_receipt(number) if known else {"job": number, "job_state": "pruned", "leased_gpu_s": 0.0}
     receipt.write(record, measured)
     return measured["leased_gpu_s"]
 
 
 def exported(work: Path) -> bool:
-    """The export is published (`peaks/complete.json`), whether or not its manifest was signed after it."""
-    return (work / "forward-peaks/manifest.json").is_file() or (work / "forward-peaks/peaks/complete.json").is_file()
+    """The export is complete (`complete.json`, published or about to be renamed into place by the next lease),
+    whether or not its manifest was signed after it."""
+    root = work / "forward-peaks"
+    return any((root / name).is_file() for name in ("manifest.json", "peaks/complete.json", "peaks.partial/complete.json"))
 
 
 def lease_done(work: Path, k: int) -> bool:
@@ -208,7 +226,10 @@ def job_live(record: Path) -> bool:
     know (pruned) is not running; an unreachable mlqd is an error (`job_state`), never an answer."""
     if not record.is_file():
         return False
-    return job_state(json.loads(record.read_text())["job"]) in LIVE
+    saved = json.loads(record.read_text())
+    if "job" not in saved:
+        return True  # an intent never resolved: perhaps submitted, so not ours to clean under
+    return job_state(saved["job"]) in LIVE
 
 
 def reconcile_leases(work: Path, history: Path, n: int) -> None:
@@ -268,7 +289,7 @@ def stream_peaks(a, history: Path, native: dict, common: list) -> float:
         if measured is None:
             limit, (score, job) = lease_limit(native, k, n), lease_memory(native)
         else:
-            limit, (score, job) = lease_limit(native, k, n, measured[0]), lease_memory(native, measured[1])
+            limit, (score, job) = lease_limit(native, k, n, measured), lease_memory(native, measured[1])
         total += donor_phase(a, history, "peaks", done, limit, common, key=f"peaks-{k}", recover=final,
                              job=job, score=score,
                              extra=("--lease", f"{k}/{n}", "--loader-workers", LOADER_WORKERS))
