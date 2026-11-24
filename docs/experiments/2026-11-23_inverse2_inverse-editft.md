@@ -250,3 +250,12 @@ These change resources only. Every arm's config, steps, seeds and the read are a
    switch=... bits=...`, using runs/inverse/inverse2-editft-ARM/ema-final.pt.
 7. Run `python scripts/inverse2/editft/read.py $S/yard $S/s1read $S/read.json`, append the results here, and
    quote busy shares from `scripts/host/gpulog busy JOB...`.
+
+**Placement across arms (lead-approved plan, via inverse2).**
+- The control (24528) trained with its molecule store on the device. control-seed1, switch and bits train with
+  `molecules_resident` (16G host for control-seed1 and bits, 18G for switch, VRAM 20), each alone, back to back,
+  on one snapshot. Page-cache placement is not used.
+- The two placements write byte-identical batches. The parity test is tests/test_inverse_collate.py::
+  test_molecules_on_host_collate_the_device_stores_batches_byte_for_byte, whose `resident` cases compare a resident
+  host store's batches with the device store's byte for byte. Its result is recorded here once it has run: it is
+  pending, the first step on resume.
