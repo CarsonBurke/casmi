@@ -89,7 +89,7 @@ from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.denovo.tokens import Vocab
-from casmi.device import amp_dtype, inference_autocast_dtype, require_fp32_matmul
+from casmi.device import amp_dtype, cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all": PACK.parent / "cands_w1_all",
          "bucket": PACK.parent / "cands_bucket", "holdout": PACK.parent / "cands_holdout"}
@@ -178,8 +178,7 @@ class ScoreStep(GraphedStep):
         v = self.batch.views
         if self.dtype is None:
             require_fp32_matmul(self.out.device)
-        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
-                                            cache_enabled=False):
+        with torch.no_grad(), cuda_autocast(self.out.device, self.dtype, cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
 
 
@@ -675,8 +674,7 @@ class TokenStep(GraphedStep):
         v = self.batch.views
         if self.dtype is None:
             require_fp32_matmul(self.out.device)
-        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
-                                            cache_enabled=False):
+        with torch.no_grad(), cuda_autocast(self.out.device, self.dtype, cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
 
 
@@ -854,7 +852,7 @@ class TurnStep(GraphedStep):
 
     def _body(self) -> None:
         v = self.batch.views
-        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
+        with torch.no_grad(), cuda_autocast(self.out.device, self.dtype, cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["slot"], v["ruled"]))
 
 
