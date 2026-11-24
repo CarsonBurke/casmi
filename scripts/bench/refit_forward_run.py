@@ -204,7 +204,7 @@ def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *,
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
     # rss.py measures the lease (wall, memory, VRAM and the GPU's busy share) into the history's rss.jsonl
-    command = [sys.executable, str(RSS), key, str(history / "rss.jsonl"),
+    command = [sys.executable, str(RSS), key, str(history / "rss.jsonl"), "--",
                *scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **score)]
     args = submission(f"{name}-{shortlist[:16]}-{model[:16]}" + (f"-retry{attempt}" if attempt else ""), name, limit,
                       command, **job)
@@ -323,10 +323,23 @@ def stream_peaks(a, history: Path, native: dict, common: list) -> float:
     reconcile_leases(a.work, history, n)
     packs: dict[int, subprocess.Popen] = {}
 
+    warm = json.loads((a.work / "forward-warm/manifest.json").read_text())
+
+    def current(k: int) -> bool:
+        """Slice k's pack is signed for this lease of this warm plan and donor shortlist."""
+        signed, header = pack_dir(a.work, k) / "manifest.json", pack_dir(a.work, k) / "native/manifest.json"
+        if not (signed.is_file() and header.is_file()):
+            return False
+        signed, header = json.loads(signed.read_text()), json.loads(header.read_text())
+        return (signed.get("lease") == [k, n] and all(signed.get(key) == warm.get(key) for key in ("donors", "folds", "roster"))
+                and (header.get("parts"), header.get("recipe"), header.get("shuffle_seed"))
+                == (native["blocks"], native["recipe"], native["shuffle_seed"]))
+
     def start(k: int) -> None:
-        if (k < n and k not in packs and not lease_done(a.work, k)
-                and not (pack_dir(a.work, k) / "manifest.json").is_file()):
-            shutil.rmtree(pack_dir(a.work, k), ignore_errors=True)
+        if k < n and k not in packs and not lease_done(a.work, k) and not current(k):
+            # a stale or partial pack (a killed job's temporary directory too) is scratch: packed again
+            for stale in (pack_dir(a.work, k), *a.work.glob(f".forward-pack-{k}.*")):
+                shutil.rmtree(stale, ignore_errors=True)
             packs[k] = subprocess.Popen(pack_command(a, history, native, k, n), cwd=ROOT)
 
     def finish(k: int) -> None:
@@ -341,8 +354,8 @@ def stream_peaks(a, history: Path, native: dict, common: list) -> float:
                     else (lambda k=k: lease_done(a.work, k)))
             if packed:
                 start(k)
-                start(k + 1)  # collated while lease k scores
                 finish(k)
+                start(k + 1)  # collated while lease k scores: one pack at a time, so one disk floor holds
             measured = measured_lease(a.work, history) if k else None
             if measured is None:
                 limit = lease_limit(native, k, n, packed=packed)

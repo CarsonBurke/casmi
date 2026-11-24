@@ -432,6 +432,9 @@ def main() -> None:
     out = work / folder
     with locked(work / f".{folder}.lock"):
         persistent = args.phase == "peaks"
+        if args.phase == "pack" and (out / "manifest.json").exists():
+            print(out / "manifest.json")  # packed already, by a job a stopped driver left running: the driver checks it
+            return
         if (out / "manifest.json").exists() or (out.exists() and not persistent):
             raise FileExistsError(out)
         if persistent:

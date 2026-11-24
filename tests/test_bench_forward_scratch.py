@@ -10,7 +10,7 @@ import pytest
 from scripts.bench import refit_forward_run
 
 # a warm stage's stream plan: 768 blocks, a 100 s plan, and a probe collating 1.0 s a block on 3 workers
-STREAM = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "plan_s": 100.0, "peak_pairs": 4 * 10**8,
+STREAM = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "recipe": None, "plan_s": 100.0, "peak_pairs": 4 * 10**8,
           "probe": {"first_block_s": 10.0, "block_s": 1.0, "anon_peak_gb": 3.0, "scope": {"anon_start_gb": 1.0}}}
 
 
@@ -296,6 +296,9 @@ def test_donor_phase_resubmits_under_a_fresh_key_and_recovers_on_a_gpu_lease(tmp
     (first, lease), (second, recovery) = booked
     key = lambda argv: argv[argv.index("--idempotency-key") + 1]  # noqa: E731
     assert first == "peaks-1.json" and key(lease).endswith("-retry1")
+    # rss.py measures the lease and hands gpuscope its whole command, declarations and all
+    wrapped = lease[lease.index("--") + 1:]
+    assert wrapped[1:5] == [str(refit_forward_run.RSS), "peaks-1", str(history / "rss.jsonl"), "--"]
     assert second == "peaks-1-recover0.json" and key(recovery).endswith("-recover0")
     assert recovery[recovery.index("--time-limit") + 1] == f"{refit_forward_run.RECOVER_S}s"
     assert recovery[recovery.index("--vram") + 1] != "0G"
@@ -432,3 +435,29 @@ def test_packed_slices_are_collated_ahead_and_removed_once_scored(work, monkeypa
     assert pack[pack.index("--threads") + 1] == "4" and pack[pack.index("--time-limit") + 1] == "9m"
     assert "systemd-run" not in pack  # it runs in the cpujob's own scope
     assert not any((a.work / f"forward-pack-{k}").exists() for k in range(2))
+
+
+def test_a_stale_pack_and_a_killed_jobs_temporary_one_are_packed_again(work, monkeypatch):
+    a, _ = work
+    a.live = False
+    stale = a.work / "forward-pack-0"
+    (stale / "native").mkdir(parents=True)
+    (stale / "manifest.json").write_text(json.dumps({"lease": [0, 2]}))
+    (stale / "native/manifest.json").write_text(json.dumps({"parts": 768, "recipe": None, "shuffle_seed": 1}))
+    (a.work / ".forward-pack-1.abc").mkdir()
+    packed = []
+
+    class Pack:
+        def __init__(self, argv, **_):
+            k = int(argv[argv.index("--lease") + 1].split("/")[0])
+            assert not (a.work / f"forward-pack-{k}").exists() and not list(a.work.glob(f".forward-pack-{k}.*"))
+            packed.append(k)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(refit_forward_run.subprocess, "Popen", Pack)
+    monkeypatch.setattr(refit_forward_run, "donor_phase", lambda *_, **__: 1.0)
+    monkeypatch.setattr(refit_forward_run, "job_live", lambda _: False)
+    refit_forward_run.run(a, a.work / "history")
+    assert packed == [0, 1]
