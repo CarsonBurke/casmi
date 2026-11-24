@@ -112,3 +112,11 @@ the map path faults in.
   table (fork beside running threads, as it could beside the planner's plan threads before).
 - The 4-6 eager scoring tests that fail only when run beside tests/test_inverse.py ("initialises CUDA without the
   gpu mark") fail the same way on afc28572; each file passes alone.
+
+### The A/B's lease against the 20:00 rule (registered before 24275 runs)
+The A/B measures how long the GPU waits on host collation, so its lease cannot be busy: expected card busy share over
+the lease 0.10-0.20 (kernels about 7 s a leg over 8 legs of 15-65 s, plus compile and setup), the treatment legs
+higher than the control's. It is one lease of about 8-10 min and the only way to time the GPU loop with its real
+consumer. The fill and sizes were measured under cpujob (24241, 24248). VRAM declared 10 GiB = 1.25 x the 7.89 GiB
+reserved peak this scorer measured in 23950; host 6G, as 23950, so the control is comparable. Only the `-m gpu`
+tests run in the lease (one file, seconds); declarations go through snap_submit (env).
