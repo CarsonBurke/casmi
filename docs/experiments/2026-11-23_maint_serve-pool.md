@@ -164,3 +164,24 @@ second window's included.
 (about 15 s here) plus 1.3 s of match and about 1.5 s of prepare. Nothing is filled or pinned (table_bytes 0). A
 pool without source rows pays the graph check on top: 47.8 s unchunked at this cap, no better than the window.
 Chunked, it is being measured. That pool is fixed once and for all by `kpack.name_source` (a minute for np500).
+
+**The graph check, chunked or in one pass (cpujob 24505, 2.5 GB cap, 2 threads).** This is the check alone, np500
+on call 0, with the call's cache rows evicted before each pass. Order: chunked, one pass, chunked, one pass:
+6.6, 21.2, 14.1, 10.2 s. That gives no clear ranking (the host was under memory pressure, with a queue in
+pressure_backoff). None reproduce the GPU job's 47.8 s, which shared its cap with the server's anon and the
+collators. Chunking stays, on its argument (what is read ahead is compared before reclaim), not on this evidence.
+A pool without source rows pays about 6-48 s a cold 200k call, against 1.3 s with them, so pools should be named
+(`name_source`).
+
+**Pre-registered: call 3 (mlq, serve_bench --ab 3 --pool COPY NP500, 58f543f9).** Same server and order as call
+0 (window; pool0, the copy; pool1, np500; window again). Call 3 has 204,401 rows and 1.63M instances, with the
+largest records: 9.85 GB in the pool, a 9.27 GB window. Eviction as before. Declared 16 GB: call 0's base (5.4 -
+2.77 = 2.6 GB) plus the window gives about 12 GB, and 24130's call 1 base (5.4 GB) would give 14.7.
+1. Both pool legs served by their pools. pool0's match at most 2 s; pool1's graph check 6-50 s.
+2. Each pool against the window: no null mismatches, and each channel's max |diff| at most 2x the window-window
+   gap on the call.
+3. pool0's count + read within 25% of the window leg's, and loader wait under 20% of the read. This is the risk: the
+   pool's 9.85 GB is read in place, and the cap leaves it about 3-4 GB of page cache.
+4. Window leg's table (cold fill) 45-150 s. pool0's total 30-60 s (count + read about 1.9x call 0's, by
+   instances).
+5. Peak anon 11-14.5 GB.
