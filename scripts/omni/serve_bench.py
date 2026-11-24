@@ -99,7 +99,7 @@ def main() -> None:
         legs.append({"warmup": warm.height} | server.last | {"total_s": time.monotonic() - c0})
         print(json.dumps(legs[-1], default=float), flush=True)
         for k, i in enumerate(int(x) for x in a.ab.split(",")):
-            pools = {f"pool{n}": d for n, d in enumerate(a.pool or ())}
+            pools = {f"pool{n}": str(d) for n, d in enumerate(a.pool or ())}
             if pools:  # window against each pool, ABBA, then the window again: the read's own spread beside them
                 order = (("window", *pools) if k % 2 == 0 else (*pools, "window")) + ("window2",)
             else:

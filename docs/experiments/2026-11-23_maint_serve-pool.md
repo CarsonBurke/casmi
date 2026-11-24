@@ -115,7 +115,7 @@ packed.json also pins the cache's row-number generation (`cache.generation_of`, 
 writes another), and `kpack.is_source` takes the shortcut only when root and generation are both equal; otherwise
 every record goes by its graph. A test rewrites the cache under a pool and gets "graphs". The compaction swap
 (columns renamed, index untouched) keeps the generation, and its rows keep their molecules (canary-checked). The
-np500 copy got its generation key by hand, since its graphs were checked in 24382. 24387 runs the snapshot from
-before this change: the records and the gather are the same, and only the gate's glob differs. Call 3 runs the
-final code. The floor without source rows is the graph check, about 4-5 s a 200k-row call, against about 0 with
+np500 copy got its generation key by hand, since its graphs were checked in 24382. 24387 failed at once: the
+worktree lacked its data/runs links, so the snapshot found no cache (92 MB, nothing run). It was resubmitted as
+24427 on 5e7e4ec9, the final code. The floor without source rows is the graph check, about 4-5 s a 200k-row call, against about 0 with
 them.
