@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import mmap
 import multiprocessing as mp
 import os
 import time
@@ -74,6 +75,7 @@ PRIOR = ROOT / "data/denovo/corpus"
 DATABASE = ROOT / "data/db/structures.parquet"
 CATALOGUED = ("C1", "C2")  # evaluation classes whose structure the competition's database holds (docs/DESIGN.md)
 PEAKS = 64
+PEAKS_LOSSLESS = 128
 SPELLINGS = 16
 MAX_LEN = 162  # tokens of a spelling, BOS and EOS included (the de novo corpus's longest is 160 without them)
 MIN_PEAKS = 3
@@ -204,16 +206,16 @@ def adduct_deltas(adducts) -> np.ndarray:
     return np.stack([ion_deltas(int(c), float(m)) for c, m in zip(adducts.charge, adducts.carrier_mass, strict=True)])
 
 
-def peak_offsets(spectra: SpectrumStore, rows: np.ndarray) -> np.ndarray:
-    """(rows + 1,) offsets of the peaks kept of each of the store's spectra `rows`: at most `PEAKS` each."""
-    return np.concatenate([[0], np.cumsum(np.minimum(np.diff(spectra.peak_off)[rows], PEAKS))]).astype(np.int64)
+def peak_offsets(spectra: SpectrumStore, rows: np.ndarray, peaks: int = PEAKS) -> np.ndarray:
+    """(rows + 1,) offsets of the peaks kept of each of the store's spectra `rows`: at most `peaks` each."""
+    return np.concatenate([[0], np.cumsum(np.minimum(np.diff(spectra.peak_off)[rows], peaks))]).astype(np.int64)
 
 
-def kept_peaks(spectra: SpectrumStore, rows: np.ndarray, off: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def kept_peaks(spectra: SpectrumStore, rows: np.ndarray, off: np.ndarray, peaks: int = PEAKS) -> tuple[np.ndarray, np.ndarray]:
     """The kept peaks (`top_peaks`) of spectra `rows`, spectrum i's at off[i]:off[i + 1] (offsets from 0): their m/z
     (f64, as the annotator reads them; stored and read by the model as f32) and weights (f32)."""
     mz, w = np.zeros(int(off[-1])), np.zeros(int(off[-1]), np.float32)
-    top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows, PEAKS, mz, w, off)
+    top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows, peaks, mz, w, off)
     return mz, w
 
 
@@ -241,12 +243,12 @@ class Acquired:
     vocab: object  # casmi.denovo.tokens.Vocab
 
     @classmethod
-    def of(cls, spectra: SpectrumStore, rows: np.ndarray, vocab) -> Acquired:
+    def of(cls, spectra: SpectrumStore, rows: np.ndarray, vocab, peaks: int = PEAKS) -> Acquired:
         """Spectra `rows` of a store, in that order (each must have a known adduct)."""
         rows = np.asarray(rows, np.int64)
         assert (spectra.adduct_id[rows] >= 0).all(), "a spectrum without a known adduct cannot be annotated"
-        off = peak_offsets(spectra, rows)
-        mz, w = kept_peaks(spectra, rows, off)
+        off = peak_offsets(spectra, rows, peaks=peaks)
+        mz, w = kept_peaks(spectra, rows, off, peaks=peaks)
         return cls(off, mz.astype(np.float32), w, **acquisitions(spectra, rows), adduct_deltas=adduct_deltas(spectra.adducts),
                    vocab=vocab)
 
@@ -504,10 +506,14 @@ class WriterPack:
     def __init__(self, path: Path = OUT, holdout: Path | None = None):
         self.path = Path(path)
         load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
+        random_arrays = {"p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "prior_tok", "prior_formula"}
         for k in ("peak_off", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "s_adduct", "s_domain", "s_charge",
                   "s_ce", "s_pmz", "s_mol", "s_role", "adduct_deltas", "m_formula", "sp_tok", "sp_off", "m_sp", "prior_tok",
                   "prior_off", "prior_formula", "prior_np"):
-            setattr(self, k, load(k))
+            arr = load(k)
+            if k in random_arrays and getattr(arr, "_mmap", None) is not None:
+                arr._mmap.madvise(mmap.MADV_RANDOM)
+            setattr(self, k, arr)
         self.molecules = pl.read_parquet(self.path / "molecules.parquet")
         self.queries = pl.read_parquet(self.path / "queries.parquet")
         self.build = json.loads((self.path / "build.json").read_text())
@@ -547,7 +553,7 @@ class WriterPack:
         role[held[np.asarray(self.s_mol)]] &= np.uint8(~ROLE_TRAIN & 0xFF)
         self.s_role = role
         self.molecules = self.molecules.with_columns(train=pl.col("train") & ~pl.Series(held))
-        prior_key = np.load(self.path / "prior_key.npy")  # the formula index's (`write_index`)
+        prior_key = np.load(self.path / "prior_key.npy", mmap_mode="r")  # the formula index's (`write_index`)
         assert len(prior_key) == len(self.prior_off) - 1, "the pack's formula index is of other prior rows"
         self.prior_held = np.isin(prior_key, h.prior)
         self.synth_held = np.isin(prior_key, h.synth)

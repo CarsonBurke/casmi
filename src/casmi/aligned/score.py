@@ -84,8 +84,26 @@ from torch import nn
 from casmi import usage
 from casmi.aligned.pack import MAX_LEN, STRUCTURES, Acquired, WriterPack, _encode, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
-from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums, token_nll
+from casmi.aligned.wdata import (
+    Bucket,
+    _acquired,
+    _acquired_lossless,
+    annotate,
+    bucket_of,
+    copy_peaks,
+    copy_peaks_lossless,
+    no_aug,
+)
+from casmi.aligned.writer import (
+    ABSENT,
+    EVIDENCE,
+    Writer,
+    WriterConfig,
+    config_of,
+    evidence_fields,
+    teacher_sums,
+    token_nll,
+)
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.denovo.tokens import Vocab
@@ -172,6 +190,7 @@ class ScoreStep(GraphedStep):
     def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *, fp32: bool = False):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward, self.dtype = forward, inference_autocast_dtype(device, fp32=fp32)
+        self.evidence = evidence_fields(shape.config)
         self.out = torch.zeros(shape.bucket.rows, 3, device=device)
 
     def _body(self) -> None:
@@ -180,7 +199,7 @@ class ScoreStep(GraphedStep):
             require_fp32_matmul(self.out.device)
         with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
                                             cache_enabled=False):
-            self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
+            self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in self.evidence}))
 
 
 @njit(cache=True, nogil=True)
@@ -600,8 +619,12 @@ def _pack(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, 
                     slot = slots[b][g, f] = len(slots[b])
                     v = open_[b][1]
                     v["formula"][slot] = formulas[f]
-                    copy_peaks(slot, rows, config.peaks // len(rows), *acquired, *_acquired(v))
-                    annotate(v, slot, formulas[f], deltas)
+                    if config.lossless:
+                        caps, floors, _ = no_aug(len(rows))
+                        copy_peaks_lossless(slot, rows, caps, floors, *acquired, *_acquired_lossless(v))
+                    else:
+                        copy_peaks(slot, rows, config.peaks // len(rows), *acquired, *_acquired(v))
+                    annotate(v, slot, formulas[f], deltas, isotopes=config.lossless)
                 v = open_[b][1]
                 take = min(len(where), BUCKETS[b].rows - filled[b])
                 fill_tokens(v["tokens"], v["owner"], filled[b], slots[b][g, f], store.tok, store.off, spellings[where[:take]])
@@ -669,6 +692,7 @@ class TokenStep(GraphedStep):
                  output_dtype=torch.float32, fp32: bool = False):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward, self.dtype = forward, inference_autocast_dtype(device, fp32=fp32)
+        self.evidence = evidence_fields(shape.config)
         self.out = torch.zeros(shape.bucket.rows, shape.bucket.length - 1, 2, device=device, dtype=output_dtype)
 
     def _body(self) -> None:
@@ -677,7 +701,7 @@ class TokenStep(GraphedStep):
             require_fp32_matmul(self.out.device)
         with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
                                             cache_enabled=False):
-            self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
+            self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in self.evidence}))
 
 
 def _prefetch_token_batches(batches, executor):
@@ -850,12 +874,13 @@ class TurnStep(GraphedStep):
     def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward, self.dtype = forward, amp_dtype(device)
+        self.evidence = evidence_fields(shape.config)
         self.out = torch.zeros(shape.bucket.queries, POOL, device=device)
 
     def _body(self) -> None:
         v = self.batch.views
         with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
-            self.out.copy_(self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["slot"], v["ruled"]))
+            self.out.copy_(self.forward(v["tokens"], v["formula"], {k: v[k] for k in self.evidence}, v["slot"], v["ruled"]))
 
 
 def play(turn, real: np.ndarray, board: int, turns: int = TURNS) -> tuple[np.ndarray, np.ndarray]:
@@ -916,8 +941,12 @@ class BoardRead:
                 for i, g in enumerate(part):
                     rows = np.asarray(spectra[g], np.int64)[: self.config.spectra]
                     v["formula"][i] = formula[g]
-                    copy_peaks(i, rows, self.config.peaks // len(rows), *acquired, *_acquired(v))
-                    annotate(v, i, formula[g], deltas)
+                    if self.config.lossless:
+                        caps, floors, _ = no_aug(len(rows))
+                        copy_peaks_lossless(i, rows, caps, floors, *acquired, *_acquired_lossless(v))
+                    else:
+                        copy_peaks(i, rows, self.config.peaks // len(rows), *acquired, *_acquired(v))
+                    annotate(v, i, formula[g], deltas, isotopes=self.config.lossless)
                     for j, s in enumerate(store.sp[pools[g]]):
                         v["tokens"][i, j, :lengths[s]] = store.tok[store.off[s]:store.off[s + 1]]
                 yield b, buf, v, part
@@ -1227,6 +1256,8 @@ def run(args: argparse.Namespace) -> None:
         (out / "table.parquet").symlink_to(table.resolve())
     model, state, device = _cuda(args.run)
     pack, store = WriterPack(args.pack), Candidates(where)
+    if model.config.lossless and "peaks_kept" in pack.build and not pack.build.get("isotopes", False):
+        raise ValueError(f"lossless model requires an isotope-annotated 128-peak pack, got {args.pack}")
     cands_sha = _digest(where / "cands.parquet")  # the spellings this read is of (`respell` changes them)
     assert pack.vocab.tokens == tuple(state["vocab"]), "the run and the pack disagree on the vocabulary"
     t = pl.read_parquet(table, columns=["qid", "ik14"]).with_row_index("row")

@@ -35,7 +35,9 @@ order.
 
 from __future__ import annotations
 
+import contextlib
 import mmap
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,9 +45,9 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.aligned.annotate import ERR_UNIT, annotate_top
+from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
 from casmi.aligned.holdout import bound_store
-from casmi.aligned.pack import ROLE_TRAIN, WriterPack
+from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig
 from casmi.batchbuf import layout, views
 from casmi.inverse.annotate import TOL_PPM
@@ -69,11 +71,14 @@ class Bucket:
 
     def fields(self, c: WriterConfig) -> dict:
         b, s, t, a = self.evidence, c.spectra, c.peaks, c.alts
-        return {"tokens": (np.uint8, (self.rows, self.length)), "formula": (np.int16, (self.rows, N_ELEMENTS)),
-                "source": (np.uint8, (b,)), "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s, c.energies)), "s_pmz": (np.float32, (b, s)),
-                "p_slot": (np.uint8, (b, t)), "p_mz": (np.float32, (b, t)), "p_w": (np.float32, (b, t)),
-                "p_n": (np.uint8, (b, t)), "p_alt": (np.uint8, (b, t, a, N_ELEMENTS)), "p_err": (np.int16, (b, t, a)),
-                "p_kind": (np.uint8, (b, t, a))}
+        out = {"tokens": (np.uint8, (self.rows, self.length)), "formula": (np.int16, (self.rows, N_ELEMENTS)),
+               "source": (np.uint8, (b,)), "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s, c.energies)), "s_pmz": (np.float32, (b, s)),
+               "p_slot": (np.uint8, (b, t)), "p_mz": (np.float32, (b, t)), "p_w": (np.float32, (b, t)),
+               "p_n": (np.uint8, (b, t)), "p_alt": (np.uint8, (b, t, a, N_ELEMENTS)), "p_err": (np.int16, (b, t, a)),
+               "p_kind": (np.uint8, (b, t, a))}
+        if c.lossless:
+            out["p_sw"] = (np.float32, (b, t, s))
+        return out
 
 
 # About 21k target tokens a batch; a third of them queries'.
@@ -189,16 +194,261 @@ def copy_peaks(i, rows, quota, peak_off, P_mz, P_w, S_adduct, S_ce, S_pmz, s_add
 
 
 @njit(cache=True, nogil=True)
-def annotate_peaks(i, a, b, formula, deltas, p_mz, p_n, p_alt, p_err, p_kind):
-    """Annotate batch row i's peaks a..b (one spectrum's) under `formula` (int64 element counts) and the ion
-    `deltas` of its adduct, from the m/z the model reads."""
+def _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, n_cand,
+                          p_slot, p_mz, p_w, p_sw):
+    """Merge candidate peaks across scans sharing the EXACT same `s_adduct` within max(10 ppm, 2 mDa), keep the top
+    `T` unique ions by persistence-weighted max weight, write (p_slot, p_mz, p_w, p_sw) sorted by (adduct_group, mz),
+    and return (kept_count, kept_src)."""
+    T = p_slot.shape[1]
+    S = p_sw.shape[2]
+    kept_src = np.full(T, -1, np.int64)
+    if n_cand == 0:
+        return 0, kept_src
+    # Assign each slot 0..k-1 to an adduct group in order of first appearance.
+    grp_adduct = np.empty(k, np.int16)
+    grp_size = np.zeros(k, np.int64)
+    slot_grp = np.empty(k, np.int64)
+    n_grp = 0
+    for s in range(k):
+        ad = s_adduct[i, s]
+        found = -1
+        for g in range(n_grp):
+            if grp_adduct[g] == ad:
+                found = g
+                break
+        if found < 0:
+            found = n_grp
+            grp_adduct[n_grp] = ad
+            n_grp += 1
+        slot_grp[s] = found
+        grp_size[found] += 1
+    # Sort candidates by (adduct_group, mz) stably.
+    keys = np.empty(n_cand, np.float64)
+    for j in range(n_cand):
+        keys[j] = slot_grp[cand_slot[j]] * 1e6 + cand_mz[j]
+    order = np.argsort(keys, kind="mergesort")
+    # Linear sweep to build same-adduct ion clusters within max(10 ppm, 2 mDa).
+    cl_grp = np.empty(n_cand, np.int64)
+    cl_rep_slot = np.empty(n_cand, np.int64)
+    cl_rep_mz = np.empty(n_cand, np.float64)
+    cl_rep_w = np.empty(n_cand, np.float32)
+    cl_rep_src = np.empty(n_cand, np.int64)
+    cl_sw = np.zeros((n_cand, S), np.float32)
+    n_cl = 0
+    cur_grp = -1
+    anchor_mz = -1.0
+    for idx in range(n_cand):
+        j = order[idx]
+        sl = cand_slot[j]
+        g = slot_grp[sl]
+        mz = cand_mz[j]
+        w = cand_w[j]
+        src = cand_src[j]
+        tol = max(10e-6 * anchor_mz, 0.002) if anchor_mz > 0.0 else 0.0
+        # Never collapse two resolved peaks from the same scan (preserves Orbitrap doublets and makes k=1 exact identity).
+        if n_cl == 0 or g != cur_grp or (mz - anchor_mz) > tol or cl_sw[n_cl - 1, sl] > 0.0:
+            c = n_cl
+            n_cl += 1
+            cur_grp = g
+            anchor_mz = mz
+            cl_grp[c] = g
+            cl_rep_slot[c] = sl
+            cl_rep_mz[c] = mz
+            cl_rep_w[c] = w
+            cl_rep_src[c] = src
+            cl_sw[c, sl] = w
+        else:
+            c = n_cl - 1
+            cl_sw[c, sl] = w
+            if w > cl_rep_w[c]:
+                cl_rep_w[c] = w
+                cl_rep_slot[c] = sl
+                cl_rep_mz[c] = mz
+                cl_rep_src[c] = src
+    # Score clusters by adduct-size-normalized persistence-weighted max weight.
+    cl_imp = np.empty(n_cl, np.float64)
+    for c in range(n_cl):
+        n_pres = 0
+        for s in range(k):
+            if cl_sw[c, s] > 0.0:
+                n_pres += 1
+        cl_imp[c] = cl_rep_w[c] * (1.0 + 0.15 * (n_pres - 1) / grp_size[cl_grp[c]])
+    if n_cl > T:
+        keep = np.argsort(-cl_imp, kind="mergesort")[:T]
+    else:
+        keep = np.arange(n_cl, dtype=np.int64)
+    n_out = len(keep)
+    # Final sort by (adduct_group, rep_mz) so adduct groups remain contiguous for online annotation.
+    out_keys = np.empty(n_out, np.float64)
+    for idx in range(n_out):
+        c = keep[idx]
+        out_keys[idx] = cl_grp[c] * 1e6 + cl_rep_mz[c]
+    out_ord = np.argsort(out_keys, kind="mergesort")
+    for t in range(n_out):
+        c = keep[out_ord[t]]
+        p_slot[i, t] = cl_rep_slot[c]
+        p_mz[i, t] = cl_rep_mz[c]
+        p_w[i, t] = cl_rep_w[c]
+        for s in range(k):
+            p_sw[i, t, s] = cl_sw[c, s]
+        kept_src[t] = cl_rep_src[c]
+    return n_out, kept_src
+
+
+@njit(cache=True, nogil=True)
+def _select_slot_peaks(a, b, P_w, P_n, P_kind, cap, w_floor, drop_iso, check_iso):
+    """Surviving peak indices in [a, b) after optional isotope dropout, weight floor (keeping at least min(n, 6)
+    heaviest peaks), and top-`cap` truncation."""
+    n = b - a
+    if n == 0:
+        return np.empty(0, np.int64)
+    surv = np.empty(n, np.int64)
+    ns = 0
+    for p in range(a, b):
+        if check_iso and drop_iso and P_n[p] > 0 and P_kind[p, 0] >= 2:
+            continue
+        surv[ns] = p
+        ns += 1
+    if ns == 0:
+        return np.empty(0, np.int64)
+    w = np.empty(ns, np.float32)
+    for j in range(ns):
+        w[j] = P_w[surv[j]]
+    ord_w = np.argsort(-w, kind="mergesort")
+    lim = min(ns, cap)
+    min_keep = min(lim, 6)
+    out = np.empty(lim, np.int64)
+    no = 0
+    for idx in range(lim):
+        j = ord_w[idx]
+        if idx < min_keep or w[j] >= w_floor:
+            out[no] = surv[j]
+            no += 1
+    return out[:no]
+
+
+@njit(cache=True, nogil=True)
+def fill_query_lossless(i, rows, cap_per_slot, w_floor_per_slot, drop_iso,
+                        peak_off, P_mz, P_w, P_n, P_alt, P_err, P_kind, S_adduct, S_ce, S_pmz,
+                        s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_sw, p_n, p_alt, p_err, p_kind):
+    """Lossless batch row i from pre-annotated pack spectra `rows`: same-adduct cross-scan peak alignment with
+    breakdown weights `p_sw` and optional training density/isotope dropout."""
+    k = len(rows)
+    total = 0
+    for slot in range(k):
+        r = rows[slot]
+        s_adduct[i, slot] = S_adduct[r]
+        s_ce[i, slot] = S_ce[r, :s_ce.shape[2]]
+        s_pmz[i, slot] = S_pmz[r]
+        total += min(peak_off[r + 1] - peak_off[r], cap_per_slot[slot])
+    cand_slot = np.empty(total, np.int64)
+    cand_mz = np.empty(total, np.float64)
+    cand_w = np.empty(total, np.float32)
+    cand_src = np.empty(total, np.int64)
+    n_cand = 0
+    for slot in range(k):
+        r = rows[slot]
+        a, b = peak_off[r], peak_off[r + 1]
+        keep = _select_slot_peaks(a, b, P_w, P_n, P_kind, cap_per_slot[slot], w_floor_per_slot[slot], drop_iso, True)
+        for idx in range(len(keep)):
+            p = keep[idx]
+            cand_slot[n_cand] = slot
+            cand_mz[n_cand] = P_mz[p]
+            cand_w[n_cand] = P_w[p]
+            cand_src[n_cand] = p
+            n_cand += 1
+    n_out, kept_src = _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, n_cand,
+                                            p_slot, p_mz, p_w, p_sw)
+    for t in range(n_out):
+        p = kept_src[t]
+        p_n[i, t] = P_n[p]
+        p_alt[i, t] = P_alt[p]
+        p_err[i, t] = P_err[p]
+        p_kind[i, t] = P_kind[p]
+
+
+@njit(cache=True, nogil=True)
+def copy_peaks_lossless(i, rows, cap_per_slot, w_floor_per_slot,
+                        peak_off, P_mz, P_w, S_adduct, S_ce, S_pmz,
+                        s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_sw):
+    """Lossless unannotated batch row i from pack spectra `rows` (for `Lists` and `score._pack`, annotated online by
+    `annotate(..., isotopes=True)`)."""
+    k = len(rows)
+    total = 0
+    for slot in range(k):
+        r = rows[slot]
+        s_adduct[i, slot] = S_adduct[r]
+        s_ce[i, slot] = S_ce[r, :s_ce.shape[2]]
+        s_pmz[i, slot] = S_pmz[r]
+        total += min(peak_off[r + 1] - peak_off[r], cap_per_slot[slot])
+    cand_slot = np.empty(total, np.int64)
+    cand_mz = np.empty(total, np.float64)
+    cand_w = np.empty(total, np.float32)
+    cand_src = np.empty(total, np.int64)
+    dummy_n = np.empty(0, np.uint8)
+    dummy_k = np.empty((0, 1), np.uint8)
+    n_cand = 0
+    for slot in range(k):
+        r = rows[slot]
+        a, b = peak_off[r], peak_off[r + 1]
+        keep = _select_slot_peaks(a, b, P_w, dummy_n, dummy_k, cap_per_slot[slot], w_floor_per_slot[slot], False, False)
+        for idx in range(len(keep)):
+            p = keep[idx]
+            cand_slot[n_cand] = slot
+            cand_mz[n_cand] = P_mz[p]
+            cand_w[n_cand] = P_w[p]
+            cand_src[n_cand] = p
+            n_cand += 1
+    _align_peaks_lossless(i, k, s_adduct, cand_slot, cand_mz, cand_w, cand_src, n_cand, p_slot, p_mz, p_w, p_sw)
+
+
+@njit(cache=True, nogil=True)
+def drop_iso_row(i, p_slot, p_mz, p_w, p_sw, p_n, p_alt, p_err, p_kind):
+    """Compact out pure isotope peaks (`p_n > 0` and `p_kind[:, 0] >= 2`) from annotated lossless row `i`."""
+    T = p_slot.shape[1]
+    w_pos = 0
+    for r in range(T):
+        if p_slot[i, r] == ABSENT:
+            break
+        if p_n[i, r] > 0 and p_kind[i, r, 0] >= 2:
+            continue
+        if w_pos != r:
+            p_slot[i, w_pos] = p_slot[i, r]
+            p_mz[i, w_pos] = p_mz[i, r]
+            p_w[i, w_pos] = p_w[i, r]
+            p_sw[i, w_pos] = p_sw[i, r]
+            p_n[i, w_pos] = p_n[i, r]
+            p_alt[i, w_pos] = p_alt[i, r]
+            p_err[i, w_pos] = p_err[i, r]
+            p_kind[i, w_pos] = p_kind[i, r]
+        w_pos += 1
+    for r in range(w_pos, T):
+        if p_slot[i, r] == ABSENT:
+            break
+        p_slot[i, r] = ABSENT
+        p_mz[i, r] = 0.0
+        p_w[i, r] = 0.0
+        p_sw[i, r] = 0.0
+        p_n[i, r] = 0
+        p_alt[i, r] = 0
+        p_err[i, r] = 0
+        p_kind[i, r] = 0
+
+
+@njit(cache=True, nogil=True)
+def annotate_peaks(i, a, b, formula, deltas, p_mz, p_n, p_alt, p_err, p_kind, isotopes=False):
+    """Annotate batch row i's peaks a..b (one spectrum's or adduct group's) under `formula` (int64 element counts)
+    and the ion `deltas` of its adduct, from the m/z the model reads."""
     q = b - a
     if q == 0:
         return
     A, E = p_alt.shape[2], p_alt.shape[3]
     alt, err = np.zeros((q, A, E), np.uint8), np.zeros((q, A), np.int16)
     kind, fit = np.zeros((q, A), np.uint8), np.zeros(q, np.uint8)
-    annotate_top(formula, p_mz[i, a:b].astype(np.float64), deltas, alt, err, kind, fit)
+    if isotopes:
+        annotate_top_iso(formula, p_mz[i, a:b].astype(np.float64), deltas, alt, err, kind, fit)
+    else:
+        annotate_top(formula, p_mz[i, a:b].astype(np.float64), deltas, alt, err, kind, fit)
     p_n[i, a:b] = fit
     p_alt[i, a:b] = alt
     p_err[i, a:b] = err
@@ -206,16 +456,17 @@ def annotate_peaks(i, a, b, formula, deltas, p_mz, p_n, p_alt, p_err, p_kind):
 
 
 @njit(cache=True, nogil=True)
-def annotate_row(i, formula, deltas, s_adduct, p_slot, p_mz, p_n, p_alt, p_err, p_kind):
-    """Annotate all of batch row i's peaks under `formula`: each spectrum slot's (a run of `p_slot`) with its
-    adduct's row of `deltas` ((adducts, 2))."""
+def annotate_row(i, formula, deltas, s_adduct, p_slot, p_mz, p_n, p_alt, p_err, p_kind, isotopes=False):
+    """Annotate all of batch row i's peaks under `formula`: each contiguous run sharing an adduct with its row of
+    `deltas` ((adducts, 2))."""
     T = p_slot.shape[1]
     a = 0
     while a < T and p_slot[i, a] != ABSENT:
-        b = a
-        while b < T and p_slot[i, b] == p_slot[i, a]:
+        ad = s_adduct[i, p_slot[i, a]]
+        b = a + 1
+        while b < T and p_slot[i, b] != ABSENT and s_adduct[i, p_slot[i, b]] == ad:
             b += 1
-        annotate_peaks(i, a, b, formula, deltas[s_adduct[i, p_slot[i, a]]], p_mz, p_n, p_alt, p_err, p_kind)
+        annotate_peaks(i, a, b, formula, deltas[ad], p_mz, p_n, p_alt, p_err, p_kind, isotopes)
         a = b
 
 
@@ -263,9 +514,10 @@ class SynthStore:
                                       or self.eligible.ndim != 1 or self.eligible.dtype != np.dtype(bool)
                                       or self.present.shape != self.at.shape or self.present.shape != self.cond_adduct.shape):
             raise ValueError("invalid writer synthetic projection")
-        for k in ("ion_mz", "ion_logp"):  # the compact view: asked into the page cache whole, once
+        for k in ("ion_mz", "ion_logp"):  # random row access; avoid MADV_WILLNEED (6 GB) thrashing tight cgroup caps
             x = np.load(self.path / f"c_{k}.npy", mmap_mode="r")
-            x._mmap.madvise(mmap.MADV_WILLNEED)
+            if getattr(x, "_mmap", None) is not None:
+                x._mmap.madvise(mmap.MADV_RANDOM)
             setattr(self, k, x)
 
     def position(self, prior_row: int) -> int:
@@ -338,6 +590,55 @@ def draw_synth_conditions(rng: np.random.Generator, counts: np.ndarray, availabl
     return np.sort(rng.choice(available, count, replace=False))
 
 
+def no_aug(k: int, cap: int = PEAKS_LOSSLESS) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Deterministic (no dropout) per-slot caps, weight floors, and isotope dropout flag for lossless reads."""
+    return np.full(k, cap, np.int64), np.zeros(k, np.float32), False
+
+
+def draw_aug(rng: np.random.Generator, k: int, cap: int = PEAKS_LOSSLESS) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Training density/floor dropout (p=0.5: log-uniform k in [12, cap], intensity floor in [1e-4, 2e-2]) and
+    independent isotope-peak dropout (p=0.5)."""
+    if rng.random() < 0.5:
+        caps = np.rint(np.exp(rng.uniform(np.log(12.0), np.log(float(cap)), size=k))).astype(np.int64)
+        floors = np.sqrt(np.exp(rng.uniform(np.log(1e-4), np.log(2e-2), size=k))).astype(np.float32)
+    else:
+        caps = np.full(k, cap, np.int64)
+        floors = np.zeros(k, np.float32)
+    drop_iso = bool(rng.random() < 0.5)
+    return caps, floors, drop_iso
+
+
+@njit(cache=True, nogil=True)
+def _synth_slot_filter(slot, cap, w_floor, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz,
+                       cand_slot, cand_mz, cand_w, n_cand):
+    """Synthesise one slot's peaks, normalise by max weight, apply cap & weight floor (keeping at least min(n, 6)),
+    and append into flat candidate buffers. Returns updated `n_cand`."""
+    mz = np.empty(len(ion_mz) + len(t_mz))
+    w = np.empty(len(mz), np.float32)
+    n = synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, mz, w)
+    if n == 0:
+        return n_cand
+    top = np.float32(0.0)
+    for j in range(n):
+        if w[j] > top:
+            top = w[j]
+    if top > 0.0:
+        inv = np.float32(1.0) / top
+        for j in range(n):
+            w[j] *= inv
+    ord_w = np.argsort(-w[:n], kind="mergesort")
+    lim = min(n, cap)
+    min_keep = min(lim, 6)
+    for idx in range(lim):
+        j = ord_w[idx]
+        if idx < min_keep or w[j] >= w_floor:
+            cand_slot[n_cand] = slot
+            cand_mz[n_cand] = mz[j]
+            cand_w[n_cand] = w[j]
+            n_cand += 1
+    return n_cand
+
+
 class SynthRows:
     """Synthesised spectra of prior rows as batch rows (the module's "Synthesised rows"): `has` the rows the store
     holds an acquisition of."""
@@ -354,40 +655,88 @@ class SynthRows:
         self.has = eligible & ~pack.synth_held
         self.ions = self.store.ion_mz.shape[1]
 
-    def fill(self, v: dict, i: int, r: int, rng: np.random.Generator) -> None:
-        """Batch row i's acquisitions and peaks (unannotated) from 1..C of prior row r's simulated acquisitions, the
-        count drawn from `counts`, each precursor with its template's error; the row's `source` is set."""
-        store, pack = self.store, self.pack
-        v["source"][i] = 1
-        r = store.position(r)
-        conds = np.flatnonzero(store.present[r])
+    def plan(self, r: int, rng: np.random.Generator) -> list[tuple]:
+        """Pre-draw one prior row's synthetic slots (adduct, energies, pmz, template, at_idx, gumbel) using the exact
+        RNG call sequence of `fill`, so the caller can issue parallel `posix_fadvise` prefetch before touching peaks."""
+        store = self.store
+        pos = store.position(r)
+        conds = np.flatnonzero(store.present[pos])
         if not len(conds):
             raise ValueError("the requested prior row has no synthetic acquisition")
         selected = draw_synth_conditions(rng, self.counts, conds)
-        k = len(selected)
-        t = 0
-        for slot, cond in enumerate(selected):
-            if store.at[r, cond] < 0:
+        slots = []
+        for cond in selected:
+            at_idx = int(store.at[pos, cond])
+            if at_idx < 0:
                 raise ValueError("a requested synthetic acquisition was not staged for this writer stream")
-            pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
-            energies = self.energies[r, cond]
+            pmz, adduct = float(store.cond_pmz[pos, cond]), int(store.cond_adduct[pos, cond])
+            energies = self.energies[pos, cond]
             template = self.templates.draw(adduct, energies, pmz, rng)
             pmz *= 1 + self.templates.ppm[template] * 1e-6  # as measured
+            gumbel = rng.gumbel(size=self.ions)
+            slots.append((adduct, energies, pmz, template, at_idx, gumbel))
+        return slots
+
+    def fill_planned(self, v: dict, i: int, slots: list[tuple], aug_rng: np.random.Generator | None = None) -> bool:
+        """Fill batch row i from pre-drawn `slots` (`plan`); bitwise identical to `fill`."""
+        store, pack = self.store, self.pack
+        v["source"][i] = 1
+        k = len(slots)
+        if not self.config.lossless:
+            t = 0
+            for slot, (adduct, energies, pmz, template, at_idx, gumbel) in enumerate(slots):
+                a, z = pack.peak_off[template], pack.peak_off[template + 1]
+                t = synth_slot(i, slot, t, self.config.peaks // k, adduct, energies, pmz,
+                               store.ion_mz[at_idx], store.ion_logp[at_idx].astype(np.float32),
+                               gumbel, pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0],
+                               *_acquired(v))
+            return False
+        caps, floors, drop_iso = draw_aug(aug_rng, k) if aug_rng is not None else no_aug(k)
+        max_cand = int(caps.sum())
+        cand_slot = np.empty(max_cand, np.int64)
+        cand_mz = np.empty(max_cand, np.float64)
+        cand_w = np.empty(max_cand, np.float32)
+        n_cand = 0
+        for slot, (adduct, energies, pmz, template, at_idx, gumbel) in enumerate(slots):
             a, z = pack.peak_off[template], pack.peak_off[template + 1]
-            t = synth_slot(i, slot, t, self.config.peaks // k, adduct, energies, pmz,
-                           store.ion_mz[store.at[r, cond]], store.ion_logp[store.at[r, cond]].astype(np.float32),
-                           rng.gumbel(size=self.ions), pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0],
-                           *_acquired(v))
+            v["s_adduct"][i, slot] = adduct
+            v["s_ce"][i, slot] = energies
+            v["s_pmz"][i, slot] = pmz
+            n_cand = _synth_slot_filter(
+                slot, int(caps[slot]), np.float32(floors[slot]),
+                store.ion_mz[at_idx], store.ion_logp[at_idx].astype(np.float32),
+                gumbel, pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0], pmz,
+                cand_slot, cand_mz, cand_w, n_cand,
+            )
+        if n_cand:
+            cand_src = np.full(n_cand, -1, np.int64)
+            _align_peaks_lossless(i, k, v["s_adduct"], cand_slot[:n_cand], cand_mz[:n_cand], cand_w[:n_cand],
+                                  cand_src, n_cand, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"])
+        return drop_iso
+
+    def fill(self, v: dict, i: int, r: int, rng: np.random.Generator, aug_rng: np.random.Generator | None = None) -> bool:
+        """Batch row i's acquisitions and peaks (unannotated) from 1..C of prior row r's simulated acquisitions, the
+        count drawn from `counts`, each precursor with its template's error; the row's `source` is set. Returns
+        whether pure isotope peaks should be dropped after annotation (lossless training augmentation)."""
+        return self.fill_planned(v, i, self.plan(r, rng), aug_rng)
 
 
 def _acquired(v: dict) -> tuple:
     return tuple(v[k] for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w"))
 
 
-def annotate(v: dict, i: int, formula: np.ndarray, deltas: np.ndarray) -> None:
+def _acquired_lossless(v: dict) -> tuple:
+    return tuple(v[k] for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_sw"))
+
+
+def _targets_lossless(v: dict) -> tuple:
+    return tuple(v[k] for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_sw", "p_n", "p_alt", "p_err", "p_kind"))
+
+
+def annotate(v: dict, i: int, formula: np.ndarray, deltas: np.ndarray, isotopes: bool = False) -> None:
     """Annotate batch row i's peaks under `formula` (`annotate_row`); its annotation fields must be zero."""
     annotate_row(i, np.asarray(formula, np.int64), deltas, v["s_adduct"], v["p_slot"], v["p_mz"], v["p_n"], v["p_alt"],
-                 v["p_err"], v["p_kind"])
+                 v["p_err"], v["p_kind"], isotopes)
 
 
 def _evidence(pack: WriterPack) -> tuple:
@@ -462,7 +811,71 @@ def query_buckets(m_sp: np.ndarray, sp_off: np.ndarray, canonical: np.ndarray, m
     return sum(0.5 * per_mol[g].mean(0) for g in groups)[: len(buckets)]
 
 
-STREAMS = ("bucket", "queries", "synth", "alone", "focus")  # a batch's independent draws (`Batches`)
+class _BatchPrefetcher:
+    """Issues parallel `posix_fadvise(POSIX_FADV_WILLNEED)` for a single batch's exact mmap byte slices before the
+    Numba fill loop touches them, turning thousands of QD=1 random NVMe page faults into one parallel queue without
+    evicting page cache or using extra host RAM."""
+
+    def __init__(self, pack: WriterPack, synth: SynthStore | None = None):
+        self._fds: dict[str, tuple[int, int, int]] = {}
+        if not hasattr(os, "posix_fadvise"):
+            return
+        for k in ("p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind"):
+            p = pack.path / f"{k}.npy"
+            if p.exists():
+                arr = getattr(pack, k)
+                hdr = p.stat().st_size - arr.nbytes
+                self._fds[k] = (os.open(p, os.O_RDONLY), arr.strides[0], hdr)
+        if synth is not None:
+            for k, attr in (("c_ion_mz", "ion_mz"), ("c_ion_logp", "ion_logp")):
+                p = synth.path / f"{k}.npy"
+                if p.exists():
+                    arr = getattr(synth, attr)
+                    hdr = p.stat().st_size - arr.nbytes
+                    self._fds[k] = (os.open(p, os.O_RDONLY), arr.strides[0], hdr)
+
+    def prefetch_query_scans(self, peak_off: np.ndarray, chosen_list: list[np.ndarray]) -> None:
+        if not self._fds:
+            return
+        willneed = os.POSIX_FADV_WILLNEED
+        fadvise = os.posix_fadvise
+        specs = [self._fds[k] for k in ("p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind") if k in self._fds]
+        for rows in chosen_list:
+            for r in rows:
+                a, z = int(peak_off[r]), int(peak_off[r + 1])
+                n = z - a
+                if n > 0:
+                    for fd, stride, hdr in specs:
+                        fadvise(fd, hdr + a * stride, n * stride, willneed)
+
+    def prefetch_synth_slots(self, peak_off: np.ndarray, s_plan: list[tuple[int, list[tuple]]]) -> None:
+        if not self._fds:
+            return
+        willneed = os.POSIX_FADV_WILLNEED
+        fadvise = os.posix_fadvise
+        ion_specs = [self._fds[k] for k in ("c_ion_mz", "c_ion_logp") if k in self._fds]
+        tmpl_specs = [self._fds[k] for k in ("p_mz", "p_w", "p_n", "p_err") if k in self._fds]
+        for _, slots in s_plan:
+            for _, _, _, template, at_idx, _ in slots:
+                for fd, stride, hdr in ion_specs:
+                    fadvise(fd, hdr + at_idx * stride, stride, willneed)
+                a, z = int(peak_off[template]), int(peak_off[template + 1])
+                n = z - a
+                if n > 0:
+                    for fd, stride, hdr in tmpl_specs:
+                        fadvise(fd, hdr + a * stride, n * stride, willneed)
+
+    def close(self) -> None:
+        for fd, _, _ in self._fds.values():
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self._fds.clear()
+
+    def __del__(self) -> None:
+        self.close()
+
+
+STREAMS = ("bucket", "queries", "synth", "alone", "focus", "aug")  # a batch's independent draws (`Batches`)
 
 
 class Batches(torch.utils.data.IterableDataset):
@@ -539,6 +952,7 @@ class Batches(torch.utils.data.IterableDataset):
             n_focus = np.array([len(rows) for rows in self.synth_focus])
             self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
         self.shapes = [Shape(b, c) for b in self.buckets]
+        self._prefetch = _BatchPrefetcher(pack, self.synth_source.store if self.synth is not None else None)
         self._ready = True
 
     def _queries(self, rng: np.random.Generator, b: int, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -567,25 +981,41 @@ class Batches(torch.utils.data.IterableDataset):
         bucket = self.buckets[b]
         buf, v = self.shapes[b].empty(self.pad)
         q = rng["queries"]
-        for i, (j, spelling) in enumerate(zip(*self._queries(q, b, bucket.queries), strict=True)):
-            mol = self.mols[j]
-            tok = self.sp_tok[self.sp_off[spelling]:self.sp_off[spelling + 1]]
+        aug = rng["aug"]
+        js, spellings = self._queries(q, b, bucket.queries)
+        q_chosen = []
+        for j in js:
             own = self.rows[self.off[j]:self.off[j + 1]]
             k = min(int(q.choice(len(self.counts), p=self.counts)), len(own))
-            chosen = np.sort(q.choice(own, k, replace=False))
-            v["tokens"][i, :len(tok)] = tok
-            v["formula"][i] = self.m_formula[mol]
-            fill_query(i, chosen, c.peaks // k, *self.evidence, *_targets(v))
-        at = bucket.queries
+            q_chosen.append(np.sort(q.choice(own, k, replace=False)))
+        self._prefetch.prefetch_query_scans(pack.peak_off, q_chosen)
+        s_plan: list[tuple[int, list[tuple]]] = []
         if bucket.synth:
             s = rng["synth"]
             drawn = draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share)
-            for i, r in enumerate(focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_p[b]), at):
+            for r in focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_p[b]):
+                s_plan.append((int(r), self.synth_source.plan(int(r), s)))
+            self._prefetch.prefetch_synth_slots(pack.peak_off, s_plan)
+        for i, (j, spelling, chosen) in enumerate(zip(js, spellings, q_chosen, strict=True)):
+            mol = self.mols[j]
+            tok = self.sp_tok[self.sp_off[spelling]:self.sp_off[spelling + 1]]
+            v["tokens"][i, :len(tok)] = tok
+            v["formula"][i] = self.m_formula[mol]
+            if c.lossless:
+                caps, floors, drop_iso = draw_aug(aug, len(chosen))
+                fill_query_lossless(i, chosen, caps, floors, drop_iso, *self.evidence, *_targets_lossless(v))
+            else:
+                fill_query(i, chosen, c.peaks // len(chosen), *self.evidence, *_targets(v))
+        at = bucket.queries
+        if bucket.synth:
+            for i, (r, slots) in enumerate(s_plan, at):
                 tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
                 v["tokens"][i, :len(tok)] = tok
                 v["formula"][i] = pack.prior_formula[r]
-                self.synth_source.fill(v, i, r, s)
-                annotate(v, i, pack.prior_formula[r], self.deltas)
+                drop_iso = self.synth_source.fill_planned(v, i, slots, aug if c.lossless else None)
+                annotate(v, i, pack.prior_formula[r], self.deltas, isotopes=c.lossless)
+                if c.lossless and drop_iso:
+                    drop_iso_row(i, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
             at += bucket.synth
         for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
             tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
@@ -711,11 +1141,17 @@ class Lists(torch.utils.data.IterableDataset):
             for at, (r2, n) in enumerate(zip(rival, lengths, strict=True), 1):
                 v["tokens"][i, at, :n] = pack.prior_tok[prior_off[r2]:prior_off[r2] + n]
             if spectra is None:
-                synth.fill(v, i, r, rng)
+                drop_iso = synth.fill(v, i, r, rng, rng if c.lossless else None)
+            elif c.lossless:
+                caps, floors, drop_iso = draw_aug(rng, len(spectra))
+                copy_peaks_lossless(i, spectra, caps, floors, *acquired, *_acquired_lossless(v))
             else:
+                drop_iso = False
                 copy_peaks(i, spectra, c.peaks // len(spectra), *acquired, *_acquired(v))
             v["formula"][i] = formula
-            annotate(v, i, formula, deltas)
+            annotate(v, i, formula, deltas, isotopes=c.lossless)
+            if c.lossless and drop_iso:
+                drop_iso_row(i, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
             v["turn"][i] = rng.random(dtype=np.float32)
             v["order"][i] = rng.permutation(c.board)
             filled[b] += 1
@@ -752,7 +1188,11 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
                     v["tokens"][row, :len(tok)] = tok
                     v["formula"][row] = pack.m_formula[mols[n]]
                 rows = np.asarray(spectra[n][: config.spectra], np.int64)
-                fill_query(i, rows, config.peaks // len(rows), *evidence, *_targets(v))
+                if config.lossless:
+                    caps, floors, drop_iso = no_aug(len(rows))
+                    fill_query_lossless(i, rows, caps, floors, drop_iso, *evidence, *_targets_lossless(v))
+                else:
+                    fill_query(i, rows, config.peaks // len(rows), *evidence, *_targets(v))
             out.append((b, torch.from_numpy(buf), part))
     return out
 
@@ -766,7 +1206,11 @@ def evidence_rows(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     for i, rows in enumerate(spectra):
         rows = np.asarray(rows[: config.spectra], np.int64)
         if len(rows):
-            fill_query(i, rows, config.peaks // len(rows), *evidence, *_targets(v))
+            if config.lossless:
+                caps, floors, drop_iso = no_aug(len(rows))
+                fill_query_lossless(i, rows, caps, floors, drop_iso, *evidence, *_targets_lossless(v))
+            else:
+                fill_query(i, rows, config.peaks // len(rows), *evidence, *_targets(v))
     return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
 
 
@@ -781,8 +1225,12 @@ def hypothesis_rows(pack, config: WriterConfig, spectra: list[np.ndarray], formu
     for i, rows in enumerate(spectra):
         rows = np.asarray(rows[: config.spectra], np.int64)
         if len(rows):
-            copy_peaks(i, rows, config.peaks // len(rows), *acquired, *_acquired(v))
-            annotate(v, i, formulas[i], deltas)
+            if config.lossless:
+                caps, floors, _ = no_aug(len(rows))
+                copy_peaks_lossless(i, rows, caps, floors, *acquired, *_acquired_lossless(v))
+            else:
+                copy_peaks(i, rows, config.peaks // len(rows), *acquired, *_acquired(v))
+            annotate(v, i, formulas[i], deltas, isotopes=config.lossless)
     return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
 
 

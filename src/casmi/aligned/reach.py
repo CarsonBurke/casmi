@@ -41,7 +41,7 @@ from casmi.aligned.holdout import NOVEL_Z, digest, queries
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import STRUCTURES, WriterPack
 from casmi.aligned.wdata import evidence_rows
-from casmi.aligned.writer import EVIDENCE, Writer, config_of
+from casmi.aligned.writer import Writer, config_of, evidence_fields
 from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.tokens import Vocab
@@ -150,7 +150,7 @@ class Decoder:
                     memory, mask = self.encode(counts[part])
                 else:
                     rows = evidence(part)
-                    memory, mask = self.encode(counts[part], **{k: torch.as_tensor(rows[k], device=self.device) for k in EVIDENCE})
+                    memory, mask = self.encode(counts[part], **{k: torch.as_tensor(rows[k], device=self.device) for k in evidence_fields(model.config)})
             memory, mask = memory.clone(), mask.clone()
             for j, i in enumerate(part.tolist()):
                 if self.ws is None:

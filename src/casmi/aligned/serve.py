@@ -129,14 +129,15 @@ class Served:
 
     @classmethod
     def load(cls, run: Path, queries: pl.DataFrame, spectra: SpectrumStore) -> Served:
-        from casmi.aligned.pack import Acquired
+        from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
         from casmi.aligned.score import _cuda
         from casmi.denovo.tokens import Vocab
 
         model, state, device = _cuda(Path(run))
         vocab = Vocab(tuple(state["vocab"]))
         rows, own = query_rows(queries, spectra)
-        return cls(model, vocab, device, int(state["step"]), Acquired.of(spectra, rows, vocab), own)
+        cap = PEAKS_LOSSLESS if model.config.lossless else PEAKS
+        return cls(model, vocab, device, int(state["step"]), Acquired.of(spectra, rows, vocab, peaks=cap), own)
 
 
 def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, spelled: bool = False,
