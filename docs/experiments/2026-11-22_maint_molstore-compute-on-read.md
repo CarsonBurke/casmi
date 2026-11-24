@@ -112,3 +112,41 @@ Ratio is computed over stored.
   - Reads fail: 3.8x warm and 2.4x cold.
   - So the swap's case rests on disk (about 780G apparent) and append, not on read speed.
 - The per-size bench (omni's request, next) tests whether a hybrid that keeps large molecules stored recovers the reads.
+
+### 2026-11-23: stored against computed by molecule size (omni's request): prediction
+
+Script: data/tmp/maint_20261123/molsizes/bench_sizes.py. Sample: the 204,401 distinct molecules of omni's np500
+bench call 3, in atom classes 1-30, 31-45, 46-60, 61-80 and 81-128; 2,000 seeded rows a class, sorted. Per class and
+path, `kpack.gather_into` into preallocated room, in ms a record: cold on 1 thread, then warm on 1 and on 4 threads.
+Outputs must be equal byte for byte. Then the computed columns' bytes over the whole store, above each atom count.
+- Stored is the full store. Computed is the shadow view (graph columns plus hydrogens.bin.partial).
+- Cold evicts only the sampled rows' byte ranges (widened to 1 MiB), not the shared store's files. The first
+  attempt evicted whole files; it is not rerun that way.
+- History: the registered prediction (/var/tmp/maint-probe/molsizes/pred.txt, 16:39) is copied below. mlq 24172
+  failed on a room-dtype bug. mlq 24173 measured classes 31-45 and 46-60, then the agent restart cancelled it. So
+  those two classes were seen before this rerun; 1-30 holds no row of call 3 (np500's molecules are large).
+
+Registered at 16:39:
+- Stored warm t1: 0.05-0.3 in every class, rising with record bytes. Stored cold t1: 0.5-3 (random page reads).
+- Computed warm t1: 0.3-1 (1-30), 0.8-2 (31-45), 1.5-4 (46-60), 3-8 (61-80), 6-25 (81-128): superlinear in atoms.
+- Computed t4 / t1: 0.3-0.5.
+- Cold: computed beats stored cold below ~45 atoms; stored cold wins above ~60 (crossover 45-60).
+- Stored KB a record: 2-6 (1-30), rising to 30-100 (81-128).
+- Hybrid disk: rows above 60 atoms are 5-15% of the store but 30-50% of the computed columns' bytes.
+
+Seen in 24173 (whole-file eviction), ms a record:
+
+| atoms | share of call 3 | stored KB | stored cold t1 | stored warm t1 / t4 | computed cold t1 | computed warm t1 / t4 |
+|---|---|---|---|---|---|---|
+| 31-45 | 0.42 | 26.4 | 0.37 | 0.225 / 0.192 | 0.606 | 0.484 / 0.216 |
+| 46-60 | 0.37 | 42.1 | 0.58 | 0.152 / 0.301 | 1.374 | 1.408 / 0.397 |
+
+This already falsifies the crossover: stored wins cold in both classes. Revised for the two classes left, before
+the rerun:
+- 61-80: computed warm t1 2.5-5, t4 0.8-1.6. Stored cold t1 0.7-1.5, warm 0.15-0.4.
+- 81-128: computed warm t1 5-15, t4 1.5-5. Stored cold t1 1-3.
+- Stored wins every class, cold and warm. Then the fully computed layout loses serve's reads, and a hybrid (stored
+  above a threshold) saves only the small molecules' bytes.
+- Disk: of about 780 GB apparent (about 130 GB physical, zstd), rows above 45 atoms hold 40-60% of the bytes.
+- Cost: about 10 min wall, 4 CPUs, under 2 GB anon. The page cache of the warm reps (2,000 rows x 15 files x
+  128 KiB extents, about 4 GB) is inside a 6 GB cap, so warm stays warm.
