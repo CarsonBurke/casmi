@@ -12,6 +12,7 @@ def _main_with(monkeypatch, status: str) -> None:
     args = SimpleNamespace(defer_read_warmup=False, time_first_step=False, startup_cache=None)
     monkeypatch.setattr(T, "parse", lambda: ("train", object(), args))
     monkeypatch.setattr(T, "use_expandable_segments", lambda: None)
+    monkeypatch.setattr(T, "use_blocking_sync", lambda: None)  # a CUDA call: no device in a CPU job (cpujob)
     monkeypatch.setattr(T, "train", lambda cfg, **kw: {"status": status})
     T.main()
 
