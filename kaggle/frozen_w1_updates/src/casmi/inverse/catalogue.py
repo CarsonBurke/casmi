@@ -13,7 +13,7 @@ import numpy as np
 import rdkit
 from numba import njit
 
-from casmi.cache import KEY_ARRAYS, KeyIndex
+from casmi.cache import KEY_ARRAYS, ROOT, KeyIndex
 
 MANIFEST = "casmi-inverse-catalogue.json"
 FORMAT = "casmi.inverse-catalogue.v1"
@@ -25,6 +25,10 @@ KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
 # Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
 # packed fingerprint in the isomer store (`plan_morgan`).
 MORGAN = "morgan2-2048"
+ISOMERS = ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
+ISOMER_FILES = ("fp.npy", "db_to_row.npy")
+# Kaggle's input mount (the kernel writer's `INPUT`): the isomer store is never read from it.
+INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input")).resolve()
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
 # The manifest and key-index ZIP take two of Kaggle's 50 data entries.
 MAX_SHARD_ARCHIVES = 48
@@ -198,25 +202,25 @@ def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
 
 
 def isomer_store(manifest: dict) -> Path | None:
-    """The packed Morgan store (`generate.guided.ISOMERS`) when it covers this catalogue's database, rows for rows,
-    and is on local disk: its meta.json names the database digest the manifest is bound to, its arrays have the
-    shapes meta.json gives, and the catalogue holds every database row from the first. A store whose fp.npy is a
-    link (the writer links bundle files from Kaggle's input mount, which reads scattered pages at about 0.05 MB/s) is
-    not used until the kernel has copied it locally: computing is faster than faulting it in."""
-    from casmi.generate.guided import ISOMERS
-
-    header = ISOMERS / "meta.json"
-    if (not header.is_file() or (ISOMERS / "fp.npy").is_symlink() or manifest.get("first_group", 0) != 0
-            or manifest["rows"] != manifest.get("catalogue_rows")):
-        return None
-    meta = json.loads(header.read_text())
-    if meta.get("fingerprint") != "morgan2-2048 bits" or meta["database"]["sha256"] != manifest["catalogue_sha256"]:
+    """The packed Morgan store (`ISOMERS`) when it covers this catalogue's database, rows for rows, and is on local
+    disk: its meta.json names the database digest the manifest is bound to, its arrays have the shapes meta.json
+    gives and its row map points inside them, and the catalogue holds every database row from the first. A store
+    whose arrays are links, or resolve into Kaggle's input mount (which reads scattered pages at about 0.05 MB/s), is
+    not used until the kernel has copied it locally: computing is faster than faulting it in. Any doubt about the
+    store (absent, malformed, partial) answers None, so the rows are computed."""
+    files = [ISOMERS / name for name in ISOMER_FILES]
+    if (manifest.get("first_group", 0) != 0 or manifest["rows"] != manifest.get("catalogue_rows")
+            or any(f.is_symlink() or not f.is_file() or f.resolve().is_relative_to(INPUT_MOUNT) for f in files)):
         return None
     try:
+        meta = json.loads((ISOMERS / "meta.json").read_text())
+        if meta["fingerprint"] != "morgan2-2048 bits" or meta["database"]["sha256"] != manifest["catalogue_sha256"]:
+            return None
         fp, rows = _isomer_arrays(ISOMERS)
-    except (OSError, ValueError):
-        return None
-    if fp.shape != (meta["rows"], 32) or rows.shape != (meta["database"]["rows"],) or len(rows) != manifest["rows"]:
+        if (fp.shape != (meta["rows"], 32) or rows.shape != (meta["database"]["rows"],)
+                or len(rows) != manifest["rows"] or not _row_map_inside(ISOMERS)):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     return ISOMERS
 
@@ -228,6 +232,14 @@ def _isomer_arrays(path: Path) -> tuple[np.ndarray, np.ndarray]:
     if fp.ndim != 2 or fp.shape[1] != 32 or fp.dtype != np.uint64 or rows.dtype != np.int32:
         raise ValueError(f"invalid packed fingerprints at {path}")
     return fp, rows
+
+
+@lru_cache(maxsize=2)
+def _row_map_inside(path: Path) -> bool:
+    """Whether every entry of the store's row map is -1 (row dropped) or a row of its fingerprints: one pass over the
+    map, once a process (the parent's, before any worker reads the store)."""
+    fp, rows = _isomer_arrays(path)
+    return not len(rows) or (int(rows.min()) >= -1 and int(rows.max()) < len(fp))
 
 
 def unpack_morgan(fp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -261,16 +273,14 @@ def plan_morgan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
     path = isomer_store(manifest)
     if path is None:
         return cache.plan(smiles, chunk, workers)
-    fp, db_to_row = _isomer_arrays(path)
+    _, db_to_row = _isomer_arrays(path)
     iso = np.full(len(smiles), -1, np.int64)
     for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
         pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
-        if ((records < 0) | (records >= len(db_to_row))).any():
-            raise ValueError("inverse catalogue row outside the isomer store's database")
+        if ((records < 0) | (records >= len(db_to_row))).any():  # not this database's rows after all: compute
+            return cache.plan(smiles, chunk, workers)
         order = np.argsort(records)  # the row map read in order
         iso[start + pos[order]] = db_to_row[records[order]]
-    if iso.max(initial=-1) >= len(fp):
-        raise ValueError("isomer store row map outside its fingerprints")
     tasks = []
     for start in range(0, len(smiles), chunk):
         part = iso[start:start + chunk]
