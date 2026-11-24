@@ -498,6 +498,7 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
     replaced by wrong records, so a part that read them and not its table would differ. Each table holds each
     distinct molecule of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
     model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
+    monkeypatch.setattr(score.JointBlocks, "table", True)  # opt-in
     score.featurise.ensure(pl.Series(["CCCCCC", "c1ccncc1", "OCCO", "CC(C)C"]),
                            {"fp": score.fp_cache(), "molgraph": score.graph_cache()}, workers=1)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)
@@ -556,6 +557,7 @@ def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
 
     cands, run = eager_scoring(monkeypatch)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
+    monkeypatch.setattr(score.JointBlocks, "table", True)  # opt-in
     held, made = [], []
 
     def ring(*a, **k):
@@ -592,7 +594,7 @@ def test_a_table_of_bit_fingerprints_holds_no_values():
 
 
 def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):
-    """Scoring from the windows' tables (the default) scores every pair and candidate bit for bit as scoring with
+    """Scoring from the windows' tables (opt-in) scores every pair and candidate bit for bit as scoring with
     the parts reading the caches does, over one window and over a window a block."""
     cands, run = eager_scoring(monkeypatch)
     for window_blocks in (16, 1):

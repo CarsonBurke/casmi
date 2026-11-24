@@ -214,3 +214,18 @@ Against the predictions:
   np500 for every checkpoint pays this fill each time; (2) a read-ahead without 16-page gap merging, which cuts the
   page cache a fill needs from about 4.5 to 1.1 GB, so a second call can find its pages warm (24248 inconclusive);
   (3) on an uncontended card the loop would be about 7 s of kernels, so the fill would dominate even more.
+
+### Lead decision: landed opt-in (`JointBlocks.table = False` by default)
+- Why opt-in: the merge rule asked for the C arm to beat A after init with an interval below 1.0. C/A6 is 1.01, and
+  two pairs on a contended host are not an interval.
+- Evidence for flipping the default later: B/A 0.78 and 0.81 in 24443's two palindrome pairs, plus bitwise parity
+  in all 14 legs. A read that clears the rule (more pairs, a quieter card) flips it.
+- What stays in the tree: the parity tests, which set `table = True`; the non-blocking next-ring start and
+  `TABLE_PIECE`, which the map path runs unchanged; `graphtable.csr_bytes` (37dbacaa).
+- Not built now: the pool-ordered compact copy. It is the next lever, but no more make-fast work goes ahead unless
+  it shortens a model experiment's loop.
+- Lease structure: gpulog has both leases at 6-7% busy (24414 6.2% of 850 s, 24443 6.8% of 682 s). Most of each
+  lease is the candidates' cache-index lookup (`featurise.ensure` in `JointBlocks.__init__`: 15-150 s a leg here),
+  compile and setup. Whoever next needs this scorer inside a model loop should move that lookup (and the fill) out
+  of the GPU lease: rows precomputed under cpujob (`JointScoringContext`'s `mapped_rows`), the lease holding only
+  the scoring.

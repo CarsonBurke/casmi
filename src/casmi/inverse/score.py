@@ -383,10 +383,10 @@ class JointBlocks:
     collated whole, here.
 
     A window's parts read its molecules' records from one `MoleculeTable`, filled as the window is planned (with
-    `table`; without it, the parts fault them in from the caches, the path the table replaced). `tables`: each
+    `table`, opt-in: set `JointBlocks.table = True`; without it, the parts fault them in from the caches). `tables`: each
     window's table rows (fingerprint, graph), bytes and fill seconds, in the order planned."""
 
-    table = True
+    table = False  # opt-in until a paired read clears the merge rule (record: 2026-11-23_inverse2_score-window-table)
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
                  spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
