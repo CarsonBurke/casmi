@@ -3,7 +3,7 @@ date: 2026-11-23
 line: maint
 arm: serve-pool
 status: completed
-result: "np500 call 0 (24463): the pool path (records gathered in place from the built table's packed store, every record checked by source row) 18.5 s against the window's 62-87 s; match 1.3 s, count+read equal (14.8 vs 14.7 s), no fill, nothing pinned; channels within the window-window spread (5.0e-4 score, 0 null mismatches); a pool without source rows pays a 6-48 s graph check; call 3 not run (16G, host-blocked), merged on call 0 by lead decision"
+result: "call 0 only; call 3 (the 16G shape) not run. np500 call 0 (24463): the pool path (records gathered in place from the built table's packed store, every record checked by source row) 18.5 s against the window's 62-87 s; match 1.3 s, count+read equal (14.8 vs 14.7 s), no fill, nothing pinned; channels within the window-window spread (5.0e-4 score, 0 null mismatches); a pool without source rows pays a 6-48 s graph check; merged on call 0 by lead decision"
 topics: omni, speed, compute-infra
 ---
 

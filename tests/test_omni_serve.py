@@ -189,6 +189,26 @@ def test_a_pool_over_a_rebuilt_cache_is_checked_by_its_graphs(cache, tmp_path):
         os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
+def test_a_call_over_a_rebuilt_cache_takes_the_window_where_a_record_is_not_the_pools(cache, tmp_path):
+    """Source rows of another generation are not trusted, and a record whose graph is not the pool's then sends the
+    call to the window: the call's (2, C) is alanine drawn in another atom order, whose cache row the stale source
+    rows cannot speak for."""
+    import os
+
+    out = built_pool(cache, tmp_path)
+    first = sorted((cache.root / "index").glob("*.parquet"))[0]
+    stat = first.stat()
+    os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1))
+    try:
+        server, (t, rows) = held_server([]), call_of([(1, "A", 0), (2, "C", 1)], [0, 7])
+        _, pinned, served, refused, check = server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)
+        assert served == "window" and pinned > 0 and check is None and "other molecules" in refused
+        t, rows = call_of([(1, "A", 0), (2, "C", 1)], [0, 2])  # the pool's own records: read from it, by graphs
+        assert server.records(SimpleNamespace(t=t, mols=cache, rows=rows), out)[2:] == ("pool", None, "graphs")
+    finally:
+        os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
 def test_a_pool_from_another_cache_is_checked_by_its_graphs(cache, tmp_path):
     """A pool naming another cache's rows (a copy of the cache elsewhere, as a kernel mounts it) is checked as one
     that names none: by every record's graph arrays."""
