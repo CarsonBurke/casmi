@@ -131,6 +131,25 @@ def test_the_job_runs_in_mlq_with_the_callers_environment_and_its_output_and_exi
     assert "--mem" not in job[:job.index("--")] and "--name" not in job[:job.index("--")]
 
 
+def test_a_gpu_stage_declares_its_vram_and_runs_as_any_other_job(mlq):
+    state, env = mlq
+    out = run(env, "--mem", "1G", "--vram", "15", "--name", "e2e", "--", "true")
+    assert out.returncode == 0, out.stderr
+    opts = calls(state, "submit")[0]
+    assert opts[opts.index("--vram") + 1] == "15G" and "15G VRAM" in out.stderr
+
+
+@pytest.mark.parametrize("given, declared", [("0", "0"), ("0G", "0"), ("15", "15G"), ("7.5g", "7.5G"),
+                                             ("6000M", "6000M")])
+def test_vram_is_declared_as_mlq_takes_it(given, declared):
+    assert cpujob.vram(given) == declared
+
+
+def test_vram_without_a_size_is_refused():
+    with pytest.raises(Exception):
+        cpujob.vram("lots")
+
+
 def test_a_time_limit_and_priority_pass_through_and_a_tiny_cap_is_raised_to_mlqs_floor(mlq):
     state, env = mlq
     out = run(env, "--mem", "64M", "--threads", "1", "--time-limit", "30m", "--priority", "3", "--minutes", "2",
