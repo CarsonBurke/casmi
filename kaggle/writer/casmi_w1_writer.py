@@ -625,7 +625,12 @@ def mount_isomers(tree: Path, marker: Path | None, after: threading.Thread | Non
             with (tree / header["database"]).open("rb") as db:
                 mounted = hashlib.file_digest(db, "sha256").hexdigest()
             built = json.loads((staging / "meta.json").read_text())["database"]["sha256"]
-            (staging.parent / "isomers").unlink(missing_ok=True)
+            # What the tree holds there goes first: a link, or the directory of links an overlay shipping
+            # data/e2s/isomers files leaves (rmtree removes the links, never what they point to).
+            if (old := staging.parent / "isomers").is_dir() and not old.is_symlink():
+                shutil.rmtree(old)
+            else:
+                old.unlink(missing_ok=True)
             staging.rename(staging.parent / "isomers")
             seconds = time.monotonic() - t0
             if mounted == built:

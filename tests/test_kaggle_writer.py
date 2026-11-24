@@ -1050,7 +1050,8 @@ def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fai
         (kernel.INPUT / bundle / "src").mkdir()
     competition = kernel.INPUT / "competition"
     competition.mkdir()
-    pl.read_parquet(VISIBLE).head(0).write_parquet(competition / "test.parquet") if VISIBLE.is_file() else None
+    # Its rows are never read (the conversion is faked below); the kernel only needs the file to find the mount by.
+    pl.DataFrame({"molecule_id": [], "spectrum_id": []}, schema={"molecule_id": pl.String, "spectrum_id": pl.String}).write_parquet(competition / "test.parquet")
     (competition / "sample_submission.csv").write_text("molecule_id,smiles\nm0,CCO\nm1,CCO\n")
     monkeypatch.setattr(kernel, "verify", lambda writer: None)
     monkeypatch.setattr(kernel, "install_runtime", lambda: None)
@@ -1108,6 +1109,19 @@ def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(boot
         n: (root / n).read_bytes() for n in ("fp.npy", "db_to_row.npy", "meta.json")}
     assert not (bootstrap.TREE / "data/e2s/.isomers-partial").exists()
     assert "isomers catalogue LOADED" in capsys.readouterr().out
+
+
+def test_an_isomers_catalogue_replaces_the_links_an_overlays_own_isomers_files_left(bootstrap, capsys, tmp_path):
+    root = isomers_dataset(bootstrap, b"db", b"db")
+    shipped = tmp_path / "overlay-isomers.npy"  # a file of the mounted overlay, as `_serve` links it into the tree
+    shipped.write_bytes(b"overlay's")
+    (bootstrap.TREE / "data/e2s/isomers").mkdir(parents=True)
+    (bootstrap.TREE / "data/e2s/isomers/fp.npy").symlink_to(shipped)
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
+    assert "isomers catalogue LOADED" in capsys.readouterr().out
+    mounted = bootstrap.TREE / "data/e2s/isomers"
+    assert not (mounted / "fp.npy").is_symlink() and (mounted / "fp.npy").read_bytes() == (root / "fp.npy").read_bytes()
+    assert shipped.read_bytes() == b"overlay's"  # the link went, not what it pointed to
 
 
 def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, capsys):
