@@ -579,3 +579,21 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
   the receipt has to be of the exact bundle.
 - **24222 (v7fix-base2):** the same base e2e on the uploaded copy. Prediction: it passes with rank parity `bit_equal`
   and a receipt whose bundle matches the push, p = .97. Wall 560–1,065 s.
+
+### 2026-11-24 · size scaling on the fast-fix stack: the stratified big150, writer-only · registered before the run
+
+- Lead: size scaling is the one gap left in the recompile coverage, so run the 3x big cut on the fast-fix candidate.
+- **The full 3x writer-only (1,200 queries) breaks the 30-minute rule.** Scaling 24167's writer stage (309 s for 22
+  queries, about 10k prior rows; the reads are per row) to about 600k rows gives 2.5–4 h. The writer is far from
+  its analytic minimum (make-fast item), so it does not qualify.
+- **Cut to what the decision needs.** The specialisations the recompile limit counts depend on shape buckets and
+  reader instances, not on the number of queries. A set that reaches the shape extremes tests them. `big150` is
+  big's stratified 150: every adduct, the 15 highest-mass molecules, and the 12- and 1-spectrum extremes. It also
+  gives a third point (with 22 and 24 queries) for the writer's RAM against size.
+- **Run:** `casmi-overlay-fsifix-writer-only` (fast-safe-fix's header in prior mode, test-only, never uploaded) with
+  `-safe-nr`, `casmi-torch-site` and `casmi-isomers-morgan2`, on the fast kernel ceac9717, over big150.
+- **Predictions:**
+  - The writer stage runs on all 150 queries with no fallback and no recompile-limit warning: p = .9.
+  - Writer-stage wall 900–1,600 s; the job's wall 1,300–2,100 s.
+  - Anon peak 9–12 GiB. The writer share grows with the rows, so the extrapolation to 1,200 queries is linear
+    from 22 → 150.
