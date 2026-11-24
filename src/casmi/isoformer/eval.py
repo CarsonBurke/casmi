@@ -427,11 +427,17 @@ def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Pat
     from scipy.stats import spearmanr
 
     rows = pl.read_parquet(NP500 / "rows.parquet").filter(pl.col("pool") == "db")
-    nn = pl.read_parquet(NP500 / "nn.parquet")
-    k2 = pl.read_parquet(NP500 / "table/scores/kin2.parquet", columns=["qid", "ik14", "score", "ll", "r_cell"]).rename(
-        {"score": "k2_score", "ll": "k2_ll", "r_cell": "k2_r_cell"}
+    nn = (
+        pl.read_parquet(NP500 / "nn.parquet")
+        .filter(pl.col("pool") == "db")
+        .select("qid", pl.col("nn_tanimoto").alias("nn_db"))
+    )
+    k2 = pl.read_parquet(NP500 / "table/scores/kin2.parquet", columns=["qid", "ik14", "score"]).rename(
+        {"score": "k2_score"}
     )
     sc = pl.read_parquet(scores_path)
+    if "r_iso" not in sc.columns:
+        sc = sc.with_columns(pl.col("score").alias("r_iso"))
     df = rows.join(k2, on=["qid", "ik14"], how="left").join(sc, on=["qid", "ik14"], how="left")
 
     qids, rr_iso, rk_iso = _eval_rr_per_query(df, "score")
@@ -501,7 +507,10 @@ def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Pat
 
     # Permuted spectrum control (rho_perm & spectrum_info)
     if perm_path is not None and perm_path.exists():
-        psc = pl.read_parquet(perm_path).rename({"score": "perm_score", "r_iso": "perm_r_iso"})
+        psc = pl.read_parquet(perm_path)
+        if "r_iso" not in psc.columns:
+            psc = psc.with_columns(pl.col("score").alias("r_iso"))
+        psc = psc.rename({"score": "perm_score", "r_iso": "perm_r_iso"})
         j = df.join(psc.select("qid", "ik14", "perm_score", "perm_r_iso"), on=["qid", "ik14"], how="inner")
         rhos_s, rhos_r = [], []
         info_nats = []
