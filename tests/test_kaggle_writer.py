@@ -327,6 +327,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
         path.write_text(json.dumps({"mode": "ranker", "arguments": {"bias": -0.5}}))
     for bundle in ("overlay", "writer"):
         (bootstrap.INPUT / bundle / "src").mkdir()
+    (bootstrap.INPUT / "competition/train.parquet").touch()  # 3 GB on Kaggle, read by no stage
     monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
     monkeypatch.setattr(bootstrap, "install_runtime", lambda: None)
     monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
@@ -356,6 +357,7 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     assert submit[submit.index("--workers") + 1] == "3"
     # Every read of the mount was on the lane, one at a time, and the stages are handed local paths only.
     assert bootstrap.LANE.spans and disjoint(bootstrap.LANE.spans) and bootstrap.LANE.strays == []
+    assert sorted(p.name for p in (bootstrap.TREE / "input/competition").iterdir()) == ["test.parquet"]
     handed = [v for k, v in kwargs["env"].items() if os.environ.get(k) != v]  # this test's own CASMI_INPUT aside
     assert bootstrap.unlocalized(bootstrap.TREE, [*map(str, run), *handed]) == []
 
@@ -398,6 +400,30 @@ def test_no_two_mount_reads_overlap_and_a_read_outside_the_lane_is_a_stray(boots
         live[0] = False
     assert sorted(what for what, *_ in lane.spans) == ["a", "b"] and disjoint(lane.spans)
     assert lane.strays == [str(root / "c")]
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_the_qualification_waits_for_the_lane_but_never_on_a_stalled_copy(bootstrap, monkeypatch, rerun):
+    import threading
+
+    ran, taken, release = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(bootstrap, "qualify", lambda rerun: ran.append(rerun))
+    monkeypatch.setattr(bootstrap, "QUALIFY_WAIT_S", 0.2)
+
+    def stalled_copy():
+        with bootstrap.LANE.held("isomers copy"):
+            taken.set()
+            release.wait(5)
+
+    copy = threading.Thread(target=stalled_copy)
+    copy.start()
+    taken.wait(5)
+    bootstrap.qualify_on_lane(rerun)  # returns although the copy keeps the lane
+    release.set()
+    copy.join()
+    assert ran == [] and [what for what, *_ in bootstrap.LANE.spans] == ["isomers copy"]
+    bootstrap.qualify_on_lane(rerun)  # the lane free: a commit run qualifies, a rerun has nothing to qualify
+    assert ran == ([] if rerun else [False])
 
 
 @pytest.mark.parametrize("case", ["commit", "rerun", "other_test_set"])
@@ -1076,7 +1102,7 @@ def isomers_dataset(bootstrap, db: bytes, built_from: bytes, corrupt: str | None
 
 def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(bootstrap, capsys):
     root = isomers_dataset(bootstrap, b"db", b"db")
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     mounted = bootstrap.TREE / "data/e2s/isomers"
     assert {p.name: p.read_bytes() for p in mounted.iterdir()} == {
         n: (root / n).read_bytes() for n in ("fp.npy", "db_to_row.npy", "meta.json")}
@@ -1086,7 +1112,7 @@ def test_an_isomers_catalogue_is_copied_whole_into_the_tree_and_said_loaded(boot
 
 def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, capsys):
     isomers_dataset(bootstrap, b"db", b"another db")
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     out = capsys.readouterr().out
     assert "isomers catalogue IGNORED" in out and hashlib.sha256(b"db").hexdigest()[:8] in out
 
@@ -1094,14 +1120,14 @@ def test_an_isomers_catalogue_of_another_database_is_said_ignored(bootstrap, cap
 @pytest.mark.parametrize("corrupt", ["fp.npy", "meta.json"])
 def test_an_isomers_file_whose_digest_differs_leaves_no_catalogue_and_never_raises(bootstrap, capsys, corrupt):
     isomers_dataset(bootstrap, b"db", b"db", corrupt=corrupt)
-    bootstrap.mount_isomers(bootstrap.TREE).join()
+    bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)).join()
     assert not (bootstrap.TREE / "data/e2s/isomers").exists()
     assert not (bootstrap.TREE / "data/e2s/.isomers-partial").exists()
     assert f"isomers catalogue FAILED (ValueError: {corrupt}: SHA256 mismatch)" in capsys.readouterr().out
 
 
 def test_without_an_isomers_catalogue_the_run_says_the_seeds_are_computed(bootstrap, capsys):
-    assert bootstrap.mount_isomers(bootstrap.TREE) is None
+    assert bootstrap.mount_isomers(bootstrap.TREE, bootstrap.find(bootstrap.ISOMERS, required=False)) is None
     assert "isomers catalogue: not attached" in capsys.readouterr().out
 
 
