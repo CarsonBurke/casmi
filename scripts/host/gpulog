@@ -23,7 +23,9 @@ memory.pressure `full` avg10 is at least STALL_PCT, with that pressure, its anon
 and whether it sits at its cap (memory.current at AT_CAP of memory.max). mlqd's "jobs memory full" gate reads these
 scopes' PSI: a scope at its own limit is left out, but its presence makes every other stalling scope count. Without
 them the gate's 36% of idle-while-queued time on 2026-11-23 (15:02-17:36) could not be put on any job. The report
-puts the idle time each gate held on the job stalling most in that sample. Stdlib only.
+puts the idle time each gate held on the job stalling most in that sample. And `charges` (job: [what mlqd charged it,
+its resident], GiB) with `vram_free_gib` (the card's free VRAM as mlqd read it), so that scripts/host/admission_replay.py
+need not model either. Stdlib only.
 """
 import argparse
 import json
@@ -88,7 +90,12 @@ def snapshot_fields(snap: dict) -> dict:
                                  if ((j.get("resources") or {}).get("declared") or {}).get("vramBytes")),
             "names": {j["id"]: j["name"] for j in jobs if j["state"] == "running"},
             "gate": ctl.get("gate"), "headroom_gib": None if ctl.get("memoryHeadroom") is None
-            else round(ctl["memoryHeadroom"] / 2**30, 2)}
+            else round(ctl["memoryHeadroom"] / 2**30, 2),
+            # what mlqd charged each running job and the card's free VRAM as it read it: an admission replay
+            # (scripts/host/admission_replay.py) otherwise has to model both
+            "charges": {str(c["job"]): [round(c["charge"] / 2**30, 2), round(c["resident"] / 2**30, 2)]
+                        for c in ctl.get("memoryCharges") or [] if "job" in c},
+            "vram_free_gib": None if ctl.get("vramFree") is None else round(ctl["vramFree"] / 2**30, 2)}
 
 
 def gate_kind(gate: str | None) -> str:
@@ -117,7 +124,8 @@ def follow_queue(latest: dict) -> None:
 
 def record() -> int:
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    latest = {"running": [], "queued": [], "queued_gpu": [], "names": {}, "gate": None, "headroom_gib": None}
+    latest = {"running": [], "queued": [], "queued_gpu": [], "names": {}, "gate": None, "headroom_gib": None,
+              "charges": {}, "vram_free_gib": None}
     threading.Thread(target=follow_queue, args=(latest,), daemon=True).start()
     smi = subprocess.Popen(["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits", "-lms", "2000"],
                            stdout=subprocess.PIPE, text=True)
@@ -137,7 +145,8 @@ def record() -> int:
                                   "util": round(util, 1), "mem_gib": round(mem / 1024, 2), "sm_mhz": round(sm),
                                   "running": latest["running"], "queued": len(latest["queued"]),
                                   "queued_gpu": latest["queued_gpu"], "gate": latest["gate"],
-                                  "headroom_gib": latest["headroom_gib"], "stalls": stalls(),
+                                  "headroom_gib": latest["headroom_gib"], "charges": latest["charges"],
+                                  "vram_free_gib": latest["vram_free_gib"], "stalls": stalls(),
                                   "names": {str(k): v for k, v in latest["names"].items()}}) + "\n")
             window, t0 = [], now
     return smi.wait()
