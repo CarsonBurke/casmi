@@ -569,3 +569,13 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     peak about 8.4 GiB.
 - Then: upload the overlay and push as its own kernel (`casmi-arm-fsi-fix`, the push-fsi kernel with the overlay
   replaced). Submit under the gates once v7-fix's commit run is in and a slot stays free.
+
+### 2026-11-24 · v7-fix's push refused by the receipt check: the local casmi-t4-qualification is not the uploaded one
+
+- `push_arm.sh v7fix` refused. Receipt ca9193aa holds casmi-t4-qualification 30ec9d69 (the local
+  `data/kaggle/casmi-t4-qualification`, 2026-11-21), but Kaggle serves 127b7d26, the
+  `data/tmp/kaggle_20261122/stage/kaggle` copy that v7safe2-base and every 2026-11-22/23 receipt ran. The qualification
+  fails at once locally and never changes the submission, so the answers above stand. The check is right, though:
+  the receipt has to be of the exact bundle.
+- **24222 (v7fix-base2):** the same base e2e on the uploaded copy. Prediction: it passes with rank parity `bit_equal`
+  and a receipt whose bundle matches the push, p = .97. Wall 560–1,065 s.
