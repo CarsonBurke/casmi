@@ -360,3 +360,28 @@ Job 24758 read all 500 truths. Joint expected RR@25 was .51768 S1-P,
 +.00311 [−.01312, +.01868] versus control. These are paired
 95% intervals stratified by the frozen heavy-atom bins.
 [Control receipt](../../data/tmp/npneg_20261124/eval/controls-np500.json)
+
+Read both completed controls together after their noprov fits. Use a
+private view of the two score directories and lab outputs so the full
+four-arm report retains its own receipt. This verifies control-seed noise
+on W1 and fusion. Budget 0.025 CPU-h, 0 GPU-s, estimated 1.4 GiB anon,
+4 GiB cap and two CPUs.
+
+Job 24759 confirmed exact roster order and the same family-OOF recipe
+for both controls. The table gives expected RR@25, with 95% paired
+family intervals for seed1 minus control. Unscored and missing truths
+score zero.
+
+| W1 read | S1-P | Editft control | Control-seed1 | Seed gap [95%] |
+|---|---:|---:|---:|---:|
+| Joint, np·non (97) | .13417 | .12776 | .13811 | +.01035 [−.01772, +.04081] |
+| Joint, pub·non (598) | .18225 | .18932 | .17965 | −.00967 [−.02162, +.00148] |
+| Joint, boardw | .14787 | .15400 | .15308 | −.00091 [−.01453, +.01200] |
+| Noprov, boardw | .50995 | .48963 | .51160 | +.02197 [−.00163, +.05137] |
+| Noprov+2q, np·non | .63988 | .65648 | .65173 | −.00475 [−.04762, +.04009] |
+| Noprov+2q, pub·non | .48073 | .48076 | .48341 | +.00265 [−.00714, +.01292] |
+| Noprov+2q, boardw | .62530 | .62066 | .62091 | +.00025 [−.02311, +.02465] |
+
+Control fits 24754 and 24752 used 665 and 624 CPU-s, respectively, with
+2.68 and 2.72 GiB peak anon. The report used 10.4 CPU-s and 0.90 GiB peak
+anon. [Matched control report](../../data/tmp/npneg_20261124/eval-controls/read.json)
