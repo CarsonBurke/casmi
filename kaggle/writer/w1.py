@@ -64,6 +64,10 @@ SHARDS = "CASMI_WRITER_SHARDS"  # the writer stage's processes, its queries spli
 # A query's decode (512 draws: 1.2 GPU-s on v7's T4) costs about as much as reading this many of its rows (0.5 ms each).
 QUERY_ROWS = 2000
 NP_MEMBER = pl.col("in_coconut") | pl.col("in_lotus")
+# A PubChem row of a COCONUT or LOTUS structure that PubChem links to at most `LOWLIT` literature records (the
+# frozen ranking's `pc_literature`, which it fills with 0 where the database has none): an obscure natural product.
+LOWLIT = 10
+LOWLIT_NP = pl.col("in_pubchem") & (pl.col("pc_literature").fill_null(0) <= LOWLIT) & NP_MEMBER
 # Probe name -> (kind, ranking rows with the property, whether the probe keeps those lacking it instead) for masks,
 # (kind, answers kept) for truncations.
 PROBES = {
@@ -73,6 +77,8 @@ PROBES = {
     "rows_not_pubchem": ("row", pl.col("in_pubchem"), True),
     "rows_library": ("row", pl.col("in_library"), False),
     "rows_not_library": ("row", pl.col("in_library"), True),
+    "rows_lowlit_np": ("row", LOWLIT_NP, False),
+    "rows_not_lowlit_np": ("row", LOWLIT_NP, True),
     "top1": ("truncation", 1),
     "floored": ("spectrum", 0.005),
 }

@@ -37,6 +37,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset, IterableDataset, get_worker_info
 
 from casmi.cuda_graph import compiled
+from casmi.device import cuda_autocast
 from casmi.input_digest import plan_key
 from casmi.inverse.data import InverseShape, MolBatch, pack_first_fit, pack_spectra, spectrum_sizes
 from casmi.inverse.novelty import novelty_bin
@@ -459,11 +460,11 @@ def _mining_functions(model):
     if cache is None:
         # Fixed shapes: spectra padded to 1024 rows (`_embed_spectra`), molecules in `InverseShape` chunks.
         def spectrum(batch):
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with cuda_autocast(next(iter(batch.values())).device, torch.bfloat16):
                 return model.spec.encode(batch)[0].float()
 
         def molecules(batch):
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with cuda_autocast(next(iter(batch.values())).device, torch.bfloat16):
                 return model.molecules(batch)[0].float()
 
         cache = model._mining_functions = (compiled(spectrum, variants=2), compiled(molecules, variants=2))

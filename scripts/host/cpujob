@@ -41,7 +41,11 @@ whole queue.
 
 Inside an mlq job (MLQ_JOB_ID set, which includes the job cpujob submitted) cpujob execs the command at once. mlq has
 already admitted the job, and a nested submit would wait on a lease the caller holds. CASMI_THREADS is set to the
-smaller of --threads and the grant (MLQ_CPUS). Stdlib only, so it starts in milliseconds.
+smaller of --threads and the grant (MLQ_CPUS).
+
+--vram declares VRAM (mlq's --vram; default 0): a GPU stage that a caller follows in the foreground between CPU
+stages of its own, as `scripts/kaggle/local_e2e.sh` runs the kernel's stages after its setup, so the lease covers
+the GPU stage alone. Snapshotted GPU jobs go through `scripts/omni/snap_submit.py`. Stdlib only, so it starts in milliseconds.
 """
 import argparse
 import contextlib
@@ -86,6 +90,14 @@ def mib(text: str) -> int:
     return cap
 
 
+def vram(text: str) -> str:
+    """A VRAM declaration as mlq takes it: 0, or a size in G or M (a bare number is GiB, as gpuscope's)."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm]?)", text)
+    if not m:
+        raise argparse.ArgumentTypeError(f"VRAM as 15G, 6000M or 0, not {text!r}")
+    return "0" if float(m[1]) == 0 else f"{m[1]}{(m[2] or 'G').upper()}"
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--mem", type=mib, default=None,
@@ -97,6 +109,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lead-approved", metavar="REASON", default=None,
                    help=f"the lead's explicit OK for more than {admission.MAX_WORKERS} threads, given for a quiet "
                         f"host; reaches the job as {admission.APPROVAL}")
+    p.add_argument("--vram", type=vram, default="0",
+                   help="VRAM to declare (mlq's --vram, e.g. 15G), for a GPU stage followed in the foreground like "
+                        "a CPU job (local_e2e.sh's lease); default 0, a CPU job")
     p.add_argument("--name", default=None, help="label: the mlq job is cpujob-NAME")
     p.add_argument("--time-limit", default=None, help="stop the job after this much run time, e.g. 30m (mlq's)")
     p.add_argument("--priority", type=int, default=PRIORITY, help=f"mlq scheduling priority (default {PRIORITY})")
@@ -356,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     key = f"cpujob-{name}-{os.getpid()}-{secrets.token_hex(8)}"
     try:
         submit = ["submit", "--json", "--idempotency-key", key, "--name", f"cpujob-{name}", "--cwd", os.getcwd(),
-                  "--memory", f"{mem}M", "--cpus", str(a.threads), "--vram", "0", "--priority", str(a.priority),
+                  "--memory", f"{mem}M", "--cpus", str(a.threads), "--vram", a.vram, "--priority", str(a.priority),
                   *(["--time-limit", a.time_limit] if a.time_limit else []), *forwarded(os.environ),
                   *([f"--env={admission.APPROVAL}={a.lead_approved}"] if a.lead_approved else []), "--", *me, *cmd]
         for _ in range(3):  # a timed-out submit may have reached mlqd: the key makes the retry the same job
@@ -368,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"is no fallback): {out.stderr.strip()}")
             return DAEMON_GONE if unreachable else out.returncode
         job = json.loads(out.stdout)["id"]
-        say(f"{name} is mlq job {job} ({mem / 1024:g} GB cap, {a.threads} CPUs, priority {a.priority}); "
+        say(f"{name} is mlq job {job} ({mem / 1024:g} GB cap, {a.threads} CPUs, "
+            f"{'' if a.vram == '0' else f'{a.vram} VRAM, '}priority {a.priority}); "
             f"`mlq show {job}`")
         front = Front(job, name)
         front.signals.extend(pending)

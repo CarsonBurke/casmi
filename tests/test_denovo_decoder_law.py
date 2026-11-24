@@ -133,11 +133,9 @@ def test_fp32_teacher_and_incremental_scores_agree_with_reused_cache():
 
 
 def test_bf16_score_inputs_use_fp32_reductions_and_path_accumulation(monkeypatch):
-    from contextlib import nullcontext
 
     from scripts.denovo.td_decode import prefix_prefill
 
-    monkeypatch.setattr(torch, "autocast", lambda *_args, **_kwargs: nullcontext())
     monkeypatch.setattr(torch, "compile", lambda fn, **_kwargs: fn)
     vocab = SimpleNamespace(pad=0, bos=1, eos=2)
     model = SimpleNamespace(config=SimpleNamespace(d=2, heads=1), decoder=[], step=None)

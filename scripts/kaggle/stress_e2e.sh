@@ -11,7 +11,8 @@
 #
 # usage: stress_e2e.sh SCRATCH SETS -- OVERLAY [DATASET ...]
 #   SETS: comma-separated stress sets and faults, e.g. `ood,big` or `fault:stage2,fault:kill-writer`.
-#   Run inside an mlq job (local_e2e.sh admits itself through gpuscope). env: MEM (default 29G, the T4 host's),
+#   Run from a plain shell: local_e2e.sh queues each run as its own GPU job (inside an mlq job, every run is in that
+#   job's lease instead). env: MEM (default 29G, the T4 host's),
 #   VRAM (default 14).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -35,9 +36,10 @@ for set in "${SETS[@]}"; do
         > "$D/$set.log" 2>&1 || { tail -30 "$D/$set.log"; echo "stress $set: the run failed ($D/$set.log)"; exit 1; }
       grep -q "submission written: .*\"marked\"" "$D/$set.log" ||
         { grep "submission written" "$D/$set.log"; echo "stress $set: no mark in the submission"; exit 1; }
-      # A stage that raises leaves the run at an earlier level, and the writer still answers from its ranking
-      # (fault:stage1: the prior's, which has no generated column; w1.py fills it).
-      case $fault in kill-*|writer|prior) ;; *)  # no ranking to write from, or the writer itself
+      # A guided or stage-2 raise is caught inside w1 and the writer still answers from the last ranking.
+      # A stage-1 raise ends w1, and the kernel answers from the prior's checkpoint with no writer pass;
+      # the writer on a prior-level ranking (prior mode) is tests/test_kaggle_writer.py's.
+      case $fault in guided|stage2)
         grep "submission written" "$D/$set.log" | grep -q '"writer"' &&
           { grep "submission written" "$D/$set.log"; echo "stress $set: the writer fell back too"; exit 1; }
         grep -q "^writer stage: {" "$D/$set.log" || { echo "stress $set: no writer stage report"; exit 1; } ;;

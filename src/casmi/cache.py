@@ -475,13 +475,8 @@ class KeyedStore:
         return _parts(self.root / "index", self.INDEX_SCHEMA)
 
     def generation(self) -> str | None:
-        """What identifies this cache's row numbers: its first index part (parts are immutable and rows only
-        appended, so a row number holds for as long as that part is there). None for an empty cache."""
-        parts = sorted((self.root / "index").glob("*.parquet"))
-        if not parts:
-            return None
-        stat = parts[0].stat()
-        return f"{parts[0].stem}.{stat.st_size}.{stat.st_mtime_ns}"
+        """What identifies this cache's row numbers (`generation_of`)."""
+        return generation_of(self.root)
 
     def __len__(self) -> int:
         """Committed rows (from the parts' metadata)."""
@@ -545,6 +540,17 @@ class KeyedStore:
         rows = len(self)
         if rows - covered >= max(min_tail, 1):
             keys.refresh(self.index_parts(), rows, generation, workers)
+
+
+def generation_of(root: Path) -> str | None:
+    """What identifies the row numbers of the cache at `root`: its first index part (parts are immutable and rows
+    only appended, so a row number holds for as long as that part is there; a rebuild writes another). None for an
+    empty cache."""
+    parts = sorted((Path(root) / "index").glob("*.parquet"))
+    if not parts:
+        return None
+    stat = parts[0].stat()
+    return f"{parts[0].stem}.{stat.st_size}.{stat.st_mtime_ns}"
 
 
 class CSRCache(KeyedStore):

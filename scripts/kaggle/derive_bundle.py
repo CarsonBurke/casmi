@@ -11,7 +11,12 @@ An overlay can also be pinned to an inverse catalogue dataset (`--inverse-catalo
 `inverse_catalogue_sha256` is set to the digest of the catalogue's manifest, which must name the database the overlay
 reads (its own, else the assets'), as the kernel requires (`casmi_w1_writer.inverse_catalogue_env`).
 
-usage: derive_bundle.py SOURCE_DIR SLUG [--replace REL=FILE ...] [--inverse-catalogue DIR] [--data-root DATA]
+A writer release can also be given a reduced commit run (`--commit-queries N`): the kernel's commit run answers only
+the visible placeholder's first N molecules, and the scoring rerun answers the whole hidden set
+(`casmi_w1_writer.commit_subset`). The commit run is what the weekly GPU quota pays for; the rerun is the score.
+
+usage: derive_bundle.py SOURCE_DIR SLUG [--replace REL=FILE ...] [--inverse-catalogue DIR] [--commit-queries N]
+                        [--data-root DATA]
   e.g. derive_bundle.py data/kaggle/casmi-overlay-s2o-nbl-mk-em1 casmi-overlay-s2o-nbl-mk-em1-safe \
          --replace src/casmi/submit.py=data/tmp/kaggle_stress/v7-submit-safe.py
 """
@@ -51,7 +56,8 @@ def catalogue_pin(catalogue: Path, source: Path, data_root: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, catalogue: Path | None = None) -> Path:
+def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, catalogue: Path | None = None,
+           commit_queries: int | None = None) -> Path:
     if not (source / RELEASE).is_file():
         raise SystemExit(f"{source} is not a staged release (no {RELEASE})")
     header_name = next((h for h in HEADERS if (source / h).is_file()), None)
@@ -63,8 +69,11 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, c
             raise SystemExit(f"{rel} is not a file of {source}: a derived release replaces files, it adds none")
         if not file.is_file():
             raise SystemExit(f"{file} does not exist")
-    if not replace and catalogue is None:
-        raise SystemExit("nothing to derive: no --replace and no --inverse-catalogue")
+    if not replace and catalogue is None and commit_queries is None:
+        raise SystemExit("nothing to derive: no --replace, --inverse-catalogue or --commit-queries")
+    if commit_queries is not None and (header_name != "casmi-writer.json" or commit_queries < 1):
+        raise SystemExit("--commit-queries takes a positive count and applies to a writer release only")
+    visible = None if commit_queries is None else digest(data_root / "raw/competition/test.parquet")
     pin = None if catalogue is None else catalogue_pin(catalogue, source, data_root)
     if pin is not None and header_name != "casmi-overlay.json":
         raise SystemExit("only an overlay is pinned to an inverse catalogue")
@@ -102,6 +111,9 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, c
                 patch[name] = digest(staging / rel)
         header["derived"] = {"from": str(source), "from_release_sha256": digest(source / RELEASE),
                              "replaced": {rel: digest(staging / rel) for rel in replace}}
+        if commit_queries is not None:  # read by the kernel only (`casmi_w1_writer.commit_subset`)
+            header["commit_queries"] = header["derived"]["commit_queries"] = {
+                "molecules": commit_queries, "test_sha256": visible}
         if pin is not None:
             header["inverse_catalogue_sha256"] = header["derived"]["inverse_catalogue_sha256"] = pin
         (staging / header_name).write_text(json.dumps(header, indent=1) + "\n")
@@ -110,7 +122,8 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, c
         meta.write_text(json.dumps({**body, "title": slug, "id": f"{OWNER}/{slug}"}, indent=1) + "\n")
 
     publish(out, build)
-    print(f"derived {out} from {source}: {', '.join(replace)} replaced", flush=True)
+    print(f"derived {out} from {source}: {', '.join(replace) or 'no files'} replaced"
+          + ("" if commit_queries is None else f"; commit run answers {commit_queries} visible molecules"), flush=True)
     return out
 
 
@@ -120,10 +133,13 @@ def main() -> None:
     ap.add_argument("slug")
     ap.add_argument("--replace", nargs="+", action="extend", default=[], metavar="REL=FILE")  # repeatable
     ap.add_argument("--inverse-catalogue", type=Path, help="pin the overlay to this inverse catalogue dataset")
+    ap.add_argument("--commit-queries", type=int, metavar="N",
+                    help="a writer release whose commit run answers only N visible molecules; the scoring rerun answers all")
     ap.add_argument("--data-root", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data"))
     a = ap.parse_args()
     replace = {rel: Path(file).resolve() for rel, _, file in (r.partition("=") for r in a.replace)}
-    derive(a.source.resolve(), a.slug, replace, a.data_root, a.inverse_catalogue and a.inverse_catalogue.resolve())
+    derive(a.source.resolve(), a.slug, replace, a.data_root, a.inverse_catalogue and a.inverse_catalogue.resolve(),
+           a.commit_queries)
 
 
 if __name__ == "__main__":

@@ -255,6 +255,8 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
                 out = compile_(variants + left)
             finally:
                 eval_frame._next_isolate_recompiles_id = held
+            if rid_of(out) is None:  # a stand-in, as in the fresh branch: no Dynamo region, so it holds none
+                return out
             if rid_of(out) != region.rid:
                 raise RuntimeError("torch.compile no longer takes its region id from eval_frame's counter")
         region.users.add(out)
@@ -341,7 +343,7 @@ def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
     regions' outputs, with their autograd graph and every parameter's AccumulateGrad node behind it. A node outlives
     its call that way until the collector runs, and keeps the stream it was made on. A capture that meets a node on
     the default stream fails ("stale reference to the default stream": inverse-fast's replay test, job 24343; the
-    cycle found by GPU probes 24355-24373; the bagfast cond-peaks record on branch inverse-fast holds the probes). The
+    cycle found by GPU probes 24355-24373, in docs/experiments/2026-11-23_inverse2_bagfast-cond-peaks-step.md). The
     cycle also holds that call's activations on the device."""
     gc.collect()
     graph = torch.cuda.CUDAGraph()

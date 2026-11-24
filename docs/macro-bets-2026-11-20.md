@@ -20,7 +20,7 @@ draft. Its corrections are folded in, and the retracted bet is listed at the end
 
   .510's order is a strong optimum *for the features it is built from*. The one change that moved the board was a
   new model of the spectrum, c2: +.0365 judge offline against +.026 on the board, so in judge units it transferred
-  at about .7. (The ".22" transfer quoted in `docs/lead.md:34` is np-pool units only.)
+  at about .7. (The ".22" transfer quoted in `docs/history/lead-2026-11-20.md:67` is np-pool units only.)
 - **Where the eval loss is** (judge-weighted, headline units, .510) **(today)**:
   - C1 .023;
   - C2 .131, of which .090 is truths ranked 2-25 and .036 is truths listed but ranked below 25;

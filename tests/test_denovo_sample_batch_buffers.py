@@ -1,5 +1,4 @@
 """CPU orchestration proof: reused decoder buffers cannot overwrite earlier draws."""
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import torch
@@ -8,7 +7,6 @@ from casmi.denovo import fast_decode, sample
 
 
 def test_sample_materializes_reused_full_and_partial_workspace_in_order(monkeypatch):
-    monkeypatch.setattr(torch, 'autocast', lambda *a, **k: nullcontext())
     monkeypatch.setattr(torch, 'compile', lambda fn, **k: fn)
     monkeypatch.setattr(sample, '_prepare', lambda *a: (None, torch.empty(0)))
     condition = sample.GeneratorCondition(torch.zeros(1, 2), torch.zeros(1, 1),

@@ -12,7 +12,8 @@
 #      $ROOT/c.passed as the hash of every dataset's casmi-release.json and the kernel.
 #
 # usage: tiered_check.sh TIER... -- OVERLAY [DATASET...]   (e.g. `a b c -- data/kaggle/casmi-overlay-x ...`)
-#   Tiers b and c need a GPU through gpuscope (local_e2e.sh), so run them inside an mlq job.
+#   Run it from a plain shell: local_e2e.sh queues each e2e as its own GPU job, and tier b's parity runs as a CPU job.
+#   Inside an mlq job, everything runs in that job's lease instead.
 #   env: ROOT (state and run dirs, default data/tmp/kaggle_tiered), MEM_B/MEM_C, VRAM (gpuscope declarations: about
 #   1.25x the measured peak. c: 22989 peaked at 8.4 GiB anon, so 10G. b: 23022 peaked at 8.0 GiB, so 10G. VRAM: both
 #   peaked at 12.5-12.9 GiB, uncapped, so 13).
@@ -47,7 +48,8 @@ for tier in "${TIERS[@]}"; do
       WARM=1 DUMP=1 MEM=${MEM_B:-10G} VRAM=${VRAM:-13} \
         "$HERE/scripts/kaggle/local_e2e.sh" "$ROOT/b" "$ROOT/test40" "$OVERLAY" "${DATASETS[@]}" > "$ROOT/b.log" 2>&1 ||
         { tail -30 "$ROOT/b.log"; echo "tier b: the e2e failed ($ROOT/b.log)"; exit 1; }
-      PYTHONDONTWRITEBYTECODE=1 "$R/.venv/bin/python" "$HERE/scripts/kaggle/e2e_rank_parity.py" "$ROOT/b" > "$ROOT/b.parity.log" ||
+      "$R/scripts/host/cpujob" --mem 4G --threads 4 --name kaggle-tier-b-parity -- env PYTHONDONTWRITEBYTECODE=1 \
+        "$R/.venv/bin/python" "$HERE/scripts/kaggle/e2e_rank_parity.py" "$ROOT/b" > "$ROOT/b.parity.log" ||
         { tail -40 "$ROOT/b.parity.log"; echo "tier b: rank parity failed ($ROOT/b/rank_parity.json)"; exit 1; } ;;
     c)
       id=$(stamp)

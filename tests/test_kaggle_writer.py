@@ -242,6 +242,25 @@ def test_a_row_mask_and_its_complement_partition_every_list_position():
         assert [x if x not in w1.PLACEHOLDERS else y for x, y in zip(a, b)] == full
 
 
+def test_the_lowlit_np_mask_keeps_only_obscure_pubchem_natural_products():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Per position: A obscure PubChem COCONUT member (10 records, at the bound); B the same in LOTUS with no count (the
+    # frozen ranking fills it 0); C a cited one (11); D obscure but in neither NP catalogue; E an NP member that is not
+    # in PubChem (a library-only row); "w" a written structure, no ranking row.
+    chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["a", "b", "c"], ["d", "e", "w"]]})
+    table = pl.DataFrame({"qid": [0, 0, 0, 1, 1, 1], "ik14": ["A", "B", "C", "D", "E", "W"],
+                          "smiles": ["a", "b", "c", "d", "e", "w"]})
+    cands = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": ["A", "B", "C", "D", "E"],
+                          "in_pubchem": [True, True, True, True, False], "pc_literature": [10.0, None, 11.0, 0.0, 0.0],
+                          "in_coconut": [True, False, True, False, True], "in_lotus": [False, True, False, False, False]})
+    having = w1.probed(chosen, table, cands, "rows_lowlit_np")["smiles"].to_list()
+    lacking = w1.probed(chosen, table, cands, "rows_not_lowlit_np")["smiles"].to_list()
+    assert having == [["a", "b", "[Ar]"], ["[He]", "[Ne]", "[Ar]"]]
+    assert lacking == [["[He]", "[Ne]", "c"], ["d", "e", "w"]]
+
+
 def test_placeholders_are_valid_structures_with_distinct_competition_keys():
     from casmi.chem import metric_key, scorer_key
 

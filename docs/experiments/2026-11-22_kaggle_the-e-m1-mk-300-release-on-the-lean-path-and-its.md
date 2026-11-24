@@ -967,3 +967,17 @@ bootstrap 90%; `data/tmp/kaggle_20261122/v7noprov/read-nopop.log`).
   - 3.5–4.2 T4-h.
   - nopop − v7 −.04 [−.10, +.01].
 - **Submission:** the kernel is submitted once its commit run completes. The submission id goes here then.
+
+### 2026-11-24 · v7-fix scores .518 and safe v7-nopop .502, against the predictions
+
+- **v7-fix (58811858; casmi-arm-v7fix v1):**
+  - The scoring rerun completed (p = .85: held). Public score **.518**, inside the predicted .515 [.500, .532], and
+    on the unfallen forecast's .518. That is the best public score so far, .008 over .510.
+  - Commit run: 3.55 T4-h, inside 3.5–4.2.
+- **safe v7-nopop (58801268; casmi-arm-nopop-safe v1):**
+  - Completed (p = .85: held). Public score **.502**.
+  - nopop − v7-fix = −.016, inside the predicted −.04 [−.10, +.01], and on its high side: the population features
+    are worth about .016 on the board, less than the −.04 point.
+  - Commit run: 3.62 T4-h.
+  - The two runs differ in more than the features (overlay safe-fix against safe), so −.016 bounds the features'
+    worth only within that difference's run-to-run term.

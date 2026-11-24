@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from casmi.cuda_graph import compiled
 from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
-from casmi.device import inference_autocast_dtype, require_fp32_matmul
+from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 
 class DecodeWorkspace:
@@ -32,7 +32,7 @@ class DecodeWorkspace:
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
         self.dtype = inference_autocast_dtype(memory.device, fp32=fp32)
         self.project = compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None)
-        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None):
+        with cuda_autocast(memory.device, self.dtype):
             cross = self.project(memory)
         shape = (width, model.config.heads, length, model.config.d // model.config.heads)
         self.cache = DecodeCache([k.new_zeros(shape) for k, _ in cross],
@@ -99,8 +99,7 @@ class DecodeWorkspace:
         self.score.copy_(next_score)
 
     def _body(self):
-        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None,
-                            cache_enabled=False):
+        with cuda_autocast(self.token.device, self.dtype, cache_enabled=False):
             logits = self.forward(self.token, self.remaining, self.cache)
             logp, probabilities = self.probabilities(logits)
             if self.method == 'sample':
@@ -167,7 +166,7 @@ class DecodeWorkspace:
     def update_memory(self, memory: torch.Tensor, mask: torch.Tensor):
         if self.dtype is None:
             require_fp32_matmul(memory.device)
-        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None):
+        with cuda_autocast(memory.device, self.dtype):
             for (new_k, new_v), (k, v) in zip(self.project(memory), self.cache.cross, strict=True):
                 k[:1].copy_(new_k)
                 v[:1].copy_(new_v)
