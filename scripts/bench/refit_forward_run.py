@@ -7,6 +7,7 @@ import json
 import math
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from casmi import receipt
@@ -53,15 +54,27 @@ CUDA_HOST_GB = 2.0
 JOB_OVER_SCOPE_GB = 2
 # A lease whose job ended without its slice is resubmitted at most this often before the driver asks for diagnosis.
 MAX_RETRIES = 2
+# Packed leases (the default): each slice is collated ahead by a CPU job (`refit_forward_scores pack`, LOADER_WORKERS
+# workers on PACK_CPUS) while the lease before it scores, so the GPU lease reads blocks rather than waiting on the
+# collation, which the warm probe measured slower than the GPU (2.2 s a block on 3 workers against 1.4 s).
+PACK_CPUS = 4
+# The pack job's cap: the warm probe's scope peaked at 11.4 GB with page cache (1.6 GB anon) under 12G.
+PACK_MEMORY = "12G"
+PACK_CAP_S = 1800  # a CPU job stays under 30 minutes
+PACK_SETUP_S = 60  # stores, the plan and the workers' start (the warm stage: 66 s with its own work)
+RSS = Path(__file__).resolve().parents[2] / "scripts/chain_sf/rss.py"
+CPUJOB = Path(__file__).resolve().parents[2] / "scripts/host/cpujob"
 
 
-def peak_leases(native: dict) -> int:
+def peak_leases(native: dict, packed: bool = False) -> int:
     """How many leases the export takes: the fewest (at least 2) whose every slice fits PLAN_SHARE of LEASE_CAP_S at
-    the probe's rate. Fixed by the warm manifest, so every rerun splits alike."""
+    the probe's rate (and, packed, whose pack job fits PACK_CAP_S). Fixed by the warm manifest, so every rerun
+    splits alike."""
     if "probe" not in native:
         raise ValueError("the warm plan predates the collation probe: remove forward-warm and run it again")
     for n in range(2, 16):
-        if max(lease_limit(native, k, n) for k in range(n)) <= PLAN_SHARE * LEASE_CAP_S:
+        if (max(lease_limit(native, k, n, packed=packed) for k in range(n)) <= PLAN_SHARE * LEASE_CAP_S
+                and (not packed or max(pack_limit(native, k, n) for k in range(n)) <= PACK_CAP_S)):
             return n
     raise ValueError("the streamed export would need more than 15 leases under the cap; profile the collation")
 
@@ -74,14 +87,21 @@ def validation_s(native: dict) -> float:
     return native["peak_pairs"] * VALIDATE_BYTES_PER_PAIR / VALIDATE_BPS
 
 
-def lease_limit(native: dict, k: int, n: int, measured: dict | None = None) -> int:
+def pack_limit(native: dict, k: int, n: int) -> int:
+    """Slice k's pack job: its setup and its blocks at the probe's collation rate."""
+    return math.ceil(MARGIN * (PACK_SETUP_S + native["probe"]["block_s"] * slice_blocks(native["blocks"], k, n)))
+
+
+def lease_limit(native: dict, k: int, n: int, measured: tuple | None = None, *, packed: bool = False) -> int:
     """Lease k's time limit. From the warm probe: setup, the plan, the loader's start, and the slice at the slower of
     the GPU (PEAK_BLOCK_S) and the probed collation. From a measured lease (its `started.json` timing and mlq
     receipt): its own setup (its attempt's wall but its block loop) and its block rate. The last lease adds the
     validation. A measured limit above the cap is held at it: a lease that then runs out ends in MAX_RETRIES and
     diagnosis, not a driver that refuses every rerun."""
     size = slice_blocks(native["blocks"], k, n)
-    if measured is None:
+    if measured is None and packed:
+        setup, rate = PEAK_SETUP_S, PEAK_BLOCK_S  # no live plan or loader: the GPU reads the packed blocks
+    elif measured is None:
         probe = native["probe"]
         setup = PEAK_SETUP_S + native["plan_s"] + probe["first_block_s"]
         rate = max(PEAK_BLOCK_S, probe["block_s"])
@@ -96,17 +116,20 @@ def lease_limit(native: dict, k: int, n: int, measured: dict | None = None) -> i
     return limit if measured is None else min(limit, LEASE_CAP_S)
 
 
-def lease_memory(native: dict, measured: dict | None = None) -> tuple[dict, dict]:
-    """(gpuscope's scope, mlq's job) declarations of a streamed lease: from the warm probe's collation peak plus
-    CUDA_HOST_GB, or from an earlier lease's mlq-measured anonymous and total (page cache included) peaks."""
+def lease_memory(native: dict, measured: dict | None = None, *, packed: bool = False) -> tuple[dict, dict]:
+    """(gpuscope's scope, mlq's job) declarations of a streamed lease: from the warm probe's collation peak (packed:
+    its process before the workers started) plus CUDA_HOST_GB, or from an earlier lease's mlq-measured anonymous and
+    total (page cache included) peaks. A packed lease has no loader workers: FORWARD_JOB's CPUs."""
+    cpus = FORWARD_JOB["cpus"] if packed else LOADER_WORKERS + 1
     if measured is None or measured.get("anon_peak_bytes") is None:
-        scope_gb = math.ceil(MARGIN * (native["probe"]["anon_peak_gb"] + CUDA_HOST_GB))
+        host = native["probe"]["scope"]["anon_start_gb"] if packed else native["probe"]["anon_peak_gb"]
+        scope_gb = math.ceil(MARGIN * (host + CUDA_HOST_GB))
         job_gb = scope_gb + JOB_OVER_SCOPE_GB
     else:
         scope_gb = math.ceil(MARGIN * measured["anon_peak_bytes"] / 2**30)
         job_gb = max(scope_gb + JOB_OVER_SCOPE_GB, math.ceil(MARGIN * measured["memory_peak_bytes"] / 2**30))
     score = {"memory_max": f"{scope_gb}G", "vram": FORWARD_SCORE["vram"]}
-    job = FORWARD_JOB | {"memory": f"{job_gb}G", "cpus": LOADER_WORKERS + 1}
+    job = FORWARD_JOB | {"memory": f"{job_gb}G", "cpus": cpus}
     return score, job
 
 
@@ -180,7 +203,9 @@ def donor_phase(a, history: Path, phase: str, done, limit: int, common: list, *,
     name = f"casmi-bench-clean-forward-{key}"
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
-    command = scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **score)
+    # rss.py measures the lease (wall, memory, VRAM and the GPU's busy share) into the history's rss.jsonl
+    command = [sys.executable, str(RSS), key, str(history / "rss.jsonl"),
+               *scoped("scripts.bench.refit_forward_scores", phase, *common, *extra, gpu=True, **score)]
     args = submission(f"{name}-{shortlist[:16]}-{model[:16]}" + (f"-retry{attempt}" if attempt else ""), name, limit,
                       command, **job)
     number = booked(record, args)
@@ -275,24 +300,65 @@ def measured_lease(work: Path, history: Path) -> tuple[dict, dict] | None:
     return (timing[0], saved) if timing else None
 
 
+def pack_dir(work: Path, k: int) -> Path:
+    return work / f"forward-pack-{k}"
+
+
+def pack_command(a, history: Path, native: dict, k: int, n: int) -> list[str]:
+    """Slice k's pack as a cpujob of PACK_CPUS, measured by rss.py beside the lease receipts."""
+    minutes = math.ceil(pack_limit(native, k, n) / 60)
+    return [str(CPUJOB), "--mem", PACK_MEMORY, "--threads", str(PACK_CPUS), "--name", f"genrank-donor-pack-{k}",
+            "--time-limit", f"{minutes}m", "--", sys.executable, str(RSS), f"pack-{k}", str(history / "rss.jsonl"),
+            "--", *scoped("scripts.bench.refit_forward_scores", "pack", "--work", a.work, "--data", a.data,
+                          "--prepared", a.prepared, "--workers", LOADER_WORKERS, "--lease", f"{k}/{n}",
+                          "--max-pack-gib", a.max_pack_gib, "--min-free-gb", a.min_free_gb, job_scope=True)]
+
+
 def stream_peaks(a, history: Path, native: dict, common: list) -> float:
     """The streamed export as `peak_leases` leases in order, each a slice of the plan's blocks, declared from the
-    warm probe (lease 0) or lease 0's measurement (the rest)."""
-    n = peak_leases(native)
+    warm probe (lease 0) or lease 0's measurement (the rest). Packed (the default), slice k + 1 is collated by its
+    CPU job while lease k scores, and each slice's pack is removed once its lease has scored it."""
+    packed = not a.live
+    n = peak_leases(native, packed)
     reconcile_leases(a.work, history, n)
+    packs: dict[int, subprocess.Popen] = {}
+
+    def start(k: int) -> None:
+        if (k < n and k not in packs and not lease_done(a.work, k)
+                and not (pack_dir(a.work, k) / "manifest.json").is_file()):
+            shutil.rmtree(pack_dir(a.work, k), ignore_errors=True)
+            packs[k] = subprocess.Popen(pack_command(a, history, native, k, n), cwd=ROOT)
+
+    def finish(k: int) -> None:
+        if k in packs and (code := packs.pop(k).wait()):
+            raise RuntimeError(f"the pack of slice {k} failed (exit {code}); see {history / 'rss.jsonl'}")
+
     total = 0.0
-    for k in range(n):
-        final = k == n - 1
-        done = ((lambda: (a.work / "forward-peaks/manifest.json").is_file()) if final
-                else (lambda k=k: lease_done(a.work, k)))
-        measured = measured_lease(a.work, history) if k else None
-        if measured is None:
-            limit, (score, job) = lease_limit(native, k, n), lease_memory(native)
-        else:
-            limit, (score, job) = lease_limit(native, k, n, measured), lease_memory(native, measured[1])
-        total += donor_phase(a, history, "peaks", done, limit, common, key=f"peaks-{k}", recover=final,
-                             job=job, score=score,
-                             extra=("--lease", f"{k}/{n}", "--loader-workers", LOADER_WORKERS))
+    try:
+        for k in range(n):
+            final = k == n - 1
+            done = ((lambda: (a.work / "forward-peaks/manifest.json").is_file()) if final
+                    else (lambda k=k: lease_done(a.work, k)))
+            if packed:
+                start(k)
+                start(k + 1)  # collated while lease k scores
+                finish(k)
+            measured = measured_lease(a.work, history) if k else None
+            if measured is None:
+                limit = lease_limit(native, k, n, packed=packed)
+                score, job = lease_memory(native, packed=packed)
+            else:
+                limit = lease_limit(native, k, n, measured)
+                score, job = lease_memory(native, measured[1], packed=packed)
+            mode = ("--packed",) if packed else ("--loader-workers", LOADER_WORKERS)
+            total += donor_phase(a, history, "peaks", done, limit, common, key=f"peaks-{k}", recover=final,
+                                 job=job, score=score, extra=("--lease", f"{k}/{n}", *mode))
+            if packed and lease_done(a.work, k) and not job_live(history / f"peaks-{k}.json"):
+                shutil.rmtree(pack_dir(a.work, k), ignore_errors=True)
+    finally:
+        for child in packs.values():  # a stopped driver stops its packs (their own cleanup runs)
+            child.terminate()
+            child.wait()
     return total
 
 
@@ -347,8 +413,11 @@ def main() -> None:
     p.add_argument("--resident", type=Path, help="signed compact forward inputs for on-device expansion")
     p.add_argument("--stage", action="store_true", help="stage the packed peaks input on disk (about 100 GB for the "
                    "donor roster) and read it in one lease, instead of streaming it in bounded leases")
-    p.add_argument("--max-pack-gib", type=int, default=96, help="--stage: the scratch pack budget")
-    p.add_argument("--min-free-gb", type=int, default=150, help="--stage: disk the scratch pack must leave free")
+    p.add_argument("--max-pack-gib", type=int, default=96, help="--stage, and each packed slice: the scratch budget")
+    p.add_argument("--min-free-gb", type=int, default=150, help="--stage and packed slices: disk a pack must leave "
+                   "free")
+    p.add_argument("--live", action="store_true", help="collate each streamed slice inside its GPU lease instead of "
+                   "packing it ahead in a CPU job")
     a = p.parse_args()
     for key, value in vars(a).items():
         if isinstance(value, Path):

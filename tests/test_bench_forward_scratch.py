@@ -11,7 +11,7 @@ from scripts.bench import refit_forward_run
 
 # a warm stage's stream plan: 768 blocks, a 100 s plan, and a probe collating 1.0 s a block on 3 workers
 STREAM = {"mode": "stream", "blocks": 768, "shuffle_seed": 0, "plan_s": 100.0, "peak_pairs": 4 * 10**8,
-          "probe": {"first_block_s": 10.0, "block_s": 1.0, "anon_peak_gb": 3.0}}
+          "probe": {"first_block_s": 10.0, "block_s": 1.0, "anon_peak_gb": 3.0, "scope": {"anon_start_gb": 1.0}}}
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def work(tmp_path, monkeypatch):
     monkeypatch.setattr(refit_forward_run, "fit_forward", lambda *_: 1.0)
     monkeypatch.setattr(refit_forward_run.receipt, "write", lambda *_: None)
     a = Namespace(work=tmp_path, data=tmp_path, prepared=tmp_path, run=tmp_path, workers=2,
-                  stage=False, max_pack_gib=120, min_free_gb=150)
+                  stage=False, max_pack_gib=120, min_free_gb=150, live=True)
     return a, staged
 
 
@@ -390,3 +390,45 @@ def test_a_lease_job_mlq_pruned_is_not_followed_forever(tmp_path, monkeypatch):
     a, history, _ = donor(tmp_path, monkeypatch, follow, state=lambda _: None)
     with pytest.raises(RuntimeError, match="exited without its signed output"):
         refit_forward_run.donor_phase(a, history, "peaks", lambda: False, 600, [], key="peaks-0")
+
+
+def test_packed_slices_are_collated_ahead_and_removed_once_scored(work, monkeypatch):
+    """Slice k + 1 is packed by its CPU job while lease k scores; the GPU lease reads its slice (no loader
+    workers, FORWARD_JOB's CPUs) and the slice is removed once scored."""
+    a, _ = work
+    a.live = False
+    events, scored = [], set()
+
+    class Pack:
+        def __init__(self, argv, **_):
+            k = int(argv[argv.index("--lease") + 1].split("/")[0])
+            events.append(("pack", k, argv))
+            (a.work / f"forward-pack-{k}").mkdir()
+            (a.work / f"forward-pack-{k}/manifest.json").write_text("{}")
+
+        def wait(self):
+            return 0
+
+    def phase(_a, _history, phase, _done, limit, _common, **kw):
+        if phase == "peaks":
+            k = int(kw["key"].split("-")[1])
+            assert (a.work / f"forward-pack-{k}/manifest.json").is_file()
+            events.append(("lease", k, limit, kw["extra"], kw["job"]))
+            scored.add(k)
+        return 1.0
+
+    monkeypatch.setattr(refit_forward_run.subprocess, "Popen", Pack)
+    monkeypatch.setattr(refit_forward_run, "donor_phase", phase)
+    monkeypatch.setattr(refit_forward_run, "lease_done", lambda _work, k: k in scored)
+    monkeypatch.setattr(refit_forward_run, "job_live", lambda _: False)
+    refit_forward_run.run(a, a.work / "history")
+    # 1.2 x (48 s + 384 blocks at 1.4 s + the last's 18 s): 2 leases fit; each pack 1.2 x (60 s + 384 s)
+    assert [e[:2] for e in events] == [("pack", 0), ("pack", 1), ("lease", 0), ("lease", 1)]
+    leases = [e for e in events if e[0] == "lease"]
+    assert [e[2] for e in leases] == [703, 725]
+    assert all(e[3][2:] == ("--packed",) for e in leases)
+    assert leases[0][4]["cpus"] == refit_forward_run.FORWARD_JOB["cpus"] and leases[0][4]["memory"] == "6G"
+    pack = events[0][2]
+    assert pack[pack.index("--threads") + 1] == "4" and pack[pack.index("--time-limit") + 1] == "9m"
+    assert "systemd-run" not in pack  # it runs in the cpujob's own scope
+    assert not any((a.work / f"forward-pack-{k}").exists() for k in range(2))

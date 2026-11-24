@@ -495,3 +495,47 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     again = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=target,
                                       shuffle_seed=0, lease=(2, 3))
     assert again.equals(leased) and not partial.exists()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    os.environ.get("CASMI_PEAK_EXPORT_CUDA_TESTS") != "1",
+    reason="root must admit a queued CUDA lease explicitly",
+)
+def test_queued_packed_slices_export_equals_the_plain_one(tmp_path):
+    """Each lease reads the slice a CPU job packed ahead (`stage_native` with the lease), not the live collation, and
+    the export equals the plain one; a slice packed for another lease is refused."""
+    from dataclasses import asdict
+
+    from polars.testing import assert_frame_equal
+
+    from casmi.forward.predict import candidate_store, forward_scores_with_peaks
+    from casmi.forward.train import build_model
+    from scripts.bench.refit_forward_scores import stage_native
+
+    spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)
+    checkpoint = tmp_path / "model.pt"
+    with torch.device("cuda"):
+        model = build_model(cfg)
+    torch.save({"config": asdict(cfg), "model": model.state_dict()}, checkpoint)
+    del model
+    cands, queries = roster(), {97: [1, 0]}
+    plain = forward_scores_with_peaks(checkpoint, cands, queries, spectra, workers=1, peaks=tmp_path / "plain")
+    donors = SimpleNamespace(candidates=cands, acquisitions=lambda _: queries)
+    records = candidate_store(cands["smiles"].to_list(), 1)
+    slices = []
+    for k in range(3):
+        stage_native(donors, spectra, cfg, records, tmp_path / f"pack-{k}", 0, 1 << 40, 0, shuffle_seed=0,
+                     lease=(k, 3))
+        slices.append(tmp_path / f"pack-{k}")
+    target = tmp_path / "packed"
+    with pytest.raises(ValueError, match="another slice"):
+        forward_scores_with_peaks(checkpoint, cands, queries, None, workers=1, peaks=target, staged=slices[1],
+                                  shuffle_seed=0, lease=(0, 3))
+    for k in range(3):
+        out = forward_scores_with_peaks(checkpoint, cands, queries, None, workers=1, peaks=target, staged=slices[k],
+                                        shuffle_seed=0, lease=(k, 3))
+        assert (out is None) == (k < 2)
+    assert_frame_equal(out, plain, check_exact=False, rel_tol=1e-6, abs_tol=0)
+    manifest = json.loads((target / "complete.json").read_text())
+    assert len(manifest["timing"]) == 3 and manifest["loader_workers"] == 0
