@@ -165,3 +165,6 @@ Verdicts:
   - The scaling is crude. On the inner depth >= 2 rounds, a recall@1% gain of Δ against the bar's .883 lifts at
     most Δ / .883 of the reachable mass, so it is worth at most .022 x Δ / .883 of the board.
 - **Priority.** At the lead's OK, the arms run at priority 3, behind the build, which holds the protected drain.
+- About 23% of hidden queries score 0 because their truth is never listed, per genrank's board fit. Encoder gains
+  can therefore only reach the listed-truth part. This is context next to the .022 ceiling and doesn't change the
+  rule.
