@@ -420,3 +420,263 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     - With fewer than two parts, or no GPU, the pool is scored unsplit.
     - A first test (the any()-over-poll() bug) and a mutant that dropped the session kill both failed under the
       tests, so the tests detect these faults.
+
+### 2026-11-23 · the Kaggle input mount, measured (marvintmb/casmi-io-probe)
+
+- **Mount.** On a T4 host, every `/kaggle/input/datasets/*` is gcsfuse. The host has 4 CPUs and 31 GiB of RAM
+  available. Output: `data/tmp/kaggle_makefast3/ioprobe/out/io_probe.json`.
+- **One stream is fast.**
+  - Sequential 8 MiB reads over 24 GB, with the cache dropped behind: 200 MB/s overall, 320–363 MB/s per file.
+  - A cold first read of 2.6 GB: 222 MB/s.
+  - A reread after a cache drop: 368 MB/s. A warm reread: 3,044 MB/s.
+- **One thread of random aligned 32 or 64 MiB preads:** 104–165 MB/s.
+- **Concurrent random preads collapse.**
+  - At 4, 8 and 16 threads, both chunk sizes: 2.4–2.8 MB/s in aggregate.
+  - Median per-read latency: 49–110 s at 4 threads, 95–206 s at 8, 192–397 s at 16. It grows linearly with the
+    thread count, so the mount serves one read at a time and parallel offsets thrash it.
+  - This is not a throttle over time. 1-thread runs after the multi-thread ones still read at about 104 MB/s, and
+    the final sequential pass read at 200 MB/s.
+- **Consequences.**
+  - Part A's isomers copy is one sequential stream: about 120 s for 23.6 GB on Kaggle. That holds only if nothing
+    else reads the mount at random offsets during the copy, which is untested.
+  - maint's 8-thread/100 MB/s assumption for the span mirror does not hold: 8 threads predicts about 2.7 MB/s. The
+    mirror should read on one thread, in file-offset order, with neighbouring spans merged into reads of at least
+    32 MiB, for an expected 100–200 MB/s.
+  - Any thread-pooled reader of mounted files (DuckDB, pyarrow) is exposed in the same way.
+- **Trio on fast-safe + isomers (kernel ceac9717), against the predictions:**
+  - base 23903 passed in 709 s (predicted 750–950). Rank parity was bit_equal (p = .95), the receipt is
+    7e9b3e93, and isomers LOADED at 94 s, before the guided stage (p = .9).
+  - risky 23904: 24/24 with no fallback (p = .9), in 1,112 s (predicted 1,250–1,500). Both runs were faster than
+    the band.
+  - ood-cases 23905 failed: stage 1 fell back at 122 s on case `es_instrument_null`. Not pushed.
+
+### 2026-11-23 · the ood failure: a null instrument becomes an out-of-range domain id · registered before the v7-fix runs
+
+- **Cause, found on the CPU** (`data/tmp/kaggle_ood_diag/encode_cpu.py`, each test spectrum encoded alone, where a
+  bad gather raises an IndexError):
+  - `casmi.data.test_set` maps `instrument_type` with `map_elements(instrument_domain)`. Polars skips nulls by
+    default, so a null instrument is a null domain, not the "unknown" that `instrument_domain(None)` returns.
+  - `build_spectrum_store`'s `replace_strict(DOMAIN_INDEX)` keeps the null. `SpectrumStore` reads `domain_id` with
+    `to_numpy()`, which turns the column into floats with a NaN. `pack_spectra`'s `astype(int32)` then makes it
+    INT_MIN.
+  - On the device this is an out-of-range embedding gather, which raises a device-side assert. That poisons the
+    CUDA context, so stage 1 is lost whole, not only the one query.
+  - Of the injected cases only `es_instrument_null` triggers it. The visible-derived sets (competition 63, big
+    4,671, hidden-risky 101) hold no null instrument, which is why base and risky passed.
+- **v7 on the board has the same code.** `spectra.py`, `data/test_set.py` and `inverse/score.py` are identical in
+  v7's overlay, v7safe's and the overlay base. So a hidden spectrum with a null `instrument_type` makes the board's
+  v7 lose stage 1 on every query, and its answers fall back to the next written level.
+  - Mlq job 24168 runs v7safe on ood-cases to confirm this directly. Prediction: stage 1 falls back on
+    `es_instrument_null`, p = .97.
+  - **The public score does not bound how often this happened.** The submissions API lists 58747217 (v7) and
+    58756070 (probe B) as COMPLETE with a blank public score, so there is no score to compare with v7's forecast
+    of .518 [.503, .535]. Once a score is shown: a score inside the band says stage 1 ran on the public part. A
+    score near the stage-1-less level says it fell back.
+  - Prior on the hidden set: the competition describes it as Enveda timsTOF, like the 63 visible rows, all of which
+    carry an instrument. P(at least one null instrument in hidden) is about .1. This guess is not measured.
+- **Sweep of the served test path for the same class** (null input reaching an int cast or a lookup):
+  - Fixed at the root:
+    - `test_set.py`: `map_elements(..., skip_nulls=False)`, so a null instrument is "unknown".
+    - `spectra.py`: `replace_strict(..., default=unknown)` for lib and domain. The adduct already defaulted to -1.
+  - Safe, and why:
+    - `molecule_id`'s `replace_strict`: harden drops a null id.
+    - The adduct's charge `parse_adduct`: harden drops an adduct that does not parse.
+    - `mode` and the precursor: harden drops a non-finite or non-positive precursor; `mode` is stored and never
+      cast.
+    - `ce`: `None` entries are skipped.
+    - `n_peaks`: from the offsets.
+    - The other `to_numpy().astype(int)` casts: on internal candidate columns (never null) or training-only.
+  - Omni, the critic and the forward model read the store's `domain_id`/`lib_id`, so the store fix covers them.
+- **Host-side guard (b), cb057be5:**
+  - `SpectrumStore` checks every id table on load: `adduct_id` in [-1, vocab), `lib_id` in [0, 12),
+    `domain_id` in [0, 8). A null or out-of-range id takes the table's unknown entry, and each such spectrum is
+    logged with its id. A store whose peak offsets or collision energies do not match its spectra is refused
+    (ValueError).
+  - `inverse.score.query_batch` checks each encoder batch against the model's own tables before the batch goes to
+    the device. An adduct past the table becomes the "other" row, and a domain or library past it becomes unknown;
+    each is logged. A token or condition index out of range, or a non-finite precursor, raises on the host.
+  - On the real stores the guard leaves the corpus store (2.18M spectra, 0.2 s) and v7safe2-base's test store
+    unchanged. On fsi-ood-cases' store it logs and fixes exactly spectrum 30 (`domain_id=None`, set to 6).
+  - Tests, all on the CPU:
+    - Every one of the 12 input columns of the test parquet is nulled in one of each three rows, then hardened,
+      converted, stored and encoded under the trained adduct table and under one too small for it.
+    - The ood stress set is run through the same path.
+    - Mutation checks: without the store fix the instrument case fails; without `query_batch` the small-table
+      case raises IndexError.
+  - derive_bundle's `--replace` kept only its last flag. It now extends (05bbf2c1); the earlier derivations each
+    replaced one file or used one flag, so none was affected.
+- **v7-fix** = `casmi-overlay-s2o-nbl-mk-em1-safe-fix`: v7safe with these three files replaced, on the board's
+  kernel 84cb3b32 and the board's datasets. Predictions:
+  - base 24165 (DUMP, the 2026-11-21 cut): rank parity bit_equal, and submission.csv byte-equal to v7safe2-base's,
+    p = .95. The guard is the identity on a store without bad ids. Wall 1,065 s ± 150.
+  - ood-cases 24166: no stage fallback, p = .85. The residual risk is another case behind the first failure. The
+    store logs one spectrum's domain. Wall 900–1,500 s.
+  - risky 24167: 24/24 with no fallback and answers equal to v7safe2-risky's, p = .93. Wall 1,448 s ± 200.
+
+### 2026-11-24 · v7-fix's gates read: base, ood-cases and risky pass; the board's v7 loses every stage on a null instrument
+
+- **24168, v7safe on ood-cases (the board's code):** stage 1 raised at 58 s on the same out-of-bounds gather
+  (`vectorized_gather_kernel ... index out of bounds`). The ledger shows `fell_back ["stage1"]`, `reached ["prior"]`.
+  So on a test set with one null `instrument_type` the board's v7 answers every query from the prior: guided, stage 2
+  and the writer never run, since each builds on stage 1. The prediction was a stage-1 fallback, p = .97.
+  - The same code is in nopop-safe (58801268, pending) and fast-safe: their `spectra.py` and `data/test_set.py` are
+    v7safe's byte for byte.
+  - **Public score check:** v7 (58747217) and probe B (58756070) scored nothing; their rerun raised on the writer's
+    recompile limit (above). Safe v7 (casmi-w1-writer v8) is still on its commit run and unsubmitted. So no board
+    score yet bounds how often the null case occurs. nopop's score will bound it weakly. A score inside its band says
+    the public part has no null instrument. A score near the prior-only level says it has one.
+- **24165, v7-fix base (2026-11-21 cut, board kernel 84cb3b32, DUMP):**
+  - Passes: 16/16 answered, all four levels reached, rank parity `bit_equal` (8,000 rows), receipt ca9193aa.
+    562 s, anon peak 8.5 GiB.
+  - **The byte-equality prediction failed, and it was the wrong test.** submission.csv equals v7safe2-base's on
+    8/16 rows, with top 1 16/16. v7safe's own A/A (v7safe-base 23479 against v7safe2-base) is 6/16 with top 1 16/16:
+    the run is not deterministic, so p = .95 on byte equality was a modelling error.
+  - What decides whether the fix is the identity on clean data:
+    - the converted test set, the input of every GPU stage, is byte-equal (`diff -r` of `tree/data/test`: only
+      `work/peaks/dens.npy` differs, and it differs in the A/A too);
+    - `ranked.parquet` has the same 253,660 rows. Its max |score difference| is .099 against v7safe2 and .138
+      against v7safe, while the A/A is .138. Top 1 is 16/16 in every pair.
+- **24166, v7-fix on ood-cases:** passes, 38/38 answered, `fell_back []`, all four levels reached. 825 s, anon peak
+  8.4 GiB. The root fix sends the null instrument to "unknown" before the store, so the store guard logs nothing; it
+  is defence in depth. The prediction was no fallback, p = .85.
+- **24167, v7-fix on risky:** passes, 24/24 answered, `fell_back []`. 934 s, anon peak 9.3 GiB. Against v7safe2-risky,
+  answers are identical on 4/24 with top 1 24/24. The converted test set is byte-equal except the stage outputs in
+  `work/peaks`. The prediction of equal answers (p = .93) failed for the same reason as the base's.
+- In every run the T4 qualification fails locally, as it always does here (two-GPU check); the submission stands.
+- **Gate read:** all three pass. Rank parity is bit-equal, the receipt is in hand, the inputs are byte-equal, the
+  answers sit within v7's A/A, and the ood and risky cuts run with no fallback. v7-fix goes to the board as an arm
+  (`casmi-arm-v7fix`). It runs on the board kernel 84cb3b32 with the board's datasets, its overlay replaced by
+  `-safe-fix`. The pinned ood/big stress receipts are waived: ood-cases and risky are the gates.
+- **Predictions for the submission:**
+  - completes and scores: p = .9;
+  - public score equal to safe v7's within the run-to-run term (≲ .002), so .515 [.500, .532], the safe-v7 forecast;
+  - commit run 3.5–4.2 T4-h, as safe v7.
+
+### 2026-11-24 · the fast candidate with the null fix (fast-safe-fix): a fresh trio · registered before the runs
+
+- `casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix` = fast-safe with v7-fix's three files replaced (`derive_bundle.py`).
+  fast-safe's `spectra.py`, `data/test_set.py` and `inverse/score.py` were v7safe's byte for byte, and fast's
+  `inverse/data.py` keeps the `pack_spectra` API that `query_batch` calls. It runs with the tested fast kernel
+  (ceac9717 snapshot, sha 1f72f14c), `-safe-nr`, `casmi-torch-site` and `casmi-isomers-morgan2`, all uploaded.
+- Each prediction is against fsi's own trio (23903–23905). By v7-fix's read above, answers are compared within the
+  A/A, not byte for byte.
+  - **base** (DUMP, the 2026-11-21 cut): passes with rank parity `bit_equal` and a receipt, p = .95. The converted
+    test set is byte-equal to fsi-base's, apart from `work/peaks`. Top 1 is 16/16 against fsi-base. Wall
+    709 ± 150 s; anon peak about 7.5 GiB.
+  - **ood-cases:** no stage fallback, p = .88; the residual risk is a fast-only path behind the first failure.
+    Wall 650–950 s; anon peak about 8.4 GiB.
+  - **risky:** 24/24 with no fallback, p = .95; top 1 against fsi-risky 24/24, p = .8. Wall 1,112 ± 200 s; anon
+    peak about 8.4 GiB.
+- Then: upload the overlay and push as its own kernel (`casmi-arm-fsi-fix`, the push-fsi kernel with the overlay
+  replaced). Submit under the gates once v7-fix's commit run is in and a slot stays free.
+
+### 2026-11-24 · v7-fix's push refused by the receipt check: the local casmi-t4-qualification is not the uploaded one
+
+- `push_arm.sh v7fix` refused. Receipt ca9193aa holds casmi-t4-qualification 30ec9d69 (the local
+  `data/kaggle/casmi-t4-qualification`, 2026-11-21), but Kaggle serves 127b7d26, the
+  `data/tmp/kaggle_20261122/stage/kaggle` copy that v7safe2-base and every 2026-11-22/23 receipt ran. The qualification
+  fails at once locally and never changes the submission, so the answers above stand. The check is right, though:
+  the receipt has to be of the exact bundle.
+- **24222 (v7fix-base2):** the same base e2e on the uploaded copy. Prediction: it passes with rank parity `bit_equal`
+  and a receipt whose bundle matches the push, p = .97. Wall 560–1,065 s.
+
+### 2026-11-24 · size scaling on the fast-fix stack: the stratified big150, writer-only · registered before the run
+
+- Lead: size scaling is the one gap left in the recompile coverage, so run the 3x big cut on the fast-fix candidate.
+- **The full 3x writer-only (1,200 queries) breaks the 30-minute rule.** Scaling 24167's writer stage (309 s for 22
+  queries, about 10k prior rows; the reads are per row) to about 600k rows gives 2.5–4 h. The writer is far from
+  its analytic minimum (make-fast item), so it does not qualify.
+- **Cut to what the decision needs.** The specialisations the recompile limit counts depend on shape buckets and
+  reader instances, not on the number of queries. A set that reaches the shape extremes tests them. `big150` is
+  big's stratified 150: every adduct, the 15 highest-mass molecules, and the 12- and 1-spectrum extremes. It also
+  gives a third point (with 22 and 24 queries) for the writer's RAM against size.
+- **Run:** `casmi-overlay-fsifix-writer-only` (fast-safe-fix's header in prior mode, test-only, never uploaded) with
+  `-safe-nr`, `casmi-torch-site` and `casmi-isomers-morgan2`, on the fast kernel ceac9717, over big150.
+- **Predictions:**
+  - The writer stage runs on all 150 queries with no fallback and no recompile-limit warning: p = .9.
+  - Writer-stage wall 900–1,600 s; the job's wall 1,300–2,100 s.
+  - Anon peak 9–12 GiB. The writer share grows with the rows, so the extrapolation to 1,200 queries is linear
+    from 22 → 150.
+
+### 2026-11-24 · fsi-fix ood-cases passes; the writer's own spectra.py fixed; the catalogue packaged · upload registered
+
+- **fsi-fix ood-cases (24201): passes.** 38/38 answered, `fell_back` [], reached prior, stage1, guided and stage2,
+  in 584 s (predicted 650–950: faster). Anon peak 7.9 GiB (predicted about 8.4). The `es_instrument_null` case that
+  lost fsi's stage 1 (23905) now runs through it. No stage fallback held (p = .88).
+- **The writer bundle's `spectra.py`, fixed (lead: in the next version).** `casmi-writer-c2-slotfill-safe-fix` is
+  `-safe` with `src/casmi/spectra.py` replaced (`derive_bundle.py`). It takes the overlay's fix: `replace_strict`
+  defaults to unknown for lib and domain, and `SpectrumStore` checks its id tables and peak offsets on the host. It
+  keeps the writer's own LIB_ALIASES and plain memmap views.
+  - Check (`data/tmp/kaggle_stress/writerfix/check.py`): on fsifix-base's corpus store (2,184,776 spectra) and test
+    store (63), every id array, mol_id, precursor_mz and high_res is equal to the shipped one's, dtype included. On
+    a copy with a null domain_id, the shipped store gives NaN (an int cast makes it INT_MIN) and the fixed one
+    gives unknown (6), logged.
+  - So the writer's answers do not change; it rides in the next push (B+C+X4) without its own parity run.
+- **Catalogue packaged (24205).** 92 shards in 47 ZIPs (46 of shards, 1 of keys), 40.4 GB to upload for 105.8 GB
+  unpacked; manifest d52f708b, as sealed. 1,104 s, anon peak 0.08 GB.
+- **Upload, registered.** One mlq job, alone on the uplink: `casmi-writer-c2-slotfill-safe-fix` (new dataset), then
+  the catalogue as a new version of `marvintmb/casmi-inverse-catalogue-v1` (its v1 is a 9.9 MB, one-shard
+  2026-11-20 test).
+  - The analytic minimum is the uplink: 40.4 GB at the measured 8.5 MB/s (casmi-isomers-morgan2: 23.6 GB in
+    2,773 s) is 4,750 s. The job therefore has a 4 h limit, past the 30-minute rule.
+  - Predictions: the upload is sent in 4,000–6,500 s, p = .8. Kaggle reports ready within 2 h of sending, p = .7;
+    its unpacking of 105.8 GB is unmeasured. Once ready, the served manifest is 72,934 bytes and has digest d52f708b,
+    p = .9. The 47 archives unpack into their `payload-NNN` and keys directories, as v1's one archive did.
+
+### 2026-11-24 · MountLane reviewed and fixed; B+C+X4's bundle and its local pair · registered before the runs
+
+- **MountLane (9197c73b, with its review's fixes in b4ced71b).** Every read of the input mount takes one lane: the
+  setup (`localize` copies the bundles the stages read to TREE/input), the catalogue mirror, the isomers copy and
+  the qualification. Tests: two readers asking at once hold disjoint spans; an open of the mount outside the lane is
+  a stray; the bootstrap's run reads the mount on the lane only and hands its stages local paths.
+  - A review sub-agent found:
+    - `find(ISOMERS)` globbed the mount beside the mirror. A glob raises no audit "open" event, so the test could
+      not see it. It now runs in `_setup`, on the lane.
+    - The qualification's hold could wait on a stalled mirror until the 9 h limit. It now waits at most 900 s, and
+      a rerun takes no hold at all.
+    - `localize` copied the competition's unread 3 GB train.parquet. It now copies test and sample only.
+    - The inverse-only token probe read the mounted catalogue behind the lane. It now holds the lane.
+    - `unlocalized` logs a stage handed a mount path. It does not refuse one, and the commit message overstated
+      that.
+  - Not changed: localize's cost. On Kaggle it reads about 10 GB, 1–3 min at the probe's 200 MB/s for one stream,
+    and every later read of those files is local.
+- **derive_bundle copied stray files (014e85f6).** fast-safe's staged directory holds 46 .pyc and 3 numba cache
+  files, written by an import of its tree after publication. derive_bundle copied the directory whole, so
+  fast-safe-fix's release lists them; it was uploaded and its trio ran so.
+  - They are harmless: bytecode whose source mtime differs is recompiled, and numba's index is keyed by the source
+    path.
+  - derive_bundle now drops every file the source's release does not list, and refuses a listed one whose bytes
+    changed.
+- **B+C+X4's bundle:**
+  - The overlay is `casmi-overlay-s2o-nbl-mk-em1-fsifix-cat`. It is derived from fast-safe (clean) with v7-fix's
+    three files, pinned to catalogue d52f708b. Apart from its header, its release equals fast-safe-fix's less the
+    49 stray files.
+  - The writer is `casmi-writer-c2-slotfill-safe-nr-fix` (the fixed spectra.py above).
+  - The rest: `casmi-torch-site` and `casmi-isomers-morgan2`, plus `casmi-inverse-catalogue-v1` (the local sealed
+    directory; Kaggle unpacks the 47 archives into the same layout).
+  - Kernel b4ced71b, snapshot `data/tmp/kaggle_makefast3/kernels/casmi_w1_writer-b4ced71b.py` (7a1f739d).
+- **Local pair, on the 2026-11-21 e2e cut, DUMP=1** (X4's check as registered above):
+  - **Run 1** (bcx-base) harvests. Predictions:
+    - It passes with rank parity `bit_equal`, p = .9. The catalogue's records are gated byte-equal to the frozen
+      featurisers.
+    - The mirror is LOADED before stage 1's inverse, p = .9, and no stage logs a mount stray, p = .9.
+    - Inverse `read_seconds.graphs` falls from 95.6 s (fsifix-ood) to under 40 s, p = .6. It is uncertain because
+      the drawn-graph share the catalogue covers on this cut is unmeasured.
+    - Top 1 is 16/16 against fsifix-base, with identical answers inside the A/A (6–13/16).
+    - Wall 480–800 s; anon peak 7.5–9.5 GiB.
+  - **Run 2** (bcx-warm): the harvest staged by `build_assets.py --compile-cache` and attached, cold otherwise.
+    Predictions as registered for X4: LOADED p = .95; compile seconds down 60–85%; rank parity against run 1
+    within the A/A, p = .9.
+  - Then the risky and ood-cases cuts on the same bundle. Each passes with no fallback, p = .9.
+- **The Kaggle push** waits on the catalogue upload (job 24267) and these runs. The local harvest cannot serve a T4
+  (the keys include the GPU), so Kaggle's first commit run harvests and the push after it attaches the harvest.
+
+- **Correction before any run: the first B+C overlay carried neither B nor C.** fast-safe's tree predates them: its
+  `inverse/catalogue.py` has no `mirror` (the kernel's mirror subprocess would fail on import, and the run would
+  compute every record), and its `cache.py` has no Morgan hook. Of the eight `kaggle/frozen_w1_updates` files, only
+  these two differ from fast-safe's; the other six are byte-equal. Run 1 (24282) was cancelled before it started.
+  - `fsifix-cat` is re-derived with the two replaced from `frozen_w1_updates` at eebd68f9. That copy includes
+    maint's hardening (maint-catalogue 3f28c9aa, merged): any doubt about the isomer store computes.
+  - The kernel is now eebd68f9 (snapshot `casmi_w1_writer-eebd68f9.py`). After maint's report, the isomers copy
+    replaces a directory of overlay links with rmtree, where unlink raised IsADirectoryError.
+  - Predictions as above, plus maint's mirror time on this cut: 49–58 s logged.
