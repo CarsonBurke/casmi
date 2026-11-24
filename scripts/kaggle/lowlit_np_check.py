@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import polars as pl
@@ -35,6 +36,7 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "pc_literature")
 def load(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # so a process pool pickles its functions by this name
     spec.loader.exec_module(module)
     return module
 
@@ -178,6 +180,7 @@ def main() -> None:
     result["eval"], df, listed = check_eval(w1, pc)
     df.write_parquet(args.out / "eval_per_query.parquet")
     result["database"] = against_database(w1, listed)
+    (args.out / "result.json").write_text(json.dumps(result, indent=1, default=str))
     result["visible"] = check_visible(w1, pc, args.workers)
     (args.out / "result.json").write_text(json.dumps(result, indent=1, default=str))
     print(json.dumps(result, indent=1, default=str))

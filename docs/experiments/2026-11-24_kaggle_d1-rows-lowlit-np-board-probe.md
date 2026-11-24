@@ -61,3 +61,37 @@ lead's slot order is v7-fix (armed), then this probe, then fsi-fix.
     the next declaration (× 1.25).
   - The old kernel runs every stage in one process, so its CPU stages can't leave the lease. This is noted as a
     known exception to the lease rule.
+
+#### Checks (24545; `data/tmp/kaggle_d1/check/result.json`), against the predictions
+
+- **Eval, .510's lists (2,749 queries):**
+  - base against rr510: 0 mismatches (held);
+  - pair sum: 0 mismatches (held);
+  - against rr510 × [the truth's row has the property]: 18 mismatches, worth −.0046 of mean credit. Predicted at
+    most 10 and at most .003: missed.
+    - All 18 lean one way: the truth's row is flagged, but the answer that scored is another row of the same key
+      that is not flagged. Tautomer aliases, as the 7 of `rows_not_pubchem` were.
+    - So the probe reads about .005 below the flagged truths' credit on dev. On the board this is small beside the
+      .02–.03 SD.
+  - Credit under the mask: np .008, pub .227, e180 0. That is ideate's .008, .228 and 0 to the third decimal, inside
+    the predicted bands.
+    - Truth share with the property: np .028, pub .314, e180 0.
+    - RR of the flagged truths: np .88, pub .74.
+  - 7,337 of 68,725 issued answers are kept.
+- **Database (no-join claim):** `pc_literature` agrees on every one of the listed rows that both the ranking and the
+  database have in PubChem (0 mismatches).
+  - The mask differs on 215 of about 122k rows. In each of them the eval row has every flag False and the database
+    has a PubChem row: the eval's catalogue deletes the C3 truths' database rows, which is what makes them absent
+    there. On the board the database is whole, so these rows carry their own flags.
+  - Predicted 0 at p .7. Read as held for the kernel's path: the gap comes from the eval catalogue's deletion, not a
+    snapshot difference.
+  - The red team traced `cands` from `build_candidates` through `merge_generated` and `merge_guided` (full joins on
+    qid and ik14, so a DB structure keeps its DB row), `aligned` and `rerank` to the intercepted `top_answers`.
+    Nothing selects, drops or renames the flags. A missing column would raise, and the old kernel has no fallback,
+    so it would not silently mask everything.
+- **Visible (insert release's dry run, 400 queries):** pair sum 0, truth flag 0; the mask carries 0 credit there.
+  - 229 of 10,000 answers kept.
+  - The commit run's first 40 molecules: 35 of 1,000 answers kept, in 14 queries. The commit log should read
+    "probe rows_lowlit_np: 35 of 1000 answers kept, in 14 of 40 queries".
+- Board read: the probe is submitted alone. Its score is the hidden credit under the mask, with the run-to-run term
+  of at most .002 that the earlier probes carried.
