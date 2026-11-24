@@ -1,10 +1,12 @@
 """CUDA graph dispatch and cross-stream input transfer correctness."""
+import gc
+
 import numpy as np
 import pytest
 import torch
 
 from casmi.batchbuf import layout, views
-from casmi.cuda_graph import _REGION_BUDGETS, StaticBatch
+from casmi.cuda_graph import _REGION_BUDGETS, StaticBatch, capture, eager
 
 
 @pytest.mark.parametrize('deferred', [False, True])
@@ -495,3 +497,37 @@ def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypat
     import os
 
     assert os.environ.get("TRITON_LIBDEVICE_PATH")  # this process's, pinned at import
+
+
+@pytest.mark.gpu
+def test_capture_collects_a_dead_cycle_that_holds_a_default_stream_graph():
+    """A dead cycle that holds a non-leaf tensor (as a compile's garbage holds a region's inputs) keeps its
+    parameters' AccumulateGrad nodes, made on the default stream, alive through side-stream warm-ups. `capture`
+    collects the cycle first, so the capture makes its own nodes and succeeds. The collector is off throughout, as
+    it may be between any two allocations."""
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(8, 8).cuda()
+    x = torch.randn(4, 8, device="cuda")
+    side = torch.cuda.Stream()
+
+    def body():
+        lin.weight.grad = lin.bias.grad = None
+        lin(x).square().sum().backward()
+
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        cycle = [lin(x)]
+        cycle.append(cycle)
+        del cycle
+        for _ in range(2):
+            eager(body, side)
+        graph = capture(body)
+    finally:
+        if was:
+            gc.enable()
+    graph.replay()
+    torch.cuda.synchronize()
+    with torch.no_grad():
+        expected = (2 * lin(x)).sum(0)  # the bias's gradient of sum(y^2): sum over rows of 2y
+    torch.testing.assert_close(lin.bias.grad, expected, rtol=1e-5, atol=1e-6)
