@@ -99,6 +99,17 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
     return out, offs
 
 
+def csr_bytes(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarray) -> int:
+    """The bytes `csr_window(columns, rows)` returns (entries and each name's offsets), from the offsets alone: what
+    a caller declares before filling one (`window_bytes` is a `MolStore`'s)."""
+    rows = np.asarray(rows, np.int64)
+    total = 0
+    for x, off in columns.values():
+        entries = int((np.asarray(off[rows + 1], np.int64) - np.asarray(off[rows], np.int64)).sum())
+        total += entries * int(np.prod(x.shape[1:], dtype=np.int64)) * x.dtype.itemsize + 8 * (len(rows) + 1)
+    return total
+
+
 def _stored(store: MolStore) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """`store`'s variable-length stored columns as `csr_window` takes them: name: (its map, its group's offsets)."""
     return {name: (store._mapped[name], np.asarray(getattr(store, group), np.int64))
