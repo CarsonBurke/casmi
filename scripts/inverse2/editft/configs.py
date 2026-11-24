@@ -17,6 +17,7 @@ SWITCH_SLOTS, AUX_WEIGHT, EPOCHS, RATE = 4, 10.0, 1.0, 4
 
 out, manifest, bits = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 base = json.loads((S1P / "config.json").read_text())
+base.pop("shape")  # the batch shape S1-P recorded, not an option
 base |= {"init_model": str(S1P / "best.pt"), "epochs": EPOCHS, "eval_every_epochs": EPOCHS,
          "lr": base["lr"] * base["min_lr_frac"] * RATE, "muon_lr": base["muon_lr"] * base["min_lr_frac"] * RATE,
          "min_lr_frac": 1.0, "warmup_epochs": 0.03, "ema_epochs": 0.5, "ema_selection_epochs": [], "seed": 0}
