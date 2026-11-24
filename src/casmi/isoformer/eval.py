@@ -22,6 +22,8 @@ import polars as pl
 import torch
 
 from casmi.batchbuf import views
+from casmi.cuda_graph import use_expandable_segments
+from casmi.device import amp_dtype as device_amp_dtype
 from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
@@ -188,6 +190,7 @@ def score_table(
     seed: int = 0,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, or `data/e2s/omni/w1`)."""
+    use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         require_fp32_matmul(device)
@@ -268,11 +271,11 @@ def score_table(
     out_wll = np.full(n_sel, np.nan, dtype=np.float64)
 
     layout, _ = shape.layout()
-    amp_dtype = torch.float16 if device.type == "cuda" else torch.float32
+    amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     for b in range(len(rs.ends)):
         buf = coll(rs, b)["buf"].to(device, non_blocking=True)
         v = views(buf, layout)
-        with torch.autocast(device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
             bb = extract_backbone(backbone, v, shape, hits, read=True)
             bag, _u = build_peak_bag(v, bb, shape, p_max=mcfg.p_max, s_max=mcfg.s_max, ctx_k=mcfg.ctx_k, peak_dropout=0.0)
             res = model(bb, bag)
@@ -288,7 +291,7 @@ def score_table(
         if (b + 1) % 200 == 0 or (b + 1) == len(rs.ends):
             print(f"  batch {b+1}/{len(rs.ends)} ({time.perf_counter()-t0:.1f}s)", flush=True)
 
-    scored_df = sel.select("qid", "ik14").with_columns(
+    scored_df = sel.select("orig_idx").with_columns(
         score=pl.Series(out_score),
         ll_weighted=pl.Series(out_ll),
         r_iso=pl.Series(out_r),
@@ -296,13 +299,12 @@ def score_table(
         scored_by_iso=pl.lit(True),
     )
 
-    # For topk modes, merge back with all rows of `df` so unscored tail rows keep proposal scores shifted strictly below
-    # the minimum IsoFormer score of their query (so full-table MRR is exact and unambiguous!).
+    # For topk modes, merge back 1:1 on `orig_idx` so unscored tail rows keep proposal scores shifted strictly below
+    # the minimum IsoFormer score of their query (exact full-table MRR, immune to duplicate ik14 rows!).
     if mode in ("topk", "topk-plus-random"):
-        base_all = df.select("qid", "ik14", "prop_score").join(scored_df, on=["qid", "ik14"], how="left", maintain_order="left")
+        base_all = df.select("orig_idx", "qid", "ik14", "prop_score").join(scored_df, on="orig_idx", how="left", maintain_order="left")
         q_min = base_all.group_by("qid").agg(pl.col("score").min().alias("_qmin"))
         base_all = base_all.join(q_min, on="qid", how="left")
-        # Shift tail rows strictly below the scored top-K block while preserving their proposal order
         tail_max = base_all.filter(pl.col("scored_by_iso").is_null()).group_by("qid").agg(
             pl.col("prop_score").max().alias("_tmax")
         )
@@ -314,8 +316,11 @@ def score_table(
             .otherwise(pl.col("_qmin").fill_null(0.0) - 10.0 + (pl.col("prop_score") - pl.col("_tmax").fill_null(0.0))),
         ).select("qid", "ik14", "score", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
     else:
-        final_df = df.select("qid", "ik14").join(scored_df, on=["qid", "ik14"], how="left", maintain_order="left").with_columns(
-            scored_by_iso=pl.col("scored_by_iso").fill_null(False)
+        final_df = (
+            df.select("orig_idx", "qid", "ik14")
+            .join(scored_df, on="orig_idx", how="left", maintain_order="left")
+            .with_columns(scored_by_iso=pl.col("scored_by_iso").fill_null(False))
+            .select("qid", "ik14", "score", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
         )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
