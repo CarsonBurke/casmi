@@ -765,7 +765,7 @@ Prediction: 14,080 → about 5,200 s, **1.4 T4-h [1.0, 2.0]**. That is 2.7×, so
     `read_seconds.graphs`, not the inverse's. Here it is 78.3 s (fsifix-base 93.6). The catalogue's records cover
     the inverse featurisation, which shows in the wall.
   - Top 1 is 16/16 against fsifix-base, 9/16 identical (inside the A/A). Wall 437 s against fsifix-base's 537
-    (−19%), inside 480–800? No: below it, faster than predicted.
+    (−19%), below the predicted 480–800 s.
   - The local qualification failed as it always does locally (no SM75). The submission stands.
 - **Harvest:** 794 MB in 3 s (inductor 467 MB, triton 327 MB), staged as test-only
   `derived/kaggle/casmi-compile-cache-bcx-local`.
