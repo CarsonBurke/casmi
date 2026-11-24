@@ -9,7 +9,8 @@ its parts faulting them in from the memory-mapped caches (`JointBlocks.table = F
                 --spectra STORE --first Q --order A B B A --out DIR
             `score_joint` on the first Q queries, each leg cold (the slice's records evicted first) and then warm,
             in the given arm order (A: the caches, B: the table), so a drift in the host's load cancels in each arm's
-            mean. Every leg's scores are written (DIR/<leg>.parquet) and compared bitwise with the first leg's.
+            mean. Each leg runs under torch.profiler (CUDA activity only) for its kernel seconds and the GPU's busy share
+            (the union of its kernel and copy intervals over the leg's wall, and over its loop). Every leg's scores are written (DIR/<leg>.parquet) and compared bitwise with the first leg's.
 
 "Cold" evicts only the slice's own record pages (`posix_fadvise(DONTNEED)` on their byte spans: the slice's
 fingerprint and graph records and their offsets entries); pages another process maps stay, so each leg reports the
@@ -180,6 +181,8 @@ def sizes(args) -> None:
 
 def ab(args) -> None:
     import torch
+    from inverse_score_profile import device_times  # this directory's profile bench
+    from torch.profiler import ProfilerActivity, profile
 
     from casmi.inverse import score
     from casmi.queries import read_queries
@@ -248,10 +251,12 @@ def ab(args) -> None:
             leg["resident_before"] = resident(spans)
             phases.clear()
             own0, kids0 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-            t = time.perf_counter()
-            part, out = call(first, arm == "B")
-            torch.cuda.synchronize()
-            wall = time.perf_counter() - t
+            with profile(activities=[ProfilerActivity.CUDA]) as prof:  # every leg alike: CUDA activity only
+                t = time.perf_counter()
+                part, out = call(first, arm == "B")
+                torch.cuda.synchronize()
+                wall = time.perf_counter() - t
+            device = device_times(prof)
             own1, kids1 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
             (blocks,) = made
             made.clear()
@@ -266,7 +271,10 @@ def ab(args) -> None:
                     "fill_cpu": float(tl["fill_cpu"].sum()), "fill_wall": float(fill.sum()),
                     "fill_wall_tower": float(fill[kinds == score.TOWER].sum()),
                     "fill_wall_pairs": float(fill[kinds == score.PAIRS].sum()),
-                    "parts": len(blocks.parts), "tables": blocks.tables}
+                    "parts": len(blocks.parts), "tables": blocks.tables,
+                    "kernel_seconds": device["kernel_seconds"], "gpu_busy_seconds": device["busy_seconds"],
+                    "busy_share": device["busy_seconds"] / wall}
+            leg["busy_share_loop"] = device["busy_seconds"] / max(leg["loop"], 1e-9)
             out.write_parquet(args.out / f"{leg['leg']}.parquet")
             if ref is None:
                 ref = out
