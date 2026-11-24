@@ -284,3 +284,23 @@ rival, so the list's best novel and best catalogued rows look alike whichever on
   AUC suggests.
 - Updated prediction (amended after the classifier read, before the fit): boardw +.001 [-.006, +.008]; P(Δ > +.0071)
   = .1. Any gain should be on e180-like lists, which boardw does not read, and np/C3.
+
+### x-m1:mk-pc3 read (read_pc3.json)
+
+boardw -.0035 [-.013, +.004] against x-m1:mk@300. That is inside the amended interval and below the original one.
+- Every cell is within ±.007: np/C3 -.004, pub/C3 +.000, np/C2 -.007.
+- Not kept, and as a negative delta it needs no CPU twin.
+- What failed is identifiability, not the trees: an AUC of .64-.65 on np and pub leaves almost nothing to use.
+  The class lever stays open only through better evidence. A spectrum-level novelty signal, for example the encoder
+  scoring the spectrum against the whole catalogue rather than the shortlist, would have to separate the classes
+  where these aggregates cannot.
+
+## 2026-11-23 evening: cross-learner bag, pre-registration (a read, no fit)
+
+Per recipe change, XGBoost and CPU LightGBM disagree by .003-.010 boardw, while a 4-seed LightGBM bag bought nothing
+(read_bag4.json). If the learners' errors are less correlated than seeds' are, their mean is a free ensemble (both
+fits exist). `x-m1:mk&e-m1:mk@300` is the mean of raw OOF scores. lab.gate_of allows this one mix and gates it
+against the CPU incumbent.
+- Against e-m1:mk@300: +.002 [-.003, +.007], P(Δ > +.0071) = .1.
+- Against x-m1:mk@300: +.008 [+.002, +.014].
+- If it passes, it costs one 81-s GPU fit per release refit.

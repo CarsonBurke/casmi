@@ -1572,11 +1572,13 @@ GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concr
 def gate_of(spec: str) -> str:
     """The `GUARD_REFS` key of the incumbent that gates `spec`'s arms: GBDT arms the incumbent on their own learner
     ("cpu" or "cuda" for LightGBM, "xgb" for XGBoost), set-ranker arms the CPU incumbent (e-inc: the recipe they must
-    beat); a bag mixing them is refused. omni-full's S2o-nbL is a CPU fit."""
+    beat); a bag mixing them is refused, except XGBoost with CPU LightGBM (gated as CPU). omni-full's S2o-nbL is a CPU fit."""
     if spec == "S2o-nbL":
         return "cpu"
     kind = {"set": lambda a: "cpu", "xgb": lambda a: "xgb", "gbdt": lambda a: a.device}
     found = {kind[arm_of(a).learner](arm_of(a)) for a in spec.partition("@")[0].split("&")}
+    if found == {"cpu", "xgb"}:  # the cross-learner bag (both deterministic): gated as the CPU recipe it averages
+        return "cpu"
     if len(found) != 1:
         raise ValueError(f"{spec}: a bag mixes learners")
     return found.pop()
