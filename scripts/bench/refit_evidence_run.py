@@ -109,13 +109,32 @@ def submission(key: str, name: str, limit_s: int, command: list, *, memory: str,
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *map(str, command)]
 
 
+# How long `job_state` waits out an unreachable mlqd (a restart takes seconds) before it gives up.
+REACH_TRIES, REACH_EVERY_S = 60, 10
+
+
+def job_state(job: int) -> str | None:
+    """The job's mlq state, or None if mlq does not know it (never submitted, or pruned: in neither case running).
+    An unreachable daemon is waited out for REACH_TRIES checks, then an error: never taken for either answer."""
+    for _ in range(REACH_TRIES):
+        shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
+        if shown.returncode == 0:
+            return json.loads(shown.stdout)["state"]
+        if "not_found" in shown.stderr:
+            return None
+        time.sleep(REACH_EVERY_S)
+    raise RuntimeError(f"mlqd stayed unreachable for {REACH_TRIES * REACH_EVERY_S} s while showing job {job}")
+
+
 def follow(job: int) -> subprocess.CompletedProcess:
     """`mlq follow` until the job is terminal. A daemon restart ends a subscription with an error while the job lives
-    on, so an exit is believed only once `mlq show` reports a terminal state."""
+    on, so an exit is believed only once `mlq show` reports a terminal state. A job mlq does not know is an error."""
     while True:
         finished = subprocess.run(["mlq", "follow", str(job)], check=False)
-        shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
-        if shown.returncode == 0 and json.loads(shown.stdout)["state"] not in LIVE:
+        state = job_state(job)
+        if state is None:
+            raise RuntimeError(f"mlq does not know job {job} (pruned, or a stale receipt): it cannot be followed")
+        if state not in LIVE:
             return finished
         time.sleep(10)
 
