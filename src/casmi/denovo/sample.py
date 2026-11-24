@@ -16,6 +16,7 @@ from casmi.cuda_graph import compiled
 from casmi.denovo.chemistry import select_valid
 from casmi.denovo.model import Generator
 from casmi.denovo.tokens import Vocab
+from casmi.device import cuda_autocast
 
 
 @dataclass
@@ -118,7 +119,7 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
     Sequence scores are probabilities under the constrained model, before temperature
     scaling. Incomplete and repeated outcomes are retained without validation.
     """
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    with cuda_autocast(condition.embedding.device, torch.bfloat16):
         if draws < 1 or batch_size < 1 or temperature <= 0:
             raise ValueError('sample budgets and temperature must be positive')
         length = model.config.max_len if max_len is None else max_len
@@ -160,7 +161,7 @@ def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, f
                 *, width: int = 512, max_len: int | None = None, graph_chunk: int = 1
                 ) -> DecodeResult:
     """Raw-log-probability beam search, retaining completed hypotheses for chemistry checks."""
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    with cuda_autocast(condition.embedding.device, torch.bfloat16):
         if width < 1:
             raise ValueError('beam width must be positive')
         from casmi.denovo.fast_decode import workspace

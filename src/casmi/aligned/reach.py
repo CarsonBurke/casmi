@@ -45,7 +45,7 @@ from casmi.aligned.writer import EVIDENCE, Writer, config_of
 from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.tokens import Vocab
-from casmi.device import inference_autocast_dtype, require_fp32_matmul
+from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 KS = (1, 10, 128, 1000)
 KEEP = 256  # structures kept per query for later scoring
@@ -145,7 +145,7 @@ class Decoder:
             part = np.asarray(todo[a:a + ENCODE])
             if self.fp32:
                 require_fp32_matmul(self.device)
-            with torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None):
+            with cuda_autocast(self.device, self.dtype):
                 if self.formula_only:
                     memory, mask = self.encode(counts[part])
                 else:

@@ -255,6 +255,8 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
                 out = compile_(variants + left)
             finally:
                 eval_frame._next_isolate_recompiles_id = held
+            if rid_of(out) is None:  # a stand-in, as in the fresh branch: no Dynamo region, so it holds none
+                return out
             if rid_of(out) != region.rid:
                 raise RuntimeError("torch.compile no longer takes its region id from eval_frame's counter")
         region.users.add(out)
