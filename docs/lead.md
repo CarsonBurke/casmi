@@ -117,8 +117,22 @@ The strategy analyst died at the suspend. This plan is the lead's synthesis of i
 1. **A spectral reader that wins without provenance** (Gemini lead, IsoFormer).
    - Gate: the np·non and noprov cells, not boardw alone.
    - The training data matters more than the architecture: NP spectra beyond e180 and served-composition NP
-     negatives. A forward simulator is not funded: see above. (An earlier version of this plan funded it; corrected
-     the same day.)
+     negatives.
+   - **What a winning reader enables (second-order; the user's challenge, 2026-11-24).** A forward simulator is
+     not funded as a ranker: the measurements above are about forward models trained on e180-heavy data. If
+     IsoFormer passes its gate, it unlocks a loop in which the forward model returns as a data engine:
+     1. scored generation: generated candidates have no provenance, so this reader is the precondition for C3,
+        and it is also the reward for edit search;
+     2. pseudo-labels for unlabelled NP spectra: GeMS/MassIVE is on disk (`data/raw/gems/`, 11 GB), and the hidden
+        queries can be labelled transductively. Only high-confidence, calibrated labels are used;
+     3. a forward model retrained on those labels, outside e180's regime, used to simulate spectra for generated and
+        C3-like structures. The literature's strongest result is this use: MIST with ICEBERG-simulated spectra gets
+        53.8 leak-free against 9.6;
+     4. the simulated spectra train the reader on chemistry that has no measured spectra, and the loop repeats;
+     5. a simpler stack: provenance becomes one coarse prior term instead of many stage-2 features.
+     Requirements this puts on IsoFormer now: scores calibrated across lists, so they work as confidences for
+     pseudo-labels and as a reward; no dependence on candidate provenance or source; and per-peak grounding output
+     to filter labels.
 2. **Generation for C3**, sized by a. If genrank's r implies a ≥ .3, generation is the only route above about .6,
    and it gets equal standing with (1).
    - The generator proposes one-step and few-step NP derivatives, which the reader in (1) and the forward model
