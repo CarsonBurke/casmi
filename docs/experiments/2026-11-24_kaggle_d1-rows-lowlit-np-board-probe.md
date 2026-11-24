@@ -95,3 +95,48 @@ lead's slot order is v7-fix (armed), then this probe, then fsi-fix.
     "probe rows_lowlit_np: 35 of 1000 answers kept, in 14 of 40 queries".
 - Board read: the probe is submitted alone. Its score is the hidden credit under the mask, with the run-to-run term
   of at most .002 that the earlier probes carried.
+
+#### State at the night's suspend (2026-11-24); next steps after wake
+
+- **Kaggle GPU quota:** spent, 31:00 of 30 h. The page shows no reset time; the docs say only "weekly". Saturday
+  00:00 UTC is my unverified recollection. The rate the counter grew while fsi-fix's commit run ran fits one
+  session, so scoring reruns probably don't count.
+- **This week's commit-run T4 hours, from Kaggle logs:**
+
+  | Push | T4 hours |
+  |---|---|
+  | v7-fix | 3.55 |
+  | casmi-w1-writer (11-23) | 3.68 |
+  | nopop-safe | 3.62 |
+  | rows_library | 0.58 |
+  | floored | 0.58 |
+  | torch-probe | 0.07 |
+  | gpu-env-probe | 0 |
+  | io-probe | 0 (CPU only) |
+  | tok-qtof-full | unknown |
+  | fsi-fix | still running at suspend |
+
+- **Submissions:**
+  - v7-fix 58811858 (04:54Z) and nopop-safe 58801268 are pending.
+  - The registered v7-fix prediction is .515 [.500, .532].
+- **Pushed or submitted tonight:** nothing (lead's order). The D1 probe is staged and its datasets are uploaded:
+  `data/tmp/kaggle_d1/kernel`, marvintmb/casmi-w1-writer-probe-rows-lowlit-np.
+- **Local jobs:**
+  - 24518 (D1 e2e receipt) and 24519 (ood stress) are queued at priority 1 (lead). Raise them to 2 on Thursday if
+    they still haven't run.
+  - npex-510 is the rerun after the writer copy's stale caches were cleaned; it was started from a plain shell
+    with the new local_e2e. If it hit 30 min, run the stratified halves `data/tmp/zero_20261123/npex_e2e_h0`/`_h1`.
+    Tell genrank either way.
+- **Storage (user-approved):**
+  - Once 58811858 and 58801268 have scored, delete casmi-torch, casmi-e2s-pack and casmi-poe-assets-20261107.
+  - Then re-read Settings > Quotas (115.29 of 214.75 GB before).
+  - Re-send the catalogue version only if the projected total is at least 5 GB under 214.75. Confirm the version in
+    the browser's version history afterwards. The 02:23Z version was never created.
+- **After wake, restart:**
+  - the v7-fix and nopop score watcher;
+  - the fsi-fix commit-run status, and its T4 hours;
+  - a quota read every 12 h.
+- **After the quota reset, the push order is D1, then fsi-fix.**
+  - D1 needs 24518 and 24519 to pass first: `bundle_receipt check`, then `kaggle kernels push`, then the commit run
+    (about 0.6 T4-h). The expected log is "35 of 1000 answers kept, in 14 of 40 queries". Submit it into a free slot.
+  - Probe-sized commit runs are the default. A full v7-path push needs a predicted gain that justifies about 3.6 h.
