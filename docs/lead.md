@@ -52,9 +52,10 @@ requests and blockers to `4518d661`.
 review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
 
 **Jobs and open reads.**
-- `24696` (H1 e2e, v7-fix writer on Astra's fresh H1 set): queued. Scorer `data/tmp/lead/h1e2e/score.py` is ready for
-  completion (RR against `truth.parquet` + Bet A's falsifier comparing `omni+2q` alone vs full pipeline on the identical
-  stage-2 shortlist). Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record.
+- `24696` / `24763` (H1 e2e, v7-fix writer on Astra's fresh H1 set): `24696` hit 30 m after completing Stage 1
+  (`1590 s`, 2.29M candidates, populating all 6 caches); requeued warm (`WARM=1 DUMP=1 MEM=10G VRAM=15`) as **`24763`**.
+  Scorer `data/tmp/lead/h1e2e/score.py` is ready for RR + Bet A's falsifier (`omni+2q` vs full pipeline on the same
+  stage-2 shortlist). Fill `data/tmp/lead/h1e2e/PREDICTION.md` and write a record on completion.
 - `24638`/`24639` (gen-zero `(d)` npex-510 halves): **CLOSED on h1 (`n = 116`)** (`2026-11-23_gen_zero-stratum-b-c-d.md`,
   `24734`). Both halves hit the 30-min wall, but `24639` (h1) completed both stage-2 `ranked.parquet` and writer top-500
   `rows.parquet` before timing out in final inserts. Scored directly (`data/tmp/lead/score_npex_h1.py`): **0/116
@@ -67,10 +68,16 @@ review the diff, merge with `--no-ff`, regenerate the experiments index (`python
   `if __name__ == "__main__":` (which had fork-bombed 24702) and switched to `casmi.chem.keys_sharing`. Result: CASMI2016
   catalogue membership rises 0.989 -> **1.000** (+2 gained, 188/188), CASMI2017 rises 0.935 -> **0.988** (+9 gained,
   168/170), 0 lost, 0 drawing-vs-key mismatches.
-- `editft` (inverse2): all 4 arms trained (`control`, `control-seed1` 24685, `switch`, `bits`). Ran `prepare_read.sh
-  control-seed1` (24716, 39 s), copied missing `held_out.npy`/`val_mols.npy` into `yard/control-s{0,1}`, and queued
-  `editft-yard` (`24719`, 16m, 7G, 23.5G VRAM) and `editft-s1read` (`24720`, 24m, 8G, 12G VRAM). Run `read.py` on
-  completion.
+- `editft` (inverse2): **CLOSED & MERGED** (`docs/experiments/2026-11-23_inverse2_inverse-editft.md`, `24719`/`24720`/`24766`).
+  All leakage checks pass; featcache parity exact (`0.0` on `b_edit_pmi`). On the registered `b_edit_pmi` recall@1%
+  (`inner_depth>=2`, n=274, control `.0566`, `control-seed1` noise `-.0018`): `switch` `+.0000 [-.016,+.015]` (**reject**:
+  `e517` `-.0176 [-.036,+.002]`, `np113` `+.0074`), `bits` `-.0018 [-.005,.000]` (**null at this budget**: `BitHead`
+  trained, `spec.out` moved 2.6%, `np113` `.0000`, `e517` `+.0006`). Key finding: `switch` roughly **doubled** direct
+  encoder edit-round ranking (`inv_mean_own` r@1% `.1131 -> .2117`, `+.0985 [+.062,+.139]`; `joint_mean_own` `.1533 ->
+  .2445`, `+.0912 [+.047,+.135]`; `depth1` joint `.3249 -> .4599`, `+.1350 [+.084,+.186]`, vs seed noise `-.0255/-.0365`),
+  showing 1-switch hard negatives strongly sharpen direct edit-search scoring (molecule tower + cross-head) even though
+  the spectrum-only bit probe sees none of it. Merged `inverse-editft` for `molecules_resident`, `switch_decoys`, tests,
+  and record; removed `.worktrees/inverse-editft`.
 - `writer-lossless`: `ctrl_s0`/`ctrl_s1` at step 6000 (slice 2 queued: `24646`, `24684`); `lossless_s0` paused at step
   2154 in `24633` (1.65 steps/s, 22% GPU busy, 20.7 GiB VRAM; `24708` queued from newer snapshot `0d88f7197c9d`). Expect
   merge request after its read.
@@ -227,7 +234,7 @@ independent data-side and generation lines run beside it.
 | npneg: readers trained on served NP-member negatives | codex session `821d9dbe` (`62e8598e`), `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md` | composition audit done (`24717`: 0.77% NP-inclusive in S1-P local slots vs 34-59% served); baseline scoring queued (`24726`/`24728`) | np500 ≥ +.03 over S1-P and positive noprov fused lift, against seed noise |
 | GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP np500 (n=401); unlabelled-structure pseudo-labelling stays open behind a winning reader |
 | gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit`, 0 `f1_wrong`, 0 `cco_top1` on W1 and W1+2q; no `h0` rerun needed |
-| editft (inverse2): edit-aware fine-tune of S1-P | lead (owner closed) | all 4 arms trained; `prepare_read` done (`24716`); `editft-yard` (`24719`) & `editft-s1read` (`24720`) queued | Gain >= max(.03, \|control-seed1 − control\|), no S1 retrieval regression |
+| editft (inverse2): edit-aware fine-tune of S1-P | lead (closed) | **closed & merged** (`2026-11-23_inverse2_inverse-editft.md`) | `b_edit_pmi` null/reject (`switch` `+.0000`, `bits` `-.0018`), but `switch` doubles direct encoder edit-round r@1% (`inv` `+.0985`, `joint` `+.0912`, `np113` `+.0074`) |
 | writer-lossless | agy writer (`.worktrees/writer-lossless`) | `ctrl_s0`/`s1` at 6k (`24646`/`24684` queued); `lossless_s0` at 2154 (`24708` queued from new snap) | merge request when read |
 | Kaggle | lead | fsi-fix `58840975` still pending (pred .518 [.508,.527]); D1 (`24518`/`24519`) waits for quota reset | Push only on a significant expected gain. |
 
