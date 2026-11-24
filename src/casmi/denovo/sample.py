@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import torch
 
 from casmi.chem import parse_formula
+from casmi.cuda_graph import compiled
 from casmi.denovo.chemistry import select_valid
 from casmi.denovo.model import Generator
 from casmi.denovo.tokens import Vocab
@@ -130,7 +131,7 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
         all_ids = torch.empty((draws, length), device=condition.embedding.device, dtype=torch.long)
         all_scores = torch.empty(draws, device=condition.embedding.device)
         _, atoms = _prepare(model, condition, vocab, 1, formula)
-        encode = torch.compile(model.encode, fullgraph=True)
+        encode = compiled(model.encode, variants=8, fullgraph=True, dynamic=None)
         memory, mask = encode(**vars(condition))
         draw_workspaces = {}
         source = rng if rng is not None else torch.cuda.default_generators[condition.embedding.device.index]
@@ -167,7 +168,7 @@ def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, f
         length = model.config.max_len if max_len is None else max_len
         if not 2 <= length <= model.config.max_len:
             raise ValueError('decode length must fit BOS/EOS and configured position capacity')
-        encode = torch.compile(model.encode, fullgraph=True)
+        encode = compiled(model.encode, variants=8, fullgraph=True, dynamic=None)
         memory, mask = encode(**vars(condition))
         decode = workspace(model, vocab, memory, mask, atoms, width, length, 'beam', graph_chunk=graph_chunk)
         sequences, scores = decode.run(condition.heavy)

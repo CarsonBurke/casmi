@@ -180,7 +180,8 @@ def test_the_compile_pool_is_the_grant_or_fewer_where_asked(monkeypatch, asked, 
 def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
     """In a fresh interpreter, whichever of torch and casmi imports first: a job mlq granted 3 CPUs (and the pools
     sized 8, as the venv's casmi_threads.pth does outside mlq; native pools at 1, as in the tests) compiles with 3
-    workers, and its children inherit 3."""
+    workers, and its children inherit 3: or fewer, where the runner's own cpuset (a cpujob's --threads 2) is smaller,
+    since the grant is at most the affinity and a child cannot widen its cgroup's cpuset."""
     import subprocess
     import sys
 
@@ -188,4 +189,32 @@ def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
     code = f"{imports}; import os; print(c.compile_threads, os.environ['TORCHINDUCTOR_COMPILE_THREADS'])"
     env = os.environ | {"MLQ_CPUS": "3", "TORCHINDUCTOR_COMPILE_THREADS": "8", "CASMI_THREADS": "1"}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
-    assert out.stdout.split() == ["3", "3"]
+    want = str(min(3, len(os.sched_getaffinity(0))))
+    assert out.stdout.split() == [want, want]
+
+
+@pytest.mark.parametrize(("asked", "most", "approved", "want"), [
+    (8, None, False, 4),  # the grant bounds an explicit --workers 8
+    (2, None, False, 2),
+    (6, 2, False, 2),  # an omni.serve: 2 without the lead's approval
+    (6, 2, True, 4),  # approved: the grant still bounds it
+    (0, None, False, 1),
+])
+def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsys, asked, most, approved, want):
+    monkeypatch.setattr(cc, "grant", lambda: 4)
+    monkeypatch.setenv("MLQ_JOB_ID", "7")
+    if approved:
+        monkeypatch.setenv(cc.APPROVAL, "lead ok")
+    else:
+        monkeypatch.delenv(cc.APPROVAL, raising=False)
+    assert cc.pool_size(asked, most) == want
+    assert ("workers asked" in capsys.readouterr().err) == (want < asked)
+
+
+
+def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):
+    """Kaggle runs omni.serve --workers 4 on its own 4 CPUs: the host's serve limit is not its."""
+    monkeypatch.setattr(cc, "grant", lambda: 4)
+    monkeypatch.delenv("MLQ_JOB_ID", raising=False)
+    monkeypatch.delenv(cc.APPROVAL, raising=False)
+    assert cc.pool_size(4, most=cc.SERVE_WORKERS) == 4

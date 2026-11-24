@@ -22,6 +22,13 @@ def module(path, name):
     return value
 
 
+def declared(spec: dict, where: str) -> str:
+    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
+    if not spec.get("memory"):
+        raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
+    return str(spec["memory"])
+
+
 def main():
     global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -93,11 +100,12 @@ def main():
             entries = state['jobs'].setdefault(stage, [])
             while True:
                 api.verify(manifest)
-                if not entries or entries[-1].get('exit_code') == 75:  # TODO(mlq): no --memory/--vram: nothing records this job's peaks; declare them from a measured run
-                    response = subprocess.run(['mlq', 'submit', '--json', '--name', f'fcp-transfer-{stage}-{len(entries)}',
+                if not entries or entries[-1].get('exit_code') == 75:
+                    response = subprocess.run(['mlq', 'submit', '--json', '--memory', declared(manifest, 'the manifest'),
+                        '--name', f'fcp-transfer-{stage}-{len(entries)}',
                         '--idempotency-key', f'{api.digest(out / "manifest.json")}:{stage}:{len(entries)}',
-                        '--cpus', '8', '--time-limit', '29m', '--cwd', str(cwd),
-                        '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=8',
+                        '--cpus', '4', '--time-limit', '29m', '--cwd', str(cwd),
+                        '--env', 'PYTHONPATH=' + str(cwd / 'src'), '--env', 'POLARS_MAX_THREADS=4',
                         '--env', 'OMP_NUM_THREADS=4', '--env', 'TORCHINDUCTOR_COMPILE_THREADS=2',
                         '--env', 'PYTHONUNBUFFERED=1', '--', manifest['python'], *map(str, arguments)],
                         check=True, capture_output=True, text=True)

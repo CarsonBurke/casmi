@@ -77,9 +77,28 @@ _CACHE_LINK = _CACHES / "cache"
 _CACHE_LINK.symlink_to(_CACHES / "session")
 os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 
-# GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
-# skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
-GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
+
+
+def gpu_admitted(environ, cgroup: str) -> bool:
+    """Whether a process with this environment and /proc/self/cgroup was admitted to the card: an mlq job (mlq sets
+    MLQ_JOB_ID in every job), or one in a scope gpuscope's ledger admitted outside mlq (`casmi-gpu-*`,
+    scripts/host/gpuscope's SCOPE_PREFIX; read from the cgroup, not the environment, so a process that left the
+    scope is not taken for one in it)."""
+    return "MLQ_JOB_ID" in environ or any(line.rpartition("/")[2].startswith("casmi-gpu-")
+                                          for line in cgroup.splitlines())
+
+
+def _own_cgroup() -> str:
+    try:
+        return Path("/proc/self/cgroup").read_text()
+    except OSError:
+        return ""
+
+
+# GPU work goes through mlq or gpuscope; any other run hides the devices, so GPU-marked tests skip. Set before
+# anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
+GPU_ADMITTED = gpu_admitted(os.environ, _own_cgroup())
+GPU_HIDDEN = not GPU_ADMITTED and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 
 
 def _hide_gpu() -> None:
@@ -141,7 +160,7 @@ def pytest_report_header(config) -> list[str]:
              f" ({'enforced' if CPU_STRICT else 'reported'}); memory budget {MEM_BUDGET:g} MB a test (reported, "
              f"{'this process and its cgroup' if _CGROUP.fd is not None else 'this process only: no cgroup of its own'})"]
     if GPU_HIDDEN:
-        lines.append("GPU hidden: " + ("not an mlq job (no MLQ_JOB_ID); GPU tests skip" if "MLQ_JOB_ID" not in os.environ
+        lines.append("GPU hidden: " + ("not an mlq job or a gpuscope scope; GPU tests skip" if not GPU_ADMITTED
                                        else "this run selects no GPU test"))
     return lines
 
@@ -278,6 +297,36 @@ def _private_caches(request):
 
 
 @pytest.fixture
+def kin_checkpoint():
+    """`kin_checkpoint(path, cfg, adducts, seed=1)` writes a rung 2 kinetics checkpoint (test_omni_train's and
+    test_omni_density_floor's)."""
+    return _kin_checkpoint
+
+
+def _kin_checkpoint(path, cfg, adducts, seed=1):
+    """A rung 2 kinetics checkpoint as `ktrain` writes it (`KNet`'s forward model under `f.`, its library weights
+    with it), from a Q-off kinetics omni model's S and E (perturbed: zero-initialised outputs would hide a miss)."""
+    import dataclasses
+
+    import torch
+
+    from casmi.omni.model import OmniConfig, OmniModel
+
+    torch.manual_seed(seed)
+    src = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none"))
+    for p in src.parameters():
+        p.data.add_(0.02 * torch.randn_like(p))
+    f = {f"f.{k}": t for k, t in src.structure.encoder.state_dict().items()}
+    f |= {f"f.kinetics.{k}": t for k, t in src.structure.rows.state_dict().items()}
+    f |= {f"f.{k}": t for k, t in src.emission.state_dict().items()}
+    lib = {"f.cond.lib.weight": torch.randn(3, cfg.d_model), "f.acquisition.r_lib": torch.randn(3),
+           "f.acquisition.log_t_lib": torch.randn(3)}
+    torch.save({"model": f | lib, "weights": "ema", "step": 7, "config": {},
+                "model_config": dataclasses.asdict(cfg) | {"library": True, "head": "kinetics", "adducts": adducts}}, path)
+    return src
+
+
+@pytest.fixture
 def deterministic():
     """Deterministic kernels (no atomics in reductions), so identical computations agree bitwise."""
     import torch
@@ -300,7 +349,7 @@ def pytest_runtest_setup(item) -> None:
     imported for a GPU test only."""
     gpu = item.get_closest_marker("gpu") is not None
     if gpu and GPU_HIDDEN:
-        pytest.skip("a GPU test: queue it through mlq")
+        pytest.skip("a GPU test: queue it through mlq or gpuscope")
     if gpu:
         import torch
 

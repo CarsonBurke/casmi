@@ -71,7 +71,7 @@ def main():
                 entry['exit_code'] = queue.follow(entry['job_id'])
             else:
                 env = {**os.environ, 'PYTHONPATH': str(Path(manifest['fcp_source']) / 'src'),
-                       'POLARS_MAX_THREADS': '8', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
+                       'POLARS_MAX_THREADS': '4', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
                        'PYTHONUNBUFFERED': '1', 'CUDA_VISIBLE_DEVICES': ''}
                 with Path(entry['stdout']).open('a') as stdout, Path(entry['stderr']).open('a') as stderr:
                     entry['exit_code'] = subprocess.run(['systemd-run', '--user', '--scope', '-q',

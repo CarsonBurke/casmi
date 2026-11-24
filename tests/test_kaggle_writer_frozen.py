@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN = "71db2af0"
 PATCH = ROOT / "kaggle/writer/frozen/71db2af0-recompile.patch"
+PATCHES = (PATCH, ROOT / "kaggle/writer/frozen/71db2af0-query-seed.patch")  # in order
 
 
 def _tree(out: Path, patched: bool) -> Path:
@@ -28,7 +29,8 @@ def _tree(out: Path, patched: bool) -> Path:
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(out, filter="data")
     if patched:  # `patch`, not `git apply`: inside a repository's work tree git apply skips paths outside the cwd
-        subprocess.run(["patch", "-s", "-p1", "-d", str(out), "-i", str(PATCH)], check=True)
+        for patch in PATCHES:
+            subprocess.run(["patch", "-s", "-p1", "-d", str(out), "-i", str(patch)], check=True)
     return out / "src"
 
 

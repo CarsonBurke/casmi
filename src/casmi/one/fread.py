@@ -42,6 +42,7 @@ import polars as pl
 import torch
 from numba import njit
 
+from casmi.cuda_graph import compiled as compile_fn
 from casmi.one import fdata
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -571,7 +572,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
             functions, packaged = raw_functions(model, buckets, device, package_root)
             graphed = wire_graphs(functions, device)
         else:
-            compiled = {k: torch.compile(read_fn, dynamic=False) for k in buckets}
+            compiled = {k: compile_fn(read_fn, variants=2) for k in buckets}  # a region per bucket shape
 
             def read_plain(bucket, batch):
                 inst = batch.pop("inst").to(device, non_blocking=True)

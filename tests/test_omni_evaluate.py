@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import gc
 import json
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -19,9 +21,12 @@ from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
 from test_e2s_ktrain import kdirs, toy  # noqa: F401
 from test_omni_train import TOY_MATCH, _toy_base
 
+from casmi.e2s.gpumatch import EdgeCount
+from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, RaggedShape, size_class
 from casmi.e2s.ktrain import keys_of
 from casmi.omni import data as odata
 from casmi.omni import evaluate as ev
+from casmi.omni import shapes as oshapes
 from casmi.omni.train import LADDER, OConfig
 
 KEYS = ["qid", "ik14"]
@@ -351,6 +356,69 @@ def omni_checkpoint(path: Path) -> Path:
     return path
 
 
+@pytest.mark.parametrize("shapes", ["file", True, False])
+def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, shapes):
+    """`score`'s read loop on the host (the GPU's parts faked): every read written, each table counted and read
+    under the shape family `shapes` names (a file, the cache's default, or none: fitted alone), and a family the
+    reader grew saved back."""
+    from types import SimpleNamespace
+
+    from casmi.omni import train as otrain
+
+    ckpt = omni_checkpoint(tmp_path / "ema_7.pt")
+    out = tmp_path / "table"
+    out.mkdir()
+    t = pl.DataFrame({"qid": [0], "ik14": ["a"], "row": [0], "ok": [True]}, schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [0], "spectra": [[0]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    (out / "build.json").write_text(json.dumps({"inputs": {}}))
+    cells = ev.read_cells(t, q)
+    monkeypatch.setattr(ev, "load_table", lambda o: (t, cells, q, None, None, None, None))
+    monkeypatch.setattr(odata, "QueryReadSet", lambda *a: SimpleNamespace(i_mol=np.zeros(1, np.int64),
+                                                                          i_spec=np.zeros(1, np.int64), cell=np.zeros(1, np.int64)))
+    monkeypatch.setattr(oshapes, "DIR", tmp_path / "cache")
+    seen = {"count": [], "reader": [], "written": []}
+
+    def count(o, cfg, adducts, keys, log, base, held):
+        seen["count"].append(held)
+        return {"widest": 3}
+
+    class Reader:
+        def __init__(self, cfg, hits, device, sets, family):
+            seen["reader"].append(family)
+            fam = family or oshapes.ShapeFamily(oshapes.key(cfg))
+            self.family, self.layout, self.amp_dtype = dataclasses.replace(fam, hits=fam.hits + 4), {}, None
+
+        def graphs(self, net, pool, amp):
+            self.amp_dtype = amp
+
+        def warm_inputs(self):
+            return []
+
+        def __call__(self, name):
+            return {"loader_wait_s": 0.0}
+
+    monkeypatch.setattr(ev, "count", count)
+    monkeypatch.setattr(ev, "TableReader", Reader)
+    monkeypatch.setattr(ev, "write_read", lambda o, name, *a: seen["written"].append(name))
+    monkeypatch.setattr(otrain, "_Bypasses", SimpleNamespace(installed=lambda: None))
+    monkeypatch.setattr(otrain, "compile_record", lambda since=None: {})
+    real_device = torch.device
+    monkeypatch.setattr(ev.torch, "device", lambda *a: real_device("cpu"))
+    for f in ("graph_pool_handle", "reset_peak_memory_stats", "empty_cache"):
+        monkeypatch.setattr(torch.cuda, f, lambda *a: None)
+    file = tmp_path / "f.json" if shapes == "file" else shapes
+    ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt, amp=torch.bfloat16)], shapes=file)
+    assert sorted(seen["written"]) == ["a", "b"]
+    if shapes is False:
+        assert seen["count"] == [None] and seen["reader"] == [None]
+        assert not (tmp_path / "cache").exists()
+    else:
+        (held,) = seen["count"]
+        assert isinstance(held[0], oshapes.ShapeFamily) and seen["reader"] == [held[0]]
+        cfg = ev.network_config(ckpt, None)
+        assert oshapes.load(cfg, None if file is True else file).hits == 4  # the reader's growth saved
+
+
 def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
     """A table with no ok row, and one whose ok rows' queries have no spectrum, have no cell to read (2026-11-21:
     the recond w1-fix cut's crashed the reader's shape fit): neither reaches a reader, each warns, and each read
@@ -408,6 +476,173 @@ def test_an_unscored_tables_channels_have_a_reads_schema(toy):  # noqa: F811
     assert unread.schema == read.schema and unread.null_count().row(0)[2:] == (2,) * (unread.width - 2)
 
 
+# ------------------------------------------------------------------------------------------ shape families
+# `casmi.omni.shapes` on the host: the merge holds both shapes, a family round-trips its file and merges another
+# process's growth on save, a table reads under a family that holds it without changing it (and grows the family only
+# where it needs), a grown family is a fixed point of its tables, and a read without a family lays out as before
+# families. The reads' parity under a family, on the GPU: test_a_family_reads_as_the_fitted_read.
+
+
+def family_reader(cfg, tables, family=None, names=("table", "part")):
+    return ev.TableReader(cfg, 4, torch.device("cpu"), {n: tables[n][1] for n in names}, family)
+
+
+def ragged_shape(**kw) -> RaggedShape:
+    base = dict(rows=4, row_len=256, chunks=10, chunk_len=256, mols=64, atoms=1024, bonds=64, formulas=64, frags=640,
+                codes=64, uspectra=64, upeaks=128, spectra=128, item_rows=128, pairs=1024, peaks=256, edges=64)
+    return RaggedShape(**base | kw)
+
+
+def test_the_merge_holds_both_shapes():
+    """Each capacity the larger, the fragment chunks the larger beside the larger rows (chunks carry a row's padding
+    each, so the merge's fragment room is either's at least); fixed fields must agree."""
+    a, b = ragged_shape(rows=8, chunks=12, atoms=2048, mols=128), ragged_shape(rows=4, chunks=14, edges=128)
+    m = oshapes.merge(a, b)
+    assert (m.rows, m.chunks, m.mols, m.edges) == (8, 18, 128, 128)
+    for s in (a, b):
+        assert (m.limits() >= s.limits()).all()
+    with pytest.raises(ValueError, match="row_len"):
+        oshapes.merge(a, ragged_shape(row_len=128))
+
+
+def test_a_family_round_trips_its_file_beside_another_configs(toy, tmp_path):  # noqa: F811
+    """A file holds one family per read config: each loads its own, an absent one loads empty, and saving one keeps
+    the other's entry."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    fam = family_reader(cfg, tables).family
+    path = tmp_path / "f.json"
+    assert oshapes.save(fam, path) == fam
+    assert oshapes.load(cfg, path) == fam
+    assert oshapes.load(cfg, tmp_path / "none.json") == oshapes.ShapeFamily(oshapes.key(cfg))
+    other_cfg = dataclasses.replace(cfg, eval_pairs=cfg.eval_pairs * 2)
+    assert oshapes.load(other_cfg, path) == oshapes.ShapeFamily(oshapes.key(other_cfg))
+    other = dataclasses.replace(fam, key=oshapes.key(other_cfg), hits=fam.hits + 4)
+    oshapes.save(other, path)
+    assert oshapes.load(other_cfg, path) == other and oshapes.load(cfg, path) == fam
+
+
+def test_save_merges_what_another_process_wrote(toy, tmp_path):  # noqa: F811
+    """A family saved over one another process grew keeps both's growth (the union): neither is lost."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    fam = family_reader(cfg, tables).family
+    path = tmp_path / "f.json"
+    big = dataclasses.replace(fam, fitted=dataclasses.replace(fam.fitted, mols=fam.fitted.mols * 2),
+                              chunks=(*fam.chunks[:-1], fam.chunks[-1] * 2))
+    oshapes.save(big, path)
+    wider = dataclasses.replace(fam, hits=fam.hits + 8, shape=dataclasses.replace(fam.shape, edges=fam.shape.edges * 2))
+    got = oshapes.save(wider, path)
+    assert got == oshapes.load(cfg, path)
+    assert got.fitted.mols == big.fitted.mols and got.chunks == big.chunks
+    assert got.hits == wider.hits and got.shape.edges == wider.shape.edges
+
+
+def test_a_table_its_family_holds_reads_in_it_unchanged(toy, tmp_path):  # noqa: F811
+    """Without a family the layout is the fitted one (a family made of it); under that family the same tables read in
+    the same shapes and batches and leave it as it was: a fixed point."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    plain = family_reader(cfg, tables)
+    ends = {n: tables[n][1][0].ends.copy() for n in tables}
+    cfg, tables = toy_tables(toy, tmp_path)
+    again = family_reader(cfg, tables, plain.family)
+    assert again.family == plain.family and again.shapes == plain.shapes and again.layout == plain.layout
+    for n in tables:
+        assert tables[n][1][0].ends.tolist() == ends[n].tolist()
+
+
+def test_a_table_reads_in_a_larger_family_and_leaves_it_unchanged(toy, tmp_path):  # noqa: F811
+    """A family larger than a table's fit (another table's, wider everywhere) holds it: the table reads in the
+    family's shapes, each batch in a bucket that holds it (collated, which raises past any capacity), and the family
+    does not change."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    fam = family_reader(cfg, tables).family
+    grow = lambda sh: dataclasses.replace(sh, mols=sh.mols * 2, uspectra=sh.uspectra * 2, edges=sh.edges * 2)  # noqa: E731
+    big = dataclasses.replace(fam, fitted=grow(fam.fitted), shape=grow(fam.shape),
+                              chunks=tuple(c * 2 for c in fam.chunks), rows=tuple(r * 2 for r in fam.rows))
+    cfg, tables = toy_tables(toy, tmp_path)
+    r = family_reader(cfg, tables, big)
+    assert r.family == big and r.shapes == big.shapes()
+    for n in tables:
+        rs = tables[n][1][0]
+        for b, k in enumerate(rs.buckets.tolist()):
+            odata.QueryReadCollator(rs.store, rs.spectra, r.shapes[k], None)(rs, b)
+
+
+def test_a_table_beyond_its_family_grows_it_where_it_needs(toy, tmp_path):  # noqa: F811
+    """A family fitted to a part of the table (its later queries) grows to read the whole: the fitted caps and the
+    canonical shape no smaller anywhere, the lower buckets kept, the top bucket alone grown; the grown family then
+    holds the whole table unchanged, and the part too."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    small = family_reader(cfg, tables, names=("part",)).family
+    cfg, tables = toy_tables(toy, tmp_path)
+    grown = family_reader(cfg, tables, small, names=("table",)).family
+    for a, b in ((grown.fitted, small.fitted), (grown.shape, small.shape)):
+        assert (a.limits() >= b.limits()).all() and a.units >= b.units
+    assert grown.chunks[:-1] == small.chunks[:-1] and grown.rows[:-1] == small.rows[:-1]
+    assert grown.chunks[-1] >= small.chunks[-1] and grown.rows[-1] >= small.rows[-1]
+    for names in (("table",), ("part",), ("table", "part")):
+        cfg, tables = toy_tables(toy, tmp_path)
+        assert family_reader(cfg, tables, grown, names=names).family == grown
+
+
+def test_the_ladder_grows_its_top_bucket_alone():
+    fam = oshapes.ShapeFamily({}, chunks=(16, 32), rows=(4, 8))
+    assert fam.assign(np.array([8, 16, 20, 32, 40]), np.array([2, 4, 4, 9, 2])).tolist() == [0, 0, 1, -1, -1]
+    g = fam.grow_ladder(np.array([8, 40, 32]), np.array([2, 2, 9]))
+    assert g.chunks == (16, 40) and g.rows == (4, size_class(9, SIZE_BITS["rows"]))
+    assert g.grow_ladder(np.array([40]), np.array([9])) == g
+
+
+def test_a_short_ladder_gains_buckets_and_holds_what_it_held():
+    """A ladder its first table fitted short (one bucket) refits to `k` buckets over its own and the new batches
+    (`rebucket`): every batch the old bucket held a new one holds, a refit over nothing new is the same ladder,
+    and it never has more than `k` buckets."""
+    one = oshapes.ShapeFamily({}, chunks=(16,), rows=(4,))
+    c, r = np.array([16, 48, 64, 160, 160]), np.array([2, 8, 4, 16, 4])
+    g = one.rebucket(c, r, 3)
+    assert len(g.chunks) == 3 and g.chunks[-1] == 160
+    assert (g.assign(c, r) >= 0).all() and (g.assign(np.array(one.chunks), np.array(one.rows)) >= 0).all()
+    assert g.rebucket(c, r, 3) == g
+    assert len(g.rebucket(np.arange(1, 40) * 16, np.full(39, 4), 3).chunks) == 3
+
+
+def test_the_count_shape_is_canonical_and_grows_by_merge(toy, tmp_path):  # noqa: F811
+    """`fit_count`: the count's own fit, canonical and merged into the family's; counts whose fits differ by a little
+    share it, and a larger fit grows it to hold both."""
+    from casmi.e2s.kpack import Costs
+
+    cfg, tables = toy_tables(toy, tmp_path)
+    rs = tables["table"][1][0]
+    costs = Costs.of(rs.store, rs.spectra, rs.i_mol, rs.i_spec)
+    fam, sh = oshapes.fit_count(oshapes.ShapeFamily(oshapes.key(cfg)), costs, cfg)
+    own = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
+    assert fam.count == sh and (sh.limits() >= own.limits()).all()
+    assert sh.rows == size_class(sh.rows, SIZE_BITS["rows"]) and sh.mols == size_class(sh.mols, SIZE_BITS["mols"])
+    assert oshapes.fit_count(fam, costs, cfg) == (fam, sh)
+    part = tables["part"][1][0]
+    fam2, sh2 = oshapes.fit_count(fam, Costs.of(part.store, part.spectra, part.i_mol, part.i_spec), cfg)
+    assert sh2 == sh  # the part's fit is held
+    big = dataclasses.replace(fam, count=dataclasses.replace(sh, mols=sh.mols * 4))
+    assert oshapes.fit_count(big, costs, cfg)[1].mols == sh.mols * 4
+
+
+GROWN = ("mols", "bonds", "formulas", "codes")
+
+
+def test_saves_from_stale_reads_lose_no_growth(toy, tmp_path):  # noqa: F811
+    """Processes that each read the family file before any of them wrote it, each growing another capacity, then
+    saving in turn (the lock serialises the saves, not the reads): every one's growth is in the file after."""
+    cfg, tables = toy_tables(toy, tmp_path)
+    fam = family_reader(cfg, tables).family
+    path = tmp_path / "f.json"
+    oshapes.save(fam, path)
+    stale = [oshapes.load(cfg, path) for _ in GROWN]
+    for f, mine in zip(GROWN, stale, strict=True):
+        oshapes.save(dataclasses.replace(mine, fitted=dataclasses.replace(mine.fitted, **{f: getattr(mine.fitted, f) * 2})),
+                     path)
+    got = oshapes.load(cfg, path).fitted
+    assert all(getattr(got, f) == 2 * getattr(fam.fitted, f) for f in GROWN)
+
+
 @pytest.mark.gpu
 def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     """S1's own read (read 0) as a table: the table reader scores each cell as the training reads' per-query reader
@@ -456,6 +691,119 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     moved = t("table")["score"]
     assert not np.allclose(moved[ids], got[ids])
     np.testing.assert_allclose(moved[ids], want[ids], rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.gpu
+def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
+    """A table read in a shape family larger than its own fit (`casmi.omni.shapes`: every capacity and bucket
+    doubled, the window rows wider) scores each cell as its fitted read does, at fp32 to its rounding (other batch
+    paddings, other reduction orders), and fp16's within its own; the reader retabled to another table (half the
+    cells) and back under the same family compiles nothing new and reads each as before. The edge count in the
+    family's count shape counts each instance's edges as the count's own fit does, exactly."""
+    from casmi.e2s import ktrain
+    from casmi.e2s.kpack import Costs, PackedSpectra, PackedStore
+    from casmi.omni import shapes as oshapes
+    from casmi.omni import train as otrain
+
+    root, base = _toy_base(kdirs)
+    edges = root / "omni_edges.npz"
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "read_layout": "query"})
+    if not edges.exists():
+        otrain.prepare(cfg)
+    if not cfg.query_read_edges().exists():
+        otrain.prepare_read_edges(cfg)
+    inp = otrain.inputs(cfg)
+    run = otrain.Run(cfg, inp, torch.device("cuda"))
+    terms = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks).terms.filter(pl.col("read") == 0)
+    cell = terms["cell"].to_numpy()
+    sel = kdirs[2]
+    store, spectra = PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra")
+
+    def table(keep):
+        own = odata.QueryCells.of_terms(cell[keep], cell[keep], terms["row"].to_numpy()[keep],
+                                        terms["spectrum"].to_numpy()[keep])
+        return {"table": (odata.QueryReadSet("table", store, spectra, own, cfg.cands), sel / "edges.npz", inp.raw_peaks)}
+
+    whole, half = np.ones(len(cell), bool), cell % 2 == 0
+    prec = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        want, fams = {}, {}
+        # fp32 alone: the toy's pair emission reads through the fused `pair_lse`, bf16 or fp32 only; fp16 (kinetics,
+        # the served read) is held to the recorded channels by scripts/omni/serve_bench.py's parity.
+        for dtype in (torch.float32,):
+            for name, keep in (("whole", whole), ("half", half)):
+                fitted = ev.TableReader(cfg, inp.hits, run.device, table(keep))
+                fitted.graphs(run.net, run.pool, dtype)
+                want[dtype, name], fams[name] = fitted("table")["score"], fitted.family
+        fam = fams["whole"]  # the family every table here fits (the half table's needs are within the whole's)
+        # Every capacity doubled (`READ_SNAPPED`'s: a size class doubled is one), so any table here packs within it.
+        grow = lambda sh: dataclasses.replace(sh, **{d: getattr(sh, d) * 2 for d in READ_SNAPPED})  # noqa: E731
+        # Its ladder doubled, and full (`read_shapes` buckets: a short one is refitted, `ShapeFamily.rebucket`),
+        # its top doubled again for each bucket it lacks.
+        chunks, rows = [c * 2 for c in fam.chunks], [r * 2 for r in fam.rows]
+        while len(chunks) < cfg.read_shapes:
+            chunks, rows = [*chunks, chunks[-1] * 2], [*rows, rows[-1]]
+        big = dataclasses.replace(fam, fitted=grow(fam.fitted), shape=grow(fam.shape), hits=fam.hits * 2,
+                                  chunks=tuple(chunks), rows=tuple(rows))
+        for dtype, tol in ((torch.float32, 1e-5),):
+            reader = ev.TableReader(cfg, inp.hits, run.device, table(whole), big)
+            assert reader.family == big
+            held = []
+            for name, keep in (("whole", whole), ("half", half), ("whole", whole)):
+                reader.retable(table(keep), inp.hits, big)
+                reader.graphs(run.net, run.pool, dtype)
+                otrain.prewarm(reader.warm_inputs())
+                held.append(dict(reader._held))
+                got, ids = reader("table")["score"], np.unique(cell[keep])
+                assert np.isfinite(got[ids]).all()
+                np.testing.assert_allclose(got[ids], want[dtype, name][ids], rtol=tol, atol=tol)
+            assert all(h == held[0] for h in held) and len(held[0]) <= len(big.chunks)  # one set of graphs
+            # Released between calls (`OmniServer`'s), a reader pins none of its tables; the next reads as before.
+            probe = table(whole)
+            ref = weakref.ref(probe["table"][0])
+            reader.retable(probe, inp.hits, big)
+            reader.graphs(run.net, run.pool, dtype)
+            reader("table")
+            del probe
+            reader.release()
+            gc.collect()
+            assert ref() is None and reader._held == held[0]
+            reader.retable(table(whole), inp.hits, big)
+            reader.graphs(run.net, run.pool, dtype)
+            np.testing.assert_allclose(reader("table")["score"][np.unique(cell[whole])],
+                                       want[dtype, "whole"][np.unique(cell[whole])], rtol=tol, atol=tol)
+    finally:
+        torch.set_float32_matmul_precision(prec)
+    rs = table(whole)["table"][0]
+    keys = np.unique(ktrain.keys_of(rs.i_mol, rs.i_spec))
+    kcfg = dataclasses.replace(cfg, count_hits=ev.COUNT_HITS)
+    own = ktrain.RaggedShape.fit(Costs.of(store, spectra, keys >> 32, keys & 0xFFFFFFFF), cfg.count_pairs, 1.0,
+                                 cfg.row_len, cfg.chunk_len)
+    wide = dataclasses.replace(big, count=dataclasses.replace(own, mols=own.mols * 2, formulas=own.formulas * 2,
+                                                              uspectra=own.uspectra * 2, spectra=own.spectra * 2))
+    used, counts = {}, {}
+    for name, fit in (("own", None), ("family", lambda c: oshapes.fit_count(wide, c, cfg)[1])):
+        shape_of = (lambda c, fit=fit, name=name: used.setdefault(name, fit(c))) if fit else None
+        ktrain.count_universe(store, spectra, keys, kcfg, root / f"count_{name}.npz", print, fit=shape_of)
+        counts[name] = np.load(root / f"count_{name}.npz")["edges"]
+    assert used["family"].mols >= own.mols * 2  # counted in another shape than its own fit
+    np.testing.assert_array_equal(counts["family"], counts["own"])
+    # A held counter (`OmniServer.count_graph`'s): its graph replayed over other keys counts each pass afresh, its
+    # widest the pass's own.
+    held, fam_fit = [], lambda c: oshapes.fit_count(wide, c, cfg)[1]  # noqa: E731
+    counter_of = lambda sh: held[0] if held else held.append(EdgeCount(sh, run.device)) or held[0]  # noqa: E731
+    sub = keys[: len(keys) // 3]
+    fresh = ktrain.count_universe(store, spectra, sub, kcfg, root / "count_sub.npz", print, fit=fam_fit)
+    for name, k in (("whole", keys), ("sub", sub), ("whole", keys)):
+        res = ktrain.count_universe(store, spectra, k, kcfg, root / "count_held.npz", print, fit=fam_fit,
+                                    counter_of=counter_of)
+        got = np.load(root / "count_held.npz")["edges"]
+        np.testing.assert_array_equal(got, counts["family"] if name == "whole" else
+                                      np.load(root / "count_sub.npz")["edges"])
+        if name == "sub":
+            assert res["widest"] == fresh["widest"]
+    assert len(held) == 1 and held[0].graph is not None
 
 
 def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
@@ -647,7 +995,7 @@ def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  
         assert all(np.array_equal(keys[0], k) for k in keys[1:]) and len(keys[0])
 
 
-def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch):  # noqa: F811
+def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch, deny_cuda):  # noqa: F811
     """`score(check=True)` builds the networks and each table's read set and plans its count, touching no GPU and
     writing nothing: it passes on a count of the read set's instances and refuses one of other instances, as the
     read itself would only after its queue wait."""
@@ -682,7 +1030,6 @@ def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatc
     plan = ev.score([out], [ev.Read("a", ckpt), ev.Read("b", ckpt)], check=True)
     assert plan == {f"{ckpt} | {out}": {"instances": len(keys), "reuse": True}}
     assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before  # nothing written
-    assert not torch.cuda.is_initialized()
     np.savez(out / "edges.npz", keys=keys[:-1], edges=np.ones(len(keys) - 1, np.int32), widest=np.int64(4),
              hits=np.int64(ev.COUNT_HITS))
     with pytest.raises(AssertionError, match="counts other instances"):

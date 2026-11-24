@@ -1,6 +1,6 @@
 """Freeze FCP development/outer identities and CPU replay through mlq.
 
-    mlq submit --name fcp-prepare --cwd REPO -- \
+    mlq submit --memory SIZE --name fcp-prepare --cwd REPO -- \
         .venv/bin/python scripts/fcp/prepare.py
 
 Never uses inserted-truth development candidates: those files supply IDs only.

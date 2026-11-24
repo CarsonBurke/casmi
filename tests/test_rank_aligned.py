@@ -97,3 +97,13 @@ def test_tables_read_whole_or_in_part_come_back_in_one_chunk(tmp_path):
     assert all(c.n_chunks() == 1 for f in (whole, part) for c in f.iter_columns())
     sparse = pl.DataFrame({"qid": pl.Series([1, 4], dtype=pl.UInt32), "ik14": ["K0060", "K0201"], "s": [1.0, 2.0]})
     assert all(c.n_chunks() == 1 for c in rank.aligned(whole, sparse).iter_columns())
+
+
+def test_file_has_keys_streams_the_tables_keys_and_stops_at_a_difference(tmp_path):
+    keys = pl.DataFrame({"qid": [0, 0, 1, 2, 2], "ik14": ["A", "B", "A", "C", "D"]})
+    path = tmp_path / "scores.parquet"
+    keys.with_columns(pl.Series("s", [1.0, 2, 3, 4, 5])).write_parquet(path, row_group_size=2)
+    assert rank.file_has_keys(path, keys, block=2)
+    assert not rank.file_has_keys(path, keys.head(4), block=2)  # another length
+    swapped = keys.with_columns(pl.Series("ik14", ["A", "B", "A", "D", "C"]))
+    assert not rank.file_has_keys(path, swapped, block=2)  # a difference in the last batch

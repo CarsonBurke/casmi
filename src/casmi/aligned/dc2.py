@@ -53,6 +53,7 @@ from casmi.aligned.pack import FormulaIndex, WriterPack, key_ids
 from casmi.aligned.wdata import _evidence, _targets, fill_query, spectra_counts
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, config_of
 from casmi.batchbuf import layout, views
+from casmi.cuda_graph import compiled
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts
 
@@ -561,14 +562,13 @@ def train(arm: str, out: Path, recipe: Recipe, groups: Path) -> dict:
     params = list(model.parameters())
     shapes = {L: Shape(L, BAGS[L], cands, model.config.spectra, model.config.peaks, model.config.alts,
                        model.config.energies) for L in LENGTHS}
-    torch._dynamo.config.recompile_limit = 16
 
     def step_fn(v):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             nll, count = read_matrix(model, v)
         return objective(nll, count, v, weight, centre=arm == "listwise")
 
-    step_c = torch.compile(step_fn, dynamic=False)
+    step_c = compiled(step_fn, variants=2 * len(LENGTHS))  # a bucket's shape (`LENGTHS`) each
     loader = torch.utils.data.DataLoader(Stream(draws, 0, recipe.steps), batch_size=None, num_workers=recipe.workers,
                                          pin_memory=True, prefetch_factor=4, multiprocessing_context="forkserver")
     log, sums, t0 = [], {}, time.perf_counter()
@@ -649,7 +649,7 @@ def val_read(checkpoint: Path, groups: Path, out: Path, seed: int = 0) -> dict:
     model, _ = _load(checkpoint, device)
     model.eval()
     draws = Draws(groups, "val", model.config, 16, seed)
-    read = torch.compile(read_matrix, dynamic=False)
+    read = compiled(read_matrix, variants=2 * len(LENGTHS))  # a bucket's shape (`LENGTHS`) each
     per_bag, pairs = [], []
     tic = time.perf_counter()
     for _bucket, shape, buf, meta in draws.val_groups():

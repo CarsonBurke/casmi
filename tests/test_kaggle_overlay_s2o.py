@@ -385,10 +385,203 @@ def test_the_inverse_alone_reads_a_token_probes_domain(tree):
         tree = ast.parse(open(submit.__file__).read())
         calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
         scored = [c for c in calls if c.func.id == "score_candidates"]
-        assert len(scored) == 3 and all(ast.unparse(c.args[4]) == "inverse_store(qstore)" for c in scored), \
+        # (a split's part reads the view of the store its parent names: `score_part`)
+        allowed = ("inverse_store(qstore)", "inverse_store(SpectrumStore(Path(qstore)))")
+        assert len(scored) == 4 and all(ast.unparse(c.args[4]) in allowed for c in scored), \
             [ast.unparse(c) for c in scored]
-        assert sum(c.func.id == "inverse_store" for c in calls) == 3
+        assert sum(c.func.id == "inverse_store" for c in calls) == 4
         print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+SPLIT = """
+    import json, os
+    from pathlib import Path
+    import numpy as np
+    import polars as pl
+    import casmi.inverse.data, casmi.inverse.score, casmi.molgraph
+    from casmi import submit
+
+    # The scoring stubbed in this process and in each part's (`submit.PART`, run with this one's environment): every
+    # call to the model's loader and scorer is a line of calls.jsonl (process, its one GPU, rows, workers).
+    STUBS = '''
+    import json, os, time
+    import polars as pl
+    import casmi.inverse.score
+    from casmi import submit
+
+    def log(what, **kw):
+        role = "parent" if str(os.getpid()) == os.environ["PARENT"] else "part"
+        with open("calls.jsonl", "a") as f:
+            f.write(json.dumps({"what": what, "role": role, "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), **kw}) + chr(10))
+
+    def load_inverse(ckpt, device, lib):
+        log("load")
+        return object(), {}
+
+    def score_candidates(model, cfg, cands, queries, store, device, workers):
+        assert cands["qid"].is_sorted() and str(device) == "cuda:0"
+        log("score", rows=cands.height, workers=workers)
+        fail = dict(e.split(":")[::-1] for e in os.environ.get("FAIL", "").split(",") if e)  # GPU: how its part fails
+        if os.environ["PARENT"] != str(os.getpid()) and (how := fail.get(os.environ["CUDA_VISIBLE_DEVICES"])):
+            import subprocess, sys  # a worker of the part's own, as a DataLoader's or Inductor's would be
+            worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open("workers", "a") as f:
+                f.write(f"{worker.pid}" + chr(10))
+            if how == "hang":
+                time.sleep(600)
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+        return cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+
+    casmi.inverse.score.load_inverse, casmi.inverse.score.score_candidates = load_inverse, score_candidates
+    submit.inverse_store = lambda q: q
+    submit.SpectrumStore = lambda path: path
+    '''
+    os.environ["PARENT"] = str(os.getpid())
+    exec(STUBS)
+    import torch  # NVML counts as many GPUs as are named visible (this host may have one)
+    torch.cuda._device_count_nvml = lambda: len(os.environ.get("CUDA_VISIBLE_DEVICES", "0,1").split(","))
+    submit.PART = STUBS + submit.PART
+    filled = []
+
+    class Cache:
+        def rows(self, smiles):
+            filled.append(len(smiles))
+            return np.arange(len(smiles))
+
+    casmi.inverse.data.fp_cache = casmi.molgraph.graph_cache = Cache
+
+    class Store:
+        path = Path("store")
+
+    def alive(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+
+    def calls():
+        lines = Path("calls.jsonl").read_text().splitlines() if Path("calls.jsonl").exists() else []
+        Path("calls.jsonl").unlink(missing_ok=True)
+        return [json.loads(line) for line in lines]
+
+    # 40 queries, query q with 1 + q % 3 spectra and 1,000 + 97 q candidates
+    queries = pl.DataFrame({"qid": range(40), "spectra": [list(range(1 + q % 3)) for q in range(40)]})
+    sizes = [1000 + 97 * q for q in range(40)]
+    cands = pl.DataFrame({"qid": np.repeat(np.arange(40), sizes),
+                          "ik14": [f"K{i % 9973:0{1 + i % 5}d}" for i in range(sum(sizes))]})
+    cands = cands.with_columns(smiles=pl.col("ik14"), formula=pl.col("ik14"))
+    expect = cands.select("qid", "ik14", inv_mean=pl.col("ik14").str.len_chars().cast(pl.Float32) + pl.col("qid"))
+"""
+
+
+def test_query_parts_are_runs_of_whole_queries_of_about_equal_cost(tree):
+    done = run(tree, SPLIT + """
+    for n in (1, 2, 3, 7):
+        parts = submit.query_parts(cands, queries, n)
+        assert len(parts) == n and pl.concat(parts).equals(cands)
+        assert all(not set(a["qid"]) & set(b["qid"]) for a, b in zip(parts, parts[1:]))
+        cost = [p.join(queries, on="qid").select((1 + pl.col("spectra").list.len()).sum()).item() for p in parts]
+        biggest = max(sizes[q] * (2 + q % 3) for q in range(40))  # a part is off by at most its edge query
+        assert max(cost) - min(cost) <= 2 * biggest, (n, cost)
+    # more parts than queries: one query each
+    few = cands.filter(pl.col("qid") < 3)
+    assert [p["qid"].unique().to_list() for p in submit.query_parts(few, queries, 8)] == [[0], [1], [2]]
+    print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_the_visible_gpus_are_those_cuda_reads_and_nvml_counts(tree):
+    done = run(tree, SPLIT + """
+    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+    assert submit.visible_gpus() == ["0", "1"]
+    for count, gpus in [(0, []), (-1, ["0"])]:  # NVML counts none / cannot count
+        torch.cuda._device_count_nvml = lambda: count
+        assert submit.visible_gpus() == gpus, (count, submit.visible_gpus())
+    for visible, count, gpus in [("1,0", 2, ["1", "0"]), (" 2, 3 ", 2, ["2", "3"]), ("0,x,1", 1, ["0"]),
+                                 ("GPU-a,GPU-b", 2, ["GPU-a", "GPU-b"]), ("0,1,2", 2, ["0", "1"]),
+                                 ("0,0,1", 1, ["0"]), ("1,2,1", 2, ["1", "2"]), ("0,1", -1, ["0"]),
+                                 ("-1", 0, []), ("", 0, []), ("3", 0, [])]:
+        os.environ["CUDA_VISIBLE_DEVICES"] = visible
+        torch.cuda._device_count_nvml = lambda: count
+        assert submit.visible_gpus() == gpus, (visible, submit.visible_gpus())
+    # no GPU to split over, even when two parts are asked for: scored whole here, nothing started
+    os.environ["CUDA_VISIBLE_DEVICES"], os.environ["CASMI_INVERSE_DEVICES"] = "-1", "2"
+    torch.cuda._device_count_nvml = lambda: 0
+    assert submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), Path("work"), 4).equals(expect)
+    assert [(c["what"], c["role"]) for c in calls()] == [("load", "parent"), ("score", "parent")] and not filled
+    print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+@pytest.mark.slow(reason="each part is a Python process importing torch, about 10 CPU-s a case")
+@pytest.mark.parametrize("fail", [None, "error:1", "hang:0", "error:1,hang:0"])
+def test_inverse_scores_split_across_gpus_are_the_unsplit_ones_in_order(tree, fail):
+    done = run(tree, SPLIT + f"""
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+    if {fail!r}:
+        os.environ["FAIL"] = {fail!r}
+        submit.PART_TIMEOUT_S = 30 if {fail!r} == "hang:0" else 600
+    import time
+    Path("workers").unlink(missing_ok=True)  # the tree is the module's
+    start = time.monotonic()
+    whole = submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), Path("work"), 4)
+    assert whole.equals(expect)
+    # a part that fails stops the other: its hang is cut short, not waited out to the timeout
+    assert time.monotonic() - start < 120, time.monotonic() - start
+    seen = calls()
+    parts = [c for c in seen if c["role"] == "part"]
+    # the caches filled once, here, before any part reads them; one process per GPU, each with half the workers
+    assert filled == [cands.height] * 2, filled
+    assert sorted(c["gpu"] for c in parts if c["what"] == "load") == ["0", "1"], parts
+    scored = [c for c in parts if c["what"] == "score"]
+    assert sorted(c["gpu"] for c in scored) == ["0", "1"] and all(c["workers"] == 2 for c in scored), scored
+    assert sum(c["rows"] for c in scored) == cands.height
+    parent = [c for c in seen if c["role"] == "parent"]
+    if {fail!r}:  # a part failed or hung: every part ended first, then everything was scored here, unsplit
+        assert seen[-2:] == parent == [{{"what": "load", "role": "parent", "gpu": "0,1"}},
+                                      {{"what": "score", "role": "parent", "gpu": "0,1", "rows": cands.height,
+                                        "workers": 4}}], seen
+    else:  # this process loaded no model and touched no GPU
+        assert parent == [], seen
+    assert not list(Path("work").glob(".inverse-parts-*"))
+    # every worker a failed part started went with its part's session
+    workers = [int(w) for w in Path("workers").read_text().split()] if Path("workers").exists() else []
+    assert len(workers) == len({fail!r}.split(",")) if {fail!r} else not workers, workers
+    for _ in range(50):
+        if not any(alive(w) for w in workers):
+            break
+        time.sleep(0.1)
+    assert not any(alive(w) for w in workers), workers
+    # a failure in this process while splitting also leaves the pool scored unsplit: no scratch directory, an
+    # unreadable part count, a molecule cache that raises
+    Path("file").write_text("")
+    def raises(*args):
+        raise RuntimeError("no")
+    fills = Cache.rows
+    for case in ("work", "parts", "cache"):
+        work, os.environ["CASMI_INVERSE_DEVICES"] = Path("file" if case == "work" else "work"), "two" if case == "parts" else "2"
+        Cache.rows = raises if case == "cache" else fills
+        assert submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), work, 4).equals(expect)
+        assert [(c["what"], c["role"]) for c in calls()] == [("load", "parent"), ("score", "parent")], case
+    del os.environ["CASMI_INVERSE_DEVICES"]
+    Cache.rows = fills
+    # a pool under SPLIT_ROWS, or one GPU, is scored whole in this process
+    os.environ.pop("FAIL", None)
+    small = cands.head(submit.SPLIT_ROWS - 1)
+    assert submit.scored_on_devices(Path("ckpt"), "unknown", small, queries, Store(), Path("work"), 4).height == small.height
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    assert submit.scored_on_devices(Path("ckpt"), "unknown", cands, queries, Store(), Path("work"), 4).equals(expect)
+    assert [(c["role"], c.get("rows")) for c in calls() if c["what"] == "score"] == [
+        ("parent", small.height), ("parent", cands.height)]
+    print("ok")
     """)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().endswith("ok")

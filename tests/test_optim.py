@@ -96,40 +96,231 @@ def test_muon_refuses_a_stack_whose_weights_change():
 
 
 @cuda
+@pytest.mark.parametrize("stacked", [False, True])
 @pytest.mark.parametrize("normuon", [False, True])
-def test_row_blocks_step_as_separate_matrices(normuon):
-    """A fused (3d, d) weight split into 3 row blocks steps exactly as its three (d, d) blocks would as weights of
-    their own (Q, K and V orthogonalised separately, each at its own shape scale)."""
+def test_row_blocks_step_as_separate_matrices(normuon, stacked):
+    """Two fused (3d, d) weights split into 3 row blocks each step exactly as their six (d, d) blocks would as
+    weights of their own (Q, K and V orthogonalised separately, each at its own shape scale), in the gathering path
+    and in the standing stacks (`stacked`, where the (2, 3d, d) stack is viewed as (6, d, d))."""
     torch.manual_seed(0)
     d = 32
-    p0 = torch.randn(3 * d, d, device="cuda")
-    grads = [torch.randn(3 * d, d, device="cuda") for _ in range(3)]
-    fused = torch.nn.Parameter(p0.clone())
-    parts = [torch.nn.Parameter(p0[k * d : (k + 1) * d].clone()) for k in range(3)]
+    p0 = [torch.randn(3 * d, d, device="cuda") for _ in range(2)]
+    grads = [[torch.randn(3 * d, d, device="cuda") for _ in range(2)] for _ in range(3)]
+    fused = [torch.nn.Parameter(w.clone()) for w in p0]
+    parts = [torch.nn.Parameter(w[k * d : (k + 1) * d].clone()) for w in p0 for k in range(3)]
     kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1, normuon=normuon)
-    opt, ref = Muon([fused], blocks=3, **kw), Muon(parts, **kw)
-    for g in grads:
-        fused.grad = g.clone()
-        for k, p in enumerate(parts):
-            p.grad = g[k * d : (k + 1) * d].clone()
+    opt, ref = Muon(fused, blocks=3, stacked=stacked, **kw), Muon(parts, **kw)
+    for gs in grads:
+        for p, g in zip(fused, gs):
+            if stacked:
+                p.grad.copy_(g)
+            else:
+                p.grad = g.clone()
+        for p, g in zip(parts, (g[k * d : (k + 1) * d] for g in gs for k in range(3))):
+            p.grad = g.clone()
         opt.step()
         ref.step()
-    assert torch.equal(fused.detach(), torch.cat([p.detach() for p in parts]))
+    assert torch.equal(torch.cat([p.detach() for p in fused]), torch.cat([p.detach() for p in parts]))
     with pytest.raises(ValueError, match="row blocks"):
-        Muon([torch.nn.Parameter(torch.zeros(10, 4, device="cuda"))], blocks=3)
+        Muon([torch.nn.Parameter(torch.zeros(10, 4, device="cuda"))], blocks=3, stacked=stacked)
 
 
-def test_import_compiles_nothing(monkeypatch):
-    """Serving imports casmi.optim through shared training code, on an older torch (the Kaggle image's 2.10) whose
-    `torch.compile` lacks arguments the step uses; the step compiles on first use, never at import. The module runs
-    as a private copy: reloading `casmi.optim` itself would leave every other test with a second `Muon` class."""
+@pytest.mark.parametrize("module", ["casmi.optim", "casmi.training"])
+def test_import_compiles_nothing(monkeypatch, module):
+    """Serving imports casmi.optim through shared training code (casmi.training), on an older torch (the Kaggle
+    image's 2.10) whose `torch.compile` lacks arguments the step uses, and a compile at import would load Dynamo into
+    every importer; the Muon step and the fused EMA compile on first use, never at import. The module runs as a
+    private copy: reloading it itself would leave every other test with a second `Muon` (or `EMA`) class."""
+    import importlib
     import importlib.util
 
-    import casmi.optim
+    path = importlib.import_module(module).__file__
 
     def refuse(*args, **kwargs):
         raise AssertionError("torch.compile at import")
 
     monkeypatch.setattr(torch, "compile", refuse)
-    spec = importlib.util.spec_from_file_location("casmi_optim_import_probe", casmi.optim.__file__)
+    spec = importlib.util.spec_from_file_location(f"{module.replace('.', '_')}_import_probe", path)
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+def _stack_fixture(stacked: bool, normuon: bool):
+    torch.manual_seed(0)
+    shapes = [(48, 96), (96, 48), (48, 96), (32, 32), (96, 48), (48, 96)]
+    ps = [torch.nn.Parameter(torch.randn(*s, device="cuda")) for s in shapes]
+    groups = [{"params": ps[:4]}, {"params": ps[4:], "lr": 0.01}]
+    return ps, Muon(groups, lr=0.02, weight_decay=0.1, normuon=normuon, stacked=stacked)
+
+
+@cuda
+@pytest.mark.parametrize("normuon", [False, True])
+def test_stacked_muon_is_bitwise_the_gathering_one(normuon):
+    """`stacked=True` keeps each shape's weights and gradients as rows of standing stacks; four steps (momentum and
+    NorMuon's second moment included, two groups, a shape split across them) leave every weight and every state
+    tensor bitwise as the gathering step does, with gradients written in place as a trainer does."""
+    runs = [_stack_fixture(stacked, normuon) for stacked in (False, True)]
+    for p in runs[0][0]:
+        p.grad = torch.zeros_like(p)
+    gen = torch.Generator(device="cuda").manual_seed(1)
+    for _ in range(4):
+        grads = [torch.randn(p.shape, device="cuda", generator=gen) for p in runs[0][0]]
+        for ps, opt in runs:
+            for p, g in zip(ps, grads, strict=True):
+                p.grad.copy_(g)
+            opt.step()
+    (a, oa), (b, ob) = runs
+    for x, y in zip(a, b, strict=True):
+        assert torch.equal(x, y)
+    for x, y in zip(a, b, strict=True):
+        sa, sb = oa.state[x], ob.state[y]
+        assert sa.keys() == sb.keys()
+        for k in sa:
+            assert torch.equal(sa[k], sb[k])
+    # The weights are views of their stack: the step wrote them without a copy back.
+    ps, opt = runs[1]
+    assert ps[0].untyped_storage().data_ptr() == ps[2].untyped_storage().data_ptr()
+
+
+@cuda
+def test_stacked_muon_survives_backward_and_zero_grad_and_refuses_replaced_grads():
+    ps, opt = _stack_fixture(True, True)
+    x = torch.randn(8, 96, device="cuda")
+    ptrs = [p.grad.data_ptr() for p in ps]
+    (x @ ps[0].T).square().sum().backward()  # accumulates into the standing view
+    assert [p.grad.data_ptr() for p in ps] == ptrs and ps[0].grad.abs().sum() > 0 and ps[2].grad.abs().sum() == 0
+    opt.step()
+    opt.zero_grad()  # set_to_none by default: the stacks are zeroed, the views stay
+    assert [p.grad.data_ptr() for p in ps] == ptrs and all(p.grad.abs().sum() == 0 for p in ps)
+    ps[1].grad = torch.zeros_like(ps[1])
+    with pytest.raises(RuntimeError, match="no longer"):
+        opt.step()
+    frozen = torch.nn.Parameter(torch.zeros(8, 8, device="cuda"), requires_grad=False)
+    with pytest.raises(ValueError, match="frozen"):
+        Muon([frozen], stacked=True)
+    opt = _stack_fixture(True, False)[1]
+    opt.add_param_group({"params": [torch.nn.Parameter(torch.zeros(8, 8, device="cuda"))]})
+    with pytest.raises(RuntimeError, match="added after construction"):
+        opt.step()
+
+
+@cuda
+def test_fused_ema_is_bitwise_the_eager_one():
+    """Mixed shapes and dtypes' worth of parameters, five updates from a warm start, against eager foreach ops; and
+    inside a CUDA graph (as a captured train step runs it)."""
+    from casmi.training import EMA
+
+    torch.manual_seed(0)
+    params = [torch.nn.Parameter(torch.randn(*s, device="cuda")) for s in [(512, 512), (1000,), (64, 3, 7), (1,)]]
+    eager, fused = EMA(params, 0.999), EMA(params, 0.999, fused=True)
+    for _ in range(5):
+        with torch.no_grad():
+            for p in params:
+                p.add_(torch.randn_like(p))
+        eager.update()
+        fused.update()
+    worst = max(float((a - b).abs().max()) for a, b in zip(eager.avg, fused.avg, strict=True))
+    assert worst == 0 and torch.equal(eager.n, fused.n), worst
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(s):
+        fused.update()
+        eager.update()
+    torch.cuda.current_stream().wait_stream(s)
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        fused.update()
+    for _ in range(3):
+        g.replay()
+        eager.update()
+    assert all(torch.equal(a, b) for a, b in zip(eager.avg, fused.avg, strict=True)) and torch.equal(eager.n, fused.n)
+
+
+@cuda
+def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_ones():
+    """A captured train step (gradients by `torch.autograd.grad` copied into standing
+    `.grad`, NorMuon + AdamW from `make_optimizers`, the EMA), captured in a CUDA graph and replayed on new batches:
+    stacked NorMuon with the fused EMA leaves weights, averages and optimiser state bitwise as the shipped path."""
+    from types import SimpleNamespace
+
+    from casmi.training import EMA, make_optimizers
+
+    cfg = SimpleNamespace(optimizer="normuon", muon_lr=0.02, muon_wd=0.05, lr=1e-3, weight_decay=0.01)
+
+    def build(fast: bool):
+        torch.manual_seed(0)
+        model = torch.nn.Sequential(torch.nn.Linear(32, 64), torch.nn.GELU(), torch.nn.Linear(64, 64), torch.nn.GELU(),
+                                    torch.nn.Linear(64, 64), torch.nn.GELU(), torch.nn.Linear(64, 8)).cuda()
+        hidden = [model[2].weight, model[4].weight]
+        opts = make_optimizers(model, hidden, cfg, stacked=fast)
+        params = list(model.parameters())
+        ema = EMA(params, 0.99, fused=fast)
+        for p in params:
+            if p.grad is None:
+                p.grad = torch.zeros_like(p)
+        x, y = torch.zeros(16, 32, device="cuda"), torch.zeros(16, 8, device="cuda")
+
+        def body():
+            loss = (model(x) - y).square().mean()
+            for p, g in zip(params, torch.autograd.grad(loss, params), strict=True):
+                p.grad.copy_(g)
+            for o in opts:
+                o.step()
+            ema.update()
+
+        return model, opts, ema, x, y, body
+
+    runs = [build(fast) for fast in (False, True)]
+    gen = torch.Generator(device="cuda").manual_seed(1)
+    batches = [(torch.randn(16, 32, device="cuda", generator=gen), torch.randn(16, 8, device="cuda", generator=gen))
+               for _ in range(6)]
+    graphs = []
+    for *_, x, y, body in runs:
+        s = torch.cuda.Stream()
+        s.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(s):
+            for bx, by in batches[:2]:  # warm-up steps, eager
+                x.copy_(bx), y.copy_(by)
+                body()
+        torch.cuda.current_stream().wait_stream(s)
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            body()
+        graphs.append(g)
+    for bx, by in batches[2:]:
+        for (*_, x, y, _body), g in zip(runs, graphs, strict=True):
+            x.copy_(bx), y.copy_(by)
+            g.replay()
+    (ma, oa, ea, *_), (mb, ob, eb, *_) = runs
+    for a, b in zip(ma.parameters(), mb.parameters(), strict=True):
+        assert torch.equal(a, b)
+    assert all(torch.equal(a, b) for a, b in zip(ea.avg, eb.avg, strict=True))
+    for o1, o2 in zip(oa, ob, strict=True):
+        for p1, p2 in zip([p for g in o1.param_groups for p in g["params"]],
+                          [p for g in o2.param_groups for p in g["params"]], strict=True):
+            for k, v in o1.state[p1].items():
+                assert torch.equal(v, o2.state[p2][k]), k
+
+
+@cuda
+def test_autotuned_normuon_is_the_exact_one_to_rounding():
+    """`autotune=True` changes only which kernels multiply: one step from the same state lands within the scale of
+    bf16 rounding of the exact update (the eager maths against the compiled one), not bitwise required."""
+    import casmi.optim as O
+
+    torch.manual_seed(0)
+    p0, g = torch.randn(8, 64, 128, device="cuda") * 0.02, torch.randn(8, 64, 128, device="cuda") * 1e-3
+
+    def update(autotune: bool, eager: bool = False):
+        ps = [torch.nn.Parameter(w.clone()) for w in p0]
+        for p, gi in zip(ps, g, strict=True):
+            p.grad = gi.clone()
+        opt = Muon(ps, lr=0.005, weight_decay=0.05, normuon=True, stacked=True, autotune=autotune)
+        if eager:
+            opt._normuon_step = O._normuon_update
+        opt.step()
+        return torch.stack([p.detach() for p in ps]) - p0
+
+    exact, tuned, eager = update(False), update(True), update(False, eager=True)
+    scale = (eager - exact).norm() / exact.norm()
+    assert (tuned - exact).norm() / exact.norm() < max(1e-3, 3 * scale)
+
