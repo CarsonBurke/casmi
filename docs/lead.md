@@ -78,9 +78,58 @@ This is the main strategic finding of 11-24, and it is the reason for the step-c
   inherits that bias.
 - **Consequence.** Seven fusion and post-hoc tweaks in a row were null; stop them. Real gains need spectral readers
   that win on their own against PubChem-present near rivals.
-- **Falsifier, cheap, on CPU with cached scores.** Cross-fit the readers with no provenance and compare them with the
-  full pipeline on obscure strata and on H1 (CASMI 2022, .370). If readers without provenance match the pipeline on
-  those strata, the stack's extra stages are dev-fitted, not real.
+- **Falsifier (running).** Run v7-fix end to end on H1 (154 obscure CASMI-2022 standards), dump stage 2, and compare
+  omni+2q alone with the full pipeline on the same lists. The run is `data/tmp/lead/h1e2e/`; the predictions are
+  registered in its PREDICTION.md. If omni+2q alone beats the full pipeline by .03 or more, the stack is suppressing
+  its best reader on obscure molecules.
+
+## Plan: the step change (2026-11-24)
+
+The strategy analyst died at the suspend. This plan is the lead's synthesis of its evidence pack
+(`data/tmp/stepchange_20261124/EVIDENCE.md`), the red team's review, and the web research.
+
+**What decides the plan.**
+- **The host's classes.** C3 is "in neither PubChem nor COCONUT". A C3 truth can therefore never be in a catalogue
+  window; it is reachable only by generation.
+  - The community's estimate of the class mix is 28/20/52% (a fit to leaderboard probes, not host data). One post
+    speculates that C3 is concentrated in the private split.
+  - Our own estimate of the absent share a is .19-.47, and it is the decisive unknown. The rows_not_pubchem probe
+    gives a·r = .063, where r is our RR on absent truths. So genrank's yield on the npex-510 halves (r) also
+    estimates a: if r ≈ .15, then a ≈ .4.
+- **The board doesn't pay for provenance the way dev does.** Three sources agree:
+  - the nopop pair (record above);
+  - community: curated-database membership flags hurt on the leaderboard;
+  - community: inserting PubChem candidates helped locally and lowered the leaderboard.
+- **Losses are per-query collapses** (the worst 5% of queries hold 67-80% of outranks), not a per-rival rate. The
+  question to ask is why the truth's score collapses below most of its formula.
+- **Forward simulation is the best-documented isomer ranker.**
+  - On MassSpecGym formula-matched Hit@1, ICEBERG gets 46 against 10-12 for MIST and JESTR.
+  - MIST trained with ICEBERG-simulated spectra gets 53.8, leak-free.
+  - Our omni physics log-likelihood is flat on NP: within-query SD .57, against 1.94 on e180. Our forward reading
+    on NP is therefore the gap, not a solved part.
+- **The public board is about 130 molecules.** The SE of one absolute probe is about .04, and of a paired delta about
+  .01. Mixture fits stacked on probes look more precise than they are.
+
+**Directions, in priority order.**
+1. **A spectral reader that wins without provenance** (Gemini lead, IsoFormer).
+   - Gate: the np·non and noprov cells, not boardw alone.
+   - Next to it: a forward simulator that discriminates NP isomers (fragment-tree, ICEBERG-class). Train it on
+     public non-e180 data with NP coverage, and evaluate it on structures absent from its training data. It is
+     also the scorer for generated candidates, which have no provenance at all.
+2. **Generation for C3**, sized by a. If genrank's r implies a ≥ .3, generation is the only route above about .6,
+   and it gets equal standing with (1).
+   - The generator proposes one-step and few-step NP derivatives, which the reader in (1) and the forward model
+     score. The public top notebook's 47.7M derivatives were worth +.004 with weak scoring, so scoring is the bottleneck.
+3. **Evaluation that tracks the board.**
+   - boardw-non as the proxy;
+   - H1 and the 500 novel NPs as obscure panels (reported, not tuned on);
+   - no dev np deltas quoted alone (cell ESS 16-19).
+
+**Stopped:**
+- stage-2, fusion and decision-layer tweaks (seven nulls; slope .12 ± .61);
+- per-rival thinning;
+- e180 as a target for reader behaviour;
+- stage 2 trained on in-sample reader features.
 
 ## Lines
 
@@ -88,7 +137,6 @@ This is the main strategic finding of 11-24, and it is the reason for the step-c
 |---|---|---|---|
 | IsoFormer: a new spectrum↔structure scorer for same-formula ranking | Gemini lead, agy session c4477d33 (agent 8a8ed567), `.worktrees/gemini-lead` | Stage 1 approved: the 1A vs 1B A/B. It owns omni's architecture. | Fused W1 lift on e-m1:mk@300+2q **and** noprov. It is evaluated on the served list composition, must beat the naive z(k2)+.5·z(s1p_xe) baseline (np500 .600 → .637), and np500 must be held out from S1-P and omni by metric_key. |
 | De novo generation and spectra analysis | agy session a3d7ff73 | running | to be confirmed with its brief |
-| strategy, step change from the top | subagent a774290100299ed6d | report pending | |
 | genrank / gen-zero (d): npex-510 halves | kaggle jobs 24638 (h0, running), 24639 (h1) | scored by genrank after both halves run | D1 registered at .11 [.01,.19] |
 | editft (inverse2): edit-aware fine-tune of S1-P | lead (owner closed) | control, switch and bits trained; control-seed1 resubmitted as 24685 | Gain >= max(.02, the control-seed gap). Then the yardstick, then the S1 read (record, steps 4-6). |
 | writer-lossless | agy writer | 24633, 24646, 24684 queued | merge request when read |
