@@ -1,6 +1,6 @@
 """Evaluate the npneg continuations on the frozen np500 DB and W1 dev pools.
 
-GPU: score OUT NAME CHECKPOINT. CPU: fit OUT NAME, report OUT.
+CPU: map OUT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
 The fit uses the archived lab e-m1-noprov recipe at its 300-round rung.
 """
 
@@ -32,6 +32,10 @@ BASE_FIT = "e-m1-noprov:mk-s1p"
 RUNS = ("s1-p", "control", "control-seed1", "npneg")
 FEATURES = tuple(f"{kind}_{agg}" for kind in ("inv", "xe", "joint") for agg in ("mean", "max"))
 KEY = ("qid", "ik14")
+PANELS = (
+    ("np500", NP500 / "rows.parquet", NP500 / "queries.parquet", NP_STORE),
+    ("w1", W1_ROWS, W1_QUERIES, W1_STORE),
+)
 CONTRASTS = (
     ("npneg", "s1-p"),
     ("npneg", "control"),
@@ -68,6 +72,31 @@ def check_scores(scores: pl.DataFrame, rows: pl.DataFrame, columns: tuple[str, .
         raise ValueError("inverse scorer returned non-finite scores")
 
 
+def panel_rows(panel: str, roster: Path, columns: tuple[str, ...]) -> pl.DataFrame:
+    return np500_rows(columns) if panel == "np500" else pl.read_parquet(roster, columns=list(columns))
+
+
+def map_rows(out: Path) -> None:
+    """Locate the fixed panels' molecule records once, before GPU admission."""
+    from casmi.compile_cache import grant
+    from casmi.inverse import score as inverse
+
+    maps = out / "maps"
+    maps.mkdir(parents=True, exist_ok=True)
+    caches = {"fp": inverse.fp_cache(), "molgraph": inverse.graph_cache()}
+    for panel, roster, _, _ in PANELS:
+        rows = panel_rows(panel, roster, ("qid", "smiles"))
+        mapped = inverse.featurise.ensure(rows["smiles"], caches, workers=grant())
+        path = maps / f"{panel}.npz"
+        with path.with_suffix(".tmp").open("wb") as file:
+            np.savez(file, **mapped)
+        path.with_suffix(".tmp").replace(path)
+        write_json(maps / f"{panel}.json", {
+            "roster_sha256": digest(roster), "map_sha256": digest(path), "rows": len(rows),
+            "generation": {name: cache.generation() for name, cache in caches.items()},
+        })
+
+
 def score(out: Path, name: str, checkpoint: Path) -> None:
     import torch
 
@@ -86,16 +115,27 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
     if model.spec.redirectable:
         raise ValueError("npneg comparison requires physics-conditioned inverse checkpoints")
     record = {"checkpoint": str(checkpoint), "checkpoint_sha256": digest(checkpoint)}
-    for panel, roster, queries, store in (
-        ("np500", NP500 / "rows.parquet", NP500 / "queries.parquet", NP_STORE),
-        ("w1", W1_ROWS, W1_QUERIES, W1_STORE),
-    ):
+    fp_cache, graph_cache = inverse.fp_cache(), inverse.graph_cache()
+    fps = inverse.FingerprintStore.cached(fp_cache)
+    graphs = inverse.GraphStore.cached(graph_cache)
+    generation = {"fp": fp_cache.generation(), "molgraph": graph_cache.generation()}
+    for panel, roster, queries, store in PANELS:
         started = time.monotonic()
-        columns = (*KEY, "smiles", "formula")
-        rows = np500_rows(columns) if panel == "np500" else pl.read_parquet(roster, columns=list(columns))
+        rows = panel_rows(panel, roster, (*KEY, "formula"))
+        locator = out / "maps" / f"{panel}.npz"
+        binding = json.loads(locator.with_suffix(".json").read_text())
+        if binding != {"roster_sha256": digest(roster), "map_sha256": digest(locator),
+                       "rows": len(rows), "generation": generation}:
+            raise ValueError(f"{locator} is stale or does not address the frozen roster")
+        with np.load(locator, allow_pickle=False) as values:
+            fp_row, graph_row = values["fp"], values["molgraph"]
+        if any(row.shape != (len(rows),) or row.min() < 0 or row.max() >= n
+               for row, n in ((fp_row, len(fps)), (graph_row, len(graphs)))):
+            raise ValueError(f"{locator} contains invalid cache rows")
         query = read_queries(queries).select("qid", "spectra").filter(pl.col("qid").is_in(rows["qid"].unique().implode()))
         torch.cuda.reset_peak_memory_stats()
-        scores = inverse.score_candidates(model, cfg, rows, query, SpectrumStore(store), device, workers=grant())
+        scores = inverse.score_joint(model, cfg, rows, query, SpectrumStore(store), device, workers=grant(),
+                                     mapped=(fp_row, graph_row, fps, graphs))
         check_scores(scores, rows, FEATURES)
         path = target / f"{panel}.parquet"
         tmp = path.with_suffix(".tmp")
@@ -103,7 +143,8 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
         tmp.replace(path)
         record[panel] = {
             "rows": len(scores),
-            "roster_sha256": digest(roster),
+            "roster_sha256": binding["roster_sha256"],
+            "map_sha256": binding["map_sha256"],
             "queries_sha256": digest(queries),
             "scans": int(query.select(pl.col("spectra").list.len().sum()).item()),
             "allocated_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3),
@@ -340,15 +381,17 @@ def report(out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("score", "fit", "report"):
+    for action in ("map", "score", "fit", "report"):
         command = sub.add_parser(action)
         command.add_argument("out", type=Path)
-        if action != "report":
+        if action in ("score", "fit"):
             command.add_argument("name", choices=RUNS[1:])
         if action == "score":
             command.add_argument("checkpoint", type=Path)
     args = parser.parse_args()
     match args.action:
+        case "map":
+            map_rows(args.out.resolve())
         case "score":
             score(args.out.resolve(), args.name, args.checkpoint.resolve())
         case "fit":

@@ -994,9 +994,10 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
                 prepared=None, context=None, reduce: bool = True,
-                domains: tuple[str, ...] | None = None) -> pl.DataFrame | None:
+                domains: tuple[str, ...] | None = None, mapped=None) -> pl.DataFrame | None:
     """`score_candidates` for the graph tower: block by block (`JointBlocks`), the block's distinct molecules embedded
-    and every (spectrum, candidate) pair of it scored by the retrieval score and the cross head. Blocks are collated
+    and every (spectrum, candidate) pair of it scored by the retrieval score and the cross head. `mapped` can supply
+    the candidate-order fingerprint and graph cache rows and their stores, as in `JointBlocks`. Blocks are collated
     in parts by `workers` forked processes (at least one), each part uploaded beside the previous one's kernels
     (`JointBlocks.uploads`); a prepared chunk brings its own (`prepared.items`, as `JointBlocks.uploads` or
     `block_parts` yields them).
@@ -1048,7 +1049,7 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
         blocks = JointBlocks(cands, per_cand["lo"].to_numpy(), per_cand["hi"].to_numpy(), spec_mz, deltas,
                              spectra.precursor_mz[spec_ids],
                              model.cfg.cross_peaks if cross else 0, model.cfg.fragment_cuts,
-                             model.cfg.fragment_alternatives)
+                             model.cfg.fragment_alternatives, mapped=mapped)
         items = blocks.uploads(max(workers, 1), device)  # collating while the spectra are encoded
     else:
         blocks, spec_ids, items = prepared.blocks, prepared.spec_ids, prepared.items
