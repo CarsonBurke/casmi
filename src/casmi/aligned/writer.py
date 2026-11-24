@@ -43,7 +43,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.aligned.annotate import ALTS
+from casmi.aligned.annotate import ALTS, ISO_KINDS
 from casmi.chem import ELEMENT_MASSES, ELEMENTS
 from casmi.denovo.model import DecodeCache, DecoderBlock, count_features
 from casmi.denovo.tokens import HEAVY, Vocab
@@ -57,6 +57,63 @@ ABSENT = 255  # `p_slot` of a padding peak
 ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 8 to 1000 eV:
 # energies of a set differ by 5-20 eV; a shorter period would tell training energies apart by lookup
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
+LOSSLESS_PEAKS = 182  # memory = 1 + 9 + 182 = 192 (exact multiple of 64 for SDPA tiles)
+ROTARY_PERIODS = (5e-3, 2000.0)  # Da: resolves 13C/H (4.47 mDa) up to whole-molecule losses
+PHASE_MASSES = 8192  # integer masses in the fp64-precomputed rotary phase table
+
+
+def evidence_fields(config: WriterConfig) -> tuple[str, ...]:
+    """Evidence batch fields required by `Writer.encode` under `config`."""
+    return (*EVIDENCE, "p_sw") if config.lossless else EVIDENCE
+
+
+def _rotary_freqs(heads: int, pairs: int) -> torch.Tensor:
+    """(heads, pairs) float64 angular frequencies (rad / Da), dealt round-robin across rotated heads."""
+    lo, hi = ROTARY_PERIODS
+    periods = torch.exp(torch.linspace(math.log(lo), math.log(hi), heads * pairs, dtype=torch.float64))
+    return (2 * math.pi / periods).view(pairs, heads).T.contiguous()
+
+
+def _phase_table(freqs: torch.Tensor) -> torch.Tensor:
+    """(PHASE_MASSES, heads * pairs) float32 cycles in [0, 1) for integer masses, computed in fp64."""
+    cycles = freqs.reshape(-1).double() / (2 * math.pi)
+    k = torch.arange(PHASE_MASSES, dtype=torch.float64)[:, None]
+    return torch.remainder(k * cycles, 1.0).float()
+
+
+def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, rot_heads: int) -> torch.Tensor:
+    """Apply pairwise m/z rotation to the first `2 * p` dims of the first `rot_heads` heads of `x` (B, H, N, hd)."""
+    p = cos.shape[-1]
+    if p == 0 or rot_heads == 0:
+        return x
+    r = x[:, :rot_heads].float()
+    x1, x2, x_rest = r[..., :p], r[..., p : 2 * p], r[..., 2 * p :]
+    rot = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin, x_rest], -1).to(x.dtype)
+    if rot_heads == x.shape[1]:
+        return rot
+    return torch.cat([rot, x[:, rot_heads:]], 1)
+
+
+class RotaryEncoderBlock(TransformerBlock):
+    """`TransformerBlock` with optional multi-scale m/z RoPE on the first `rot_heads` heads."""
+
+    def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float = 0.0, rot_heads: int = 0):
+        super().__init__(d, heads, ffn_mult, dropout)
+        self.rot_heads = rot_heads
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor, cos: torch.Tensor | None = None,
+                sin: torch.Tensor | None = None) -> torch.Tensor:
+        B, N, d = x.shape
+        p = self.dropout if self.training else 0.0
+        q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+        if self.qk_norm:
+            q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
+        if cos is not None and sin is not None:
+            q = _apply_rope(q, cos, sin, self.rot_heads)
+            k = _apply_rope(k, cos, sin, self.rot_heads)
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=p)
+        x = x + self._drop(self.out(a.transpose(1, 2).reshape(B, N, d)), p)
+        return x + self.mlp_branch(x)
 
 
 @dataclass
@@ -80,6 +137,7 @@ class WriterConfig:
     annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
     board: int = 0  # structures the memory can hold beside the evidence: the guesses so far
     energies: int = 1  # collision energies read of a spectrum: 1 its first, `MAX_CE_VALUES` all (the module's)
+    lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
 
     @property
     def memory(self) -> int:
@@ -113,7 +171,7 @@ class Writer(nn.Module):
         self.register_buffer("token_atoms", torch.as_tensor(vocab.atoms(), dtype=torch.float32), persistent=False)
         self.register_buffer("element_mass", torch.as_tensor(np.asarray(ELEMENT_MASSES), dtype=torch.float64), persistent=False)
         self.register_buffer("heavy_columns", torch.as_tensor(HEAVY_COLUMNS), persistent=False)
-        self.mass = MassFeatures(c.mass_bands)
+        self.mass = MassFeatures(c.mass_bands, shortest=1e-3 if c.lossless else 0.02)
         m = 2 * c.mass_bands
         # Evidence.
         self.formula = nn.Linear(2 * N_ELEMENTS + m, c.d)
@@ -129,13 +187,33 @@ class Writer(nn.Module):
         self.source = nn.Embedding(c.sources, c.d) if c.sources > 1 else None
         if self.source is not None:
             nn.init.zeros_(self.source.weight)
-        self.alt = nn.Sequential(nn.Linear(4 * N_ELEMENTS + 3, c.d_alt), ReLU2())
+        kind_dim = ISO_KINDS if c.lossless else 2
+        self.alt = nn.Sequential(nn.Linear(4 * N_ELEMENTS + 1 + kind_dim, c.d_alt), ReLU2())
         self.alt_rank = nn.Parameter(torch.zeros(c.alts, c.d_alt))
-        self.peak = nn.Linear(c.alts * c.d_alt + 2 * m + 2, c.d)
+        peak_scalars = 4 if c.lossless else 2
+        self.peak = nn.Linear(c.alts * c.d_alt + 2 * m + peak_scalars, c.d)
         self.fits = nn.Embedding(MAX_MATCHES + 1, c.d)
         for table in (self.adduct, self.slot, self.fits):  # of the size of the projections they are summed with
             nn.init.normal_(table.weight, std=c.d ** -0.5)
-        self.encoder = nn.ModuleList(TransformerBlock(c.d, c.heads, c.ffn_mult, c.dropout) for _ in range(c.enc_layers))
+        if c.lossless:
+            self.breakdown = nn.Linear(c.d, c.d)
+            nn.init.zeros_(self.breakdown.weight)
+            nn.init.zeros_(self.breakdown.bias)
+            self.rot_heads = c.heads - 2 if c.heads >= 4 else c.heads
+            self.rot_pairs = (c.d // c.heads) // 4
+            if self.rot_heads > 0 and self.rot_pairs > 0:
+                freqs = _rotary_freqs(self.rot_heads, self.rot_pairs)
+                self.register_buffer("rot_phase", _phase_table(freqs), persistent=False)
+                self.register_buffer("rot_cycles", (freqs.reshape(-1) / (2 * math.pi)).float(), persistent=False)
+            self.encoder = nn.ModuleList(
+                RotaryEncoderBlock(c.d, c.heads, c.ffn_mult, c.dropout, rot_heads=self.rot_heads)
+                for _ in range(c.enc_layers)
+            )
+        else:
+            self.breakdown = None
+            self.rot_heads = 0
+            self.rot_pairs = 0
+            self.encoder = nn.ModuleList(TransformerBlock(c.d, c.heads, c.ffn_mult, c.dropout) for _ in range(c.enc_layers))
         self.encoder_norm = nn.LayerNorm(c.d)
         # Structure.
         self.token = nn.Embedding(c.vocab, c.d, padding_idx=c.pad)
@@ -167,9 +245,30 @@ class Writer(nn.Module):
             mass = (formula.double() * self.element_mass).sum(-1)
         return self.formula(torch.cat([count_features(formula.float()), self.mass(mass)], -1))
 
-    def _run(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def _rotary(self, mz: torch.Tensor, apply_rot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | tuple[None, None]:
+        """(B, rot_heads, N, rot_pairs) float32 cos/sin for sequence masses `mz` (B, N); unrotated where ~apply_rot."""
+        if not self.config.lossless or self.rot_heads == 0 or self.rot_pairs == 0:
+            return None, None
+        with torch.autocast(mz.device.type, enabled=False):
+            m = mz.clamp(min=0.0, max=PHASE_MASSES - 1e-3)
+            k = torch.floor(m)
+            frac = (m - k).float()
+            ph = self.rot_phase[k.long()] + frac[..., None] * self.rot_cycles
+            ang = (2 * math.pi) * (ph - torch.floor(ph))
+            ang = ang.view(*mz.shape, self.rot_heads, self.rot_pairs).permute(0, 2, 1, 3)
+            active = apply_rot[:, None, :, None]
+            cos = torch.where(active, ang.cos(), 1.0)
+            sin = torch.where(active, ang.sin(), 0.0)
+            return cos, sin
+
+    def _run(self, x: torch.Tensor, mask: torch.Tensor, cos: torch.Tensor | None = None,
+             sin: torch.Tensor | None = None) -> torch.Tensor:
+        attn_mask = mask[:, None, None, :]
         for block in self.encoder:
-            x = block(x, mask[:, None, None, :])
+            if cos is not None:
+                x = block(x, attn_mask, cos, sin)
+            else:
+                x = block(x, attn_mask)
         return self.encoder_norm(x)
 
     def encode_formula(self, formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -191,7 +290,7 @@ class Writer(nn.Module):
     def encode(self, formula: torch.Tensor, source: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
                p_slot: torch.Tensor, p_mz: torch.Tensor, p_w: torch.Tensor, p_n: torch.Tensor, p_alt: torch.Tensor,
                p_err: torch.Tensor, p_kind: torch.Tensor, board: torch.Tensor | None = None,
-               ruled: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+               ruled: torch.Tensor | None = None, p_sw: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
         (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
         (-1: no spectrum), collision energies (B, S, `config.energies`; NaN: none or unknown), precursor m/z; per peak
@@ -213,14 +312,38 @@ class Writer(nn.Module):
         present = torch.arange(c.alts, device=p_n.device) < fits[..., None]  # (B, T, A)
         ion = p_alt.float()
         loss = total[:, None, None, :] - ion
+        kind_dim = ISO_KINDS if c.lossless else 2
+        kind_oh = F.one_hot(p_kind.long().clamp(0, kind_dim - 1), kind_dim).float()
         alt = self.alt(torch.cat([count_features(ion), count_features(loss), p_err.float()[..., None] / 100,
-                                  F.one_hot(p_kind.long(), 2).float()], -1))
+                                  kind_oh], -1))
         alt = (alt + self.alt_rank) * present[..., None]
         pmz = s_pmz.gather(1, slot)
         weight = p_w.float()
-        x = self.peak(torch.cat([alt.flatten(2), self.mass(p_mz), self.mass(pmz - p_mz), weight[..., None],
-                                 torch.log(weight.clamp(min=1e-3))[..., None] / 4], -1))
-        x = x + self.fits(fits) + spec.gather(1, slot[..., None].expand(-1, -1, c.d))
+        if c.lossless:
+            if p_sw is None:
+                sw = F.one_hot(slot, c.spectra).float() * (weight * peak.float())[..., None]
+            else:
+                sw = p_sw.float() * peak[..., None].float()
+            sw_pos = (sw > 0).float()
+            w_norm = sw / sw.sum(-1, keepdim=True).clamp(min=1e-6)
+            p_norm = sw_pos / sw_pos.sum(-1, keepdim=True).clamp(min=1.0)
+            spec_w = torch.bmm(w_norm.to(spec.dtype), spec)
+            spec_p = torch.bmm(p_norm.to(spec.dtype), spec)
+            peak_adduct = s_adduct.gather(1, slot)
+            same_adduct = ((s_adduct[:, None, :] == peak_adduct[:, :, None]) & spectrum[:, None, :]).float()
+            n_group = same_adduct.sum(-1).clamp(min=1.0)
+            frac_present = (sw_pos.sum(-1) / n_group).clamp(0.0, 1.0)
+            sw_mean = (sw * same_adduct).sum(-1) / n_group
+            sw_var = ((sw - sw_mean[..., None]).square() * same_adduct).sum(-1) / n_group
+            sw_std = torch.sqrt(sw_var + 1e-12) - 1e-6
+            log_w = torch.log(weight.clamp(min=1e-4)) / 4
+            x = self.peak(torch.cat([alt.flatten(2), self.mass(p_mz), self.mass(pmz - p_mz), weight[..., None],
+                                     log_w[..., None], frac_present[..., None], sw_std[..., None]], -1))
+            x = x + self.fits(fits) + spec_w + self.breakdown(spec_w - spec_p)
+        else:
+            x = self.peak(torch.cat([alt.flatten(2), self.mass(p_mz), self.mass(pmz - p_mz), weight[..., None],
+                                     torch.log(weight.clamp(min=1e-3))[..., None] / 4], -1))
+            x = x + self.fits(fits) + spec.gather(1, slot[..., None].expand(-1, -1, c.d))
 
         memory = torch.cat([self._formula_token(formula)[:, None], spec, x], 1)
         mask = torch.cat([torch.ones_like(spectrum[:, :1]), spectrum, peak], 1)
@@ -231,6 +354,17 @@ class Writer(nn.Module):
             y = y + self.board_slot.weight[:guesses, None] + self.board_ruled(ruled.long())[:, :, None]
             memory = torch.cat([memory, y.flatten(1, 2)], 1)
             mask = torch.cat([mask, (board != c.pad).flatten(1)], 1)
+        if c.lossless:
+            B = formula.shape[0]
+            zero_f = s_pmz.new_zeros((B, 1))
+            mz_parts = [zero_f, torch.where(spectrum, s_pmz, 0.0), torch.where(peak, p_mz, 0.0)]
+            rot_parts = [torch.zeros((B, 1), dtype=torch.bool, device=formula.device), spectrum, peak]
+            if board is not None:
+                b_len = board.shape[1] * board.shape[2]
+                mz_parts.append(s_pmz.new_zeros((B, b_len)))
+                rot_parts.append(torch.zeros((B, b_len), dtype=torch.bool, device=formula.device))
+            cos, sin = self._rotary(torch.cat(mz_parts, 1), torch.cat(rot_parts, 1))
+            return self._run(memory, mask, cos, sin), mask
         return self._run(memory, mask), mask
 
     def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
