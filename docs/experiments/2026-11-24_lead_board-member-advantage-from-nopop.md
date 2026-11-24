@@ -4,7 +4,7 @@ line: lead
 arm: board-member-advantage-from-nopop
 status: completed
 result: "the board priced the 28 popularity/catalogue features at -.016 (nopop-safe .502 vs v7-fix .518) against -.051 predicted by dev's cell deltas at dev's np member share (.61); solving the board mix for the np share that gets the member advantage gives a median near 0 (slope 1: -.14; slope .7: .01), 90% intervals wide ([-3,1.5], the member/non-member delta gap is uncertain), P(share below dev's .61) .88-.94; moderate evidence that the board's np truths behave like dev's np non-members, where provenance doesn't separate truth from rival; one pair, the run-to-run term unpriced"
-topics: evaluation, transfer, provenance
+topics: board-probes, popularity, catalogue-prior, dev-panels
 code: inline (this record)
 scratch: none
 ---
