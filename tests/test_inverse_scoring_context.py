@@ -456,3 +456,24 @@ def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
         raise errors[0]
     for g in got:
         assert_same_scores(g, want)
+
+
+def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
+    """Scoring's autocast (`cuda_autocast`) on a CPU device is disabled without touching CUDA, even where CUDA AMP is
+    available: an enabled `torch.autocast("cuda", dtype=torch.bfloat16)` asks the current device for bf16 support, which
+    initialises CUDA in a CPU scorer (the conftest's gpu-mark guard caught it on a host with a visible GPU). On a CUDA
+    device it is the plain bf16 autocast."""
+    from casmi.device import cuda_autocast
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a CPU scorer asked CUDA for bf16 support")
+
+    monkeypatch.setattr(torch.cuda.amp.common, "amp_definitely_not_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", refuse)
+    for device in ("cpu", torch.device("cpu")):
+        with cuda_autocast(device, torch.bfloat16):
+            assert not torch.is_autocast_enabled("cuda")
+            assert torch.equal(torch.ones(2) @ torch.ones(2), torch.tensor(2.0))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *_a, **_k: True)
+    with cuda_autocast("cuda", torch.bfloat16):
+        assert torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16

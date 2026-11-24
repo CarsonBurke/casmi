@@ -17,6 +17,14 @@ def amp_dtype(device: torch.device | str = "cuda") -> torch.dtype:
     return torch.bfloat16
 
 
+def cuda_autocast(device: torch.device | str, dtype: torch.dtype | None):
+    """CUDA autocast at `dtype` for work on `device`, and a disabled context elsewhere. Enabled `torch.autocast("cuda",
+    dtype=torch.bfloat16)` asks the current CUDA device whether it supports bf16, which initialises CUDA, so a CPU
+    scorer on a host with a visible GPU would take a CUDA context it never uses; on a CPU tensor it computes nothing
+    differently either way."""
+    return torch.autocast("cuda", dtype=dtype, enabled=torch.device(device).type == "cuda")
+
+
 def require_fp32_matmul(device: torch.device) -> None:
     """Check IEEE FP32 CUDA matmul before tracing or capturing a reference read."""
     if device.type == "cuda" and torch.get_float32_matmul_precision() != "highest":

@@ -34,7 +34,7 @@ from casmi.cuda_graph import (
     use_expandable_segments,
 )
 from casmi.data.domains import DOMAINS
-from casmi.device import amp_dtype
+from casmi.device import amp_dtype, cuda_autocast
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES
 from casmi.inverse.data import (
@@ -99,7 +99,7 @@ def embed_rows(model, fps: FingerprintStore, rows: np.ndarray, device) -> torch.
     """Float32 embeddings of these store rows (gathered in this order)."""
     out = []
     for a in range(0, len(rows), MOL_CHUNK):
-        with torch.autocast("cuda", dtype=amp_dtype(device)):
+        with cuda_autocast(device, amp_dtype(device)):
             out.append(model.mol(**fps.gather(rows[a : a + MOL_CHUNK]).to(device)).float())
     return torch.cat(out)
 
@@ -112,7 +112,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     out = []
     for a in range(0, len(ids), chunk):
         b = {k: v.to(device) for k, v in collate_spectra(spectra, ids[a : a + chunk].tolist(), max_peaks, row_len).items()}
-        with torch.autocast("cuda", dtype=amp_dtype(device)):
+        with cuda_autocast(device, amp_dtype(device)):
             out.append(model.spec(b).float())
     return torch.cat(out)
 
@@ -749,7 +749,7 @@ class _Body(torch.nn.Module):
 
 class TowerBody(_Body):
     def body(self, batch):
-        with torch.autocast("cuda", dtype=self.dtype):
+        with cuda_autocast(next(iter(batch.values())).device, self.dtype):
             emb, states, valid = self.model.molecules(batch)
         return emb.float(), states, valid
 
@@ -767,7 +767,7 @@ class PairBody(_Body):
         cross = self.model.cross
         atoms = fragment_atoms(b["fmask"]) if "fmask" in b else None
         alt = {k[4:]: v for k, v in b.items() if k.startswith("alt_")} or None
-        with torch.autocast("cuda", dtype=self.dtype):
+        with cuda_autocast(b["qs"].device, self.dtype):
             x = cross.queries(b["qs"], b["ann"], b.get("frag"), b.get("fstat"))
             x_valid = torch.arange(b["qs"].shape[1], device=b["qs"].device) < b["x_len"][:, None]
             return cross(x, x_valid, b["kv"], b["kv_valid"], atoms, alt, return_state=self.return_state)
@@ -775,7 +775,7 @@ class PairBody(_Body):
 
 class SpectrumBody(_Body):
     def body(self, batch):
-        with torch.autocast("cuda", dtype=self.dtype):
+        with cuda_autocast(next(iter(batch.values())).device, self.dtype):
             return self.model.spec.encode(batch)
 
 
@@ -861,7 +861,7 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
         part = ids[a : a + chunk].tolist()
         if encoder is None:
             b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
-            with torch.autocast("cuda", dtype=amp_dtype(device)):
+            with cuda_autocast(device, amp_dtype(device)):
                 emb, tokens = model.spec.encode(b)
             embs.append(emb.float())
             spec_tok = b["spec_tok"][:len(part)].cpu().numpy() if Q else None
