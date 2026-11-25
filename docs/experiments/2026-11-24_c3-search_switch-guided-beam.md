@@ -3,7 +3,7 @@ date: 2026-11-24
 line: c3-search
 arm: switch-guided-beam
 status: running
-result: "round-one switch-only Reach@25 z_np .0539→.0539, z_other .1011→.1124, np500 .1980→.2340; MRR changes −.00028, +.00060, +.00612. z_np retains one-edit witness parents for 46 queries but only two truths pass the parent cap and zero enter the slate; full fusion pending"
+result: "z_np exact slate ceiling 12/204 (.059). Switch + writer PMI full-arm Reach@25 .0490/.1105/.1360 and paired MRR changes −.00402/−.00204/−.00863 on z_np/z_other/np500. Guarded forward and Omni reads pending"
 topics: generation, editsearch-guided, c3-absent-truth, inverse, writer
 ---
 
