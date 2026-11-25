@@ -338,6 +338,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None,
                  library_sidecar: Path | None = None, library_inputs: Path | None = None,
                  library_sha: str | None = None, library_query_key: str = "qid",
+                 library_topology_sha: str | None = None,
                  library_bag_ids: Sequence[int] | None = None,
                  graph_backbone: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
@@ -349,8 +350,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
     if (library_sidecar, library_inputs, library_sha).count(None) not in (0, 3):
         raise ValueError("library evidence requires a sidecar, signed input directory and trusted manifest SHA-256")
-    if library_bag_ids is not None and library_sidecar is None:
-        raise ValueError("library bag IDs require signed library evidence")
+    if (library_bag_ids is not None or library_topology_sha is not None) and library_sidecar is None:
+        raise ValueError("library bag IDs and topology require signed library evidence")
     if library_sidecar is not None and per_formula:
         raise ValueError("library evidence requires whole-query units")
     model_identity = checkpoint_digest(ckpt)
@@ -383,7 +384,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             raise ValueError("the checkpoint has no candidate evidence head")
         evidence, evidence_proof = load_guarded_evidence(guarded_evidence, guarded_evidence_sha,
                                                         table, slate, cfg.n_ev_channels)
-    library = library_proof = query_to_bag = None
+    library = library_proof = topology_proof = query_to_bag = None
     if library_sidecar is not None:
         if not cfg.library_analog or with_evidence:
             raise ValueError("library evidence requires a library-enabled IsoFormer without scalar candidate evidence")
@@ -391,8 +392,15 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         library_proof = receipt.file_digest(manifest)
         if library_proof["sha256"] != library_sha:
             raise ValueError("library evidence does not match the trusted sidecar manifest SHA-256")
+        if cfg.library_topology != (library_topology_sha is not None):
+            raise ValueError("library topology requires a matching checkpoint and trusted companion SHA-256")
+        if cfg.library_topology:
+            topology_proof = receipt.file_digest(library_sidecar / "topology" / "manifest.json")
+            if topology_proof["sha256"] != library_topology_sha:
+                raise ValueError("library topology does not match the trusted companion SHA-256")
         library = LibrarySidecar.open(library_sidecar, library_inputs, table / "spectra", table / "packed",
-                                      donor_readout=cfg.library_donor_readout, flash_analog=cfg.library_flash_analog)
+                                      donor_readout=cfg.library_donor_readout, flash_analog=cfg.library_flash_analog,
+                                      topology=cfg.library_topology)
         query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
     names = SCORE_NAMES + (ABSENT_NAMES[:1] if absent else ())
@@ -597,6 +605,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "slate": receipt.file_digest(slate) if slate else None,
         "guarded_evidence": evidence_proof,
         "library_sidecar": library_proof,
+        **({"library_topology": topology_proof} if topology_proof is not None else {}),
         "library_query_key": library_query_key if library_proof is not None else None,
     }
 
@@ -631,6 +640,7 @@ def main() -> None:
     parser.add_argument("--library-sidecar", type=Path, help="directory containing the signed library evidence arrays")
     parser.add_argument("--library-inputs", type=Path, help="the sidecar's signed bags and candidate lists")
     parser.add_argument("--library-sha256", help="independently pinned library sidecar manifest SHA-256")
+    parser.add_argument("--library-topology-sha256", help="trusted native library topology companion SHA-256")
     parser.add_argument("--library-query-key", choices=("qid", "bag_id"), default="qid",
                         help="signed input column used as the packed table's query ID")
     parser.add_argument("--compare", type=Path, help="native fp16 eval scores on the exact same units")
@@ -648,7 +658,8 @@ def main() -> None:
                               native_parity=args.native_parity, guarded_evidence=args.guarded_evidence,
                               guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone,
                               library_sidecar=args.library_sidecar, library_inputs=args.library_inputs,
-                              library_sha=args.library_sha256, library_query_key=args.library_query_key)
+                              library_sha=args.library_sha256, library_query_key=args.library_query_key,
+                              library_topology_sha=args.library_topology_sha256)
     print(json.dumps({**report, "usage": scope.report()}, indent=2))
 
 

@@ -267,6 +267,8 @@ def build_sidecar(
 
 def write_sidecar(out: Path, sidecar: LibrarySidecar, binding: dict) -> dict:
     """Publish numeric columns and their digests together in a new output directory."""
+    if sidecar.topology is not None:
+        raise ValueError("write native library topology as a separate signed companion")
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise FileExistsError(out)

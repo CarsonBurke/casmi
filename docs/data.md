@@ -1833,6 +1833,32 @@ copy closure, donor inputs and E2E v1 score receipt. It is diagnostic
 input for the native E2E library comparator.
 [Full-scan C1 record](experiments/2026-11-25_iso-rag_e2e-full-scan-c1.md)
 
+
+`data/tmp/iso_rag_20261125/e2e-library-topology/w1-r25/topology/`
+is a 51 MiB diagnostic companion to a reflink of the signed W1
+R25 library pack. Build it with `scripts.iso_rag.topology_sidecar`.
+Its candidate arrays index the 351,632 native parent candidate
+rows and the four physical peak-aligned slots. Two per-peak
+arrays qualify 113 carrier-corrected neutral shifts in the
+guarded W1 pilot. Exact scores cover 921 candidates and use
+all independently admitted scans for their fixed exact owners.
+`LibrarySidecar.open(..., topology=True)` checks the parent
+manifest, companion outputs and shape contracts before the E2E
+head can read it. The fit path rejects its diagnostic purpose.
+[Native topology record](experiments/2026-11-25_iso-rag_e2e-library-topology.md)
+
+
+`data/tmp/iso_rag_20261125/e2e-wide-topology/w1-r25/topology/`
+is the 2.6 MiB sparse R25 diagnostic companion for the same W1
+parent, built by `scripts.iso_rag.topology_wide`. Its signed
+`site_keys.npy` indexes the candidate ordinal and physical
+donor rank for 597 MCS rows. `ion_keys.npy` indexes bag,
+acquisition, native peak and physical donor rank for 18,538
+alignments. The existing full-scan comparator stays byte-identical.
+The native E2E reader gathers at most two certified slots per
+candidate in this pack and rejects it for fitting.
+[Sparse R25 record](experiments/2026-11-25_iso-rag_e2e-wide-topology.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
