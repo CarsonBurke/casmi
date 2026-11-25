@@ -25,3 +25,7 @@ The 25878 snapshot left FlexAttention selected on SM120. Its parity and resource
 The A B B A read needs 96 whole-bag evaluations, at least 20 useful GPU-s and 19 CPU-s. Forecast 65–200 wall s, 65–220 CPU-s, 2.0–3.5 GiB peak RSS, 5–10.8 GiB process VRAM and 55–85% mean GPU busy. Expect B at 55–80% of A's whole-call time after startup. Use three CPUs, a 4.5 GiB host declaration, 12 GiB VRAM with an 11 GiB allocator cap, priority 2 and 240 s per attempt. Device memory on the omitted wide H1 tail and throughput on an actual T4 remain outside this comparison.
 
 Device job 25915 uses frozen snapshot `e53511913aab`. [Comparison driver](../../data/tmp/iso_kaggle_20261125/h1-eager-padding-budget/profile.py)
+
+Job 25915 exited before CUDA initialization. The scratch filename `profile.py` shadowed the standard library module imported by Torch. It took 2 wall s and 2 CPU-s, peaked at .4 GiB anon, and used zero GPU busy and VRAM. Prevent Python from prepending the script directory with `python -P`. Repeat the fixed snapshot, sample and resource forecast.
+
+Retry 25946 uses the same snapshot. The isolated import and all six frozen benchmark input digests passed on CPU. The selected 24 bags contain 3,072 candidates and 34,816 candidate/acquisition instances, with at most 21 scans per bag.
