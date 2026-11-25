@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -185,6 +186,12 @@ def scan_rows(members: pl.DataFrame, scan_meta: pl.DataFrame) -> tuple[np.ndarra
     return rows, member_position
 
 
+def spectrum_lists(scans: np.ndarray, counts: np.ndarray) -> pl.Series:
+    """Build one physical scan list per owner, preserving the existing member and scan order."""
+    offsets = pa.array(np.r_[0, np.cumsum(counts)], type=pa.int64())
+    return pl.from_arrow(pa.LargeListArray.from_arrays(offsets, pa.array(scans))).alias("spectra")
+
+
 def close_owner_copies(data: Path, scan_meta: pl.DataFrame, held: np.ndarray, base: dict) -> tuple[np.ndarray, dict]:
     """Close the final exact-key and series owner embargo over the already signed mirror graph."""
     origin = held[scan_meta["mol_id"].to_numpy()]
@@ -218,7 +225,10 @@ def strata(members: pl.DataFrame, count: np.ndarray) -> list[dict]:
             .sort("e180", "np_member", "mass_band").to_dicts())
 
 
-def projection(data: Path, guard: Path, stage: Path, share: float) -> dict:
+def projection(data: Path, guard: Path, stage: Path, share: float | None, *,
+               extra_keys: pl.Series | None = None,
+               close_copies: Callable[[Path, pl.DataFrame, np.ndarray, dict], tuple[np.ndarray, dict]] = close_owner_copies) -> dict:
+    """Project every safe member when share is None, or preserve the original pure-source cohort policy."""
     base, files = signed_scope(data, guard)
     corpus = pl.read_parquet(data / CORPUS, columns=["mol_id", "smiles", "key", "formula", "mass", "libs"])
     corrected = pl.read_parquet(data / CORPUS_KEYS)
@@ -263,6 +273,8 @@ def projection(data: Path, guard: Path, stage: Path, share: float) -> dict:
     blocked = key_union(outer, synth, scopes.keys, owner_key.gather(scopes.mols),
                         owner_key.gather(existing_held), novel["key"], owner_key.gather(z_owner),
                         s2_members["metric_key"], s2_members["packed_key"], s2_members["list_key"])
+    if extra_keys is not None:
+        blocked = key_union(blocked, extra_keys)
     alias_held = (corpus["key"].is_in(blocked.implode()) | owner_key.is_in(blocked.implode())).to_numpy()
     if np.any(~alias_held[s2_members["mol_id"].to_numpy()]):
         raise ValueError("the current S2 metric key closure is incomplete")
@@ -298,28 +310,34 @@ def projection(data: Path, guard: Path, stage: Path, share: float) -> dict:
     blocked = key_union(blocked, veto_core)
     held = (corpus["key"].is_in(blocked.implode()) | owner_key.is_in(blocked.implode())).to_numpy()
     protected = held[m["mol_id"].to_numpy()]
-    copy_guard, copy_report = close_owner_copies(data, scan_meta, held, base)
-    np_member = membership(data, base, m)
-    pop = m.with_columns(np_member=pl.Series(np_member), mass_band=(
-        pl.when(pl.col("mass") >= 650).then(pl.lit(">=650"))
-        .when(pl.col("mass") >= 500).then(pl.lit("500-650")).otherwise(pl.lit("<500"))))
-
-    eligible_members = pre_core & ~protected
     e180 = m["e180"].to_numpy()
     libs = corpus["libs"].gather(m["mol_id"])
     if not np.array_equal(e180, ((libs.list.len() == 1) & (libs.list.first() == E180_LIB)).fill_null(False).to_numpy()):
         raise ValueError("the source class of packed owners changed")
+    del corpus, corrected, owner_key, refs, relevant, include, smiles, drawn, libs, s2_members
+    m = m.select("mol_id", "group", "e180", "mass", "packed_key", "list_key")
+    copy_guard, copy_report = close_copies(data, scan_meta, held, base)
+    np_member = membership(data, base, m)
+    pop = m.select("e180", "mass").with_columns(np_member=pl.Series(np_member), mass_band=(
+        pl.when(pl.col("mass") >= 650).then(pl.lit(">=650"))
+        .when(pl.col("mass") >= 500).then(pl.lit("500-650")).otherwise(pl.lit("<500"))))
+
+    eligible_members = pre_core & ~protected
     synthetic_scan = (scan_meta["lib"] == E180_LIB).to_numpy()[rows]
     # A mixed-source owner may contribute its independent public scans. Enveda-180 acquisitions count only in the
     # synthetic class, which the unit sampler already uses to keep donor cells within source.
-    safe_scans &= eligible_members[position] & (synthetic_scan == e180[position])
+    safe_scans &= eligible_members[position]
+    if share is not None:
+        safe_scans &= synthetic_scan == e180[position]
     copy_veto = safe_scans & copy_guard[rows]
     copy_report |= {"eligible_scans_removed": int(copy_veto.sum()),
                     "eligible_owners_affected": int(len(np.unique(position[copy_veto])))}
     safe_scans &= ~copy_veto
     eligible_n = np.bincount(position[safe_scans], minlength=len(m))
-    sampled = choose_members(m["group"].to_numpy(), e180, eligible_n, share)
-    take = safe_scans & sampled[position]
+    take = safe_scans
+    if share is not None:
+        sampled = choose_members(m["group"].to_numpy(), e180, eligible_n, share)
+        take = safe_scans & sampled[position]
     after_n = np.bincount(position[take], minlength=len(m))
     train_rows = rows[take]
     train_owners = position[take]
@@ -338,14 +356,12 @@ def projection(data: Path, guard: Path, stage: Path, share: float) -> dict:
     if any(overlap.values()) or len(train_rows) == 0 or len(np.unique(train_rows)) != len(train_rows):
         raise ValueError(f"guarded training overlap, empty fit or duplicate scans: {overlap}")
 
-    offset = pa.array(np.r_[0, np.cumsum(after_n)], type=pa.int64())
-    grouped = pl.from_arrow(pa.LargeListArray.from_arrays(offset, pa.array(train_rows)))
     public_np = (after_n > 0) & ~e180 & np_member
     mass = m["mass"].to_numpy()
     repeats = np.ones(len(mm), dtype=np.int16)
     repeats[public_np & (mass >= 500)] = 2
     repeats[public_np & (mass >= 650)] = 3
-    mm.with_columns(grouped.alias("spectra"), likelihood_repeats=pl.Series(repeats)).write_parquet(
+    mm.with_columns(spectrum_lists(train_rows, after_n), likelihood_repeats=pl.Series(repeats)).write_parquet(
         stage / "members.parquet")
     blocked.to_frame().write_parquet(stage / "blocked-keys.parquet")
     np.save(stage / "blocked-owners.npy", np.flatnonzero(held), allow_pickle=False)
@@ -379,8 +395,9 @@ def projection(data: Path, guard: Path, stage: Path, share: float) -> dict:
     }
     for role in (ISOMERS / "anchors/manifest.json", ISOMERS / "flags.npy", ISOMERS / "meta.json"):
         inputs[str(role)] = receipt.file_digest(data / role)
-    return {"format": 3, "inputs": inputs, "source": receipt.source_digests(), "config": {"e180_nominal": share, "e180_max": MAX_E180_SHARE,
-                                                         "second_scan_share": SECOND_SCAN_SHARE, "seed": SEED},
+    return {"format": 3, "inputs": inputs, "source": receipt.source_digests(),
+            "config": {"e180_nominal": share, "e180_max": MAX_E180_SHARE if share is not None else None,
+                       "second_scan_share": SECOND_SCAN_SHARE, "seed": SEED},
             "report": report}
 
 

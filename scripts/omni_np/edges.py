@@ -17,7 +17,16 @@ from casmi.batchring import BatchRing
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.e2s import ktrain
 from casmi.e2s.isomers import COCONUT, LOTUS
-from casmi.e2s.kpack import CountCollator, CountShape, Costs, INST_COSTS, PackedSpectra, PackedStore, RaggedShape, pack_instances
+from casmi.e2s.kpack import (
+    INST_COSTS,
+    Costs,
+    CountCollator,
+    CountShape,
+    PackedSpectra,
+    PackedStore,
+    RaggedShape,
+    pack_instances,
+)
 from casmi.forward.refit import signed
 from casmi.omni import data as odata
 from casmi.omni import train
@@ -66,6 +75,10 @@ def epoch_pairs(data: Path, cfg, store, spectra) -> tuple[np.ndarray, list[dict]
     mass = pl.read_parquet(data / "corpus/structures.parquet", columns=["mol_id", "mass"]).sort("mol_id")["mass"].to_numpy()
     allowed = np.zeros(len(scan), bool)
     allowed[members.spec] = True
+    fit = json.loads(Path(cfg.sealed_fit).read_text())
+    synth_ceiling = fit.get("synth_draw_ceiling", .25)
+    if not .25 <= synth_ceiling <= .75:
+        raise ValueError("the signed source draw ceiling is outside the admitted range")
     # The native schedule fits its own two short NLL streams to set warmup and the EMA horizon.
     # Those draws use database forms and may not occur in the mixed training epochs.
     schedule = odata.nll_epoch_parts(cfg, members)
@@ -84,8 +97,12 @@ def epoch_pairs(data: Path, cfg, store, spectra) -> tuple[np.ndarray, list[dict]
                 not np.array_equal(members.row[solo_owner], np.repeat(solo_rows, np.diff(solo_off)))):
             raise ValueError("a scheduled scan is attached to another positive owner")
         synth = int(e180[draws].sum())
-        if synth / len(draws) > .25:
-            raise ValueError(f"epoch {epoch} exceeds the 25% Enveda-180 draw ceiling")
+        if synth / len(draws) > synth_ceiling:
+            raise ValueError(f"epoch {epoch} exceeds the signed Enveda-180 draw ceiling of {synth_ceiling:.1%}")
+        expected_source = np.r_[np.repeat(members.e180[units.member], np.diff(units.spec_off)),
+                                members.e180[solo_owner]]
+        if fit.get("likelihood_parent") and not np.array_equal(e180[draws], expected_source):
+            raise ValueError("a V4 donor or solo scan contradicts its audited source class")
         sources = owner[draws]
         scans_per_bag = np.r_[np.diff(units.spec_off), np.diff(solo_off)]
         max_bag = 4 if ucfg.coverage else 2

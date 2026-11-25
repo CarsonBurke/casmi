@@ -548,13 +548,22 @@ def run_config(recorded: dict) -> otrain.OConfig:
                          "its snapshot's code") from e
 
 
+def kinetics_config(kin: Path) -> otrain.OConfig:
+    saved = torch.load(kin, map_location="cpu", mmap=True, weights_only=False)
+    neutral = saved.get("config", {}).get("neutral_domain", False)
+    if not isinstance(neutral, bool):
+        raise ValueError(f"{kin}: invalid kinetic precursor acquisition route")
+    return otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin),
+                                                         "neutral_domain": neutral})
+
+
 def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:
     """`network`'s config alone, with no network built (an omni checkpoint is memory-mapped, its weights unread)."""
     if (ckpt is None) == (kin is None):
         raise ValueError("an omni checkpoint or a rung 2 one")
     if ckpt is not None:
         return run_config(torch.load(ckpt, map_location="cpu", mmap=True, weights_only=False)["config"])
-    return otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
+    return kinetics_config(kin)
 
 
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
@@ -576,7 +585,7 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
         return cfg, net, {"ckpt": str(ckpt), "step": ck["step"], "ladder": cfg.ladder}
     from casmi.forward.score import load_model
 
-    cfg = otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
+    cfg = kinetics_config(kin)
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
     net = OmniModel(cfg.omni(model_cfg, otrain.kinetics_adducts(cfg, model_cfg)))
@@ -738,7 +747,7 @@ UNREAD = frozenset({
     "resume", "ladder", "checkpoint_every", "stop_after", "qce_weight", "gauge_weight", "gauge_share", "cond_dropout", "drop_domain",
     "init", "warm_lr_mult", "warm_lr_warmup", "fast_params", "fast_lr_mult", "schedule", "decay_share", "cull",
     "cull_after", "cull_se", "cull_gain", "cull_trend_se", "cull_reads", "kg_reads", "unit_epochs", "read_epochs",
-    "cull_epochs", "unit_donors", "donor_readout_weight"})
+    "cull_epochs", "unit_donors", "donor_readout_weight", "blocker_readout_weight"})
 
 
 def graph_key(cfg: otrain.OConfig, net: OmniModel) -> str:
