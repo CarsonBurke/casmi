@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 import torch
 
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
 from casmi.isoformer.loss import isoformer_loss, offdiag_gauge
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, PeakBag
 from casmi.omni.contracts import EdgeTable, Units
@@ -157,6 +159,45 @@ def _tiny_cfg(comparative: bool) -> IsoFormerConfig:
         ctx_k=4,
         dropout=0.0,
     )
+
+
+@torch.no_grad()
+def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
+    cfg = _tiny_cfg(comparative=True)
+    legacy = IsoFormer(cfg).eval()
+    _randomize_zero_inits(legacy)
+    model = IsoFormer(replace(cfg, library_analog=True)).eval()
+    status = model.load_state_dict(legacy.state_dict(), strict=False)
+    assert status.missing_keys and all(key.startswith("library.") for key in status.missing_keys)
+    assert not status.unexpected_keys
+    bb, bag = _toy_inputs(B_q=3, K=4, P=5)
+    bag.cand_valid[1] = False
+    base = legacy(bb, bag, return_grounding=True)
+    without = model(bb, bag, return_grounding=True)
+    for actual, expected in zip(without, base, strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    peak = torch.full((3, 5, 2, PEAK_FEATURES), .4)
+    valid = torch.ones((3, 5, 2), dtype=torch.bool)
+    donor = torch.zeros((3, 2, DONOR_FEATURES))
+    pair = torch.zeros((3, 4, 2, PAIR_FEATURES))
+    same_key = torch.zeros((3, 4, 2), dtype=torch.bool)
+    same_key[2, 0, 0] = True
+    evidence = LibraryEvidence(peak, valid, valid, donor, pair, same_key)
+    initial = model(bb, bag, library_features=evidence)
+    torch.testing.assert_close(initial.r_iso, base.r_iso, atol=0, rtol=0)
+
+    _randomize_zero_inits(model)
+    # No reference aligns for the first active query. Its candidates and the
+    # inactive middle query must be identical to the ablated read.
+    valid[0] = False
+    peak[0] = torch.nan
+    reference = model(bb, bag)
+    measured = model(bb, bag, library_features=evidence)
+    torch.testing.assert_close(measured.score[:2], reference.score[:2], atol=0, rtol=0)
+    torch.testing.assert_close(measured.ll_weighted, reference.ll_weighted, atol=0, rtol=0)
+    assert torch.isfinite(measured.r_iso).all()
+    assert not torch.equal(measured.r_iso[2], reference.r_iso[2])
 
 
 def _randomize_zero_inits(model: IsoFormer) -> None:

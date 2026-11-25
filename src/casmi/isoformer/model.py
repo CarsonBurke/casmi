@@ -49,6 +49,7 @@ from casmi.forward.model import NOISE_GATE_BOUND
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.library import LibraryAnalogFusion, LibraryEvidence
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables, rotate
@@ -90,6 +91,8 @@ class IsoFormerConfig:
     anchor_bb_log_rho: bool = False  # anchor Q_bag rho_all logits to omni-kin2 pretrained q.log_rho
     use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
+    library_analog: bool = False
+    library_dropout: float = 0.45
 
 
 class PeakBag(NamedTuple):
@@ -904,6 +907,7 @@ class IsoFormer(nn.Module):
             nn.init.zeros_(self.ann_proj[-1].bias)
         self.cell_q = nn.Linear(d, d)
         self.cell_ln = nn.LayerNorm(d)
+        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
 
         # 5. Axial Comparative Stack
         use_sb = cfg.comparative and cfg.cand_struct_bias
@@ -931,6 +935,8 @@ class IsoFormer(nn.Module):
             out_layers.extend(self.row_context.output_layers)
         if self.ann_proj is not None:
             out_layers.append(self.ann_proj[-1])
+        if self.library is not None:
+            out_layers.append(self.library.out)
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def compile_hot_blocks(self) -> None:
@@ -1162,9 +1168,14 @@ class IsoFormer(nn.Module):
         feats = torch.stack([reach.expand_as(lm_grid), rel, uniq_hit], dim=-1)
         return feats * ok[..., None].float()
 
-    def forward(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
+    def forward(
+        self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
+        library_features: LibraryEvidence | None = None,
+    ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
+        if library_features is not None and self.library is None:
+            raise ValueError("library evidence requires a library-enabled IsoFormer")
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
@@ -1184,7 +1195,10 @@ class IsoFormer(nn.Module):
                 else:
                     sub_fields.append(t.index_select(0, idx))
             sub_bag = PeakBag(*sub_fields)
-            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding)
+            sub_library = None if library_features is None else LibraryEvidence(
+                *(field.index_select(0, idx) for field in library_features)
+            )
+            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding, library_features=sub_library)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1201,9 +1215,12 @@ class IsoFormer(nn.Module):
                 gr[idx] = sub_out.peak_grounding.float()
             return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr)
 
-        return self._forward_active(bb, bag, return_grounding=return_grounding)
+        return self._forward_active(bb, bag, return_grounding=return_grounding, library_features=library_features)
 
-    def _forward_active(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
+    def _forward_active(
+        self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
+        library_features: LibraryEvidence | None = None,
+    ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
         dev = bag.mz.device
@@ -1228,6 +1245,9 @@ class IsoFormer(nn.Module):
             comp = self._hard_ctx_competition(has_grid, lm_grid, bag.ctx_mask, ok)
             cell = cell + self.comp_proj(comp.to(cell.dtype))
         h = F.gelu(self.cell_ln(cell)) * ok[..., None].to(cell.dtype)
+        if library_features is not None:
+            residual = self.library(h, library_features, bag.valid, bag.cand_valid)
+            h = h + residual.to(h.dtype) * ok[..., None]
 
         # 4. Axial Comparative Stack (Arm 1A: Peak-axis only; Arm 1B: Peak-axis + Hard-Ctx Candidate-axis)
         # Detach `scan_bias` inside the K-replicated Axial stack so `flex_attention` backward performs ZERO
