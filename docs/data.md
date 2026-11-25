@@ -467,6 +467,7 @@ stores (maintenance.md), which is why they are separate.
 | path | size | rows, key | contents | builder | consumers |
 |---|---|---|---|---|---|
 | `db/structures.parquet` | 2.5G | 91,048,415, one per standard ik14, sorted by mass **V** | ik14, smiles, formula, mono, source flags, cid, PubChem counts, coconut_id, np_likeness | `casmi.data.structure_db` | candidates, generate, e2s/isomers, denovo, data/*, kaggle/build_assets **I** |
+| `db/drawing_variants.parquet` | 35.4 MiB | 805,663 COCONUT/ChEBI drawings with source spellings distinct from their standard-key primary representatives, sorted by computed neutral mass **V** | source ik14, physical and primary SMILES, neutral formula/mass, exact source accessions, input SHA in footer | `casmi.data.structure_db --data data --variants-only` or standard full ingest | `casmi.data.catalogue_variants.DrawingVariants.window` resolves exact competition keys in precursor windows **V** |
 | `tmp/aligned_20261116/agents/collection-prior/taxa.parquet` (scratch-derived) | 21M | 479,944, one per ik14 (any structure with a LOTUS or COCONUT organism or a COCONUT collection) | ik14; `species`, `genus`, `family`, `coll` (sorted unique string lists). LOTUS taxonomy (species falls back to `organism_name`) plus COCONUT `organisms`, whose genus is the first capitalised word and whose family is LOTUS's most frequent family for that genus; COCONUT `collections`. Coverage: genus 188,967 (12,450 genera), family 181,103, species 73,382 distinct strings (~20% are subspecies or author variants), collections 479,690 | `agents/collection-prior/taxa.py` (from `raw/lotus/260413_frozen_metadata.csv.gz`, `raw/coconut/coconut_csv-10-2026.csv`) | collection-prior's analysis (ABLATIONS 2026-11-18); nothing in `src/`. The store's `coconut_organisms`, `lotus_organisms`, `coconut_collections` are only counts |
 | `db/pc_sids.parquet`, `curated_flags.parquet` | 845M, 3M | 91.03M **V** | ik14 → pc_sids; curated flags | structure_db, `casmi.data.curated` | kaggle kernel (flags) **I** |
 | `corpus/structures.parquet` | 12M | 274,194 by mol_id **V** | mol_id, **key** (metric key), smiles, formula, mass, charge, n_heavy, train_ik14s, libs | `python -m casmi.data.corpus` | about 60 modules **I** |
@@ -1515,6 +1516,26 @@ supplies the signed standard DB projection reused by the final read.
 copy-screen receipts, 67 targeted W1 records, and the links and groups
 binding them to held and serving acquisitions.
 [Open-source coverage record](experiments/2026-11-24_iso-rag_open-source-c3.md)
+
+`data/tmp/iso_rag_20261125/h1-adduct-physics/` (4.0 MiB) binds the
+154 frozen H1 owner ranks and 995,899 native edge counts in `slate/`,
+exact peak selection and annotations for 1,997 acquisitions in `peaks/`,
+and paired truth and same-formula rival edge masks in `edges/` and
+`edges-tight/`. Builders are
+`scripts/iso_rag/h1_{slate,peak,edge}_physics.py`. The two
+`mechanisms*.json` reports join the masks on physical peak ordinals via
+`scripts/iso_rag/h1_physics_report.py`. These are evaluation artifacts.
+[H1 physics record](experiments/2026-11-25_iso-rag_h1-adduct-physics.md)
+
+`data/tmp/iso_rag_20261125/catalogue-variant-*/` holds the initial
+exact witness (20 KiB), deferred witness (28 KiB), complete cold index
+(35.4 MiB) and complete-index exact window verification (16 KiB).
+`catalogue-variant-cost.json` (4 KiB) records the source collision
+census. `catalogue-variant-canonical.json` binds logical row parity
+to the production sidecar. The builder reuses the shared
+`corpus_structure_info_v1` store (44 MiB after appending 845,042
+worktree descriptor rows, recorded in `catalogue-descriptor-reuse.json`).
+[Catalogue preservation record](experiments/2026-11-25_iso-rag_catalogue-variant-preservation.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
