@@ -25,7 +25,7 @@ opts=(--strict-pack "$pack" --edges-path "$pack/edges.npz" --plan-cache "$out/on
       --comparative 1 --d-model 256 --n-heads 8 --cross-heads 8 --p-max 160 --grad-accum 2
       --graph-adapter-layers 2 --graph-adapter-ffn-mult 4 --init-graph-adapter-from-backbone
       --graph-adapter-lr-scale .25 --l2-sp-weight .01 --frag-atom-bind --row-context
-      --anchor-bb-log-rho --use-subformula-ann --cand-struct-bias --hard-aux-weight .5
+      --anchor-bb-log-rho --use-subformula-ann --cand-struct-bias
       --compile --assert-no-edge-overflow)
 
 if [[ "$stage" == plan ]]; then

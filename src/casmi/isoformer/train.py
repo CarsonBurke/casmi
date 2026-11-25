@@ -702,6 +702,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         report = {
             "backbone_mode": cfg.unfreeze_backbone_mode,
             "backbone_sha256": parts.sha256,
+            "plan_bytes": receipt.file_digest(Path(cfg.plan_cache)) if cfg.plan_cache else None,
             "updates": steps,
             "measured_updates": steps - warm,
             "batch_order_sha256": receipt.frame_digest(pl.DataFrame({"batches": orders[0][:wanted]})),
@@ -752,7 +753,8 @@ def run_train(cfg: TrainConfig) -> None:
     model, backbone = parts.model, parts.backbone
     mcfg = asdict(model.cfg)
     ema = EMA(parts.params, decay=ema_decay(cfg, steps_per_epoch))
-    binding = {"config": _resume_config(cfg), "plan": _plan_binding(cfg)}
+    binding = {"config": _resume_config(cfg), "plan": _plan_binding(cfg),
+               "plan_bytes": receipt.file_digest(Path(cfg.plan_cache)) if cfg.plan_cache else None}
     workers = min(cfg.workers, max(1, grant() - 1))
     val_ds = UnitBatchDataset(
         splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val,
