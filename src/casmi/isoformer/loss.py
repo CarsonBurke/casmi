@@ -36,6 +36,7 @@ class IsoLossOut(NamedTuple):
     units: torch.Tensor
     top1: torch.Tensor
     raw_top1: torch.Tensor
+    hard_ce: torch.Tensor | None = None
 
 
 def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
@@ -82,6 +83,8 @@ def isoformer_loss(
     *,
     qce_weight: float = 1.0,
     gauge_weight: float = 0.05,
+    hard_cols: torch.Tensor | None = None,
+    hard_aux_weight: float = 0.0,
 ) -> IsoLossOut:
     """Compute per-term normalised IsoFormer loss over unit grids `(U, K, C)`.
 
@@ -92,6 +95,10 @@ def isoformer_loss(
         u: `Units` metadata for the batch.
         qce_weight: weight on double-difference query-direction CE.
         gauge_weight: weight on `offdiag_gauge`.
+        hard_cols: optional `(U, C)` unit-shared bool mask (`{unit's truths} U top-k hardest rivals by omni-kin2 ll`).
+            Because `hard_cols` is identical across all `k` members of unit `u`, donor-centring cancels any candidate
+            bias `f(c)` algebraically exactly while focusing gradient on close-isomer tie-breaking.
+        hard_aux_weight: weight on the hard-sublist donor-centred CE (0.0 disables).
     """
     sc = Scores(ll_weighted.float(), w_eff.float(), r_iso.float())
     m = objective.matching(sc, u)
@@ -102,7 +109,18 @@ def isoformer_loss(
     gauge = og["gauge"] / denom
     gauge_spread = og["gauge_spread"] / denom
     raw_ce = m["raw_ce"] / denom
+    hard_ce = None
     total = ce + qce_weight * qce + gauge_weight * gauge
+    if hard_cols is not None and hard_aux_weight > 0.0:
+        # Ensure every real member's truth column is always included in the unit-shared hard column set
+        U, K, C = u.live.shape
+        pos = torch.arange(C, device=u.live.device)[None, None, :]
+        any_truth = (u.member[:, :, None] & (pos == u.truth[:, :, None])).any(dim=1)  # (U, C)
+        cols_h = (hard_cols.bool() | any_truth) & u.live.any(dim=1)
+        u_hard = u._replace(live=u.live & cols_h[:, None, :])
+        mh = objective.matching(sc, u_hard)
+        hard_ce = mh["ce"] / denom
+        total = total + hard_aux_weight * hard_ce
     return IsoLossOut(
         total=total,
         ce=ce,
@@ -113,4 +131,5 @@ def isoformer_loss(
         units=m["units"],
         top1=m["top1"],
         raw_top1=m["raw_top1"],
+        hard_ce=hard_ce,
     )

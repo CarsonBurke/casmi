@@ -46,8 +46,10 @@ from torch.utils.checkpoint import checkpoint
 
 from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
 from casmi.forward.model import NOISE_GATE_BOUND
+from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
+from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables, rotate
 from casmi.omni.readout import DMZ_MAX, EDGE_SCALARS, ISO_ORDERS, LOG_SHARE_MIN, PEAK_SCALARS, responsibilities
@@ -58,6 +60,7 @@ N_FOURIER = 16
 PEAK_RAW_IN = 4 * N_FOURIER + 6  # Fourier(mz), Fourier(loss), log_w, w, rank_frac, log_rank, mz/pmz, log1p(raw_peaks)
 SCAN_PAIR_IN = 8  # same_scan, same_adduct, same_pol, dce, |dce|, both_ce, stepped_i, stepped_j
 COMP_SCALARS = 3  # reach_ctx, (L_p - max_ctx L_p)/10, explained * (1 - reach_ctx)
+ANN_FEAT_DIM = 4 * N_ELEMENTS + 8  # log1p(f), f>0, log1p(F-f), (F-f)>0, matched, log1p(m), kind[3], err, prec_m, prec_err
 
 
 @dataclass
@@ -72,6 +75,7 @@ class IsoFormerConfig:
     n_adducts: int = 64
     graph_adapter_layers: int = 1
     graph_adapter_heads: int = 8
+    graph_adapter_ffn_mult: int = 2  # set 4 in Stage 2 to match omni-kin2 MoleculeEncoder for pretrained init
     cross_heads: int = 6  # Peak->Atom heads (must divide d_model)
     comparative: bool = False  # False = Arm 1A (independent); True = Arm 1B (axial comparative)
     ctx_k: int = 32  # unit-shared hard-context size for comparative K/V masking
@@ -80,6 +84,12 @@ class IsoFormerConfig:
     scan_sat: float = 8.0  # saturating effective-scan scale: S / (1 + S / scan_sat)
     dropout: float = 0.1
     grad_checkpoint: bool = False
+    # Stage 2 upgrades (all default False for 100% Stage 1 checkpoint parity)
+    frag_atom_bind: bool = False  # bind adapted atom states to formula rows via fused fragment_pool (in/out)
+    row_context: bool = False  # per-molecule ISAB cross-fragment competition self-attention over formula rows
+    anchor_bb_log_rho: bool = False  # anchor Q_bag rho_all logits to omni-kin2 pretrained q.log_rho
+    use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
+    cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
 
 
 class PeakBag(NamedTuple):
@@ -122,6 +132,11 @@ class PeakBag(NamedTuple):
     # Unit-shared hard-context mask for Arm 1B comparative K/V attention: (B_q, K_cand) bool
     ctx_mask: torch.Tensor
     n_scans_total: torch.Tensor  # (B_q,) float32
+    # Stage 2 optional fields (default None for Stage 1 compatibility)
+    all_scan_bb_log_rho: torch.Tensor | None = None  # (B_q, S_all) float32 from omni-kin2 Q
+    ann_table: torch.Tensor | None = None  # (N_ann, N_ANN + 2) int16 shared lookup table (NOT B_q-indexed!)
+    cand_ann_idx: torch.Tensor | None = None  # (B_q, K_cand, P) int64 index into ann_table (0 = empty/pad)
+    hard_cols: torch.Tensor | None = None  # (B_q, K_cand) bool unit-shared top-8 hardest rivals for aux loss
 
 
 class IsoFormerOut(NamedTuple):
@@ -197,17 +212,50 @@ class GraphAdapter(nn.Module):
             for _ in range(layers)
         )
         self.ln = nn.LayerNorm(d_mol)
+        self._init_anchors: dict[str, torch.Tensor] = {}
+
+    def load_from_omni(self, backbone) -> None:
+        """Initialise adapter weights from the top layers of `omni-kin2`'s `MoleculeEncoder` and snapshot L2-SP anchors."""
+        mol = backbone.structure.encoder.mol
+        n_l = len(self.layers)
+        if n_l > len(mol.layers):
+            raise ValueError(f"GraphAdapter has {n_l} layers but backbone MoleculeEncoder has {len(mol.layers)}")
+        with torch.no_grad():
+            self.spd_bias.weight.copy_(mol.spd_bias.weight)
+            self.bond_bias.weight.copy_(mol.bond_bias.weight)
+            self.virtual_bias.copy_(mol.virtual_bias)
+            for dst, src in zip(self.layers, mol.layers[-n_l:], strict=True):
+                dst.load_state_dict(src.state_dict())
+            self.ln.load_state_dict(mol.ln.state_dict())
+        # Snapshot initial weights as non-persistent buffers for L2-SP regularisation against overfitting
+        self._init_anchors = {}
+        for name, p in self.named_parameters():
+            buf_name = f"_l2sp_{name.replace('.', '_')}"
+            self.register_buffer(buf_name, p.detach().clone(), persistent=False)
+            self._init_anchors[name] = buf_name
+
+    def l2_sp_loss(self) -> torch.Tensor:
+        """Mean squared deviation from pretrained anchor weights (0 if not anchored)."""
+        if not self._init_anchors:
+            return self.virtual_bias.new_zeros(())
+        tot = self.virtual_bias.new_zeros((), dtype=torch.float32)
+        n_el = 0
+        for name, p in self.named_parameters():
+            buf_name = self._init_anchors.get(name)
+            if buf_name is not None:
+                p0 = getattr(self, buf_name)
+                tot = tot + (p.float() - p0.float()).pow(2).sum()
+                n_el += p.numel()
+        return tot / max(n_el, 1)
 
     def _attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
-        table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
-        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)[:, None, None]
+        spd_table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero], dim=0).to(dtype)
+        bond_table = torch.cat([self.bond_bias.weight, zero], dim=0).to(dtype)
         masked = spd == SPD_MASKED
-        spd = torch.where(masked, SPD_SELF, spd)
-        onehot = ((spd[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).to(dtype)
-        bias = torch.bmm(table.T.to(dtype).expand(rows, -1, -1), onehot.flatten(2)).view(rows, self.heads, L, L)
+        spd_idx = torch.where(masked, SPD_SELF, spd).long()
+        bias = (spd_table[spd_idx] + bond_table[bond.long()]).permute(0, 3, 1, 2).contiguous()
         return bias.masked_fill(masked[:, None], -torch.inf)
 
     def forward(self, tok_h: torch.Tensor, pair_code: torch.Tensor) -> torch.Tensor:
@@ -217,6 +265,213 @@ class GraphAdapter(nn.Module):
         for layer in self.layers:
             x = layer(x, bias)
         return self.ln(x).view(rows * L, -1)
+
+
+class FragAtomRowBinder(nn.Module):
+    """Explicit Fragment-Subgraph-to-Atom Binding: pools adapted per-atom states inside & outside every fragment
+    via the fused `fragment_pool` kernel, aggregates to formula rows, and fuses into `row_state` (zero-init residual)."""
+
+    def __init__(self, d_mol: int, d_row: int, pool_heads: int = 4):
+        super().__init__()
+        self.d_mol = d_mol
+        self.pool_heads = pool_heads
+        self.atom_q = nn.Linear(d_mol, pool_heads)
+        self.atom_v = nn.Linear(d_mol, d_mol)
+        self.ln_in = nn.LayerNorm(d_mol)
+        self.ln_out = nn.LayerNorm(d_mol)
+        self.fuse = nn.Sequential(
+            nn.Linear(2 * d_mol + N_ELEMENTS + 1, d_row),
+            nn.GELU(),
+            nn.Linear(d_row, d_row),
+        )
+        nn.init.zeros_(self.fuse[-1].weight)
+        nn.init.zeros_(self.fuse[-1].bias)
+        self.output_layers: tuple[nn.Linear, ...] = (self.fuse[-1],)
+
+    def forward(self, tok_h: torch.Tensor, bb: BackboneOut) -> torch.Tensor:
+        """Return `(F_rows, d_row)` residual delta to add to `bb.row_state`."""
+        dev = tok_h.device
+        rows, L, _ = bb.pair_code.shape
+        T, d = tok_h.shape
+        F_rows = bb.row_state.shape[0]
+        assert bb.frag_lo is not None and bb.slot_formula is not None and bb.tok_kind is not None
+
+        atom_mask = bb.tok_kind == 2
+        h_atom = tok_h * atom_mask[:, None].to(tok_h.dtype)
+        act = tok_h.dtype
+        sf = bb.slot_formula
+
+        if tok_h.is_cuda:
+            with torch.autocast(dev.type, enabled=False):
+                hf = h_atom.float()
+                base = 10.0 * torch.tanh(self.atom_q(hf) / 10.0)
+                w = torch.exp(base) * atom_mask[:, None].float()
+                val = self.atom_v(hf).view(T, self.pool_heads, d // self.pool_heads)
+                wv = (w[..., None] * val).view(T, d)
+                pooled = fragment_pool(
+                    hf.view(rows, L, d),
+                    w.view(rows, L, self.pool_heads),
+                    wv.view(rows, L, d),
+                    bb.frag_lo,
+                    bb.frag_hi,
+                    bb.frag_base,
+                    bb.chunk_row,
+                    bb.frag_mol,
+                    bb.tok_mol,
+                    bb.mol_atoms,
+                    output_dtype=torch.float32,
+                )  # (SL, 3*d): [mean_in, attn_in, mean_out]
+            mean_in = pooled[:, :d]
+            mean_out = pooled[:, 2 * d :]
+        else:
+            # Exact bit-mask CPU fallback for unit tests (small fixture sizes)
+            hf = h_atom.float()
+            SL = bb.frag_lo.shape[0]
+            C_chk = bb.chunk_row.shape[0]
+            cl = SL // max(C_chk, 1)
+            row_h = hf.view(rows, L, d)
+            mol_sum = hf.new_zeros(bb.glob.shape[0], d).index_add_(0, bb.tok_mol.clamp(0, bb.glob.shape[0] - 1), hf)
+            pos = torch.arange(L, device=dev)
+            lo = bb.frag_lo.view(C_chk, cl, 1)
+            hi = bb.frag_hi.view(C_chk, cl, 1)
+            fb = bb.frag_base.view(C_chk, cl, 1)
+            rel = pos[None, None, :] - fb
+            in_lo = (rel >= 0) & (rel < 64) & (((lo >> rel.clamp(0, 63)) & 1) == 1)
+            in_hi = (rel >= 64) & (rel < 128) & (((hi >> (rel - 64).clamp(0, 63)) & 1) == 1)
+            member = (in_lo | in_hi) & atom_mask.view(rows, L)[bb.chunk_row][:, None, :]
+            dense = member.float()
+            sum_in = torch.bmm(dense, row_h[bb.chunk_row]).view(SL, d)
+            n_in = dense.sum(-1).view(SL, 1)
+            fm = bb.frag_mol.clamp(0, bb.glob.shape[0] - 1)
+            n_out = (bb.mol_atoms[fm, None].float() - n_in).clamp(min=1.0)
+            mean_in = sum_in / n_in.clamp(min=1.0)
+            mean_out = (mol_sum[fm] - sum_in) / n_out
+
+        # Pool slot-level (mean_in, mean_out) -> formula-row level via deterministic fp32 segment_pool
+        with torch.autocast(dev.type, enabled=False):
+            live_s = (sf >= 0) & (sf < F_rows)
+            sf_safe = torch.where(live_s, sf, F_rows)
+            pack = torch.cat([mean_in, mean_out, live_s[:, None].float()], dim=-1) * live_s[:, None].float()
+            sums = segment_pool(pack, sf_safe, F_rows)  # (F_rows, 2*d + 1)
+            cnt = sums[:, -1:].clamp(min=1.0)
+            r_in = sums[:, :d] / cnt
+            r_out = sums[:, d : 2 * d] / cnt
+            fv = bb.formula_vec if bb.formula_vec is not None else torch.zeros((F_rows, N_ELEMENTS), device=dev)
+            feat = torch.cat(
+                [self.ln_in(r_in), self.ln_out(r_out), torch.log1p(fv.float().clamp(min=0.0)), torch.log1p(sums[:, -1:])],
+                dim=-1,
+            )
+        return self.fuse(feat.to(act))
+
+
+class RowContextBlock(nn.Module):
+    """O(F_rows) Induced-Set Attention Block (ISAB) across each molecule's formula rows so competing cleavage
+    pathways interact before Stream A edge reduction (zero ragged padding, zero Dynamo recompiles)."""
+
+    def __init__(self, d_row: int, heads: int = 4, n_slots: int = 16, dropout: float = 0.1):
+        super().__init__()
+        self.d_row = d_row
+        self.heads = heads
+        self.hd = d_row // heads
+        self.n_slots = n_slots
+        self.ln_in = nn.LayerNorm(d_row)
+        self.to_slot_score = nn.Linear(d_row, n_slots)
+        self.to_slot_val = nn.Linear(d_row, d_row)
+        # Slot-to-slot self-attention per molecule (M, K_c, d_row)
+        self.slot_ln = nn.LayerNorm(d_row)
+        self.slot_qkv = nn.Linear(d_row, 3 * d_row)
+        self.slot_out = nn.Linear(d_row, d_row)
+        # Formula row -> molecule slots cross-attention
+        self.row_q = nn.Linear(d_row, d_row)
+        self.slot_kv = nn.Linear(d_row, 2 * d_row)
+        self.out_proj = nn.Linear(d_row, d_row)
+        self.ln_f = nn.LayerNorm(d_row)
+        self.ffn = nn.Sequential(nn.Linear(d_row, 2 * d_row), ReLU2(), nn.Dropout(dropout), nn.Linear(2 * d_row, d_row))
+        self.drop = nn.Dropout(dropout)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+        nn.init.zeros_(self.ffn[-1].weight)
+        nn.init.zeros_(self.ffn[-1].bias)
+        self.output_layers: tuple[nn.Linear, ...] = (self.out_proj, self.ffn[-1])
+
+    def forward(self, row_h: torch.Tensor, formula_mol: torch.Tensor, n_mols: int) -> torch.Tensor:
+        """`row_h`: `(F, d_row)`, `formula_mol`: `(F,)` int64 in `[0, n_mols)` (or `>= n_mols` for padding)."""
+        dev = row_h.device
+        F_rows, d = row_h.shape
+        K_c, H, hd = self.n_slots, self.heads, self.hd
+        valid = (formula_mol >= 0) & (formula_mol < n_mols)
+        fm_safe = torch.where(valid, formula_mol, n_mols)
+
+        h_norm = self.ln_in(row_h)
+        # 1. Pool formula rows into K_c molecule-level competition slots via deterministic fp32 segment_pool
+        with torch.autocast(dev.type, enabled=False):
+            hf = h_norm.float()
+            s = 8.0 * torch.tanh(self.to_slot_score(hf) / 8.0)  # (F, K_c)
+            w = torch.exp(s) * valid[:, None].float()  # (F, K_c)
+            v = self.to_slot_val(hf)  # (F, d)
+            # Weighted values (F, K_c * d) + weights (F, K_c)
+            wv = (w[:, :, None] * v[:, None, :]).reshape(F_rows, K_c * d)
+            sums = segment_pool(torch.cat([wv, w], dim=-1), fm_safe, n_mols)  # (M, K_c*d + K_c)
+            s_val = sums[:, : K_c * d].view(n_mols, K_c, d)
+            s_den = sums[:, K_c * d :].clamp(min=1e-12).view(n_mols, K_c, 1)
+            slots = (s_val / s_den).to(row_h.dtype)  # (M, K_c, d)
+
+        # 2. Self-attention among the K_c competition slots per molecule
+        sn = self.slot_ln(slots)
+        sq, sk, sv = self.slot_qkv(sn).view(n_mols, K_c, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
+        sq, sk = F.rms_norm(sq, (hd,)), F.rms_norm(sk, (hd,))
+        sa = F.scaled_dot_product_attention(sq, sk, sv).transpose(1, 2).reshape(n_mols, K_c, d)
+        slots = slots + self.slot_out(sa)
+
+        # 3. Formula row cross-attends back to its molecule's K_c competition slots: exact O(F * K_c)
+        rk, rv = self.slot_kv(slots).view(n_mols, K_c, 2, H, hd).permute(2, 0, 1, 3, 4).unbind(0)
+        fm_idx = torch.where(valid, formula_mol, 0)
+        rq = F.rms_norm(self.row_q(h_norm).view(F_rows, H, hd), (hd,))
+        mk = F.rms_norm(rk.index_select(0, fm_idx), (hd,))  # (F, K_c, H, hd)
+        mv = rv.index_select(0, fm_idx)  # (F, K_c, H, hd)
+        logits = torch.einsum("fhd,fkhd->fhk", rq.float(), mk.float()) * (1.0 / math.sqrt(hd))
+        attn = torch.softmax(logits, dim=-1).to(mv.dtype)
+        ctx = torch.einsum("fhk,fkhd->fhd", attn, mv).reshape(F_rows, d)
+
+        out = row_h + self.drop(self.out_proj(ctx)) * valid[:, None].to(row_h.dtype)
+        out = out + self.drop(self.ffn(self.ln_f(out))) * valid[:, None].to(row_h.dtype)
+        return out
+
+
+def _ann_table_to_features(ann_table: torch.Tensor) -> torch.Tensor:
+    """Convert compact `(N_ann, N_ANN + 2)` int16 annotation table into normalised float32 features `(N_ann, ANN_FEAT_DIM)`.
+
+    Layout of `ann_table`:
+      `0..E-1`: subformula `f`, `E..2E-1`: neutral loss `F - f`,
+      `A_MATCHED`: peak matched (0/1), `A_MATCHES`: ambiguity count, `A_KIND`: 0 proton / 1 carrier / 2 precursor,
+      `A_ERR`: peak mass error in 0.1 ppm,
+      `N_ANN`: precursor matched (0/1), `N_ANN + 1`: precursor mass error in 0.1 ppm.
+    """
+    t = ann_table.float()
+    f = t[:, :N_ELEMENTS].clamp(min=0.0)
+    loss = t[:, N_ELEMENTS : 2 * N_ELEMENTS].clamp(min=0.0)
+    matched = (t[:, A_MATCHED : A_MATCHED + 1] > 0).float()
+    log_m = torch.log1p(t[:, A_MATCHES : A_MATCHES + 1].clamp(min=0.0)) / 4.0
+    kind_idx = ann_table[:, A_KIND].long().clamp(0, 2)
+    kind_oh = F.one_hot(kind_idx, 3).float() * matched
+    err = (t[:, A_ERR : A_ERR + 1] / 200.0).clamp(-3.0, 3.0) * matched
+    prec_m = (t[:, N_ANN : N_ANN + 1] > 0).float()
+    prec_err = (t[:, N_ANN + 1 : N_ANN + 2] / 200.0).clamp(-3.0, 3.0) * prec_m
+    return torch.cat(
+        [
+            torch.log1p(f) * matched,
+            (f > 0).float() * matched,
+            torch.log1p(loss) * matched,
+            (loss > 0).float() * matched,
+            matched,
+            log_m,
+            kind_oh,
+            err,
+            prec_m,
+            prec_err,
+        ],
+        dim=-1,
+    )
 
 
 class MassRoPE(nn.Module):
@@ -392,9 +647,11 @@ class CandComparativeBlock(nn.Module):
 
     Keys and values are masked to `ctx_mask` (the unit-shared hard rival context, `K_ctx <= 32`) PLUS self,
     so easy uniform tail decoys NEVER pollute the comparative attention reference distribution!
+    Optionally adds a zero-initialised pairwise structural-similarity bias `(B_q, H, K, K)` so positional isomers
+    (`tan >= 0.8`) can focus comparative attention directly on their closest structural twins.
     """
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, struct_bias: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
@@ -402,55 +659,63 @@ class CandComparativeBlock(nn.Module):
         self.qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
         self.drop = nn.Dropout(dropout)
+        self.struct_mlp = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, heads)) if struct_bias else None
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
+        if self.struct_mlp is not None:
+            nn.init.zeros_(self.struct_mlp[-1].weight)
+            nn.init.zeros_(self.struct_mlp[-1].bias)
 
     def forward(
         self,
         x: torch.Tensor,  # (B_q, K, ..., d) where ... is P or empty
         cand_valid: torch.Tensor,  # (B_q, K) bool
         ctx_mask: torch.Tensor,  # (B_q, K) bool
+        struct_feat: torch.Tensor | None = None,  # optional (B_q, K, K, 4) pairwise structure similarity features
     ) -> torch.Tensor:
         has_p = x.dim() == 4
+        H, hd = self.heads, self.hd
         if has_p:
             B_q, K, P, d = x.shape
-            h = self.ln(x).permute(0, 2, 1, 3).reshape(B_q * P, K, d)  # (B_q*P, K, d)
+            h = self.ln(x).permute(0, 2, 1, 3)  # (B_q, P, K, d)
+            q, k, v = self.qkv(h).view(B_q, P, K, 3, H, hd).permute(3, 0, 1, 4, 2, 5).unbind(0)  # (B_q, P, H, K, hd)
         else:
             B_q, K, d = x.shape
-            P = 1
             h = self.ln(x)
-
-        H, hd = self.heads, self.hd
-        q, k, v = self.qkv(h).view(B_q * P, K, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
+            q, k, v = self.qkv(h).view(B_q, K, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)  # (B_q, H, K, hd)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
 
         # Every candidate attends to the unit-shared hard context `ctx_mask` (and to itself so non-context
         # candidates have a well-defined anchor and never hit all-masked rows).
         eye = torch.eye(K, device=x.device, dtype=torch.bool)[None, :, :]
         kv_ok = (ctx_mask & cand_valid)[:, None, :] | eye  # (B_q, K, K)
-        if has_p:
-            attn_mask = kv_ok[:, None, None, :, :].expand(B_q, P, 1, K, K).reshape(B_q * P, 1, K, K)
+
+        if self.struct_mlp is not None and struct_feat is not None:
+            sb = self.struct_mlp(struct_feat.to(q.dtype)).permute(0, 3, 1, 2)  # (B_q, H, K, K)
+            bias = sb.masked_fill(~kv_ok[:, None, :, :], -1e9)
+            attn_mask = bias[:, None, :, :, :] if has_p else bias  # zero-copy broadcast across P!
         else:
-            attn_mask = kv_ok[:, None, :, :]
+            attn_mask = kv_ok[:, None, None, :, :] if has_p else kv_ok[:, None, :, :]
+
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
-        out = self.drop(self.out(a.transpose(1, 2).reshape(B_q * P, K, d)))
         if has_p:
-            out = out.view(B_q, P, K, d).permute(0, 2, 1, 3)
+            out = self.drop(self.out(a.transpose(2, 3).reshape(B_q, P, K, d))).permute(0, 2, 1, 3)
             return x + out * cand_valid[:, :, None, None].to(x.dtype)
+        out = self.drop(self.out(a.transpose(1, 2).reshape(B_q, K, d)))
         return x + out * cand_valid[:, :, None].to(x.dtype)
 
 
 class AxialLayer(nn.Module):
     """One IsoFormer axial layer: Peak-axis self-attention -> [optional Candidate-axis comparative attn] -> FFN."""
 
-    def __init__(self, d: int, heads: int, ffn_mult: int, comparative: bool, dropout: float):
+    def __init__(self, d: int, heads: int, ffn_mult: int, comparative: bool, dropout: float, struct_bias: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
         self.ln_p = nn.LayerNorm(d)
         self.qkv_p = nn.Linear(d, 3 * d)
         self.out_p = nn.Linear(d, d)
-        self.cand = CandComparativeBlock(d, heads, dropout) if comparative else None
+        self.cand = CandComparativeBlock(d, heads, dropout, struct_bias=struct_bias) if comparative else None
         self.ln_f = nn.LayerNorm(d)
         self.ffn = nn.Sequential(nn.Linear(d, ffn_mult * d), ReLU2(), nn.Dropout(dropout), nn.Linear(ffn_mult * d, d))
         self.drop = nn.Dropout(dropout)
@@ -463,27 +728,26 @@ class AxialLayer(nn.Module):
         self,
         h: torch.Tensor,  # (B_q, K, P, d)
         rope: MassRoPE,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
+        cos_r: torch.Tensor,  # (B_q * K, H, P, hd) pre-repeated once before the axial stack!
+        sin_r: torch.Tensor,  # (B_q * K, H, P, hd)
         peak_valid: torch.Tensor,  # (B_q, P)
         scan_idx: torch.Tensor,  # (B_q, P)
         scan_bias: torch.Tensor,  # (B_q, H, S, S)
         cand_valid: torch.Tensor,  # (B_q, K)
         ctx_mask: torch.Tensor,  # (B_q, K)
+        struct_feat: torch.Tensor | None = None,  # optional (B_q, K, K, 4)
     ) -> torch.Tensor:
         B_q, K, P, d = h.shape
         H, hd = self.heads, self.hd
         x = h.reshape(B_q * K, P, d)
         q, k, v = self.qkv_p(self.ln_p(x)).view(B_q * K, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        cos_r = cos.repeat_interleave(K, dim=0)
-        sin_r = sin.repeat_interleave(K, dim=0)
         q = rope.apply(q, cos_r, sin_r)
         k = rope.apply(k, cos_r, sin_r)
         a = _peak_attention_with_scan_bias(q, k, v, peak_valid, scan_idx, scan_bias, repeat_k=K)
         h = h + self.drop(self.out_p(a.transpose(1, 2).reshape(B_q, K, P, d)))
         if self.cand is not None:
-            h = self.cand(h, cand_valid, ctx_mask)
+            h = self.cand(h, cand_valid, ctx_mask, struct_feat=struct_feat)
         h = h + self.drop(self.ffn(self.ln_f(h)))
         return h * (cand_valid[:, :, None, None] & peak_valid[:, None, :, None]).to(h.dtype)
 
@@ -575,10 +839,19 @@ class IsoFormer(nn.Module):
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
-            GraphAdapter(cfg.d_mol, cfg.graph_adapter_heads, cfg.graph_adapter_layers, ffn_mult=2, dropout=cfg.dropout)
+            GraphAdapter(
+                cfg.d_mol,
+                cfg.graph_adapter_heads,
+                cfg.graph_adapter_layers,
+                ffn_mult=cfg.graph_adapter_ffn_mult,
+                dropout=cfg.dropout,
+            )
             if cfg.graph_adapter_layers > 0
             else None
         )
+        # Stage 2 O(M)/O(F) fragment-atom binding and per-molecule cross-fragment competition
+        self.frag_row_binder = FragAtomRowBinder(cfg.d_mol, cfg.d_row, pool_heads=4) if cfg.frag_atom_bind else None
+        self.row_context = RowContextBlock(cfg.d_row, heads=4, n_slots=16, dropout=cfg.dropout) if cfg.row_context else None
 
         # 2. Candidate-independent Multi-Scan Peak Trunk Q_bag (physics-only: NO library, NO domain!)
         self.mz_fourier = Fourier(N_FOURIER, lo=1e-3, hi=2000.0)
@@ -618,14 +891,24 @@ class IsoFormer(nn.Module):
         self.peak_psi = nn.Linear(PEAK_SCALARS, d, bias=False)
         self.comp_proj = nn.Linear(COMP_SCALARS, d, bias=False) if cfg.comparative else None
 
-        # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse
+        # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse + optional Stage 2 subformula annotations
         self.peak_atom = PeakAtomCross(d, cfg.d_mol, cfg.cross_heads)
+        self.ann_proj = (
+            nn.Sequential(nn.Linear(ANN_FEAT_DIM, d), nn.GELU(), nn.Linear(d, d))
+            if cfg.use_subformula_ann
+            else None
+        )
+        if self.ann_proj is not None:
+            nn.init.zeros_(self.ann_proj[-1].weight)
+            nn.init.zeros_(self.ann_proj[-1].bias)
         self.cell_q = nn.Linear(d, d)
         self.cell_ln = nn.LayerNorm(d)
 
         # 5. Axial Comparative Stack
+        use_sb = cfg.comparative and cfg.cand_struct_bias
+        self.cand_struct_proj = nn.Linear(cfg.d_mol, 64, bias=False) if use_sb else None
         self.ax_layers = nn.ModuleList(
-            AxialLayer(d, H, cfg.ffn_mult, cfg.comparative, cfg.dropout) for _ in range(cfg.ax_layers)
+            AxialLayer(d, H, cfg.ffn_mult, cfg.comparative, cfg.dropout, struct_bias=use_sb) for _ in range(cfg.ax_layers)
         )
         self.ax_ln = nn.LayerNorm(d)
 
@@ -635,16 +918,53 @@ class IsoFormer(nn.Module):
         self.pool_val = nn.Linear(d, d)
         self.scan_score = nn.Linear(d, d // 2)
         self.post_pool_proj = nn.Linear(d + 3 * (d // 2), d)
-        self.post_cand = CandComparativeBlock(d, H, cfg.dropout) if cfg.comparative else None
+        self.post_cand = CandComparativeBlock(d, H, cfg.dropout, struct_bias=use_sb) if cfg.comparative else None
         self.readout_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         nn.init.zeros_(self.readout_head[-1].weight)
         nn.init.zeros_(self.readout_head[-1].bias)
 
-        self.output_layers: tuple[nn.Linear, ...] = (
-            self.rho_head,
-            self.w_ll_head[-1],
-            self.readout_head[-1],
-        )
+        out_layers: list[nn.Linear] = [self.rho_head, self.w_ll_head[-1], self.readout_head[-1]]
+        if self.frag_row_binder is not None:
+            out_layers.extend(self.frag_row_binder.output_layers)
+        if self.row_context is not None:
+            out_layers.extend(self.row_context.output_layers)
+        if self.ann_proj is not None:
+            out_layers.append(self.ann_proj[-1])
+        self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
+
+    def compile_hot_blocks(self) -> None:
+        """Compile hot eager tensor blocks (`GraphAdapter`, `CandComparativeBlock`, `AxialLayer.ffn`, `RowContextBlock`)
+        with `dynamic=True` while keeping `_compiled_flex_peak` / `_compiled_flex_atom` cleanly unnested."""
+        if self.graph_adapter is not None:
+            self.graph_adapter.compile(dynamic=True)
+        if self.row_context is not None:
+            self.row_context.compile(dynamic=True)
+        for blk in self.q_blocks:
+            blk.compile(dynamic=True)
+        for layer in self.ax_layers:
+            if layer.cand is not None:
+                layer.cand.compile(dynamic=True)
+            layer.ffn.compile(dynamic=True)
+        if self.post_cand is not None:
+            self.post_cand.compile(dynamic=True)
+
+    def _compute_struct_feat(self, mol_tokens: torch.Tensor, cand_mol: torch.Tensor) -> torch.Tensor | None:
+        """Compute O(M) pairwise adapted-structure cosine features `(B_q, K, K, 4)` for close-isomer bias."""
+        if self.cand_struct_proj is None:
+            return None
+        M = mol_tokens.shape[0]
+        # Use adapted global molecule token `[0]` (updated by GraphAdapter from all heavy atoms)
+        g_emb = F.normalize(self.cand_struct_proj(mol_tokens[:, 0, :]).float(), dim=-1)  # (M, 64)
+        c_emb = g_emb[cand_mol.clamp(0, M - 1)]  # (B_q, K, 64)
+        sim = torch.bmm(c_emb, c_emb.transpose(-1, -2)).clamp(-1.0, 1.0)  # (B_q, K, K)
+        K = sim.shape[1]
+        eye = torch.eye(K, device=sim.device, dtype=torch.float32)[None, :, :].expand_as(sim)
+        return torch.stack([sim, sim * sim, (sim > 0.7).float(), eye], dim=-1)
+
+    def l2_sp_loss(self) -> torch.Tensor:
+        if self.graph_adapter is None:
+            return self.readout_head[-1].bias.new_zeros(())
+        return self.graph_adapter.l2_sp_loss()
 
     def _cond_embed(self, adduct: torch.Tensor, polarity: torch.Tensor, ce: torch.Tensor, pmz: torch.Tensor) -> torch.Tensor:
         add = adduct.clamp(min=-1, max=self.cfg.n_adducts - 1)
@@ -653,8 +973,8 @@ class IsoFormer(nn.Module):
 
     def _unpack_molecules(
         self, bb: BackboneOut
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Adapt frozen token states `O(M)` and gather `[glob, atom_1..atom_A]` padded to dynamic `A_batch`."""
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Adapt frozen token states `O(M)` and gather `[glob, atom_1..atom_A]` padded to bucketed `A_batch`."""
         tok_h = bb.tok_h
         if self.graph_adapter is not None:
             tok_h = self.graph_adapter(tok_h, bb.pair_code)
@@ -673,7 +993,16 @@ class IsoFormer(nn.Module):
         valid = offs < n_tok[:, None]  # (M, A_batch)
         idx = (bb.mol_tok[:, None] + offs).clamp(0, T - 1)
         mol_tokens = tok_h[idx] * valid[:, :, None].to(tok_h.dtype)
-        return mol_tokens, valid, n_tok.float()
+        return tok_h, mol_tokens, valid, n_tok.float()
+
+    def _build_row_states(self, bb: BackboneOut, tok_adapt: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        """Enrich formula-row states with explicit fragment-atom in/out binding and per-molecule cross-fragment context."""
+        row_h = bb.row_state.to(dtype)
+        if self.frag_row_binder is not None and bb.frag_lo is not None:
+            row_h = row_h + self.frag_row_binder(tok_adapt.to(dtype), bb).to(dtype)
+        if self.row_context is not None and bb.formula_mol is not None:
+            row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0])
+        return row_h
 
     def _encode_query_bag(
         self, bag: PeakBag
@@ -724,6 +1053,8 @@ class IsoFormer(nn.Module):
             scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta.float()], dim=-1))  # (B_q, S_all, d//2)
             q_exp = q_summary[:, None, :].expand(-1, scan_tok.shape[1], -1)
             rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)  # (B_q, S_all)
+            if self.cfg.anchor_bb_log_rho and bag.all_scan_bb_log_rho is not None:
+                rho_logits = rho_logits + bag.all_scan_bb_log_rho.float()
             rho_logits = rho_logits.masked_fill(~bag.all_scan_valid, -1e9)
             rho_all = torch.softmax(rho_logits, dim=-1) * bag.all_scan_valid.float()
             # Renormalise safely if all_scan_valid is all-False (padding query)
@@ -736,7 +1067,7 @@ class IsoFormer(nn.Module):
         return q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
-        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor
+        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Reduce exact kinetic `EdgeTable` messages into `(B_q, K, P, d)` + `(explained, log_mass)` `(B_q, K, P)`.
 
@@ -746,7 +1077,7 @@ class IsoFormer(nn.Module):
         """
         t = bb.table
         P_inst = bb.peak_w.shape[0]
-        T_rows = bb.row_state.shape[0]
+        T_rows = row_h.shape[0]
         B_q, K, P_bag = bag.inst_peak.shape
 
         # Slice to real edges only (1-word host read; eliminates ~2M zero-padded edges!)
@@ -781,7 +1112,7 @@ class IsoFormer(nn.Module):
             torch.where(real, t_live.iso.clamp(0, ISO_ORDERS - 1) * ITEMS + t_live.col.clamp(0, ITEMS - 1), 0),
             ISO_ORDERS * ITEMS,
         )
-        a_row = self.edge_row(bb.row_state.to(q_peak.dtype))
+        a_row = self.edge_row(row_h.to(q_peak.dtype))
         edge_feat = self.edge_in(torch.cat([scal, kind.to(scal.dtype)], dim=-1).to(q_peak.dtype))
         pre = gather(a_row, torch.where(real, t_live.table_row, 0)) + edge_feat
         h_e = F.gelu(self.edge_mix(F.gelu(pre))).float()
@@ -844,7 +1175,14 @@ class IsoFormer(nn.Module):
                 w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev) if return_grounding else None
                 return IsoFormerOut(z, z, z, z, w1, gr)
-            sub_bag = PeakBag(*(t.index_select(0, idx) for t in bag))
+            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table` and `None` fields intact!
+            sub_fields = []
+            for fname, t in zip(PeakBag._fields, bag, strict=True):
+                if t is None or fname == "ann_table":
+                    sub_fields.append(t)
+                else:
+                    sub_fields.append(t.index_select(0, idx))
+            sub_bag = PeakBag(*sub_fields)
             sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -869,17 +1207,22 @@ class IsoFormer(nn.Module):
         d, H = self.cfg.d_model, self.cfg.n_heads
         dev = bag.mz.device
 
-        # 1. O(M) Graph Adapter + dynamic molecule token unpacking
-        mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb)
+        # 1. O(M) Graph Adapter + dynamic molecule token unpacking + O(F) fragment-atom binding & row context
+        tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb)
 
-        # 2. Candidate-independent multi-scan Q_bag
+        # 2. Candidate-independent multi-scan Q_bag (100% formula-free!)
         q_peak, _q_sum, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
-        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak)
+        row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
+        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h)
         stream_b = self.peak_atom(q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid)
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
+        if self.ann_proj is not None and bag.ann_table is not None and bag.cand_ann_idx is not None:
+            ann_emb = self.ann_proj(_ann_table_to_features(bag.ann_table).to(cell.dtype))
+            ann_idx = bag.cand_ann_idx.clamp(0, ann_emb.shape[0] - 1)
+            cell = cell + ann_emb[ann_idx] * ok[..., None].to(cell.dtype)
         if self.comp_proj is not None:
             comp = self._hard_ctx_competition(has_grid, lm_grid, bag.ctx_mask, ok)
             cell = cell + self.comp_proj(comp.to(cell.dtype))
@@ -888,24 +1231,40 @@ class IsoFormer(nn.Module):
         # 4. Axial Comparative Stack (Arm 1A: Peak-axis only; Arm 1B: Peak-axis + Hard-Ctx Candidate-axis)
         # Detach `scan_bias` inside the K-replicated Axial stack so `flex_attention` backward performs ZERO
         # 38,400-way atomic adds into `(B_q, H, S, S)` (`scan_pair_mlp` trains cleanly via `Q_bag`'s 3 layers!).
+        # Pre-repeat RoPE tables ONCE before the axial loop instead of 2x per layer.
         ax_scan_bias = scan_bias.detach()
+        cos_r = cos.repeat_interleave(K, dim=0)
+        sin_r = sin.repeat_interleave(K, dim=0)
+        struct_feat = self._compute_struct_feat(mol_tokens, bag.cand_mol)
         for layer in self.ax_layers:
             if self.cfg.grad_checkpoint and self.training:
                 h = checkpoint(
                     layer,
                     h,
                     self.rope,
-                    cos,
-                    sin,
+                    cos_r,
+                    sin_r,
                     bag.valid,
                     bag.scan_idx,
                     ax_scan_bias,
                     bag.cand_valid,
                     bag.ctx_mask,
+                    struct_feat,
                     use_reentrant=False,
                 )
             else:
-                h = layer(h, self.rope, cos, sin, bag.valid, bag.scan_idx, ax_scan_bias, bag.cand_valid, bag.ctx_mask)
+                h = layer(
+                    h,
+                    self.rope,
+                    cos_r,
+                    sin_r,
+                    bag.valid,
+                    bag.scan_idx,
+                    ax_scan_bias,
+                    bag.cand_valid,
+                    bag.ctx_mask,
+                    struct_feat,
+                )
         h = self.ax_ln(h)
 
         # 5. Scan-Aware + Peak-Aware Readout (fp32 for logit precision)
@@ -941,7 +1300,7 @@ class IsoFormer(nn.Module):
 
             pooled = self.post_pool_proj(torch.cat([peak_pool, scan_mean, scan_smin, scan_smax], dim=-1))
             if self.post_cand is not None:
-                pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask)
+                pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask, struct_feat=struct_feat)
             r_iso = self.readout_head(pooled).squeeze(-1) * bag.cand_valid.float()  # (B_q, K)
 
             # 6. Exact kinetic likelihood aggregation with saturating multi-scan weight

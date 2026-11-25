@@ -14,10 +14,12 @@ import math
 import pytest
 import torch
 
+from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.loss import isoformer_loss, offdiag_gauge
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, PeakBag
 from casmi.omni.contracts import EdgeTable, Units
+from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
 
 
 def _toy_inputs(
@@ -291,9 +293,6 @@ def test_optimizer_ema_and_grounding():
     """Exercise full training step APIs (hidden_matrices, NorMuon+AdamW, lr_at, EMA, return_grounding)."""
     from types import SimpleNamespace
 
-    from casmi.forward.train import hidden_matrices
-    from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
-
     bb, bag = _toy_inputs(B_q=4, K=6, P=8)
     model = IsoFormer(_tiny_cfg(comparative=True))
     cfg = SimpleNamespace(
@@ -407,6 +406,264 @@ def test_full_ctx_selection_exact_coverage():
     for uq in q0_chunks["unit_q"].to_list():
         sub = sel.filter(pl.col("unit_q") == uq)
         assert (sub["orig_idx"].to_numpy()[:32] == np.arange(32)).all()
+
+
+def _toy_stage2_inputs(
+    *,
+    B_q: int = 4,
+    K: int = 8,
+    P: int = 10,
+    S_bag: int = 3,
+    S_all: int = 4,
+    M: int = 8,
+    d_mol: int = 32,
+    d_row: int = 16,
+    seed: int = 5,
+) -> tuple[BackboneOut, PeakBag]:
+    """Extend `_toy_inputs` with all Stage 2 fields (frag masks, formula rows, ann_table, bb_log_rho, hard_cols)."""
+    from casmi.inverse.annotate import N_ANN, N_ELEMENTS
+
+    bb, bag = _toy_inputs(B_q=B_q, K=K, P=P, S_bag=S_bag, S_all=S_all, M=M, d_mol=d_mol, d_row=d_row, seed=seed)
+    g = torch.Generator().manual_seed(seed + 100)
+    rows, L, _ = bb.pair_code.shape
+    T = rows * L
+    F_rows = bb.row_state.shape[0]
+    SL = M * 4  # 4 fragment slots per molecule (1 chunk per molecule)
+
+    tok_mol = torch.arange(M, dtype=torch.int64).repeat_interleave(L)
+    tok_kind = torch.zeros(T, dtype=torch.int64)
+    for m in range(M):
+        base = m * L
+        tok_kind[base] = 1  # glob
+        tok_kind[base + 1 : base + 1 + int(bb.mol_atoms[m].item())] = 2  # atoms
+
+    frag_mol = torch.arange(M, dtype=torch.int64).repeat_interleave(4)
+    frag_base = frag_mol * 0 + 1  # atom tokens start at offset 1 within each molecule row
+    frag_lo = torch.randint(1, 31, (SL,), generator=g, dtype=torch.int64)
+    frag_hi = torch.zeros(SL, dtype=torch.int64)
+    chunk_row = torch.arange(M, dtype=torch.int64)
+    slot_formula = torch.randint(0, F_rows, (SL,), generator=g, dtype=torch.int64)
+    formula_mol = torch.randint(0, M, (F_rows,), generator=g, dtype=torch.int64)
+    formula_vec = torch.randint(0, 6, (F_rows, N_ELEMENTS), generator=g, dtype=torch.int16)
+
+    bb2 = bb._replace(
+        formula_mol=formula_mol,
+        formula_vec=formula_vec,
+        slot_formula=slot_formula,
+        frag_lo=frag_lo,
+        frag_hi=frag_hi,
+        frag_base=frag_base,
+        chunk_row=chunk_row,
+        frag_mol=frag_mol,
+        tok_mol=tok_mol,
+        tok_kind=tok_kind,
+        edge_overflow=torch.tensor(0, dtype=torch.int64),
+    )
+
+    N_ann = 32
+    ann_table = torch.zeros((N_ann, N_ANN + 2), dtype=torch.int16)
+    ann_table[1:, : 2 * N_ELEMENTS] = torch.randint(0, 8, (N_ann - 1, 2 * N_ELEMENTS), generator=g, dtype=torch.int16)
+    ann_table[1:, N_ANN - 4] = 1  # matched
+    ann_table[1:, N_ANN - 3] = 2  # ambiguity
+    ann_table[1:, N_ANN - 2] = 0  # kind
+    ann_table[1:, N_ANN - 1] = 15  # 1.5 ppm
+    ann_table[1:, N_ANN] = 1  # prec matched
+    ann_table[1:, N_ANN + 1] = -10  # -1.0 ppm
+
+    cand_ann_idx = torch.randint(0, N_ann, (B_q, K, P), generator=g, dtype=torch.int64)
+    bb_log_rho = torch.randn(B_q, S_all, generator=g) * 0.5
+    hard_cols = torch.zeros(B_q, K, dtype=torch.bool)
+    hard_cols[:, : min(3, K - 1)] = True
+
+    bag2 = bag._replace(
+        all_scan_bb_log_rho=bb_log_rho,
+        ann_table=ann_table,
+        cand_ann_idx=cand_ann_idx,
+        hard_cols=hard_cols,
+    )
+    return bb2, bag2
+
+
+def _tiny_stage2_cfg() -> IsoFormerConfig:
+    return IsoFormerConfig(
+        d_model=32,
+        n_heads=4,
+        q_layers=1,
+        ax_layers=2,
+        ffn_mult=2,
+        d_mol=32,
+        d_row=16,
+        n_adducts=8,
+        graph_adapter_layers=2,
+        graph_adapter_heads=4,
+        graph_adapter_ffn_mult=4,
+        cross_heads=4,
+        comparative=True,
+        ctx_k=4,
+        dropout=0.0,
+        frag_atom_bind=True,
+        row_context=True,
+        anchor_bb_log_rho=True,
+        use_subformula_ann=True,
+        cand_struct_bias=True,
+    )
+
+
+def test_stage2_zero_init_bf16_and_active_compaction():
+    """All Stage 2 modules active: step-0 identity, bf16 autocast with dead queries (ann_table preserved), finite grads."""
+    U, K_m, C, P = 2, 3, 8, 10
+    bb, bag = _toy_stage2_inputs(B_q=U * K_m, K=C, P=P)
+    # Mark dead queries so active-query compaction runs AND verify shared ann_table is NOT sliced!
+    cv = bag.cand_valid.clone()
+    vl = bag.valid.clone()
+    cv[[2, 5]] = False
+    vl[[2, 5]] = False
+    bag_pad = bag._replace(cand_valid=cv, valid=vl)
+
+    model = IsoFormer(_tiny_stage2_cfg())
+    out0 = model.eval()(bb, bag_pad)
+    assert torch.allclose(out0.r_iso, torch.zeros_like(out0.r_iso), atol=1e-6)
+    assert torch.allclose(out0.w_ll, torch.ones_like(out0.w_ll), atol=1e-6)
+    assert (out0.score[[2, 5]] == 0.0).all()
+
+    # Perturb zero-inits & verify bf16 autocast forward + backward + hard_aux_weight
+    _randomize_zero_inits(model)
+    model.train()
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = model(bb, bag_pad, return_grounding=True)
+    for t in (out.score, out.ll_weighted, out.w_eff, out.r_iso, out.w_ll, out.peak_grounding):
+        assert t is not None and t.dtype == torch.float32 and torch.isfinite(t).all()
+
+    u = Units(
+        k=torch.tensor([2, 2]),
+        n=torch.tensor([7, 7]),
+        truth=torch.tensor([[0, 1, 0], [2, 3, 0]]),
+        mol=torch.zeros(U, C, dtype=torch.int64),
+        member=torch.tensor([[True, True, False], [True, True, False]]),
+        live=torch.tensor([[[True] * 7 + [False]] * 2 + [[False] * 8]] * 2),
+        prior_den=torch.ones(U, K_m, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+    hc = bag_pad.hard_cols.view(U, K_m, C)[:, 0, :]
+    loss = isoformer_loss(
+        out.ll_weighted.view(U, K_m, C), out.w_eff.view(U, K_m, C), out.r_iso.view(U, K_m, C), u,
+        gauge_weight=0.05, hard_cols=hc, hard_aux_weight=0.5,
+    )
+    assert loss.hard_ce is not None and torch.isfinite(loss.total)
+    loss.total.backward()
+    # Every Stage 2 submodule must receive finite non-empty gradients
+    for mod in (model.frag_row_binder, model.row_context, model.ann_proj, model.cand_struct_proj):
+        assert mod is not None
+        grads = [p.grad for p in mod.parameters() if p.grad is not None]
+        assert len(grads) > 0 and all(torch.isfinite(g).all() for g in grads)
+
+
+def test_stage2_equivariance_and_tail_decoy_immunity():
+    """All Stage 2 modules active (incl. ann_proj & cand_struct_bias): exact K-equivariance & tail-decoy immunity."""
+    bb, bag = _toy_stage2_inputs(B_q=2, K=10, P=8)
+    model = IsoFormer(_tiny_stage2_cfg()).eval()
+    _randomize_zero_inits(model)
+
+    # 1. Candidate permutation equivariance
+    out1 = model(bb, bag)
+    perm = torch.tensor([4, 0, 7, 1, 9, 2, 6, 3, 8, 5], dtype=torch.int64)
+    bag_p = bag._replace(
+        inst_peak=bag.inst_peak[:, perm, :],
+        all_scan_ll=bag.all_scan_ll[:, perm, :],
+        cand_mol=bag.cand_mol[:, perm],
+        cand_valid=bag.cand_valid[:, perm],
+        ctx_mask=bag.ctx_mask[:, perm],
+        cand_ann_idx=bag.cand_ann_idx[:, perm, :],
+    )
+    out2 = model(bb, bag_p)
+    assert torch.allclose(out1.r_iso[:, perm], out2.r_iso, atol=1e-5)
+    assert torch.allclose(out1.score[:, perm], out2.score, atol=1e-5)
+
+    # 2. Exact tail-decoy immunity when K_ctx hard-context candidates are unchanged
+    bag_small = bag._replace(
+        inst_peak=bag.inst_peak[:, :6, :],
+        all_scan_ll=bag.all_scan_ll[:, :6, :],
+        cand_mol=bag.cand_mol[:, :6],
+        cand_valid=torch.ones(2, 6, dtype=torch.bool),
+        ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0]] * 2, dtype=torch.bool),
+        cand_ann_idx=bag.cand_ann_idx[:, :6, :],
+    )
+    bag_big = bag._replace(
+        cand_valid=torch.ones(2, 10, dtype=torch.bool),
+        ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0, 0, 0, 0, 0]] * 2, dtype=torch.bool),
+    )
+    assert torch.allclose(model(bb, bag_small).r_iso, model(bb, bag_big).r_iso[:, :6], atol=1e-5)
+
+
+def test_graph_adapter_bias_parity_and_l2sp():
+    """Direct-index `_attention_bias` matches one-hot reference exactly, and `l2_sp_loss` tracks anchor drift."""
+    from types import SimpleNamespace
+    from casmi.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
+    from casmi.isoformer.model import GraphAdapter
+
+    g = torch.Generator().manual_seed(13)
+    ga = GraphAdapter(d_mol=32, heads=4, layers=2, ffn_mult=4, dropout=0.0)
+    with torch.no_grad():
+        ga.spd_bias.weight.normal_(generator=g)
+        ga.bond_bias.weight.normal_(generator=g)
+        ga.virtual_bias.normal_(generator=g)
+    rows, L = 2, 12
+    spd = torch.randint(0, N_SPD_CODES + 1, (rows, L, L), generator=g)  # includes SPD_MASKED = N_SPD_CODES
+    bond = torch.randint(0, N_BOND_CODES, (rows, L, L), generator=g)
+    pair_code = (spd * N_BOND_CODES + bond).to(torch.uint8)
+
+    fast = ga._attention_bias(pair_code, torch.float32)
+    # Reference one-hot implementation
+    zero = ga.virtual_bias.new_zeros(1, ga.heads)
+    table = torch.cat([ga.spd_bias.weight, ga.virtual_bias, zero, ga.bond_bias.weight, zero])
+    codes = torch.arange(N_SPD_CODES + N_BOND_CODES)[:, None, None]
+    masked = spd == SPD_MASKED
+    spd_s = torch.where(masked, SPD_SELF, spd)
+    onehot = ((spd_s[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).float()
+    ref = torch.bmm(table.T.expand(rows, -1, -1), onehot.flatten(2)).view(rows, ga.heads, L, L).masked_fill(masked[:, None], -torch.inf)
+    assert torch.equal(fast.isinf(), ref.isinf())
+    fin = torch.isfinite(ref)
+    assert torch.allclose(fast[fin], ref[fin], atol=1e-6)
+
+    # Verify load_from_omni + l2_sp_loss
+    src = GraphAdapter(d_mol=32, heads=4, layers=3, ffn_mult=4, dropout=0.0)
+    fake_bb = SimpleNamespace(structure=SimpleNamespace(encoder=SimpleNamespace(mol=src)))
+    ga.load_from_omni(fake_bb)
+    assert ga.l2_sp_loss().item() == 0.0
+    with torch.no_grad():
+        ga.virtual_bias.add_(1.0)
+    assert ga.l2_sp_loss().item() > 0.0
+
+
+def test_hard_aux_loss_exact_c1_invariance():
+    """Adding `hard_cols` + `hard_aux_weight` must preserve exact cancellation of `b(c)` and `w_eff * f_spec(c)`."""
+    U, K, C = 2, 3, 8
+    g = torch.Generator().manual_seed(19)
+    w_eff = torch.tensor([[[1.5], [2.5], [3.0]], [[1.0], [4.0], [2.0]]]).expand(U, K, C)
+    ll = torch.randn(U, K, C, generator=g) * w_eff
+    r = torch.randn(U, K, C, generator=g)
+    u = Units(
+        k=torch.tensor([3, 2]),
+        n=torch.tensor([8, 7]),
+        truth=torch.tensor([[0, 1, 2], [0, 1, 0]]),
+        mol=torch.arange(U * C).view(U, C),
+        member=torch.tensor([[True, True, True], [True, True, False]]),
+        live=torch.tensor([[[True] * 8] * 3, [[True] * 7 + [False], [True] * 7 + [False], [False] * 8]]),
+        prior_den=torch.ones(U, K, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+    hard_cols = torch.tensor([[True, True, True, True, True, False, False, False],
+                              [True, True, True, True, False, False, False, False]])
+    base = isoformer_loss(ll, w_eff, r, u, gauge_weight=0.0, hard_cols=hard_cols, hard_aux_weight=0.5)
+    b_c = torch.randn(U, 1, C, generator=g) * 4.0
+    f_c = torch.randn(U, 1, C, generator=g) * 2.5
+    shifted = isoformer_loss(ll + w_eff * f_c, w_eff, r + b_c, u, gauge_weight=0.0, hard_cols=hard_cols, hard_aux_weight=0.5)
+    assert base.hard_ce is not None and shifted.hard_ce is not None
+    assert math.isclose(base.hard_ce.item(), shifted.hard_ce.item(), rel_tol=1e-5, abs_tol=1e-5)
+    assert math.isclose(base.total.item(), shifted.total.item(), rel_tol=1e-5, abs_tol=1e-5)
+
 
 
 

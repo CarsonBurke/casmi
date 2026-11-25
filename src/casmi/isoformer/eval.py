@@ -22,6 +22,7 @@ import polars as pl
 import torch
 
 from casmi.batchbuf import views
+from casmi.cache import release_random
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import amp_dtype as device_amp_dtype
 from casmi.device import require_fp32_matmul
@@ -337,6 +338,8 @@ def score_table(
     coll = odata.QueryReadCollator(store, spectra, shape, raw_peaks=raw_peaks)
 
     model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    if device.type == "cuda":
+        model.compile_hot_blocks()
     backbone = load_frozen_omni(bb_path, device)
     print(
         f"Scoring {table_dir.name} ({sel.height:,} rows, {len(rs)} units in {len(rs.ends)} batches, cands={cands}, mode={mode})...",
@@ -366,7 +369,16 @@ def score_table(
             v = views(buf, layout)
             with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
                 bb = extract_backbone(backbone, v, shape, hits, read=True)
-                bag, _u = build_peak_bag(v, bb, shape, p_max=mcfg.p_max, s_max=mcfg.s_max, ctx_k=mcfg.ctx_k, peak_dropout=0.0)
+                bag, _u = build_peak_bag(
+                    v,
+                    bb,
+                    shape,
+                    p_max=mcfg.p_max,
+                    s_max=mcfg.s_max,
+                    ctx_k=mcfg.ctx_k,
+                    peak_dropout=0.0,
+                    compute_ann=mcfg.use_subformula_ann,
+                )
                 res = model(bb, bag)
             cids, gpos = rs.cells_of(b)
             s_flat = res.score.reshape(-1).cpu().numpy()
@@ -378,6 +390,7 @@ def score_table(
             out_r[cids] = r_flat[gpos]
             out_wll[cids] = w_flat[gpos]
             if (b + 1) % 200 == 0 or (b + 1) == n_batches:
+                release_random()
                 print(f"  batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
 
     scored_df = (
@@ -543,8 +556,13 @@ def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> 
     }
 
 
-def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Path | None = None) -> None:
-    """Comprehensive Stage 1 report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
+def report_np500(
+    scores_path: Path,
+    perm_path: Path | None = None,
+    out_json: Path | None = None,
+    lists_audit_path: Path | None = None,
+) -> None:
+    """Comprehensive report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
     from scipy.stats import spearmanr
 
     rows = pl.read_parquet(NP500 / "rows.parquet").filter(pl.col("pool") == "db")
@@ -612,8 +630,9 @@ def report_np500(scores_path: Path, perm_path: Path | None = None, out_json: Pat
         "scans_5p": _stats(qdf.filter(pl.col("n_scans") >= 5)),
     }
 
-    # Seen-vs-unseen DB rival leak audit (red-team P0 check on the 3,058 lists_r0 DB rival overlaps!)
-    r0_keys = set(pl.read_parquet(KMINE2 / "lists_r0.parquet", columns=["key"])["key"].drop_nulls().unique().to_list())
+    # Seen-vs-unseen DB rival leak audit (red-team P0 check against training list keys)
+    audit_lp = lists_audit_path if lists_audit_path is not None else (KMINE2 / "lists_r0.parquet")
+    r0_keys = set(pl.read_parquet(audit_lp, columns=["key"])["key"].drop_nulls().unique().to_list())
     neg = df.filter((~pl.col("is_true")) & pl.col("r_iso").is_not_null())
     seen_flag = neg["ik14"].is_in(list(r0_keys)).to_numpy()
     r_vals = neg["r_iso"].to_numpy()
@@ -771,6 +790,7 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--scores", required=True)
     rp.add_argument("--perm", default="")
     rp.add_argument("--out-json", default="")
+    rp.add_argument("--lists-audit", default="")
 
     wp = sub.add_parser("report-w1")
     wp.add_argument("--scores", required=True)
@@ -798,6 +818,7 @@ def main(argv: list[str] | None = None) -> None:
             Path(args.scores),
             Path(args.perm) if args.perm else None,
             Path(args.out_json) if args.out_json else None,
+            Path(args.lists_audit) if args.lists_audit else None,
         )
     else:
         report_w1(

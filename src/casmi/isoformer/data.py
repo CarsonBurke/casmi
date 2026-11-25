@@ -22,6 +22,7 @@ import torch
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
 from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups, keys_of
+from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.model import PeakBag
 from casmi.omni import data as odata
@@ -51,6 +52,8 @@ def load_kmine2_splits(
     *,
     n_val_groups: int = 500,
     seed: int = 0,
+    lists_path: Path | None = None,
+    edges_path: Path | None = None,
 ) -> SplitData:
     """Load `kmine2` with `series-guard-v2` exclusion and carve out `n_val_groups` disjoint formula val groups."""
     excl = exclusion((SERIES,))
@@ -58,8 +61,9 @@ def load_kmine2_splits(
     g_all = Groups.load(base_held, groups_dir, excl)
     key_all, vocab = odata.list_keys(groups_dir, g_all)
 
-    # Identify eligible k >= 2 groups that appear in lists_r0.parquet
-    r0 = pl.read_parquet(groups_dir / "lists_r0.parquet")
+    # Identify eligible k >= 2 groups that appear in the chosen lists parquet
+    lp = lists_path if lists_path is not None else (groups_dir / "lists_r0.parquet")
+    r0 = pl.read_parquet(lp)
     r0_grps = set(r0["group"].unique().to_list())
     n_spec = np.diff(g_all.spec_off)
     active = (~g_all.held) & (n_spec > 0)
@@ -81,7 +85,8 @@ def load_kmine2_splits(
 
     store = PackedStore(groups_dir / "packed")
     spectra = PackedSpectra.load(groups_dir / "spectra")
-    ct = CostTables(store, spectra, groups_dir / "edges_m2.npz")
+    ep = edges_path if edges_path is not None else (groups_dir / "edges_m2.npz")
+    ct = CostTables(store, spectra, ep)
     raw_peaks = odata.store_peak_counts(spectra)
     return SplitData(g_train, lists_train, g_val, lists_val, store, spectra, ct, raw_peaks, val_grps)
 
@@ -156,9 +161,22 @@ def pack_unit_batches(
     delete_share: float = 0.55,
     single_dataset: bool = True,
     n_buckets: int = 3,
+    rebalance: bool = False,
 ) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
     """Build one epoch of group units (`solos=False`, `U <= max_units`) and `n_buckets` tight `OmniShape`s
-    (plus per-batch `bucket_id`) so 75%+ of batches do not pay the outlier-unit padding cost."""
+    (plus per-batch `bucket_id`) so 75%+ of batches do not pay the outlier-unit padding cost.
+
+    When `rebalance=True`: rotates 40% of `e180` groups per epoch (`(group % 5)` in two rotating shards, so 100%
+    of `e180` groups appear across 2.5 epochs without drowning public/NP/heavy molecules!).
+    """
+    g_use = g
+    if rebalance and hasattr(g, "e180"):
+        shard_a = (2 * epoch) % 5
+        shard_b = (2 * epoch + 1) % 5
+        keep_e180 = ((g.group % 5) == shard_a) | ((g.group % 5) == shard_b)
+        drop_e180 = g.e180 & (~keep_e180)
+        g_use = replace(g, held=g.held | drop_e180)
+
     ucfg = odata.UnitConfig(
         unit_members="all",
         members=members,
@@ -171,7 +189,7 @@ def pack_unit_batches(
         queries=True,
         seed=seed,
     )
-    items = odata.epoch_items(g, lists, ct, ucfg, epoch, solos=False)
+    items = odata.epoch_items(g_use, lists, ct, ucfg, epoch, solos=False)
     us = items["units"]
     # Pack units greedily into batches of at most `max_units` units while staying within `rank_pairs`
     i_mol, i_spec, item_off, _, _ = odata.unit_instances(us, lists)
@@ -314,7 +332,9 @@ def build_peak_bag(
     p_max: int = 256,
     s_max: int = 12,
     ctx_k: int = 32,
+    hard_k: int = 8,
     peak_dropout: float = 0.0,
+    compute_ann: bool = False,
 ) -> tuple[PeakBag, Units]:
     """Assemble the dense multi-scan `PeakBag` `(B_q, K, P)` from a collated `OmniShape` batch on device.
 
@@ -537,10 +557,92 @@ def build_peak_bag(
     ctx_u = ctx_u & cols_live
     ctx_mask = ctx_u[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
 
+    hk_eff = min(hard_k, C)
+    hard_idx = torch.topk(h_unit, k=hk_eff, dim=-1).indices  # (U, hk_eff)
+    hard_u = torch.zeros((U, C), dtype=torch.bool, device=dev)
+    hard_u.scatter_(1, hard_idx, True)
+    hard_u = hard_u & cols_live
+    hard_cols = hard_u[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
+
+    # Optional Stage 2 per-candidate subformula + neutral-loss + precursor mass-error annotations
+    ann_table_t: torch.Tensor | None = None
+    cand_ann_idx_t: torch.Tensor | None = None
+    if compute_ann and bb.mol_formula_vec is not None and bb.adduct_carrier is not None:
+        mol_fvec_cpu = bb.mol_formula_vec.cpu().numpy()  # (M, 16) int16
+        carrier_cpu = bb.adduct_carrier.cpu().numpy()  # (n_adducts,) float64
+        cand_mol_cpu = cand_mol.cpu().numpy()  # (B_q, C)
+        cand_valid_cpu = cand_valid.cpu().numpy()  # (B_q, C)
+        s_add_cpu = v["s_adduct"].cpu().numpy()
+        s_chg_cpu = v["s_charge"].cpu().numpy()
+        s_pmz_cpu = v["s_pmz"].cpu().numpy()
+        n_add = len(carrier_cpu)
+
+        # Row 0 is all-zero padding; each unique (formula_bytes, slot) appends its peaks' annotations
+        ann_chunks: list[np.ndarray] = [np.zeros((1, N_ANN + 2), dtype=np.int16)]
+        cur_row = 1
+        # Cache (formula_bytes, b, ls) -> start_row for peaks of query b in local scan ls
+        cache: dict[tuple[bytes, int, int], np.ndarray] = {}
+        cand_ann_idx = np.zeros((B_q, C, P_bag), dtype=np.int64)
+        out_prec = np.zeros((1, N_ANN), dtype=np.int16)
+
+        for b in range(B_q):
+            if not bag_valid[b].any() or not cand_valid_cpu[b].any():
+                continue
+            # Group valid bag peak positions of query b by local scan index `ls`
+            vp = np.flatnonzero(bag_valid[b])
+            ls_arr = bag_scan_idx[b, vp]
+            uniq_ls = np.unique(ls_arr)
+            # Group valid candidate columns of query b by their neutral formula bytes (1 group on kmine2/np500!)
+            vc = np.flatnonzero(cand_valid_cpu[b])
+            f_groups: dict[bytes, tuple[np.ndarray, list[int]]] = {}
+            for c_idx in vc:
+                m_idx = int(cand_mol_cpu[b, c_idx])
+                if m_idx < 0 or m_idx >= len(mol_fvec_cpu):
+                    continue
+                fv = mol_fvec_cpu[m_idx]
+                fb = fv.tobytes()
+                if fb not in f_groups:
+                    f_groups[fb] = (fv, [int(c_idx)])
+                else:
+                    f_groups[fb][1].append(int(c_idx))
+
+            for fb, (fv, c_list) in f_groups.items():
+                fv64 = fv.astype(np.int64)
+                c_arr = np.asarray(c_list, dtype=np.int64)
+                for ls in uniq_ls:
+                    ls_i = int(ls)
+                    slot = int(scan_slot[b, ls_i])
+                    pos_in_bag = vp[ls_arr == ls_i]
+                    ckey = (fb, b, ls_i)
+                    if ckey not in cache:
+                        mzs = p_mz_cpu[bag_up[b, pos_in_bag]].astype(np.float64)
+                        add_id = int(s_add_cpu[slot])
+                        car = float(carrier_cpu[add_id]) if 0 <= add_id < n_add else float("nan")
+                        chg = 1 if int(s_chg_cpu[slot]) >= 0 else -1
+                        deltas = ion_deltas(chg, car)
+                        out_pk = np.zeros((len(pos_in_bag), N_ANN), dtype=np.int16)
+                        annotate(fv64, mzs, deltas, out_pk)
+                        out_prec.fill(0)
+                        annotate(fv64, np.array([float(s_pmz_cpu[slot])], dtype=np.float64), deltas, out_prec)
+                        block = np.empty((len(pos_in_bag), N_ANN + 2), dtype=np.int16)
+                        block[:, :N_ANN] = out_pk
+                        block[:, N_ANN] = out_prec[0, A_MATCHED]
+                        block[:, N_ANN + 1] = out_prec[0, A_ERR]
+                        ann_chunks.append(block)
+                        row_ids = np.arange(cur_row, cur_row + len(pos_in_bag), dtype=np.int64)
+                        cur_row += len(pos_in_bag)
+                        cache[ckey] = row_ids
+                    row_ids = cache[ckey]
+                    cand_ann_idx[b, c_arr[:, None], pos_in_bag[None, :]] = row_ids[None, :]
+
+        ann_table_t = torch.from_numpy(np.concatenate(ann_chunks, axis=0)).to(dev)
+        cand_ann_idx_t = torch.from_numpy(cand_ann_idx).to(dev)
+
     # Gather peak & scan physics tensors
     raw_pk = v["s_raw_peaks"].float() if "s_raw_peaks" in v else npk.float()
     s_pol = (v["s_charge"] > 0).long()
     peak_slot_t = bag_slot_per_peak
+    all_scan_bb_log_rho = bb.log_rho[all_slot_t] * all_valid_t.float()
     bag = PeakBag(
         mz=v["p_mz"][bag_up_t] * bag_valid_t.double(),
         pmz=v["s_pmz"][peak_slot_t].float(),
@@ -574,5 +676,9 @@ def build_peak_bag(
         cand_valid=cand_valid,
         ctx_mask=ctx_mask,
         n_scans_total=n_scans_t,
+        all_scan_bb_log_rho=all_scan_bb_log_rho,
+        ann_table=ann_table_t,
+        cand_ann_idx=cand_ann_idx_t,
+        hard_cols=hard_cols,
     )
     return bag, u
