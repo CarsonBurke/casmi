@@ -53,13 +53,15 @@ VENV=$(realpath -m "${VENV:-$D/venv}")
 if [ -z "${MLQ_JOB_ID:-}" ]; then
   case $VENV in "$D"/*) ;; *) echo "local_e2e: run from a shell, an e2e holds its venv across its GPU job's queue wait, so VENV must be under $D" >&2; exit 2 ;; esac
 fi
+command -v bwrap >/dev/null ||
+  { echo "local_e2e: bubblewrap is required for private read-only dataset mounts" >&2; exit 2; }
 mkdir -p "$(dirname "$VENV")"
 exec 9>"$VENV.lock"
 flock -n 9 || { echo "local_e2e: waiting for $VENV (in use by another run)" >&2; flock 9; }
 PY=$("$HERE/scripts/kaggle/kaggle_env.sh" "$VENV")
 
-# The kernel copies source out of the read-only mounts with their modes, so a previous run's tree is read-only too.
-# chmod -R skips the symlinks it meets on the way, so the mounts they point into stay read-only.
+# Writable cleanup for older trees created when the dataset's modes were changed globally.
+# chmod -R skips symlinks inside the scratch tree.
 for d in "$D/tree" "$D/work"; do if [ -d "$d" ]; then chmod -R u+w "$d"; fi; done
 if [ "${WARM:-0}" = 1 ] && [ -d "$D/tree/data/cache" ]; then
   # Everything but the caches: the kernel copies its source trees afresh and relinks the datasets' files.
@@ -72,14 +74,12 @@ fi
 mkdir -p "$D/input" "$D/work"
 ln -s "$TEST" "$D/input/competition"
 for ds in "${DATASETS[@]}"; do ln -s "$(realpath "$ds")" "$D/input/$(basename "$ds")"; done
-# Every mount, the competition's included, is read-only for the run: a write into one fails on Kaggle, and locally
-# it would corrupt the staged copy.
+# A private mount namespace gives the kernel a read-only view of every dataset. The staged modes never change.
 # The venv goes back to the bare image too: the kernel installed the assets' wheels, and an attached runtime's torch
 # (or the .pth that puts an unpacked runtime first on the path),
 # into it. The next kaggle_env.sh call would sync it back anyway; whoever reads the venv before then should not see them.
 SITE_PACKAGES=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 restore() {
-  for ds in "$TEST" "${DATASETS[@]}"; do chmod -R u+w "$(realpath "$ds")"; done
   rm -f "$SITE_PACKAGES/casmi_e2e_dump.py" "$SITE_PACKAGES/zz_casmi_e2e_dump.pth" "$SITE_PACKAGES/casmi-runtime.pth"
   "$HERE/scripts/kaggle/kaggle_env.sh" "$VENV" >/dev/null
 }
@@ -90,7 +90,6 @@ if [ "${DUMP:-0}" = 1 ]; then
   cp "$HERE/scripts/kaggle/e2e_dump/casmi_e2e_dump.py" "$SITE_PACKAGES/"
   echo "import casmi_e2e_dump" > "$SITE_PACKAGES/zz_casmi_e2e_dump.pth"
 fi
-for ds in "$TEST" "${DATASETS[@]}"; do chmod -R a-w "$(realpath "$ds")"; done
 cp "$KERNEL" "$D/kernel.py"
 cd "$D"
 # The GPU job's host memory belongs to mlq-jobs.slice: scripts/host/gpuscope checks the run against its declarations
@@ -107,7 +106,7 @@ KENV=(env -u CASMI_THREADS CASMI_INPUT="$D/input" CASMI_WORK="$D/work" CASMI_TRE
       PATH="$(dirname "$PY"):/usr/bin:/bin" HOME="$HOME" ${CPUS:+CPUS="$CPUS"})
 # One stream, as a direct run's 2>&1 has it: cpujob relays a job's stdout and stderr as two, unordered between them.
 MERGED=(bash -c 'exec "$@" 2>&1' merged)
-PHASE=("$PY" "$HERE/scripts/kaggle/e2e_phase.py")
+PHASE=("$PY" "$HERE/scripts/kaggle/e2e_mount.py" "$PY" "$HERE/scripts/kaggle/e2e_phase.py")
 NAME=kaggle-e2e-$(basename "$D")
 GPU=("$CPUJOB" --mem "${MEM:-14G}" --vram "${VRAM:-14}" --threads 4 --name "$NAME" ${TIME_LIMIT:+--time-limit "$TIME_LIMIT"} --
      "$R/.venv/bin/python" "$R/scripts/chain_sf/rss.py" kaggle-e2e "$D/rss.jsonl" --
@@ -119,7 +118,7 @@ if [ "$SPLIT" = 1 ]; then
   [ "$SPLIT" = phased ] || echo "local_e2e: $KERNEL's main is not setup-then-serve, so it runs whole under the GPU lease" >&2
 fi
 # A GPU job cpujob lost track of (exit 200: mlqd unreachable) may still be running on the venv: leave it as it is.
-gpu() { rc=0; "${GPU[@]}" "$@" || rc=$?; if [ "$rc" = 200 ]; then trap - EXIT; echo "local_e2e: the GPU job may still be running; the venv and the mounts are left as they are" >&2; fi; return "$rc"; }
+gpu() { rc=0; "${GPU[@]}" "$@" || rc=$?; if [ "$rc" = 200 ]; then trap - EXIT; echo "local_e2e: the GPU job may still be running; the venv is left for it" >&2; fi; return "$rc"; }
 if [ "$SPLIT" = phased ]; then
   "$CPUJOB" --mem "${SETUP_MEM:-${MEM:-14G}}" --threads 4 --name "$NAME-setup" -- "${MERGED[@]}" "${KENV[@]}" "${PHASE[@]}" setup "$D/kernel.py" "$STATE"
   gpu serve "$D/kernel.py" "$STATE"
