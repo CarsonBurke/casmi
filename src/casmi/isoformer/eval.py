@@ -688,6 +688,7 @@ def score_bags(
     hits: int = 32,
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
+    bag_lane: str | None = None,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -708,7 +709,17 @@ def score_bags(
     t0 = time.perf_counter()
 
     bags_df = pl.read_parquet(bags_dir / "bags.parquet")
-    lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet").with_row_index("_row_id")
+    lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet")
+    if bag_lane is not None:
+        if "lane" not in bags_df.columns:
+            raise ValueError("held bag scoring requires signed selection/calibration lanes")
+        bags_df = bags_df.filter(lane=bag_lane)
+        if not bags_df.height:
+            raise ValueError(f"no bags in held lane {bag_lane!r}")
+        lists_df = lists_df.join(bags_df.select("bag_id"), on="bag_id", how="semi", maintain_order="left")
+        if int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
+            raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
+    lists_df = lists_df.with_row_index("_row_id")
     ck = load_checkpoint(ckpt_path)
     bb_path = _backbone_path(ck)
     model, mcfg = _load_axial(ck, device)
@@ -752,6 +763,10 @@ def score_bags(
             sidecar = LibrarySidecar.open(sidecar_path, bags_dir, tdir / "spectra", tdir / "packed")
             read_bindings[f"{src}/library"] = sidecar_path / "manifest.json"
         ep = tdir / "edges.npz"
+        if bag_lane is not None:
+            read_bindings[f"{src}/edges"] = ep
+            if not ep.is_file():
+                raise ValueError("held lane scoring requires counted native geometry")
         ct = CostTables(store, spectra, ep if ep.exists() else None)
 
         sub_l = lists_df.filter((pl.col("source") == src) & pl.col("ok")) if "source" in lists_df.columns else lists_df.filter(pl.col("ok"))
@@ -965,9 +980,10 @@ def score_bags(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
-    if mcfg.library_analog:
+    if mcfg.library_analog or bag_lane is not None:
         report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
-                                                 "hits": hits, "library_ablated": not bool(library_map)})
+                                                 "hits": hits, "library_ablated": not bool(library_map),
+                                                 "bag_lane": bag_lane})
         report["output"] = receipt.file_digest(out_path)
         receipt.write(out_path.with_suffix(".receipt.json"), report)
     print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
@@ -1440,6 +1456,8 @@ def main(argv: list[str] | None = None) -> None:
     bp.add_argument("--max-units", type=int, default=1)
     bp.add_argument("--hits", type=int, default=32)
     bp.add_argument("--p-max-eval", type=int, default=0)
+    bp.add_argument("--bag-lane", choices=("selection", "calibration"),
+                    help="score only one signed held lane and issue its score receipt")
     bp.add_argument("--library-sidecar", action="append", default=[], metavar="SOURCE=DIR",
                     help="signed peak-evidence sidecar for this source (omit to ablate retrieval)")
 
@@ -1487,6 +1505,7 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             p_max_override=args.p_max_eval,
             library_map=library_map,
+            bag_lane=args.bag_lane,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))

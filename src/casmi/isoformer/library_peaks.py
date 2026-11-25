@@ -7,7 +7,7 @@ import numpy as np
 
 from casmi.analog_ctx.alignment import align_peaks
 from casmi.analogs import TOL_DA
-from casmi.isoformer.library import PEAK_FEATURES
+from casmi.isoformer.library import N_ALIGNMENTS, PEAK_FEATURES
 from casmi.studies.netseed import modified_cosine
 
 
@@ -42,8 +42,9 @@ def align_reference(
 
     The query weights are square-root intensities as stored by the native
     PackedSpectra builder. The donor uses the same power after cleaning away
-    its precursor region. Use recorded precursor deltas for neutral-loss
-    alignment. For different carriers, also test the inferred neutral mass
+    its precursor region. In addition to invariant m/z, equal neutral losses
+    match donor peaks at query m/z minus the measured precursor difference.
+    Across different carriers, also test the carrier-adjusted neutral mass
     shift. Candidate elemental deltas travel separately in pair features.
     """
     peak = np.zeros((len(query_mz), PEAK_FEATURES), dtype=np.float32)
@@ -63,16 +64,20 @@ def align_reference(
     dw /= np.linalg.norm(dw)
 
     same_charge = query_ion.charge == donor_ion.charge
-    shifted = same_charge and abs(query_ion.charge) == 1 and query_ion.monomer and donor_ion.monomer
-    dprec = query_ion.mz - donor_ion.mz
-    dloss = dprec if shifted and abs(dprec) > 2 * TOL_DA else None
-    dcarrier = query_ion.carrier_mass - donor_ion.carrier_mass
-    neutral = dprec - dcarrier
-    dneutral = neutral if shifted and abs(dcarrier) > 2 * TOL_DA and abs(neutral) > 2 * TOL_DA else None
-    aligned = align_peaks(qm, dm, dneutral, dloss)
+    comparable_losses = same_charge and abs(query_ion.charge) == 1 and query_ion.monomer and donor_ion.monomer
+    precursor_shift = query_ion.mz - donor_ion.mz
+    carrier_shift = query_ion.carrier_mass - donor_ion.carrier_mass
+    neutral_shift = precursor_shift - carrier_shift
+    # Disjoint windows give each hypothesis separate evidence. Prefer the
+    # measured loss window if the neutral hypothesis would duplicate it.
+    separation = 2 * TOL_DA
+    loss = precursor_shift if comparable_losses and abs(precursor_shift) > separation else None
+    neutral = (neutral_shift if comparable_losses and abs(carrier_shift) > separation
+               and abs(neutral_shift) > separation else None)
+    aligned = align_peaks(qm, dm, neutral, loss)
     matches = aligned.donor >= 0
     peak[q_idx, 0] = qw
-    for channel in range(3):
+    for channel in range(N_ALIGNMENTS):
         present = matches[:, channel]
         peak[q_idx[present], 1 + 2 * channel] = dw[aligned.donor[present, channel]]
         peak[q_idx[present], 2 + 2 * channel] = aligned.residual[present, channel] / TOL_DA
@@ -83,5 +88,5 @@ def align_reference(
     valid[q_idx] = matches.any(axis=1)
     peak[~valid] = 0
     cosine, n_direct = modified_cosine(qm, qw, dm, dw, 0.0, TOL_DA)
-    modified, matching = (cosine, n_direct) if dloss is None else modified_cosine(qm, qw, dm, dw, dloss, TOL_DA)
+    modified, matching = (cosine, n_direct) if loss is None else modified_cosine(qm, qw, dm, dw, loss, TOL_DA)
     return AlignedReference(peak, valid, direct, float(cosine), float(modified), int(matching))
