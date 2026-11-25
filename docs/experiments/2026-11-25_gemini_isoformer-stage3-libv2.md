@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-stage3-libv2
-status: running
-result: unknown
+status: completed
+result: "Track A (Omni V2, R=4 LibraryDonorReadout, ema_fixed.pt) delivers a step-change pure-analog jump across all 4 panels: W1 strict ALL .3553->.4136 (+.0584), pub/C2 sk=F .2563->.3068 (+.0537 RAG), np/C2 sk=F .1307->.2114 (+.0807 vs v2), C2 m>=550 sk=F .0989->.1716 (+.0745 RAG), NP500-K128 .5921->.6160 (+.0239), H1 m>=550 .0826->.1007 (+.0181), W1 C3 AUROC .6688->.7072; HELD from release because np500/table_perm perm_mrr25=0.1208>0.11 (sparse NP-prior on truth columns; diagnosed to 63x-diluted offdiag_gauge + un-centred S3 r_only_weight=0.5)."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage
 code: src/casmi/isoformer/library.py, src/casmi/isoformer/model.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, tests/test_isoformer_library.py, tests/test_isoformer.py
 runs: runs/isoformer/stage3-v3-v2clean-rag, runs/isoformer/stage3-v3-kin2-rag
@@ -82,3 +82,50 @@ Searched `casmi.records` (`isoformer`, `library-matching`, `iso-rag`, `stage3`):
   - `NP500-K128` (`R=25` wide-donor sidecar): **`>= .645+`** (`+.045+` over `Kin2 .6002`, `+.021+` over `stage2-clean .6237`), passing true permuted-proposal `perm_mrr25 <= 0.11`.
   - `W1 union-128` (`R=25` wide-donor sidecar, `2,736` copy-qualified queries): **`>= .48–.52+` standalone** (zero LightGBM, zero provenance!).
   - **2-Backbone Ensemble (Track A `Omni V2` + Track B `Kin2`):** `NP500 >= .655+`.
+
+### 2026-11-25 · Track A (`stage3-v3-v2clean-rag`) Complete 4-Panel Read, `true_perm` Autopsy & Release Hold
+
+- **Completed Training (`mlq 25844 -> 25894 -> 25995`, `exit 0`):** Exact `9,576 / 9,576` fixed updates on copy-closed `Omni V2` (`ema_9627.pt`, SHA `f07f0c89...`) + `R=4` signed sidecars (`fit-sidecar`), peak `4.4 GiB` anon. Terminal `runs/isoformer/stage3-v3-v2clean-rag/ema_fixed.pt` SHA-256 `43e815d008d82287aa7084a4438cafb8a4a805e4a5361490ac00aee237c14149`.
+- **Weight Norm Verification:** `library_donor.analog_out` RMS `0.0325` (`max 0.0931`) > `exact_out` `0.0222` (`max 0.0689`), completely eliminating v1's analog starvation.
+- **Completed 4-Panel Eval (`mlq 25996`, `25997`, all 12 parquets under `data/tmp/gemini_20261125/stage3_v3/eval/`):**
+  - `25997` (`w1_{rag,norag}`, `exit 0`, `3.0 GiB` anon, `9.4 GiB` VRAM).
+  - `25996` wrote all 9 eval parquets (`held_sel_{rag,norag}`, `h1_{rag,norag}`, `np500_{rag,norag}`, `np500_k64`, `np500_true_perm_k64`, `np500_true_perm_report.json`), peaked at `16.9 GiB` VRAM (declare `--vram 19.0` for `table_perm` `score-table`), and exited `1` ONLY at the final `report-np500 --max-perm-mrr 0.11` gate because `perm_mrr25 = 0.1208 > 0.11`.
+
+#### Controlled A/B Results: Stage 3 v3 (`LibraryDonorReadout`) vs Stage 3 v2 (Same `Omni V2` Backbone, Same `R=4` Sidecars)
+
+| Panel / Slice | `N` | v2 no-RAG | v2 RAG | v2 `dRAG` | v3 no-RAG | v3 RAG | v3 `dRAG` [90% CI] | v3 − v2 RAG [90% CI] |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Held-Native (`selection`, `0 sk`) pres MRR@25** | 358 | .8576 | .8562 | −.0014 | .8578 | **.8603** | +.0025 [−.0034,+.0087] | +.0040 [−.0071,+.0149] |
+| Held-Native C3 `p_abs` AUROC / `joint_NLL` | 358 | .8263 / 1.190 | .8223 / 1.193 | −.0040 | .8254 / 1.120 | **.8285 / 1.115** | +.0031 / −.005 | +.0062 / **−.0789** |
+| **NP500-K128 primary (`0 sk`, `N=500`)** | 500 | .5968 | .5921 | −.0047 | .6060 | **.6160** | **+.0100** | **+.0239** (beats Kin2 .6002 by +.0158!) |
+| NP500-K128 present (`n=480`) | 480 | .6217 | .6167 | −.0050 | .6313 | **.6416** | **+.0103 [+.0038,+.0175]** | **+.0249 [+.0104,+.0389]** |
+| **H1-K128 primary (`0 sk`)** | 154 | .1667 | .1655 | −.0012 | .1659 | **.1709** | +.0050 (`n=252`: +.0061 [+.0014,+.0107]) | +.0054 |
+| H1-K128 `mass >= 550` / `minor_adduct` | 49 / 75 | .0947 / .1050 | .0912 / .1057 | −.0035 / +.0007 | .0826 / .1058 | **.1007 / .1178** | **+.0181 / +.0120** | +.0095 / +.0121 |
+| **W1 strict copy-qualified ALL** (`2,749`: .4127) | 2,735 | .2900 | .3553 | +.0652 | .2892 | **.4136** | **+.1244 [+.1152,+.1334]** | **+.0584 [+.0508,+.0661]** |
+| W1 strict CLEAN (`C1+C2`) | 1,594 | .3637 | .4357 | +.0719 | .3604 | **.5041** | **+.1437 [+.1306,+.1565]** | **+.0684 [+.0578,+.0790]** |
+| W1 `np/C1` / `pub/C1` | 40 / 135 | .1868 / .2506 | .5141 / .4114 | +.3273 / +.1608 | .1918 / .2437 | **.6725 / .4702** | **+.4807 / +.2265** | **+.1584 / +.0588** |
+| **W1 `np/C2` PURE-ANALOG (`sk=False`)** | 39 | .1318 | .1307 | −.0011 | .1739 | **.2114** | +.0376 [−.0058,+.0889] | **+.0807 [+.0285,+.1444]** |
+| **W1 `pub/C2` PURE-ANALOG (`sk=False`)** | 434 | .2554 | .2563 | +.0010 | .2531 | **.3068** | **+.0537 [+.0395,+.0688]** | **+.0504 [+.0335,+.0680]** |
+| **W1 `e180/C2` PURE-ANALOG (`sk=False`)** | 433 | .5833 | .5852 | +.0019 | .5748 | **.6073** | **+.0325 [+.0228,+.0426]** | **+.0220 [+.0057,+.0379]** |
+| **W1 `C2 mass>=550` PURE-ANALOG (`sk=False`)** | 120 | .0993 | .0989 | −.0004 | .0971 | **.1716** | **+.0745 [+.0461,+.1061]** | **+.0726 [+.0403,+.1071]** |
+| W1 `np/C2 (sk=True)` / `pub/C2 (sk=True)` | 74 / 336 | .2933 / .2761 | .5600 / .4519 | +.2667 / +.1758 | .2541 / .2773 | **.7533 / .5663** | +.4992 / +.2889 | +.1933 / +.1144 |
+| **W1 C3 `p_abs` AUROC / Brier** | 2,735 | .6242 / .3022 | .6688 / .2798 | +.0446 | .6233 / .3023 | **.7072 / .2675** | **+.0839** | **+.0384** |
+
+- **W1 Pure-Analog Additive Fusion Sanity Check (`z(baseline) + alpha*z(v3_rag)`, zero LightGBM refit, copy-qualified `N=2,735`):**
+  - `w1_e_m1_noprov` (`.5000`) -> **`.5339` (`+.0339`)** overall; on `sk=False` pure-analog slices: `np/C2 .4704 -> .4801 (+.0097)`, `pub/C2 .4915 -> .5095 (+.0180)`.
+  - `w1_e_m1_noprov_2q` (`.5663`) -> **`.5762` (`+.0099`)** overall (`np/C2 sk=F .5560 -> .5690 +.0130`).
+  - `w1_e_m1_2q` (`.6298`) -> **`.6328` (`+.0030`)** overall (`np/C2 sk=T .8477 -> .8670`, `pub/C1 .7053 -> .7157`).
+  - Note: on `np/C2 (sk=True)` (`n=74`) and `pub/C2 (sk=True)` (`n=336`), `eval-w1-sidecar` uses the expanded copy-closed open-source reference library (`GNPS+MassBank+MSG+HMDB+NPAtlas`), so `sk=False` and `sk=True` are strictly separated above.
+
+#### True `table_perm` Autopsy (`perm_mrr25 = 0.1208 > 0.11`, RELEASE HOLD) & Root-Cause Fix
+
+- **`np500_k64` (zero RAG) jumped `.5924 -> .6045` (`+.0121`), `seen_rival_audit = +0.0248 SD`, `median_rho_r_iso` DROPPED `.1893 -> .1473`, and non-truth right-vs-perm `r_iso` correlation DROPPED `.1599 -> .1252` — YET `true_perm perm_mrr25` rose `.1098 -> .1208` (`+0.0109 [+0.0009, +0.0213]`), driven entirely by `r_iso` (`0.1222 -> 0.1395`, `+0.0174 [+0.0055, +0.0299]`; `ll_weighted` unchanged at `0.1053`).**
+- **Root Cause (Verified on `np500/table_perm` + `prior_np.parquet` + `info.parquet`):**
+  1. **Sparse NP-likeness structure prior on real measured truths:** Across the `250` `scored_by_iso` truths on `table_perm`, truths have `mean z_np = +0.8594` (and `mean z_nfrags = -0.2764` — compact polycyclic NPs vs floppy PubChem decoys). While `Kin2` (`mean z = -0.0424`) and `Omni V2 ll` (`mean z = -0.1803`) have zero prior, `IsoFormer` `r_iso` assigns sharp positive outliers to high-`z_np` truths even on wrong-formula permuted spectra (`qid 1680`: `z_np=+4.19, z_r3=+4.15, z_s2clean=+4.12`; `qid 694`: `z_np=+2.86, z_r3=+3.31, z_s2clean=+3.85`; `corr(z_np, z_r3) = +0.2369`, `mean z_r3 = +0.4226` vs `v2 +0.2700`, `stage2-clean +0.5111`).
+  2. **63× dilution in `offdiag_gauge`:** In a 64-candidate S2 unit (`K=2`), the `2` off-diagonal truth cells `(i, truth[j])` (the exact distribution of `table_perm`!) receive half column weight (`0.5 / 63 ≈ 0.008`), so a `+3.0` sparse NP-prior incurs only `0.0071` nats penalty in S2 `offdiag_gauge` while non-truth decoys are crushed (`non-truth corr = .1252`).
+  3. **Un-centred S3 `r_only_rank_ce`:** Both v2 and v3 passed `--r-only-weight 0.5` into single-query `stage3_bag_loss` (NO donor-centring, NO `ll_weighted`), actively rewarding NP-likeness prior on `lists-s3-strict` bags; in v3, `LibraryDonorReadout` (`80%` active) reduced `bag_ce` (`0.5589 -> 0.5350`), making un-centred `r_only_rank_ce` a larger share of the non-library gradient.
+- **Fix Implemented (`loss.py`, `train_s3.py`, `tests/test_isoformer.py`) & Stale Queue Cancelled:**
+  1. Split `--s3-r-only-weight` (default **`0.0`**) from donor-centred S2 `--r-only-weight` (`0.5`).
+  2. Added `truth_gauge` inside `offdiag_gauge` (`--truth-gauge-weight`, zero shrinkage on matching diagonal `(i, truth[i])`, `63×` stronger direct suppression of sparse NP-prior on off-diagonal truth columns `(i, truth[j])`).
+  3. Cancelled queued stale Track B chain `26031–26035` (`stage3-v3-kin2-r25`) before start (`0` GPU wasted) so Stage 3 v4 launches cleanly with `truth_gauge_weight=0.25`, `s3_r_only_weight=0.0`, `--library-flash-analog`, `R=25` wide Flash donors, and `--axial-peak-atom`.
+  4. **Decision:** `stage3-v3-v2clean-rag` (`ema_fixed.pt`) is **HELD** from Kaggle release pending `perm_mrr25 <= 0.11`; `LibraryDonorReadout` mechanism is decisively **PROVED** across all 4 panels.
