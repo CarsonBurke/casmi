@@ -1396,6 +1396,30 @@ diagnostic. Blind spectral retrieval must choose the actual reference roster. [O
 carrier-adjusted 20 mDa neutral-precursor comparison, with its freshly replayed containment
 copy ledger. [Cross-adduct census](experiments/2026-11-24_iso-rag_c1-cross-adduct-opportunity.md)
 
+`data/tmp/iso_rag_20261124/selection/` (492 KiB) contains 358 selection and 358 calibration owners,
+1,923 issued acquisitions, replayed copy witnesses, the full reserved physical/key veto, all 2,417
+inherited fit candidate veto rows, and the native shape reuse census. `scripts/iso_rag/selection.py`
+builds the signed role inputs for future independent Stage 3 scoring and calibration.
+[Independent roster record](experiments/2026-11-24_iso-rag_independent-selection.md)
+
+The production `eval-np500-k128-input/` (2.4 MiB) and `eval-h1-k128-input/`
+(1.1 MiB) bind the existing guarded donor tables to the native candidate,
+graph and acquisition rows, including present and ABSENT twins. The corresponding
+`eval-np500-k128-sidecar/` (34 MiB) and `eval-h1-k128-sidecar/` (17 MiB) carry
+sparse peak alignments and candidate/donor features for 975 bags with 83,678
+rows and 308 bags with 38,540 rows, respectively. `clean-z-stage/` (4.4 MiB)
+binds 68,104 candidates to seven native views, with a signed 738-query
+denominator and 685 verified scoreable queries. `clean-z-sidecars/` (24 MiB)
+holds the seven matching donor-evidence packs. Exact identity is disabled in all
+three panel families. `scripts/iso_rag/stage_eval.py` and
+`scripts/iso_rag/stage_clean_z.py` stage inputs. `scripts/iso_rag/pack.py`
+assembles the typed payloads consumed by IsoFormer Stage 3 `score-bags`.
+[Production inputs](experiments/2026-11-24_iso-rag_production-inputs.md) · [Native sidecars](experiments/2026-11-24_iso-rag_native-sidecars.md)
+
+`eval-w1-window-count/` (4 KiB) records the exact independent precursor-window
+geometry for the W1 lane, used to allocate the streamed retrieval workload.
+[W1 window count](experiments/2026-11-24_iso-rag_production-inputs.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):

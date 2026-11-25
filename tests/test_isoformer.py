@@ -1031,5 +1031,3 @@ def test_shuffle_unit_stream_candidates_preserves_truth():
     # Truths must no longer be pinned at [0, 1]
     assert not np.array_equal(shuf.truth, us.truth)
     assert len(set(shuf.truth.tolist())) > 4
-
-
