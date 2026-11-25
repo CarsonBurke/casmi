@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -259,9 +259,11 @@ def prepare(args) -> None:
           flush=True)
 
 
-def plan_metadata(path: Path) -> dict:
-    meta = read_json(path / "manifest.json")
-    if meta["format"] != PLAN_FORMAT or meta["source"] != source_stamp():
+def plan_metadata(path: Path, archive: dict | None = None) -> dict:
+    manifest = path / "manifest.json"
+    meta = read_json(manifest)
+    matches = (meta["source"] == source_stamp() if archive is None else receipt.file_digest(manifest) == archive)
+    if meta["format"] != PLAN_FORMAT or not matches:
         raise ValueError("the likelihood plan's code or format changed")
     if corpus_binding(Path(meta["corpus"])) != meta["fit_binding"]:
         raise ValueError("the likelihood plan's signed positive corpus or copy roster changed")
@@ -271,6 +273,30 @@ def plan_metadata(path: Path) -> dict:
     if receipt.file_digest(path / "prefix.npy") != meta["prefix"]:
         raise ValueError("the likelihood plan's opportunity ledger changed")
     return meta
+
+
+def completed_archive(checkpoint: Path) -> tuple[dict, dict]:
+    """Permit byte-for-byte tape replay from a completed native precursor, with no initializer."""
+    proof = read_json(checkpoint.with_name("likelihood-ancestry.json"))
+    if (proof.get("format") != FORMAT or proof.get("stage_complete") is not True
+            or proof.get("initializer", False) is not None or proof.get("checkpoint") != receipt.file_digest(checkpoint)):
+        raise ValueError("archive reuse requires the checkpoint named by its completed clean fit proof")
+    saved = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
+    binding, config = saved["fit_binding"], saved["config"]
+    if (saved.get("weights") != "ema" or saved["step"] != proof["step"] or saved["step"] < MIN_STEPS
+            or binding != proof["fit_binding"] or config.get("capacity") is not None
+            or config.get("initializer", False) is not None or config.get("neutral_domain") is not True):
+        raise ValueError("archive reuse requires the full-dose native V4 baseline")
+    return binding, proof["audit"]["fixed_schedule"]
+
+
+def precursor_model(adducts: tuple[str, ...], capacity: str) -> OmniConfig:
+    model = ForwardConfig(n_adducts=len(adducts), noise_gate="peak", noise_dim=64, noise_ffn=2, library=False)
+    if capacity == "wide":
+        model = replace(model, d_model=512, n_heads=16, attn_pool_heads=8)
+    elif capacity != "native":
+        raise ValueError(f"unregistered precursor capacity {capacity!r}")
+    return OmniConfig(model, emission="kinetics", prior="none", adducts=adducts, neutral_domain=True)
 
 
 def tape(path: Path, meta: dict) -> tuple[startup.Steps, dict]:
@@ -386,7 +412,10 @@ def finish(out: Path, net: OmniModel, ema: EMA, state: dict, conf: dict, meta: d
 
 
 def run(args) -> None:
-    meta = plan_metadata(args.plan)
+    parent, dose = (None, None) if args.reuse_baseline is None else completed_archive(args.reuse_baseline)
+    if args.capacity == "wide" and parent is None:
+        raise ValueError("wide capacity requires the native baseline's immutable tape")
+    meta = plan_metadata(args.plan, None if parent is None else parent["plan"])
     steps, tm = tape(args.plan, meta)
     sh = OmniShape(**meta["shape"])
     prefix = np.load(args.plan / "prefix.npy", allow_pickle=False)
@@ -394,17 +423,25 @@ def run(args) -> None:
     epoch = meta["plan_info"]["nll"]["steps_per_epoch_a"]
     data = Path(meta["data"])
     adducts = tuple((data / "corpus/spectra_store/adducts.txt").read_text().splitlines())
-    model = ForwardConfig(n_adducts=len(adducts), noise_gate="peak", noise_dim=64, noise_ffn=2, library=False)
-    model_cfg = OmniConfig(model, emission="kinetics", prior="none", adducts=adducts, neutral_domain=True)
-    tc = TrainConfig(model=model)
+    model_cfg = precursor_model(adducts, args.capacity)
+    tc = TrainConfig(model=model_cfg.model)
     conf = {"format": FORMAT, "steps": total, "phase_boundary": boundary, "seed": meta["seed"], "hits": HITS,
-            "model": asdict(model), "train": {field: getattr(tc, field) for field in TRAIN_FIELDS},
+            "model": asdict(model_cfg.model), "train": {field: getattr(tc, field) for field in TRAIN_FIELDS},
             "initializer": None, "neutral_domain": True, "condition_dropout": meta["condition_dropout"]}
     binding = {"format": FORMAT, "initializer": None, "corpus": meta["fit_binding"]["corpus"],
                "copy_closure": meta["fit_binding"]["copy_closure"], "members": meta["fit_binding"]["members"],
                "plan": tm["plan"], "tape": tm["payload"], "steps": total, "phase_boundary": boundary}
+    if parent is not None and (binding != parent or meta["audit"]["fixed_schedule"] != dose):
+        raise ValueError("the replay's exact tape, schedule or clean data differ from the baseline")
+    if args.capacity != "native":
+        conf["capacity"] = args.capacity
+        binding["capacity"] = args.capacity
     print(json.dumps(binding), flush=True)
     if args.check:
+        with torch.device("meta"):
+            dry = OmniModel(model_cfg)
+        print(json.dumps({"parameters": sum(p.numel() for p in dry.parameters()), "shape": meta["shape"],
+                          "capacity": args.capacity, "dose": meta["audit"]["fixed_schedule"]}), flush=True)
         return
     out = args.run_dir
     live = out / "ckpt.pt"
@@ -532,6 +569,8 @@ def main() -> None:
     train.add_argument("--slice-updates", type=int, required=True)
     train.add_argument("--workers", type=int, default=4)
     train.add_argument("--checkpoint-every", type=int, default=2048)
+    train.add_argument("--capacity", choices=("native", "wide"), default="native")
+    train.add_argument("--reuse-baseline", type=Path, help="Bind an unchanged replay to this completed native EMA.")
     train.add_argument("--profile", action="store_true")
     train.add_argument("--resume", action="store_true")
     train.add_argument("--check", action="store_true")

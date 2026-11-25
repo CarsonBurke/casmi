@@ -165,12 +165,22 @@ plus fit receipts and logs from `scripts/omni_np/v5_readout.py`. Both reuse all 
 signed joint updates; the two receipts verify 214 bit-identical frozen V4 tensors.
 `scripts/omni_np/v5_intensity.py` reuses the 3,072-update V4 positive tape and saves only
 the new head alongside the same inherited V4 tensors in its terminal EMA under
-`runs/omni/omni-np/v5-intensity/`. The registered score names are
+`runs/omni/omni-np/v5-intensity/` (26.9 MiB terminal EMA). The registered score names are
 `omni-v5-control`, `omni-v5-challengers`, and `omni-v5-intensity` in the seven existing
-evaluation packs. `data/tmp/omni_np_v5_20261125/` holds the physical-rival and channel
+evaluation packs (329.3 MiB across the scored tables and bindings).
+`data/tmp/omni_np_v5_20261125/` (272 KiB on disk) holds the physical-rival and channel
 receipts from `scripts/omni_np/{v5_diagnose,v5_evaluate}.py`, and the held-read launcher
 and queue receipts. No new structure, fragment or acquisition store is built.
 [V5 experiment](experiments/2026-11-25_omni-np_v5-readout-intensity.md)
+
+The 512-wide likelihood capacity fit in `runs/omni/omni-np/wide-mle/` replays the exact
+same signed V4 MLE tape with `scripts/omni_np/v4_likelihood.py`. Its checkpoint config records
+the wider parameters and fixed dose. `data/tmp/omni_np_capacity_20261125/` holds the real-update profile,
+fit and score queue receipts, held scoring launcher, and the paired scope summaries from
+`scripts/omni_np/capacity_read.py`. The `omni-v4-wide` FP16 score name addresses the existing
+evaluation packs. The two missing `omni-v4-mle` H1 and z_np score bindings are produced from the
+unchanged control checkpoint.
+[Capacity experiment](experiments/2026-11-25_omni-np_capacity-at-dose.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
