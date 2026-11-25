@@ -129,6 +129,8 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `serve/w1-k128-qual.parquet` and its receipt bind 65,416 frozen nominees over 512 counted W1 queries for whole-query K128 profiling. `w1-recovery/` holds the exact 2,750-query reach and loss-stage audit (193 KB). `scripts/iso_unified/w1_recovery.py` replays fixed-budget and append-only nomination and binds catalogue, historical pool and writer witnesses. [K128 profile](experiments/2026-11-24_iso-unified_serve-k128-throughput.md) · [Recovery audit](experiments/2026-11-24_iso-unified_w1-recovery.md)
 
+`w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
+
 ### IsoFormer Stage 3 kinetic unfreezing
 
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
