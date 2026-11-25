@@ -1643,7 +1643,7 @@ receipt and packs the guarded evidence just for retained
 Stage 3 nominees. The runner deletes the temporary donor
 sidecar after scoring.
 
-`data/tmp/iso_rag_20261125/wide-donors/` (399 MiB) seals the
+`data/tmp/iso_rag_20261125/wide-donors/` (2.7 GiB) seals the
 R25/W4 producer check. `live/` contains the H1 adapter output
 for 154 queries and 19,703 candidates. `h1-k128-sidecar/`,
 `np500-k128-sidecar/`, and `clean-z-sidecars/` cover 308,
@@ -1656,6 +1656,20 @@ the candidate-conditioned donor readout for the signed v2
 bundle. `donor_present.npy` binds scalar-only donor availability.
 Peak geometry and exact evidence use the first four slots.
 [Wide donor record](experiments/2026-11-25_iso-rag_wide-donor-sidecar.md)
+
+`fit-sidecar/` holds 20,658 fit bags and 861,758 candidates
+(1.64 GB of arrays). `w1-sidecar/` has 2,750 bags and 351,632
+candidates (633 MB). `held-sidecar/` keeps 1,432 bags and
+86,733 candidates (162 MB). The sibling inputs bind each of
+the original native stores. Rebuild with `stage_fit`,
+`stage_eval`, and the `held_donors` retrieve and attach commands
+under `scripts.iso_rag`, using `--donor-width 25` at retrieval.
+`fit-input/blocked-fit-bags.parquet` retains the three blocked
+fit bags, and `fit-impact/w1-query-flags.parquet` supplies the
+broader 14-owner quarantine. The fit and held receipts record
+zero issued-lane copy witnesses and zero held donor conflicts
+under the combined copy closure.
+[Production pack record](experiments/2026-11-25_iso-rag_wide-donor-materialize.md)
 
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
