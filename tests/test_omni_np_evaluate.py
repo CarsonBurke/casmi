@@ -81,3 +81,46 @@ def test_h1_diagnostics_use_physical_modal_adduct_and_fixed_mass_boundary():
 
     with pytest.raises(ValueError, match="frozen measured owners"):
         h1_query_conditions(queries, meta.with_columns(mol_id=pl.col("mol_id") + 1), masses)
+
+
+def test_exact_frontier_cutoff_preserves_truth_aliases_ties_and_scored_reach(monkeypatch):
+    n = 66
+    truth_key = "A" * 14
+    scores = [*np.arange(n, 0, -1, dtype=float)]
+    keys = [
+        [f"{i:014d}" for i in range(n - 1)] + [truth_key],
+        ["D" * 14] * 64 + [truth_key, "E" * 14],
+        [f"{i:014d}" for i in range(n)],
+        [truth_key] + [f"{i:014d}" for i in range(1, n)],
+        [f"{i:014d}" for i in range(n - 1)] + [truth_key],
+    ]
+    db_scores = [scores, scores, [1.] * n, scores, scores]
+    truth_scores = [0., 0., 1., 0., None]
+    data = []
+    exact = {}
+    for qid, (db_keys, db, truth) in enumerate(zip(keys, db_scores, truth_scores, strict=True)):
+        data.append((qid, True, -1, truth_key, truth))
+        for i, (key, score) in enumerate(zip(db_keys, db, strict=True)):
+            row = qid * n + i
+            exact[row] = key
+            data.append((qid, False, row, None, score))
+    rows = pl.DataFrame(data, schema=["qid", "is_true", "isomer_row", "mkey", "omni_np"], orient="row")
+    queries = rows.select("qid").unique().sort("qid")
+    seen = set()
+    monkeypatch.setattr("scripts.omni_np.evaluate.grant", lambda: 1)
+
+    class Keys:
+        def metric_keys(self, ids, workers):
+            assert workers == 1
+            seen.update(ids)
+            return np.array([exact[i] for i in ids])
+
+    adaptive = exact_frontier(rows, Keys())
+    full = rows.with_columns(mkey=pl.Series([exact.get(i, truth_key) for i in rows["isomer_row"]]))
+    adaptive, full = [q.with_columns(is_true=(pl.col("mkey") == truth_key).fill_null(False)) for q in (adaptive, full)]
+    assert n - 1 not in seen
+    assert (3 + 1) * n - 1 not in seen
+    assert 2 * n - 2 in seen
+    assert 3 * n - 1 in seen
+    assert 5 * n - 1 in seen
+    assert query_rr(queries, adaptive, ("omni_np",)).equals(query_rr(queries, full, ("omni_np",)))
