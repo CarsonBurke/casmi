@@ -3454,3 +3454,21 @@ bags, 2,048 candidate rows and a signed count reuse/missing partition.
 `scripts/foundations/stage3_capacity.py` reads the existing V4 fit,
 rival and joint-geometry receipts without creating a new packed store.
 [Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
+
+### Blind clean-z neural formula portfolio
+
+`data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
+same 738 physical query bags to the fitted and precursor-only formula
+menus and to exact catalogue, variant and structure-only MassSpecGym
+candidates. It carries K128 slot ranks and a shared writer request plan.
+`support/` (24 KiB) is its separate exact-key read. The
+`prompts/` lossless tape (127 MiB) uses V3 copy-closed measured donor
+slots and native peak evidence recomputed for 3,816 query/formula pairs.
+`geometry/` (1.1 GiB) holds one graph and acquisition store plus pending
+edge geometry for 72,065 graph-scan pairs over 42,915 native candidate
+rows. Identical candidate order for the same query shares a native
+scorer bag. The builders and readers are
+`scripts/editsearch/c3_neural_{portfolio,writer,score}.py`.
+[Nomination](experiments/2026-11-25_c3-iterate_neural-formula-catalogue.md)
+· [Writer](experiments/2026-11-25_c3-iterate_neural-formula-writer.md)
+· [Scorer](experiments/2026-11-25_c3-iterate_neural-formula-scorer.md).
