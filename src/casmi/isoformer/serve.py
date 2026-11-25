@@ -432,7 +432,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
         features = None
         if library is not None:
-            features = LibraryEvidence(*(x.pin_memory() for x in project_library(
+            features = LibraryEvidence(*(None if x is None else x.pin_memory() for x in project_library(
                 library, rs, i, query_to_bag, collated["slot_spec"], pre)))
         width = views(cpu, layouts[bucket])["q_n"]
         active = torch.nonzero((width > 0) & pre.bag_valid.any(-1)).flatten().pin_memory()

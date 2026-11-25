@@ -326,3 +326,55 @@ def test_donor_readout_independent_branch_dropout(monkeypatch):
         model.exact_out.weight.copy_(e_w)
     torch.testing.assert_close(out[0], ref_exact[0])
     torch.testing.assert_close(out[1], ref_analog[1])
+
+
+def test_donor_only_tail_abi_analog_only_and_peak_parity():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    r_peak = evidence.peak.shape[2]
+    r_extra = 3
+    ctx_mask = cand_valid.clone()
+    w_peak = torch.full((b, p), 1.0 / p)
+    peak_model = _trained_fixture(d=d, separate_alignments=True).eval()
+    donor_model = _trained_donor_readout(d=d).eval()
+
+    # Extend donor/pair/same_key by r_extra tail slots (all masked False initially -> bit-identical to R_peak!)
+    donor_ext = torch.cat((evidence.donor, torch.full((b, r_extra, DONOR_FEATURES), float("nan"))), dim=1)
+    pair_ext = torch.cat((evidence.pair, torch.full((b, k, r_extra, PAIR_FEATURES), float("nan"))), dim=2)
+    sk_ext = torch.cat((evidence.same_key, torch.ones((b, k, r_extra), dtype=torch.bool)), dim=2)
+    dv_false = torch.cat((torch.ones((b, r_peak), dtype=torch.bool), torch.zeros((b, r_extra), dtype=torch.bool)), dim=1)
+    ev_tail_off = LibraryEvidence(
+        evidence.peak, evidence.peak_valid, evidence.direct, donor_ext, pair_ext, sk_ext, dv_false,
+    )
+    torch.testing.assert_close(peak_model(h, ev_tail_off, peak_valid, cand_valid), peak_model(h, evidence, peak_valid, cand_valid))
+    torch.testing.assert_close(
+        donor_model(ev_tail_off, peak_valid, cand_valid, ctx_mask, w_peak),
+        donor_model(evidence, peak_valid, cand_valid, ctx_mask, w_peak),
+        atol=1e-6, rtol=1e-6,
+    )
+
+    # Activate tail slot 0 with valid analog features (same_key=False on tail): affects analog readout, leaves peak_model identical!
+    donor_on = torch.cat((evidence.donor, torch.full((b, r_extra, DONOR_FEATURES), 0.7)), dim=1)
+    pair_on = torch.cat((evidence.pair, torch.zeros((b, k, r_extra, PAIR_FEATURES))), dim=2)
+    pair_on[:, 1, r_peak, 0] = 0.92
+    sk_on = torch.cat((evidence.same_key, torch.zeros((b, k, r_extra), dtype=torch.bool)), dim=2)
+    dv_on = dv_false.clone()
+    dv_on[:, r_peak] = True
+    ev_tail_on = LibraryEvidence(evidence.peak, evidence.peak_valid, evidence.direct, donor_on, pair_on, sk_on, dv_on)
+    torch.testing.assert_close(peak_model(h, ev_tail_on, peak_valid, cand_valid), peak_model(h, evidence, peak_valid, cand_valid))
+    out_on = donor_model(ev_tail_on, peak_valid, cand_valid, ctx_mask, w_peak)
+    out_base = donor_model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+    assert torch.isfinite(out_on).all()
+    assert not torch.allclose(out_on, out_base)
+
+    # Even if same_key=True on tail slot, exact_branch MUST stay masked out on tail (zero leak into exact_out!)
+    sk_bad = sk_on.clone()
+    sk_bad[:, 1, r_peak] = True
+    ev_tail_sk = ev_tail_on._replace(same_key=sk_bad)
+    with torch.no_grad():
+        donor_model.analog_out.weight.zero_()
+    torch.testing.assert_close(
+        donor_model(ev_tail_sk, peak_valid, cand_valid, ctx_mask, w_peak),
+        donor_model(evidence, peak_valid, cand_valid, ctx_mask, w_peak),
+        atol=1e-6, rtol=1e-6,
+    )

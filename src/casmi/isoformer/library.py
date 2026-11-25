@@ -37,12 +37,13 @@ class LibraryEvidence(NamedTuple):
     acquisitions and supplies exact identity only for independent references.
     """
 
-    peak: torch.Tensor        # (B, P, R, PEAK_FEATURES)
-    peak_valid: torch.Tensor  # (B, P, R), measured match on at least one channel
-    direct: torch.Tensor      # (B, P, R), measured m/z match
-    donor: torch.Tensor       # (B, R, DONOR_FEATURES)
-    pair: torch.Tensor        # (B, K, R, PAIR_FEATURES)
-    same_key: torch.Tensor    # (B, K, R), exact metric_key identity
+    peak: torch.Tensor        # (B, P, R_peak, PEAK_FEATURES)
+    peak_valid: torch.Tensor  # (B, P, R_peak), measured match on at least one channel
+    direct: torch.Tensor      # (B, P, R_peak), measured m/z match
+    donor: torch.Tensor       # (B, R_donor, DONOR_FEATURES), R_donor >= R_peak
+    pair: torch.Tensor        # (B, K, R_donor, PAIR_FEATURES)
+    same_key: torch.Tensor    # (B, K, R_donor), exact metric_key identity
+    donor_valid: torch.Tensor | None = None  # optional (B, R_donor) guarded presence mask for donor-only tail (R_donor > R_peak)
 
 
 class LibraryAnalogFusion(nn.Module):
@@ -99,7 +100,8 @@ class LibraryAnalogFusion(nn.Module):
 
     def forward(self, h: torch.Tensor, evidence: LibraryEvidence, peak_valid: torch.Tensor,
                 cand_valid: torch.Tensor) -> torch.Tensor:
-        if evidence.peak.shape[2] == 0:
+        r_peak = evidence.peak.shape[2]
+        if r_peak == 0:
             return torch.zeros_like(h)
         measured = evidence.peak_valid & peak_valid[:, :, None]
         if self.training and self.dropout:
@@ -115,9 +117,9 @@ class LibraryAnalogFusion(nn.Module):
         donor_valid = matched.any(dim=1)
         cell_valid = cand_valid[:, :, None] & matched.any(dim=-1)[:, None, :]
         q = self.query(h.masked_fill(~cell_valid[..., None], 0))
-        donor = evidence.donor.to(h.dtype).masked_fill(~donor_valid[..., None], 0)
+        donor = evidence.donor[:, :r_peak].to(h.dtype).masked_fill(~donor_valid[..., None], 0)
         pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]
-        pair = evidence.pair.to(h.dtype).masked_fill(~pair_valid[..., None], 0)
+        pair = evidence.pair[:, :, :r_peak].to(h.dtype).masked_fill(~pair_valid[..., None], 0)
         delta = pair[..., 1:]
         pair = torch.cat((pair[..., :1], delta.sign() * torch.log1p(delta.abs()) / 4), dim=-1)
 
@@ -136,7 +138,7 @@ class LibraryAnalogFusion(nn.Module):
         # The identity path reads only the direct alignment and cannot turn a
         # shifted fragment into exact-reference evidence.
         exact = self.direct_value(peak[..., :3])
-        exact_weight = weight * evidence.same_key[:, :, None, :]
+        exact_weight = weight * evidence.same_key[:, :, None, :r_peak]
         direct = torch.einsum("bkpr,bprh->bkph", exact_weight, exact * exact_overlap[..., None].to(exact.dtype))
         return self.out(torch.cat((analog, direct), dim=-1)).to(h.dtype)
 
@@ -226,20 +228,42 @@ class LibraryDonorReadout(nn.Module):
         w_peak: torch.Tensor,
     ) -> torch.Tensor:
         B, K = cand_valid.shape
-        R = evidence.peak.shape[2]
+        R_peak = evidence.peak.shape[2]
+        R = evidence.donor.shape[1]
         dev = cand_valid.device
         if R == 0:
             return torch.zeros((B, K, self.d_model), dtype=torch.float32, device=dev)
+        if R < R_peak:
+            raise ValueError(f"donor width {R} cannot be smaller than peak alignment width {R_peak}")
 
         with torch.autocast(dev.type, enabled=False):
-            measured = evidence.peak_valid & peak_valid[:, :, None]  # (B, P, R)
-            donor_valid = measured.any(dim=1)  # (B, R)
+            measured = evidence.peak_valid & peak_valid[:, :, None]  # (B, P, R_peak)
+            peak_donor_valid = measured.any(dim=1)  # (B, R_peak)
+            if evidence.donor_valid is None:
+                if R != R_peak:
+                    raise ValueError("donor-only tail (R_donor > R_peak) requires an explicit guarded donor_valid mask")
+                donor_valid = peak_donor_valid
+            else:
+                if evidence.donor_valid.shape != (B, R):
+                    raise ValueError(f"donor_valid must have shape {(B, R)}, got {tuple(evidence.donor_valid.shape)}")
+                # Columns 0..R_peak-1 keep exact peak-alignment binding; auxiliary tail R_peak..R-1 uses guarded donor_valid.
+                if R > R_peak:
+                    tail_valid = evidence.donor_valid[:, R_peak:].bool() & peak_valid.any(dim=1, keepdim=True)
+                    donor_valid = torch.cat((peak_donor_valid, tail_valid), dim=1)
+                else:
+                    donor_valid = peak_donor_valid & evidence.donor_valid.bool()
             pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]  # (B, K, R)
 
             peak = evidence.peak.float().masked_fill(~measured[..., None], 0.0)
             donor = evidence.donor.float().masked_fill(~donor_valid[..., None], 0.0)
             pair = evidence.pair.float().masked_fill(~pair_valid[..., None], 0.0)
             same_key = evidence.same_key & pair_valid
+            if R > R_peak:
+                # Restrict auxiliary donor-only tail strictly to the analog branch (never exact-identity C1).
+                peak_slot = torch.arange(R, device=dev)[None, None, :] < R_peak
+                same_key_exact = same_key & peak_slot
+            else:
+                same_key_exact = same_key
             wp = w_peak.float().masked_fill(~peak_valid, 0.0)
 
             if self.training and self.dropout > 0.0:
@@ -250,22 +274,27 @@ class LibraryDonorReadout(nn.Module):
                 keep_exact = keep_analog
 
             analog_ok = pair_valid & (~same_key) & keep_analog
-            exact_ok = pair_valid & same_key & keep_exact
+            exact_ok = pair_valid & same_key_exact & keep_exact
 
-            # Per-donor intensity-weighted peak alignment summary: (B, R, 6)
-            q_i, d_i, _, s_i, _, l_i, _ = peak.unbind(-1)
-            direct_m = evidence.direct & measured
-            direct_sum = (q_i * d_i).masked_fill(~direct_m, 0.0).sum(dim=1)
-            shifted_sum = (q_i * s_i).sum(dim=1)
-            loss_sum = (q_i * l_i).sum(dim=1)
-            any_sum = (q_i * torch.maximum(d_i, torch.maximum(s_i, l_i))).sum(dim=1)
-            w_tot = wp.sum(dim=1, keepdim=True).clamp(min=1e-6)
-            matched_w_frac = (wp[:, :, None] * measured.float()).sum(dim=1) / w_tot
-            direct_w_frac = (wp[:, :, None] * direct_m.float()).sum(dim=1) / w_tot
-            peak_sum = (
-                torch.stack([direct_sum, shifted_sum, loss_sum, any_sum, matched_w_frac, direct_w_frac], dim=-1)
-                * donor_valid[..., None].float()
-            )
+            # Per-donor intensity-weighted peak alignment summary: (B, R_peak, 6) -> zero-padded to (B, R, 6)
+            if R_peak > 0:
+                q_i, d_i, _, s_i, _, l_i, _ = peak.unbind(-1)
+                direct_m = evidence.direct & measured
+                direct_sum = (q_i * d_i).masked_fill(~direct_m, 0.0).sum(dim=1)
+                shifted_sum = (q_i * s_i).sum(dim=1)
+                loss_sum = (q_i * l_i).sum(dim=1)
+                any_sum = (q_i * torch.maximum(d_i, torch.maximum(s_i, l_i))).sum(dim=1)
+                w_tot = wp.sum(dim=1, keepdim=True).clamp(min=1e-6)
+                matched_w_frac = (wp[:, :, None] * measured.float()).sum(dim=1) / w_tot
+                direct_w_frac = (wp[:, :, None] * direct_m.float()).sum(dim=1) / w_tot
+                peak_sum = (
+                    torch.stack([direct_sum, shifted_sum, loss_sum, any_sum, matched_w_frac, direct_w_frac], dim=-1)
+                    * peak_donor_valid[..., None].float()
+                )
+                if R > R_peak:
+                    peak_sum = F.pad(peak_sum, (0, 0, 0, R - R_peak), value=0.0)
+            else:
+                peak_sum = torch.zeros((B, R, 6), dtype=torch.float32, device=dev)
 
             donor_bkr = donor[:, None, :, :].expand(B, K, R, DONOR_FEATURES)
             peak_bkr = peak_sum[:, None, :, :].expand(B, K, R, 6)

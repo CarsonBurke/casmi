@@ -20,7 +20,9 @@ SPECTRA_INPUTS = tuple(f"{name}.npy" for name in (
 
 
 def move_library(evidence, device):
-    return None if evidence is None else LibraryEvidence(*(x.to(device, non_blocking=True) for x in evidence))
+    return None if evidence is None else LibraryEvidence(
+        *(None if x is None else x.to(device, non_blocking=True) for x in evidence)
+    )
 
 
 def project_library(sidecar, rs, batch, query_to_bag, slot_spec, pre):
@@ -207,7 +209,7 @@ class LibrarySidecar:
         output.peak[out_b, out_p] = self.peak[indexes]
         output.peak_valid[out_b, out_p] = self.peak_valid[indexes]
         output.direct[out_b, out_p] = self.direct[indexes]
-        return LibraryEvidence(*(torch.from_numpy(array) for array in output))
+        return LibraryEvidence(*(None if array is None else torch.from_numpy(array) for array in output))
 
     @staticmethod
     def _physical_rows(bag_ids: np.ndarray, slot_spec: np.ndarray, bags: np.ndarray, slots: np.ndarray) -> np.ndarray:

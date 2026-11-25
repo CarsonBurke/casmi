@@ -253,6 +253,48 @@ def test_score_table_rejects_unpermuted_proposal_on_perm_table(tmp_path):
         )
 
 
+def test_axial_peak_atom_refresh_zero_init_equivariance_and_warmstart():
+    cfg = replace(_tiny_cfg(comparative=True), use_absent_head=True)
+    s2 = IsoFormer(cfg).eval()
+    _randomize_zero_inits(s2)
+    s3 = IsoFormer(replace(cfg, axial_peak_atom=True)).eval()
+    missing, unexpected = s3.load_stage2_weights(s2.state_dict(), anchor_trunk=True)
+    assert not unexpected
+    assert any(".atom_cross." in k for k in missing)
+
+    bb, bag = _toy_inputs(B_q=2, K=6, P=8)
+    with torch.no_grad():
+        base = s2(bb, bag)
+        step0 = s3(bb, bag)
+    torch.testing.assert_close(step0.score, base.score, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(step0.z_absent, base.z_absent, atol=0.0, rtol=0.0)
+
+    # Non-zero atom_cross weights preserve exact K-equivariance, tail-decoy immunity, and finite grads
+    _randomize_zero_inits(s3)
+    out1 = s3(bb, bag)
+    assert torch.isfinite(out1.score).all()
+    assert not torch.allclose(out1.score, base.score)
+    out1.score.sum().backward()
+    assert all(
+        torch.isfinite(p.grad).all()
+        for n, p in s3.named_parameters()
+        if ".atom_cross." in n and p.grad is not None
+    )
+
+    perm = torch.tensor([3, 1, 4, 0, 2, 5])
+    bag_p = bag._replace(
+        inst_peak=bag.inst_peak[:, perm],
+        all_scan_ll=bag.all_scan_ll[:, perm],
+        cand_mol=bag.cand_mol[:, perm],
+        cand_valid=bag.cand_valid[:, perm],
+        ctx_mask=bag.ctx_mask[:, perm],
+    )
+    with torch.no_grad():
+        out_p = s3(bb, bag_p)
+    torch.testing.assert_close(out_p.score, out1.score.detach()[:, perm], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(out_p.z_absent, out1.z_absent.detach(), atol=1e-5, rtol=1e-5)
+
+
 def _randomize_zero_inits(model: IsoFormer) -> None:
     """Perturb zero-init residual projections so equivariance & invariance tests exercise non-trivial weights."""
     g = torch.Generator().manual_seed(42)
