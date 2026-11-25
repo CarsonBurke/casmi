@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import islice, zip_longest
+from itertools import chain, islice, zip_longest
 from math import isfinite
 
 import numpy as np
@@ -90,7 +90,7 @@ class _Draft:
     capacity: int
     keys: set[str]
     drawings: list[_Drawing]
-    continuation: tuple[list[list[Neighbour]], np.ndarray, tuple[int, ...], set[str]] | None
+    continuation: tuple[list[list[Neighbour]], list[list[Neighbour]], np.ndarray, tuple[int, ...], set[str]] | None
 
 
 @lru_cache(maxsize=256)
@@ -221,17 +221,22 @@ def _prepare(request: BeamRequest, policy: BeamPolicy) -> BeamResult | _Draft:
     bridges = [_Drawing(p.smiles, p.kind, p.score) for p in propose(
         viable, formula, obs, limit=_BRIDGES, three_parent=False, seen=seen)]
     seen.update(p.smiles for p in bridges)
-    continuation = (opened, refs, target, seen) if policy.complete_open and any(opened) else None
+    continuation = (opened, closed, refs, target, seen) if policy.complete_open and (any(opened) or any(closed)) else None
     return _Draft(n, incumbent, capacity, set(parents), _rank(direct, bridges), continuation)
 
 
 def _complete(draft: _Draft, *, label: bool = False) -> list[_Drawing]:
     assert draft.continuation is not None
-    opened, refs, target, seen = draft.continuation
+    opened, closed, refs, target, seen = draft.continuation
     no_sites = np.empty(0)
+    # Reaching the target formula still leaves neutral edits. Reuse the existing
+    # hop budget, preserving search and issue priority for off-formula legs.
+    open_legs = list(islice(_round_robin(opened), _OPEN))
+    intermediates = chain(open_legs, islice(_round_robin(closed), _OPEN - len(open_legs)))
     legs = [tuple(neighbours(item.graph, target, 1, refs, no_sites, _CHILDREN))
-            for item in islice(_round_robin(opened), _OPEN)]
-    terminal = (item for item in _round_robin(legs) if graph_counts(item.graph) == target)
+            for item in intermediates]
+    terminal = (item for lane in (legs[:len(open_legs)], legs[len(open_legs):])
+                for item in _round_robin(lane) if graph_counts(item.graph) == target)
     drawn = _draw(terminal, seen, _OPEN * _CHILDREN)
     if label:
         return [_Drawing(item.smiles, f"complete:{item.move}", item.proxy) for item in drawn]
