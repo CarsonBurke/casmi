@@ -162,6 +162,7 @@ WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "
 # files omni opens under that tree (its checkpoint's recorded fwd-v2, the corpus's adduct vocabulary its edge count
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
 OMNI_PRECISION = "fp16"
+ISOFORMER_CHECKPOINT = "isoformer.pt"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
 # The compact store is bound to the staged database and replaces the dense isomer attachment.
 MORGAN_ROWS_FILES = frozenset(f"data/e2s/morgan_rows/{name}"
@@ -482,7 +483,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
                   entropy_reference: Path | None = None, s2o: Path | None = None,
                   omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None,
-                  morgan_rows: Path | None = None) -> None:
+                  morgan_rows: Path | None = None, isoformer_checkpoint: Path | None = None,
+                  isoformer_mode: str = "shadow") -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
@@ -523,6 +525,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
     if omni_checkpoint is not None and s2o is None:
         raise ValueError("an omni checkpoint override needs S2o's omni release")
+    if isoformer_checkpoint is not None and s2o is None:
+        raise ValueError("an IsoFormer checkpoint needs S2o's shared Omni release")
     if frozen_w1 is not None and (packed or compact or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
@@ -575,7 +579,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
             if s2o is not None:
-                header["stage2_omni"] = stage_s2o(out, s2o, omni, omni_checkpoint)
+                header["stage2_omni"] = stage_s2o(out, s2o, omni, omni_checkpoint, isoformer_checkpoint=isoformer_checkpoint,
+                                                  isoformer_mode=isoformer_mode)
             # After S2o's patch: the index must match the analogs.py the run serves, not the one the patch replaced.
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base,
@@ -625,7 +630,34 @@ def extract(commit: str, path: str, dst: Path) -> None:
         archive.extractall(dst, filter="data")
 
 
-def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None) -> dict:
+def isoformer_binding(checkpoint: Path, backbone: Path) -> dict:
+    """Bind a portable IsoFormer head to the exact Omni weights in the release."""
+    import torch
+
+    from casmi.isoformer.checkpoints import ROW_CONTEXT_FORMAT, checkpoint_digest, require_checkpoint, require_frozen_backbone
+    from casmi.omni.evaluate import in_tree
+
+    identity = checkpoint_digest(checkpoint)
+    saved = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
+    if (not isinstance(saved, dict) or not isinstance(saved.get("model_config"), dict) or not saved.get("model")
+            or not isinstance(saved.get("backbone_ckpt"), str) or not saved["backbone_ckpt"]):
+        raise ValueError(f"{checkpoint} does not carry an IsoFormer model and backbone path")
+    require_checkpoint(saved, checkpoint)
+    require_frozen_backbone(saved, checkpoint)
+    recorded = ROOT / Path(in_tree(saved["backbone_ckpt"]))
+    backbone_sha = file_digest(backbone)["sha256"]
+    if not recorded.is_file() or file_digest(recorded)["sha256"] != backbone_sha:
+        raise ValueError(f"{checkpoint}: its recorded Omni backbone must match the shared release byte for byte")
+    binding = {"format": "casmi.isoformer.shared.v1", "checkpoint": ISOFORMER_CHECKPOINT,
+               "checkpoint_sha256": identity["sha256"], "backbone_sha256": backbone_sha,
+               "precision": OMNI_PRECISION}
+    if saved.get("row_context_format") == ROW_CONTEXT_FORMAT:
+        binding["row_context_format"] = ROW_CONTEXT_FORMAT
+    return binding
+
+
+def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None, *,
+              isoformer_checkpoint: Path | None = None, isoformer_mode: str = "shadow") -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it; the patch's other files are new to the frozen tree, e.g. `casmi/structure/`, links to this
     repository's own modules, copied as they are at staging and recorded in the header's `patch` digests),
@@ -671,12 +703,31 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
         checkpoint = override
     commit = resolve_commit(omni_commit)
     header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION}
+    if isoformer_checkpoint is not None:
+        if checkpoint.name == ISOFORMER_CHECKPOINT:
+            raise ValueError("the Omni backbone and IsoFormer head need distinct files")
+        header["isoformer"] = isoformer_binding(isoformer_checkpoint, checkpoint)
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
         extract(commit, "src", release)
         if not (release / "src/casmi/omni/serve.py").is_file():
             raise ValueError(f"{commit} has no casmi.omni.serve")
-        imported = subprocess.run([sys.executable, "-c", "import casmi.omni.serve"], cwd=scratch, capture_output=True,
+        check_import = "import casmi.omni.serve"
+        if isoformer_checkpoint is not None:
+            adapters = ("src/casmi/isoformer/kaggle_serve.py", "src/casmi/omni/serve.py", "src/casmi/setrank_nomination.py")
+            for rel in adapters:
+                shutil.copyfile(ROOT / rel, release / rel)
+            header["isoformer"].update(mode=isoformer_mode,
+                                      adapters={rel: file_digest(release / rel)["sha256"] for rel in adapters})
+            check_import += ("\nfrom casmi.isoformer.serve import score_packed"
+                             "\nfrom casmi.isoformer.checkpoints import checkpoint_digest"
+                             "\nfrom casmi.isoformer.model import _can_flex, _neg_mask"
+                             "\nimport casmi.isoformer.kaggle_serve")
+            if (format_version := header["isoformer"].get("row_context_format")) is not None:
+                check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
+                                 f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
+                                 "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
+        imported = subprocess.run([sys.executable, "-c", check_import], cwd=scratch, capture_output=True,
                                   text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
         if imported.returncode:
             raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
@@ -694,7 +745,14 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
             snapshot(f, out / "data/models/ranker_s2" / f.name)
         snapshot(boosters / CONTRACT, out / "data/models/ranker_s2" / CONTRACT)
         snapshot(release, out / "data/models/omni", exclude=("__pycache__",))
-    snapshot(checkpoint, out / "data/models/omni" / checkpoint.name)
+    staged_backbone = out / "data/models/omni" / checkpoint.name
+    snapshot(checkpoint, staged_backbone)
+    if isoformer_checkpoint is not None:
+        staged_head = out / "data/models/omni" / ISOFORMER_CHECKPOINT
+        snapshot(isoformer_checkpoint, staged_head)
+        if (file_digest(staged_head)["sha256"] != header["isoformer"]["checkpoint_sha256"]
+                or file_digest(staged_backbone)["sha256"] != header["isoformer"]["backbone_sha256"]):
+            raise ValueError("the IsoFormer head or Omni backbone changed during release staging")
     return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
             "features": len(next(iter(names))), "withheld_analogs": withheld, "omni": header, "omni_checkpoint": fitted[0],
             "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
@@ -1228,6 +1286,10 @@ def main() -> None:
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
     ap.add_argument("--omni-checkpoint", type=Path,
                     help="frozen W1 copy (with --s2o): serve this checkpoint of the same omni network in place of S2o's")
+    ap.add_argument("--isoformer-checkpoint", type=Path,
+                    help="stage an IsoFormer head using this release's exact Omni backbone (with --s2o)")
+    ap.add_argument("--isoformer-mode", choices=("shadow", "rerank"), default="shadow",
+                    help="score the union or also apply its order to the nominated incumbent slots")
     ap.add_argument("--token-probe", metavar="SLUG", help="stage a token probe dataset (with --inverse-domain)")
     ap.add_argument("--inverse-domain", choices=DOMAINS, help="token probe: the domain the inverse reads every test spectrum as")
     ap.add_argument("--omni-domain", choices=DOMAINS, help="token probe (with --full-stack): the domain omni reads them as")
@@ -1260,6 +1322,10 @@ def main() -> None:
         ap.error("--entropy-reference requires --frozen-w1")
     if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
         ap.error("--s2o and --omni go together and require --frozen-w1")
+    if args.isoformer_checkpoint is not None and args.s2o is None:
+        ap.error("--isoformer-checkpoint requires --s2o")
+    if args.isoformer_checkpoint is None and args.isoformer_mode != "shadow":
+        ap.error("IsoFormer serving options require --isoformer-checkpoint")
     if (args.token_probe is None) != (args.inverse_domain is None):
         ap.error("--token-probe and --inverse-domain go together")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
@@ -1349,7 +1415,8 @@ def main() -> None:
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
                       args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
                       smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint,
-                      morgan_rows=args.morgan_rows)
+                      morgan_rows=args.morgan_rows, isoformer_checkpoint=args.isoformer_checkpoint,
+                      isoformer_mode=args.isoformer_mode)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

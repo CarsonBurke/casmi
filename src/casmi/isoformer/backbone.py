@@ -29,6 +29,10 @@ from casmi.omni.contracts import (
 )
 from casmi.omni.model import OmniModel
 
+# The extractor supplies explicit formula validity, including molecule zero's
+# real rows. Keep this checkpoint contract tied to the padding-safe path.
+ROW_CONTEXT_FORMAT = 1
+
 BACKBONE_MODES = ("none", "heads", "top-gnn", "full")
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -23,11 +24,12 @@ import torch
 from casmi import compile_cache, receipt, usage
 from casmi.batchbuf import views
 from casmi.cache import release_random
-from casmi.cuda_graph import use_expandable_segments
+from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
 from casmi.device import cuda_autocast, require_fp32_matmul
 from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import BackboneOut, extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import (
     PrecomputedBagCPU,
     adduct_carrier_array,
@@ -41,7 +43,7 @@ from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import OmniOut, OmniShape, cell_sum
 from casmi.omni.model import OmniModel
-from casmi.omni.readout import list_post
+from casmi.omni.readout import list_post, list_stats
 
 KEY = ("qid", "ik14")
 SCORE_NAMES = ("score", "ll_weighted", "r_iso", "w_ll")
@@ -93,7 +95,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
     batch, index = inputs[0]
     fmol = index["formula_mol"].long()
     fvec = batch["formula_vec"]
-    fvalid = (fvec > 0).any(dim=-1)
+    fvalid = batch["formula_valid"].bool()
     n_mols, n_elements = out.s.glob.size(0), fvec.size(1)
     valid = fvalid & (fmol >= 0) & (fmol < n_mols)
     # Mask padding values before reducing, avoiding dynamic indexing and host sync.
@@ -117,14 +119,15 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
 
 @torch.no_grad()
 def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shape: OmniShape,
-             pre: PrecomputedBagCPU, meta: CandidateMeta | None = None) -> IsoFormerOut:
+             pre: PrecomputedBagCPU, meta: CandidateMeta | None = None, *,
+             active_rows: torch.Tensor | None = None, edge_limit: int | None = None) -> IsoFormerOut:
     """Apply the native readout with the same peak cap and hard-context mask as eval."""
     cfg = model.cfg
     bag, _ = build_peak_bag(v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                            compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     if meta is not None:
         bag = bag._replace(cand_formula_id=meta.formula, cand_ev=meta.evidence, cand_ev_valid=meta.evidence_valid)
-    return model(bb, bag)
+    return model(bb, bag, active_rows=active_rows, edge_limit=edge_limit)
 
 
 def load_guarded_evidence(directory: Path, manifest_sha: str, table: Path, slate: Path | None, n_channels: int
@@ -248,8 +251,8 @@ def packed_hits(path: Path, net: OmniModel) -> int:
     return int(count["widest"])
 
 
-def _omni_batch(out: OmniOut, net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
-                ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _omni_batch(out: OmniOut, net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, *,
+                unique_scans: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     ll = out.e.spec_ll.float()
     weight = torch.ones_like(ll) if out.rho is None else out.rho
     r_cell = torch.zeros(shape.cells, device=ll.device) if out.readout is None else out.readout.float()
@@ -257,11 +260,16 @@ def _omni_batch(out: OmniOut, net: OmniModel, v: dict[str, torch.Tensor], shape:
     r_list = torch.zeros_like(r_cell)
     if out.readout_list is not None:
         inp = out.readout_list
-        live = inp.cell < shape.cells
-        # A distinct peak slot already identifies (unit, scan, position) in this batch.
-        ids, listed = list_post(net.readout.lists, inp.cell[live].long(), inp.key[live].long(),
-                                inp.log_mass[live], inp.explained[live], inp.own[live], inp.w[live])
-        r_list[ids] = listed
+        if unique_scans:
+            # There is one instance per (candidate, scan), and a peak slot
+            # already identifies its unit, scan and position.
+            stats = list_stats(inp.key, inp.log_mass, inp.explained, shape.upeaks)
+            r_list = net.readout.lists(inp.cell, inp.log_mass, inp.explained, inp.own, inp.w, stats, shape.cells)
+        else:
+            live = inp.cell < shape.cells
+            ids, listed = list_post(net.readout.lists, inp.cell[live].long(), inp.key[live].long(),
+                                    inp.log_mass[live], inp.explained[live], inp.own[live], inp.w[live])
+            r_list[ids] = listed
     return cells + r_cell, r_cell, r_list
 
 
@@ -280,9 +288,10 @@ def _same_backbone(stored: Path, requested: Path | None, expected_sha: str | Non
 @torch.no_grad()
 def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = None,
                  backbone: Path | None = None, backbone_sha: str | None = None,
-                 per_formula: bool = False, workers: int = 2, max_units: int = 1,
+                 per_formula: bool = False, workers: int = 2, max_units: int = 2,
                  compile_iso: bool = True, compare: Path | None = None, native_parity: bool = False,
-                 guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None) -> dict:
+                 guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None,
+                 graph_backbone: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
     Report timing by head with CUDA events, device/host peaks, preprocessing wall
@@ -290,6 +299,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     """
     if (guarded_evidence is None) != (guarded_evidence_sha is None):
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
+    model_identity = checkpoint_digest(ckpt)
     use_expandable_segments()
     torch._dynamo.config.recompile_limit = 32
     dev = torch.device("cuda")
@@ -300,13 +310,14 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         raise ValueError("the table's rows belong to another graph pack")
     t = pl.read_parquet(table / "table.parquet", columns=[*KEY, "formula", "row", "ok"])
     queries = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
+    unique_scans = queries.select((pl.col("spectra").list.len() == pl.col("spectra").list.n_unique()).all()).item()
     rows, cells, cands = select_slate(t, queries, pl.read_parquet(slate) if slate else None, per_formula)
     store, spectra = PackedStore(table / "packed"), PackedSpectra.load(table / "spectra")
     raw_path = table / "raw_peaks.npy"
     source = Path(build["store"]) if build.get("store") else None
     raw = np.load(raw_path) if raw_path.is_file() else odata.store_peak_counts(spectra, source)
 
-    model, cfg, recorded_bb = load_isoformer(ckpt, dev)
+    model, cfg, recorded_bb = load_isoformer(ckpt, dev, frozen_only=True)
     absent = getattr(cfg, "use_absent_head", False)
     with_evidence = getattr(cfg, "use_cand_ev", False)
     stage3 = absent or with_evidence or getattr(cfg, "use_fit_summary", False)
@@ -329,14 +340,23 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     hits = packed_hits(table, net)
     ct = CostTables(store, spectra, table / "edges.npz")
     rs = odata.QueryReadSet(table.name, store, spectra, cells, cands=cands)
-    units = 1 if cands > 64 else max_units
-    shapes, buckets = _pack_read_batches(rs, ct, cands, max_units=units,
-                                          eval_pairs=750_000 if cands > 64 else 1_100_000)
+    edge_counts = ct.inst(rs.i_mol, rs.i_spec)[:, 4].copy()
+    shapes, buckets = _pack_read_batches(rs, ct, cands, max_units=max_units, edge_counts=edge_counts,
+                                         eval_pairs=750_000 if cands > 64 else 1_100_000)
+    bounds = rs.item_off[np.r_[0, rs.ends]]
+    edge_limits = np.add.reduceat(edge_counts, bounds[:-1])
     collators = [odata.QueryReadCollator(store, spectra, shape, raw) for shape in shapes]
     layouts = [shape.layout()[0] for shape in shapes]
     masses = adduct_carrier_array(net)
     carrier = torch.from_numpy(masses)
-    del t, queries, ct
+    graphs = ()
+    if graph_backbone:
+        pool_handle = torch.cuda.graph_pool_handle()
+        graphs = tuple(GraphedForward(
+            net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier),
+            StaticBatch(shape, dev), torch.float16, pool=lambda: pool_handle,
+        ) for shape in shapes)
+    del t, queries, ct, edge_counts
     prep_seconds = time.perf_counter() - started
 
     def collate(i):
@@ -344,46 +364,70 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         cpu = collators[bucket](rs, i)["buf"]
         pre = precompute_peak_bag_cpu(cpu, shapes[bucket], p_max=cfg.p_max, s_max=cfg.s_max,
                                       peak_dropout=0.0, compute_ann=cfg.use_subformula_ann,
-                                      adduct_carrier=masses, layout=layouts[bucket])
+                                      adduct_carrier=masses, layout=layouts[bucket],
+                                      precompute_cell_slots=unique_scans)
         pinned = PrecomputedBagCPU(*(x.pin_memory() if isinstance(x, torch.Tensor) else x for x in pre))
         ci, gi = rs.cells_of(i)
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
-        return bucket, cpu.pin_memory(), pinned, ci, gi, grid
+        width = views(cpu, layouts[bucket])["q_n"]
+        active = torch.nonzero((width > 0) & pre.bag_valid.any(-1)).flatten().pin_memory()
+        return bucket, cpu.pin_memory(), pinned, ci, torch.from_numpy(gi).pin_memory(), grid, active
 
     n = rows.height
     ids, iso, omni, rc, rl, raw_ll, mol_ids, priors, timing = [], [], [], [], [], [], [], [], []
     overflow = torch.zeros((), dtype=torch.int64, device=dev)
     checked_buckets = {}
+    last_in_bucket = {int(bucket): i for i, bucket in enumerate(buckets)}
     loader_wait_s = parity_wall_s = 0.0
+    copy_stream = torch.cuda.Stream(device=dev)
+    # Asynchronous enqueue can otherwise make the allocator retain every batch
+    # until its recorded consumer stream catches up.
+    completion = [torch.cuda.Event() for _ in range(3)]
+    queue_wait_s = 0.0
     workers = compile_cache.pool_size(workers)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool, cuda_autocast(dev, torch.float16):
         depth = min(2 * workers, len(rs.ends))
-        pending = [pool.submit(collate, i) for i in range(depth)]
+        pending = deque(pool.submit(collate, i) for i in range(depth))
         for i in range(len(rs.ends)):
             wait_at = time.perf_counter()
-            bk, cpu, pre_cpu, ci, gi, grid = pending.pop(0).result()
+            bk, cpu, pre_cpu, ci, gi, grid, active_cpu = pending.popleft().result()
             loader_wait_s += time.perf_counter() - wait_at
             if i + depth < len(rs.ends):
                 pending.append(pool.submit(collate, i + depth))
+            fence = completion[i % len(completion)]
+            if i >= len(completion):
+                queue_at = time.perf_counter()
+                fence.synchronize()
+                queue_wait_s += time.perf_counter() - queue_at
             shape = shapes[bk]
-            v = views(cpu.to(dev, non_blocking=True), layouts[bk])
-            pre = transfer_precomputed(pre_cpu, dev)
-            gpu_meta = grid.to(dev) if grid is not None else None
+            with torch.cuda.stream(copy_stream):
+                device_buf = cpu.to(dev, non_blocking=True)
+                pre = transfer_precomputed(pre_cpu, dev)
+                gpu_meta = grid.to(dev) if grid is not None else None
+                active_rows = active_cpu.to(dev, non_blocking=True)
+                pos = gi.to(dev, non_blocking=True)
+            compute = torch.cuda.current_stream(dev)
+            compute.wait_stream(copy_stream)
+            for tensor in (device_buf, *pre, *(gpu_meta or ()), active_rows, pos):
+                if isinstance(tensor, torch.Tensor):
+                    tensor.record_stream(compute)
+            v = views(device_buf, layouts[bk])
             begin, midpoint, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
             with cuda_autocast(dev, torch.float16):
                 begin.record()
-                read = shared_backbone(net, v, shape, hits, carrier)
-                a, b, c = _omni_batch(read.omni, net, v, shape)
+                read = graphs[bk](device_buf) if graphs else shared_backbone(net, v, shape, hits, carrier)
+                a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
                 midpoint.record()
-                out = iso_head(model, read.backbone, v, shape, pre, gpu_meta)
+                limit = int(edge_limits[i])
+                out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit)
                 valid = v["q_prior"].reshape(out.score.shape)
                 if absent or native_parity:
                     valid = valid.bool()
                 columns = _iso_columns(out, valid)
                 end.record()
             overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
+            overflow += (read.backbone.table.n > limit).to(overflow.dtype)
             timing.append((bk, begin, midpoint, end))
-            pos = torch.as_tensor(gi, device=dev)
             ids.append(ci)
             if len(columns) != len(names):
                 raise RuntimeError("checkpoint did not supply its configured ABSENT output")
@@ -396,21 +440,27 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             mols, _ = odata.first_unique(rs.i_mol[ia:ie])
             mol_ids.append(mols)
             priors.append(read.omni.prior[:len(mols)].float().clone())
-            del read, a, b, c
-            if native_parity and bk not in checked_buckets:
+            replay = bool(graphs and graphs[bk].graph is not None)
+            probe = native_parity and bk not in checked_buckets and (not graphs or replay or i == last_in_bucket[bk])
+            if probe:
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
                     ref = extract_backbone(net, v, shape, hits, read=True)
-                    answer = iso_head(model, ref, v, shape, pre, gpu_meta)
+                    answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta)
                     diffs = {}
                     for name, actual, expected in zip(names, columns, _iso_columns(answer, valid), strict=True):
                         actual, expected = actual[valid], expected[valid]
                         torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.0005, msg=name)
                         diffs[name] = float((actual - expected).abs().max())
-                    checked_buckets[bk] = diffs
+                    if unique_scans and read.omni.readout_list is not None:
+                        _, _, native_list = _omni_batch(read.omni, net, v, shape)
+                        torch.testing.assert_close(c, native_list, atol=0.002, rtol=0.0005, msg="Omni list")
+                        diffs["omni_r_list"] = float((c - native_list).abs().max())
+                    checked_buckets[bk] = {"graph_replay": replay, "max_abs": diffs}
                     parity_wall_s += time.perf_counter() - parity_at
                     del ref, answer
-            del out, columns, v, pre, pre_cpu, cpu, grid, gpu_meta
+            del read, a, b, c, out, columns, v, device_buf, pre, pre_cpu, cpu, grid, gpu_meta, active_rows
+            fence.record(compute)
             if (i + 1) % 128 == 0:
                 release_random()
 
@@ -445,17 +495,20 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         target += (a.elapsed_time(b) / 1000, b.elapsed_time(c) / 1000)
         seen.add(bk)
     return {
-        "rows": n, "units": len(rs), "batches": len(rs.ends), "max_candidates": cands,
+        "rows": n, "units": len(rs), "batches": len(rs.ends), "max_candidates": cands, "max_units": max_units,
         "precision": "fp16", "grouping": "formula" if per_formula else "query",
+        "graph_backbone": graph_backbone,
         "prep_s": prep_seconds, "wall_s": time.perf_counter() - started,
         "omni_event_s": float(first[0] + steady[0]), "iso_event_s": float(first[1] + steady[1]),
         "first_bucket_omni_s": float(first[0]), "first_bucket_iso_s": float(first[1]),
         "steady_omni_s": float(steady[0]), "steady_iso_s": float(steady[1]),
-        "steady_batches": len(timing) - len(seen), "loader_wait_s": loader_wait_s,
+        "steady_batches": len(timing) - len(seen), "loader_wait_s": loader_wait_s, "queue_wait_s": queue_wait_s,
         "native_parity_wall_s": parity_wall_s,
         "allocated_bytes": torch.cuda.max_memory_allocated(), "reserved_bytes": torch.cuda.max_memory_reserved(),
-        "parity": parity, "native_bucket_max_abs": checked_buckets,
-        "model": receipt.file_digest(ckpt), "backbone": receipt.file_digest(backbone),
+        "parity": parity,
+        "native_bucket_max_abs": {bk: probe["max_abs"] for bk, probe in checked_buckets.items()},
+        "native_bucket_graph_replay": {bk: probe["graph_replay"] for bk, probe in checked_buckets.items()},
+        "model": model_identity, "backbone": receipt.file_digest(backbone),
         "table_build": receipt.file_digest(table / "build.json"),
         "edge_count": receipt.file_digest(table / "count.json"),
         "slate": receipt.file_digest(slate) if slate else None,
@@ -492,17 +545,18 @@ def main() -> None:
     parser.add_argument("--guarded-evidence-sha256", help="guard audit's independently pinned evidence.json SHA-256")
     parser.add_argument("--compare", type=Path, help="native fp16 eval scores on the exact same units")
     parser.add_argument("--native-parity", action="store_true",
-                        help="check the first joint batch of each bucket against a separate native forward")
+                        help="check each bucket against a separate native forward, preferring captured replays")
     parser.add_argument("--per-formula", action="store_true", help="reproduce native formula units")
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--max-units", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--max-units", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--graph-backbone", action="store_true", help="capture fixed-shape Omni backbone buckets")
     args = parser.parse_args()
     with usage.Scope() as scope:
         report = score_packed(args.ckpt, args.table, args.out, slate=args.slate, backbone=args.backbone,
                               backbone_sha=args.backbone_sha256, per_formula=args.per_formula,
                               compare=args.compare, workers=args.workers, max_units=args.max_units,
                               native_parity=args.native_parity, guarded_evidence=args.guarded_evidence,
-                              guarded_evidence_sha=args.guarded_evidence_sha256)
+                              guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone)
     print(json.dumps({**report, "usage": scope.report()}, indent=2))
 
 

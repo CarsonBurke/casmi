@@ -173,11 +173,14 @@ def fit_contract(comparative: Path, independent: Path) -> dict:
     """Bind both saved training configurations and require one matched fit intervention."""
     import torch
 
+    from casmi.isoformer.checkpoints import require_checkpoint
+
     arms, normalized, checkpoints = {}, {}, {}
     frozen_backbone = None
     for arm, checkpoint in (("comparative", comparative), ("independent", independent)):
         use_context = arm == "comparative"
         ck = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
+        require_checkpoint(ck, checkpoint)
         model = dict(ck["model_config"])
         train = dict(ck["train_config"])
         if (model.pop("comparative", None) is not use_context or model.pop("cand_struct_bias", None) is not use_context
@@ -203,6 +206,7 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
           cands: int, ctx_k: int, units: int, p_max: int, allow_approximate_chunks: bool = False) -> dict:
     import torch
 
+    from casmi.isoformer.checkpoints import require_checkpoint
     from casmi.isoformer.eval import ROOT, score_bags
 
     evidence = inputs / "evidence.json"
@@ -218,6 +222,7 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
     if binding.get("format") != 1 or binding["checkpoints"][arm] != checkpoint:
         raise ValueError("checkpoint bytes differ from the registered fit arm")
     model = torch.load(ckpt, map_location="cpu", mmap=True, weights_only=True)
+    require_checkpoint(model, ckpt)
     config = dict(model["model_config"])
     if (config.pop("comparative", None) is not (arm == "comparative")
             or not config.get("use_absent_head") or model.get("train_config") != binding["arms"][arm]):

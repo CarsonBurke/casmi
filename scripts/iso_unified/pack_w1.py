@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from pathlib import Path
@@ -13,9 +14,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import polars as pl
 
-from casmi import receipt, usage
+from casmi import disk, receipt, usage
 from casmi.compile_cache import grant
-from casmi.e2s.kpack import CODE_GROUP, PackedSpectra, PackedStore, _copy_rows, rows_id
+from casmi.e2s.kpack import CODE_GROUP, PackedSpectra, PackedStore, _copy_rows, _grow_npy, _open_tail, rows_id
 from casmi.e2s.ktrain import keys_of
 from casmi.molstore import GROUPS
 from casmi.omni.data import store_peak_counts
@@ -26,6 +27,8 @@ from scripts.setrank.current_w1 import SOURCES
 NOMINATION = Path("tmp/setrank_20261124")
 KEY = ["qid", "ik14"]
 PHYSICAL = ["source", "source_row"]
+IDENTITY = ["ik14", "mkey", "formula"]
+DRAW = [*KEY, *PHYSICAL, "mkey", "formula"]
 PAYLOAD = {g: cols for g, cols in GROUPS.items() if g is not None} | {CODE_GROUP: {"code": (np.uint8, ())}}
 SPECTRAL_CSR = ("mz", "w", "feat")
 SPECTRAL_META = tuple(f.name for f in fields(PackedSpectra) if f.name not in (*SPECTRAL_CSR, "off", "kept"))
@@ -111,8 +114,7 @@ def same_record(a: PackedStore, i: int, b: PackedStore, j: int) -> bool:
 
 
 def row_projection(slate: pl.DataFrame, stores: dict[str, PackedStore]) -> tuple[pl.DataFrame, pl.DataFrame]:
-    identity = ["ik14", "mkey", "formula"]
-    occurrences = (slate.select(*PHYSICAL, *identity).unique()
+    occurrences = (slate.select(*PHYSICAL, *IDENTITY).unique()
                    .with_columns(source_id=pl.col("source").replace_strict(dict(zip(SOURCES, range(len(SOURCES)),
                                                                                  strict=True))))
                    .sort("source_id", "source_row").with_row_index("at").drop("source_id"))
@@ -125,9 +127,9 @@ def row_projection(slate: pl.DataFrame, stores: dict[str, PackedStore]) -> tuple
             raise ValueError(f"{name}: compact source requires a byte-preserving layout implementation")
         if (rows < 0).any() or (rows >= len(s.status)).any():
             raise ValueError(f"{name}: a nominated row does not address its packed source")
-    repeated = occurrences.filter(pl.len().over(identity) > 1)
+    repeated = occurrences.filter(pl.len().over(IDENTITY) > 1)
     representative = np.arange(len(occurrences))
-    for group in repeated.partition_by(identity):
+    for group in repeated.partition_by(IDENTITY):
         unique = []
         for at, name, row in group.select("at", *PHYSICAL).iter_rows():
             for prev, other, existing in unique:
@@ -143,26 +145,52 @@ def row_projection(slate: pl.DataFrame, stores: dict[str, PackedStore]) -> tuple
     return mapping, picked
 
 
-def gather_graphs(out: Path, picked: pl.DataFrame, stores: dict[str, PackedStore], row_id: str) -> int:
-    """Copy native CSR payloads in source-row order, including the already-computed pair codes."""
-    out.mkdir()
+def extend_projection(slate: pl.DataFrame, stores: dict[str, PackedStore], prior: pl.DataFrame,
+                      mapping: pl.DataFrame, n_prefix: int) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Keep every existing packed ordinal and consider old byte-identical aliases for each new draw."""
+    new = slate.select(*PHYSICAL, *IDENTITY).unique().join(mapping, on=PHYSICAL, how="anti")
+    known = (prior.select(*PHYSICAL, *IDENTITY).unique().join(new.select(IDENTITY).unique(), on=IDENTITY, how="semi"))
+    projected, picked = row_projection(pl.concat([new, known]), stores)
+    known_rows = (projected.rename({"row": "local"}).join(mapping, on=PHYSICAL, validate="1:1")
+                  .select("local", "row").unique())
+    if known_rows["local"].n_unique() != len(known_rows):
+        raise ValueError("byte-identical records have conflicting frozen row assignments")
+    append = (picked.rename({"row": "local"}).join(known_rows, on="local", how="anti", maintain_order="left")
+              .with_row_index("row", offset=n_prefix).cast({"row": pl.Int64}))
+    lookup = pl.concat([known_rows, append.select("local", "row")])
+    extra = (projected.rename({"row": "local"}).join(new.select(PHYSICAL), on=PHYSICAL, how="semi")
+             .join(lookup, on="local", validate="m:1").select(*PHYSICAL, "row"))
+    if len(extra) != len(new):
+        raise ValueError("some new W1 physical drawings failed to obtain a packed row")
+    return pl.concat([mapping, extra]).sort(PHYSICAL), append.drop("local")
+
+
+def gather_graphs(out: Path, picked: pl.DataFrame, stores: dict[str, PackedStore], row_id: str,
+                  prefix: PackedStore | None = None) -> int:
+    """Write only selected native CSR bytes, appending to a reflinked prefix when supplied."""
+    if prefix is None:
+        out.mkdir()
+    else:
+        disk.clone(prefix.path, out)
     groups = [(name, stores[name], part["source_row"].to_numpy())
               for (name,), part in picked.partition_by("source", as_dict=True, maintain_order=True).items()]
     starts = np.r_[0, np.cumsum([len(rs) for _, _, rs in groups])]
     offsets = {}
     for group in PAYLOAD:
-        lengths = []
-        for _, store, rows in groups:
-            off = getattr(store, group)
-            lengths.append(off[rows + 1] - off[rows])
-        offsets[group] = np.r_[0, np.cumsum(np.concatenate(lengths), dtype=np.int64)]
-        np.save(out / f"{group}.npy", offsets[group], allow_pickle=False)
-    np.save(out / "status.npy", np.concatenate([s.status[rows] for _, s, rows in groups]), allow_pickle=False)
+        lengths = [getattr(store, group)[rows + 1] - getattr(store, group)[rows] for _, store, rows in groups]
+        offsets[group] = np.r_[0, np.cumsum(np.concatenate(lengths), dtype=np.int64)] if lengths else np.zeros(1, np.int64)
 
     def write(item) -> int:
         group, name, dtype, shape = item
         off = offsets[group]
-        dest = np.lib.format.open_memmap(out / f"{name}.npy", mode="w+", dtype=dtype, shape=(int(off[-1]), *shape))
+        path, size = out / f"{name}.npy", int(off[-1])
+        if prefix is None:
+            dest = np.lib.format.open_memmap(path, mode="w+", dtype=dtype, shape=(size, *shape))
+        elif size:
+            start, header = _open_tail(path, size)
+            dest = np.memmap(path, mode="r+", offset=start, dtype=dtype, shape=(size, *shape))
+        else:
+            return 0
         width = int(np.prod(shape)) if shape else 1
         for j, (_, store, rows) in enumerate(groups):
             a, b = off[starts[j]], off[starts[j + 1]]
@@ -171,14 +199,42 @@ def gather_graphs(out: Path, picked: pl.DataFrame, stores: dict[str, PackedStore
                 raise ValueError(f"{name}: source column differs from its packed schema")
             _copy_rows(dest[a:b].reshape(-1), src.reshape(-1), getattr(store, group), rows, width)
         dest.flush()
+        if prefix is not None:
+            with path.open("r+b") as f:
+                os.fsync(f.fileno())
+                f.write(header)
+                f.flush()
+                os.fsync(f.fileno())
         return int(dest.nbytes)
 
     columns = [(group, name, dtype, shape) for group, cols in PAYLOAD.items()
                for name, (dtype, shape) in cols.items()]
     with ThreadPoolExecutor(max_workers=grant()) as pool:
         payload = sum(pool.map(write, columns))
-    receipt.write(out / "packed.json", {"molecules": len(picked), "formulas_sorted_by_mass": True, "rows_id": row_id})
+    if prefix is None:
+        for group, off in offsets.items():
+            np.save(out / f"{group}.npy", off, allow_pickle=False)
+        np.save(out / "status.npy", np.concatenate([s.status[rows] for _, s, rows in groups]), allow_pickle=False)
+    elif groups:
+        for group, off in offsets.items():
+            _grow_npy(out / f"{group}.npy", off[1:] + getattr(prefix, group)[-1])
+        _grow_npy(out / "status.npy", np.concatenate([s.status[rows] for _, s, rows in groups]))
+    n = len(picked) + (0 if prefix is None else len(prefix))
+    receipt.write(out / "packed.json", {"molecules": n, "formulas_sorted_by_mass": True, "rows_id": row_id})
     return payload
+
+
+def same_acquisition(first: PackedSpectra, second: PackedSpectra, i: int, name: str) -> None:
+    for c in SPECTRAL_META:
+        x, y = getattr(first, c), getattr(second, c)
+        if not byte_equal(x[i:i + 1], y[i:i + 1]):
+            raise ValueError(f"physical spectrum {i} has conflicting {c} in {name}")
+    for c in SPECTRAL_CSR:
+        x, y = getattr(first, c), getattr(second, c)
+        if (x is None) != (y is None) or (x is not None and not byte_equal(
+            x[first.off[i]:first.off[i + 1]], y[second.off[i]:second.off[i + 1]]
+        )):
+            raise ValueError(f"physical spectrum {i} has conflicting {c} in {name}")
 
 
 def gather_spectra(out: Path, needed: dict[str, np.ndarray], stores: dict[str, PackedSpectra],
@@ -205,14 +261,7 @@ def gather_spectra(out: Path, needed: dict[str, np.ndarray], stores: dict[str, P
         repeated = indices[live > 0]
         for i in repeated:
             prev = stores[names[owner[i] - 1]]
-            for c in SPECTRAL_META:
-                x, y = getattr(current, c), getattr(prev, c)
-                if not byte_equal(x[i:i + 1], y[i:i + 1]):
-                    raise ValueError(f"physical spectrum {i} has conflicting {c} in {name}")
-            for c in SPECTRAL_CSR:
-                x, y = getattr(current, c), getattr(prev, c)
-                if x is not None and not byte_equal(x[current.off[i]:current.off[i + 1]], y[prev.off[i]:prev.off[i + 1]]):
-                    raise ValueError(f"physical spectrum {i} has conflicting {c} in {name}")
+            same_acquisition(current, prev, i, name)
         seen_twice[repeated] = True
         novel = live == 0
         owner[indices[novel]] = j
@@ -283,8 +332,58 @@ def file_stamps(path: Path) -> dict:
     return {str(p.relative_to(path)): file_identity(p) for p in files if p.is_file()}
 
 
-def build(data: Path, out: Path) -> dict:
-    slate, queries, binding, inputs = load_slates(data)
+def physical_union(base: pl.DataFrame, extra: pl.DataFrame) -> pl.DataFrame:
+    """Backing rows can exceed K128 per query while each consumer stays capped."""
+    if (extra.select(KEY).is_duplicated().any() or extra.select("qid", "mkey").is_duplicated().any()
+            or (extra.group_by("qid").len()["len"].max() or 0) > 128):
+        raise ValueError("the second W1 roster is not an exact-key unique K128 slate")
+    rows = pl.concat([base, extra.select(base.columns)]).unique(DRAW, keep="first", maintain_order=True)
+    if (rows.select(KEY).is_duplicated().any()
+            or rows.select(*PHYSICAL, *IDENTITY).unique().select(PHYSICAL).is_duplicated().any()):
+        raise ValueError("the W1 variants disagree on a shared candidate's physical lineage")
+    return rows
+
+
+def load_prefix(prefix: Path, base: pl.DataFrame, queries: pl.DataFrame, inputs: dict):
+    build = json.loads((prefix / "build.json").read_text())
+    count = json.loads((prefix / "count.json").read_text())
+    if build["inputs"]["w1-union-top128-diagnostic.parquet"] != inputs["w1-union-top128-diagnostic.parquet"]:
+        raise ValueError("the packed prefix describes another four-reader slate")
+    for name, digest in build["outputs"].items():
+        signed(prefix / name, digest)
+    if count["basis"] != count_basis(prefix, tuple(count["basis"]["adducts"])):
+        raise ValueError("the prefix count archive has an obsolete build")
+    table = pl.read_parquet(prefix / "table.parquet")
+    mapping = pl.read_parquet(prefix / "row_projection.parquet")
+    old_queries = pl.read_parquet(prefix / "queries.parquet")
+    if not base.select(DRAW).equals(table.select(DRAW)) or not old_queries.equals(queries.select("qid", "spectra")):
+        raise ValueError("the packed prefix changed its physical rows or acquisitions")
+    packed = PackedStore(prefix / "packed")
+    if build["rows_id"] != rows_id(prefix / "packed") or len(packed) != build["records"]:
+        raise ValueError("the packed prefix changed row generation or count")
+    with np.load(prefix / "edges.npz", allow_pickle=False) as old:
+        counts = old["keys"], old["edges"], int(old["widest"]), int(old["hits"])
+    return build, table, mapping, packed, counts
+
+
+def build(data: Path, out: Path, *, extra: tuple[Path, Path] | None = None, prefix: Path | None = None) -> dict:
+    base, queries, binding, inputs = load_slates(data)
+    if (extra is None) != (prefix is None):
+        raise ValueError("an expanded W1 projection needs both a signed alternate slate and its frozen prefix")
+    if extra is not None:
+        slate_path, seal_path = extra
+        seal = json.loads(seal_path.read_text())
+        alternative = pl.read_parquet(signed(slate_path, seal["slate"])).rename({"row": "source_row"})
+        if seal["four"] != inputs["w1-union-top128-diagnostic.parquet"] or seal["queries"] != inputs["w1-current-queries.parquet"]:
+            raise ValueError("the alternate W1 slate binds a different quartet or acquisition ledger")
+        slate = physical_union(base, alternative)
+        inputs.update(alternate=seal["slate"], alternate_receipt=receipt.file_digest(seal_path))
+        prior_build, old_table, old_mapping, old_packed, old_counts = load_prefix(prefix, base, queries, inputs)
+        inputs["prefix"] = {"build": receipt.file_digest(prefix / "build.json"), "files": file_stamps(prefix)}
+        selected_slate = slate.join(base.select(DRAW), on=DRAW, how="anti")
+    else:
+        slate = selected_slate = base
+        prior_build, old_table, old_mapping, old_packed, old_counts = {}, None, None, None, None
     corpus = data / "corpus/spectra_store"
     signed(corpus / "meta.parquet", binding["scan_meta"])
     raw_off = np.load(corpus / "peak_off.npy", mmap_mode="r", allow_pickle=False)
@@ -308,18 +407,25 @@ def build(data: Path, out: Path) -> dict:
             raise ValueError(f"{name}: source build used another query ledger")
         adducts = vocabulary
         stores[name], spectra[name] = PackedStore(path / "packed"), PackedSpectra.load(path / "spectra")
-        selected = bind_source(path, name, slate, queries, binding)
+        selected = bind_source(path, name, selected_slate, queries, binding)
         terms[name] = selected.select(*PHYSICAL, "spectra").explode("spectra", empty_as_null=False)
         needed[name] = terms[name]["spectra"].unique().sort().to_numpy()
         inputs[name] = {"build": receipt.file_digest(path / "build.json"), "count": receipt.file_digest(path / "count.json"),
                         "edges": receipt.file_digest(path / "edges.npz"), "files": stamps[name]}
+        if prefix is not None and inputs[name] != prior_build["inputs"][name]:
+            raise ValueError(f"{name}: native graph, acquisition or count authority changed since the prefix projection")
 
-    mapping, picked = row_projection(slate, stores)
+    if prefix is None:
+        mapping, picked = row_projection(slate, stores)
+    else:
+        mapping, picked = extend_projection(selected_slate, stores, old_table, old_mapping, len(old_packed))
     mapping.write_parquet(out / "row_projection.parquet")
     row_id = hashlib.sha256(json.dumps([receipt.file_digest(out / "row_projection.parquet"), stamps],
                                       sort_keys=True).encode()).hexdigest()[:32]
-    chunks = []
+    chunks = [] if prefix is None else [old_counts]
     for name, path in sources.items():
+        if terms[name].is_empty():
+            continue
         cells = terms[name].join(mapping, on=PHYSICAL, how="left", validate="m:1", maintain_order="left")
         if cells["row"].null_count():
             raise ValueError(f"{name}: not all physical molecules map to the union pack")
@@ -327,9 +433,21 @@ def build(data: Path, out: Path) -> dict:
     keys, edges, widest, hits = combine_counts(chunks)
     n_instances = sum(len(c[0]) for c in chunks)
     del chunks, terms
-    packed_spectra, overlap = gather_spectra(out / "spectra", needed, spectra, physical_count)
-    np.save(out / "raw_peaks.npy", store_peak_counts(packed_spectra, corpus), allow_pickle=False)
-    graph_bytes = gather_graphs(out / "packed", picked, stores, row_id)
+    if prefix is None:
+        packed_spectra, overlap = gather_spectra(out / "spectra", needed, spectra, physical_count)
+        np.save(out / "raw_peaks.npy", store_peak_counts(packed_spectra, corpus), allow_pickle=False)
+    else:
+        reference = PackedSpectra.load(prefix / "spectra")
+        seen = np.unique(np.concatenate(list(needed.values())))
+        reference.check(seen)
+        for name, indices in needed.items():
+            spectra[name].check(indices)
+            for physical in indices:
+                same_acquisition(spectra[name], reference, physical, name)
+        disk.clone(prefix / "spectra", out / "spectra", keep_times=True)
+        disk.clone(prefix / "raw_peaks.npy", out / "raw_peaks.npy", keep_times=True)
+        packed_spectra, overlap = reference, len(seen)
+    graph_bytes = gather_graphs(out / "packed", picked, stores, row_id, old_packed)
     table = slate.join(mapping, on=PHYSICAL, how="left", validate="m:1", maintain_order="left")
     if table["row"].null_count():
         raise ValueError("union table is missing nominated graph rows")
@@ -341,15 +459,22 @@ def build(data: Path, out: Path) -> dict:
     np.savez(out / "edges.npz", keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(hits))
     if stamps != {name: file_stamps(p) for name, p in sources.items()}:
         raise ValueError("a source changed while projecting the union")
+    if prefix is not None and inputs["prefix"]["files"] != file_stamps(prefix):
+        raise ValueError("the four-reader prefix changed during projection")
+    records = len(picked) + prior_build.get("records", 0)
     report = {"rows": len(table), "queries": len(queries), "queries_with_candidates": table["qid"].n_unique(),
-              "truths": int(table["is_true"].sum()), "scored_rows": len(table), "records": len(picked),
-              "records_reused": len(mapping) - len(picked), "spectra": int(packed_spectra.kept.sum()),
+              "truths": table.filter("is_true")["qid"].n_unique(), "scored_rows": len(table), "records": records,
+              "records_reused": len(mapping) - records, "spectra": int(packed_spectra.kept.sum()),
               "spectra_verified_in_multiple_sources": overlap, "instances": len(keys),
-              "duplicate_instances_verified": n_instances - len(keys), "graph_payload_bytes": graph_bytes,
+              "duplicate_instances_verified": n_instances - len(keys),
+              "graph_payload_bytes": graph_bytes + prior_build.get("graph_payload_bytes", 0),
               "rows_id": row_id, "store": str(corpus), "inputs": inputs,
               "outputs": {f: receipt.file_digest(out / f) for f in (
                   "row_projection.parquet", "packed/packed.json", "table.parquet", "queries.parquet", "edges.npz",
               )}, "sources": receipt.source_digests()}
+    if prefix is not None:
+        report["extension"] = {"candidate_draws": len(selected_slate), "packed_records": len(picked),
+                               "count_instances": len(keys) - len(old_counts[0]), "graph_payload_bytes": graph_bytes}
     receipt.write(out / "build.json", report)
     receipt.write(out / "count.json", {"instances": len(keys), "widest": widest, "basis": count_basis(out, adducts),
                                        "output": receipt.file_digest(out / "edges.npz")})

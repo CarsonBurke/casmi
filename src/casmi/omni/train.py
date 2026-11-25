@@ -277,6 +277,7 @@ class OConfig(KConfig):
     unit_pair_budget: int = 0  # independent per-unit draw cap, 0 uses rank_pairs
     unit_spectra: int = 0  # a unit member's spectra at most (0: `spectra_per_mol`, the NLL items')
     unit_spectra_counts: tuple[float, ...] = ()  # else drawn from these weights over 1, 2, ... (`data.UnitConfig`)
+    unit_coverage: str = ""  # fixed physical sampling table for a sealed fit
     unit_dataset: bool = False  # every unit one dataset class, e180 or not (`data.UnitConfig.single_dataset`)
     members: int = 6
     delete_share: float = 0.55
@@ -406,6 +407,9 @@ class OConfig(KConfig):
                                 or self.phase_b or len(self.alphas) != 1 or not self.mined):
             raise ValueError("sealed fit requires projected mined lists, fresh weights, one loss weight, "
                              "no internal controller, no prior and one phase")
+        if self.unit_coverage and not (self.sealed_fit and self.unit_dataset and self.units == "group"
+                                       and self.unit_spectra_counts == (4., 1.)):
+            raise ValueError("coverage policy requires a sealed one-source fit and the original synthetic scan mix")
         if self.acquire_target and not self.acquire:
             raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
         if self.acquire and self.lattice:
@@ -1763,7 +1767,20 @@ def fit_binding(cfg: OConfig) -> dict | None:
     packed = {p.name: startup.file_identity(p) for p in (groups / "packed").iterdir() if p.is_file()}
     if rows_id(groups / "packed") != manifest["packed_rows"] or packed != manifest["packed_files"]:
         raise ValueError(f"{path}: molecule rows refer to a different store")
-    return receipt.file_digest(path)
+    verified = receipt.file_digest(path)
+    coverage_binding(cfg, verified)
+    return verified
+
+
+def coverage_binding(cfg: OConfig, fit: dict | None) -> dict | None:
+    if not cfg.unit_coverage:
+        return None
+    path = Path(cfg.unit_coverage)
+    record = json.loads(path.with_suffix(".json").read_text())
+    identity = receipt.file_digest(path)
+    if record["fit_binding"] != fit or record["policy"] != identity:
+        raise ValueError("coverage bytes or their audited positive membership changed")
+    return identity
 
 
 def training_lists(cfg: OConfig) -> tuple[Groups, odata.Lists | None]:
@@ -1794,7 +1811,12 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
     read_g = None if exclude is None else Groups.load(held_groups(sel, groups), groups)
     s1_held = None if exclude is None else kread.s1_held(exclude, sel)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-    stale_rows(cfg.edges_path(), groups / "packed")
+    edges = cfg.edges_path()
+    stale_rows(edges, groups / "packed")
+    if cfg.unit_coverage:
+        count = json.loads(edges.with_suffix(".json").read_text())
+        if count.get("coverage") != coverage_binding(cfg, fit):
+            raise ValueError("sealed counts do not bind the exact acquisition coverage used by the planner")
 
     def build_plan():
         lattice = odata.LatticeCounts(c.lattice_paths()[0]) if c.lattice else None
@@ -1915,6 +1937,7 @@ class Run:
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
         self.warmup = max(1, round(inp.tcfg.warmup_epochs * inp.plan.steps_per_epoch))
         self.schedule = run_schedule(cfg, inp.tcfg)
+        self.schedule_steps = cfg.steps
         self.alpha = torch.tensor(cfg.alphas[0], device=device)
         self.gauge_weight = torch.tensor(cfg.gauge_weight, device=device)
         # Without R, or without donor matching (whose objective is the only one with the pin), there is none to weigh.
@@ -2042,7 +2065,7 @@ class Run:
     def set_lrs(self, step: int) -> None:
         """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
         their own (`warm_scale`) over their base, the checkpoint's last rates."""
-        fresh = lr_at(step, self.cfg.steps, self.warmup, self.schedule) / self.schedule.lr
+        fresh = lr_at(step, self.schedule_steps, self.warmup, self.schedule) / self.schedule.lr
         set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
 
     def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
@@ -2096,7 +2119,7 @@ class Run:
         return startup.phases(self.cfg)
 
     def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None,
-              closes: frozenset[int] = frozenset()) -> None:
+              closes: frozenset[int] = frozenset(), *, schedule_offset: int = 0) -> None:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
         the phase's end, where a gradient cosine was taken, and after each step count in `closes`: the reads, so a
         checkpoint there leaves no window's totals unread) `on_log(step, record, totals, (idle, wall), norms)`,
@@ -2124,7 +2147,8 @@ class Run:
             graph, diag = self.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
             if with_rank and not self.gauge_sized:
                 self.size_gauge(shapes[b], graph, batch["buf"])
-            self.set_lrs(step)
+            schedule_step = step + schedule_offset
+            self.set_lrs(schedule_step)
             cos = None
             if n_marked < len(marks):
                 marks[n_marked][0].record()
@@ -2145,7 +2169,7 @@ class Run:
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
                 n_marked = 0
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
-                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, self.schedule)}
+                rec = {"step": step + 1, "phase": phase, "lr": lr_at(schedule_step, self.schedule_steps, self.warmup, self.schedule)}
                 if self.init is not None and cfg.warm_lr_mult:
                     rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
                 rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / tot["n_nll"] if tot["n_nll"] else math.nan,
@@ -2253,7 +2277,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
         same = ("seed", "cond_dropout", "drop_domain", "neutral_domain", "acquire", "acquire_target",
-                "acquire_broad", "qce_weight", "alphas", "likelihood", "sealed_fit")
+                "acquire_broad", "qce_weight", "alphas", "likelihood", "sealed_fit", "unit_coverage")
         if run_cfg.get("fit_binding") != inp.fit:
             raise ValueError("a resumed run keeps its audited fit roster")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default

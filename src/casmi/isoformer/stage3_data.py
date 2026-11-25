@@ -132,7 +132,13 @@ def build_stage3_pack(
     rng = np.random.default_rng(seed)
     b_stats = b_stats.with_columns(pl.Series("_rnd", rng.random(b_stats.height))).sort(["_ns", "_nc", "_rnd"]).with_row_index("q_compact")
 
-    l_live = l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner").sort(["q_compact", "bag_id"]).with_row_index("sel_cell")
+    l_live = (
+        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner")
+        .with_columns(pl.Series("_crnd", rng.random(l_live.height)))
+        .sort(["q_compact", "bag_id", "_crnd"])
+        .drop("_crnd")
+        .with_row_index("sel_cell")
+    )
     if "formula" in l_live.columns:
         f_vocab = l_live.select("formula").unique().with_row_index("_fid")
         l_live = l_live.join(f_vocab, on="formula", how="left", maintain_order="left")
@@ -204,6 +210,7 @@ def load_stage3_splits(
     seed: int = 0,
     require_sealed_edges: bool = True,
     require_inherited_val: bool = False,
+    blocked_bags: pl.Series | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -250,10 +257,16 @@ def load_stage3_splits(
         b_val = bags.filter(pl.col("group").is_in(list(v_grps)))
         b_tr = bags.filter(~pl.col("group").is_in(list(v_grps)))
 
+    selection_keys = b_val["truth_key"].unique() if require_inherited_val else None
+    if blocked_bags is not None:
+        blocked_bags = blocked_bags.cast(bags.schema["bag_id"], strict=True)
+        if blocked_bags.null_count() or not blocked_bags.is_in(bags["bag_id"].implode()).all():
+            raise ValueError("the exclusion receipt contains unknown Stage 3 bag IDs")
+        b_tr = b_tr.filter(~pl.col("bag_id").is_in(blocked_bags.implode()))
+        b_val = b_val.filter(~pl.col("bag_id").is_in(blocked_bags.implode()))
     l_tr = lists.join(b_tr.select("bag_id"), on="bag_id", how="semi")
     l_val = lists.join(b_val.select("bag_id"), on="bag_id", how="semi")
     if require_inherited_val:
-        selection_keys = b_val["truth_key"].unique()
         if b_tr["truth_key"].is_in(selection_keys.implode()).any():
             raise ValueError("an inherited selection identity still owns a Stage 3 fit bag")
         # Formula-window rivals and certified edits can cross the inherited
@@ -289,6 +302,7 @@ class Stage3BagDataset(Dataset):
         adduct_carrier: np.ndarray | None = None,
         batch_order: np.ndarray | None = None,
         library_sidecar: LibrarySidecar | None = None,
+        seed: int = 0,
     ):
         self.pack = pack
         self.shapes = pack.shapes
@@ -299,6 +313,7 @@ class Stage3BagDataset(Dataset):
         self.p_max = p_max
         self.s_max = s_max
         self.peak_dropout = peak_dropout
+        self.seed = seed
         self.compute_ann = compute_ann
         self.adduct_carrier = adduct_carrier
         self.n_ev = pack.cell_ev.shape[1]
@@ -322,6 +337,7 @@ class Stage3BagDataset(Dataset):
             compute_ann=self.compute_ann,
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[bk],
+            rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
         )
 
         B_q = sh.units * sh.members

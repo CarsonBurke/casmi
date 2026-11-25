@@ -33,6 +33,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
 from casmi.isoformer.data import (
     KMINE2,
     KSEL,
@@ -276,6 +277,42 @@ def _load_or_pack_plan(splits, cfg: TrainConfig, *, require_cached: bool = False
     return val_pack, train_epochs
 
 
+def shuffle_unit_stream_candidates(us: odata.UnitStream, rng: np.random.Generator) -> odata.UnitStream:
+    """Randomly permute candidate columns within each unit of `us` and remap `truth` accordingly.
+
+    Eliminates `odata.Lists` truth-at-column-0 ordering during training/validation so no block can learn
+    a position-0 or `mol_idx == 0` shortcut even in principle.
+    """
+    n_u = len(us)
+    if n_u == 0:
+        return us
+    new_col = us.col.copy()
+    new_truth = us.truth.copy()
+    for u in range(n_u):
+        c0, c1 = int(us.c_off[u]), int(us.c_off[u + 1])
+        n_c = c1 - c0
+        if n_c <= 1:
+            continue
+        perm = rng.permutation(n_c)
+        new_col[c0:c1] = us.col[c0:c1][perm]
+        inv = np.empty(n_c, dtype=np.int64)
+        inv[perm] = np.arange(n_c, dtype=np.int64)
+        m0, m1 = int(us.m_off[u]), int(us.m_off[u + 1])
+        new_truth[m0:m1] = inv[us.truth[m0:m1]]
+    return odata.UnitStream(
+        us.group,
+        us.m_off,
+        us.member,
+        new_truth,
+        us.deleted,
+        us.spec_off,
+        us.spec,
+        us.c_off,
+        new_col,
+        us.ends,
+    )
+
+
 def run_plan(cfg: TrainConfig) -> None:
     if not cfg.plan_cache:
         raise ValueError("plan requires --plan-cache")
@@ -332,7 +369,9 @@ class UnitBatchDataset(Dataset):
     def __getitem__(self, idx: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         b_idx = int(self.order[idx])
         b = int(self.bucket[b_idx])
-        buf = self.collators[b](EMPTY_NLL, self.us.batch(b_idx), step=b_idx)["buf"]
+        rng = np.random.default_rng([self.seed, b_idx])
+        us_b = shuffle_unit_stream_candidates(self.us.batch(b_idx), rng)
+        buf = self.collators[b](EMPTY_NLL, us_b, step=b_idx)["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
             self.shapes[b],
@@ -664,6 +703,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
         if not 1 <= trace_updates < steps - warm:
             raise ValueError("trace must leave the warmup and at least one uninstrumented measured update")
         plain_steps -= trace_updates
+    row_context_metadata(cfg.row_context)
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -816,6 +856,8 @@ def _resume_config(cfg: TrainConfig) -> dict:
 
 
 def run_train(cfg: TrainConfig) -> None:
+    checkpoint_metadata = row_context_metadata(cfg.row_context)
+    resume_state = load_checkpoint(Path(cfg.resume)) if cfg.resume else None
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -855,8 +897,9 @@ def run_train(cfg: TrainConfig) -> None:
     gauge_weight = 0.0 if cfg.strict_pack else cfg.gauge_weight
     opt_step, start_epoch, start_batch_idx, micro_in_step = 0, 0, 0, 0
     best_val_ce = float("inf")
-    if cfg.resume:
-        state = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+    if resume_state is not None:
+        state = resume_state
+        del resume_state
         if (cfg.strict_pack or parts.selected) and state.get("fit_binding") != binding:
             raise ValueError("resume must use the same optimizer recipe, initializers and packed roster")
         require_saved_order(model, list(model.parameters()), state["model"])
@@ -876,6 +919,7 @@ def run_train(cfg: TrainConfig) -> None:
             if use_cuda:
                 torch.cuda.set_rng_state(state["cuda_rng"], device)
         print(f"Resumed {cfg.resume} at step {opt_step}/{total_steps}, epoch {start_epoch}, batch {start_batch_idx}", flush=True)
+        del state
 
     (run_dir / "config.json").write_text(json.dumps({"train": asdict(cfg), "model": mcfg, "fit_binding": binding}, indent=2) + "\n")
     print(json.dumps({"mode": cfg.unfreeze_backbone_mode, "comparative": cfg.comparative, "epochs": cfg.epochs,
@@ -890,7 +934,7 @@ def run_train(cfg: TrainConfig) -> None:
 
     def publish(vm: dict | None, ep: int, batch: int) -> None:
         nonlocal best_val_ce
-        shared = {"step": opt_step, "train_config": asdict(cfg), "model_config": mcfg,
+        shared = {**checkpoint_metadata, "step": opt_step, "train_config": asdict(cfg), "model_config": mcfg,
                   "backbone_ckpt": cfg.backbone_ckpt, "gauge_weight": gauge_weight, "fit_binding": binding}
         with ema.applied():
             averaged = shared | _backbone_payload(parts) | {

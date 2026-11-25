@@ -127,3 +127,12 @@ for frozen and 10 GiB device / 6 GiB host for top-GNN. Profile anonymous peaks w
 optimizer and checkpoint publication. Use four CPU slots and priority 2, and no exclusive lease.
 Keep fixed update 3,423 as the comparison endpoint. A paused lease resumes only from its sealed
 exact boundary. Held score jobs remain contingent on both final EMA states.
+
+Mainline `760debae` also incorporates deterministic candidate shuffling by physical batch and
+the corrected RowContext checkpoint version. Cancelled frozen fit 25431 after its early updates
+and top-GNN 25432 before admission because they were pinned to the earlier snapshot. No fit result
+from those jobs enters the comparison. Restart both fresh on the merged code. Candidate membership,
+physical acquisitions, batch geometry, loss and update budget are unchanged. Both arms use the same
+remapped truth positions and exact candidate permutations. The earlier device declarations apply,
+with the same reserved staging margin. Code verification uses the existing shuffle, checkpoint and
+native gradient fixtures under the registered CPU test budget.

@@ -916,7 +916,6 @@ def test_row_context_ignores_zero_padded_formula_mol():
 
         # Also test full IsoFormer fallback (when bb.formula_valid is None, derived from bb.formula_vec > 0):
         bb, bag = _toy_stage2_inputs(B_q=2, K=6, P=8)
-        F0 = bb.row_state.shape[0]
         F_extra = 64
         pad_rs = torch.randn(F_extra, bb.row_state.shape[1]) * 3.0 + 2.0
         bb_pad = bb._replace(
@@ -932,3 +931,177 @@ def test_row_context_ignores_zero_padded_formula_mol():
         assert torch.allclose(o_base.r_iso, o_pad.r_iso, atol=1e-5)
         assert torch.allclose(o_base.score, o_pad.score, atol=1e-5)
 
+
+def test_kaggle_union_ranks_all_readers_by_distinct_metric_keys():
+    import polars as pl
+
+    from casmi.isoformer.kaggle_serve import READERS, slate
+
+    names = list("abcdefg")
+    metric = ["A" * 14, "A" * 14, "C" * 14, "D" * 14, "E" * 14, "F" * 14, "G" * 14]
+    rows = pl.DataFrame({"qid": [1] * 7, "ik14": names, "mkey": metric,
+                         **{channel: [0., 0., 0., 0., 0., 0., 20.] for channel in READERS}})
+    rows = rows.with_columns(*(pl.when(pl.col("ik14") == key).then(10.).otherwise(pl.col(channel)).alias(channel)
+                               for key, channel in zip("bcdef", READERS, strict=True)))
+    pack = rows.select("qid", "ik14").with_columns(ok=pl.col("ik14") != "g").cast({"qid": pl.UInt32})
+    answer = slate(rows, pack, workers=1, limit=5)
+    assert set(answer["ik14"]) == set("bcdef")
+    assert answer["nomination_rank"].to_list() == [1, 2, 3, 4, 5]
+    assert answer.equals(slate(rows.reverse(), pack.reverse(), workers=1, limit=5))
+
+
+def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monkeypatch):
+    import numpy as np
+    import polars as pl
+
+    from casmi import chem
+    from casmi.isoformer.kaggle_serve import READERS, slate
+
+    rows = pl.DataFrame({"qid": [1, 1, 1, 1], "ik14": list("abcd"), "smiles": ["A", "B", "C", "D"],
+                         **{channel: [4., 3., 2., 1.] for channel in READERS}})
+    pack = rows.select("qid", "ik14").with_columns(ok=pl.lit(True))
+    monkeypatch.setattr(chem, "skeletons", lambda *args: np.array([1, 1, 2, 3], np.uint64))
+
+    def metrics(smiles, workers):
+        assert smiles.to_list() == ["A", "B"]
+        return np.asarray([b"A" * 14] * 2, dtype="S14")
+
+    monkeypatch.setattr(chem, "metric_keys", metrics)
+    result = slate(rows, pack, workers=1)
+    assert result["ik14"].to_list() == list("acd")
+    assert result["ambiguous_draw"].to_list() == [True, False, False]
+    assert result["draws"].to_list() == [["a", "b"], ["c"], ["d"]]
+
+
+def test_gpumatch_to_isoformer_mol_swap_equivariance():
+    """End-to-end molecule-swap equivariance test through REAL `gpumatch._rows` -> `IsoFormer` (including `RowContextBlock`)
+    under heavy formula-row padding where `gpumatch._rows` writes `formula_mol == 0` on padded rows."""
+    from types import SimpleNamespace
+
+    from casmi.e2s.gpumatch import _rows as gpumatch_rows
+
+    torch.manual_seed(7)
+    U, S, R, Q = 64, 4, 32, 16  # 64 formula slots vs only 7 live formulas -> 57 padded rows with formula_mol==0!
+    shape = SimpleNamespace(spectra=S, item_rows=R, peaks=Q, upeaks=Q, formulas=U)
+    E_el = 16
+    # Two distinct molecules: mol A has 3 formulas, mol B has 4 formulas
+    f_a = torch.tensor([[6, 12, 0, 1] + [0] * 12, [5, 10, 0, 1] + [0] * 12, [4, 8, 0, 0] + [0] * 12], dtype=torch.int16)
+    f_b = torch.tensor([[7, 14, 1, 2] + [0] * 12, [6, 10, 1, 1] + [0] * 12, [5, 8, 0, 1] + [0] * 12, [3, 6, 0, 1] + [0] * 12], dtype=torch.int16)
+    fm_a = torch.tensor([100.1, 86.1, 56.1], dtype=torch.float32)
+    fm_b = torch.tensor([144.1, 112.1, 84.1, 58.1], dtype=torch.float32)
+    d_row = 32
+    rs_a = torch.randn(3, d_row)
+    rs_b = torch.randn(4, d_row)
+    rs_pad = torch.randn(U - 7, d_row) * 4.0 + 3.0  # hostile non-zero padding row_state!
+
+    def _run_pair(swapped: bool):
+        if not swapped:
+            mf = torch.tensor([3, 4, 0, 0], dtype=torch.int32)
+            fvec = torch.cat([f_a, f_b, torch.zeros((U - 7, E_el), dtype=torch.int16)], dim=0)
+            fmass = torch.cat([fm_a, fm_b, torch.zeros(U - 7)], dim=0)
+            rs = torch.cat([rs_a, rs_b, rs_pad], dim=0)
+            i_mol = torch.tensor([0, 1, 0, 0], dtype=torch.int32)
+        else:
+            mf = torch.tensor([4, 3, 0, 0], dtype=torch.int32)
+            fvec = torch.cat([f_b, f_a, torch.zeros((U - 7, E_el), dtype=torch.int16)], dim=0)
+            fmass = torch.cat([fm_b, fm_a, torch.zeros(U - 7)], dim=0)
+            rs = torch.cat([rs_b, rs_a, rs_pad], dim=0)
+            i_mol = torch.tensor([1, 0, 0, 0], dtype=torch.int32)
+        v = {
+            "n": torch.tensor([2, 2, 1, 0], dtype=torch.int64),
+            "m_formulas": mf,
+            "formulas": fvec,
+            "formula_mass": fmass,
+            "i_mol": i_mol,
+            "i_spec": torch.tensor([0, 0, 0, 0], dtype=torch.int32),
+            "s_adduct": torch.zeros(2, dtype=torch.int32),
+            "s_charge": torch.ones(2, dtype=torch.int32),
+            "s_carrier_mass": torch.full((2,), 1.007276),
+            "s_carrier_h": torch.ones(2, dtype=torch.int32),
+            "s_pmz": torch.full((2,), 150.0),
+            "s_peaks": torch.tensor([4, 0], dtype=torch.int32),
+            "p_mz": torch.tensor([56.1, 86.1, 100.1, 144.1] + [0.0] * (Q - 4)),
+            "p_w": torch.tensor([0.25, 0.25, 0.25, 0.25] + [0.0] * (Q - 4)),
+        }
+        b, x, _ = gpumatch_rows(v, shape)
+        return b, x, rs
+
+    b0, x0, rs0 = _run_pair(False)
+    b1, x1, rs1 = _run_pair(True)
+    # Confirm gpumatch._rows actually wrote sentinel 0 on the 57 padded rows AND exposed formula_valid!
+    assert int(x0["formula_valid"].sum().item()) == 7
+    assert (x0["formula_mol"][7:] == 0).all()
+
+    from casmi.isoformer.model import RowContextBlock
+
+    rc = RowContextBlock(d_row, heads=4, n_slots=4, dropout=0.0).eval()
+    _randomize_zero_inits(rc)
+    with torch.no_grad():
+        y0 = rc(rs0, x0["formula_mol"].long(), 2, formula_valid=x0["formula_valid"].bool())
+        y1 = rc(rs1, x1["formula_mol"].long(), 2, formula_valid=x1["formula_valid"].bool())
+    # Mol A rows are [0:3] in y0 and [4:7] in y1; Mol B rows are [3:7] in y0 and [0:4] in y1
+    assert torch.allclose(y0[:3], y1[4:7], atol=1e-5)
+    assert torch.allclose(y0[3:7], y1[:4], atol=1e-5)
+
+
+def test_shuffle_unit_stream_candidates_preserves_truth():
+    """Per-unit candidate shuffling moves truth off column 0 while preserving exact truth column IDs."""
+    import numpy as np
+
+    from casmi.isoformer.train import shuffle_unit_stream_candidates
+    from casmi.omni.data import UnitStream
+
+    # 8 units, each with 2 members and 16 candidates, truths initially pinned at cols 0 and 1
+    n_u, K_m, C = 8, 2, 16
+    group = np.arange(n_u, dtype=np.int64)
+    m_off = np.arange(0, (n_u + 1) * K_m, K_m, dtype=np.int64)
+    member = np.arange(n_u * K_m, dtype=np.int64)
+    truth = np.tile(np.array([0, 1], dtype=np.int64), n_u)
+    deleted = np.zeros(n_u * K_m, dtype=bool)
+    spec_off = np.arange(0, n_u * K_m + 1, dtype=np.int64)
+    spec = np.arange(n_u * K_m, dtype=np.int64)
+    c_off = np.arange(0, (n_u + 1) * C, C, dtype=np.int64)
+    col = np.arange(n_u * C, dtype=np.int64)
+    us = UnitStream(group, m_off, member, truth, deleted, spec_off, spec, c_off, col, np.arange(1, n_u + 1))
+
+    shuf = shuffle_unit_stream_candidates(us, np.random.default_rng(42))
+    # Every member's truth column ID must be preserved verbatim!
+    for u in range(n_u):
+        c0 = int(us.c_off[u])
+        for m in range(int(us.m_off[u]), int(us.m_off[u + 1])):
+            assert int(us.col[c0 + us.truth[m]]) == int(shuf.col[c0 + shuf.truth[m]])
+    # Truths must no longer be pinned at [0, 1]
+    assert not np.array_equal(shuf.truth, us.truth)
+    assert len(set(shuf.truth.tolist())) > 4
+
+
+def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, capsys):
+    import json
+
+    import polars as pl
+
+    from casmi.isoformer.eval import report_h1
+
+    candidates = pl.DataFrame({
+        "bag_id": [0, 0, 1, 1], "qid": [1, 1, 2, 2],
+        "ik14": ["A", "B", "C", "D"], "key": ["A", "B", "C", "D"],
+        "is_true": [True, False, True, False],
+    })
+    candidates.write_parquet(tmp_path / "lists_s3.parquet")
+    scores = candidates.select("bag_id", "ik14").with_columns(
+        score=pl.Series([None, None, None, 1.]), r_iso=pl.Series([None, None, None, 1.]),
+    )
+    scores.write_parquet(tmp_path / "scores.parquet")
+    scores.rename({"score": "omni_total", "r_iso": "stage2_score"}).with_columns(
+        h1_release_stage2_2q=pl.col("omni_total"),
+    ).write_parquet(tmp_path / "baselines.parquet")
+    pl.DataFrame({
+        "bag_id": [0, 1], "variant": ["primary", "primary"],
+        "mass": [550., 551.], "minor_adduct": [True, False], "nn_tanimoto": [.5, .5],
+    }).write_parquet(tmp_path / "bags.parquet")
+
+    report_h1(tmp_path / "scores.parquet", tmp_path)
+
+    result = json.loads(capsys.readouterr().out)["primary"]["overall"]
+    assert result["n"] == 2
+    assert result["iso_mrr25"] == result["r_only_mrr25"] == 0.0

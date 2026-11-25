@@ -31,6 +31,7 @@ from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import load_checkpoint, require_frozen_backbone
 from casmi.isoformer.data import (
     KMINE2,
     ROOT,
@@ -65,9 +66,12 @@ def _backbone_path(ck: Mapping) -> Path:
     return ROOT / Path(ck["backbone_ckpt"])
 
 
-def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
+def load_isoformer(ckpt_path: Path, device: torch.device, *,
+                   frozen_only: bool = False) -> tuple[IsoFormer, IsoFormerConfig, Path]:
     """Load the axial model and its base checkpoint path for callers that only inspect the axial model."""
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ck = load_checkpoint(ckpt_path)
+    if frozen_only:
+        require_frozen_backbone(ck, ckpt_path)
     model, cfg = _load_axial(ck, device)
     return model, cfg, _backbone_path(ck)
 
@@ -79,7 +83,7 @@ def load_scoring_models(
     backbone_ckpt: Path | None = None,
 ) -> tuple[IsoFormer, IsoFormerConfig, OmniModel]:
     """Load the axial and kinetic weights as a matched pair, including the trained Omni overlay."""
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ck = load_checkpoint(ckpt_path)
     base_path = backbone_ckpt if backbone_ckpt is not None else _backbone_path(ck)
     backbone = _load_scoring_backbone(ck, ckpt_path, base_path, device)
     model, cfg = _load_axial(ck, device)
@@ -125,6 +129,7 @@ def _pack_read_batches(
     eval_pairs: int = 1_500_000,
     max_inst: int = 4096,
     n_buckets: int = 3,
+    edge_counts: np.ndarray | None = None,
 ) -> tuple[tuple[OmniShape, ...], np.ndarray]:
     """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
 
@@ -163,7 +168,9 @@ def _pack_read_batches(
     inst_starts = rs.item_off[starts]
     inst_ends = rs.item_off[rs.ends]
     all_peaks = ct.npk[rs.i_spec].astype(np.int64)
-    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64) if ct.keys is not None else (all_peaks * 16)
+    all_edges = edge_counts
+    if all_edges is None:
+        all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64) if ct.keys is not None else all_peaks * 16
     all_forms = ct.formulas[rs.i_mol].astype(np.int64)
     all_frags = ct.frags[rs.i_mol].astype(np.int64)
 
@@ -476,8 +483,10 @@ def score_table(
                 cands = 64
                 sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
             elif mode == "topk":
-                sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
-                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                sel = (
+                    df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
+                    .sort(["qid", "_rk", "ik14"])
+                    .with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
                 )
                 cands = topk
             else:
@@ -491,12 +500,16 @@ def score_table(
                     .filter(pl.col("_trk") <= extra_random)
                     .drop("_trk")
                 )
-                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
+                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk", "ik14"]).with_columns(
                     unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
                 )
                 cands = topk + extra_random
     else:
-        sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
+        sel = (
+            df.filter(pl.col("ok"))
+            .sort(["qid", "ik14"])
+            .with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
+        )
         cands = min(64, max(1, sel.group_by("unit_q").len()["len"].max() or 0))
 
     # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
@@ -675,6 +688,7 @@ def score_bags(
     hits: int = 32,
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
+    bag_lane: str | None = None,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -695,8 +709,18 @@ def score_bags(
     t0 = time.perf_counter()
 
     bags_df = pl.read_parquet(bags_dir / "bags.parquet")
-    lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet").with_row_index("_row_id")
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet")
+    if bag_lane is not None:
+        if "lane" not in bags_df.columns:
+            raise ValueError("held bag scoring requires signed selection/calibration lanes")
+        bags_df = bags_df.filter(lane=bag_lane)
+        if not bags_df.height:
+            raise ValueError(f"no bags in held lane {bag_lane!r}")
+        lists_df = lists_df.join(bags_df.select("bag_id"), on="bag_id", how="semi", maintain_order="left")
+        if int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
+            raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
+    lists_df = lists_df.with_row_index("_row_id")
+    ck = load_checkpoint(ckpt_path)
     bb_path = _backbone_path(ck)
     model, mcfg = _load_axial(ck, device)
     if library_map and (not mcfg.library_analog or mcfg.use_cand_ev):
@@ -739,6 +763,10 @@ def score_bags(
             sidecar = LibrarySidecar.open(sidecar_path, bags_dir, tdir / "spectra", tdir / "packed")
             read_bindings[f"{src}/library"] = sidecar_path / "manifest.json"
         ep = tdir / "edges.npz"
+        if bag_lane is not None:
+            read_bindings[f"{src}/edges"] = ep
+            if not ep.is_file():
+                raise ValueError("held lane scoring requires counted native geometry")
         ct = CostTables(store, spectra, ep if ep.exists() else None)
 
         sub_l = lists_df.filter((pl.col("source") == src) & pl.col("ok")) if "source" in lists_df.columns else lists_df.filter(pl.col("ok"))
@@ -952,9 +980,10 @@ def score_bags(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
-    if mcfg.library_analog:
+    if mcfg.library_analog or bag_lane is not None:
         report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
-                                                 "hits": hits, "library_ablated": not bool(library_map)})
+                                                 "hits": hits, "library_ablated": not bool(library_map),
+                                                 "bag_lane": bag_lane})
         report["output"] = receipt.file_digest(out_path)
         receipt.write(out_path.with_suffix(".receipt.json"), report)
     print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
@@ -1082,6 +1111,7 @@ def report_np500(
     perm_path: Path | None = None,
     out_json: Path | None = None,
     lists_audit_path: Path | None = None,
+    max_perm_mrr: float | None = 0.11,
 ) -> None:
     """Comprehensive report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
     from scipy.stats import spearmanr
@@ -1195,17 +1225,27 @@ def report_np500(
                 lp2 = np.max(x2[tr[ok]]) - np.log(np.sum(np.exp(x2)))
                 info_nats.append(float(lp1 - lp2))
         _, rr_perm, _ = _eval_rr_per_query(j, "perm_score")
+        perm_mrr = float(rr_perm.mean())
+        gate_lim = max_perm_mrr if (max_perm_mrr is not None and max_perm_mrr > 0.0) else None
+        gate_passed = True if gate_lim is None else bool(perm_mrr <= gate_lim)
         rep["perm_control"] = {
-            "perm_mrr25": round(float(rr_perm.mean()), 4),
+            "perm_mrr25": round(perm_mrr, 4),
             "median_rho_score": round(float(np.median(rhos_s)), 4) if rhos_s else None,
             "median_rho_r_iso": round(float(np.median(rhos_r)), 4) if rhos_r else None,
             "mean_info_nats_tau1": round(float(np.mean(info_nats)), 4) if info_nats else None,
+            "gate_max_mrr": gate_lim,
+            "gate_passed": gate_passed,
         }
 
     print(json.dumps(rep, indent=2), flush=True)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(rep, indent=2) + "\n")
+    if "perm_control" in rep and not rep["perm_control"]["gate_passed"]:
+        raise RuntimeError(
+            f"PERM GATE FAILED: perm_mrr25={rep['perm_control']['perm_mrr25']:.4f} "
+            f"> max_perm_mrr={rep['perm_control']['gate_max_mrr']:.4f} (pos-0 or non-spectral leak suspected!)"
+        )
 
 
 def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
@@ -1285,6 +1325,83 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
         out_json.write_text(json.dumps(rep, indent=2) + "\n")
 
 
+def report_h1(scores_path: Path, bags_dir: Path, out_json: Path | None = None) -> None:
+    """Report IsoFormer standalone performance on frozen `h1-k128` / `h1-full` (primary multi-formula + same_formula,
+    >=550 Da, minor adducts) against `omni_total`, `h1_release_stage2_2q`, and `stage2_score`."""
+    bags = pl.read_parquet(bags_dir / "bags.parquet")
+    lists = pl.read_parquet(bags_dir / "lists_s3.parquet")
+    base = pl.read_parquet(bags_dir / "baselines.parquet")
+    sc = pl.read_parquet(scores_path)
+
+    df = (
+        lists.select("bag_id", "qid", "ik14", "key", "is_true")
+        .join(base.select("bag_id", "ik14", "omni_total", "h1_release_stage2_2q", "stage2_score"), on=["bag_id", "ik14"], how="left")
+        .join(sc.select("bag_id", "ik14", "score", "r_iso"), on=["bag_id", "ik14"], how="left")
+        .join(bags.select("bag_id", "variant", "mass", "minor_adduct", "nn_tanimoto"), on="bag_id", how="left")
+    )
+
+    def _bag_rr(sub: pl.DataFrame, col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        d = sub.sort("bag_id")
+        bids = d["bag_id"].to_numpy()
+        is_t = d["is_true"].to_numpy().astype(bool)
+        vals = d[col].to_numpy().astype(np.float64)
+        keys = d["key"].to_numpy().astype(str)
+        starts = np.flatnonzero(np.r_[True, bids[1:] != bids[:-1]])
+        rr = np.nan_to_num(grouped_rr(starts, is_t, vals, keys=keys), nan=0.0)
+        rks = np.where(rr > 0, np.round(1.0 / np.maximum(rr, 1e-12)), 999.0)
+        return bids[starts], rr, rks
+
+    rep: dict = {}
+    for var in ("primary", "same_formula"):
+        sub = df.filter(pl.col("variant") == var)
+        if sub.height == 0:
+            continue
+        bids, rr_iso, rk_iso = _bag_rr(sub, "score")
+        _, rr_r, _ = _bag_rr(sub, "r_iso")
+        _, rr_omni, _ = _bag_rr(sub, "omni_total")
+        _, rr_rel, _ = _bag_rr(sub, "h1_release_stage2_2q")
+        _, rr_st2, _ = _bag_rr(sub, "stage2_score")
+        qdf = pl.DataFrame({
+            "bag_id": bids,
+            "rr_iso": rr_iso,
+            "rk_iso": rk_iso,
+            "rr_r": rr_r,
+            "rr_omni": rr_omni,
+            "rr_rel": rr_rel,
+            "rr_st2": rr_st2,
+        }).join(bags.select("bag_id", "mass", "minor_adduct", "nn_tanimoto"), on="bag_id", how="left")
+
+        def _blk(s: pl.DataFrame) -> dict:
+            if s.height == 0:
+                return {"n": 0}
+            a = s["rr_iso"].to_numpy()
+            return {
+                "n": len(a),
+                "iso_mrr25": round(float(a.mean()), 4),
+                "iso_top1": round(float((s["rk_iso"].to_numpy() == 1).mean()), 4),
+                "r_only_mrr25": round(float(s["rr_r"].to_numpy().mean()), 4),
+                "omni_total_mrr25": round(float(s["rr_omni"].to_numpy().mean()), 4),
+                "h1_rel_2q_mrr25": round(float(s["rr_rel"].to_numpy().mean()), 4),
+                "stage2_score_mrr25": round(float(s["rr_st2"].to_numpy().mean()), 4),
+                "delta_vs_omni": _paired_boot(a, s["rr_omni"].to_numpy()),
+                "delta_vs_rel2q": _paired_boot(a, s["rr_rel"].to_numpy()),
+                "delta_vs_stage2": _paired_boot(a, s["rr_st2"].to_numpy()),
+            }
+
+        rep[var] = {
+            "overall": _blk(qdf),
+            "mass_ge_550": _blk(qdf.filter(pl.col("mass") >= 550.0)),
+            "mass_lt_550": _blk(qdf.filter(pl.col("mass") < 550.0)),
+            "minor_adduct": _blk(qdf.filter(pl.col("minor_adduct").fill_null(False))),
+            "major_adduct": _blk(qdf.filter(~pl.col("minor_adduct").fill_null(False))),
+        }
+
+    print(json.dumps(rep, indent=2), flush=True)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(rep, indent=2) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="IsoFormer evaluation & reporting")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1317,10 +1434,16 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--perm", default="")
     rp.add_argument("--out-json", default="")
     rp.add_argument("--lists-audit", default="")
+    rp.add_argument("--max-perm-mrr", type=float, default=0.11, help="Hard perm-MRR gate (<=0 disables)")
 
     wp = sub.add_parser("report-w1")
     wp.add_argument("--scores", required=True)
     wp.add_argument("--out-json", default="")
+
+    hp = sub.add_parser("report-h1")
+    hp.add_argument("--scores", required=True)
+    hp.add_argument("--bags-dir", default="data/tmp/iso_unified_20261124/eval/h1-k128")
+    hp.add_argument("--out-json", default="")
 
     bp = sub.add_parser("score-bags")
     bp.add_argument("--ckpt", required=True)
@@ -1333,6 +1456,8 @@ def main(argv: list[str] | None = None) -> None:
     bp.add_argument("--max-units", type=int, default=1)
     bp.add_argument("--hits", type=int, default=32)
     bp.add_argument("--p-max-eval", type=int, default=0)
+    bp.add_argument("--bag-lane", choices=("selection", "calibration"),
+                    help="score only one signed held lane and issue its score receipt")
     bp.add_argument("--library-sidecar", action="append", default=[], metavar="SOURCE=DIR",
                     help="signed peak-evidence sidecar for this source (omit to ablate retrieval)")
 
@@ -1380,6 +1505,7 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             p_max_override=args.p_max_eval,
             library_map=library_map,
+            bag_lane=args.bag_lane,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
@@ -1389,6 +1515,13 @@ def main(argv: list[str] | None = None) -> None:
             Path(args.perm) if args.perm else None,
             Path(args.out_json) if args.out_json else None,
             Path(args.lists_audit) if args.lists_audit else None,
+            max_perm_mrr=args.max_perm_mrr if args.max_perm_mrr > 0 else None,
+        )
+    elif args.cmd == "report-h1":
+        report_h1(
+            Path(args.scores),
+            Path(args.bags_dir),
+            Path(args.out_json) if args.out_json else None,
         )
     else:
         report_w1(

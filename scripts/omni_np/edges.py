@@ -59,8 +59,9 @@ def epoch_pairs(data: Path, cfg, store, spectra) -> tuple[np.ndarray, list[dict]
     anchors = np.load(isomer / "anchors/own.npy", mmap_mode="r")
     flags = np.load(isomer / "flags.npy", mmap_mode="r")
     in_np = (anchors >= 0) & ((flags[np.maximum(anchors, 0)] & (COCONUT | LOTUS)) != 0)
-    scan = pl.read_parquet(data / "corpus/spectra_store/meta.parquet", columns=["mol_id", "lib"])
+    scan = pl.read_parquet(data / "corpus/spectra_store/meta.parquet", columns=["mol_id", "lib", "adduct"])
     owner = scan["mol_id"].to_numpy()
+    minor = (~scan["adduct"].is_in(["[M+H]+", "[M-H]-"]).fill_null(False)).to_numpy()
     e180 = (scan["lib"] == "enveda-180").to_numpy()
     mass = pl.read_parquet(data / "corpus/structures.parquet", columns=["mol_id", "mass"]).sort("mol_id")["mass"].to_numpy()
     allowed = np.zeros(len(scan), bool)
@@ -73,22 +74,36 @@ def epoch_pairs(data: Path, cfg, store, spectra) -> tuple[np.ndarray, list[dict]
     for epoch in range(int(cfg.unit_epochs)):
         items = odata.epoch_items(members, lists, costs, ucfg, epoch, cfg.likelihood)
         units = items["units"]
-        _, solo_off, solo = items["solo"]
+        solo_rows, solo_off, solo = items["solo"]
         draws = np.r_[units.spec, solo]
         if not allowed[draws].all():
             raise ValueError("an epoch used an acquisition outside the sealed positive fit")
+        owners = members.mol_id[np.repeat(units.member, np.diff(units.spec_off))]
+        solo_owner = np.searchsorted(members.mol_id, owner[solo])
+        if (not np.array_equal(owner[units.spec], owners) or
+                not np.array_equal(members.row[solo_owner], np.repeat(solo_rows, np.diff(solo_off)))):
+            raise ValueError("a scheduled scan is attached to another positive owner")
         synth = int(e180[draws].sum())
         if synth / len(draws) > .25:
             raise ValueError(f"epoch {epoch} exceeds the 25% Enveda-180 draw ceiling")
         sources = owner[draws]
         scans_per_bag = np.r_[np.diff(units.spec_off), np.diff(solo_off)]
-        if scans_per_bag.max() > 2 or scans_per_bag.min() < 1:
-            raise ValueError(f"epoch {epoch} violates the one-to-two scan distribution")
+        max_bag = 4 if ucfg.coverage else 2
+        if (scans_per_bag.max() > max_bag or scans_per_bag.min() < 1 or
+                np.any(np.repeat(scans_per_bag, scans_per_bag)[e180[draws]] > 2)):
+            raise ValueError(f"epoch {epoch} exceeds the registered public or synthetic bag size")
+        heavy_public = (mass[sources] >= 550) & ~e180[draws]
         audit.append({"epoch": epoch + 1, "truth_acquisitions": len(draws),
                       "distinct_owners": len(np.unique(sources)), "synth_truth_acquisitions": synth,
                       "public_np_acquisitions": int((in_np[sources] & ~e180[draws]).sum()),
                       "heavy_public_np_acquisitions": int((in_np[sources] & ~e180[draws] & (mass[sources] >= 650)).sum()),
+                      "heavy_ge550_public_acquisitions": int(heavy_public.sum()),
+                      "heavy_ge550_public_np_acquisitions": int((heavy_public & in_np[sources]).sum()),
+                      "heavy_ge550_minor_acquisitions": int((heavy_public & minor[draws]).sum()),
+                      "heavy_ge550_minor_donor_acquisitions": int((heavy_public[:len(units.spec)] & minor[units.spec]).sum()),
                       "singleton_bags": int((scans_per_bag == 1).sum()), "two_scan_bags": int((scans_per_bag == 2).sum()),
+                      "multi_scan_bags": int((scans_per_bag >= 3).sum()),
+                      "multi_scan_donor_bags": int((np.diff(units.spec_off) >= 3).sum()),
                       **within_unit(units, lists, np_neg, measured)})
         union = np.union1d(union, odata.epoch_keys(items, lists))
     return union, audit
@@ -117,16 +132,27 @@ def stage_missing(path: Path, missing: np.ndarray, store, spectra, cfg) -> dict:
             "buffer_bytes": int(stage.nbytes)}
 
 
-def plan(data: Path, spec: Path, out: Path) -> None:
+def count_receipt(base: Path, packed: Path) -> list[dict]:
+    manifest = base.with_suffix(".json")
+    meta = json.loads(manifest.read_text())
+    inputs = [receipt.file_digest(manifest)]
+    if "store" not in meta:  # inherited Stage 2 counts
+        parent = Path(meta["base"]).with_suffix(".json")
+        inputs.append(receipt.file_digest(parent))
+        meta = json.loads(parent.read_text())
+    elif meta.get("output") != receipt.file_digest(base):
+        raise ValueError("the sealed edge payload does not match its receipt")
+    if Path(meta["store"]).resolve() != packed.resolve() or meta["rows_id"] != train.rows_id(packed):
+        raise ValueError("base edge counts refer to a different packed row layout")
+    return inputs
+
+
+def plan(data: Path, spec: Path, out: Path, additional: tuple[Path, ...] = ()) -> None:
     cfg = recipe(spec)
     bound = train.fit_binding(cfg)
-    base = Path(cfg.edges_base)
-    base_meta = json.loads(base.with_suffix(".json").read_text())
-    inherited = Path(base_meta["base"]).with_suffix(".json")
-    parent = json.loads(inherited.read_text())
+    bases = (Path(cfg.edges_base), *additional)
     packed = Path(cfg.groups) / "packed"
-    if Path(parent["store"]).resolve() != packed.resolve() or parent["rows_id"] != train.rows_id(packed):
-        raise ValueError("adjacent base counts refer to a different packed row layout")
+    receipts = [p for base in bases for p in count_receipt(base, packed)]
     store, spectra = PackedStore(Path(cfg.groups) / "packed"), PackedSpectra.load(Path(cfg.groups) / "spectra")
     if out.exists():
         raise FileExistsError(out)
@@ -135,23 +161,33 @@ def plan(data: Path, spec: Path, out: Path) -> None:
         stage = Path(temp) / out.name
         stage.mkdir()
         keys, epochs = epoch_pairs(data, cfg, store, spectra)
-        with np.load(base) as existing:
-            have = existing["keys"]
-            index = np.minimum(np.searchsorted(have, keys), len(have) - 1)
-            found = have[index] == keys
-            del have
-            edges = existing["edges"][index[found]]
-            hits, widest = int(existing["hits"]), int(existing["widest"])
+        found = np.zeros(len(keys), bool)
+        edges = np.zeros(len(keys), np.int64)
+        hits, widest = None, 0
+        by_base = {}
+        for base in bases:
+            with np.load(base) as existing:
+                have = existing["keys"]
+                index = np.minimum(np.searchsorted(have, keys), len(have) - 1)
+                add = (have[index] == keys) & ~found
+                edges[add] = existing["edges"][index[add]]
+                found |= add
+                by_base[str(base)] = int(add.sum())
+                window = int(existing["hits"])
+                if hits is not None and window != hits:
+                    raise ValueError("base geometry uses different isotope windows")
+                hits, widest = window, max(widest, int(existing["widest"]))
         known, missing = stage / "known.npz", stage / "missing.npy"
-        np.savez(known, keys=keys[found], edges=edges, hits=hits, widest=widest)
+        np.savez(known, keys=keys[found], edges=edges[found], hits=hits, widest=widest)
         missing_keys = keys[~found]
         np.save(missing, missing_keys, allow_pickle=False)
         stages = stage_missing(stage, missing_keys, store, spectra, cfg)
         names = ["known.npz", "missing.npy"]
         if stages["batches"]:
             names += ["count-ends.npy", "count-batches.npy"]
-        summary = {"fit": bound, "recipe": receipt.file_digest(spec), "base": receipt.file_digest(base),
-                   "base_receipts": [receipt.file_digest(p) for p in (base.with_suffix(".json"), inherited)],
+        summary = {"fit": bound, "recipe": receipt.file_digest(spec), "coverage": train.coverage_binding(cfg, bound),
+                   "bases": {str(base): receipt.file_digest(base) for base in bases},
+                   "base_receipts": receipts, "reused_by_base": by_base,
                    "keys": len(keys), "cached_keys": int(found.sum()), "missing_keys": int((~found).sum()),
                    "hits": hits, "epochs": epochs, "count": stages,
                    "outputs": {name: receipt.file_digest(stage / name) for name in names},
@@ -191,8 +227,8 @@ def count(spec: Path, root: Path) -> None:
     use_expandable_segments()
     use_blocking_sync()
     cfg = recipe(spec)
-    if train.fit_binding(cfg) != meta["fit"]:
-        raise ValueError("count targets a different audited fit")
+    if train.fit_binding(cfg) != meta["fit"] or train.coverage_binding(cfg, meta["fit"]) != meta.get("coverage"):
+        raise ValueError("count targets a different audited fit or input coverage")
     keys = np.load(signed(root / "missing.npy", meta["outputs"]["missing.npy"]), allow_pickle=False)
     shape = CountShape(RaggedShape(**meta["count"]["shape"]))
     loader = CountInputs(root, meta, workers=1)
@@ -209,7 +245,7 @@ def count(spec: Path, root: Path) -> None:
                                         "output": receipt.file_digest(output)})
 
 
-def merge(spec: Path, root: Path) -> None:
+def merge(spec: Path, root: Path, data: Path = Path("data")) -> None:
     cfg = recipe(spec)
     plan_file = root / "manifest.json"
     meta = json.loads(plan_file.read_text())
@@ -227,12 +263,22 @@ def merge(spec: Path, root: Path) -> None:
                 raise ValueError("counted pair identities differ from the staged geometry")
             keys, edges = np.r_[keys, missing], np.r_[edges, z["edges"]]
             widest = max(widest, int(z["widest"]))
+    # V2's first staged manifest predates the coverage digest. Prove the
+    # policy produces exactly the counted keys and epoch exposures before use.
+    coverage = train.coverage_binding(cfg, meta["fit"])
+    if coverage != meta.get("coverage"):
+        if "coverage" in meta or coverage is None:
+            raise ValueError("coverage changed after geometry staging")
+        groups = Path(cfg.groups)
+        planned, epochs = epoch_pairs(data, cfg, PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra"))
+        if not np.array_equal(np.sort(keys), planned) or meta["epochs"] != epochs:
+            raise ValueError("the original geometry does not match the bound coverage plan")
     order = np.argsort(keys)
     path = cfg.edges_path()
     np.savez(path, keys=keys[order], edges=edges[order], hits=hits, widest=widest)
     receipt.write(path.with_suffix(".json"), {"plan": receipt.file_digest(plan_file),
                   "store": str((Path(cfg.groups) / "packed").resolve()), "rows_id": train.rows_id(Path(cfg.groups) / "packed"),
-                  "output": receipt.file_digest(path)})
+                  "output": receipt.file_digest(path), "coverage": coverage})
 
 
 def main() -> None:
@@ -241,13 +287,14 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--recipe", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--additional-base", action="append", type=Path, default=[])
     args = ap.parse_args()
     if args.stage == "plan":
-        plan(args.data, args.recipe, args.out)
+        plan(args.data, args.recipe, args.out, tuple(args.additional_base))
     elif args.stage == "count":
         count(args.recipe, args.out)
     else:
-        merge(args.recipe, args.out)
+        merge(args.recipe, args.out, args.data)
 
 
 if __name__ == "__main__":

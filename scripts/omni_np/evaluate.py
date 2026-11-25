@@ -285,6 +285,11 @@ def np500_read(args) -> tuple[dict, list[Path]]:
     inputs = [frozen, query_roster, query_path, nearest_path]
     archive = (root / "table", root / "table_perm")
     packs = tuple(args.pack) if args.pack else archive
+    comparisons = [("omni_np_right", "kin2_right"), ("omni_np_perm", "kin2_perm")]
+    series = ["kin2", "omni_np"]
+    if args.compare_checkpoint is not None:
+        series.append("omni_base")
+        comparisons.extend((f"omni_np_{label}", f"omni_base_{label}") for label in NP500_VIEWS)
     if len(packs) != 2:
         raise ValueError("NP500 needs right and permutation packs, in that order")
     for label, old, own in zip(NP500_VIEWS, archive, packs, strict=True):
@@ -297,19 +302,22 @@ def np500_read(args) -> tuple[dict, list[Path]]:
         rows = join_score(rows, baseline[0], f"kin2_{label}")
         rows = join_score(rows, treatment[0], f"omni_np_{label}")
         inputs.extend([physical, own / "build.json", *baseline, *treatment])
+        if args.compare_checkpoint is not None:
+            other = score_path(own, args.compare_name, args.compare_checkpoint)
+            rows = join_score(rows, other[0], f"omni_base_{label}")
+            inputs.extend(other)
         if label == "right":
             queries = queries.join(new_q.select("qid", n_scans=pl.col("spectra").list.len()),
                                    on="qid", validate="1:1")
-    scores = ("kin2_right", "omni_np_right", "kin2_perm", "omni_np_perm")
+    scores = tuple(f"{name}_{label}" for label in NP500_VIEWS for name in series)
     per = query_rr(queries, rows, scores)
-    groups = {"all": pl.lit(True), "heavy_ge650": pl.col("mass") >= 650,
+    groups = {"all": pl.lit(True), "heavy_ge550": pl.col("mass") >= 550, "heavy_ge650": pl.col("mass") >= 650,
               "light_lt650": pl.col("mass") < 650, "near_ge08": pl.col("nn_tanimoto") >= .8,
               "other_nearest": (pl.col("nn_tanimoto") < .8).fill_null(True),
               "one_or_two_scans": pl.col("n_scans") <= 2, "three_or_more_scans": pl.col("n_scans") >= 3}
-    return {"groups": summaries(per, groups, scores,
-                                (("omni_np_right", "kin2_right"), ("omni_np_perm", "kin2_perm"))),
+    return {"groups": summaries(per, groups, scores, tuple(comparisons)),
             "candidates": len(rows), "right_perm_spearman": {
-                name: spearman(rows, (f"{name}_right", f"{name}_perm")) for name in ("kin2", "omni_np")
+                name: spearman(rows, (f"{name}_right", f"{name}_perm")) for name in series
             }}, inputs
 
 
@@ -379,11 +387,19 @@ def h1_read(args) -> tuple[dict, list[Path]]:
     new = score_path(pack, args.score_name, args.checkpoint)
     rows = join_score(matched, new[0], "omni_np")
     names = ("kin2", "omni_np")
+    pairs = (("omni_np", "kin2"),)
+    if args.compare_checkpoint is not None:
+        other = score_path(pack, args.compare_name, args.compare_checkpoint)
+        rows = join_score(rows, other[0], "omni_base")
+        names += ("omni_base",)
+        pairs += (("omni_np", "omni_base"),)
+        new += other
     per = query_rr(queries, rows, names)
     truth_formula = rows.filter("is_true").select("qid", "formula").unique()
     same_formula = query_rr(queries, rows.join(truth_formula, on=["qid", "formula"], how="semi"), names)
     groups = h1_groups(per)
-    result = summaries(per, groups, names, (("omni_np", "kin2"),))
+    groups["heavy_minor"] = (pl.col("query_mass") >= 550) & ~pl.col("adduct").is_in(H1_DOMINANT_ADDUCTS)
+    result = summaries(per, groups, names, pairs)
     for label, where in groups.items():
         recalled = per.filter(where & pl.col("truth_present"))
         sf_group = same_formula.filter(where)
@@ -495,6 +511,20 @@ def hit64(rows: pl.DataFrame, column: str) -> pl.DataFrame:
     return top.group_by("qid").agg(pl.col("is_true").any().alias(f"{column}_top64"))
 
 
+def w1_copy_flags(path: Path, queries: pl.DataFrame) -> tuple[pl.DataFrame, Path]:
+    manifest = json.loads(path.read_text())
+    if manifest["format"] != "iso-rag-fit-impact-v1":
+        raise ValueError("expected a signed fit-component W1 exposure report")
+    table = path.with_name("w1-query-flags.parquet")
+    signed(table, manifest["outputs"][table.name])
+    flags = pl.read_parquet(table, columns=["qid", "exclude_from_strict_w1"])
+    actual = flags.filter("exclude_from_strict_w1")["qid"].sort().to_list()
+    if (not flags["qid"].sort().equals(queries["qid"].sort()) or
+            actual != sorted(manifest["counts"]["w1_source_copy_qids"])):
+        raise ValueError("copy flags do not span the frozen W1 queries")
+    return flags, table
+
+
 def w1_read(args) -> tuple[dict, list[Path]]:
     data = args.data
     queries, rows, paths, stale = current_w1.current_rows(data)
@@ -507,6 +537,10 @@ def w1_read(args) -> tuple[dict, list[Path]]:
         new = score_path(pack, args.score_name, args.checkpoint)
         live = rows.filter(pl.col("source") == source).select(*ID)
         scored = join_score(live, new[0], "omni_np")
+        if args.compare_checkpoint is not None:
+            other = score_path(pack, args.compare_name, args.compare_checkpoint)
+            scored = join_score(scored, other[0], "omni_base")
+            added.extend(other)
         parts.append(scored.with_columns(source=pl.lit(source)))
         added.extend(new)
     rows = (rows.rename({"score": "kin2"}).join(pl.concat(parts), on=[*ID, "source"], validate="1:1")
@@ -515,6 +549,10 @@ def w1_read(args) -> tuple[dict, list[Path]]:
     if len(rows) != 1_370_803 or len(queries) != 2750:
         raise ValueError("W1 differs from the frozen current-slate population")
     scores = ("kin2", "omni_np")
+    pairs = (("omni_np", "kin2"),)
+    if args.compare_checkpoint is not None:
+        scores += ("omni_base",)
+        pairs += (("omni_np", "omni_base"),)
     per = query_rr(queries, rows, scores)
     for s in scores:
         col = f"{s}_top64"
@@ -525,9 +563,18 @@ def w1_read(args) -> tuple[dict, list[Path]]:
     groups |= {p: pl.col("pool") == p for p in ("np", "pub", "e180")}
     for p in ("np", "pub"):
         groups[f"{p}/heavy_ge650"] = groups[p] & (pl.col("mass") >= 650)
+        groups[f"{p}/heavy_ge550"] = groups[p] & (pl.col("mass") >= 550)
         groups[f"{p}/one_or_two_scans"] = groups[p] & (pl.col("n_scans") <= 2)
-    return {"groups": summaries(per, groups, scores, (("omni_np", "kin2"),)), "candidates": len(rows),
-            "stale_acquisitions_by_source": stale}, [*paths.values(), *added]
+        groups[f"{p}/three_or_more_scans"] = groups[p] & (pl.col("n_scans") >= 3)
+    qualified = {}
+    if args.copy_audit is not None:
+        flags, table = w1_copy_flags(args.copy_audit, queries)
+        per = per.join(flags, on="qid", validate="1:1")
+        qualified = summaries(per, {name: cond & ~pl.col("exclude_from_strict_w1") for name, cond in groups.items()},
+                              scores, pairs)
+        added.extend((args.copy_audit, table))
+    return {"groups": summaries(per, groups, scores, pairs), "unimplicated_query_groups": qualified,
+            "candidates": len(rows), "stale_acquisitions_by_source": stale}, [*paths.values(), *added]
 
 
 PANEL_READS = {"np500": np500_read, "h1": h1_read, "clean-z": clean_z_read, "w1": w1_read}
@@ -545,7 +592,14 @@ def main() -> None:
     ap.add_argument("--pack", type=Path, action="append", default=[])
     ap.add_argument("--score-name", default="omni-np")
     ap.add_argument("--checkpoint", type=Path)
+    ap.add_argument("--compare-name", default="omni-np")
+    ap.add_argument("--compare-checkpoint", type=Path, help="paired additional score from the same physical pack")
+    ap.add_argument("--copy-audit", type=Path, help="signed W1 query-source containment flags")
     args = ap.parse_args()
+    if args.copy_audit is not None and (args.stage, args.panel) != ("read", "w1"):
+        ap.error("the additional copy audit is for a W1 read")
+    if args.compare_checkpoint is not None and (args.stage != "read" or args.panel == "clean-z"):
+        ap.error("the additional paired checkpoint requires an NP500, H1 or W1 read")
     if args.panel != "clean-z" and (args.pool or args.shard or args.shards != 1):
         ap.error("--pool, --shard and --shards are clean-z settings")
     if not 0 <= args.shard < args.shards:
@@ -560,8 +614,9 @@ def main() -> None:
             result = prepare(args)
         else:
             report, inputs = PANEL_READS[args.panel](args)
+            checkpoints = [args.checkpoint] if args.compare_checkpoint is None else [args.checkpoint, args.compare_checkpoint]
             result = {"panel": args.panel, "metric": "metric-key expected-tie MRR@25", **report,
-                      "inputs": {str(p): receipt.file_digest(p) for p in dict.fromkeys([args.checkpoint, *inputs])}}
+                      "inputs": {str(p): receipt.file_digest(p) for p in dict.fromkeys([*checkpoints, *inputs])}}
     result["usage"] = scope.report()
     if args.stage == "read":
         args.out.parent.mkdir(parents=True, exist_ok=True)
