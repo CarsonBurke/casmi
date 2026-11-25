@@ -165,10 +165,14 @@ def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarr
 
 
 def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra: SpectrumStore,
-                   workers: int, *, pair_lse_backend: str = "scatter", strict_numerics: bool = False) -> pl.DataFrame:
+                   workers: int, *, pair_lse_backend: str = "scatter", strict_numerics: bool = False,
+                   pair_budget: int | None = None) -> pl.DataFrame:
     """(qid, ik14, fwd_ll, fwd_explained) for `cands` (qid, ik14, smiles), each candidate scored against its
-    query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise."""
+    query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise.
+    `pair_budget` overrides the checkpoint's inference batch capacity."""
     backend = check_pair_lse_backend(pair_lse_backend)
+    if pair_budget is not None and pair_budget <= 0:
+        raise ValueError("pair budget must be positive")
     configure_strict_numerics(strict_numerics)
     if backend != "scatter":
         require_strict_numerics()
@@ -182,6 +186,8 @@ def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, lis
             model, train_cfg = load_model(ckpt, torch.device("cuda"))
         else:
             model, train_cfg = load_model(ckpt, torch.device("cuda"), pair_lse_backend=backend)
+        if pair_budget is not None:
+            train_cfg.pair_budget = pair_budget
         ll, expl = score_items(model, store, spectra, items, train_cfg, workers=workers)
         ll_full[ok] = ll
         ex_full[ok] = expl

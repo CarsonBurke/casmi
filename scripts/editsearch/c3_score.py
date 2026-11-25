@@ -73,10 +73,10 @@ def forward(a) -> None:
     frames = []
     with usage.Scope() as scope:
         for panel, rows, bags, spectra in _panels(a):
-            frame = forward_scores(a.ckpt, rows, bags, spectra, workers=grant())
+            frame = forward_scores(a.ckpt, rows, bags, spectra, workers=grant(), pair_budget=a.pair_budget)
             frames.append(frame.with_columns(panel=pl.lit(panel)))
     _write(a.out, pl.concat(frames))
-    _score_receipt(a, a.ckpt, scope, frames)
+    _score_receipt(a, a.ckpt, scope, frames, pair_budget=a.pair_budget)
 
 
 def omni(a) -> None:
@@ -136,8 +136,8 @@ def writer(a) -> None:
     _score_receipt(a, a.run / "best.pt", scope, frames)
 
 
-def _score_receipt(a, checkpoint, scope, frames) -> None:
-    result = {"scope": scope.report(), "scored_rows": sum(len(frame) for frame in frames)}
+def _score_receipt(a, checkpoint, scope, frames, **settings) -> None:
+    result = {"scope": scope.report(), "scored_rows": sum(len(frame) for frame in frames), **settings}
     receipt.write(a.out.with_suffix(".json"), receipt.receipt({"checkpoint": checkpoint,
                   "preparation": a.prepared / "prepare.json", "queries": a.inputs / "queries.parquet"}, result))
 
@@ -156,6 +156,8 @@ def main() -> None:
         else:
             sub.add_argument("--prepared", type=Path, required=True)
             sub.add_argument("--run" if name == "writer" else "--ckpt", type=Path, required=True)
+            if name == "forward":
+                sub.add_argument("--pair-budget", type=int, default=950_000)
     args = ap.parse_args()
     (args.out if args.run_stage is prepare else args.out.parent).mkdir(parents=True, exist_ok=True)
     args.run_stage(args)
