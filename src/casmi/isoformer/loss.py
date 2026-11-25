@@ -38,6 +38,7 @@ class IsoLossOut(NamedTuple):
     raw_top1: torch.Tensor
     hard_ce: torch.Tensor | None = None
     r_only_ce: torch.Tensor | None = None
+    truth_gauge: torch.Tensor | None = None
 
 
 def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
@@ -128,8 +129,9 @@ def isoformer_loss(
     hard_ce = None
     r_only_ce = None
     total = ce + qce_weight * qce + gauge_weight * gauge
+    truth_gauge = og["truth_gauge"] / denom
     if truth_gauge_weight > 0.0:
-        total = total + truth_gauge_weight * (og["truth_gauge"] / denom)
+        total = total + truth_gauge_weight * truth_gauge
     if hard_cols is not None and hard_aux_weight > 0.0:
         # Ensure every real member's truth column is always included in the unit-shared hard column set
         U, K, C = u.live.shape
@@ -159,6 +161,7 @@ def isoformer_loss(
         raw_top1=m["raw_top1"],
         hard_ce=hard_ce,
         r_only_ce=r_only_ce,
+        truth_gauge=truth_gauge,
     )
 
 

@@ -404,3 +404,47 @@ def test_detach_ll_in_ce_and_differential_backbone_lr():
     assert opt_cfg["backbone_emission_lr_scale"] == 0.03
     opt_def = _stage3_optimizer_config(Stage3TrainConfig())
     assert "detach_ll_in_ce" not in opt_def and "backbone_emission_lr_scale" not in opt_def
+
+
+def test_isoformer_loss_exposes_truth_gauge_and_matches_offdiag_gauge():
+    from casmi.isoformer.loss import isoformer_loss, offdiag_gauge
+    from casmi.omni.contracts import Units
+
+    torch.manual_seed(0)
+    U, K, C = 2, 2, 5
+    s_con = torch.randn(U, K, C, requires_grad=True)
+    log_tau = torch.tensor(1.2, requires_grad=True)
+    tau = torch.exp(log_tau)
+    live = torch.ones(U, K, C, dtype=torch.bool)
+    member = torch.ones(U, K, dtype=torch.bool)
+    truth = torch.tensor([[0, 1], [2, 3]], dtype=torch.long)
+    u = Units(
+        k=torch.tensor([2, 2]),
+        n=torch.tensor([C, C]),
+        truth=truth,
+        mol=torch.arange(U * C).view(U, C),
+        member=member,
+        live=live,
+        prior_den=torch.ones(U, K, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+
+    lo_ce = isoformer_loss(
+        torch.zeros_like(s_con), torch.ones_like(s_con), s_con * tau, u,
+        qce_weight=0.5, gauge_weight=0.0, truth_gauge_weight=0.0,
+    )
+    s_g = s_con * tau.detach()
+    og = offdiag_gauge(s_g.float(), u)
+    denom = lo_ce.units.clamp(min=1).float()
+    lo_g = isoformer_loss(
+        torch.zeros_like(s_g), torch.ones_like(s_g), s_g, u,
+        qce_weight=0.0, gauge_weight=0.2, truth_gauge_weight=0.25,
+    )
+    assert lo_g.truth_gauge is not None
+    assert torch.allclose(lo_g.gauge, og["gauge"] / denom)
+    assert torch.allclose(lo_g.truth_gauge, og["truth_gauge"] / denom)
+    loss = lo_ce.total + 0.2 * (og["gauge"] / denom) + 0.25 * (og["truth_gauge"] / denom)
+    loss.backward()
+    assert s_con.grad is not None and torch.isfinite(s_con.grad).all()
+    assert log_tau.grad is not None and torch.isfinite(log_tau.grad)

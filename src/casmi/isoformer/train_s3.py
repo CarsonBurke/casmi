@@ -53,7 +53,13 @@ from casmi.isoformer.data import (
 )
 from casmi.isoformer.intensity import truth_instance_mask
 from casmi.isoformer.library_data import LibrarySidecar
-from casmi.isoformer.loss import intensity_aux_loss, isoformer_loss, library_aux_loss, stage3_bag_loss
+from casmi.isoformer.loss import (
+    intensity_aux_loss,
+    isoformer_loss,
+    library_aux_loss,
+    offdiag_gauge,
+    stage3_bag_loss,
+)
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
 from casmi.isoformer.stage3 import stage3_binding
 from casmi.isoformer.stage3_data import (
@@ -1058,12 +1064,12 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                         qce_weight=cfg.qce_weight, gauge_weight=0.0, truth_gauge_weight=0.0,
                     )
                     s_con2_g = (out2.s_con * tau_c.detach()).view(U2, K2, C2)
-                    lo2_con_g = isoformer_loss(
-                        torch.zeros_like(s_con2_g), torch.ones_like(s_con2_g), s_con2_g, u2,
-                        qce_weight=0.0, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
-                    )
+                    og_con = offdiag_gauge(s_con2_g.float(), u2)
+                    denom_con = lo2_con.units.clamp(min=1).float()
                     l2_tot = l2_tot + cfg.con_aux_weight * (
-                        lo2_con.total + cfg.gauge_weight * lo2_con_g.gauge + cfg.truth_gauge_weight * lo2_con_g.truth_gauge
+                        lo2_con.total
+                        + cfg.gauge_weight * (og_con["gauge"] / denom_con)
+                        + cfg.truth_gauge_weight * (og_con["truth_gauge"] / denom_con)
                     )
                 if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
                     l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
