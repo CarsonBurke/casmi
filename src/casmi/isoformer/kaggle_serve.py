@@ -63,7 +63,8 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
             .select(*KEYS, "nomination_rank", "draws", ambiguous_draw=pl.col("draws").list.len() > 1))
 
 
-def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, workers: int) -> None:
+def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, workers: int, *,
+                         drawings: pl.DataFrame | None = None) -> None:
     """Pack only nominated graphs and remap their existing kinetic counts to the new record IDs."""
     from casmi import compile_cache
     from casmi.cache import generation_of
@@ -90,6 +91,16 @@ def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, wor
     if old_rows[0] < 0 or old_rows[-1] >= len(refs) or (refs[old_rows] < 0).any() or (refs[old_rows] >= len(mols)).any():
         raise ValueError("the retained pack has out-of-range graph rows")
     cache_rows = refs[old_rows]
+    if drawings is not None:
+        live = selected.select(KEYS).join(
+            drawings.select(*KEYS, "smiles").cast(selected.select(KEYS).schema), on=KEYS,
+            how="left", validate="1:1", maintain_order="left",
+        )
+        if live["smiles"].null_count():
+            raise ValueError("proposal drawings do not cover the counted nominees")
+        actual = live.join(cache.found(live["smiles"]), on="smiles", how="left", validate="m:1", maintain_order="left")
+        if actual["row"].null_count() or not np.array_equal(actual["row"].to_numpy(), cache_rows[new_rows]):
+            raise ValueError("proposal drawings differ from the counted nominee graphs")
 
     count = json.loads((source / "count.json").read_text())
     adducts = tuple(count["basis"]["adducts"])
@@ -125,12 +136,17 @@ def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, wor
         (output / name).symlink_to((source / name).resolve(strict=True))
     provenance = {"source_build": file_digest(source / "build.json"), "nominees": selected.height,
                   "records": len(old_rows), "instances": len(needed), "rows_id": row_id}
+    if build.get("store"):
+        provenance["store"] = build["store"]
     (output / "build.json").write_text(json.dumps(provenance) + "\n")
     (output / "count.json").write_text(json.dumps({"widest": count["widest"], "instances": len(needed),
                                                     "basis": count_basis(output, adducts)}) + "\n")
 
 
-def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int) -> dict:
+def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, *,
+        query_store: Path | None = None, reference_root: Path | None = None,
+        hybrid_hits: Path | None = None, hybrid_queries: Path | None = None,
+        hybrid_manifest: Path | None = None, counted_query_store: Path | None = None) -> dict:
     from casmi.isoformer.serve import score_packed
 
     metadata = json.loads((release / "omni.json").read_text())
@@ -138,35 +154,59 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int) 
     if (iso["format"] != "casmi.isoformer.shared.v1" or iso["precision"] != "fp16"
             or metadata["precision"] != "fp16"):
         raise ValueError("the IsoFormer release needs the pinned shared FP16 format")
-    if iso.get("requires_library"):
-        raise ValueError("library-enabled IsoFormer needs signed live evidence")
+    use_library = bool(iso.get("requires_library"))
+    if use_library:
+        from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT
+
+        if iso.get("live_library") != LIVE_LIBRARY_FORMAT or None in (
+                query_store, reference_root, hybrid_hits, hybrid_queries, hybrid_manifest):
+            raise ValueError("library-enabled IsoFormer requires signed live evidence and physical reference inputs")
+    elif any(path is not None for path in (query_store, reference_root, hybrid_hits, hybrid_queries, hybrid_manifest, counted_query_store)):
+        raise ValueError("live reference inputs require a library-enabled release")
     checkpoint = release / iso["checkpoint"]
     backbone = release / iso.get("backbone", metadata["ckpt"])
     if checkpoint_digest(checkpoint)["sha256"] != iso["checkpoint_sha256"]:
         raise ValueError("staged IsoFormer checkpoint digest mismatch")
     if file_digest(backbone)["sha256"] != iso["backbone_sha256"]:
         raise ValueError("staged shared Omni backbone digest mismatch")
-    proposed = slate(pl.read_parquet(proposals), pl.read_parquet(pack / "table.parquet", columns=[*KEYS, "ok"]), workers)
+    proposals_table = pl.read_parquet(proposals)
+    proposed = slate(proposals_table, pl.read_parquet(pack / "table.parquet", columns=[*KEYS, "ok"]), workers)
     if proposed.is_empty():
         raise ValueError("no readable IsoFormer candidates")
     nominees = output.with_name("iso-slate.parquet")
     proposed.write_parquet(nominees)
 
     project = (pack / "row_refs.npy").is_file()
+    if use_library and not project:
+        raise ValueError("live reference evidence requires retained nominee graph identities")
     with (TemporaryDirectory(dir=pack, prefix="union-") if project else nullcontext(pack)) as directory:
         table = Path(directory)
         if project:
-            materialize_nominees(pack, table, proposed, workers)
-        configure_fp16()
-        return score_packed(checkpoint, table, output, slate=nominees, backbone=backbone,
-                            backbone_sha=iso["backbone_sha256"], max_units=1, workers=workers,
-                            compile_iso=torch.cuda.get_device_capability()[0] >= 8)
+            materialize_nominees(pack, table, proposed, workers, drawings=proposals_table if use_library else None)
+        with (TemporaryDirectory(dir=pack, prefix="iso-library-") if use_library else nullcontext()) as library:
+            options, live_report = {}, {}
+            if library is not None:
+                from casmi.isoformer.library_live import build_live_library
+
+                options, live_report = build_live_library(
+                    table, nominees, proposals_table, query_store, reference_root, hybrid_hits, hybrid_queries,
+                    Path(library) / "evidence", workers, hybrid_manifest=hybrid_manifest,
+                    counted_query_path=counted_query_store,
+                )
+            configure_fp16()
+            report = score_packed(checkpoint, table, output, slate=nominees, backbone=backbone,
+                                  backbone_sha=iso["backbone_sha256"], max_units=1, workers=workers,
+                                  compile_iso=torch.cuda.get_device_capability()[0] >= 8, **options)
+            return report | ({"live_library": live_report} if live_report else {})
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ("pack", "proposals", "output", "release"):
         ap.add_argument(f"--{name}", type=Path, required=True)
+    for name in ("query-store", "reference-root", "hybrid-hits", "hybrid-queries", "hybrid-manifest",
+                 "counted-query-store"):
+        ap.add_argument(f"--{name}", type=Path)
     ap.add_argument("--workers", type=int, default=2)
     report = run(**vars(ap.parse_args()))
     print(json.dumps(report), flush=True)

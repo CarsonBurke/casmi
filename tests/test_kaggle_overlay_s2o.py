@@ -141,7 +141,7 @@ def test_entropy_stamps_preserve_native_scores_with_and_without_rounded_losses(t
 
 
 @pytest.mark.slow(reason="runs frozen Stage 2 and the optional scorer in separate processes")
-@pytest.mark.parametrize("mode", ["shadow", "shadow-bad-roster", "rerank", "bad-roster", "ambiguous", "tie", "foreign-draw"])
+@pytest.mark.parametrize("mode", ["shadow", "shadow-bad-roster", "rerank", "live-rerank", "bad-roster", "ambiguous", "tie", "foreign-draw"])
 def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree, mode):
     release = tree / "data/models/omni"
     header = release / "omni.json"
@@ -156,9 +156,18 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
         import polars as pl
 
         p = argparse.ArgumentParser()
-        for name in ('release', 'pack', 'proposals', 'output', 'workers'):
+        for name in ('release', 'pack', 'proposals', 'output', 'workers', 'query-store', 'counted-query-store',
+                     'reference-root', 'hybrid-hits', 'hybrid-queries', 'hybrid-manifest'):
             p.add_argument('--' + name)
         a = p.parse_args()
+        if os.environ['TEST_MODE'] == 'live-rerank':
+            assert Path(a.query_store) == Path(a.counted_query_store) == Path('store')
+            assert Path(a.reference_root).name == 'corpus'
+            assert Path(a.hybrid_hits).name == 'analogs.parquet'
+            assert Path(a.hybrid_queries).name == 'analog-queries.parquet'
+            assert Path(a.hybrid_manifest).name == 'analog-input.json'
+        else:
+            assert a.hybrid_manifest is None
         pack = pl.read_parquet(Path(a.pack) / 'table.parquet')
         proposals = pl.read_parquet(a.proposals)
         assert proposals.select('qid', 'ik14').equals(pack.select('qid', 'ik14'))
@@ -173,7 +182,8 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
             scores = scores.reverse()
         scores.write_parquet(out)
     """))
-    metadata["isoformer"] = {"mode": "shadow" if mode.startswith("shadow") else "rerank"}
+    metadata["isoformer"] = {"mode": "shadow" if mode.startswith("shadow") else "rerank",
+                            "requires_library": mode == "live-rerank"}
     header.write_text(json.dumps(metadata))
     program = f"""
         import os
@@ -214,7 +224,7 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
         if {mode!r} == 'ambiguous':
             assert result[2] == baseline[0] and result[0] == baseline[2] and result[1] < result[0]
         else:
-            assert result == (baseline[::-1] if {mode!r} == 'rerank' else baseline)
+            assert result == (baseline[::-1] if {mode!r} in ('rerank', 'live-rerank') else baseline)
     """
     try:
         done = run(tree, program)

@@ -137,6 +137,15 @@ The `omni-v3-matched` score channels from `casmi.omni.evaluate` span the seven f
 z_np packs (79 MiB). Signed native, transfer and nomination reads in the V3 experiment directory consume
 these scores. The checkpoint is a research artifact after the fixed promotion read.
 
+`data/tmp/omni_np_v4_20261125/corpus/` (39 MiB) holds the V4 signed positive corpus from
+`scripts/omni_np/v4_corpus.py`. It binds the 1,601,698 eligible acquisitions, the 1,591,561-acquisition
+source-pure donor view, blocked identity and acquisition lists, and retained acquisition-component map.
+`data/tmp/omni_np_v4_20261125/mle-plan/` (6.7 GiB) is the 3,072-update compressed native
+precursor tape and signed replay schedule. `scripts/omni_np/v4_likelihood.py` plans, packs and consumes it.
+The fixed 16,477-update fit uses `runs/omni/omni-np/v4-mle/`. Its terminal EMA and ancestry receipt,
+along with the signed precursor plan, are required to initialize the V4 comparative fit.
+[V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.
@@ -1597,6 +1606,22 @@ metric-key ranks and the NP500 acquisition permutation.
 Use `scripts/iso_rag/carrier_product.sh` for staging and
 `scripts.iso_rag.carrier_product_gate` for the read.
 [Matched carrier-product record](experiments/2026-11-25_iso-rag_carrier-product-matched.md)
+
+`data/tmp/iso_rag_20261125/live-serving/` contains the blind
+H1 runtime profile (154 bags, 19,703 candidates, 8.9 MiB of
+local sidecar and roster files). Its `native/` view links the
+existing counted geometry and provides the exact formula
+roster. `scripts/iso_rag/live_profile.py` binds the archived
+hybrid ledger, physical raw stores and per-bucket FP16
+check. The staged local Kaggle shadow overlay (200 MiB) in
+`kaggle/` uses the same V2 weights and live producer. At
+runtime the frozen S2o hybrid search writes `analogs.parquet`,
+`analog-queries.parquet`, and `analog-input.json` under its
+existing work path. `casmi.isoformer.library_live` reads that
+receipt and packs the guarded evidence just for retained
+Stage 3 nominees. The runner deletes the temporary donor
+sidecar after scoring.
+[Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 

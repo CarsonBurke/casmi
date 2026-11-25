@@ -152,9 +152,9 @@ def test_build_writes_guarded_group_and_list_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(rivals, "bound", lambda path, _: path)
     monkeypatch.setattr(rivals, "packed_keys", lambda _: pl.DataFrame({"row": range(6), "packed_key": keys}))
     monkeypatch.setattr(rivals, "half_core_holds", lambda *_: (pl.Series([], dtype=pl.String), 0, []))
-    monkeypatch.setattr(rivals, "cached_values", lambda _, sm, *a, **k: pl.DataFrame({
+    monkeypatch.setattr(rivals, "cached_values", lambda _, sm, compute, schema, *a, **k: pl.DataFrame({
         "smiles": sm, "parsed_scaffold": [""] * len(sm), "parsed_hill": ["C3H8"] * len(sm),
-    }))
+    }, schema={"smiles": pl.String, **schema}))
     monkeypatch.setattr(rivals, "metric_keys", lambda smiles, _: np.array([_key(s) for s in smiles], dtype="S14"))
     report, _ = rivals.build(data, fit, out, workers=1, limit=3)
     assert report["packed_rows"] == "fixture"
@@ -170,3 +170,29 @@ def test_build_writes_guarded_group_and_list_inputs(tmp_path, monkeypatch):
     assert lists["measured"].sum() == 4
     assert lists.filter(pl.col("near_proxy")).select("group", "row", "near").rows() == [(0, 2, 0), (1, 6, -1)]
     assert pl.read_parquet(out / "cands.parquet")["row"].to_list() == list(range(5))
+
+
+    # Reuse a previous drawing only where the revised role and its exact target formula still agree.
+    prior = (lists.select("group", "row", metric_key=pl.col("key"))
+             .with_columns(formula=pl.when(pl.col("row") == 3).then(pl.lit("C4H10")).otherwise(pl.lit("C3H8"))))
+    parquet(fit / "donor-members.parquet", members)
+    parquet(fit / "blocked-keys.parquet", {"metric_key": [_key("E"), _key("H"), _key("F")]})
+    receipt.write(fit / "manifest.json", {"outputs": {
+        p.name: receipt.file_digest(p) for p in fit.iterdir() if p.suffix != ".json"}})
+    parquet(data / rivals.SCAN_META, {"mol_id": [0, 1, 2, 3], "lib": ["public"] * 4})
+    revised = tmp_path / "expanded"
+    revised.mkdir()
+    expanded, _ = rivals.build(data, fit, revised, workers=1, limit=4, prior=prior)
+    assert not any(expanded["overlap"].values())
+    assert expanded["prior_certified_rows"] == 3
+    assert expanded["previous_group_rows_restored"] == 3
+    assert expanded["candidate_drawings_cut_audited"] == 0
+    assert expanded["candidate_drawings_scaffold_audited"] == 1
+    assert expanded["candidate_width_max"] == 4
+    assert expanded["full_context_groups"] == 2
+    expanded_keys = pl.read_parquet(revised / "lists.parquet")["key"]
+    assert (expanded_keys == _key("F")).sum() == 0
+
+    parquet(data / rivals.SCAN_META, {"mol_id": [0, 1, 2, 3], "lib": ["enveda-180"] + ["public"] * 3})
+    with pytest.raises(ValueError, match="mixes public"):
+        rivals.build(data, fit, revised, workers=1, limit=4, prior=prior)

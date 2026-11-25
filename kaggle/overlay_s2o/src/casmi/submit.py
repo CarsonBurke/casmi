@@ -51,6 +51,7 @@ import argparse
 import contextlib
 import copy
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -377,6 +378,30 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     return unsplit(index)
 
 
+
+def _write_hybrid_receipt(work: Path, query: Path, reference: Path) -> None:
+    # The release uses the frozen runtime here and a separate modern IsoFormer source tree.
+    files = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
+
+    def generation(root):
+        records = {}
+        for name in files:
+            st = (root / name).stat()
+            records[name] = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+        return records
+
+    record = {"format": "casmi.isoformer.live-frozen-corpus.v1",
+              "query": generation(query), "reference": generation(reference)}
+    for role, name in (("hits", "analogs.parquet"), ("queries", "analog-queries.parquet")):
+        with (work / name).open("rb") as stream:
+            record[role] = {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                            "bytes": os.fstat(stream.fileno()).st_size}
+    marker = work / "analog-input.json"
+    partial = marker.with_suffix(".partial")
+    partial.write_text(json.dumps(record) + "\n")
+    partial.replace(marker)
+
+
 def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, inverse: dict[str | None, Path],
                     unseen_lib: str, work: Path, workers: int, done: Callable[[str], None],
                     analogs: pl.DataFrame | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -400,9 +425,12 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
         index = work / "analog_index"
         if not index_ready(index, everything):
             build_index(corpus, everything, index, workers)
-        analogs = search_analogs(queries.select("qid", "spectra"), qstore, index, workers, rows=True)
+        searched = queries.select("qid", "spectra")
+        analogs = search_analogs(searched, qstore, index, workers, rows=True)
         work.mkdir(parents=True, exist_ok=True)
         analogs.write_parquet(work / "analogs.parquet")
+        searched.write_parquet(work / "analog-queries.parquet")
+        _write_hybrid_receipt(work, qstore.path, corpus.path)
     # ana_* as the frozen stage 1 reads them, and anb_* (each candidate's own structure withheld) for S2o-nbL's
     # stage 2, in one pass: they differ only on candidates that are one of their query's analogs.
     mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
@@ -666,7 +694,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     score = above_shortlist(pool["score"].to_numpy(), short, stage2)
     if counted is not None:
         try:
-            iso = isoformer_scores(iso_release, sub, counted, workers, work)
+            iso = isoformer_scores(iso_release, sub, counted, workers, work, qstore=qstore)
             if iso_mode == "rerank":
                 score[short] = isoformer_order(sub, score[short], iso)
         except Exception as error:
@@ -779,7 +807,8 @@ def omni_command(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qsto
             {**os.environ, "PYTHONPATH": str(src)})
 
 
-def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: int, work: Path) -> pl.DataFrame:
+def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: int, work: Path, *,
+                     qstore: SpectrumStore | None = None) -> pl.DataFrame:
     import torch
 
     cols = ("qid", "ik14", "smiles", "omni_total", "joint_mean", "anb_wmean", "lib_sim_max", "fwd_ll")
@@ -788,8 +817,17 @@ def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: i
     if torch.cuda.is_initialized():
         gc.collect()
         torch.cuda.empty_cache()
+    iso = json.loads((release / "omni.json").read_text())["isoformer"]
+    library_args = []
+    if iso.get("requires_library"):
+        if qstore is None:
+            raise ValueError("live library evidence requires the physical query spectra")
+        query_path = omni_store(qstore, work / "omni")
+        library_args = ["--query-store", qstore.path, "--counted-query-store", query_path,
+                        "--reference-root", ROOT / "data/corpus", "--hybrid-hits", work / "analogs.parquet",
+                        "--hybrid-queries", work / "analog-queries.parquet", "--hybrid-manifest", work / "analog-input.json"]
     subprocess.run([sys.executable, "-m", "casmi.isoformer.kaggle_serve", "--release", release, "--pack", counted,
-                    "--proposals", proposals, "--output", out, "--workers", str(min(2, workers))],
+                    "--proposals", proposals, "--output", out, "--workers", str(min(2, workers)), *library_args],
                    check=True, cwd=ROOT, timeout=900, env={**os.environ, "PYTHONPATH": str(ROOT / "src-omni")})
     scores = pl.read_parquet(out, columns=[*KEYS, "score"])
     expected = pl.read_parquet(out.with_name("iso-slate.parquet"), columns=[*KEYS, "draws"])

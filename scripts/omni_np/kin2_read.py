@@ -29,25 +29,26 @@ SEALED_SCORES = {
     "v2": ("omni-v2-clean", SEALED / "v2-clean/ema_9627.pt"),
     "v3": ("omni-v3-matched", SEALED / "v3-matched/ema_9627.pt"),
 }
+PRECURSORS = ("mle", "v4_mle")
 
 
 def channels(pack: Path, alias: str, name: str, checkpoint: Path) -> tuple[pl.DataFrame, list[Path]]:
     run = pack / "scores" / f"{name}.json"
     table = run.with_name(f"{name}_channels.parquet")
     info = json.loads(run.read_text())
-    if alias == "mle":
+    if alias in PRECURSORS:
         network = info["network"]
         if Path(network["path"]).resolve() != checkpoint.resolve() or network["read_as"] != "omni-control":
-            raise ValueError(f"{run}: the historical reference is not the likelihood-only parent")
-        if name == "kin2-mle-fp16" and info["precision"] != "float16":
-            raise ValueError(f"{run}: the fixed NP500 parent read must use fp16")
+            raise ValueError(f"{run}: expected the named likelihood-only parent")
+        if name != "kin2ch" and info["precision"] != "float16":
+            raise ValueError(f"{run}: the fixed parent read must use fp16")
     else:
         score_path(pack, name, checkpoint)
     cols = ["score", "spec_mean"] if alias in ("routed", "unknown") else ["score", "ll", "r_cell", "r_list", "spec_mean"]
     aliases = {"score": "total", "ll": "ll", "spec_mean": "mean"}
     frame = pl.read_parquet(table, columns=[*ID, *cols])
     direct = [pl.col(c).alias(f"{alias}_{aliases[c]}") for c in cols if c in aliases]
-    if alias not in ("mle", "routed", "unknown"):
+    if alias not in (*PRECURSORS, "routed", "unknown"):
         direct.append((pl.col("r_cell") + pl.col("r_list")).alias(f"{alias}_r"))
     return frame.select(*ID, *direct), [run, table, checkpoint]
 
@@ -67,7 +68,28 @@ def comparing(arms: tuple[str, ...]):
                                     ("v3_ll_kin_r", "v3_total"), ("kin_ll_v3_r", "kin_total"))
 
 
-def w1(data: Path, exposure: Path | None = None) -> tuple[dict, list[Path]]:
+def v4_arms(parent: Path | None, joint: Path | None) -> dict:
+    arms = {}
+    if parent is not None:
+        arms["v4_mle"] = ("omni-v4-mle", parent)
+    if joint is not None:
+        arms["v4"] = ("omni-v4-clean", joint)
+    return arms
+
+
+def v4_comparisons(additional: dict) -> tuple[tuple, tuple]:
+    cols = tuple(f"v4_mle_{c}" for c in ("total", "ll", "mean")) if "v4_mle" in additional else ()
+    pairs = (("v4_mle_mean", "mle_mean"), ("v4_mle_mean", "v2_mean")) if cols else ()
+    if "v4" in additional:
+        cols += tuple(f"v4_{c}" for c in ("total", "ll", "mean", "r"))
+        pairs += (("v4_total", "kin_total"), ("v4_total", "v2_total"), ("v4_r", "kin_r"), ("v4_r", "v3_r"))
+        if "v4_mle" in additional:
+            pairs += (("v4_total", "v4_mle_total"), ("v4_mean", "v4_mle_mean"))
+    return cols, pairs
+
+
+def w1(data: Path, exposure: Path | None = None, additional: dict | None = None) -> tuple[dict, list[Path]]:
+    additional = additional or {}
     q, roster, known, stale = current_w1.current_rows(data)
     query = data / "splits/queries.parquet"
     meta = data / "corpus/spectra_store/meta.parquet"
@@ -90,7 +112,7 @@ def w1(data: Path, exposure: Path | None = None) -> tuple[dict, list[Path]]:
             ("kin", current_w1.READER, JOINT / "ema_2822.pt"),
             ("routed", "omnirow-kin2-fp16-ref", JOINT / "ema_2822.pt"),
             ("unknown", "omnirow-kin2-fp16-dunk", JOINT / "ema_2822.pt"),
-            *((alias, *val) for alias, val in SEALED_SCORES.items()),
+            *((alias, *val) for alias, val in (SEALED_SCORES | additional).items()),
         ):
             frame, binding = channels(pack, alias, name, ckpt)
             if rows.join(frame.select(ID), on=ID, how="anti").height:
@@ -106,6 +128,9 @@ def w1(data: Path, exposure: Path | None = None) -> tuple[dict, list[Path]]:
     cols += ("mle_total", "mle_ll", "mle_mean", "routed_total", "unknown_total", "routed_mean", "unknown_mean")
     pairs += (("kin_total", "mle_total"), ("kin_mean", "mle_mean"), ("v2_mean", "mle_mean"),
               ("v3_mean", "mle_mean"), ("unknown_total", "routed_total"), ("unknown_mean", "routed_mean"))
+    new_cols, new_pairs = v4_comparisons(additional)
+    cols += new_cols
+    pairs += new_pairs
     masks = {"all": pl.lit(True), "copy_qualified_v2": ~pl.col("exclude_from_strict_w1"), "tims": pl.col("all_tims"),
              "one_or_two_scans": pl.col("n_scans") <= 2, "heavy_ge550": pl.col("mass") >= 550}
     if exposure is not None:
@@ -125,7 +150,8 @@ def w1(data: Path, exposure: Path | None = None) -> tuple[dict, list[Path]]:
     )} | {"stale": stale}, inputs
 
 
-def np500(data: Path, include_parent: bool = False) -> tuple[dict, list[Path]]:
+def np500(data: Path, include_parent: bool = False, additional: dict | None = None) -> tuple[dict, list[Path]]:
+    additional = additional or {}
     root = data / NP500
     panel, qpath = frozen_panel(data / SIMDATA / "np500-native")
     q = pl.read_parquet(root / "query_list.parquet", columns=["qid", "formula"]).join(
@@ -136,11 +162,14 @@ def np500(data: Path, include_parent: bool = False) -> tuple[dict, list[Path]]:
     inputs = [root / "query_list.parquet", panel, qpath]
     cols, pairs = comparing(("kin", *SEALED_SCORES))
     parent = ()
-    if include_parent:
+    if include_parent or "v4_mle" in additional:
         cols += ("mle_total", "mle_mean")
         pairs += (("kin_total", "mle_total"), ("mle_mean", "kin_mean"), ("v2_mean", "mle_mean"))
         parent = (("mle", "kin2-mle-fp16", KIN / "ema_16400.pt"),)
-    sealed_checkpoints = tuple((alias, *val) for alias, val in SEALED_SCORES.items()) + parent
+    sealed_checkpoints = tuple((alias, *val) for alias, val in (SEALED_SCORES | additional).items()) + parent
+    new_cols, new_pairs = v4_comparisons(additional)
+    cols += new_cols
+    pairs += new_pairs
     masks = {"all": pl.lit(True), "heavy_ge550": pl.col("mass") >= 550}
     both, reports = [], {}
     for label, original in (("right", "table"), ("perm", "table_perm")):
@@ -170,9 +199,11 @@ def np500(data: Path, include_parent: bool = False) -> tuple[dict, list[Path]]:
     from scripts.analog_ctx.report import read_summary
 
     comparisons = tuple((f"{a}_{c}", f"kin_{c}") for a in SEALED_SCORES for c in ("mean", "ll", "r", "total"))
-    if include_parent:
+    if parent:
         contrasts += ("mle_mean", "mle_total")
         comparisons += (("mle_mean", "kin_mean"), ("v2_mean", "mle_mean"), ("kin_total", "mle_total"))
+    contrasts += new_cols
+    comparisons += new_pairs
     wide = wide.select("qid", "mass", *((pl.col(c + "_right") - pl.col(c + "_perm")).alias(c) for c in contrasts))
     reports["right_minus_perm_rr"] = {m: read_summary(wide.filter(v), contrasts, comparisons) for m, v in masks.items()}
     return reports, inputs
@@ -183,13 +214,17 @@ def main() -> None:
     parser.add_argument("--panel", choices=("w1", "np500"), required=True)
     parser.add_argument("--exposure", type=Path, help="add the common copy-qualified W1 subset from the exact replay")
     parser.add_argument("--include-parent", action="store_true", help="include the separately scored NP500 MLE parent")
+    parser.add_argument("--v4-parent", type=Path, help="add the fixed Omni V4 likelihood-only precursor")
+    parser.add_argument("--v4-joint", type=Path, help="add the final Omni V4 native fit")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if (args.exposure and args.panel != "w1") or (args.include_parent and args.panel != "np500"):
         parser.error("--exposure applies to W1 and --include-parent applies to NP500")
     data = Path("data")
+    additional = v4_arms(args.v4_parent, args.v4_joint)
     with usage.Scope() as scope:
-        result, paths = w1(data, args.exposure) if args.panel == "w1" else np500(data, args.include_parent)
+        result, paths = (w1(data, args.exposure, additional) if args.panel == "w1" else
+                         np500(data, args.include_parent, additional))
         digests = {str(path): receipt.file_digest(path) for path in dict.fromkeys(paths)}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     receipt.write(args.out, {"panel": args.panel, "groups": result, "inputs": digests, "usage": scope.report()})

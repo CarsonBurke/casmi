@@ -322,6 +322,14 @@ def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):
         ev.network(tmp_path / "ktrain.pt", None)
 
 
+def test_kinetic_precursor_uses_signed_neutral_domain(tmp_path):
+    old, new = tmp_path / "old.pt", tmp_path / "new.pt"
+    torch.save({}, old)
+    torch.save({"config": {"neutral_domain": True}}, new)
+    assert not ev.network_config(None, old).neutral_domain
+    assert ev.network_config(None, new).neutral_domain
+
+
 def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
     """The network is rebuilt from the configs the checkpoint recorded, no fwd-v2 checkpoint or corpus needed (its
     run's paths name files that do not exist here), its weights and adduct vocabulary as trained."""

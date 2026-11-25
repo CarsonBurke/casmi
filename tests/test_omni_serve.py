@@ -124,6 +124,15 @@ def test_projected_union_has_the_same_graph_and_count_arrays_as_the_full_pack(tm
     materialize_nominees(retained, another, slate.reverse(), workers=1)
     assert rows_id(another / "packed") == stamp
 
+    add = CSRCache(cache.root, None, molstore.GROUPS).index().collect().sort("row")["smiles"]
+    drawings = table.select("qid", "ik14").with_columns(smiles=add.gather(source_rows[table["row"].to_numpy()]))
+    verified = tmp_path / "verified-union"
+    verified.mkdir()
+    materialize_nominees(retained, verified, slate, workers=1, drawings=drawings)
+    changed = drawings.with_columns(smiles=pl.lit("unrelated drawing"))
+    with pytest.raises(ValueError, match="differ from the counted nominee graphs"):
+        materialize_nominees(retained, verified, slate, workers=1, drawings=changed)
+
     with (retained / "row_refs.npy").open("ab") as refs:
         refs.write(b"changed")
     with pytest.raises(ValueError, match="no longer bind the molecule cache"):
