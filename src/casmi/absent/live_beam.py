@@ -34,7 +34,7 @@ class BeamPolicy:
     preserve: int = 32
     limit: int = 25
     founder_limit: int = _MAX_FOUNDERS
-    complete_open: bool = True
+    complete_open: bool = False
 
     def __post_init__(self) -> None:
         if (not 0 <= self.threshold <= 1 or not 1 <= self.width <= 128 or not 0 <= self.preserve <= self.width
@@ -86,7 +86,6 @@ class _Draft:
     keys: set[str]
     drawings: list[_Drawing]
     continuation: tuple[list[list[Neighbour]], np.ndarray, tuple[int, ...], set[str]] | None
-
 
 
 @lru_cache(maxsize=256)

@@ -3116,6 +3116,8 @@ comparison receipt (`batch-parity.json`) and the sampled cost attribution (`hotp
 `scripts/editsearch/c3_w1_live_profile.py` invokes `casmi.absent.live_beam` on signed live
 inputs. `score-stage/` (344 MiB exclusive) seals exact native geometry and reusable whole-bag
 scores for the matched 550-request policy. `support-with-reuse/` (44 KiB) is the separate late
-key and RR-bound read. `scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
+key and RR-bound read. `score/` (2.5 MiB) seals the 345 fresh native score bags and count suffix.
+`read/` (48 KiB) and `budget-curve.json` contain the full late W1 read and nested CPU costs.
+`scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
 [Live CPU experiment](experiments/2026-11-25_c3-iterate_w1-live-beam.md) ·
 [W1 net-lift experiment](experiments/2026-11-25_c3-iterate_w1-live-score.md)

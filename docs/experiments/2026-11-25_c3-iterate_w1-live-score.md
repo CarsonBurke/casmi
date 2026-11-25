@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: w1-live-score
-status: running
-result: Actual W1 top-20% policy reaches 2151/2750 (47 gains, 3 drops); known 470 lift +.059988. Full W1 lift [-.028700,+.084027] before 345 fresh model bags.
+status: completed
+result: "Exact W1 top-20% ABSENT gate +.008310 MRR@25 (95% CI [.004526,.012492], 2750 queries), 47 support gains and 3 drops, 121.38 nomination CPU-s. Top-5% +.004740 at 30.47 CPU-s."
 topics: c3-absent-truth, generation, shortlist, eval-protocol, retrieval-recall
 code: scripts/editsearch/c3_w1_live_score.py
 scratch: data/tmp/c3_w1_live_beam_20261125/
@@ -111,3 +111,43 @@ signed `score-stage` and `--units 2`. The late `read` command retains all 2,750 
 recombines the stored 187 score vectors with the 345 verified fresh bags, and opens the original
 comparison labels only after verifying model, candidate and count content digests. No GPU work
 was submitted during the CPU preparation. The fresh score result remains open.
+
+## 2026-11-25 · Nested score and CPU trade-off
+
+Read the already registered 5%, 10%, 15% and 20% request prefixes from the exact 550-request
+late score, replacing outside-prefix reciprocal ranks with their original values. Every scored
+model input and retained candidate for a requested query stays fixed. Use the paired family
+interval on all 2,750 rows and the independently sealed 16-query-wave CPU cost for the same
+prefixes. Require the CPU and score requests to have identical ordered query IDs, probabilities,
+and issued drawings. This is a retrospective profile of the fixed policies. It does not select
+a new gate. Predict mildly positive point lift through 20%, with more off-cohort rank changes
+at wider budgets. One projected pass of each small table and four existing family resamples
+are the only work. Estimate 1–8 CPU-s (floor .4) and .25–.8 GiB anon (floor .18), zero GPU.
+
+## 2026-11-25 · Exact W1 read
+
+GPU 25937 sealed all 44,160 fresh rows. The 184 native batches took 50.3 s and the
+full scoped run took 76.7 s, with 15.6% measured GPU busy, 9.84 GiB whole-process
+device peak and 2.95 GiB host anon. CPU 25959 sealed the late read in 1.73 in-scope
+CPU-s at .832 GiB peak anon. W1 MRR@25 rose from .28983735 to .29814778, a paired
++.00831042 (95% CI [.00452644,.01249216], 2,150 families). Candidate support rose from
+2,107 to 2,151 of 2,750. Of 47 gains and three losses, 44 added truths ranked in the
+top 25. Among 322 requests whose original slates held their truth, MRR@25 fell by
+.01813918 (95% CI [−.03515109,−.00186007]). The 2,280 queries outside the earlier
+screened C3 intervention lost .00234246 on their own denominator (95% CI
+[−.00464885,−.00005747]). The top-20% gate recovers 43 of the earlier 140 scored C3
+rescues. [Signed scores](../../data/tmp/c3_w1_live_beam_20261125/score/score.json) ·
+[Paired result](../../data/tmp/c3_w1_live_beam_20261125/read/read.json)
+
+CPU 25962 authenticated the batched drawing parity and recombined exact per-query
+score differences at four nested budgets. Partial waves allocate shared nomination
+CPU evenly. The GPU profile is specified separately above and has no Kaggle T4 timing.
+
+| Request budget | Requests | Nomination CPU-s | Full W1 MRR@25 lift | 95% family CI |
+|---:|---:|---:|---:|---:|
+| 5% | 137 | 30.47 | +.004740 | [.002365,.007357] |
+| 10% | 275 | 60.55 | +.005286 | [.002660,.008208] |
+| 15% | 412 | 90.60 | +.006786 | [.003420,.010404] |
+| 20% | 550 | 121.38 | +.008310 | [.004526,.012492] |
+
+[Exact cost curve](../../data/tmp/c3_w1_live_beam_20261125/budget-curve.json)

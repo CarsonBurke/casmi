@@ -545,18 +545,55 @@ def read(data: Path, root: Path, scores: Path, out: Path) -> dict:
     return summary
 
 
+def budget_curve(root: Path, late: Path, profile: Path, parity: Path, out: Path) -> list[dict]:
+    """Read nested gates from fixed exact per-query scores and identical batched proposals."""
+    stage_stamp, read_stamp, cost_stamp = (root / "live.json", late / "read.json", profile / "profile.json")
+    stage_meta, exact, cost_meta, matched = map(read_json, (stage_stamp, read_stamp, cost_stamp, parity))
+    if (exact["inputs"]["stage"] != receipt.file_digest(stage_stamp) or not exact["config"]["same_model"]
+            or matched["format"] != "c3-live-batch-parity-v1"
+            or matched["inputs"]["one_bag"] != stage_meta["inputs"]["profile"]
+            or matched["inputs"]["batched"] != receipt.file_digest(cost_stamp)):
+        raise ValueError("score and batched CPU work do not bind the same W1 policy")
+    roster = ("gate_rank", "qid", "p_absent")
+    issued = pl.read_parquet(require_digest(root / "cost.parquet", stage_meta["outputs"]["cost.parquet"]),
+                             columns=roster).sort("gate_rank")
+    costs = pl.read_parquet(require_digest(profile / "cost.parquet", cost_meta["outputs"]["cost.parquet"]),
+                            columns=[*roster, "cpu_s"]).sort("gate_rank")
+    per = pl.read_parquet(require_digest(late / "per-query.parquet", exact["outputs"]["per-query.parquet"]))
+    if (len(issued) != BUDGET or not costs.select(roster).cast(issued.schema).equals(issued)
+            or len(per) != exact["config"]["w1"]["queries"] or per["qid"].n_unique() != len(per)):
+        raise ValueError("score and batched cost must cover the exact query roster")
+    result = []
+    for pct in (5, 10, 15, 20):
+        use = costs.head(len(per) * pct // 100)
+        applies = per["qid"].is_in(use["qid"].cast(per.schema["qid"]).implode())
+        delta = np.where(applies.to_numpy(), per["rr_delta"].to_numpy(), 0.)
+        result.append({"budget_pct": pct, "requests": len(use), "p_absent_min": use["p_absent"].min(),
+                       "cpu_s": use["cpu_s"].sum(), "paired_mrr25": paired(delta, per["family"].to_numpy())})
+    end, full = result[-1]["paired_mrr25"], exact["config"]["w1"]["paired_mrr25"]
+    if (end["families"] != full["families"] or
+            not np.allclose([end["delta"], *end["ci95"]], [full["delta"], *full["ci95"]], rtol=0., atol=1e-12)):
+        raise ValueError("top-20% curve endpoint differs from the full W1 read")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write(out, receipt.receipt({"stage": stage_stamp, "read": read_stamp, "batched": cost_stamp,
+                                       "parity": parity}, {"format": FORMAT, "budget_curve": result}))
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     cmd = parser.add_subparsers(dest="phase", required=True)
-    prep, run, support_only, late = (cmd.add_parser(n) for n in ("stage", "score", "support", "read"))
+    prep, run, support_only, late, curve = (cmd.add_parser(n) for n in ("stage", "score", "support", "read", "curve"))
     prep.add_argument("--profile", type=Path, required=True)
     run.add_argument("--units", type=int, required=True)
     late.add_argument("--scores", type=Path, required=True)
-    for p in (run, support_only, late):
+    for name in ("read", "profile", "parity"):
+        curve.add_argument(f"--{name}", type=Path, required=True)
+    for p in (run, support_only, late, curve):
         p.add_argument("--stage", type=Path, required=True)
     for p in (prep, support_only, late):
         p.add_argument("--data", type=Path, default=Path("data"))
-    for p in (prep, run, support_only, late):
+    for p in (prep, run, support_only, late, curve):
         p.add_argument("--out", type=Path, required=True)
     a = parser.parse_args()
     if a.phase == "stage":
@@ -565,6 +602,8 @@ def main() -> None:
         reply = score(a.stage.resolve(), a.out.resolve(), a.units)
     elif a.phase == "support":
         reply = support(a.data.resolve(), a.stage.resolve(), a.out.resolve())
+    elif a.phase == "curve":
+        reply = budget_curve(a.stage.resolve(), a.read.resolve(), a.profile.resolve(), a.parity.resolve(), a.out.resolve())
     else:
         reply = read(a.data.resolve(), a.stage.resolve(), a.scores.resolve(), a.out.resolve())
     print(reply, flush=True)

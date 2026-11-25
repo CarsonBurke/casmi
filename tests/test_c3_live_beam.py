@@ -64,7 +64,7 @@ def test_completes_open_exact_formula_graph_without_reparsing(monkeypatch):
 
     monkeypatch.setattr(live_beam, "neighbours", neighbours)
     obs = [("[M+H]+", np.array([[29.04, 1.]]))]
-    result = nominate(.8, "C4H10", obs, [ethane], [], policy=BeamPolicy(.7))
+    result = nominate(.8, "C4H10", obs, [ethane], [], policy=BeamPolicy(.7, complete_open=True))
     assert calls == [(2, 2), (3, 1)]
     assert [(part.smiles, part.key) for part in result.nominees] == [("CCCC", metric_key("CCCC"))]
     assert result.keep == 0
