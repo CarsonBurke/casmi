@@ -89,25 +89,35 @@ def run_count() -> None:
     log(f"Loaded {len(missing_keys):,} missing keys from {MISSING_PATH}")
 
     out_path = STAGE2 / "edges_s2.npz"
-    base_z = np.load(KMINE2 / "edges_m2.npz")
-    base_keys = base_z["keys"]
-    base_edges = base_z["edges"]
-    base_widest = int(base_z["widest"])
-    base_hits = int(base_z["hits"])
-
     if len(missing_keys) == 0:
-        np.savez(out_path, keys=base_keys, edges=base_edges, widest=np.int64(base_widest), hits=np.int64(base_hits))
+        base_z = np.load(KMINE2 / "edges_m2.npz")
+        np.savez(
+            out_path,
+            keys=base_z["keys"],
+            edges=base_z["edges"],
+            widest=np.int64(int(base_z["widest"])),
+            hits=np.int64(int(base_z["hits"])),
+        )
         log("Zero missing keys; copied base.")
         return
 
     store = PackedStore(KMINE2 / "packed")
     spectra = PackedSpectra.load(KMINE2 / "spectra")
-    cfg = KConfig(workers=2, count_pairs=1_500_000)
+    cfg = KConfig(workers=1, count_pairs=1_500_000)
     tmp_new = STAGE2 / "_edges_s2_new.npz"
     device = torch.device("cuda")
     info = ktrain.count_universe(
         store, spectra, missing_keys, cfg, tmp_new, log, rows=isotope_counter(device)
     )
+    n_missing = int(len(missing_keys))
+    del store, spectra, missing_keys
+
+    # Load base edges only AFTER GPU counting completes to keep peak anon RAM ~2 GB lower
+    base_z = np.load(KMINE2 / "edges_m2.npz")
+    base_keys = base_z["keys"]
+    base_edges = base_z["edges"]
+    base_widest = int(base_z["widest"])
+    base_hits = int(base_z["hits"])
     new_z = np.load(tmp_new)
     new_keys, new_edges = new_z["keys"], new_z["edges"]
     widest = max(base_widest, int(new_z["widest"]))
@@ -125,7 +135,7 @@ def run_count() -> None:
     meta = {
         "base": str(KMINE2 / "edges_m2.npz"),
         "base_counted": int(len(base_keys)),
-        "missing_counted": int(len(missing_keys)),
+        "missing_counted": n_missing,
         "total_counted": int(len(all_keys)),
         "widest": widest,
         "hits": hits,
