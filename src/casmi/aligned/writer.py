@@ -57,14 +57,30 @@ ABSENT = 255  # `p_slot` of a padding peak
 ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 8 to 1000 eV:
 # energies of a set differ by 5-20 eV; a shorter period would tell training energies apart by lookup
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
+CONTEXT_FIELDS = ("c_idx", "p_analog", "c_tok", "c_formula", "c_feat")
 LOSSLESS_PEAKS = 182  # memory = 1 + 9 + 182 = 192 (exact multiple of 64 for SDPA tiles)
 ROTARY_PERIODS = (5e-3, 2000.0)  # Da: resolves 13C/H (4.47 mDa) up to whole-molecule losses
 PHASE_MASSES = 8192  # integer masses in the fp64-precomputed rotary phase table
 
 
+def context_len(bucket_length: int) -> int:
+    """Bucket-adaptive analog SMILES capacity (excluding header token) to avoid truncating large NPs while keeping
+    small-molecule buckets compact."""
+    if bucket_length <= 56:
+        return 64
+    if bucket_length <= 88:
+        return 96
+    return 128
+
+
 def evidence_fields(config: WriterConfig) -> tuple[str, ...]:
     """Evidence batch fields required by `Writer.encode` under `config`."""
     return (*EVIDENCE, "p_sw") if config.lossless else EVIDENCE
+
+
+def context_fields(config: WriterConfig) -> tuple[str, ...]:
+    """Analog context batch fields required by `Writer` when `config.context > 0`."""
+    return CONTEXT_FIELDS if config.context > 0 else ()
 
 
 def _rotary_freqs(heads: int, pairs: int) -> torch.Tensor:
@@ -116,6 +132,46 @@ class RotaryEncoderBlock(TransformerBlock):
         return x + self.mlp_branch(x)
 
 
+class ContextAttention(nn.Module):
+    """Zero-initialised decoder cross-attention to retrieved spectral-analog tokens.
+    Rows with no valid analog tokens (`~some`) attend to padding (preventing NaN) and are zeroed out."""
+
+    def __init__(self, d: int, heads: int):
+        super().__init__()
+        self.heads = heads
+        self.ln = nn.LayerNorm(d)
+        self.q = nn.Linear(d, d)
+        self.kv = nn.Linear(d, 2 * d)
+        self.out = nn.Linear(d, d)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def project_context(self, context: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        b, n, d = context.shape
+        k, v = self.kv(context).view(b, n, 2, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+        return F.rms_norm(k, (k.shape[-1],)).to(v.dtype), v
+
+    def forward(self, x: torch.Tensor, context: torch.Tensor, mask: torch.Tensor,
+                owner: torch.Tensor | None = None) -> torch.Tensor:
+        b, n, d = x.shape
+        k, v = self.project_context(context)
+        some = mask.any(1)
+        safe_mask = mask | ~some[:, None]
+        if owner is not None:
+            k, v, safe_mask, some = k[owner], v[owner], safe_mask[owner], some[owner]
+        q = F.rms_norm(self.q(self.ln(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2), (d // self.heads,)).to(v.dtype)
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_mask[:, None, None, :])
+        return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
+
+    def step(self, x: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], safe_mask: torch.Tensor,
+             some: torch.Tensor) -> torch.Tensor:
+        b, n, d = x.shape
+        k, v = kv
+        q = F.rms_norm(self.q(self.ln(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2), (d // self.heads,)).to(v.dtype)
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_mask[:, None, None, :])
+        return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
+
+
 @dataclass
 class WriterConfig:
     vocab: int = 52
@@ -138,6 +194,8 @@ class WriterConfig:
     board: int = 0  # structures the memory can hold beside the evidence: the guesses so far
     energies: int = 1  # collision energies read of a spectrum: 1 its first, `MAX_CE_VALUES` all (the module's)
     lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
+    context: int = 0  # K retrieved spectral analogs (0: blind de novo; >0: ModiFinder + analog context encoder)
+    context_layers: int = 2  # bidirectional encoder layers over each analog's header + SMILES tokens
 
     @property
     def memory(self) -> int:
@@ -232,10 +290,51 @@ class Writer(nn.Module):
             self.board_ruled = nn.Embedding(2, c.d)
             for table in (self.board_slot, self.board_ruled):
                 nn.init.normal_(table.weight, std=c.d ** -0.5)
+        # Analog-conditioned lossless context (`c.context > 0`).
+        self.ctx_layer_idx: tuple[int, ...] = tuple(range(1, c.dec_layers, 2)) if c.context else ()
+        self.ctx_layer_map: dict[int, int] = {layer: idx for idx, layer in enumerate(self.ctx_layer_idx)}
+        if c.context:
+            self.d_ctx = c.d // 2
+            ctx_heads = max(2, c.heads // 2)
+            # Channel A: zero-init ModiFinder peak-shift projection into the 182 query ions BEFORE rotary encoder.
+            self.peak_analog_in = nn.Sequential(nn.Linear(4, 64), ReLU2())
+            self.peak_analog_slot = nn.Embedding(c.context, 64)
+            nn.init.normal_(self.peak_analog_slot.weight, std=64 ** -0.5)
+            self.peak_analog_out = nn.Linear(64, c.d)
+            nn.init.zeros_(self.peak_analog_out.weight)
+            nn.init.zeros_(self.peak_analog_out.bias)
+            # Channel B: compact bidirectional analog encoder + conserved/shifted peak pooling + reliability gate.
+            self.ctx_tok = nn.Embedding(c.vocab, self.d_ctx, padding_idx=c.pad)
+            self.ctx_next = nn.Embedding(c.vocab, self.d_ctx, padding_idx=c.pad)
+            self.ctx_pos = nn.Embedding(c.max_len, self.d_ctx)
+            self.ctx_slot = nn.Embedding(c.context, self.d_ctx)
+            for table in (self.ctx_tok, self.ctx_next, self.ctx_pos, self.ctx_slot):
+                nn.init.normal_(table.weight, std=self.d_ctx ** -0.5)
+            with torch.no_grad():
+                self.ctx_tok.weight[c.pad].zero_()
+                self.ctx_next.weight[c.pad].zero_()
+            # meta_in: count_features(delta_F) [2E] + count_features(F_r) [2E] + mass(|delta_M|) [m] + sign [1] + c_feat [4]
+            self.ctx_meta = nn.Linear(4 * N_ELEMENTS + m + 5, self.d_ctx)
+            self.ctx_conserved = nn.Linear(c.d, self.d_ctx)
+            self.ctx_shifted = nn.Linear(c.d, self.d_ctx)
+            self.ctx_encoder = nn.ModuleList(
+                TransformerBlock(self.d_ctx, ctx_heads, ffn_mult=2, dropout=c.dropout)
+                for _ in range(c.context_layers)
+            )
+            self.ctx_norm = nn.LayerNorm(self.d_ctx)
+            self.ctx_out = nn.Linear(self.d_ctx, c.d)
+            self.ctx_gate = nn.Sequential(nn.Linear(6, 32), ReLU2(), nn.Linear(32, 1))
+            nn.init.constant_(self.ctx_gate[-1].bias, -1.0)
+            self.ctx_attn = nn.ModuleList(ContextAttention(c.d, c.heads) for _ in self.ctx_layer_idx)
+        else:
+            self.d_ctx = 0
 
     def hidden_matrices(self) -> list[nn.Parameter]:
-        """The weight matrices NorMuon takes: every Linear inside the encoder and decoder blocks."""
-        return [m.weight for stack in (self.encoder, self.decoder) for m in stack.modules() if isinstance(m, nn.Linear)]
+        """The weight matrices NorMuon takes: every Linear inside the encoder, decoder, and context blocks."""
+        stacks = [self.encoder, self.decoder]
+        if self.config.context:
+            stacks.extend([self.ctx_encoder, self.ctx_attn])
+        return [m.weight for stack in stacks for m in stack.modules() if isinstance(m, nn.Linear)]
 
     def heavy(self, formula: torch.Tensor) -> torch.Tensor:
         return formula.float().index_select(-1, self.heavy_columns)
@@ -290,7 +389,9 @@ class Writer(nn.Module):
     def encode(self, formula: torch.Tensor, source: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
                p_slot: torch.Tensor, p_mz: torch.Tensor, p_w: torch.Tensor, p_n: torch.Tensor, p_alt: torch.Tensor,
                p_err: torch.Tensor, p_kind: torch.Tensor, board: torch.Tensor | None = None,
-               ruled: torch.Tensor | None = None, p_sw: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+               ruled: torch.Tensor | None = None, p_sw: torch.Tensor | None = None,
+               p_analog: torch.Tensor | None = None, c_idx: torch.Tensor | None = None,
+               c_present: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
         (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
         (-1: no spectrum), collision energies (B, S, `config.energies`; NaN: none or unknown), precursor m/z; per peak
@@ -345,6 +446,17 @@ class Writer(nn.Module):
                                      torch.log(weight.clamp(min=1e-3))[..., None] / 4], -1))
             x = x + self.fits(fits) + spec.gather(1, slot[..., None].expand(-1, -1, c.d))
 
+        if c.context and p_analog is not None:
+            pa = self.peak_analog_in(p_analog.float()) + self.peak_analog_slot.weight[None, None, :, :]
+            if c_present is not None:
+                pa = pa * c_present[:, None, :, None].to(pa.dtype)
+            pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+            if c_idx is not None:
+                pa_out = pa_out * peak[c_idx][..., None].to(x.dtype)
+                x = x.index_add(0, c_idx.long(), pa_out)
+            else:
+                x = x + pa_out * peak[..., None].to(x.dtype)
+
         memory = torch.cat([self._formula_token(formula)[:, None], spec, x], 1)
         mask = torch.cat([torch.ones_like(spectrum[:, :1]), spectrum, peak], 1)
         if board is not None:
@@ -367,38 +479,121 @@ class Writer(nn.Module):
             return self._run(memory, mask, cos, sin), mask
         return self._run(memory, mask), mask
 
-    def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def encode_context(self, formula_q: torch.Tensor, memory_peaks: torch.Tensor, c_tok: torch.Tensor,
+                       c_formula: torch.Tensor, c_feat: torch.Tensor,
+                       p_analog: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encode up to `config.context` retrieved analogs for `B_ctx` active queries into `(B_ctx, K*(1+L_a), d)`
+        and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted query-peak pooling and a reliability gate."""
+        c = self.config
+        B_ctx, K, L_a = c_tok.shape
+        c_tok_l = c_tok.long()
+        present = (c_tok_l != c.pad).any(-1)  # (B_ctx, K)
+        delta_f = (formula_q[:, None, :] - c_formula).float()
+        with torch.autocast(formula_q.device.type, enabled=False):
+            delta_m = (delta_f.double() * self.element_mass).sum(-1)  # (B_ctx, K)
+        dm_abs = delta_m.abs()
+        dm_sign = delta_m.sign().float()[..., None]
+        dm_feat = self.mass(dm_abs)
+
+        dw = p_analog[..., 0].float()  # (B_ctx, T, K)
+        sw = p_analog[..., 2].float()  # (B_ctx, T, K)
+        dw_norm = dw.transpose(1, 2) / dw.sum(1).clamp(min=1e-6)[..., None]
+        sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
+        cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
+        shift_pool = self.ctx_shifted(torch.bmm(sw_norm.to(memory_peaks.dtype), memory_peaks))
+
+        meta_in = torch.cat([count_features(delta_f), count_features(c_formula.float()), dm_feat, dm_sign, c_feat.float()], -1)
+        hdr = self.ctx_meta(meta_in) + cons_pool + shift_pool + self.ctx_slot.weight[None, :, :]
+        c_next = F.pad(c_tok_l[:, :, 1:], (0, 1), value=c.pad)
+        pos = torch.arange(L_a, device=c_tok.device)
+        tok_e = self.ctx_tok(c_tok_l) + self.ctx_next(c_next) + self.ctx_pos(pos)[None, None, :, :] + self.ctx_slot.weight[None, :, None, :]
+        seq = torch.cat([hdr[:, :, None, :], tok_e], dim=2)  # (B_ctx, K, 1 + L_a, d_ctx)
+        seq_mask = torch.cat([present[:, :, None], c_tok_l != c.pad], dim=2)
+        flat = seq.reshape(B_ctx * K, 1 + L_a, self.d_ctx)
+        fmask = seq_mask.reshape(B_ctx * K, 1 + L_a)
+        safe_fmask = fmask | ~fmask.any(1, keepdim=True)
+        attn_mask = safe_fmask[:, None, None, :]
+        for block in self.ctx_encoder:
+            flat = block(flat, attn_mask)
+        flat = self.ctx_out(self.ctx_norm(flat)).view(B_ctx, K, 1 + L_a, c.d)
+        gate_in = torch.cat([
+            c_feat.float(),
+            torch.log1p(dm_abs.float())[..., None] / 6.0,
+            torch.log1p(delta_f.abs().sum(-1, keepdim=True)) / 4.0,
+        ], -1)
+        gate = torch.sigmoid(self.ctx_gate(gate_in)) * present.float()[..., None]
+        flat = flat * gate[:, :, None, :].to(flat.dtype)
+        return flat.reshape(B_ctx, K * (1 + L_a), c.d), seq_mask.reshape(B_ctx, K * (1 + L_a))
+
+    def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor,
+               ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
+               ctx_idx: torch.Tensor | None = None, ctx_owner: torch.Tensor | None = None) -> torch.Tensor:
         """The decoder's state after each input token, (B, L, d): what `output` reads the next token from."""
         positions = torch.arange(tokens.shape[1], device=tokens.device)
         x = self.token(tokens) + self.position(positions) + self.remaining(count_features(remaining))
-        for block in self.decoder:
+        for i, block in enumerate(self.decoder):
             x = block(x, block.project_memory(memory), mask)
+            if ctx_mem is not None and i in self.ctx_layer_map:
+                attn = self.ctx_attn[self.ctx_layer_map[i]]
+                if ctx_idx is not None:
+                    delta = attn(x[ctx_idx], ctx_mem, ctx_mask, None).to(x.dtype)
+                    x = x.index_add(0, ctx_idx, delta)
+                else:
+                    x = x + attn(x, ctx_mem, ctx_mask, ctx_owner).to(x.dtype)
         return self.decoder_norm(x)
 
-    def decode(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        return self.output(self.states(tokens, remaining, memory, mask))
+    def decode(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor,
+               ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
+               ctx_idx: torch.Tensor | None = None, ctx_owner: torch.Tensor | None = None) -> torch.Tensor:
+        return self.output(self.states(tokens, remaining, memory, mask, ctx_mem, ctx_mask, ctx_idx, ctx_owner))
 
     def read(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor, memory: torch.Tensor,
-             mask: torch.Tensor) -> torch.Tensor:
+             mask: torch.Tensor, ctx_mem: torch.Tensor | None = None,
+             ctx_mask: torch.Tensor | None = None) -> torch.Tensor:
         """Structures (R, L; BOS..EOS) each read against memory row `owner[r]`, whose hypothesised formula
         `formula[owner[r]]` is the structure's: their `teacher_sums` (R, 2)."""
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         remaining = self.heavy(formula)[owner][:, None] - self.token_atoms[inputs].cumsum(1)
-        return teacher_sums(self.decode(inputs, remaining, memory[owner], mask[owner]), targets, self.config.pad)
+        return teacher_sums(
+            self.decode(inputs, remaining, memory[owner], mask[owner], ctx_mem, ctx_mask, None, owner),
+            targets, self.config.pad,
+        )
 
     def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor]) -> torch.Tensor:
         """Teacher-forced logits after each input token for (B, L) structures. The first rows are queries with
         spectra (`evidence`'s B_c rows, formula[:B_c] theirs); the rest have their formula alone."""
+        c = self.config
         queries = evidence["p_slot"].shape[0]
         tokens = tokens.long()
-        memory, mask = self.encode(formula[:queries], **evidence)
+        has_ctx = c.context > 0 and "c_tok" in evidence
+        ev = {k: evidence[k] for k in evidence_fields(c)}
+        ctx_mem = ctx_mask = ctx_idx = None
+        if has_ctx:
+            c_idx = evidence.get("c_idx")
+            c_tok = evidence["c_tok"]
+            p_analog = evidence["p_analog"]
+            c_present = (c_tok != c.pad).any(-1)
+            memory, mask = self.encode(formula[:queries], **ev, p_analog=p_analog, c_idx=c_idx, c_present=c_present)
+            peaks_start = 1 + c.spectra
+            if c_idx is not None:
+                ctx_idx = c_idx.long()
+                fq = formula[ctx_idx]
+                mp = memory[ctx_idx, peaks_start:]
+            else:
+                fq = formula[:queries]
+                mp = memory[:, peaks_start:]
+                if queries < tokens.shape[0]:
+                    ctx_idx = torch.arange(queries, device=tokens.device, dtype=torch.long)
+            ctx_mem, ctx_mask = self.encode_context(fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog)
+        else:
+            memory, mask = self.encode(formula[:queries], **ev)
         if queries < tokens.shape[0]:
             alone, _ = self.encode_formula(formula[queries:])
             pad = memory.shape[1] - 1
             memory = torch.cat([memory, F.pad(alone, (0, 0, 0, pad))], 0)
             mask = torch.cat([mask, F.pad(mask.new_ones(alone.shape[0], 1), (0, pad))], 0)
         remaining = self.heavy(formula)[:, None] - self.token_atoms[tokens].cumsum(1)
-        return self.decode(tokens, remaining, memory, mask)
+        return self.decode(tokens, remaining, memory, mask, ctx_mem, ctx_mask, ctx_idx)
 
     def step(self, token: torch.Tensor, remaining: torch.Tensor, cache: DecodeCache) -> torch.Tensor:
         """Consume one token per sequence and return (B, V) next-token logits (`casmi.denovo.model.Generator.step`)."""
@@ -406,6 +601,9 @@ class Writer(nn.Module):
         x = x + self.remaining(count_features(remaining))[:, None]
         for i, block in enumerate(self.decoder):
             x = block(x, cache.cross[i], cache.mask, cache, i)
+            if cache.ctx is not None and i in self.ctx_layer_map:
+                j = self.ctx_layer_map[i]
+                x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some).to(x.dtype)
         cache.position.add_(1)
         return self.output(self.decoder_norm(x))[:, 0]
 

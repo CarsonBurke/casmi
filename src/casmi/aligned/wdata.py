@@ -45,11 +45,13 @@ import numpy as np
 import torch
 from numba import njit
 
+from casmi.aligned.analog_store import AnalogStore, fill_peak_analog
 from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
 from casmi.aligned.holdout import bound_store
 from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
-from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig
+from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, context_len
 from casmi.batchbuf import layout, views
+from casmi.chem import ELEMENT_MASSES
 from casmi.inverse.annotate import TOL_PPM
 
 
@@ -69,6 +71,11 @@ class Bucket:
     def rows(self) -> int:
         return self.evidence + self.alone
 
+    @property
+    def ctx_rows(self) -> int:
+        """Active analog context slots: packed 50% queries + 25% distractor synth during training; all queries on read."""
+        return (self.queries // 2 + self.synth // 4) if self.synth > 0 else self.queries
+
     def fields(self, c: WriterConfig) -> dict:
         b, s, t, a = self.evidence, c.spectra, c.peaks, c.alts
         out = {"tokens": (np.uint8, (self.rows, self.length)), "formula": (np.int16, (self.rows, N_ELEMENTS)),
@@ -78,6 +85,16 @@ class Bucket:
                "p_kind": (np.uint8, (b, t, a))}
         if c.lossless:
             out["p_sw"] = (np.float32, (b, t, s))
+        if c.context > 0:
+            bc = self.ctx_rows
+            la = context_len(self.length)
+            out |= {
+                "c_idx": (np.int64, (bc,)),
+                "p_analog": (np.float32, (bc, t, c.context, 4)),
+                "c_tok": (np.uint8, (bc, c.context, la)),
+                "c_formula": (np.int16, (bc, c.context, N_ELEMENTS)),
+                "c_feat": (np.float32, (bc, c.context, 4)),
+            }
         return out
 
 
@@ -108,6 +125,9 @@ class Shape:
         v["s_adduct"][:] = -1
         v["s_ce"][:] = np.nan
         v["p_slot"][:] = ABSENT
+        if "c_tok" in v:
+            v["c_tok"][:] = pad
+            v["c_idx"][:] = np.arange(len(v["c_idx"]), dtype=np.int64)
         return buf, v
 
 
@@ -816,7 +836,7 @@ class _BatchPrefetcher:
     Numba fill loop touches them, turning thousands of QD=1 random NVMe page faults into one parallel queue without
     evicting page cache or using extra host RAM."""
 
-    def __init__(self, pack: WriterPack, synth: SynthStore | None = None):
+    def __init__(self, pack: WriterPack, synth: SynthStore | None = None, analog: AnalogStore | None = None):
         self._fds: dict[str, tuple[int, int, int]] = {}
         if not hasattr(os, "posix_fadvise"):
             return
@@ -833,6 +853,41 @@ class _BatchPrefetcher:
                     arr = getattr(synth, attr)
                     hdr = p.stat().st_size - arr.nbytes
                     self._fds[k] = (os.open(p, os.O_RDONLY), arr.strides[0], hdr)
+        if analog is not None:
+            for k in ("cc_mz", "cc_w", "train_nb", "train_sim"):
+                p = analog.path / f"{k}.npy"
+                if p.exists():
+                    arr = getattr(analog, k)
+                    hdr = p.stat().st_size - arr.nbytes
+                    self._fds[k] = (os.open(p, os.O_RDONLY), arr.strides[0], hdr)
+
+    def prefetch_train_nb(self, mols: np.ndarray) -> None:
+        if not self._fds:
+            return
+        willneed = os.POSIX_FADV_WILLNEED
+        fadvise = os.posix_fadvise
+        specs = [self._fds[k] for k in ("train_nb", "train_sim") if k in self._fds]
+        for m in mols:
+            mi = int(m)
+            for fd, stride, hdr in specs:
+                fadvise(fd, hdr + mi * stride, stride, willneed)
+
+    def prefetch_analog_mols(self, cc_off: np.ndarray, mols_list: list[np.ndarray]) -> None:
+        if not self._fds:
+            return
+        willneed = os.POSIX_FADV_WILLNEED
+        fadvise = os.posix_fadvise
+        specs = [self._fds[k] for k in ("cc_mz", "cc_w") if k in self._fds]
+        for sel_m in mols_list:
+            for rm in sel_m:
+                r = int(rm)
+                if r < 0:
+                    continue
+                a, z = int(cc_off[4 * r]), int(cc_off[4 * r + 4])
+                n = z - a
+                if n > 0:
+                    for fd, stride, hdr in specs:
+                        fadvise(fd, hdr + a * stride, n * stride, willneed)
 
     def prefetch_query_scans(self, peak_off: np.ndarray, chosen_list: list[np.ndarray]) -> None:
         if not self._fds:
@@ -875,7 +930,61 @@ class _BatchPrefetcher:
         self.close()
 
 
-STREAMS = ("bucket", "queries", "synth", "alone", "focus", "aug")  # a batch's independent draws (`Batches`)
+STREAMS = ("bucket", "queries", "synth", "alone", "focus", "aug", "ctx")  # a batch's independent draws (`Batches`)
+
+
+def fill_analog_slots(
+    v: dict[str, np.ndarray],
+    ctx_i: int,
+    ev_i: int,
+    q_mass: float,
+    nb_mols: np.ndarray,
+    nb_sims: np.ndarray,
+    m_sp: np.ndarray,
+    sp_off: np.ndarray,
+    sp_tok: np.ndarray,
+    m_formula: np.ndarray,
+    analog: AnalogStore,
+) -> None:
+    """Populate batch context row `ctx_i` (pointing to evidence row `ev_i`) with up to `K` analogs (`nb_mols`,
+    `nb_sims` (K, 2)), skipping any analog whose canonical spelling exceeds the slot's token capacity `L_a`,
+    and computing exact carrier-class ModiFinder peak-shift features against `v`'s peaks at `ev_i`."""
+    v["c_idx"][ctx_i] = ev_i
+    K = v["c_tok"].shape[1]
+    la = v["c_tok"].shape[2]
+    chosen_mols = np.full(K, -1, np.int64)
+    chosen_masses = np.zeros(K, np.float64)
+    r = 0
+    for idx in range(len(nb_mols)):
+        if r >= K:
+            break
+        m = int(nb_mols[idx])
+        if m < 0:
+            continue
+        sp = int(m_sp[m])
+        a, b = int(sp_off[sp]), int(sp_off[sp + 1])
+        ln = b - a
+        if ln <= 0 or ln > la:
+            continue
+        v["c_tok"][ctx_i, r, :ln] = sp_tok[a:b]
+        v["c_formula"][ctx_i, r] = m_formula[m]
+        v["c_feat"][ctx_i, r, 0] = nb_sims[idx, 0]
+        v["c_feat"][ctx_i, r, 1] = nb_sims[idx, 1]
+        chosen_mols[r] = m
+        chosen_masses[r] = float(analog.m_mass[m])
+        r += 1
+    if r == 0:
+        return
+    # Count non-absent peaks in evidence row `ev_i`
+    q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
+    if q_peaks <= 0:
+        return
+    fill_peak_analog(
+        ev_i, ctx_i, q_peaks, v["p_slot"], v["p_mz"], v["p_w"], v["s_adduct"],
+        analog.adduct_carrier, q_mass, chosen_mols, chosen_masses,
+        analog.cc_off, analog.cc_mz, analog.cc_w,
+        v["p_analog"], v["c_feat"][:, :, 2:4],
+    )
 
 
 class Batches(torch.utils.data.IterableDataset):
@@ -899,20 +1008,23 @@ class Batches(torch.utils.data.IterableDataset):
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
-                 focus: Path | None = None, focus_share: float = 0.0):
+                 focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
             raise ValueError("a focus needs its rows, a share and a synthesised store")
+        if config.context > 0 and analog_store is None:
+            raise ValueError("WriterConfig.context > 0 requires an analog_store path")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
+        self.analog_store = Path(analog_store) if analog_store is not None else None
         bound_store(holdout, synth)
         self._ready = False
 
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
-        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus", "focus_share")
+        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus", "focus_share", "analog_store")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
@@ -935,6 +1047,8 @@ class Batches(torch.utils.data.IterableDataset):
         self.prior_np = [rows[is_np[rows]] for rows in self.prior_rows]
         self.evidence = _evidence(pack)
         self.deltas = np.asarray(pack.adduct_deltas)
+        self.analog = AnalogStore(self.analog_store) if (c.context > 0 and self.analog_store is not None) else None
+        self.el_mass = np.asarray(ELEMENT_MASSES, np.float64)
         if self.synth is not None:
             self.synth_source = SynthRows(self.synth, pack, c, self.counts)
             self.synth_rows = [rows[self.synth_source.has[rows]] for rows in self.prior_rows]
@@ -952,7 +1066,7 @@ class Batches(torch.utils.data.IterableDataset):
             n_focus = np.array([len(rows) for rows in self.synth_focus])
             self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
         self.shapes = [Shape(b, c) for b in self.buckets]
-        self._prefetch = _BatchPrefetcher(pack, self.synth_source.store if self.synth is not None else None)
+        self._prefetch = _BatchPrefetcher(pack, self.synth_source.store if self.synth is not None else None, self.analog)
         self._ready = True
 
     def _queries(self, rng: np.random.Generator, b: int, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1006,6 +1120,57 @@ class Batches(torch.utils.data.IterableDataset):
                 fill_query_lossless(i, chosen, caps, floors, drop_iso, *self.evidence, *_targets_lossless(v))
             else:
                 fill_query(i, chosen, c.peaks // len(chosen), *self.evidence, *_targets(v))
+        if c.context > 0 and self.analog is not None:
+            ctx_rng = rng["ctx"]
+            an = self.analog
+            la = v["c_tok"].shape[2]
+            q_act = bucket.queries // 2 if bucket.synth > 0 else bucket.queries
+            self._prefetch.prefetch_train_nb(self.mols[js[:q_act]])
+            q_an_plan: list[tuple[int, float, np.ndarray, np.ndarray]] = []
+            for i in range(q_act):
+                mol = int(self.mols[js[i]])
+                k_draw = int(ctx_rng.integers(1, c.context + 1))
+                u_sk = ctx_rng.random()
+                skip = 0 if u_sk < 0.70 else (1 if u_sk < 0.90 else 2)
+                row_nb = an.train_nb[mol]
+                row_sim = an.train_sim[mol]
+                prefer_non_e180 = bool(an.m_e180[mol] and ctx_rng.random() < 0.25)
+                cand_m, cand_s = [], []
+                for idx in range(skip, len(row_nb)):
+                    rm = int(row_nb[idx])
+                    if rm < 0:
+                        break
+                    if an.m_canon_len[rm] <= 0 or an.m_canon_len[rm] > la:
+                        continue
+                    if prefer_non_e180 and an.m_e180[rm]:
+                        continue
+                    cand_m.append(rm)
+                    cand_s.append(row_sim[idx])
+                    if len(cand_m) >= k_draw:
+                        break
+                # Backfill with clean distractors (20% per-slot distractor swap: half uniform, half near-mass +-30 Da
+                # hard negatives so the reliability gate learns to reject near-mass false-positive analogs)
+                q_mass = float(an.m_mass[mol])
+                sel_m = np.full(k_draw, -1, np.int64)
+                sel_s = np.zeros((k_draw, 2), np.float32)
+                for r_i in range(k_draw):
+                    if r_i < len(cand_m) and ctx_rng.random() >= 0.20:
+                        sel_m[r_i] = cand_m[r_i]
+                        sel_s[r_i] = cand_s[r_i]
+                    else:
+                        if ctx_rng.random() < 0.50:
+                            lo = int(np.searchsorted(an.clean_mass_sorted, q_mass - 30.0))
+                            hi = int(np.searchsorted(an.clean_mass_sorted, q_mass + 30.0))
+                            rm = int(an.clean_mols_by_mass[ctx_rng.integers(lo, hi)]) if hi > lo else int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                        else:
+                            rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                        if rm != mol and an.m_canon_len[rm] <= la:
+                            sel_m[r_i] = rm
+                q_an_plan.append((i, q_mass, sel_m, sel_s))
+            self._prefetch.prefetch_analog_mols(an.cc_off, [x[2] for x in q_an_plan])
+            for i, q_mass, sel_m, sel_s in q_an_plan:
+                fill_analog_slots(v, i, i, q_mass, sel_m, sel_s,
+                                  self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an)
         at = bucket.queries
         if bucket.synth:
             for i, (r, slots) in enumerate(s_plan, at):
@@ -1016,6 +1181,29 @@ class Batches(torch.utils.data.IterableDataset):
                 annotate(v, i, pack.prior_formula[r], self.deltas, isotopes=c.lossless)
                 if c.lossless and drop_iso:
                     drop_iso_row(i, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
+            if c.context > 0 and self.analog is not None:
+                ctx_rng = rng["ctx"]
+                an = self.analog
+                la = v["c_tok"].shape[2]
+                q_act = bucket.queries // 2
+                s_act = bucket.synth // 4
+                s_an_plan: list[tuple[int, int, float, np.ndarray, np.ndarray]] = []
+                for j_s in range(s_act):
+                    ev_i = at + j_s
+                    r = s_plan[j_s][0]
+                    q_mass = float(pack.prior_formula[r].astype(np.float64) @ self.el_mass)
+                    k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
+                    sel_m = np.full(k_draw, -1, np.int64)
+                    sel_s = np.zeros((k_draw, 2), np.float32)
+                    for r_i in range(k_draw):
+                        rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                        if an.m_canon_len[rm] <= la:
+                            sel_m[r_i] = rm
+                    s_an_plan.append((q_act + j_s, ev_i, q_mass, sel_m, sel_s))
+                self._prefetch.prefetch_analog_mols(an.cc_off, [x[3] for x in s_an_plan])
+                for ctx_i, ev_i, q_mass, sel_m, sel_s in s_an_plan:
+                    fill_analog_slots(v, ctx_i, ev_i, q_mass, sel_m, sel_s,
+                                      self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an)
             at += bucket.synth
         for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
             tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
@@ -1161,19 +1349,22 @@ class Lists(torch.utils.data.IterableDataset):
 
 
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,
-                  buckets: tuple[Bucket, ...] = BUCKETS) -> list[tuple[int, torch.Tensor, np.ndarray]]:
+                  buckets: tuple[Bucket, ...] = BUCKETS, *,
+                  analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]]] | None = None) -> list[tuple[int, torch.Tensor, np.ndarray]]:
     """Read batches (bucket index, buffer, the queries' positions in the input) of queries given as pack spectrum
     rows and a pack molecule each, the target a molecule's first spelling (its canonical one, where it has one). A query's first `config.spectra` spectra
     are read. Row i of a batch's formula-only half is its query half's row i without the spectra. Queries without a
     spectrum or a spelling inside the buckets are left out."""
     pad = pack.vocab.pad
     m_sp, sp_off = np.asarray(pack.m_sp), np.asarray(pack.sp_off)
+    m_formula = np.asarray(pack.m_formula)
     first = m_sp[mols]
     spelled = m_sp[mols + 1] > first
     length = np.where(spelled, sp_off[np.minimum(first + 1, len(sp_off) - 1)] - sp_off[np.minimum(first, len(sp_off) - 1)], 1 << 30)
     bucket = bucket_of(length, buckets)
     has = np.array([len(s) > 0 for s in spectra])
     evidence = _evidence(pack)
+    el_mass = np.asarray(ELEMENT_MASSES, np.float64)
     out = []
     for b, shape in enumerate(Shape(x, config) for x in buckets):
         assert shape.bucket.synth == 0, "reads hold measured spectra alone"
@@ -1186,13 +1377,18 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
                 tok = pack.sp_tok[sp_off[first[n]]:sp_off[first[n] + 1]]
                 for row in (i, shape.bucket.queries + i):
                     v["tokens"][row, :len(tok)] = tok
-                    v["formula"][row] = pack.m_formula[mols[n]]
+                    v["formula"][row] = m_formula[mols[n]]
                 rows = np.asarray(spectra[n][: config.spectra], np.int64)
                 if config.lossless:
                     caps, floors, drop_iso = no_aug(len(rows))
                     fill_query_lossless(i, rows, caps, floors, drop_iso, *evidence, *_targets_lossless(v))
                 else:
                     fill_query(i, rows, config.peaks // len(rows), *evidence, *_targets(v))
+                if config.context > 0 and analogs is not None:
+                    an_store, an_list = analogs
+                    nb_m, nb_s = an_list[int(n)]
+                    q_mass = float(m_formula[mols[n]].astype(np.float64) @ el_mass)
+                    fill_analog_slots(v, i, i, q_mass, nb_m, nb_s, m_sp, sp_off, pack.sp_tok, m_formula, an_store)
             out.append((b, torch.from_numpy(buf), part))
     return out
 
