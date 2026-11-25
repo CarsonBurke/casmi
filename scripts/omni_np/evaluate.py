@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import time
 
 import numpy as np
 import polars as pl
@@ -155,7 +155,8 @@ def clean_z_queries(data: Path, pool: str | None) -> pl.DataFrame:
 
 def prepare(args) -> dict:
     from casmi.e2s.kpack import pack_store
-    from casmi.omni.evaluate import prepare as stage_table, readable_spectra
+    from casmi.omni.evaluate import prepare as stage_table
+    from casmi.omni.evaluate import readable_spectra
 
     out = args.out
     if out.exists():
@@ -201,7 +202,8 @@ def score_path(pack: Path, name: str, checkpoint: str | Path) -> tuple[Path, Pat
     score = pack / "scores" / f"{name}_channels.parquet"
     metadata = pack / "scores" / f"{name}.json"
     m = json.loads(metadata.read_text())
-    seen = m["network"]["ckpt"]
+    net = m["network"]
+    seen = net["path"] if net.get("read_as") == "omni-control" else net["ckpt"]
     if isinstance(checkpoint, Path):
         matches = Path(seen).resolve() == checkpoint.resolve()
     else:
@@ -414,12 +416,13 @@ def h1_read(args) -> tuple[dict, list[Path]]:
     ]
 
 
-def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
+def exact_frontier(rows: pl.DataFrame, store, column: str = "omni_np",
+                   remembered: dict[int, str] | None = None) -> pl.DataFrame:
     """Resolve exact DB keys until unseen rows cannot change expected MRR@25."""
-    s = rows["omni_np"].to_numpy()
+    s = rows[column].to_numpy()
     labelled = rows["is_true"].to_numpy()
-    truth = (rows.select(pl.when(pl.col("is_true") & pl.col("omni_np").is_finite())
-                         .then(pl.col("omni_np")).max().over("qid").fill_null(-np.inf))
+    truth = (rows.select(pl.when(pl.col("is_true") & pl.col(column).is_finite())
+                         .then(pl.col(column)).max().over("qid").fill_null(-np.inf))
              .to_series().to_numpy())
     above, tied = place(s, truth)
     selected = np.flatnonzero(~labelled & np.isfinite(s) & (above | tied))
@@ -434,7 +437,14 @@ def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
 
     def resolve(indices: np.ndarray) -> None:
         unique, inverse = np.unique(drawings[indices], return_inverse=True)
-        exact = store.metric_keys(unique, grant()).astype(str)
+        if remembered is None:
+            exact = store.metric_keys(unique, grant()).astype(str)
+        else:
+            missing = [int(row) for row in unique if row not in remembered]
+            if missing:
+                found = store.metric_keys(np.asarray(missing), grant()).astype(str)
+                remembered.update(zip(missing, found.tolist(), strict=True))
+            exact = np.asarray([remembered[row] for row in unique])
         if np.any(np.char.str_len(exact) != 14):
             raise ValueError("a rank-relevant clean-z candidate has no metric key")
         keys[indices] = exact[inverse]
@@ -461,7 +471,8 @@ def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
     return rows.with_columns(mkey=pl.Series(keys.tolist(), dtype=pl.String))
 
 
-def clean_z_read(args) -> tuple[dict, list[Path]]:
+def clean_z_read(args, additional: tuple[tuple[str, str, Path], ...] = (),
+                 comparisons: tuple[tuple[str, str], ...] = ()) -> tuple[dict, list[Path]]:
     from casmi.e2s.isomers import IsomerStore
 
     data = args.data
@@ -474,14 +485,18 @@ def clean_z_read(args) -> tuple[dict, list[Path]]:
                .filter(pl.col("bucket") | pl.col("is_true")).select(*ID, "is_true", isomer_row="row"))
     inputs = [frozen, queries, source, data / CLEAN_Z_QIDS]
     qparts, rparts = [], []
+    reads = (("omni_np", args.score_name, args.checkpoint), *additional)
     for pack in args.pack:
-        score = score_path(pack, args.score_name, args.checkpoint)
         table = pack / "table.parquet"
         rows = pl.read_parquet(table, columns=[*ID, "is_true", "isomer_row", "mkey"])
         q = pl.read_parquet(pack / "queries.parquet")
         qparts.append(q.select("qid", "spectra"))
-        rparts.append(join_score(rows, score[0], "omni_np"))
-        inputs.extend([table, pack / "queries.parquet", pack / "build.json", *score])
+        for alias, name, checkpoint in reads:
+            score = score_path(pack, name, checkpoint)
+            rows = join_score(rows, score[0], alias)
+            inputs.extend(score)
+        rparts.append(rows)
+        inputs.extend([table, pack / "queries.parquet", pack / "build.json"])
     q = pl.concat(qparts)
     acquisitions_match(query_roster, q, data / "corpus/spectra_store")
     rows = pl.concat(rparts)
@@ -491,13 +506,23 @@ def clean_z_read(args) -> tuple[dict, list[Path]]:
     if not rows.filter("is_true").select("qid", "mkey").sort("qid").equals(truth.sort("qid")):
         raise ValueError("clean-z injected truth keys changed")
     store = IsomerStore.open(data / "e2s/isomers", unmasked=True)
-    rows = (exact_frontier(rows, store).join(truth.rename({"mkey": "truth_mkey"}), on="qid", validate="m:1")
-            .with_columns(is_true=(pl.col("mkey") == pl.col("truth_mkey")).fill_null(False)).drop("truth_mkey"))
-    per = query_rr(query_roster, rows, ("omni_np",))
+    remembered = {} if additional else None
+    resolved = {}
+    per = query_roster
+    for c, _, _ in reads:
+        relevant = exact_frontier(rows.select("qid", "is_true", "mkey", "isomer_row", c), store, c, remembered)
+        relevant = (relevant.join(truth.rename({"mkey": "truth_mkey"}), on="qid", validate="m:1")
+                    .with_columns(is_true=(pl.col("mkey") == pl.col("truth_mkey")).fill_null(False)))
+        read = query_rr(query_roster, relevant, (c,))
+        fields = ["qid", c, f"{c}_scored"]
+        if c == "omni_np":
+            fields.append("truth_present")
+        per = per.join(read.select(fields), on="qid", validate="1:1")
+        resolved[c] = relevant.filter(~pl.col("is_true"))["mkey"].is_not_null().sum()
     groups = {"clean_z": pl.lit(True)} if args.pool is None else {}
     groups |= {k: pl.col("pool") == k for k in Z_POOLS if args.pool in (None, k)}
-    return {"groups": summaries(per, groups, ("omni_np",)), "candidates": len(rows),
-            "resolved_rank_relevant_db_rivals": rows.filter(~pl.col("is_true"))["mkey"].is_not_null().sum()}, [
+    return {"groups": summaries(per, groups, tuple(resolved), comparisons), "candidates": len(rows),
+            "resolved_rank_relevant_db_rivals": resolved if additional else resolved["omni_np"]}, [
         *inputs, store.path / "meta.json",
     ]
 

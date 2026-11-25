@@ -167,6 +167,29 @@ def blocker_readout(sc: Scores, u: Units, ordinary: torch.Tensor) -> torch.Tenso
     return torch.where(active, weight * torch.nn.functional.softplus(-margin), 0).sum()
 
 
+def challenger_readout(sc: Scores, u: Units, ordinary: torch.Tensor) -> torch.Tensor:
+    """R-only CE on a shared slate of donor truths and each member's top four rivals by LL and by LL + R."""
+    assert sc.r is not None
+    ll = sc.ll.detach()
+    active = ordinary & (u.k >= 2)
+    live = u.live & active[:, None, None]
+    own = u.truth[..., None]
+    truth = torch.arange(ll.shape[-1], device=ll.device) == own
+    rivals = live & ~truth
+    limit = min(4, ll.shape[-1])
+    picks = torch.cat([
+        score.masked_fill(~rivals, -torch.inf).topk(limit, dim=-1, sorted=False).indices
+        for score in (ll, ll + sc.r.detach())
+    ], dim=-1)
+    picked = torch.zeros_like(live).scatter(-1, picks, True) & rivals
+    cols = (picked | (live & truth)).any(dim=1, keepdim=True)
+
+    r = torch.where(live, sc.r, 0.0)
+    centred = r - _others_mean(r, u)
+    ce = _lse(centred, live & cols, -1) - centred.gather(-1, own).squeeze(-1)
+    return torch.where(active[:, None] & u.member, ce, 0.0).sum()
+
+
 def gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     """`matching`'s "gauge" and "gauge_spread" of R's logits r (U, K, C): sums over the units of k >= 2, each unit
     weighing k (its terms) times its mean over the list's columns, so the step's division by the term count makes
