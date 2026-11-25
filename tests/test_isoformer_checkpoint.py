@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from casmi import receipt
 from casmi.isoformer import backbone
 from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
 from casmi.isoformer.eval import load_isoformer
@@ -41,3 +42,11 @@ def test_corrected_checkpoint_and_stage1_remain_readable(tmp_path, monkeypatch):
     assert row_context_metadata(False) == {}
     torch.save({"model": {}}, path)
     assert load_checkpoint(path)["model"] == {}
+
+
+def test_stage3_checks_sidecar_fit_exclusions_before_training(tmp_path):
+    sidecar = tmp_path / "sidecar"
+    sidecar.mkdir()
+    receipt.write(sidecar / "manifest.json", {"inputs": {"blocked-fit-bags.parquet": {"sha256": "expected"}}})
+    with pytest.raises(ValueError, match="must match.*signed blocked bags"):
+        run_train_s3(Stage3TrainConfig(library_sidecar=str(sidecar), use_cand_ev=False))

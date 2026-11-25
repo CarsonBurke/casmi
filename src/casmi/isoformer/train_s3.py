@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import torch
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
@@ -132,6 +133,7 @@ class Stage3TrainConfig:
     library_dropout: float = 0.45
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
+    fit_exclusions: str = ""
 
 
 class _S3Prefetcher:
@@ -403,6 +405,15 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     if cfg.library_sidecar and cfg.use_cand_ev:
         raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
     rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
+    excluded = Path(cfg.fit_exclusions) if cfg.fit_exclusions else None
+    exclusion_receipt = receipt.file_digest(excluded) if excluded is not None else None
+    blocked_bags = pl.read_parquet(excluded, columns=["bag_id"])["bag_id"] if excluded is not None else None
+    sidecar_path = Path(cfg.library_sidecar) if cfg.library_sidecar else None
+    if sidecar_path is not None:
+        sidecar_manifest = json.loads((sidecar_path / "manifest.json").read_text())
+        required = sidecar_manifest["inputs"].get("blocked-fit-bags.parquet")
+        if required is not None and required != exclusion_receipt:
+            raise ValueError("the fit exclusions must match the library sidecar's signed blocked bags")
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -435,13 +446,13 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         cands=64, max_units=cfg.s3_max_units, n_ev_channels=cfg.n_ev_channels, seed=cfg.seed,
         require_sealed_edges=(profile_steps == 0),
         require_inherited_val=cfg.strict_split or bool(cfg.library_sidecar) or cfg.fixed_steps > 0,
+        blocked_bags=blocked_bags,
     )
     sidecar = None
     library_receipt = None
-    if cfg.library_sidecar:
+    if sidecar_path is not None:
         bags_dir = Path(cfg.s3_dir)
         stores = json.loads((bags_dir / "manifest.json").read_text())["stores"]
-        sidecar_path = Path(cfg.library_sidecar)
         sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]))
         library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
     print(
@@ -502,6 +513,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             raise ValueError("the IsoFormer model configuration changed since the checkpoint was written")
         if rck.get("fixed_steps", 0) != cfg.fixed_steps:
             raise ValueError("the predetermined update budget changed since the checkpoint was written")
+        if rck.get("fit_exclusion_receipt") != exclusion_receipt:
+            raise ValueError("the Stage 3 fit exclusions changed since the checkpoint was written")
         model.load_state_dict(rck["model"])
         for o, osd in zip(opts, rck["optimizers"], strict=True):
             o.load_state_dict(osd)
@@ -531,12 +544,12 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         payload = {
             **checkpoint_metadata,
             "step": opt_step,
-            "row_context_format": 1,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
             "backbone_ckpt": str(bb_path),
             "library_receipt": library_receipt,
             "fixed_steps": cfg.fixed_steps,
+            "fit_exclusion_receipt": exclusion_receipt,
             "model": ema_sd,
             "val": vm,
         }
@@ -553,7 +566,6 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             {
                 **checkpoint_metadata,
                 "step": opt_step,
-                "row_context_format": 1,
                 "epoch": ep_c,
                 "batch_idx": b_c,
                 "best_metric": best_metric,
@@ -563,6 +575,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                 "model_config": asdict(mcfg),
                 "library_receipt": library_receipt,
                 "fixed_steps": cfg.fixed_steps,
+                "fit_exclusion_receipt": exclusion_receipt,
                 "rng": torch.get_rng_state(),
                 "gpu_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
             },
@@ -802,6 +815,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-dropout", type=float, default=0.45)
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
+        sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
         sp.add_argument("--workers", type=int, default=2)
         sp.add_argument("--stop-after-sec", type=float, default=0.0)
         sp.add_argument("--resume", default="")
@@ -833,6 +847,7 @@ def main(argv: list[str] | None = None) -> None:
         library_dropout=args.library_dropout,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
+        fit_exclusions=args.fit_exclusions,
         workers=args.workers,
         stop_after_sec=args.stop_after_sec,
         resume=args.resume,

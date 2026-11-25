@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -742,7 +741,6 @@ def run_train(cfg: TrainConfig) -> None:
         ckpt_payload = {
             **checkpoint_metadata,
             "step": opt_step,
-            "row_context_format": 1,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
             "backbone_ckpt": cfg.backbone_ckpt,
@@ -759,7 +757,6 @@ def run_train(cfg: TrainConfig) -> None:
             {
                 **checkpoint_metadata,
                 "step": opt_step,
-                "row_context_format": 1,
                 "epoch": ep_cur,
                 "batch_idx": b_cur,
                 "gauge_weight": gauge_weight,

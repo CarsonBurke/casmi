@@ -210,6 +210,7 @@ def load_stage3_splits(
     seed: int = 0,
     require_sealed_edges: bool = True,
     require_inherited_val: bool = False,
+    blocked_bags: pl.Series | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -256,10 +257,16 @@ def load_stage3_splits(
         b_val = bags.filter(pl.col("group").is_in(list(v_grps)))
         b_tr = bags.filter(~pl.col("group").is_in(list(v_grps)))
 
+    selection_keys = b_val["truth_key"].unique() if require_inherited_val else None
+    if blocked_bags is not None:
+        blocked_bags = blocked_bags.cast(bags.schema["bag_id"], strict=True)
+        if blocked_bags.null_count() or not blocked_bags.is_in(bags["bag_id"].implode()).all():
+            raise ValueError("the exclusion receipt contains unknown Stage 3 bag IDs")
+        b_tr = b_tr.filter(~pl.col("bag_id").is_in(blocked_bags.implode()))
+        b_val = b_val.filter(~pl.col("bag_id").is_in(blocked_bags.implode()))
     l_tr = lists.join(b_tr.select("bag_id"), on="bag_id", how="semi")
     l_val = lists.join(b_val.select("bag_id"), on="bag_id", how="semi")
     if require_inherited_val:
-        selection_keys = b_val["truth_key"].unique()
         if b_tr["truth_key"].is_in(selection_keys.implode()).any():
             raise ValueError("an inherited selection identity still owns a Stage 3 fit bag")
         # Formula-window rivals and certified edits can cross the inherited
