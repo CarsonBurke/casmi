@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: c3-evolve
 arm: fragment-complement-selection
-status: running
-result: "round 1 unranked direct + crossover 14/204 z_np, 88/534 z_other, 175/500 np500; previous complete beam 12/204, 78/534, 148/500; 109,683 nominations; guarded ranking in progress"
+status: completed
+result: "gate missed. Two-round unranked clean-z support 15/204 z_np and 97/534 z_other versus 12/204 and 78/534 for the previous beam. Round-one np500 support 175/500 versus 148/500. First-round guarded clean-z delta MRR@25 versus direct −.00007 z_np and +.00243 z_other."
 topics: generation, editsearch-guided, c3-absent-truth, np-chemistry, shortcut-leakage
 ---
 
@@ -223,3 +223,20 @@ observed structural ceilings of .0735 and .1816 already rule out the registered 
 Reach@25 promotion thresholds for this two-round grammar. Round two retains the same 2/46 z_np
 one-step witnesses and raises z_other witness survival from 9/97 to 12/97.
 [Cumulative clean-z exact support](../../data/tmp/c3_evolve_20261124/support_round2_clean_z/read.json).
+
+### 2026-11-24 · Decision
+
+The lead stopped the rest of the benchmark after the two clean-z structural ceilings ruled out the
+promotion gate. IsoFormer jobs 25197, 25201, 25203 and 25211 and the clean-z continuation verifiers
+25244, 25245 and 25247 were cancelled before GPU admission. Round-two issued ranks and any np500
+IsoFormer metrics remain unmeasured. The first-round clean-z comparison above is the ranked result.
+The first-round switch, cut-forward and writer leases used 14.1, 235.5 and 35.0 wall-s and peaked at
+5.71, 3.85 and 2.47 GiB VRAM. Job-attributed GPU busy was 8.9%, 8.5% and 30.6%, respectively, below
+the compute target. The cut-forward lease saw 48.1 seconds of memory-full pressure.
+
+Both candidate supply and nomination order bind this implementation. On z_np, the observed-drawing
+one-bridge audit certifies six truths outside the direct slate and the first round retains three of them.
+The higher unrestricted one-step witness count measures a different edit grammar. The 96-drawing cap,
+same-formula constraints and guarded controls were enforced. The archived writer-analog donors were
+ineligible under the processed-copy evidence. Keep the engine and signed diagnostic as a research
+comparison; the benchmark supplies no deployable winner.

@@ -2693,6 +2693,11 @@ the distinct donor keys. `support_round1/` holds exact per-query reach and links
 witness files. `stage*/` contains temporary verifier preparations and new score tables. The driver
 is `scripts/editsearch/c3_evolve_benchmark.sh`. [Protocol](experiments/2026-11-24_c3-evolve_fragment-complement-selection.md)
 
+`round2_clean_z.parquet` contains 65,931 continuation rows for clean-z. `support_round2_clean_z/`
+and `read_round1_clean_z/` preserve the final exact ceiling and the completed ranked comparison.
+`receipts/` retains the prepared-pack digests and GPU scope measurements. Native temporary inverse
+and IsoFormer arrays are reproducible from the sealed stage input tables.
+
 `witness_round1/` holds the 1,238-query same-drawing bridge proof and its evidence receipt. Its
 builder `scripts/editsearch/c3_evolve_witness.py` reads the fixed parent cache, intersects rooted
 complement signatures and verifies rebuilt metric keys. Truth fragments exist only inside the
