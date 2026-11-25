@@ -366,3 +366,11 @@ gain and near-isomer trend motivate a future donor-centred diagnosis, while
 this singleton joint fit yields no promotion. The same result holds without
 comparing to the withdrawn Stage 2 checkpoints.
 [Signed NP500 report](../../data/tmp/iso_unfreeze_20261124/scores/np500/read.json)
+
+CPU 25613 replayed the signed NP500 read with the wrong-acquisition channel split.
+Weighted kinetic MRR@25 .08968→.09407, Δ+.00439 [−.00386,+.01302].
+Residual MRR@25 .14929→.15767, Δ+.00837 [−.00889,+.02600]. The kinetic
+right-minus-wrong change in point estimates is +.01040. The uncertainty permits
+some wrong-spectrum improvement, so this does not certify the full +.01479
+right-spectrum gain as acquisition-specific. The residual correlation failure
+remains decisive. This CPU read took eight lease-s and .52 GiB peak anon.
