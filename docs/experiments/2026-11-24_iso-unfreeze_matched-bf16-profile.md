@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: matched-bf16-profile
-status: running
-result: "Corrected frozen profile finished 50 updates with finite gradients, 298.8 ms/update and 4.10 GiB device peak. Checkpointed top-GNN profile queued. Native padded-row molecule swap passed."
+status: completed
+result: "Corrected BF16 pair passed 50 updates per arm with matching initial scores and batch order. Frozen 298.8 ms/update and 4.10 GiB versus top-GNN 362.4 ms/update and 7.9 GiB, all top-GNN gradient groups finite and nonzero. Whole-lease busy 7%/10%."
 topics: architecture, omni, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/train.py
 ---
@@ -126,3 +126,25 @@ recompute their working arrays for one microbatch at a time with the same fitted
 up to 6 GiB of incremental activation/replay storage plus the common footprint and allocator
 margin. Keep 6 GiB host and declare a conservative 12 GiB device for the first treatment profile.
 The compute, sealed snapshot and 50-update recipe stay the same.
+
+### 2026-11-24 · Matched CUDA result
+
+Jobs 25317 and 25318 completed on snapshot `92d3af461e04`. The signed plan (`9df48756…`),
+batch order (`00be5650…`), and initial issued-score digest (`bea33ad0…`) matched across arms.
+Both timed windows covered the final 45 updates after five warmup updates. The GPU declaration
+in the top-GNN process log retains the snapshot's original environment value. The controller
+admitted it at 12 GiB after the resource amendment.
+
+| BF16 arm | Wall ms/update | Median CUDA event ms | Peak allocated/reserved GiB | Peak device GiB | Host anon GiB | Whole-lease GPU busy |
+|---|---:|---:|---:|---:|---:|---:|
+| Frozen | 298.8 | 288.4 | 2.81 / 3.38 | 4.10 | 3.84 | 7% |
+| Checkpointed top-GNN | 362.4 | 341.5 | 5.94 / 7.16 | 7.9 | 3.90 | 10% |
+
+No nonfinite gradients or edge overflows were reported. Median pre-clip top-GNN norms were .475
+for the molecule GNN, 3.572 for the kinetic group and .330 for emission, each nonzero on all 50
+updates. The treatment used 75 lease-seconds versus 62 frozen. Its measured hot wall cost was
+21% higher in this pair, which ran alongside other work. Data-iterator waits were 1.63 and 1.95
+ms/update. Clock events and whole-lease attribution alone cannot establish the warm utilization
+gate. Collect the registered short dispatch trace before using these measurements to admit a fit.
+[Profile summaries](../../data/tmp/iso_unfreeze_20261124/matched-clean-profiles.json) ·
+[Dispatch trace](2026-11-24_iso-unfreeze_dispatch-trace.md).

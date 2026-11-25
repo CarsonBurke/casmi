@@ -42,3 +42,9 @@ Twelve focused CPU tests passed across the profile CLI and trace parser. The par
 checks that overlapping kernels are counted once, that interval gaps split at enqueue time,
 and that a trace with no CUDA events produces no utilization estimate. CUDA tracing awaits
 the treatment's first measured memory declaration.
+
+The matched treatment completed at 7.9 GiB device and 3.90 GiB anonymous. Declare 10 GiB device
+and 6 GiB host for the same fitted updates plus brief tracing. Use a four-minute attempt, based
+on the measured 75-second lease plus profiler export and recompilation margin. Preserve the
+same signed input and scoring model. Parallel workloads can change the device share during
+collection. The trace reports own intervals and distinguishes delays before and after enqueue.
