@@ -1,3 +1,4 @@
+import json
 import sys
 from types import SimpleNamespace
 
@@ -78,6 +79,41 @@ def test_shadow_uses_guarded_parents_and_preserves_physical_incumbent_prefix(mon
     }
 
 
+@pytest.mark.parametrize("signed_keys", [False, True])
+def test_served_founders_screen_and_deduplicate_before_taking_eight(monkeypatch, signed_keys):
+    keys = ["A" * 14] * 3 + [chr(66 + i) * 14 for i in range(9)] + ["Z" * 14]
+    pool = pl.DataFrame({
+        "qid": [3] * 12 + [4], "ik14": [f"d{i:02d}" for i in range(13)],
+        "score": [10., 9., 9., *(8. - i for i in range(9)), 11.],
+        "smiles": [f"s{i}" for i in range(13)], "mkey": keys,
+        "db_eligible": [False] + [True] * 12,
+    })
+    if not signed_keys:
+        monkeypatch.setattr(kaggle_beam, "metric_keys", lambda ss, _: [keys[int(s[1:])].encode() for s in ss])
+        pool = pool.drop("mkey")
+    result = kaggle_beam.served_founders(pool.reverse().lazy(), pl.LazyFrame({"qid": [3]}), 1)
+    assert result["smiles"].to_list() == ["s1", *(f"s{i}" for i in range(3, 10))]
+    assert result["rank"].to_list() == list(range(1, 9))
+    assert result["mkey"].n_unique() == 8
+
+
+def test_unkeyed_founders_resolve_the_tail_only_for_bags_short_of_eight(monkeypatch):
+    ids = [f"d{i:02d}" for i in range(20)]
+    pool = pl.DataFrame({"qid": [1] * 20 + [2] * 20, "ik14": ids * 2, "score": [float(20 - i) for i in range(20)] * 2,
+                         "smiles": [f"{qid}-{i}" for qid in (1, 2) for i in range(20)], "db_eligible": [True] * 40})
+    asked = []
+
+    def keys(smiles, _):
+        asked.append(list(smiles))
+        return [chr(65 + (0 if s.startswith("1-") and int(s[2:]) < 12 else int(s[2:]))).encode() * 14 for s in smiles]
+
+    monkeypatch.setattr(kaggle_beam, "metric_keys", keys)
+    chosen = kaggle_beam.served_founders(pool.lazy(), pl.LazyFrame({"qid": [1, 2]}), 1)
+    assert asked[1] == [f"1-{i}" for i in range(16, 20)]
+    assert chosen.filter(pl.col("qid") == 1)["smiles"].to_list() == ["1-0", *(f"1-{i}" for i in range(12, 19))]
+    assert chosen.filter(pl.col("qid") == 2)["smiles"].to_list() == [f"2-{i}" for i in range(8)]
+
+
 def test_shadow_does_no_nomination_when_the_incumbent_winner_has_no_formula():
     slate = pl.DataFrame({"qid": [1], "ik14": ["scored"], "nomination_rank": [1]})
     scores = slate.select(kaggle_beam.KEYS).with_columns(p_absent=pl.lit(.9))
@@ -109,3 +145,63 @@ def test_shadow_refuses_same_path_with_changed_score_bytes(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="trusted pre-injection manifest"):
         kaggle_beam.main()
     assert not out.exists()
+
+
+def test_live_export_keeps_original_count_rows_and_only_four_guarded_slots(tmp_path):
+    pack = tmp_path / "counted"
+    reference = tmp_path / "reference"
+    query = tmp_path / "queries"
+    library = tmp_path / "library"
+    for path in (pack, reference / "spectra_store", query, library):
+        path.mkdir(parents=True)
+    for path in (reference / "spectra_store", query):
+        for name in kaggle_beam.STORE_FILES:
+            (path / name).touch()
+    pl.DataFrame({"mol_id": [1, 20, 10]}).write_parquet(reference / "spectra_store/meta.parquet")
+    keys = pl.DataFrame({"qid": [9], "ik14": ["draw"]})
+    proposals = keys.with_columns(smiles=pl.lit("CC"))
+    keys.with_columns(row=pl.lit(57), formula=pl.lit("C2H6"), ok=pl.lit(True)).write_parquet(pack / "table.parquet")
+    pl.DataFrame({"qid": [9], "spectra": [[8, 2]]}).write_parquet(pack / "queries.parquet")
+    for name in ("row_refs.npy", "build.json"):
+        (pack / name).touch()
+    generation = kaggle_beam.counted_generation(pack)
+    score, slate, incumbent, queries, hybrid = (tmp_path / name for name in (
+        "score.parquet", "slate.parquet", "incumbent.parquet", "queries.parquet", "hybrid.json",
+    ))
+    keys.with_columns(p_absent=pl.lit(.9)).write_parquet(score)
+    keys.with_columns(nomination_rank=pl.lit(1)).write_parquet(slate)
+    proposals.write_parquet(incumbent)
+    pl.DataFrame({"qid": [9, 10], "spectra": [[2, 8, 4], [7]]}).write_parquet(queries)
+    receipt.write(hybrid, {"queries": receipt.file_digest(queries), "query": kaggle_beam._store_stamp(query),
+                           "reference": kaggle_beam._store_stamp(reference / "spectra_store")})
+    donors = library / "donors.parquet"
+    refs = library / "reference_structures.parquet"
+    bags = library / "bags.parquet"
+    pl.DataFrame({"bag_id": [9], "spectra": [[2, 8]]}).write_parquet(bags)
+    pl.DataFrame({"bag_id": [9, 9], "lib_row": [2, 1], "key": ["A" * 14, "B" * 14],
+                  "rank": [2, 4], "formula": ["C3H8", "C5H12"]}).write_parquet(donors)
+    pl.DataFrame({"mol_id": [10, 20], "metric_key": ["A" * 14, "B" * 14], "formula": ["C3H8", "C5H12"],
+                  "smiles": ["CCC", "CCCCC"]}).write_parquet(refs)
+    manifest = library / "manifest.json"
+    receipt.write(manifest, {"inputs": {"nomination": receipt.file_digest(slate),
+                                         "retrieval": {"hybrid_manifest": receipt.file_digest(hybrid)},
+                                         **{p.name: receipt.file_digest(p) for p in (donors, refs, bags)}}})
+    paths = dict(library_sidecar=library, library_inputs=library, library_sha=receipt.file_digest(manifest)["sha256"])
+    output = tmp_path / "export"
+    sha = kaggle_beam.publish_live_inputs(output, pack, proposals, score, slate, incumbent, queries, query, reference,
+                                          hybrid, paths, generation)
+    assert pl.read_parquet(output / "founders.parquet").rows() == [(9, "spectral", 3, "A" * 14, "CCC")]
+    assert pl.read_parquet(output / "bags.parquet").rows() == [(9, [8, 2]), (10, None)]
+    assert pl.read_parquet(output / "candidates.parquet")["row"].to_list() == [57]
+    sources = {"scores": score, "slate": slate, "incumbent": incumbent}
+    sources.update({name: output / f"{name}.parquet" for name in ("founders", "bags", "candidates")})
+    assert json.loads((output / "input.json").read_text()) == kaggle_beam.input_binding(sources, query)
+    assert sha == receipt.file_digest(output / "input.json")["sha256"]
+    (pack / "row_refs.npy").write_bytes(b"changed geometry")
+    with pytest.raises(ValueError, match="physical inputs changed"):
+        kaggle_beam.publish_live_inputs(tmp_path / "wrong", pack, proposals, score, slate, incumbent, queries, query,
+                                        reference, hybrid, paths, generation)
+    donors.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="does not bind donors"):
+        kaggle_beam.publish_live_inputs(tmp_path / "wrong", pack, proposals, score, slate, incumbent, queries, query,
+                                        reference, hybrid, paths, generation)
