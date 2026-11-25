@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: capacity-at-dose
-status: running
-result: 25.88M wide precursor completed 16,477 updates and 17,357,316 matched clean scans, with −.09042 fitted NLL per scan versus native and peak 6.77 GiB VRAM. Held ranks pending GPU admission.
+status: completed
+result: 25.88M wide precursor lowers fitted NLL .09042 nats per scan at the exact 17.36M clean draws but misses the gate. NP500 +.00319, qualified W1 +.00182 [−.00819,+.01248], H1 −.01376, z_np −.00077, perm .10378. Training peaks at 6.77 GiB versus 15.12 GiB for the widest FP16 held read.
 topics: omni, architecture, forward-model, training-recipe, eval-protocol, speed
 ---
 
@@ -52,3 +52,25 @@ The held chain is native/wide admission `26225/26226`, native missing-table scor
 Slice B used 794.0 s wall, 432.6 CPU-s, 2.88 GiB anon and 6.77 GiB device, with 57.0% sampled process attribution while sharing the card. The queue paused before slice B during host memory pressure. The original resume and score dependencies stayed intact. The experiment required neither a restaged tape nor a fit retry. [Terminal ancestry](../../runs/omni/omni-np/wide-mle/likelihood-ancestry.json) · [Slice B](../../runs/omni/omni-np/wide-mle/slice-16477.json)
 
 The native H1/z_np comparator declaration is tightened from 10.25 to 10.0 GiB. Its 9.38 GiB native NP500 reference and 9.6 GiB upper forecast fit the revised admission charge. The scheduler retains its original priority and dependencies.
+
+### 2026-11-25 · NP500 and H1 held read
+
+Wide MLE reaches .58857 on NP500 versus .58538 for same-dose native (+.00319 [−.02123,+.02685]). Permutation is .10378 versus .09479 and remains within .11. Right/wrong median Spearman is .1497 wide and .1631 native. NP500 mass ≥550 gives +.00722, while the ≥.8 nearest-neighbor similarity subgroup gives −.00335. H1 falls from .15431 to .14055 (−.01376 [−.05454,+.02511]). Its 34-query heavy/minor slice rises from .02316 to .04021, against Kin2 joint's .09263 there. The overall H1 point estimate crosses the registered loss tolerance. The paired uncertainty leaves the direction of the population effect open.
+
+CPU `26226` admitted all seven exact wide checkpoint/table pairs. The native H1/z_np comparator `26227` used 105.9 s, 3.16 GiB anon and 8.85 GiB device. Its final MLQ admission charge was 9.75 GiB. The wide NP500/H1 scorer `26228` completed in 191.2 s at 3.48 GiB anon and 15.12 GiB device. Its device peak exceeded the 14.5 GiB declaration by .62 GiB without an overflow or interruption. A repeat on these FP16 shapes should declare 17 GiB from the measured peak. The 6.77 GiB BF16 training measurement cannot price this serving path. CPU `26230` finished the exact paired reduction at .95 GiB anon. [NP500/H1 receipt](../../data/tmp/omni_np_capacity_20261125/nph1.json)
+
+### 2026-11-25 · Completed fixed-dose width verdict
+
+| Likelihood-only MRR@25 | Native | Wide | Wide − native, paired 95% interval |
+|---|---:|---:|---:|
+| NP500 (500) | .58538 | .58857 | +.00319 [−.02123,+.02685] |
+| W1 common-copy-qualified (2,726) | .30214 | .30396 | +.00182 [−.00819,+.01248] |
+| H1 (154) | .15431 | .14055 | −.01376 [−.05454,+.02511] |
+| Clean z_np (171) | .47446 | .47370 | −.00077 [−.03922,+.03650] |
+| NP500 permuted (500) | .09479 | .10378 | +.00900 [−.00411,+.02291] |
+
+Full W1 moves .30078 → .30241. On the signed C2/skF cell intersections, the paired changes are +.00587 [−.01876,+.02972] on 535 Enveda-180 queries, +.03652 [−.01654,+.10097] on 53 NP queries and −.01333 [−.03572,+.00745] on 623 public queries. These cell scopes differ from the historical family-OOF feature fusion cohorts and serve as diagnostics only.
+
+Width improves the fitted likelihood by .09042 nats per scan at the same data dose. That improvement does not carry through to the registered held rank threshold. The W1 interval excludes the +.015 advance threshold. NP500 has an uncertain +.00319 change and H1 crosses the loss tolerance. Permutation passes at .10378. The 27.43M joint design therefore stays outside the completed fit. This comparison identifies the effect of width at one matched objective and schedule. The wider fit did not train an intensity head, and the earlier intensity intervention used the original frozen V4 representation.
+
+The W1/z_np GPU lease `26229` succeeded in 269.1 s at 3.79 GiB host anon and 14.93 GiB device, 2.43 GiB above its estimate and admission declaration. The steady scorer reused all existing count packs. Use a measured 17 GiB declaration for a repeat of this FP16 width on either held layout. CPU `26231` completed the paired reduction with 30.40 scoped CPU-s and 2.30 GiB anon. All planned fit, score and reducer roles succeeded. [W1/z_np receipt](../../data/tmp/omni_np_capacity_20261125/w1z.json)
