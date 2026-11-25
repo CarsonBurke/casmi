@@ -5,7 +5,7 @@ arm: stage2-clean-first-parity
 status: running
 topics: kaggle-serving, eval-protocol, shortcut-leakage
 code: scripts/kaggle/isoformer_fp16_parity.py, kaggle/build_assets.py
-result: "First clean Stage 2 passed permuted NP500 MRR@25 .1082 and tail-decoy delta .0002. Visible-16 and NP500 K128 matched all score bits and ranks on 3,072 rows. H1 retry pending."
+result: "First clean Stage 2 passed permuted NP500 MRR@25 .1082 and tail-decoy delta .0002. Visible-16 and NP500 K128 matched all score bits and ranks on 3,072 rows. Visible plain answers matched byte for byte. H1 retry pending."
 ---
 
 ## 2026-11-24: stage2-clean-first-parity (iso-kaggle)
@@ -35,3 +35,11 @@ CPU 25465 staged the exact audited checkpoint. GPU 25467 matched all four score 
 Expected H1 floor from the failed allocation is 10.18 GiB including context. Forecast 10.4–13.0 GiB device peak, 22–65 wall s, 18–55 CPU-s, 2.1–3.6 GiB RSS and 15–50% lease busy. The kernel work accounts for roughly 8 GPU-s in the 16 heavy comparative reads, with a 4 CPU-s and .8 GiB host minimum. Use 5 GiB host, 13.5 GiB VRAM, a 12.25 GiB allocator cap, two CPUs, priority 2 and 110 s. This repeats the exact eight H1 cases, the prior checkpoint and source, and the deterministic eager SM75-path policy.
 
 CPU 25465 used 13.13 wall s, 10.03 CPU-s, 1.05 GiB RSS, zero MemoryHigh and zero GPU. GPU 25467 reserved 9 GiB and peaked at 8.80 GiB before the H1 allocator refusal. The wrapper measured 12.6% GPU busy, and gpulog measured 13.7% over 90 sampled seconds. GPU 25472 is the H1-only retry. [Visible receipt](../../data/tmp/iso_kaggle_20261124/first-clean-visible/parity.json) · [NP500 receipt](../../data/tmp/iso_kaggle_20261124/first-clean-np500/parity.json)
+
+## 2026-11-25 · Visible answer boundary replay
+
+Reapply the two audited visible FP16 score receipts to the archived 500-row-per-query writer input. Require its physical roster to cover exactly the archived Stage 2 shortlist and reproduce the frozen incumbent plain answers byte for byte as a control. Compare both reranked physical score tapes and both serialized plain-answer CSVs. Record queries with changed answer order or membership and answer counts. This verifies the answer boundary with clean weights on existing data. It leaves writer forward scoring and draws for the production checkpoint qualification.
+
+Forecast 8–30 wall s, 8–36 CPU-s, .45–1.05 GiB RSS, zero VRAM and 0% GPU busy. The indexed joins and frozen metric-key deduplication across 16 shortlists require at least 3 CPU-s and .25 GiB resident including release imports. Use `cpujob` with two CPUs, 2 GiB and 65 s. Reuse the archived incumbent rows and existing qualified score tapes.
+
+CPU 25512 reproduced the incumbent plain CSV byte for byte from the archived writer input. The shared and native FP16 scores produced identical float64 reranked scores on all 8,000 writer input rows and byte-identical CSVs using the frozen metric-key deduplication. Both had 25 valid answers for all 16 queries. Answer membership and order each changed from incumbent on every query. The replay stopped at the writer input and the plain answer path. The foreground measured 2 wall s; mlq's sample at 1.02 s captured .91 CPU-s and .13 GiB RSS. The warm metric-key cache left a single deduplication work item in the replay. Zero MemoryHigh, VRAM and GPU busy. [Replay](../../data/tmp/iso_kaggle_20261124/replay-visible-answers.py) · [Receipt](../../data/tmp/iso_kaggle_20261124/first-clean-visible-answers.json)
