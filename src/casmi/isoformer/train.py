@@ -357,6 +357,7 @@ class UnitBatchDataset(Dataset):
         self.order = np.arange(len(us.ends), dtype=np.int64) if batch_order is None else batch_order
         self.n = len(self.order)
         self.seed = seed
+        self.shuffle_cands = shuffle_cands
         self.p_max = p_max
         self.s_max = s_max
         self.peak_dropout = peak_dropout
@@ -369,8 +370,9 @@ class UnitBatchDataset(Dataset):
     def __getitem__(self, idx: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         b_idx = int(self.order[idx])
         b = int(self.bucket[b_idx])
-        rng = np.random.default_rng([self.seed, b_idx])
-        us_b = shuffle_unit_stream_candidates(self.us.batch(b_idx), rng)
+        us_b = self.us.batch(b_idx)
+        if getattr(self, "shuffle_cands", True):
+            us_b = shuffle_unit_stream_candidates(us_b, np.random.default_rng([self.seed, b_idx]))
         buf = self.collators[b](EMPTY_NLL, us_b, step=b_idx)["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
