@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: c3-query-kv
-status: running
+status: completed
 topics: generation, writer, speed
 code: src/casmi/denovo/fast_decode.py, src/casmi/denovo/model.py, src/casmi/aligned/writer.py
-result: unknown
+result: "Compact query-owned K/V matched real GPU draws, scores, completion and RNG exactly. Conditioning storage 3 GiB to 6 MiB; peak reservation 6.01 to 3.01 GiB. No repeatable decode speed claim."
 ---
 
 ## 2026-11-25: c3-query-kv (iso-kaggle)
@@ -27,3 +27,7 @@ CPU 25785 wrote the signed eight-query tape in 11.10 wall s with 11.01 CPU-s and
 Review found that inferring grouped draw layout from the mask shape could change ordinary callers that broadcast a mask over per-draw K/V. Carry the known draw width explicitly on the compact cache and reject beam reordering of that fixed-layout cache. Cancel 25786 before admission to test the revised path. Repeat the eight focused CPU cases, including this ownership check. Forecast 3–9 wall s, 2–8 CPU-s, .4–.9 GiB peak RSS, zero GPU busy and VRAM. The floor is 2 CPU-s and .35 GiB for imports and fixtures. Use two CPUs, 2.5 GiB and 30 s. Retain the original GPU forecast and tape.
 
 CPU 25790 passed all eight tests in 3.03 wall s with 2.78 CPU-s and .43 GiB peak RSS. Zero VRAM, MemoryHigh and device busy. GPU 25791 waits on this gate and uses the corrected snapshot `6625d4d12c02`.
+
+GPU 25791 matched every draw, both FP32 score files, completion masks and final generator states across A/B/B/A, eight queries and 512 draws per query. Conditioning K/V storage fell from 3,221,225,472 to 6,291,456 bytes (512× smaller). Maximum allocator reservation fell from 6.01 to 3.01 GiB. Decode intervals were 2.13/3.28/3.30/3.44 s, with setup 7.93/6.51/.06/.07 s. The final warm A was slower than either B, while the first A was faster than both. This establishes a memory win on conditional-only decode and leaves a repeatable latency gain unproven. Leave the explicit option for callers that need a smaller lease. CUDA parity for context and nonzero guidance remains outside this read.
+
+The attempt used 33.28 wall s, 37.56 CPU-s and 1.94 GiB peak RSS with 6.72 GiB peak process VRAM and zero MemoryHigh. Wrapper GPU busy 28.5%, gpulog 23.5% over 40 sampled seconds including setup. Use a 7–8 GiB declaration for this paired ordinary-evidence configuration if repeating it. Different context width or query count needs its own peak. [GPU parity and memory receipt](../../data/tmp/iso_kaggle_20261124/c3-kv-profile.json)

@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: w1-capture-eager
-status: running
+status: stopped
 topics: kaggle-serving, speed, compute-infra
 code: src/casmi/isoformer/serve.py, src/casmi/cuda_graph.py
-result: unknown
+result: "Eager reference emitted scores; CUDA capture hit two CPU-to-device constant constructions, including kinetic statistics padding in 25757. No capture parity or speed result."
 ---
 
 ## 2026-11-25: w1-capture-eager (iso-kaggle)
@@ -23,3 +23,5 @@ CPU 25749 hit 55 s before completing the broad emission suite. It used 53.76 CPU
 CPU 25751 completed ten selected cases and then timed out at 55 s. It used 52.11 CPU-s and 2.04 GiB peak RSS, with 1,683 MemoryHigh events and no GPU activity. The dependent GPU 25752 received no attempt. Run the four existing joint/native parity cases plus the small formula-only geometry and zero-offset checks. Leave the GPU fused proof to the paired old/new eager/capture read. Forecast 6–16 wall s, 5–17 CPU-s, .55–1.2 GiB RSS, no VRAM and 0% GPU busy. Minimum 5 CPU-s and .45 GiB for imports and fixture. Use two CPUs, 3 GiB and 35 s. No change in the GPU forecast or registered 32-query fixture.
 
 CPU 25755 passed all six tests in 8.09 wall s with 7.15 CPU-s, .62 GiB peak RSS and zero MemoryHigh, VRAM and GPU busy. GPU 25757 uses snapshot `31c9363e198b`, the same fixed sample and the saved pre-change eager score file.
+
+GPU 25757 passed the earlier list-index site and hit another host-constant upload at kinetic statistics padding during CUDA capture. The attempt stopped after 20.17 wall s, 22.59 CPU-s, 2.69 GiB peak RSS and 6.69 GiB process VRAM, with zero MemoryHigh and 40.7% wrapper busy. The paired capture arms remain unqualified. Keep the independently tested eager runtime for the Stage 3 shadow package. The exact candidate code remains in the frozen snapshot.

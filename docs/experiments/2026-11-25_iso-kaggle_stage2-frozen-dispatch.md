@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: stage2-frozen-dispatch
-status: running
+status: completed
 topics: training-recipe, speed, compute-infra
 code: src/casmi/isoformer/train.py
-result: unknown
+result: "Frozen Stage 2 trace: 83.7% own-kernel occupancy in three warm updates, 1.83 ms before enqueue. Whole-lease gpulog busy 8.8%; previous profile's initial scores and batch order matched."
 ---
 
 ## 2026-11-25: stage2-frozen-dispatch (iso-kaggle)
@@ -27,3 +27,9 @@ CPU 25796 parsed and ranked the existing trace in 2.03 wall s, 1.96 CPU-s and .3
 Kineto records an `External id` on launch and CPU operation events. Join those IDs and rank the owning CPU operations by summed device duration. Break out the owners of the largest named sort, copy, concatenation and pooling kernels. Forecast 2.5–9 wall s, 2–9 CPU-s, .38–.9 GiB peak RSS, zero device memory and 0% busy. The earlier trace pass sets a floor of about 1.9 CPU-s and .35 GiB. Use two CPUs, 2 GiB and 30 s. This expands the archived trace read without a new GPU lease.
 
 CPU 25802 completed in 2.03 wall s, 1.93 CPU-s and .51 GiB peak RSS, with zero VRAM, GPU busy and MemoryHigh. Grouped by CPU operation, device duration put `aten::copy_` first (77.86 ms, 7,661 launches), then `aten::mm` (56.38 ms), `aten::addmm` (47.63 ms), `aten::sort` (42.58 ms), and `aten::cat` (37.33 ms). `aten::sort` owned 35.29 of 35.64 ms of the largest radix-sort kernel, and `casmi::fragment_pool_backward` owned all 27.64 ms from `_pool_backward`. These totals identify operations to investigate on the frozen trainer. They include tape movement, casts and tensor concatenation and can double-count time across overlapping streams. [Operator attribution](../../data/tmp/iso_kaggle_20261124/stage2-top-gnn-op-ranking.json)
+
+## 2026-11-25 · Frozen result
+
+GPU 25776 matched the 25604 initial score and ordered-batch hashes. Sixteen uninstrumented warm updates took 441.86 ms/update under different co-tenants, with .66 ms/update waiting for prefetch. Stream intervals per microbatch were 70.26 ms frozen backbone, 7.14 ms PeakBag, 58.90 ms axial forward and 81.49 ms loss and backward. The optimizer averaged 6.11 ms/update. The three traced updates occupied 83.70% of the 1,454.03 ms kernel envelope. The gaps split into 1.83 ms before the next launch call and 235.16 ms after it began. Largest operations by summed duration were multiplication (118.18 ms), copies (116.36 ms), matrix multiplication (95.49 ms) and fused FlexAttention backward (72.78 ms). This trace identifies an already occupied GPU window. It gives no evidence for a 3× gain from host launch changes.
+
+The attempt used 47.40 wall s, 54.65 CPU-s, 4.85 GiB peak RSS and 10.1 GiB peak process VRAM. It saw 23,284 MemoryHigh events and 1.3 s of memory-full pressure. Whole-lease gpulog busy was 8.8% over 50 sampled seconds versus 10.7% from the wrapper. CPU reader 25792 used 1.01 wall s, 1.04 CPU-s and .31 GiB peak RSS, with zero GPU, VRAM or MemoryHigh. [Profile log](../../.snap/logs/stage2-frozen-dispatch.log) · [Trace read](../../data/tmp/iso_kaggle_20261124/stage2-frozen-dispatch-read.json)
