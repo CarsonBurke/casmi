@@ -816,6 +816,24 @@ def test_stage3_warmstart_parity_invariances_and_loss():
         assert len(grads) > 0 and all(torch.isfinite(g).all() for g in grads)
 
 
+def test_stage3_audit_ev_channels_blocks_degenerate_lib():
+    """`audit_ev_channels` must disable channels with 0% positive coverage (e.g. self-excluded `lib_sim_max`)."""
+    import polars as pl
+    from casmi.isoformer.stage3_data import audit_ev_channels
+
+    df = pl.DataFrame({
+        "is_true": [True] * 10 + [False] * 100,
+        "ana_wmean": [0.4, 0.5] + [None] * 8 + [0.2] * 20 + [None] * 80,
+        "lib_sim_max": [None] * 10 + [0.9] * 5 + [None] * 95,
+        "writer_pmi": [None] * 110,
+    })
+    en = audit_ev_channels(df)
+    assert "ana_wmean" in en
+    assert "lib_sim_max" not in en
+    assert "writer_pmi" not in en
+
+
+
 
 
 
