@@ -10,8 +10,8 @@ normaliser z -> `_logits`. Backward: `_grad_rows` (per row the upstream gradient
 the item-share gradient g_p, and the row's partials of z, log pi, the floor, the detection scale and the
 transmissions) -> segment sum of z's partials per instance -> `_grad_terms` (per row through the normaliser and
 the soft cap into the logit's terms: the table row's alpha, kappa, E, eta, w and the acquisition terms' u1, u2, r,
-the spline knots and the precursor bin) -> segment sums into the table and the distinct spectra (with item prices, the capped logits' gradient summed
-over energies is theirs, per row). Every sum is a
+the spline knots and the precursor bin) -> segment sums into the table and the distinct spectra. The price gradient
+sums over energies for each item and also over items for a shared row price. Every sum is a
 `segment_sum` (sorted, deterministic, atomic-free) and every exp() is shifted by a maximum or by z; fp32 throughout,
 as the reference runs under any autocast.
 
@@ -68,14 +68,15 @@ def _logsigmoid(x):
 
 @triton.jit
 def _setup(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im,
-           HAS_PRICE: tl.constexpr, ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr, ITEMS: tl.constexpr,
+           PRICE_WIDTH: tl.constexpr, ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr,
+           ITEMS: tl.constexpr,
            INST_W: tl.constexpr, O_R: tl.constexpr, O_TAU: tl.constexpr, O_TAUS: tl.constexpr,
            O_PB: tl.constexpr, O_PBS: tl.constexpr, R_DIM: tl.constexpr, M_H: tl.constexpr,
            M_H2O: tl.constexpr, ELECTRON: tl.constexpr):
     """A row tile's (BR, BI) logit terms: base and slope per item, eta per row, validity, the precursor bin, the
     spline's knot and tent weights, the item columns, each row's instance, distinct spectrum offset, table row and
-    its shared terms' offset, and where `HAS_PRICE` the row's item prices (`PRICE`, (R, ITEMS): added to the
-    soft-capped logit at every energy; else 0.0)."""
+    its shared terms' offset, and the prices added to the soft-capped logits. `PRICE_WIDTH` is 0 without prices,
+    1 for a shared row price, or ITEMS for individual item prices."""
     s = tl.load(RS + r, mask=rm, other=0)
     ru = tl.load(INST + s, mask=rm, other=0).to(tl.int64)
     fidx = tl.load(FIDX + r, mask=rm, other=0).to(tl.int64)
@@ -121,9 +122,12 @@ def _setup(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ,
     s1 = tl.load(PER_U + pu[:, None] + O_TAUS + lo_i + 1, mask=m2, other=0.0)
     base = alpha + (t0 * w_lo + t1 * w_hi) + wr[:, None] + pb[:, None] * atp
     slope = kappa - barrier[:, None] + (s0 * w_lo + s1 * w_hi) + pbs[:, None] * atp
-    pr = 0.0
-    if HAS_PRICE:
+    if PRICE_WIDTH == 1:
+        pr = tl.load(PRICE + r, mask=rm, other=0.0)[:, None]
+    elif PRICE_WIDTH:
         pr = tl.load(PRICE + r[:, None] * ITEMS + i[None, :], mask=m2, other=0.0)
+    else:
+        pr = 0.0
     return s, pu, fidx, sh, base, slope, eta, valid, atp, lo_i, w_lo, w_hi, shift, loss, kk, pr
 
 
@@ -213,7 +217,8 @@ def _pick(k: tl.constexpr, a0, a1, a2, a3):
 
 @triton.jit
 def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, TOT, STATS, R,
-                   HAS_PRICE: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr, CAP: tl.constexpr, NEAR: tl.constexpr,
+                   PRICE_WIDTH: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr, CAP: tl.constexpr,
+                   NEAR: tl.constexpr,
                    ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr, ITEMS: tl.constexpr,
                    INST_W: tl.constexpr, O_R: tl.constexpr, O_TAU: tl.constexpr, O_TAUS: tl.constexpr,
                    O_PB: tl.constexpr, O_PBS: tl.constexpr, R_DIM: tl.constexpr, M_H: tl.constexpr,
@@ -224,7 +229,7 @@ def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
     i = tl.arange(0, BI)
     im = i < ITEMS
     s, pu, _, _, base, slope, eta, valid, _, _, _, _, _, _, _, pr = _setup(
-        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, HAS_PRICE,
+        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, PRICE_WIDTH,
         ROW_TERMS, CLASS_OUT,
         CLASSES, ITEMS, INST_W, O_R, O_TAU, O_TAUS, O_PB, O_PBS, R_DIM, M_H, M_H2O, ELECTRON)
     m2 = rm[:, None] & im[None, :]
@@ -255,7 +260,7 @@ def _totals_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
         hi = tl.maximum(hi, tl.max(tl.where(valid, raw, float("-inf")), 1))
         lo = tl.minimum(lo, tl.min(tl.where(valid, raw, float("inf")), 1))
         cap = CAP * libdevice.tanh(raw / CAP)
-        if HAS_PRICE:
+        if PRICE_WIDTH:
             cap += pr
         # The row's log-sum-exp over its valid items, max-shifted (a price is not bounded by the cap); -inf for none.
         x = tl.where(valid, cap, float("-inf"))
@@ -300,7 +305,8 @@ def _mixture_lse(PER_U, Z, pu, s, rm, th0, th1, th2, th3, K_E: tl.constexpr, CAP
 
 @triton.jit
 def _logits_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, Z, ISO, SFORM,
-                   SH, SO, INV, OUT, R, HAS_PRICE: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr, CAP: tl.constexpr,
+                   SH, SO, INV, OUT, R, PRICE_WIDTH: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr,
+                   CAP: tl.constexpr,
                    ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr, ITEMS: tl.constexpr,
                    INST_W: tl.constexpr, O_R: tl.constexpr, O_TAU: tl.constexpr, O_TAUS: tl.constexpr,
                    O_PB: tl.constexpr, O_PBS: tl.constexpr, O_LPI: tl.constexpr, O_LF: tl.constexpr,
@@ -312,7 +318,7 @@ def _logits_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
     i = tl.arange(0, BI)
     im = i < ITEMS
     s, pu, f, _, base, slope, eta, valid, _, _, _, _, shift, loss, kk, pr = _setup(
-        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, HAS_PRICE,
+        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, PRICE_WIDTH,
         ROW_TERMS, CLASS_OUT,
         CLASSES, ITEMS, INST_W, O_R, O_TAU, O_TAUS, O_PB, O_PBS, R_DIM, M_H, M_H2O, ELECTRON)
     th0, th1, th2, th3 = _caps(PER_U, pu, rm, base, slope, eta, K_E, CAP)
@@ -334,7 +340,8 @@ def _logits_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, C
 
 @triton.jit
 def _grad_rows_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, Z, ISO, SFORM,
-                      SH, SO, INV, DOUT, GP, P1, R, HAS_PRICE: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr,
+                      SH, SO, INV, DOUT, GP, P1, R, PRICE_WIDTH: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr,
+                      K_E: tl.constexpr,
                       CAP: tl.constexpr, ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr,
                       ITEMS: tl.constexpr, INST_W: tl.constexpr, O_R: tl.constexpr, O_TAU: tl.constexpr,
                       O_TAUS: tl.constexpr, O_PB: tl.constexpr, O_PBS: tl.constexpr, O_LPI: tl.constexpr,
@@ -350,7 +357,7 @@ def _grad_rows_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG
     im = i < ITEMS
     m2 = rm[:, None] & im[None, :]
     s, pu, f, _, base, slope, eta, valid, _, _, _, _, shift, loss, kk, pr = _setup(
-        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, HAS_PRICE,
+        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, PRICE_WIDTH,
         ROW_TERMS, CLASS_OUT,
         CLASSES, ITEMS, INST_W, O_R, O_TAU, O_TAUS, O_PB, O_PBS, R_DIM, M_H, M_H2O, ELECTRON)
     th0, th1, th2, th3 = _caps(PER_U, pu, rm, base, slope, eta, K_E, CAP)
@@ -410,7 +417,8 @@ def _grad_rows_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG
 
 @triton.jit
 def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, Z, ZG, GP,
-                       P1, POS, DCLS, DSH, DROW, DPRICE, R, HAS_PRICE: tl.constexpr, BR: tl.constexpr, BI: tl.constexpr, K_E: tl.constexpr,
+                       P1, POS, DCLS, DSH, DROW, DPRICE, R, PRICE_WIDTH: tl.constexpr, BR: tl.constexpr,
+                       BI: tl.constexpr, K_E: tl.constexpr,
                        CAP: tl.constexpr, ROW_TERMS: tl.constexpr, CLASS_OUT: tl.constexpr, CLASSES: tl.constexpr,
                        ITEMS: tl.constexpr, INST_W: tl.constexpr, O_R: tl.constexpr, O_TAU: tl.constexpr,
                        O_TAUS: tl.constexpr, O_PB: tl.constexpr, O_PBS: tl.constexpr, O_LPI: tl.constexpr,
@@ -419,8 +427,8 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
     """Per row through the normaliser (ZG: per instance and energy, z's gradient, 0 for an instance without valid
     items) and the soft cap into the logit's terms: the table row's by-class (alpha, kappa) and shared
     (eta, w) gradients, at the row's table-key position POS, its spectrum's acquisition terms' (`INST_LAYOUT`), at
-    the row, and where `HAS_PRICE` its item prices' (DPRICE, (R, ITEMS): the capped logits' gradient summed over the
-    energies), at the row."""
+    the row, and the prices' gradients (DPRICE). Sum the capped logits' gradients over the energies and also over
+    the items when they share a price."""
     pid = tl.program_id(0)
     r = pid.to(tl.int64) * BR + tl.arange(0, BR)
     rm = r < R
@@ -428,7 +436,7 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
     im = i < ITEMS
     m2 = rm[:, None] & im[None, :]
     s, pu, _, sh, base, slope, eta, valid, atp, lo, w_lo, w_hi, _, _, _, pr = _setup(
-        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, HAS_PRICE,
+        TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CHG, CAR, PMZ, PRICE, r, rm, i, im, PRICE_WIDTH,
         ROW_TERMS, CLASS_OUT,
         CLASSES, ITEMS, INST_W, O_R, O_TAU, O_TAUS, O_PB, O_PBS, R_DIM, M_H, M_H2O, ELECTRON)
     th0, th1, th2, th3 = _caps(PER_U, pu, rm, base, slope, eta, K_E, CAP)
@@ -446,12 +454,13 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
         zk = tl.load(Z + s * K_E + k, mask=rm, other=0.0)[:, None]
         x = CAP * th - zk + tl.load(PER_U + pu + O_LPI + k, mask=rm, other=0.0)[:, None]
         cap = CAP * th
-        if HAS_PRICE:
+        if PRICE_WIDTH:
             cap += pr
         d_cap = g_p * tl.exp(x - lse) + tl.exp(cap - zk) * tl.load(ZG + s * K_E + k, mask=rm, other=0.0)[:, None]
-        if HAS_PRICE:
-            d_price += tl.where(valid, d_cap, 0.0)
-        d_raw = tl.where(valid, d_cap, 0.0) * (1.0 - th * th)
+        d_cap = tl.where(valid, d_cap, 0.0)
+        if PRICE_WIDTH:
+            d_price += d_cap
+        d_raw = d_cap * (1.0 - th * th)
         d_base += d_raw
         d_slope += d_raw * u1
         tl.store(drow + k, tl.sum(d_raw * slope, 1), mask=rm)  # u1
@@ -462,7 +471,9 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
     pos = tl.load(POS + r, mask=rm, other=0)
     tl.store(DCLS + pos[:, None] * CLASS_GRAD + i[None, :], d_base, mask=m2)
     tl.store(DCLS + pos[:, None] * CLASS_GRAD + ITEMS + i[None, :], d_slope, mask=m2)
-    if HAS_PRICE:
+    if PRICE_WIDTH == 1:
+        tl.store(DPRICE + r, tl.sum(d_price, 1), mask=rm)
+    elif PRICE_WIDTH:
         tl.store(DPRICE + r[:, None] * ITEMS + i[None, :], d_price, mask=m2)
     sb = tl.sum(d_base, 1)
     dsh = DSH + pos * (1 + R_DIM)
@@ -484,8 +495,14 @@ def _grad_terms_kernel(TERMS, PER_U, RS, INST, FIDX, CLS, VBITS, PBITS, MASS, CH
 
 
 def _ptr(t: torch.Tensor | None, dummy: torch.Tensor) -> torch.Tensor:
-    """A kernel's optional input: the tensor, else any tensor as the pointer its `HAS_PRICE`-False branch never reads."""
+    """Use a dummy pointer when the kernel is compiled without prices."""
     return dummy if t is None else t
+
+
+def check_price_shape(price: torch.Tensor, rows: int) -> None:
+    """Validate the row count and whether a price is shared per row or specific to each item."""
+    if price.ndim != 2 or price.shape[0] != rows or price.shape[1] not in (1, ITEMS):
+        raise ValueError(f"row prices must have shape ({rows}, 1) or ({rows}, {ITEMS}), got {tuple(price.shape)}")
 
 
 def _consts() -> dict:
@@ -507,7 +524,9 @@ def row_totals(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tensor, inst:
     stats = torch.empty(grid[0], STATS_W, device=terms.device, dtype=torch.float32)
     if R:
         wrap_triton(_totals_kernel)[grid](terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz,
-                                          _ptr(price, terms), tot, stats, R, HAS_PRICE=price is not None, BR=br, BI=BI, K_E=K_E, CAP=CAP, NEAR=NEAR, STATS_W=STATS_W,
+                                          _ptr(price, terms), tot, stats, R,
+                                          PRICE_WIDTH=price.shape[1] if price is not None else 0,
+                                          BR=br, BI=BI, K_E=K_E, CAP=CAP, NEAR=NEAR, STATS_W=STATS_W,
                                           num_warps=warps, **_consts())
     return tot, stats
 
@@ -524,7 +543,8 @@ def row_logits(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tensor, inst:
         br, warps = TILES["logits"]
         wrap_triton(_logits_kernel)[(triton.cdiv(R, br),)](
             terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, _ptr(price, terms), z, iso, sform,
-            s_h, s_o, inv, out, R, HAS_PRICE=price is not None, BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI,
+            s_h, s_o, inv, out, R, PRICE_WIDTH=price.shape[1] if price is not None else 0,
+            BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI,
             O_LF=O_LF, O_LD=O_LD, O_LT1=O_LT1, ISO_W=ISO_W, INVALID=INVALID, num_warps=warps, **_consts())
     return out
 
@@ -543,7 +563,8 @@ def row_grads(dout: torch.Tensor, terms: torch.Tensor, per_u: torch.Tensor, rs: 
         br, warps = TILES["grad_rows"]
         wrap_triton(_grad_rows_kernel)[(triton.cdiv(R, br),)](
             terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, _ptr(price, terms), z, iso, sform,
-            s_h, s_o, inv, dout.contiguous(), gp, p1, R, HAS_PRICE=price is not None, BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI, O_LF=O_LF, O_LD=O_LD,
+            s_h, s_o, inv, dout.contiguous(), gp, p1, R, PRICE_WIDTH=price.shape[1] if price is not None else 0,
+            BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI, O_LF=O_LF, O_LD=O_LD,
             O_LT1=O_LT1, ISO_W=ISO_W, P1_W=P1_W, INVALID=INVALID, FLOOR=FLOOR, num_warps=warps, **_consts())
     return gp, p1
 
@@ -555,19 +576,20 @@ def term_grads(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tensor, inst:
                p1: torch.Tensor, pos: torch.Tensor, price: torch.Tensor | None
                ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """`_grad_terms`: per row the by-class (R, CLASS_GRAD) and shared (R, 1 + R_DIM) gradients in table-key order
-    (row r at `pos[r]`), the acquisition terms' (R, INST_W) in row order, and the item prices' (R, ITEMS; (0, ITEMS)
-    without prices) in row order."""
+    (row r at `pos[r]`), the acquisition terms' (R, INST_W) in row order, and the price gradients in the input price
+    shape or (0, ITEMS) without prices."""
     R = rs.shape[0]
     dev = terms.device
     dcls = torch.empty(R, CLASS_GRAD, device=dev, dtype=torch.float32)
     dsh = torch.empty(R, 1 + R_DIM, device=dev, dtype=torch.float32)
     drow = torch.empty(R, INST_W, device=dev, dtype=torch.float32)
-    dprice = torch.empty(R if price is not None else 0, ITEMS, device=dev, dtype=torch.float32)
+    dprice = torch.empty(price.shape if price is not None else (0, ITEMS), device=dev, dtype=torch.float32)
     if R:
         br, warps = TILES["grad_terms"]
         wrap_triton(_grad_terms_kernel)[(triton.cdiv(R, br),)](
             terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, _ptr(price, terms), z, zg, gp, p1, pos,
-            dcls, dsh, drow, dprice, R, HAS_PRICE=price is not None, BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI,
+            dcls, dsh, drow, dprice, R, PRICE_WIDTH=price.shape[1] if price is not None else 0,
+            BR=br, BI=BI, K_E=K_E, CAP=CAP, O_LPI=O_LPI,
             O_LF=O_LF, KNOTS=KNOTS, P1_W=P1_W, CLASS_GRAD=CLASS_GRAD,
             num_warps=warps, **_consts())
     return dcls, dsh, drow, dprice
@@ -640,10 +662,12 @@ def kinetic_row_logits(terms: torch.Tensor, per_u: torch.Tensor, rs: torch.Tenso
     clamped at 1 `pmz`, and `iso` (S, ISO_W) its isotope constants; per table row `sform` (U, 3) its composition's
     isotope sums (`WEIGHT_SUMS`); `s_h`, `s_o` (3,) an H's and an O's; `inv` (3R,) each (order x R + row)'s sorted
     sub-row position; `key` (R,) the rows' table keys (table row x CLASSES + class) sorted, and `pos` (R,) each row's
-    position among them (the backward's table sums then read contiguous rows). `price` (R, ITEMS) float32, optional
-    and differentiable: per row a term added to every item's soft-capped logit at every energy, before the validity
-    mask and every normaliser (`Emission._kinetics`' `row_price`); None compiles the kernels without it."""
+    position among them (the backward's table sums then read contiguous rows). `price` (R, ITEMS) or (R, 1)
+    adds a term to each item's soft-capped logit at every energy and before the validity mask and normalisers
+    (`Emission._kinetics`' `row_price`). It is differentiable and the single column shares a price across all items.
+    None compiles the kernels without it."""
     if price is not None:
+        check_price_shape(price, rs.shape[0])
         price = price.float().contiguous()
     return _KineticRows.apply(terms, per_u, rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz, iso, sform, s_h,
                               s_o, inv, key, pos, price)

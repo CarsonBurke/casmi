@@ -8,6 +8,7 @@ from typing import NamedTuple
 import torch
 
 from casmi.kernels.gather import gather, segment_pool
+from casmi.kernels.item_presence import item_presence
 
 
 class PeakMass(NamedTuple):
@@ -70,3 +71,28 @@ def retained_peak_mass(item: torch.Tensor, peak: torch.Tensor, log_share: torch.
     divergence = (totals[:, 1] + .5 * math.log(2) * missing).clamp(0.0, math.log(2))
     valid = spec_valid & (observed_total > 0)
     return PeakMass(observed, by_peak, torch.where(spec_valid, missing, 0.0), torch.where(valid, divergence, 0.0))
+
+
+def bright_absence(logits: torch.Tensor, valid: torch.Tensor, row_spec: torch.Tensor, log_z: torch.Tensor,
+                   edge_item: torch.Tensor, n: torch.Tensor, peaks: PeakMass, peak_spec: torch.Tensor,
+                   spec_valid: torch.Tensor, cut: torch.Tensor) -> torch.Tensor:
+    """Penalty for the strongest detected ion lacking a retained mass-window match.
+
+    The soft threshold is a fixed fraction of the observed retained base peak in the same normalized intensity
+    units, raised to the faintest retained peak if a raw spectrum was truncated. The brightest unmatched ion
+    is a lower bound on the concentration of missing mass: separate ions below the threshold
+    may form one unresolved peak. No ion predicted solely by the conditioned noise peak can trigger the veto.
+    """
+    rows, items = logits.shape
+    present = item_presence(edge_item, n, rows, items)
+    unseen = (valid & ~present)[:, None].bitwise_and(
+        1 << torch.arange(items, device=logits.device)[None, :]).ne(0)
+    row_max = logits.masked_fill(~unseen, -torch.inf).amax(1)
+    highest = torch.full_like(log_z, -torch.inf).scatter_reduce(0, row_spec, row_max, "amax")
+    peak_spec = peak_spec.long()
+    observed = torch.zeros_like(log_z).scatter_reduce(0, peak_spec, peaks.observed, "amax")
+    positive = torch.where(peaks.observed > 0, peaks.observed, torch.inf)
+    faintest = torch.full_like(log_z, torch.inf).scatter_reduce(0, peak_spec, positive, "amin")
+    threshold = torch.maximum(.12 * observed, torch.where(cut, faintest, 0.))
+    excess = ((highest - log_z).exp() - threshold).clamp(0., 1. - 1e-6)
+    return torch.where(spec_valid & (observed > 0), -torch.log1p(-excess), 0.)
