@@ -3,7 +3,7 @@ date: 2026-11-24
 line: iso-unfreeze
 arm: matched-bf16-profile
 status: running
-result: "Strict fit/development rosters and CPU gradients verified. The original profiles stopped before admission during the RowContext padding correction. Corrected matched CUDA replay pending."
+result: "Corrected frozen profile finished 50 updates with finite gradients, 298.8 ms/update and 4.10 GiB device peak. Checkpointed top-GNN profile queued. Native padded-row molecule swap passed."
 topics: architecture, omni, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/train.py
 ---
@@ -114,3 +114,15 @@ The native permutation fixture passed in 5.15 seconds. Reversing the collator's 
 changed the physical molecule at slot zero. At least 64 invalid formula rows still mapped to zero.
 Live scores, `r_iso`, and finite nonzero gradients through the graph, cleavage, row and emission
 parameters agreed at `rtol=2e-5`, `atol=2e-6` after alignment. There was no edge overflow.
+
+Frozen job 25317 completed 50 updates at 298.8 ms/update over its 45-update timed window.
+Median device window was 288.4 ms. The 62-second lease peaked at 4.10 GiB device and 3.84 GiB
+anonymous host memory, with zero nonfinite gradient values. Whole-lease attributed GPU busy
+was 7%, with startup and compilation included.
+
+Reprice the queued treatment before admission from the measured 4.10 GiB common footprint.
+The treatment adds 2,056,158 trainable backbone parameters. Checkpointed structure and emission
+recompute their working arrays for one microbatch at a time with the same fitted caps. Allow
+up to 6 GiB of incremental activation/replay storage plus the common footprint and allocator
+margin. Keep 6 GiB host and declare a conservative 12 GiB device for the first treatment profile.
+The compute, sealed snapshot and 50-update recipe stay the same.
