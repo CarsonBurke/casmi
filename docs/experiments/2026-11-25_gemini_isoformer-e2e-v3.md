@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v3
-status: planned
-result: "unknown"
+status: running
+result: "queued (snap cef57762685d, HEAD 9868b1a1: fit 26417, w1 26418, transfer 26419, perm 26420, read+fusion 26422)"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/fp_sidecar.py, src/casmi/isoformer/contrastive.py, src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/stage3_data.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, src/casmi/e2s/kpack.py, src/casmi/omni/data.py, tests/test_isoformer_e2e.py
 runs: runs/isoformer/e2e-v3-omni-v4-fast1e
