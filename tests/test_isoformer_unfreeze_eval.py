@@ -142,3 +142,28 @@ def test_joint_checkpoint_rejects_invalid_overlay(tmp_path, weights, defect):
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match=message):
         load_scoring_models(checkpoint, CPU)
+
+
+def test_native_physics_overlay_restores_the_added_head_from_exact_v4(tmp_path, weights):
+    from casmi.isoformer.backbone import attach_energy_pathways
+
+    omni, base, payload = weights
+    original = {name: p.detach().clone() for name, p in omni.named_parameters()}
+    attach_energy_pathways(omni)
+    for name, p in omni.named_parameters():
+        if name in original:
+            torch.testing.assert_close(p, original[name], rtol=0, atol=0)
+    payload["backbone_state"] = {
+        name: param.detach().clone() + .25 for name, param in backbone_trainable_parameters(omni, "full")
+    }
+    payload["train_config"] = {"unfreeze_backbone_mode": "full", "native_gen_physics": True,
+                               "fragment_energy_pathways": True}
+    checkpoint = tmp_path / "e2e.pt"
+    torch.save(payload, checkpoint)
+    _, _, restored = load_scoring_models(checkpoint, CPU, backbone_ckpt=base)
+    assert restored.cfg.fragment_pathways == "energy"
+    names = {name for name, _ in restored.named_parameters() if "energy_pathways" in name}
+    assert names and names <= payload["backbone_state"].keys()
+    for name, p in restored.named_parameters():
+        target = payload["backbone_state"][name] if name in payload["backbone_state"] else original[name]
+        torch.testing.assert_close(p, target, rtol=0, atol=0)

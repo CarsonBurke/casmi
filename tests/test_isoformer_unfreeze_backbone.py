@@ -147,3 +147,45 @@ def test_checkpointed_row_context_is_equivariant_when_batch_molecule_zero_change
     torch.testing.assert_close(residual[live], swap_residual.flip(-1)[live], rtol=2e-5, atol=2e-6)
     for want, got in zip(gradients, swap_gradients, strict=True):
         torch.testing.assert_close(want, got, rtol=2e-5, atol=2e-6)
+
+
+def test_native_physics_uses_one_live_emission_on_the_signed_truths(units_case):  # noqa: F811
+    from casmi.isoformer.backbone import attach_energy_pathways
+    from casmi.isoformer.train_s3 import _native_truth_instances
+
+    names, shape, views = units_case
+    model = omni(names).eval()
+    perturb(model)
+    initial = extract_backbone(model, views, shape, 16)
+    truth = _native_truth_instances(views, shape, None)
+    assert truth.any() and not truth[(views["i_cell"] >= shape.cells)].any()
+    attach_energy_pathways(model)
+    configure_unfreeze(model, "full", checkpoint=True)
+    with_head = extract_backbone(model, views, shape, 16, physics_mask=truth)
+    torch.testing.assert_close(with_head.spec_ll, initial.spec_ll, rtol=5e-7, atol=1e-6)
+    torch.testing.assert_close(with_head.table.log_share, initial.table.log_share, rtol=5e-7, atol=1e-6)
+    assert with_head.native_gen_loss is not None and with_head.native_gen_loss.isfinite()
+    gnn = model.structure.encoder.mol.ln.weight
+    energy = model.emission.energy_pathways.value
+    for grad in torch.autograd.grad(with_head.native_gen_loss, (gnn, energy)):
+        assert grad.isfinite().all() and grad.count_nonzero()
+
+
+def test_native_truth_mask_respects_owner_active_roles_and_padding():
+    from types import SimpleNamespace
+
+    from casmi.isoformer.train_s3 import _native_truth_instances
+
+    shape = SimpleNamespace(cells=6, cands=2, spectra=9, uspectra=4)
+    v = {
+        "i_cell": torch.tensor([0, 1, 0, 2, 3, 4, 5, 6, 0]),
+        "i_spec": torch.tensor([0, 0, 1, 1, 1, 2, 2, 0, 0]),
+        "s_query": torch.tensor([8, 3, 5, 0]),
+        "n": torch.tensor([3, 8]),
+        "q_query": torch.tensor([8, 3, 5]),
+    }
+    meta = SimpleNamespace(truth_idx=torch.tensor([0, 1, 0]),
+                           bag_has_truth=torch.tensor([True, True, False]),
+                           active=torch.tensor([True, False, True]))
+    truth = _native_truth_instances(v, shape, meta)
+    assert truth.tolist() == [True, False, False, False, False, False, False, False, False]

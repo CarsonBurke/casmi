@@ -87,6 +87,7 @@ from casmi.isoformer.train import (
     evaluate_val,
 )
 from casmi.omni.contracts import OmniShape
+from casmi.omni.contracts import units as native_units
 from casmi.training import EMA, device_lrs, ema_decay, lr_at, require_saved_order
 
 
@@ -191,6 +192,8 @@ class Stage3TrainConfig:
     conserved_peak_mass: bool = False
     int_aux_weight: float = 0.0
     gen_loss_weight: float = 0.0
+    native_gen_physics: bool = False
+    fragment_energy_pathways: bool = False
     gen_lin_weight: float = 0.5
     gen_miss_weight: float = 0.5
     strict_split: bool = False
@@ -297,7 +300,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
                 bb_path = cand_rel
         if not bb_path.is_absolute():
             bb_path = ROOT / bb_path
-        backbone = load_frozen_omni(bb_path, device)
+        backbone = load_frozen_omni(bb_path, device, fragment_energy_pathways=cfg.fragment_energy_pathways)
         model = IsoFormer(mcfg).to(device)
         model.load_stage2_weights(ck["model"], anchor_trunk=True)
         return model, mcfg, bb_path, backbone
@@ -306,7 +309,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
     bb_path = Path(cfg.backbone_ckpt)
     if not bb_path.is_absolute():
         bb_path = ROOT / bb_path
-    backbone = load_frozen_omni(bb_path, device)
+    backbone = load_frozen_omni(bb_path, device, fragment_energy_pathways=cfg.fragment_energy_pathways)
     mcfg = IsoFormerConfig(
         d_model=cfg.d_model,
         n_heads=cfg.n_heads,
@@ -570,6 +573,10 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("fp_sidecar", None)
     if cfg.con_aux_weight == 0.0:
         optimizer_config.pop("con_aux_weight", None)
+    if not cfg.native_gen_physics:
+        optimizer_config.pop("native_gen_physics", None)
+    if not cfg.fragment_energy_pathways:
+        optimizer_config.pop("fragment_energy_pathways", None)
     if cfg.gen_loss_weight == 0.0:
         optimizer_config.pop("gen_loss_weight", None)
         optimizer_config.pop("gen_lin_weight", None)
@@ -644,10 +651,32 @@ def _fixed_result(run_dir: Path, step: int) -> None:
     receipt.write(run_dir / "result.json", {"step": step, "selection": "fixed_steps", "checkpoint": "ema_fixed.pt"})
 
 
+def _native_truth_instances(v, shape, meta):
+    """Use native cell IDs to select all measured candidate–scan rows of signed truths."""
+    if meta is None:
+        packed = native_units(v, shape)
+        truth, active = packed.truth.reshape(-1), packed.member.reshape(-1)
+    else:
+        truth, active = meta.truth_idx, meta.bag_has_truth & meta.active
+    cell = v["i_cell"].long()
+    bag = cell.clamp(0, shape.cells - 1) // shape.cands
+    live = torch.arange(shape.spectra, device=cell.device) < v["n"][1]
+    scan = v["i_spec"].long().clamp(0, shape.uspectra - 1)
+    query = v["q_query"].reshape(-1)[bag]
+    owned = (query >= 0) & (v["s_query"][scan] == query)
+    return live & owned & (cell >= 0) & (cell < shape.cells) & active[bag] & (cell % shape.cands == truth[bag])
+
+
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False):
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-        bb_kw = {"intensity_physics": True} if (mcfg.intensity_physics or cfg.gen_loss_weight > 0.0) else {}
+        legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
+        bb_kw = {}
+        if mcfg.intensity_physics or legacy_gen:
+            bb_kw["intensity_physics"] = True
+        if cfg.native_gen_physics:
+            bb_kw.update(physics_mask=_native_truth_instances(v, shape, meta),
+                         gen_lin_weight=cfg.gen_lin_weight, gen_veto_weight=cfg.gen_miss_weight)
         unfrozen = getattr(backbone, "_iso_unfrozen", False)
         bb = extract_backbone(backbone, v, shape, cfg.hits, read=(meta is not None and not unfrozen),
                               carrier_product=mcfg.use_carrier_product, **bb_kw)
@@ -659,7 +688,7 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
             peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre, **hard,
         )
         t_mask = None
-        if cfg.gen_loss_weight > 0.0 and bag.inst_for_all is not None:
+        if legacy_gen and bag.inst_for_all is not None:
             if meta is None and units is not None:
                 t_mask = truth_instance_mask(
                     bag.inst_for_all, bag.all_scan_valid,
@@ -681,6 +710,8 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
             bag = bag._replace(cand_formula_id=meta.cand_formula_id, cand_ev=meta.cand_ev,
                                cand_ev_valid=meta.cand_ev_valid)
             out = model(bb, bag, library_features=meta.library_features, **gen_kw)
+    if cfg.native_gen_physics:
+        out = out._replace(gen_loss=bb.native_gen_loss)
     return out, bag, units
 
 
@@ -714,6 +745,10 @@ def _compare_initial_scores(reference, actual, bag) -> dict:
 
 
 def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initial: bool = False) -> None:
+    if cfg.native_gen_physics and (cfg.unfreeze_backbone_mode != "full" or cfg.gen_loss_weight <= 0.):
+        raise ValueError("--native-gen-physics needs full unfreezing and a positive generative loss weight")
+    if cfg.fragment_energy_pathways and not cfg.native_gen_physics:
+        raise ValueError("--fragment-energy-pathways requires native generative supervision")
     if cfg.fixed_steps < 0:
         raise ValueError("the fixed update count must be nonnegative")
     if cfg.fixed_steps and profile_steps and (not cfg.backbone_sha256 or profile_steps > cfg.fixed_steps):
@@ -1186,6 +1221,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                         json.dumps({
                             "steps_per_epoch": steps_per_epoch,
                             "median_step_ms": round(med, 2),
+                            "mean_step_ms": round(float(np.mean(step_times)) if step_times else dt_ms, 2),
                             "est_epoch_min": round(med * steps_per_epoch / 60000.0, 2),
                             "peak_vram_gib": round(vram, 3),
                             "initial_score_sha256": init_scores,
@@ -1353,8 +1389,12 @@ def main(argv: list[str] | None = None) -> None:
                         help="auxiliary pure-spectral CE (+ S2 donor-centred gauge) on s_int (requires --intensity-physics)")
         sp.add_argument("--gen-loss-weight", type=float, default=0.0,
                         help="generative bilateral MS2 peak-intensity anchor L_gen on truth instances (anchors E2E unfreezing)")
+        sp.add_argument("--native-gen-physics", action="store_true",
+                        help="train with native conserved linear intensity and censored bright-peak absence")
+        sp.add_argument("--fragment-energy-pathways", action="store_true",
+                        help="condition cleavage fragments at each native energy node before formula pooling")
         sp.add_argument("--gen-lin-weight", type=float, default=0.5,
-                        help="linear I^1.0 base-peak cross-entropy weight inside L_gen")
+                        help="linear-intensity JSD or legacy intensity term weight inside L_gen")
         sp.add_argument("--gen-miss-weight", type=float, default=0.5,
                         help="missing-mass false-positive veto weight inside L_gen")
         sp.add_argument("--strict-split", action="store_true")
@@ -1429,6 +1469,8 @@ def main(argv: list[str] | None = None) -> None:
         conserved_peak_mass=args.conserved_peak_mass,
         int_aux_weight=args.int_aux_weight,
         gen_loss_weight=args.gen_loss_weight,
+        native_gen_physics=args.native_gen_physics,
+        fragment_energy_pathways=args.fragment_energy_pathways,
         gen_lin_weight=args.gen_lin_weight,
         gen_miss_weight=args.gen_miss_weight,
         strict_split=args.strict_split,

@@ -91,7 +91,11 @@ def load_scoring_models(
 
 
 def _load_scoring_backbone(ck: Mapping, ckpt_path: Path, base_path: Path, device: torch.device) -> OmniModel:
-    mode = ck.get("train_config", {}).get("unfreeze_backbone_mode", "none")
+    train = ck.get("train_config", {})
+    mode = train.get("unfreeze_backbone_mode", "none")
+    energy_pathways = train.get("fragment_energy_pathways", False)
+    if energy_pathways and (mode != "full" or not train.get("native_gen_physics", False)):
+        raise ValueError(f"{ckpt_path}: native physics export requires a complete learned backbone overlay")
     overlay = ck.get("backbone_state")
     digest = ck.get("backbone_sha256")
     if mode != "none" and (not isinstance(overlay, Mapping) or not overlay or digest is None):
@@ -104,7 +108,8 @@ def _load_scoring_backbone(ck: Mapping, ckpt_path: Path, base_path: Path, device
     if overlay is None:
         backbone = load_frozen_omni(base_path, device)
     else:
-        backbone = load_frozen_omni(base_path, torch.device("cpu"))
+        kws = {"fragment_energy_pathways": True} if energy_pathways else {}
+        backbone = load_frozen_omni(base_path, torch.device("cpu"), **kws)
         params = dict(backbone_trainable_parameters(backbone, mode))
         if params.keys() != overlay.keys():
             raise ValueError(f"{ckpt_path}: backbone overlay has different parameter names from mode {mode}")

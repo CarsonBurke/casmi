@@ -8,6 +8,7 @@ duplicate Graphormer compute and bit-exact parity with `omni`.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,6 +20,7 @@ from casmi.chem import ELEMENT_MASSES
 from casmi.e2s.gpumatch import expand
 from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import INDEX_FIELDS
+from casmi.forward.peak_mass import truth_peak_mass_loss
 from casmi.molstore import MAX_K
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import (
@@ -30,6 +32,7 @@ from casmi.omni.contracts import (
     structure_index,
 )
 from casmi.omni.model import OmniModel
+from casmi.omni.pathways import FragmentEnergyPathways
 
 # The extractor supplies explicit formula validity, including molecule zero's
 # real rows. Keep this checkpoint contract tied to the padding-safe path.
@@ -84,16 +87,30 @@ class BackboneOut(NamedTuple):
     peak_evidence_offset: torch.Tensor | None = None  # (Pu,) float32; native signal versus uniform noise offset
     peak_mz: torch.Tensor | None = None  # (P_inst,) float64; exact batch["peak_mz"] (zeroed on padding peaks)
     spec_valid: torch.Tensor | None = None  # (S,) bool; exact batch["spec_valid"] (False on padding instances)
+    native_gen_loss: torch.Tensor | None = None  # () averaged exact truth-only native physics loss
 
 
-def load_frozen_omni(ckpt: Path, device: torch.device) -> OmniModel:
-    """Load an omni EMA checkpoint frozen in eval mode (no gradients)."""
+def load_frozen_omni(ckpt: Path, device: torch.device, *, fragment_energy_pathways: bool = False) -> OmniModel:
+    """Load the signed Omni initializer with optional zero-origin energy pathways."""
     _, net, _ = oeval.network(ckpt, None)
+    if fragment_energy_pathways:
+        attach_energy_pathways(net)
     net.to(device)
     net.eval()
     for p in net.parameters():
         p.requires_grad_(False)
     return net
+
+
+def attach_energy_pathways(net: OmniModel) -> None:
+    """Add only the new stem, preserving the signed V4 base weights and random stream."""
+    if net.cfg.fragment_pathways or net.cfg.bilateral_scale or net.cfg.missing_peak_scale:
+        raise ValueError("native E2E physics requires an original Omni initializer")
+    cfg = replace(net.cfg, fragment_pathways="energy")
+    with torch.random.fork_rng(devices=[]):
+        pathways = FragmentEnergyPathways(cfg.model.d_model, cfg.adducts)
+    net.emission.energy_pathways = pathways
+    net.cfg = cfg
 
 
 def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, nn.Parameter]]:
@@ -144,12 +161,16 @@ def extract_backbone(
     read: bool = False,
     carrier_product: bool = False,
     intensity_physics: bool = False,
+    physics_mask: torch.Tensor | None = None,
+    gen_lin_weight: float = .5,
+    gen_veto_weight: float = .5,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
         return _extract_backbone(
-            net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics
+            net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics,
+            physics_mask, gen_lin_weight, gen_veto_weight
         )
 
 
@@ -230,7 +251,9 @@ def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dic
 
 
 def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int, read: bool,
-                      recompute: bool, carrier_product: bool, intensity_physics: bool = False) -> BackboneOut:
+                      recompute: bool, carrier_product: bool, intensity_physics: bool = False,
+                     physics_mask: torch.Tensor | None = None,
+                     gen_lin_weight: float = .5, gen_veto_weight: float = .5) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -245,10 +268,20 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         s, tok_h = _structure_with_atoms(net, batch, v, shape, s_index)
     q = net.query(v, shape, q_index)
     emission_args = (s, q, batch, v, shape, s_index, shape.edges, hits, None)
+    physics_kw = {} if physics_mask is None else {"physics_mask": physics_mask}
     if recompute:
-        e = rematerialize(net.emission, *emission_args, read=read, use_reentrant=False, preserve_rng_state=False)
+        e = rematerialize(net.emission, *emission_args, read=read, use_reentrant=False,
+                          preserve_rng_state=False, **physics_kw)
     else:
-        e = net.emission(*emission_args, read=read)
+        e = net.emission(*emission_args, read=read, **physics_kw)
+    native_gen_loss = None
+    if physics_mask is not None:
+        torch._assert_async((e.edge_overflow == 0) & (e.hit_overflow == 0), "native L_gen match overflow")
+        if e.bilateral is None or e.bright_absence is None:
+            raise RuntimeError("native L_gen requires the exact conserved emission outputs")
+        native_gen_loss = truth_peak_mass_loss(e.spec_ll, e.bilateral.divergence, e.bright_absence,
+                                               physics_mask & batch["spec_valid"],
+                                               linear_weight=gen_lin_weight, veto_weight=gen_veto_weight)
     if e.table is None or s.row_state is None:
         raise RuntimeError("Backbone omni model must have kinetics emission with edge table and row_state")
 
@@ -305,6 +338,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         edge_overflow=e.edge_overflow,
         adduct_carrier=carrier,
         formula_valid=fvalid,
+        native_gen_loss=native_gen_loss,
         **(
             (
                 carrier_product_metadata(net, v, batch, s_index, q.gate)
