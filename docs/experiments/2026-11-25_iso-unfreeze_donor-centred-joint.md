@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-unfreeze
 arm: donor-centred-joint
-status: running
-result: "All 2,049,606 donor pairs have exact packed geometry, zero copied-acquisition witnesses on the signed fit, and both matched 50-step CUDA profiles are queued."
+status: completed
+result: "Donor-centred top-GNN misses NP500 promotion at 3,423 paired updates: .59055→.56835 MRR@25 (Δ−.02220 [−.03837,−.00574]), wrong .11715, residual rho .214 and kinetic acquisition contrast Δ−.02862."
 topics: omni, architecture, training-recipe, shortcut-leakage, eval-protocol
 code: src/casmi/isoformer/train_s3.py
 ---
@@ -366,3 +366,62 @@ a relative throughput gain.
 Queued both frozen views (right 25883, perm 25884) and both treatment views
 (right 25885, perm 25886) at priority 2 on `0c098e5b6772` with the registered
 resources. Neither endpoint was selected using a held view.
+
+### Fixed-candidate held scoring
+
+The lead promoted the four paired passes to priority 3 for the pending
+decision. Each pass verified the same 43,359 physical rows with no missing
+scores, across 500 NP500 queries and 482 truths in the nominated slate.
+Both fits used QCE weight 1, gauge weight .03 and residual-only weight .5.
+The shared fit binding is identical after removing the four treatment
+settings.
+
+| Job | View | Lease-s | CPU-s | Peak device GiB | Peak anon GiB | Own GPU busy |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 25883 | Frozen, recorded | 77.6 | 86.5 | 10.35 | 2.77 | 46.5% |
+| 25884 | Frozen, permuted | 78.6 | 88.6 | 16.23 | 2.80 | 52.1% |
+| 25885 | Top-GNN, recorded | 70.8 | 80.3 | 10.76 | 2.83 | 51.3% |
+| 25886 | Top-GNN, permuted | 87.4 | 98.1 | 16.23 | 2.83 | 46.7% |
+
+The native read uses 1,107 single-unit batches per view. Its 46.5–52.1%
+own-GPU duty cycle falls short of the 75% target. Its valid physical
+scores are used for the accuracy decision. The resource table does not
+establish throughput with all competing work absent.
+
+### Decisive NP500 read
+
+The signed 500-query rank read finished in CPU job 25958. It used 10
+lease-s, .69 CPU-s on the rank calculation and .53 GiB peak anon.
+The expected reciprocal rank uses exact metric identities and expected
+ties, with 18 unsupported queries assigned zero in both arms. Reported
+intervals are paired 95% family bootstrap intervals.
+
+| Read | N | Frozen MRR@25 | Top-GNN MRR@25 | Paired change and 95% interval |
+| --- | ---: | ---: | ---: | ---: |
+| Recorded, combined | 500 | .59055 | .56835 | −.02220 [−.03837, −.00574] |
+| Near-isomers, Tanimoto ≥ .8 | 96 | .42810 | .40573 | −.02238 [−.05427, +.00791] |
+| ≥40 heavy atoms | 162 | .59437 | .59359 | −.00078 [−.02292, +.02250] |
+| Permuted, combined | 500 | .12013 | .11715 | −.00298 [−.01456, +.00865] |
+| Recorded, weighted kinetic | 500 | .54380 | .51979 | −.02401 [−.03909, −.00928] |
+| Permuted, weighted kinetic | 500 | .09600 | .10062 | +.00462 [−.00120, +.01079] |
+| Recorded minus permuted, weighted kinetic | 500 | .44779 | .41917 | −.02862 [−.04418, −.01268] |
+| Recorded, residual | 500 | .58257 | .56771 | −.01486 [−.03061, +.00210] |
+| Permuted, residual | 500 | .14503 | .14864 | +.00361 [−.01203, +.01861] |
+
+Across the 452 queries eligible for score correlation, median residual
+Spearman was .21193 frozen and .21416 top-GNN. Total-score Spearman was
+.03767 and .03445. The absolute residual correlation is lower than in
+the singleton study, with a different initializer, training population,
+loss and scorer. The matched read isolates only the specified top-GNN
+and kinetic-head intervention under this donor-centred recipe.
+
+**Decision.** All three promotion gates fail. The .02220 MRR loss and
+.02862 reduction in acquisition-specific weighted kinetic discrimination
+are supported by paired intervals. The wrong-spectrum .11715 and
+residual rho .214 exceed their .11 and .15 limits. Stop at the NP500
+gate. Secondary H1, W1 and conditional clean-z scoring remain outside
+this donor-centred result.
+
+Evidence is in `data/tmp/iso_unfreeze_donor_20261125/np500-scores/read.json`
+(SHA-256 `f0a830d93cfd9ac873ef0795763863c921f9fff4421a0e2ae506d1ed8315f375`)
+and its signed score receipts and per-query ranks in the same directory.
