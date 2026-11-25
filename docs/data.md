@@ -2619,3 +2619,32 @@ sidecars, fits the CPU controls and held calibration, and saves the
 three `*-read.json` receipts. Class flags are confined to the W1
 decision read. The `prep-*.json` files list the original inputs.
 [Guarded five-fold record](experiments/2026-11-24_setrank_guarded-fivefold.md)
+
+### Edit proposer supervision and zero-delta benchmark
+
+`data/cache/rdkit-*/edit_kekule_bond_order_v1/` is a CSR layer keyed
+by exact drawing. It stores neutral Kekulé bond-order rows in the
+shared drawn-graph bond order, with empty rows for unsupported
+neutral graphs. The atoms and adjacency endpoints remain in
+`casmi.structure.graph.graph_cache`. `scripts.editproposer.features`
+builds and consumes the layer. The first measured and held packs
+occupy about 256 KiB of cache.
+
+`data/tmp/edit_proposer_20261124/` holds the edit-proposer receipts.
+`source-pairs.parquet` lists 2,592 directed candidate pairs from the
+existing switch and matched-pair archives. `guard/` records the joint
+key and series exclusions and `copies/` records the independent
+processed-copy screen. They bind 1,344 eligible measured owners and
+10,093 fit scans. `witness-actions.*` binds the exact switch replay on
+61 held parent pairs. The witness and truth inputs are used by
+evaluation, and the blind pack uses signed query and parent tables.
+
+`train/` stores 1,209 exact labelled directed cases, packed inputs
+and the receipt (23 MiB). `held/` stores 3,031 same-formula z_np
+parent rows with complete legal action menus and acquisition controls
+(150 MiB). The respective builders are `scripts.editproposer.pack`
+and `scripts.editproposer.held`. The GPU trainer and evaluator
+read these packs. The prepared arrays reuse the shared peak and
+fragment kernels and retain query-conditioned features.
+[Supervision record](experiments/2026-11-24_edit-proposer_site-supervision.md) ·
+[Matched fit record](experiments/2026-11-24_edit-proposer_guarded-zero-delta.md)
