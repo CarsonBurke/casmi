@@ -2651,3 +2651,22 @@ sidecars, fits the CPU controls and held calibration, and saves the
 three `*-read.json` receipts. Class flags are confined to the W1
 decision read. The `prep-*.json` files list the original inputs.
 [Guarded five-fold record](experiments/2026-11-24_setrank_guarded-fivefold.md)
+
+### Formula-conditioned C3 search
+
+`data/tmp/c3_search_20261124/inputs/` binds the 738 clean-z and 500 np500 query bags. The composite key is
+`(panel, qid)`. Clean-z spectrum rows index the corpus store. The np500 rows index the frozen external np-series
+input store. `queries.parquet` contains acquisition rows and the observed formula. `truths.parquet` is the scored
+roster with one measured drawing and metric key per query, used only by the audit and readout.
+`guard_keys.parquet` and `guard_rows.npy` hold the keyed seed embargo and physical reference scan veto.
+The manifest and stage receipts bind the guard, tables, and spectra. `scripts/editsearch/c3_inputs.py` builds
+these inputs and the same-formula catalogue, lossless writer, and two analogue seed lanes. The panel and
+catalogue outputs are 3.0 MiB before analogue and writer slates. The seed tables preserve target/source formula
+and metric key, and analogues carry the winning spectrum row on each side.
+
+`scripts/editsearch/c3_audit.py` builds exact one- and two-edit witnesses. `scripts/editsearch/c3_beam.py` produces
+bounded per-round candidate tables and prewarms the shared inverse and forward graph caches. It writes aligned
+cache row IDs to individual round NPZ files. `scripts/editsearch/c3_score.py` and `c3_read.py` read the frozen
+round tables for target-formula scoring and metric-key issuance. The staged driver is
+`scripts/editsearch/c3_benchmark.sh`. The [registered search](experiments/2026-11-24_c3-search_switch-guided-beam.md)
+defines the scoring, resource and candidate caps.
