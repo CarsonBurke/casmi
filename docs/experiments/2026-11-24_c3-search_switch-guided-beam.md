@@ -334,3 +334,12 @@ The native OmniServer split-path profile reached 3.58 GiB VRAM on the H1 inputs.
 larger slate and can fit new count/read shapes, so allow 12 GiB and retain the 6 GiB host cap. Update the
 still-queued np500 job 25052. The useful GPU and minimum compute estimates remain unchanged.
 [Split-path scope log](../../data/tmp/hwopt_20261124/local-stage-leases/split/rss.jsonl).
+
+### Stream the Omni graph records
+
+Job 25052 found all 126,182 distinct np500 graphs in the shared molecule cache. The native reader then
+tried to copy them to a single in-memory window and hit its host cap before scoring. It ended at 5.9 GiB
+resident, 5.6 GiB anonymous, and 181,533 memory-high reclaim events. Switch to `OmniServer(table=False)`
+so its bounded native batches read from the existing memory map and read-ahead, preserving the same
+graphs, cases and model. Expect 3–4.5 GiB anonymous (floor 1.2) and the same 12 GiB VRAM declaration;
+retain the 6 GiB host cap and original useful GPU estimates. Precomputed fragment rows remain shared.
