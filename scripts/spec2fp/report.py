@@ -33,6 +33,14 @@ def base_rows(rows: pl.DataFrame) -> pl.DataFrame:
     ).sort(KEY)
 
 
+def model_arms(rows: pl.DataFrame) -> tuple[str, ...]:
+    return GENERIC + tuple(c for c in ("prior_standardized", "v1") if c in rows.columns)
+
+
+def model_pairs(rows: pl.DataFrame) -> tuple[tuple[str, str], ...]:
+    return (("spec2fp", "v1"),) if "v1" in rows.columns else ()
+
+
 def attach(rows: pl.DataFrame, scores: pl.DataFrame, keys: list[str] = KEY) -> pl.DataFrame:
     joined = rows.join(scores, on=keys, how="left", validate="1:1", maintain_order="left")
     for c in scores.columns:
@@ -61,11 +69,14 @@ def np500(data: Path, rows: pl.DataFrame) -> dict:
     nearest = (pl.read_parquet(incumbent / "nn.parquet").filter(pl.col("pool") == "db")
                .select("qid", "nn_tanimoto"))
     queries = queries.join(nearest, on="qid", validate="1:1", how="left")
-    arms = (*GENERIC, "spec2fp_perm", "spec2fp_shuffle", "contrast_perm", "contrast_shuffle",
+    arms = (*model_arms(rows), "spec2fp_perm", "spec2fp_shuffle", "contrast_perm", "contrast_shuffle",
             "kin2", "s1p_xe", "s1p_inv", "baseline", "fused")
     comparisons = (("fused", "baseline"), ("spec2fp", "s1p_inv"),
                    ("spec2fp", "spec2fp_perm"), ("spec2fp", "spec2fp_shuffle"),
-                   ("contrast", "contrast_shuffle"))
+                   ("contrast", "contrast_shuffle")) + model_pairs(rows)
+    if "spec2fp_mass_scramble" in rows.columns:
+        arms += ("spec2fp_mass_scramble", "contrast_mass_scramble")
+        comparisons += (("spec2fp", "spec2fp_mass_scramble"),)
     per = rr_table(queries, rows.sort(KEY), arms)
     subsets = {"all": per, "tan_ge_06": per.filter(pl.col("nn_tanimoto") >= .6),
                "tan_ge_08": per.filter(pl.col("nn_tanimoto") >= .8)}
@@ -90,7 +101,9 @@ def np500(data: Path, rows: pl.DataFrame) -> dict:
         "permutation_acquisition_compatible": int(sum(compatible)),
         "permutation_acquisition_compatible_rho": rho("spec2fp", "spec2fp_perm", compatible_rows),
         "same_formula_foreign_queries": same_formula_foreign,
-    }
+    } | ({"right_mass_scramble": rho("spec2fp", "spec2fp_mass_scramble"),
+          "contrast_right_mass_scramble": rho("contrast", "contrast_mass_scramble")}
+         if "spec2fp_mass_scramble" in rows.columns else {})
 
 
 def h1(data: Path, rows: pl.DataFrame) -> dict:
@@ -100,18 +113,26 @@ def h1(data: Path, rows: pl.DataFrame) -> dict:
     queries, _ = panel_inputs(data, "h1", {})
     queries = queries.select("qid", true_formula="formula")
     within = rows.join(queries.rename({"true_formula": "formula"}), on=["qid", "formula"], how="semi")
-    arms = (*GENERIC, "omni_total", "inv_mean", "anb_wmean", "fused")
-    pairs = (("spec2fp", "omni_total"), ("fused", "omni_total"), ("spec2fp", "inv_mean"))
-    return {"all": section(queries, rows, arms, pairs), "same_formula": section(queries, within, arms, pairs)}
+    arms = (*model_arms(rows), "omni_total", "inv_mean", "anb_wmean", "fused")
+    pairs = (("spec2fp", "omni_total"), ("fused", "omni_total"), ("spec2fp", "inv_mean")) + model_pairs(rows)
+    hypothesis = (rows.group_by("qid", "formula")
+                  .agg(offset=(pl.col("spec2fp") - pl.col("bit_projection")).first(),
+                       negative_mean=pl.col("null_offset").first()))
+    offset = hypothesis.select("offset", "negative_mean",
+                               expected_null=pl.col("offset") - pl.col("negative_mean")).to_numpy()
+    return {"all": section(queries, rows, arms, pairs), "same_formula": section(queries, within, arms, pairs),
+            "null_offsets": {"hypotheses": len(hypothesis), "quantiles_q25_median_q75": {
+                k: np.nanquantile(offset[:, i], [.25, .5, .75]).tolist() for i, k in enumerate(
+                    ("offset", "negative_mean", "expected_null"))}}}
 
 
 def clean_z(data: Path, rows: pl.DataFrame) -> dict:
     queries, _ = panel_inputs(data, "clean-z", {})
     queries = queries.select("qid", "pool").cast({"qid": pl.UInt32})
     rows = base_rows(rows).with_columns(tie=pl.lit(0.0))
-    arms = (*GENERIC, "tie")
+    arms = (*model_arms(rows), "tie")
     table = rr_table(queries, rows, arms)
-    return {label: read_summary(part, arms, (("spec2fp", "tie"),)) for label, part in {
+    return {label: read_summary(part, arms, (("spec2fp", "tie"),) + model_pairs(rows)) for label, part in {
         "all": table, "z_np": table.filter(pl.col("pool") == "z_np"),
         "z_other": table.filter(pl.col("pool") == "z_other"),
     }.items()}
@@ -151,12 +172,12 @@ def w1(data: Path, rows: pl.DataFrame) -> dict:
     rows = rows.join(anchor.rename({"is_true": "archived_true"}), on=KEY, validate="1:1", maintain_order="left")
     rows = rows.with_columns(is_true=pl.col("is_true") | pl.col("archived_true"))
     queries = read_queries(data / W1_BASE / "queries.parquet").select("qid", "pool", "member", "family")
-    arms = (*GENERIC, "baseline", "fused")
+    arms = (*model_arms(rows), "baseline", "fused")
     per = rr_table(queries, rows.sort(KEY), arms)
     groups = {"all": per}
     for pool in ("np", "pub"):
         groups[f"{pool}_non_member"] = per.filter((pl.col("pool") == pool) & ~pl.col("member"))
-    return {name: read_summary(part, arms, (("fused", "baseline"),)) for name, part in groups.items()} | {
+    return {name: read_summary(part, arms, (("fused", "baseline"),) + model_pairs(rows)) for name, part in groups.items()} | {
         "setrank": nomination(data, rows),
     }
 
@@ -166,6 +187,8 @@ def main() -> None:
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--scores", type=Path, required=True)
     p.add_argument("--eval", type=Path, required=True)
+    p.add_argument("--v1-small", type=Path)
+    p.add_argument("--v1-large", type=Path)
     p.add_argument("--panels", choices=("h1", "np500", "clean-z", "w1"), nargs="+", required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
@@ -181,6 +204,17 @@ def main() -> None:
                     or receipt.file_digest(args.eval / panel / "pack.json") != signed["pack"]):
                 raise ValueError(f"{panel} result does not match the signed scoring and roster receipts")
             rows = pl.read_parquet(file)
+            reference = args.v1_small if panel in ("h1", "np500") else args.v1_large
+            if reference is not None:
+                v1_report = json.loads((reference / "score.json").read_text())["panels"][panel]
+                v1_path = reference / f"{panel}.parquet"
+                if v1_report["pack"] != signed["pack"] or v1_report["output"] != receipt.file_digest(v1_path):
+                    raise ValueError(f"{panel} v1 reference addresses another frozen roster")
+                identities = (*KEY, "formula", "mkey", "is_true")
+                v1 = pl.read_parquet(v1_path, columns=[*identities, "spec2fp"])
+                if not rows.select(identities).equals(v1.select(identities)):
+                    raise ValueError(f"{panel} v1 reference physical rows differ")
+                rows = rows.with_columns(v1["spec2fp"].alias("v1"))
             results[panel] = funcs[panel](args.data, rows)
             binding[panel] = signed
     result = {"results": results, "binding": binding, "model": score_receipt["model"], "usage": scope.report(), "sources": receipt.source_digests()}

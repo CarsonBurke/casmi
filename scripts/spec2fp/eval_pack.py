@@ -245,7 +245,7 @@ def stored_peaks(rows: np.ndarray, sources: list[tuple[Path, pl.DataFrame]]) -> 
 
 
 def bags(store: SpectrumStore, model_adducts: list[str], groups: pl.DataFrame, out: Path, workers: int,
-         stored: list[tuple[Path, pl.DataFrame]] | None = None) -> dict:
+         stored: list[tuple[Path, pl.DataFrame]] | None = None, scramble_mass: bool = False) -> dict:
     group_formulas = formula_counts(groups["formula"].to_list())
     counts = groups["spectra"].list.len().to_numpy()
     rows = groups["spectra"].explode().drop_nulls().to_numpy().astype(np.int64)
@@ -263,6 +263,12 @@ def bags(store: SpectrumStore, model_adducts: list[str], groups: pl.DataFrame, o
         off = np.concatenate(([0], np.cumsum(np.diff(physical_off)[inverse])))
         mz, wt = np.zeros(off[-1]), np.zeros(off[-1], np.float32)
         gather_peaks(physical_off, raw_mz, raw_w, inverse, off, mz, wt)
+        if scramble_mass:
+            precursor = np.repeat(store.precursor_mz[rows], np.diff(off))
+            cell = np.floor(mz / 25) * 25
+            low = np.where(mz > precursor, np.maximum(cell, precursor), cell)
+            high = np.where(mz > precursor, cell + 25, np.minimum(cell + 25, precursor))
+            mz = low + np.random.default_rng(20261124).random(len(mz)) * (high - low)
         precursor_formulas = group_formulas.repeat(counts.astype(np.int64), axis=0)
         charge = store.adducts.charge[np.maximum(ads, 0)]
         allowed = known & (np.abs(charge) == 1) & (precursor_formulas.max(1) <= 255)
