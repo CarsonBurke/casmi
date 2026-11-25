@@ -3210,3 +3210,10 @@ mixed slot rows. The experiment's `replay.py` extracts the source and runs
 `casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
 shadow uses the same reader with the live incumbent and signed first-four donors.
 [Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
+
+`data/tmp/foundations_20261125/msg-structure-audit/` (80 KiB) contains 431
+blind z_np mass-window structure nominees, the late exact support join and
+3,454 per-query MSG release and train-fold exposure flags across W1,
+NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
+metadata-only MSG structure ledger and sealed production query masses.
+[Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
