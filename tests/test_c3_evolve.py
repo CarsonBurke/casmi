@@ -9,6 +9,7 @@ from scripts.editsearch.c3_evolve import (
     KEY,
     _diverse,
     _heads,
+    _pointwise_score,
     _sealed_directory,
     _shard_queries,
     build_slates,
@@ -99,3 +100,28 @@ def test_merge_round_checks_the_shared_binding_and_each_panel(tmp_path):
     write_part(parts[1], "clean_z")
     with pytest.raises(ValueError, match="violates its sealed panel"):
         merge_round(args)
+
+
+def test_pointwise_score_requires_the_prepared_rows_of_a_bound_round(tmp_path):
+    queries = tmp_path / "queries.parquet"
+    reference = tmp_path / "reference.json"
+    round_ = tmp_path / "round1.parquet"
+    ckpt = tmp_path / "weights.pt"
+    stage = tmp_path / "stage1"
+    (stage / "verifier").mkdir(parents=True)
+    candidates = stage / "new.parquet"
+    for path in (queries, reference, round_, ckpt, candidates):
+        path.write_text(path.name)
+    prep = stage / "verifier/prepare.json"
+    receipt.write(stage / "inputs.json", receipt.receipt({"round": round_, "reference": reference},
+                  {"outputs": {candidates.name: receipt.file_digest(candidates)}}))
+    receipt.write(prep, receipt.receipt({"rounds": [candidates]}, {}))
+    scores = stage / "writer.parquet"
+    receipt.write(scores.with_suffix(".json"), receipt.receipt(
+        {"queries": queries, "preparation": prep, "checkpoint": ckpt}, {}))
+    args = (scores, tmp_path, receipt.file_digest(ckpt)["sha256"], "writer_pmi", [receipt.file_digest(round_)],
+            receipt.file_digest(reference))
+    _pointwise_score(*args)
+    candidates.write_text("changed")
+    with pytest.raises(ValueError, match="sealed candidate stage"):
+        _pointwise_score(*args)

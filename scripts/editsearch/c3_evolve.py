@@ -44,10 +44,27 @@ def _terminal(rows: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
     return rows.join(target, on=QUERY, validate="m:1").filter(pl.col("formula") == pl.col("target")).drop("target")
 
 
-def _signed_score(path: Path, inputs: Path, sha: str) -> None:
+def _signed_score(path: Path, inputs: Path, sha: str) -> dict:
     manifest = json.loads(path.with_suffix(".json").read_text())["inputs"]
     if manifest["queries"] != receipt.file_digest(inputs / "queries.parquet") or manifest["checkpoint"]["sha256"] != sha:
         raise ValueError(f"score uses different queries or checkpoint: {path}")
+    return manifest
+
+
+def _pointwise_score(path: Path, inputs: Path, sha: str, head: str, rounds: list[dict], reference: dict) -> None:
+    stage = path.parent
+    signed = _signed_score(path, inputs, sha)
+    inverse = head == "joint_mean"
+    source = "clean_z.parquet" if inverse else "new.parquet"
+    prep = stage / ("inverse-pack" if inverse else "verifier") / "prepare.json"
+    preparation = json.loads(prep.read_text())["inputs"]
+    source_read = preparation["candidates"] if inverse else preparation["rounds"][0]
+    sealed = json.loads((stage / "inputs.json").read_text())
+    locked = sealed["config"]["outputs"][source]
+    if (signed["preparation"] != receipt.file_digest(prep) or source_read != locked
+            or receipt.file_digest(stage / source) != locked or sealed["inputs"]["round"] not in rounds
+            or sealed["inputs"]["reference"] != reference):
+        raise ValueError(f"pointwise score does not bind its sealed candidate stage: {path}")
 
 
 def _archive_scores(src: Path, inputs: Path) -> dict[str, pl.DataFrame]:
@@ -284,13 +301,23 @@ def _heads(table: pl.DataFrame, tables: list[pl.DataFrame]) -> pl.DataFrame:
 
 def _score_columns(a, table: pl.DataFrame) -> list[pl.DataFrame]:
     old = pl.read_parquet(a.reference / "old_scores.parquet")
+    reference = receipt.file_digest(a.reference / "reference.json")
+    rounds = []
+    for path in a.rounds:
+        digest = receipt.file_digest(path)
+        rounds.append(digest)
+        manifest = json.loads(path.with_suffix(".json").read_text())
+        if "parts" in manifest.get("inputs", {}):
+            if manifest["config"]["output"] != digest:
+                raise ValueError(f"candidate round changed after its panel shards were merged: {path}")
+            rounds.extend(manifest["inputs"]["parts"])
     values = []
     for name, paths, sha in (("joint_mean", a.inverse, SWITCH_SHA), ("writer_pmi", a.writer, WRITER_SHA),
                              ("fwd_ll", a.forward, CUT_SHA)):
         picked = old.select(*KEY, name)
         if paths:
             for path in paths:
-                _signed_score(path, a.inputs, sha)
+                _pointwise_score(path, a.inputs, sha, name, rounds, reference)
             additions = [pl.read_parquet(p, columns=[*KEY, name]) for p in paths]
             picked = pl.concat([picked, *additions], how="vertical_relaxed").unique(KEY, maintain_order=True)
         values.append(picked)
@@ -342,6 +369,7 @@ def scoring_inputs(a) -> None:
         saved = json.loads((a.out / "inputs.json").read_text())
         if (saved["inputs"] != {name: receipt.file_digest(path) for name, path in sources.items()}
                 or saved["config"].get("incumbent", a.incumbent) != a.incumbent
+                or saved["config"].get("pointwise_panel") != a.pointwise_panel
                 or saved["config"].get("shards", a.shards) != a.shards):
             raise ValueError("scoring stage binds different inputs or sharding")
         for name, digest in saved["config"]["outputs"].items():
@@ -351,11 +379,15 @@ def scoring_inputs(a) -> None:
     queries = pl.read_parquet(query_path)
     generated = _terminal(pl.read_parquet(a.round).select(PHYSICAL), queries)
     new = generated.join(ref.select(KEY), on=KEY, how="anti")
+    if a.pointwise_panel is not None:
+        new = new.filter(panel=a.pointwise_panel)
     anchors = pl.read_parquet(a.reference / "iso_anchors.parquet")
     np_reference = ref.filter(panel="np500").select(PHYSICAL)
     if not a.incumbent:
         np_reference = np_reference.join(anchors.select(KEY), on=KEY, how="semi")
     iso_rows = pl.concat([np_reference, generated.filter(panel="np500")]).unique(KEY, maintain_order=True).sort(KEY)
+    if a.pointwise_panel == "clean_z":
+        iso_rows = iso_rows.clear()
     parts = {}
     with _sealed_directory(a.out) as dest:
         _write(dest / "new.parquet", new)
@@ -368,7 +400,7 @@ def scoring_inputs(a) -> None:
                 parts[path.name] = frame.height
         receipt.write(dest / "inputs.json", receipt.receipt(sources,
             {"iso_parts": parts, "pointwise_rows": new.height, "iso_rows": iso_rows.height,
-             "shards": a.shards, "incumbent": a.incumbent,
+             "shards": a.shards, "incumbent": a.incumbent, "pointwise_panel": a.pointwise_panel,
              "outputs": {p.name: receipt.file_digest(p) for p in dest.glob("*.parquet")}}))
     print({"iso_parts": parts, "pointwise_rows": new.height}, flush=True)
 
@@ -416,6 +448,7 @@ def main() -> None:
     pack.set_defaults(run=scoring_inputs)
     pack.add_argument("--inputs", required=True, type=Path)
     pack.add_argument("--reference", required=True, type=Path)
+    pack.add_argument("--pointwise-panel", choices=PANELS)
     pack.add_argument("--round", required=True, type=Path)
     pack.add_argument("--incumbent", action="store_true")
     pack.add_argument("--shards", default=4, type=int, choices=(1, 2, 3, 4))
