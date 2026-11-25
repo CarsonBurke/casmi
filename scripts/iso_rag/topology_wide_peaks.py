@@ -20,7 +20,9 @@ MAX_SCAN_PAIRS = 12_288
 SLOT_COLUMNS = ("bag_id", "rank", "lib_row")
 
 
-def _physical_tasks(selected: pl.DataFrame, bags: pl.DataFrame, width: int, n_reference: int) -> pl.DataFrame:
+def _physical_tasks(
+    selected: pl.DataFrame, bags: pl.DataFrame, width: int, n_reference: int, max_scan_pairs: int,
+) -> pl.DataFrame:
     slots = selected.select(*SLOT_COLUMNS).unique().sort("bag_id", "rank")
     if (any(slots.null_count().row(0)) or any(not dtype.is_integer() for dtype in slots.dtypes)
             or slots.select("bag_id", "rank").is_duplicated().any()
@@ -37,9 +39,12 @@ def _physical_tasks(selected: pl.DataFrame, bags: pl.DataFrame, width: int, n_re
         & (pl.col("spectra").list.drop_nulls().list.len() == pl.col("spectra").list.len())
     ).to_series().all(ignore_nulls=False):
         raise ValueError("each wide donor slot requires its unique signed query scans")
-    if int(tasks.select(pl.col("spectra").list.len().sum()).item()) > MAX_SCAN_PAIRS:
-        raise ValueError(f"wide topology exceeds the {MAX_SCAN_PAIRS:,} physical scan-pair budget")
-    return tasks.explode("spectra", empty_as_null=False).rename({"spectra": "query_row"})
+    if int(tasks.select(pl.col("spectra").list.len().sum()).item()) > 2 * max_scan_pairs:
+        raise ValueError(f"wide topology exceeds the {max_scan_pairs:,} physical scan-pair budget")
+    tasks = tasks.explode("spectra", empty_as_null=False).rename({"spectra": "query_row"})
+    if tasks.select(pl.struct("query_row", "lib_row").n_unique()).item() > max_scan_pairs:
+        raise ValueError(f"wide topology exceeds the {max_scan_pairs:,} physical scan-pair budget")
+    return tasks.sort("query_row", "lib_row")
 
 
 def _native_ions(q: PreparedReference, d: PreparedReference, neutral_delta: float) -> tuple[np.ndarray, np.ndarray]:
@@ -62,9 +67,12 @@ def pack_wide_peaks(
     selected: pl.DataFrame,
     bags: pl.DataFrame,
     reference: pl.DataFrame,
+    *,
+    max_scan_pairs: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Bind measured overlaps to each certified (bag, physical scan, peak, donor rank)."""
-    tasks = _physical_tasks(selected, bags, source.parent["width"], reference.height)
+    cap = MAX_SCAN_PAIRS if max_scan_pairs is None else max_scan_pairs
+    tasks = _physical_tasks(selected, bags, source.parent["width"], reference.height, cap)
     if not len(tasks):
         return np.empty((0, 4), np.int64), np.empty((0, 3), np.float32)
 
@@ -143,13 +151,17 @@ def pack_wide_peaks(
         clean = _clean(d_mz[peak], d_intensity[peak], ion.mz)
         return prepare_reference(clean[:, 0], np.sqrt(clean[:, 1]), ion)
 
+    @lru_cache(maxsize=16)
+    def aligned(qrow, drow, q_ion, d_ion, neutral_delta):
+        return _native_ions(query(qrow, q_ion), donor(drow, d_ion), neutral_delta)
+
     key_parts, value_parts = [], []
     for i, (bag, slot, drow, qrow) in enumerate(tasks.select(*SLOT_COLUMNS, "query_row").iter_rows()):
         if qa[i] * da[i] <= 0:
             continue
         q_ion = Ion(float(q_precursor[i]), int(qa[i]), float(qc[i]), bool(qm[i]))
         d_ion = Ion(float(d_precursor[i]), int(da[i]), float(dc[i]), bool(dm[i]))
-        idx, values = _native_ions(query(qrow, q_ion), donor(drow, d_ion), delta[i])
+        idx, values = aligned(qrow, drow, q_ion, d_ion, delta[i])
         if len(idx):
             keys = np.empty((len(idx), 4), np.int64)
             keys[:, 0], keys[:, 1], keys[:, 2], keys[:, 3] = bag, qrow, idx, slot
