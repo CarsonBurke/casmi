@@ -57,6 +57,21 @@ retrieval when the simulator passes its gate. `gems-mass-window-census.json` hol
 by adduct and source charge without materialising the candidate pairs. The scratch script named in the record
 is its builder. [Index record](experiments/2026-11-24_simdata_gems-precursor-index.md)
 
+`data/tmp/gems_pl_20261124/calibration-windows-v3/` (11 MiB) holds 4,635 positive single-acquisition cases,
+325,311 guarded open structure/adduct hypotheses and a separate mass-compatible truth insertion ledger.
+`scripts/gems_pl/windows.py` stages matched calibration inputs from the signed pool and measured scans. The
+receipt records scorer training exposures removed by `public_audit.py` and binds the teacher checkpoints. The
+older v2 pack (3.4 MiB) records the three-adduct diagnostic. `cached-consensus.json` contains 12 retrospective
+closed and truth-masked NP500 reads.
+
+`peak-grounding-v1/` (28 KiB) holds 1,639 distinct formula/acquisition/adduct plausibility reads for the
+low-ambiguity positive windows. `scorer-pack-v1/` (224 MiB, `scripts/gems_pl/pack.py`) is the CPU-prefetched
+Omni/IsoFormer layout of 4,302 candidate-context rows over 918 distinct recorded acquisition/adduct views. It
+uses the shared molecule cache and preserves independent open and closed candidate contexts.
+[Mass window staging](experiments/2026-11-24_gems-pl_calibration-windows.md) ·
+[Cached diagnostic](experiments/2026-11-24_gems-pl_cached-consensus.md) ·
+[Grounding](experiments/2026-11-24_gems-pl_peak-grounding.md) · [Scorer pack](experiments/2026-11-24_gems-pl_scorer-pack.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
