@@ -56,6 +56,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.aligned.analog_store import AnalogStore
 from casmi.aligned.holdout import relaxes
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
@@ -77,6 +78,7 @@ from casmi.aligned.writer import (
     Writer,
     WriterConfig,
     config_of,
+    context_fields,
     evidence_fields,
     teacher_sums,
 )
@@ -112,6 +114,8 @@ class Recipe:
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
     lossless: bool = False  # lossless evidence encoder (1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas)
+    context: int = 0  # K retrieved spectral analogs (0: off; >0: ModiFinder + analog-conditioned context)
+    analog_store: str = ""  # path to leak-free AnalogStore built by scripts/aligned/build_analog_store.py
     holdout: str = ""  # a hold-out file (`casmi.aligned.holdout`): no path of the training sees its structures; the run
     # records its digest and refuses to resume or branch under another file's
     list_weight: float = 1.0
@@ -159,8 +163,9 @@ class TrainStep(GraphedStep):
 
     def _body(self) -> None:
         v = self.batch.views
+        fields = (*evidence_fields(self.model.config), *context_fields(self.model.config))
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in evidence_fields(self.model.config)})
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in fields})
         groups = group_losses(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad), self.bucket)
         # A group the bucket has no rows of adds 0.
         write_grads(self.params, (groups[:, 0] / groups[:, 1].clamp(min=1)).sum())
@@ -218,8 +223,9 @@ class ReadStep(GraphedStep):
 
     def _body(self) -> None:
         v = self.batch.views
+        fields = (*evidence_fields(self.model.config), *context_fields(self.model.config))
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in evidence_fields(self.model.config)})
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in fields})
         self.out.copy_(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad))
 
 
@@ -255,19 +261,39 @@ def dev_record(nll: np.ndarray, e180: np.ndarray) -> dict:
     return rec
 
 
+def _load_eval_analogs(store_path: Path, panel: str) -> tuple[AnalogStore, dict[int, tuple[np.ndarray, np.ndarray]]]:
+    import polars as pl
+
+    an = AnalogStore(store_path)
+    df = pl.read_parquet(store_path / "eval_analogs" / f"{panel}.parquet")
+    by_q: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for qid, nb, sf, sl in df.iter_rows():
+        by_q[int(qid)] = (np.asarray(nb, np.int32), np.stack([np.asarray(sf, np.float32), np.asarray(sl, np.float32)], -1))
+    return an, by_q
+
+
 class DevRead:
     """The development read (the module's): each S1 query's likelihoods with spectra and with the formula alone
     (`read_likelihoods`) and its truth's ranks (`casmi.aligned.score.S1Read`; with `game`, the guessing game's
-    lists too). A call reads the model's current weights and returns the summary record and the per-query reads
-    (`per_query_reads`)."""
+    lists too). When `config.context > 0` and `analog_store` is provided, reads BOTH analog-conditioned (`slice`)
+    and blind (`k=0`, `blind`) on the exact same clean S1 queries."""
 
     def __init__(self, model: Writer, forward, pack: WriterPack, config: WriterConfig, device: torch.device, pool,
-                 game: bool = False):
+                 game: bool = False, analog_store: Path | None = None):
         self.reads = [ReadStep(model, forward, Shape(b, config), device, pool) for b in BUCKETS]
-        self.ranking = S1Read(ListReader(model, device, pool), pack, config, BoardRead(model, device, pool) if game else None)
+        reader = ListReader(model, device, pool)
+        an_s1 = _load_eval_analogs(analog_store, "s1") if (config.context > 0 and analog_store is not None) else None
+        self.ranking = S1Read(reader, pack, config, BoardRead(model, device, pool) if game else None, analogs=an_s1)
+        self.ranking_blind = S1Read(reader, pack, config, None, analogs=None) if an_s1 is not None else None
         s1 = pack.queries.filter(set="s1")
         self.qid, self.e180 = s1["qid"].to_numpy(), (s1["pool"] == "e180").to_numpy()
-        self.batches = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
+        qb_an = None
+        if an_s1 is not None:
+            an_obj, by_q = an_s1
+            empty_nb = (np.full(0, -1, np.int32), np.zeros((0, 2), np.float32))
+            qb_an = (an_obj, [by_q.get(int(q), empty_nb) for q in self.qid])
+        self.batches = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy(),
+                                     analogs=qb_an)
 
     def warm(self) -> list[tuple[GraphedStep, torch.Tensor]]:
         """A batch per graph, for `casmi.cuda_graph.prewarm`."""
@@ -278,6 +304,9 @@ class DevRead:
         ranks = self.ranking.per_query()
         rec = dev_record(nll, self.e180)
         rec["s1"] = {"slice": {name: split_ranks(x, self.ranking.e180) for name, x in ranks.items()}}
+        if self.ranking_blind is not None:
+            b_ranks = self.ranking_blind.per_query()
+            rec["s1"]["blind"] = {name: split_ranks(x, self.ranking_blind.e180) for name, x in b_ranks.items()}
         return rec, per_query_reads(nll, self.qid, self.e180, ranks, self.ranking.qid, self.ranking.e180)
 
 
@@ -399,9 +428,12 @@ def run(args: argparse.Namespace) -> None:
     base_cfg = {"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
                 "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
                 "energies": MAX_CE_VALUES if (recipe.energies or recipe.lossless) else 1,
-                "lossless": recipe.lossless}
+                "lossless": recipe.lossless, "context": recipe.context}
     if recipe.lossless:
         base_cfg["peaks"] = LOSSLESS_PEAKS
+    analog_store = Path(recipe.analog_store) if recipe.analog_store else None
+    if recipe.context > 0 and analog_store is None:
+        raise ValueError("recipe.context > 0 requires recipe.analog_store")
     config = WriterConfig(**(base_cfg | (json.loads(args.config) if args.config else {})))
     if "peaks_kept" in pack.build:
         pack_iso = bool(pack.build.get("isotopes", False))
@@ -424,10 +456,11 @@ def run(args: argparse.Namespace) -> None:
     init, trunk_state, state = starting_states(recipe, last, holdout_sha, device, holdout)
     if init is not None:
         start = init
-        if replace(config_of(start["config"]), board=config.board) != config:
+        if replace(config_of(start["config"]), board=config.board, context=config.context, context_layers=config.context_layers) != config:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
-        assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
+        allowed_missing = ("board", "peak_analog", "ctx_")
+        assert not loaded.unexpected_keys and all(k.startswith(allowed_missing) for k in loaded.missing_keys), loaded
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
             for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's
                 opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
@@ -485,7 +518,7 @@ def run(args: argparse.Namespace) -> None:
         guess = compile_static(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
-    development = DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists)
+    development = DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists, analog_store=analog_store)
 
     store = Path(recipe.synth) if recipe.synth else None
 
@@ -501,14 +534,14 @@ def run(args: argparse.Namespace) -> None:
     # BEFORE spawning forkserver DataLoader workers so compile RAM and worker RAM never overlap.
     held: list[list[tuple[int, torch.Tensor]]] = []
     if recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share), recipe.workers - recipe.workers // 2),
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share, analog_store=analog_store), recipe.workers - recipe.workers // 2),
                   load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor, holdout),
                        recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
         while len({b for calls in held for b, _ in calls}) < len(train):
             held.append(next(stream))
     else:
-        warm_ds = Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share)
+        warm_ds = Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share, analog_store=analog_store)
         n_warm = cursor
         while len({b for calls in held for b, _ in calls}) < len(train):
             held.append([warm_ds.batch(n_warm)])
@@ -526,7 +559,7 @@ def run(args: argparse.Namespace) -> None:
     warm += prewarm(development.warm())
     print(json.dumps({"prewarm_s": warm, "held_steps": len(held)}), flush=True)
     if not recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor + len(held), holdout, focus, recipe.synth_focus_share), recipe.workers)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor + len(held), holdout, focus, recipe.synth_focus_share, analog_store=analog_store), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     totals.zero_()
     list_totals.zero_()

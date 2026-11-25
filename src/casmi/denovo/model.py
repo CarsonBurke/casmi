@@ -47,6 +47,9 @@ class DecodeCache:
     cross: list[tuple[torch.Tensor, torch.Tensor]]
     mask: torch.Tensor
     position: torch.Tensor
+    ctx: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+    ctx_mask: torch.Tensor | None = None
+    ctx_some: torch.Tensor | None = None
 
     def index_select(self, indices: torch.Tensor) -> DecodeCache:
         """Reorder/duplicate beam ancestry, retaining the populated self-attention prefix."""
@@ -57,10 +60,13 @@ class DecodeCache:
                 return t[:1].expand(indices.shape[0], *t.shape[1:])
             return t.index_select(0, indices)
 
+        ctx = [(cross_select(k), cross_select(v)) for k, v in self.ctx] if self.ctx is not None else None
+        ctx_mask = cross_select(self.ctx_mask) if self.ctx_mask is not None else None
+        ctx_some = cross_select(self.ctx_some) if self.ctx_some is not None else None
         return DecodeCache([k.index_select(0, indices) for k in self.keys],
                            [v.index_select(0, indices) for v in self.values],
                            [(cross_select(k), cross_select(v)) for k, v in self.cross],
-                           cross_select(self.mask), self.position)
+                           cross_select(self.mask), self.position, ctx, ctx_mask, ctx_some)
 
 
 class DecoderBlock(nn.Module):
@@ -105,7 +111,7 @@ class DecoderBlock(nn.Module):
             cache.keys[layer].index_copy_(2, pos.reshape(1), k.to(cache.keys[layer].dtype))
             cache.values[layer].index_copy_(2, pos.reshape(1), v)
             k, v = cache.keys[layer], cache.values[layer]
-            attention_mask = torch.arange(k.shape[2], device=k.device) <= pos
+            attention_mask = (torch.arange(k.shape[2], device=k.device) <= pos)[None, None, None, :]
         else:
             attention_mask = None
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask,

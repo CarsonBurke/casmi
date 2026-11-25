@@ -82,6 +82,7 @@ from numba import njit
 from torch import nn
 
 from casmi import usage
+from casmi.aligned.analog_store import AnalogStore
 from casmi.aligned.pack import MAX_LEN, STRUCTURES, Acquired, WriterPack, _encode, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import (
@@ -92,6 +93,7 @@ from casmi.aligned.wdata import (
     bucket_of,
     copy_peaks,
     copy_peaks_lossless,
+    fill_analog_slots,
     no_aug,
 )
 from casmi.aligned.writer import (
@@ -100,10 +102,12 @@ from casmi.aligned.writer import (
     Writer,
     WriterConfig,
     config_of,
+    context_fields,
     evidence_fields,
     teacher_sums,
     token_nll,
 )
+from casmi.chem import ELEMENT_MASSES
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.denovo.tokens import Vocab
@@ -158,6 +162,9 @@ class ScoreShape:
         v["s_adduct"][:] = -1
         v["s_ce"][:] = np.nan
         v["p_slot"][:] = ABSENT
+        if "c_tok" in v:
+            v["c_tok"][:] = pad
+            v["c_idx"][:] = np.arange(len(v["c_idx"]), dtype=np.int64)
         return buf, v
 
 
@@ -175,8 +182,19 @@ class Scorer(nn.Module):
         m = self.model
         owner, tokens = owner.long(), tokens.long()
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
-        memory, mask = m.encode(formula, **evidence)
-        with_spectra = m.read(tokens, owner, formula, memory, mask)
+        ev = {k: evidence[k] for k in evidence_fields(m.config)}
+        ctx_mem = ctx_mask = None
+        if m.config.context > 0 and "c_tok" in evidence:
+            c_tok = evidence["c_tok"]
+            p_analog = evidence["p_analog"]
+            c_present = (c_tok != m.config.pad).any(-1)
+            memory, mask = m.encode(formula, **ev, p_analog=p_analog, c_present=c_present)
+            peaks_start = 1 + m.config.spectra
+            ctx_mem, ctx_mask = m.encode_context(formula, memory[:, peaks_start:], c_tok,
+                                                 evidence["c_formula"], evidence["c_feat"], p_analog)
+        else:
+            memory, mask = m.encode(formula, **ev)
+        with_spectra = m.read(tokens, owner, formula, memory, mask, ctx_mem, ctx_mask)
         if self.prior:
             alone, alone_mask = m.encode_formula(formula)
             remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
@@ -190,7 +208,7 @@ class ScoreStep(GraphedStep):
     def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *, fp32: bool = False):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward, self.dtype = forward, inference_autocast_dtype(device, fp32=fp32)
-        self.evidence = evidence_fields(shape.config)
+        self.evidence = (*evidence_fields(shape.config), *context_fields(shape.config))
         self.out = torch.zeros(shape.bucket.rows, 3, device=device)
 
     def _body(self) -> None:
@@ -560,12 +578,13 @@ class Plan:
 
 
 def plan(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, cand: np.ndarray, bounds: np.ndarray,
-         spectra: list[np.ndarray | None], formula: np.ndarray, random: bool) -> Plan:
+         spectra: list[np.ndarray | None], formula: np.ndarray, random: bool, *,
+         analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]], WriterPack] | None = None) -> Plan:
     """Rows bounds[g]:bounds[g + 1] are query g's, each row candidate `cand[row]` of `store` read under the
     hypothesis `formula[row]` (element counts); spectra[g] the query's spectrum rows of `pack` (the store, or any
     spectra selected as it selects its own: `Acquired`; None or empty: the query's rows stay unscored). Without
     `random` only canonical spellings are read (`writer` is then `writer_canon`). The batches are packed as they
-    are drawn."""
+    are drawn. With `analogs = (analog_store, per_query_nb_list, ref_pack)`, fills query g's retrieved analogs."""
     assert store.vocab == pack.vocab.tokens, "the candidates and the pack disagree on the vocabulary"
     counts = store.sp[cand + 1] - store.sp[cand] if random else store.canonical[cand].astype(np.int64)
     ends = np.cumsum(counts)
@@ -575,17 +594,25 @@ def plan(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, c
     edges = np.concatenate([[0], ends])[bounds]
     hypothesis = np.unique(formula, axis=0, return_inverse=True)
     return Plan(len(cand), np.repeat(np.arange(len(cand)), counts), first,
-                _pack(pack, config, store, spellings, edges, spectra, hypothesis[0], np.repeat(hypothesis[1].ravel(), counts)),
+                _pack(pack, config, store, spellings, edges, spectra, hypothesis[0], np.repeat(hypothesis[1].ravel(), counts), analogs),
                 spellings)
 
 
 def _pack(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, spellings: np.ndarray, edges: np.ndarray,
-          spectra: list, formulas: np.ndarray, hypothesis: np.ndarray) -> Iterator:
+          spectra: list, formulas: np.ndarray, hypothesis: np.ndarray,
+          analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]], WriterPack] | None = None) -> Iterator:
     """A slot is a query's spectra annotated under one formula (`formulas[hypothesis[record]]`), online, as the
     training lists' hypotheses are (`casmi.aligned.wdata.Lists`): no hypothesis is told by its annotation."""
     shapes, pad = [ScoreShape(b, config) for b in BUCKETS], pack.vocab.pad
     acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
     deltas = np.asarray(pack.adduct_deltas)
+    el_mass = np.asarray(ELEMENT_MASSES, np.float64)
+    if analogs is not None:
+        an_store, an_list, ref_pack = analogs
+        ref_m_sp = np.asarray(ref_pack.m_sp)
+        ref_sp_off = np.asarray(ref_pack.sp_off)
+        ref_sp_tok = ref_pack.sp_tok
+        ref_m_f = np.asarray(ref_pack.m_formula)
     bucket = bucket_of(np.diff(store.off)[spellings], BUCKETS)
     open_ = [s.empty(pad) for s in shapes]
     slots: list[dict[tuple[int, int], int]] = [{} for _ in shapes]
@@ -624,6 +651,11 @@ def _pack(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, 
                     else:
                         copy_peaks(slot, rows, config.peaks // len(rows), *acquired, *_acquired(v))
                     annotate(v, slot, formulas[f], deltas, isotopes=config.lossless)
+                    if config.context > 0 and analogs is not None:
+                        nb_m, nb_s = an_list[g]
+                        q_mass = float(formulas[f].astype(np.float64) @ el_mass)
+                        fill_analog_slots(v, slot, slot, q_mass, nb_m, nb_s,
+                                          ref_m_sp, ref_sp_off, ref_sp_tok, ref_m_f, an_store)
                 v = open_[b][1]
                 take = min(len(where), BUCKETS[b].rows - filled[b])
                 fill_tokens(v["tokens"], v["owner"], filled[b], slots[b][g, f], store.tok, store.off, spellings[where[:take]])
@@ -1056,7 +1088,8 @@ class S1Read:
     """The trainer's ranking read on the development lists (`s1_table`): per `S1_SCORES` name, RR@25 and top1 split as
     `casmi.e2s.kread.split` does. With `game` (a network with a board) also the list it emits."""
 
-    def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig, game: BoardRead | None = None):
+    def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig, game: BoardRead | None = None, *,
+                 analogs: tuple[AnalogStore, dict[int, tuple[np.ndarray, np.ndarray]]] | None = None):
         self.reader, self.game, self.pack = reader, game, pack
         store = pack.path / "selection" if pack.guard else CANDS["s1"]
         self.store = Candidates(store)
@@ -1082,7 +1115,13 @@ class S1Read:
         # the coverage term beside the ranks: rivals without a spelling, level with the truth (`slice_ranks`)
         self.unscored = int(((np.diff(self.store.sp)[self.cand] == 0) & ~self.is_true).sum())
         self.formula = np.asarray(pack.m_formula)[[h[0] for h in heads]]  # every row is of its truth's formula
-        self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False)
+        plan_analogs = None
+        if analogs is not None and config.context > 0:
+            an_store, by_q = analogs
+            empty_nb = (np.full(0, -1, np.int32), np.zeros((0, 2), np.float32))
+            plan_analogs = (an_store, [by_q.get(int(q), empty_nb) for q in self.qid], pack)
+        self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False,
+                         analogs=plan_analogs)
         self.plan.batches = list(self.plan.batches)
 
     def _pools(self, score: np.ndarray) -> tuple[list[np.ndarray], list[np.ndarray]]:
