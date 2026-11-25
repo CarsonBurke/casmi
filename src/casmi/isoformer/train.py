@@ -897,6 +897,14 @@ def _resume_config(cfg: TrainConfig) -> dict:
     return {k: v for k, v in asdict(cfg).items() if k not in runtime}
 
 
+def _resume_binding_matches(saved: dict | None, current: dict) -> bool:
+    if saved is None or "config" not in saved:
+        return False
+    # Checkpoints predating these opt-in fields encode the disabled defaults.
+    config = {"fit_exclusions": "", "raw_spectra_store": "", "use_carrier_product": False}
+    return (saved | {"config": config | saved["config"]}) == current
+
+
 def run_train(cfg: TrainConfig) -> None:
     checkpoint_metadata = row_context_metadata(cfg.row_context)
     resume_state = load_checkpoint(Path(cfg.resume)) if cfg.resume else None
@@ -942,7 +950,7 @@ def run_train(cfg: TrainConfig) -> None:
     if resume_state is not None:
         state = resume_state
         del resume_state
-        if (cfg.strict_pack or parts.selected) and state.get("fit_binding") != binding:
+        if (cfg.strict_pack or parts.selected) and not _resume_binding_matches(state.get("fit_binding"), binding):
             raise ValueError("resume must use the same optimizer recipe, initializers and packed roster")
         require_saved_order(model, list(model.parameters()), state["model"])
         model.load_state_dict(state["model"])

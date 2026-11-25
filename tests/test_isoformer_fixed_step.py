@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from casmi.isoformer import train_s3
+from casmi.isoformer import train, train_s3
 from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
 
@@ -86,3 +86,40 @@ def test_stage3_replay_validation_retains_carrier_architecture(tmp_path):
     cfg = train_s3.Stage3TrainConfig()
     replay = train_s3._make_s2_train_cfg(cfg, model, tmp_path / "omni.pt")
     assert replay.use_carrier_product
+
+
+
+def test_dispatch_profile_preserves_carrier_extraction():
+    backbone, view, shape, pre = object(), object(), object(), object()
+    output, bag, units = Value(edge_overflow=None), object(), object()
+    cfg = train.TrainConfig(use_carrier_product=True)
+
+    def extract(model, batch, layout, hits, *, carrier_product):
+        assert (model, batch, layout, hits) == (backbone, view, shape, cfg.hits)
+        assert carrier_product
+        return output
+
+    def pack(batch, extracted, layout, **options):
+        assert (batch, extracted, layout, options["pre"]) == (view, output, shape, pre)
+        return bag, units
+
+    got = train._batch_inputs(
+        backbone, view, shape, cfg, pre, training=True,
+        extract=train._dispatch_op("omni-extraction", extract), pack=pack,
+    )
+    assert got == (output, bag, units)
+
+
+
+def test_strict_resume_accepts_previous_disabled_defaults():
+    disabled = train._resume_config(train.TrainConfig())
+    legacy = {k: v for k, v in disabled.items()
+              if k not in {"fit_exclusions", "raw_spectra_store", "use_carrier_product"}}
+    signed = {"plan": {"rows": "same signed plan"}, "plan_bytes": {"sha256": "same bytes"}}
+    assert train._resume_binding_matches(signed | {"config": legacy}, signed | {"config": disabled})
+    assert not train._resume_binding_matches(
+        signed | {"config": legacy}, signed | {"config": disabled | {"use_carrier_product": True}},
+    )
+    assert not train._resume_binding_matches(
+        signed | {"config": legacy}, signed | {"config": disabled | {"fit_exclusions": "new parquet"}},
+    )

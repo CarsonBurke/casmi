@@ -213,3 +213,24 @@ four treatment score reads depend on the registered final
 fit. The first completed H1 control shard, h1-01, scored all
 38,108 drawings in 175 wall-s and peaked at 7.7 GiB device
 against a conservative 16 GiB declaration.
+
+The source integration into main's dispatch-profiling hooks
+keeps the same native extraction and supplies the carrier flag
+through the tracing wrapper. Recheck the prior CPU suite plus
+the existing profile and native held-table fixtures and one
+carrier extraction dispatch regression. Forecast 18–50 CPU-s
+against a 15 s import and fixture floor, 1.8 GiB anon and 4G
+inclusive with two CPUs, zero VRAM and a 100 s lease. The fit
+and scoring jobs retain their immutable source snapshot.
+
+Integration job 25712 passed 153 tests, with .74 GB anon
+and 2.44 GB inclusive. The integration review also found
+that an older frozen-fit checkpoint omits the three new
+configuration keys in its signed resume binding. Normalize
+only the disabled defaults, still requiring exact recipe
+and plan equality. Verify legacy disabled resume, and reject
+any opt-in or veto mismatch. Repeat the same focused suite
+under the same CPU declaration and cost bounds.
+
+The compatibility suite 25713 passed 154 tests, with
+.74 GB anon and 2.45 GB inclusive.
