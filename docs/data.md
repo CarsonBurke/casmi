@@ -1859,6 +1859,20 @@ The native E2E reader gathers at most two certified slots per
 candidate in this pack and rejects it for fitting.
 [Sparse R25 record](experiments/2026-11-25_iso-rag_e2e-wide-topology.md)
 
+
+`data/tmp/iso_rag_20261125/e2e-topology-lanes/` holds four
+reflinked native R25 parents with sparse `topology/` companions
+built by `scripts.iso_rag.topology_wide --lane`. The new arrays
+total 20.4 MiB across `fit`, `held`, `np500-k128` and `h1-k128`.
+Fit binds the counted Stage 3 plan, inherited-validation veto and
+blocked bags, then samples 768 acquisitions among realized fit
+rows in the first 2,400 updates. Held and transfer companions
+cover all shared acquisitions and signed native variants. Each
+companion uses explicit missing full-scan exact masks and retains
+its existing base evidence. Native train and score paths consume
+the nested receipt with the opt-in `library_topology` flag.
+[Independent topology builds](experiments/2026-11-25_iso-rag_e2e-topology-lanes.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

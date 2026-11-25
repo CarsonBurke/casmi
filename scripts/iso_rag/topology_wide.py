@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
+from casmi.disk import clone
 from casmi.e2s.kpack import PackedStore, rows_id
 from casmi.isoformer.library import MAX_LIBRARY_DONORS, MAX_PEAK_DONORS, PAIR_FEATURES
 from scripts.iso_rag.topology_sidecar import (
@@ -28,32 +29,55 @@ BAG_CAP = 64
 BAG_PROBE_CAP = 12
 PAIR_CAP = 2
 MIN_TANIMOTO = 0.45
+INDEPENDENT = ("fit", "held", "np500-k128", "h1-k128")
 
 
 class WideInputs(SignedInputs):
     """Bind the guarded physical parent and independent exact scan comparator."""
 
-    def __init__(self, data: Path):
+    def __init__(self, data: Path, lane: str = "w1"):
         root = data / RAG
-        self.base = root / "v4-flash-sidecars/w1-r25"
-        self.origin = root / "wide-donors/w1-input"
-        self.exact = root / "e2e-full-scan-c1-overlay"
+        self.lane = lane
+        self.base = root / "v4-flash-sidecars" / f"{lane}-r25"
+        self.origin = root / "wide-donors" / f"{lane}-input"
+        self.exact = root / "e2e-full-scan-c1-overlay" if lane == "w1" else None
         self.inputs = {}
-        self.parent = self.read("base", self.base / "manifest.json")
-        self.scans = self.read("full_scan_receipt", self.exact / "read.json")
+        self.fit_plan = None
+        expected = None
+        if lane == "fit":
+            counted = root / "v4-counted-donor-plan"
+            self.base = counted / "fit-r25"
+            self.layout = self.read("counted_plan", counted / "layout.json")
+            expected = self.layout["inputs"]["fit_r25"]
+            for name in ("fit_val_scan_overlap", "fit_internal_val_key_overlap", "v4_blocked_scans_used"):
+                if self.layout["config"][name] != 0:
+                    raise ValueError("counted topology fit plan crosses its inherited validation or V4 embargo")
+            self.fit_plan = self.checked("counted_s3", counted / "s3-plan.pt", self.layout["inputs"]["s3_plan"])
+            self.veto = self.checked("fit_veto", root / "v4-flash-sidecars/blocked-fit-bags.parquet",
+                                     self.layout["inputs"]["blocked_bags"])
+        elif lane in INDEPENDENT:
+            flash = self.read("flash_release", root / "v4-flash-sidecars/manifest.json")
+            expected = flash["sidecars"][self.base.name]["manifest"]
+        elif lane != "w1":
+            raise ValueError(f"unknown topology lane {lane!r}")
+        self.parent = self.read("base", self.base / "manifest.json", expected)
         self.spec = self.read("origin", self.origin / "input.json", self.parent["inputs"]["origin"])
-        if (
-            self.parent["format"] != "iso-rag-sidecar-v3"
-            or (self.parent["width"], self.parent["peak_width"]) != (MAX_LIBRARY_DONORS, MAX_PEAK_DONORS)
-            or self.scans["inputs"]["sidecar"] != self.inputs["base"]
-            or self.scans["inputs"]["spec"] != self.inputs["origin"]
-        ):
-            raise ValueError("the exact comparator must bind the native W1 R25 parent and origin")
+        if (self.parent["format"] != "iso-rag-sidecar-v3"
+                or (self.parent["width"], self.parent["peak_width"]) != (MAX_LIBRARY_DONORS, MAX_PEAK_DONORS)):
+            raise ValueError("topology requires a native signed R25 parent")
+        if self.exact is not None:
+            self.scans = self.read("full_scan_receipt", self.exact / "read.json")
+            if (self.scans["inputs"]["sidecar"] != self.inputs["base"]
+                    or self.scans["inputs"]["spec"] != self.inputs["origin"]):
+                raise ValueError("the exact comparator must bind the native W1 R25 parent and origin")
+        elif lane == "fit" and (not self.parent.get("inherited_validation_veto")
+                                or self.parent["inputs"]["blocked-fit-bags.parquet"] != self.inputs["fit_veto"]):
+            raise ValueError("fit requires the inherited-validation projected sidecar and exact blocked bags")
 
 
-def midpoint_bags(n_bags: int) -> np.ndarray:
+def midpoint_bags(n_bags: int, cap: int = BAG_CAP) -> np.ndarray:
     """Choose one signed bag position at each equal-sized ID stratum midpoint."""
-    strata = min(BAG_CAP, n_bags)
+    strata = min(cap, n_bags)
     if strata == 0:
         return np.empty(0, dtype=np.int64)
     return ((2 * np.arange(strata, dtype=np.int64) + 1) * n_bags) // (2 * strata)
@@ -162,11 +186,14 @@ def certify_sites(
     return rows, keys, cores[keep, 0], modified[keep, 0]
 
 
-def build(source: WideInputs) -> tuple[dict[str, np.ndarray], dict]:
+def build(source: WideInputs, workers: int = 1) -> tuple[dict[str, np.ndarray], dict]:
     from scripts.iso_rag.topology_wide_peaks import pack_wide_peaks
 
     width = MAX_LIBRARY_DONORS
-    candidates = source.table("candidates", "lists_s3.parquet", [*CANDIDATE, "ok"]).sort(CELL).with_row_index("cell")
+    columns = [*CANDIDATE, "ok"] if source.fit_plan is None else list(CANDIDATE)
+    candidates = source.table("candidates", "lists_s3.parquet", columns).sort(CELL).with_row_index("cell")
+    if source.fit_plan is not None:
+        candidates = candidates.with_columns(pl.lit(True).alias("ok"))
     bags = source.table("bags", "bags.parquet", ["bag_id", "spectra"]).sort("bag_id")
     bag_ids, candidate_keys, pairs, flash, present, exact, literal = (
         source.array(role) for role in ("bag_ids", "candidate_keys", "pair", "flash_entropy",
@@ -186,17 +213,51 @@ def build(source: WideInputs) -> tuple[dict[str, np.ndarray], dict]:
     ):
         raise ValueError("signed W1 feature arrays and native candidate or bag ledger axes differ")
     candidate_bags = np.searchsorted(bag_ids, candidate_keys[:, 0])
-    exact_path = source.checked(
-        "full_scan_features", source.exact / "exact-features.parquet", source.scans["inputs"]["exact_features"]
-    )
-    exact_features = pl.read_parquet(exact_path, columns=[*CANDIDATE, EXACT_ARM])
     prefix = MAX_PEAK_DONORS
-    score, exact_valid = pack_exact(exact_features, candidates, exact[:, :prefix], present[:, :prefix], candidate_bags)
-
-    probes, report = nominate(bag_ids, candidate_keys, candidates["ok"].to_numpy(), pairs, flash, present, literal)
     donors = source.table(
         "donors", "donors.parquet", ["bag_id", "rank", "lib_row", "key", "formula"]
     ).rename({"key": "donor_key", "formula": "donor_formula"})
+    ok = candidates["ok"].to_numpy()
+    if source.exact is not None:
+        exact_path = source.checked(
+            "full_scan_features", source.exact / "exact-features.parquet", source.scans["inputs"]["exact_features"],
+        )
+        exact_features = pl.read_parquet(exact_path, columns=[*CANDIDATE, EXACT_ARM])
+        score, exact_valid = pack_exact(exact_features, candidates, exact[:, :prefix], present[:, :prefix], candidate_bags)
+        probes, report = nominate(bag_ids, candidate_keys, ok, pairs, flash, present, literal)
+    else:
+        from scripts.iso_rag.topology_lanes import (
+            FIT_ORDER_OFFSET, FIT_UPDATES, acquisition_groups, fit_candidate_mask, nominate_groups, realized_fit_rows,
+        )
+
+        score = np.zeros(len(candidates), dtype=np.float32)
+        exact_valid = np.zeros(len(candidates), dtype=bool)
+        fit = None
+        if source.fit_plan is not None:
+            blocked = pl.read_parquet(source.veto, columns=["bag_id"])["bag_id"].to_numpy()
+            fit = realized_fit_rows(source.fit_plan, source.layout["config"]["s3_bags"][0], blocked)
+            keep = fit_candidate_mask(candidate_keys, fit)
+            if (keep & ~ok).any():
+                raise ValueError("the counted topology fit addresses an unscorable drawing")
+            ok = ok & keep
+        elif exact.any():
+            raise ValueError("the independent evaluation parent unexpectedly contains eligible exact owners")
+
+        ranks = donors["rank"].to_numpy()
+        donor_bag = np.searchsorted(bag_ids, donors["bag_id"].to_numpy())
+        if ((ranks < 0).any() or (ranks >= width).any() or (donor_bag >= len(bag_ids)).any()
+                or not np.array_equal(bag_ids[donor_bag], donors["bag_id"].to_numpy())
+                or donors.select("bag_id", "rank").is_duplicated().any()):
+            raise ValueError("donor ledger is outside the signed parent axes")
+        donor_rows = np.full_like(present, -1, dtype=np.int64)
+        donor_rows[donor_bag, ranks] = donors["lib_row"].to_numpy()
+        if np.any(present & (donor_rows < 0)):
+            raise ValueError("a present topology donor lacks its signed physical spectrum")
+        groups = acquisition_groups(bags, fit)
+        probes, report = nominate_groups(groups, bag_ids, candidate_keys, ok, pairs, flash, present, literal, donor_rows)
+        if fit is not None:
+            report.update(counted_fit_updates=FIT_UPDATES, counted_fit_order_offset=FIT_ORDER_OFFSET,
+                          eligible_fit_rows=len(fit), verified_fit_bag_overlap=0)
     roster = pl.DataFrame(
         {
             "bag_id": candidate_keys[probes[:, 0], 0], "rank": probes[:, 1],
@@ -229,8 +290,15 @@ def build(source: WideInputs) -> tuple[dict[str, np.ndarray], dict]:
     graph_path = source.store("graph", "packed.json").parent
     if not rows_id(graph_path):
         raise ValueError("topology requires a native packed graph row-order identifier")
-    mapped, site_keys, cores, modified = certify_sites(selected, PackedStore(graph_path))
-    ions, values = pack_wide_peaks(source, mapped, bags, reference)
+    if source.lane == "w1":
+        mapped, site_keys, cores, modified = certify_sites(selected, PackedStore(graph_path))
+        ions, values = pack_wide_peaks(source, mapped, bags, reference)
+    else:
+        from scripts.iso_rag.topology_site_batch import certify_parallel
+
+        report["unique_graph_pairs"] = selected.select(pl.struct("row", "smiles", "ref_draw").n_unique()).item()
+        mapped, site_keys, cores, modified = certify_parallel(selected, graph_path, workers)
+        ions, values = pack_wide_peaks(source, mapped, bags, reference, max_scan_pairs=65_536)
     measured_slots = set(zip(ions[:, 0], ions[:, 3], strict=True))
     measured_sites = np.asarray([
         (bag, rank) in measured_slots for bag, rank in mapped.select("bag_id", "rank").iter_rows()
@@ -243,25 +311,31 @@ def build(source: WideInputs) -> tuple[dict[str, np.ndarray], dict]:
         "exact_scan_score": score, "exact_scan_valid": exact_valid,
         "ion_keys": ions, "ion": values,
     }, {
-        **report, "native_candidates": len(candidates), "bag_cap": BAG_CAP, "bag_probe_cap": BAG_PROBE_CAP,
+        **report, "lane": source.lane, "native_candidates": len(candidates), "bag_probe_cap": BAG_PROBE_CAP,
         "pair_cap": PAIR_CAP, "minimum_tanimoto": MIN_TANIMOTO, "site_count": len(site_keys),
         "site_candidate_count": len(np.unique(site_keys[:, 0])),
         "mcs_only_count": mcs_only_count, "mcs_only_candidate_count": mcs_only_candidate_count,
         "sites_by_rank": np.bincount(site_keys[:, 1], minlength=width).tolist(),
         "tail_site_count": int((site_keys[:, 1] >= prefix).sum()),
-        "exact_scan_valid": int(exact_valid.sum()), "exact_scan_pool": EXACT_ARM,
+        "exact_scan_valid": int(exact_valid.sum()), "exact_scan_pool": EXACT_ARM if source.exact is not None else "withheld",
         "ion_count": len(ions), "tail_ion_count": int((ions[:, 3] >= prefix).sum()),
         "shifted_ion_count": int((values[:, 1] > 0).sum()),
         "ions_by_rank": np.bincount(ions[:, 3], minlength=width).tolist(),
     }
 
 
-def run(data: Path, out: Path) -> dict:
+def run(data: Path, out: Path, lane: str = "w1", workers: int = 1) -> dict:
     if out.exists():
         raise FileExistsError(out)
-    source = WideInputs(data)
+    source = WideInputs(data, lane)
+    if lane in INDEPENDENT:
+        if not out.parent.exists():
+            out.parent.parent.mkdir(parents=True, exist_ok=True)
+            clone(source.base, out.parent)
+        if receipt.file_digest(out.parent / "manifest.json") != source.inputs["base"]:
+            raise ValueError("topology destination does not contain its exact signed parent")
     with usage.Scope() as scope:
-        arrays, report = build(source)
+        arrays, report = build(source, workers)
         out.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=out.parent, prefix=".topology-wide-") as tmp:
             stage = Path(tmp) / "arrays"
@@ -273,11 +347,20 @@ def run(data: Path, out: Path) -> dict:
                 outputs[path.name] = receipt.file_digest(path)
             report["usage"] = scope.report()
             manifest = {
-                "format": "iso-rag-topology-v2", "purpose": "diagnostic", "config": report,
+                "format": "iso-rag-topology-v2", "config": report,
+                "purpose": "fit" if lane == "fit" else "evaluation" if lane in INDEPENDENT else "diagnostic",
                 "base_sha256": source.inputs["base"]["sha256"], "inputs": source.inputs, "outputs": outputs,
                 "source": receipt.source_digests(), "versions": receipt.versions(),
             }
             receipt.write(stage / "manifest.json", manifest)
+            if lane in INDEPENDENT:
+                from casmi.isoformer.library_data import LibrarySidecar, _open_topology
+
+                bags = (source.origin / source.spec["tables"]["bags"]["path"]).parent
+                spectra = source.origin / source.spec["stores"]["packed"]["path"]
+                graph = source.origin / source.spec["stores"]["graph"]["path"]
+                parent = LibrarySidecar.open(out.parent, bags, spectra, graph, donor_readout=True, flash_analog=True)
+                _open_topology(stage, source.inputs["base"]["sha256"], parent, fit=lane == "fit")
             stage.rename(out)
     return manifest
 
@@ -286,8 +369,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--lane", choices=("w1", *INDEPENDENT), default="w1")
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    print(run(args.data.resolve(), args.out.resolve())["config"], flush=True)
+    print(run(args.data.resolve(), args.out.resolve(), args.lane, args.workers)["config"], flush=True)
 
 
 if __name__ == "__main__":
