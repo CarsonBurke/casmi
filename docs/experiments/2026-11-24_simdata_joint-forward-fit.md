@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: simdata
 arm: joint-forward-fit
-status: running
-result: "Matched library-free acquisition and rearrangement fits queued from the guard-v2 compact inputs."
+status: completed
+result: "Guarded rearrangement improves internal LL by .1187 over acquisition-only (−1.3063 vs −1.4250) and explained mass by 2.74 points; the lease is 26% GPU busy."
 topics: forward-model, np-chemistry, training-recipe, spectrum-density, likelihood-q, compute-infra
 ---
 
@@ -32,3 +32,13 @@ The cuts-only checkpoint retains the archived recipe's library embedding. The ac
 Caught a launcher defect before either treatment fit started. The native trainer emits exit 3 when autocull selects a terminal checkpoint (as in the cuts-only run). The treatment wrapper would have treated that as a failure and skipped all downstream reads. Match the guarded refit wrapper's handling of that exact exit and require a completed or culled run receipt with `best.pt`, so a paused or failed fit cannot open the gate. Cancel the untouched queued fits and rebind their dependents. The scientific predictions, fit inputs, numerical implementation, and resource limits above apply to the replacement commands.
 
 Replacement fits `24850` (acquisition) and `24851` (rearrangement) share snapshot `1288a3620af9`. The untouched attempts `24820` and `24821` were cancelled before start.
+
+### 2026-11-24 · acquisition fit result
+
+`24850` autoculled at step 592 of 930 planned batches and published the best EMA at step 496 (LL −1.425033, explained sqrt-intensity mass .6871). The first validation LL was −3.4034 raw. The fit had 31 planned batches per epoch and averaged 2,079 acquisitions per batch after the scan-count sampler. The gain from the first validation exceeds the preregistered .5 nats, while the selected internal LL is .05184 below fresh cuts-only. GPU lease 158.9 s, CPU 161.86 s, 2.87 GiB peak anon, 14.9 GiB VRAM, 29% lease GPU busy. TensorBoard timestamps place the first validation at 83.44 s from lease start versus 1.48 s median between subsequent 16-step validation intervals. For cuts-only these were 38.20 s and 1.45 s per 18 steps. Startup to the first validation takes 53% of the acquisition lease, leaving the 80% whole-lease busy target unmet. [Acquisition evaluation trace](../../runs/forward/simdata-acquisition-v1/evaluations.json)
+
+### 2026-11-24 · rearrangement fit result
+
+`24851` autoculled at step 624 of 930 planned batches. The best EMA at step 496 had LL −1.306296 and explained mass .71456, from −3.3366 raw first validation. At the same selected step the acquisition-only EMA was −1.425033 and .68711. Rearrangement adds .118737 nats and 2.744 points of explained sqrt-intensity mass over the matched acquisition control, and .066897 nats and 2.555 points over fresh cuts-only. This confirms a gain in the internally selected emission objective. The held ranking and simulations still decide promotion.
+
+GPU lease 173.2 s, 174.26 CPU-s, 3.12 GiB peak anon, 13.9 GiB VRAM, 26% GPU busy. Startup to first validation took 96.90 s (56% of lease) and steady validation intervals were 1.62 s per 16 steps. Peak VRAM was 1.0 GiB below acquisition-only despite the added head; the memory estimate was conservative. Both fit receipts are terminal, with the selected models awaiting held replay. [Rearrangement evaluation trace](../../runs/forward/simdata-rearrangement-v1/evaluations.json) · [Run state](../../runs/forward/simdata-rearrangement-v1/run_state.json)
