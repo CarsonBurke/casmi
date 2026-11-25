@@ -148,7 +148,16 @@ frozen and unfreeze arms. [Profile protocol](experiments/2026-11-24_iso-unfreeze
 `held/` under the same experiment root stores the fixed np500, W1, H1 and clean-z candidate and
 acquisition joins built by `scripts/iso_unfreeze/held.py`. The native graph, spectra and kinetic
 geometry arrays are shared by reference. Large source tables use query-intact batches. The stage
-manifests bind the original candidate roster and each shard's physical list.
+manifests bind the original candidate roster and each shard's physical list. The current W1
+and H1 scorer views are `held/w1-copy-sharded/` (15 MiB of projected tables and receipts,
+350,480 drawings) and `held/h1-formula-sharded/` (3.3 MiB, 76,600 drawings). W1 withholds nine
+signed acquisition-copy-linked query sources. H1 binds exact candidate formulas independently
+of the physical drawing identifier. The CPU `*-layout.json` receipts hold one native capacity
+plan per held panel and at most 20 KiB each.
+`runs/isoformer/iso-unfreeze_20261124/{none,top-gnn}/` holds resumable and averaged checkpoints
+written by `casmi.isoformer.train` on the fixed plan. `scripts/iso_unfreeze/score_held.sh` reads
+both final EMA receipts before submitting a held score. Each scored shard is signed under
+`data/tmp/iso_unfreeze_20261124/scores/` for the paired rank read.
 [Matched fit and read protocol](experiments/2026-11-24_iso-unfreeze_joint-kinetic-axial.md)
 
 ## Guarded Spec2FP inputs

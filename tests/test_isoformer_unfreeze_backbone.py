@@ -1,16 +1,21 @@
 """Native Omni differentiation through an IsoFormer candidate-list loss."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 
+import numpy as np
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401 (fixtures for units_case)
+from test_e2s_ktrain import holding_shape
 from test_omni_data import kg  # noqa: F401 (fixture for units_case)
 from test_omni_readout import omni, perturb, units_case  # noqa: F401 (fixture)
 
+from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import backbone_trainable_parameters, configure_unfreeze, extract_backbone
 from casmi.isoformer.data import build_peak_bag
 from casmi.isoformer.loss import isoformer_loss
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.omni.contracts import OmniShape
+from casmi.omni.data import OmniCollator, UnitConfig, unit_epoch, unit_instances
 from casmi.omni.model import OmniModel
 
 ATOM = "structure.encoder.mol."
@@ -89,3 +94,56 @@ def test_checkpoint_matches_native_list_gradients_and_frozen_values(units_case):
                    if name.startswith(stage)), stage
     with torch.no_grad():
         assert not extract_backbone(net, views, shape, 16).spec_ll.requires_grad
+
+
+def test_checkpointed_row_context_is_equivariant_when_batch_molecule_zero_changes(kg, packed):  # noqa: F811
+    _, store, spectra, groups, lists, _ = kg
+    names = tuple(packed[1].adducts.names)
+    units, _ = unit_epoch(groups, lists, CostTables(store, spectra, None),
+                          UnitConfig(members=3, cands=8, delete_share=0.0, spectra_per_mol=2), 0)
+    unit = units.slice(0, 1)
+    n_members, n_cands = int(unit.k[0]), int(unit.n[0])
+    assert n_members >= 2 and n_cands >= 2
+    reversal = np.arange(n_cands - 1, -1, -1)
+    swapped = replace(unit, col=unit.col[reversal], truth=reversal[unit.truth])
+    assert lists.row[unit.col[0]] != lists.row[swapped.col[0]]
+    mol, spec, *_ = unit_instances(unit, lists)
+    base = holding_shape(store, spectra, mol, spec)
+    shape = OmniShape(**(asdict(base) | {"units": 1, "members": n_members, "cands": n_cands, "queries": 8,
+                                         "formulas": base.formulas + 64, "edges": base.edges * 4, "raw_peaks": True,
+                                         "uspectra": 2 * base.uspectra, "upeaks": 2 * base.upeaks}))
+    collator = OmniCollator(store, spectra, shape, groups, lists, raw_peaks=np.diff(spectra.off).astype(np.int32))
+    empty = np.empty(0, np.int64), np.zeros(1, np.int64), np.empty(0, np.int64)
+    net = omni(names).eval()
+    perturb(net)
+    configure_unfreeze(net, "top-gnn", checkpoint=True)
+    cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, q_layers=1, ax_layers=1,
+                          d_mol=32, d_row=net.cfg.d_row, n_adducts=len(names), comparative=True,
+                          ctx_k=n_cands, p_max=16, s_max=4, dropout=0.0, row_context=True, frag_atom_bind=True)
+    axial = IsoFormer(cfg).eval()
+    perturb(axial)
+    parameters = (net.structure.encoder.mol.ln.weight, net.structure.encoder.cut_mlp[0].weight,
+                  net.structure.rows.out.weight, net.emission.acquisition.log_detect)
+
+    def read(stream):
+        views = shape.views(collator(empty, stream)["buf"])
+        assert views["q_mol"][0].item() == 0
+        bb = extract_backbone(net, views, shape, 16)
+        assert int(bb.edge_overflow) == 0 and int(bb.table.n) > 0
+        padding = ~bb.formula_valid
+        assert padding.sum() >= 64 and (bb.formula_mol[padding] == 0).all()
+        bag, target = build_peak_bag(views, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k)
+        out = axial(bb, bag)
+        dims = shape.units, shape.members, shape.cands
+        loss = isoformer_loss(out.ll_weighted.reshape(dims), out.w_eff.reshape(dims), out.r_iso.reshape(dims), target)
+        gradients = torch.autograd.grad(loss.total, parameters)
+        assert all(g.isfinite().all() and g.count_nonzero() for g in gradients)
+        return out.score.detach(), out.r_iso.detach(), bag.cand_valid, gradients
+
+    score, residual, live, gradients = read(unit)
+    swap_score, swap_residual, swap_live, swap_gradients = read(swapped)
+    assert live.any() and torch.equal(live, swap_live.flip(-1))
+    torch.testing.assert_close(score[live], swap_score.flip(-1)[live], rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(residual[live], swap_residual.flip(-1)[live], rtol=2e-5, atol=2e-6)
+    for want, got in zip(gradients, swap_gradients, strict=True):
+        torch.testing.assert_close(want, got, rtol=2e-5, atol=2e-6)
