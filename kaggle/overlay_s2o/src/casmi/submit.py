@@ -558,24 +558,53 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
         from casmi.combined import combined_scores, model_sources
 
         need = model_sources(combined)
-    scored = fwd = forward_scores(forward, sub.select("qid", "ik14", "smiles"), dict(queries.select("qid", "spectra").iter_rows()),
-                                  qstore, workers, lib_as=forward_lib_as, peaks=peaks, detail="expl" in need)
-    print(f"[{time.time() - t0:7.0f}s] forward scores: {sub.height} candidates, {fwd['fwd_ll'].is_null().sum()} unscored",
-          flush=True)
-    if readout is not None:
-        from casmi.forward.readout import readout_scores
+    table = sub.select("qid", "ik14", "smiles")
+    spectra = dict(queries.select("qid", "spectra").iter_rows())
+    with contextlib.ExitStack() as children:
+        collect = None
+        devices = visible_gpus() if omni is not None else []
+        peer = None
+        if len(devices) > 1:
+            import torch
 
-        fwd = fwd.join(readout_scores(readout, peaks, scored), on=["qid", "ik14"], how="left")
-        print(f"[{time.time() - t0:7.0f}s] per-peak readout ({readout.name})", flush=True)
-    if combined is not None:
-        sources = peak_evidence(need, sub, queries, qstore, peaks, work, workers, inverse, unseen_lib)
-        print(f"[{time.time() - t0:7.0f}s] per-peak evidence ({', '.join(sorted(need)) or 'none'})", flush=True)
-        fwd = fwd.join(combined_scores(combined, peaks, scored, sub, sources), on=["qid", "ik14"], how="left")
-        print(f"[{time.time() - t0:7.0f}s] combined per-peak readout ({combined.name})", flush=True)
-    if omni is not None:
-        channels = omni_channels(omni, sub.select("qid", "ik14", "smiles"), queries, qstore, workers, work / "omni")
-        fwd = fwd.join(channels, on=["qid", "ik14"], how="left")
-        print(f"[{time.time() - t0:7.0f}s] omni channels joined", flush=True)
+            peer = devices[1] if torch.cuda.current_device() == 0 else devices[0]
+
+        def start_omni() -> None:
+            nonlocal collect
+            share = max(1, workers // 2)
+            try:
+                collect = children.enter_context(omni_on_peer(omni, table, queries, qstore, share, work / "omni", peer))
+            except OSError as error:
+                print(f"omni launch on GPU {peer} failed ({error!r}); retrying serially", flush=True)
+
+        # Forward writes the shared molecule records first, just as in the serial path. Its loader keeps the
+        # original worker count and batching, while the second GPU reads the same shortlist in its own process.
+        scored = fwd = forward_scores(forward, table, spectra, qstore, workers, lib_as=forward_lib_as, peaks=peaks,
+                                      detail="expl" in need, **({"after_cache": start_omni} if peer is not None else {}))
+        print(f"[{time.time() - t0:7.0f}s] forward scores: {sub.height} candidates, {fwd['fwd_ll'].is_null().sum()} unscored",
+              flush=True)
+        if readout is not None:
+            from casmi.forward.readout import readout_scores
+
+            fwd = fwd.join(readout_scores(readout, peaks, scored), on=["qid", "ik14"], how="left")
+            print(f"[{time.time() - t0:7.0f}s] per-peak readout ({readout.name})", flush=True)
+        if combined is not None:
+            sources = peak_evidence(need, sub, queries, qstore, peaks, work, workers, inverse, unseen_lib)
+            print(f"[{time.time() - t0:7.0f}s] per-peak evidence ({', '.join(sorted(need)) or 'none'})", flush=True)
+            fwd = fwd.join(combined_scores(combined, peaks, scored, sub, sources), on=["qid", "ik14"], how="left")
+            print(f"[{time.time() - t0:7.0f}s] combined per-peak readout ({combined.name})", flush=True)
+        if omni is not None:
+            channels = None
+            if collect is not None:
+                try:
+                    channels = collect()
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    children.close()
+                    print(f"omni scores on GPU {peer} failed ({error!r}); retrying serially", flush=True)
+            if channels is None:
+                channels = omni_channels(omni, table, queries, qstore, workers, work / "omni")
+            fwd = fwd.join(channels, on=["qid", "ik14"], how="left")
+            print(f"[{time.time() - t0:7.0f}s] omni channels joined", flush=True)
     fusion = None
     if critic is not None:
         from casmi.critic.score import critic_scores, fusion_of
@@ -620,6 +649,20 @@ OMNI_MAX_UNREAD_QUERIES = 0.10
 OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
                  "spec_max": "omni_spec_max", "spec_mean": "omni_spec_mean", "spec_min": "omni_spec_min", "n_spec": "spec_n"}
 
+# The guard waits without initializing CUDA. If submit dies, it kills the scorer's session, workers included.
+OMNI_PART = """
+import ctypes, os, signal, subprocess, sys
+
+def stop(_signal, _frame):
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+
+signal.signal(signal.SIGTERM, stop)
+if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM):
+    raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
+if str(os.getppid()) != sys.argv.pop(1):
+    raise SystemExit("the parent of the omni scorer is gone")
+raise SystemExit(subprocess.call([sys.executable, "-m", "casmi.omni.serve", *sys.argv[1:]]))
+"""
 
 def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
                   work: Path) -> pl.DataFrame:
@@ -637,6 +680,47 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     if torch.cuda.is_initialized():  # the omni process needs the card this one has finished with
         gc.collect()
         torch.cuda.empty_cache()
+    args, env = omni_command(release, table, queries, qstore, workers, work)
+    subprocess.run([sys.executable, "-m", "casmi.omni.serve", *args], check=True, cwd=ROOT, env=env)
+    try:
+        return read_omni_channels(table, work)
+    finally:
+        shutil.rmtree(work)
+
+
+@contextlib.contextmanager
+def omni_on_peer(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
+                 work: Path, gpu: str):
+    """Start Omni on the second visible GPU and yield the call that joins it and returns its channels."""
+    import signal
+
+    process = None
+    try:
+        args, env = omni_command(release, table, queries, qstore, workers, work)
+        cmd = [sys.executable, "-c", OMNI_PART, str(os.getpid()), *args]
+        print(f"omni scores: overlapping forward on GPU {gpu}", flush=True)
+        process = subprocess.Popen(cmd, cwd=ROOT, env={**env, "CUDA_VISIBLE_DEVICES": gpu,
+                                                        "TORCHINDUCTOR_COMPILE_THREADS": str(workers),
+                                                        "POLARS_MAX_THREADS": str(workers)},
+                                   start_new_session=True)
+        deadline = time.monotonic() + PART_TIMEOUT_S
+
+        def collect() -> pl.DataFrame:
+            if code := process.wait(timeout=max(0, deadline - time.monotonic())):
+                raise subprocess.CalledProcessError(code, process.args)
+            return read_omni_channels(table, work)
+
+        yield collect
+    finally:
+        if process is not None and process.returncode != 0:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=60)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def omni_command(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
+                 work: Path) -> tuple[list[str | Path], dict[str, str]]:
     header = json.loads((release / "omni.json").read_text())
     src = ROOT / "src-omni"
     shutil.rmtree(src, ignore_errors=True)
@@ -645,12 +729,14 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     table.select("qid", "ik14", "smiles").write_parquet(work / "table.parquet")
     queries.select("qid", "spectra").filter(pl.col("qid").is_in(table["qid"].unique().implode())).write_parquet(
         work / "queries.parquet")
-    subprocess.run([sys.executable, "-m", "casmi.omni.serve", "--table", work / "table.parquet", "--queries",
-                    work / "queries.parquet", "--spectra", omni_store(qstore, work), "--ckpt", release / header["ckpt"], "--work",
-                    work / "serve", "--out", work / "channels.parquet", "--precision", header["precision"],
-                    "--workers", str(workers)], check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
+    return (["--table", work / "table.parquet", "--queries", work / "queries.parquet", "--spectra",
+             omni_store(qstore, work), "--ckpt", release / header["ckpt"], "--work", work / "serve",
+             "--out", work / "channels.parquet", "--precision", header["precision"], "--workers", str(workers)],
+            {**os.environ, "PYTHONPATH": str(src)})
+
+
+def read_omni_channels(table: pl.DataFrame, work: Path) -> pl.DataFrame:
     channels = pl.read_parquet(work / "channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])
-    shutil.rmtree(work)
     if not channels.select("qid", "ik14").equals(table.select("qid", "ik14")):
         raise ValueError("omni's channels are not the table's rows in its order")
     channels = (channels.rename(OMNI_CHANNELS)
