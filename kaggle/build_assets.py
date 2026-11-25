@@ -634,7 +634,7 @@ def isoformer_binding(checkpoint: Path, backbone: Path) -> dict:
     """Bind a portable IsoFormer head to the exact Omni weights in the release."""
     import torch
 
-    from casmi.isoformer.checkpoints import checkpoint_digest
+    from casmi.isoformer.checkpoints import ROW_CONTEXT_FORMAT, checkpoint_digest, require_checkpoint, require_frozen_backbone
     from casmi.omni.evaluate import in_tree
 
     identity = checkpoint_digest(checkpoint)
@@ -642,13 +642,18 @@ def isoformer_binding(checkpoint: Path, backbone: Path) -> dict:
     if (not isinstance(saved, dict) or not isinstance(saved.get("model_config"), dict) or not saved.get("model")
             or not isinstance(saved.get("backbone_ckpt"), str) or not saved["backbone_ckpt"]):
         raise ValueError(f"{checkpoint} does not carry an IsoFormer model and backbone path")
+    require_checkpoint(saved, checkpoint)
+    require_frozen_backbone(saved, checkpoint)
     recorded = ROOT / Path(in_tree(saved["backbone_ckpt"]))
     backbone_sha = file_digest(backbone)["sha256"]
     if not recorded.is_file() or file_digest(recorded)["sha256"] != backbone_sha:
         raise ValueError(f"{checkpoint}: its recorded Omni backbone must match the shared release byte for byte")
-    return {"format": "casmi.isoformer.shared.v1", "checkpoint": ISOFORMER_CHECKPOINT,
-            "checkpoint_sha256": identity["sha256"], "backbone_sha256": backbone_sha,
-            "precision": OMNI_PRECISION}
+    binding = {"format": "casmi.isoformer.shared.v1", "checkpoint": ISOFORMER_CHECKPOINT,
+               "checkpoint_sha256": identity["sha256"], "backbone_sha256": backbone_sha,
+               "precision": OMNI_PRECISION}
+    if saved.get("row_context_format") == ROW_CONTEXT_FORMAT:
+        binding["row_context_format"] = ROW_CONTEXT_FORMAT
+    return binding
 
 
 def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None, *,
@@ -718,6 +723,10 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                              "\nfrom casmi.isoformer.checkpoints import checkpoint_digest"
                              "\nfrom casmi.isoformer.model import _can_flex, _neg_mask"
                              "\nimport casmi.isoformer.kaggle_serve")
+            if (format_version := header["isoformer"].get("row_context_format")) is not None:
+                check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
+                                 f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
+                                 "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
         imported = subprocess.run([sys.executable, "-c", check_import], cwd=scratch, capture_output=True,
                                   text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
         if imported.returncode:
