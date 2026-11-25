@@ -38,6 +38,8 @@ from casmi.isoformer.data import (
     transfer_precomputed,
 )
 from casmi.isoformer.eval import _pack_read_batches, load_isoformer
+from casmi.isoformer.library import LibraryEvidence
+from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 from casmi.isoformer.model import IsoFormer, IsoFormerOut
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
@@ -120,14 +122,15 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
 @torch.no_grad()
 def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shape: OmniShape,
              pre: PrecomputedBagCPU, meta: CandidateMeta | None = None, *,
-             active_rows: torch.Tensor | None = None, edge_limit: int | None = None) -> IsoFormerOut:
+             active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
+             library_features: LibraryEvidence | None = None) -> IsoFormerOut:
     """Apply the native readout with the same peak cap and hard-context mask as eval."""
     cfg = model.cfg
     bag, _ = build_peak_bag(v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                            compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     if meta is not None:
         bag = bag._replace(cand_formula_id=meta.formula, cand_ev=meta.evidence, cand_ev_valid=meta.evidence_valid)
-    return model(bb, bag, active_rows=active_rows, edge_limit=edge_limit)
+    return model(bb, bag, active_rows=active_rows, edge_limit=edge_limit, library_features=library_features)
 
 
 def load_guarded_evidence(directory: Path, manifest_sha: str, table: Path, slate: Path | None, n_channels: int
@@ -251,6 +254,38 @@ def packed_hits(path: Path, net: OmniModel) -> int:
     return int(count["widest"])
 
 
+def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, cells: odata.QueryCells,
+                      query_key: str = "qid") -> np.ndarray:
+    """Bind complete selected query rosters to the signed bags in the runtime's compact unit order."""
+    roster = (*KEY, "row", "formula")
+    selected = rows.select(roster)
+    qids = selected.select("qid").unique()
+    if query_key not in ("qid", "bag_id"):
+        raise ValueError("library query key must be qid or bag_id")
+    lists = pl.scan_parquet(inputs / "lists_s3.parquet").with_row_index("_signed_row")
+    rank = "rank" if "rank" in lists.collect_schema() else "_signed_row"
+    signed = lists.select("bag_id", *roster, "ok", rank).filter("ok").collect()
+    signed = signed.with_columns(qid=pl.col(query_key)).cast(selected.schema).join(qids, on="qid", how="semi")
+    if not signed.select(roster).sort(KEY).equals(selected.sort(KEY)):
+        raise ValueError("library sidecar needs the complete signed candidate roster for each selected query")
+    if not signed.sort("qid", rank).select(roster).equals(selected.sort("qid", maintain_order=True)):
+        raise ValueError("library sidecar needs the signed native candidate order inside each query")
+    query_bags = signed.select("qid", "bag_id").unique()
+    if query_bags["qid"].is_duplicated().any() or query_bags["bag_id"].is_duplicated().any():
+        raise ValueError("each selected query needs exactly one signed library bag")
+    spectra = (pl.read_parquet(inputs / "bags.parquet", columns=["bag_id", "spectra"])
+               .join(query_bags, on="bag_id", validate="1:1")
+               .select("qid", pl.col("spectra").cast(pl.List(pl.Int64)).list.sort()).sort("qid"))
+    chosen = (queries.cast(qids.schema).join(qids, on="qid", how="semi")
+              .select("qid", pl.col("spectra").cast(pl.List(pl.Int64)).list.sort()).sort("qid"))
+    if not spectra.equals(chosen):
+        raise ValueError("library sidecar acquisitions differ from the counted queries")
+    bag_by_cell = rows.select("qid").join(query_bags, on="qid", validate="m:1", maintain_order="left")["bag_id"]
+    query_to_bag = np.full(len(cells.spec_off) - 1, -1, dtype=np.int64)
+    query_to_bag[cells.query] = bag_by_cell.to_numpy()[cells.cell]
+    return query_to_bag
+
+
 def _omni_batch(out: OmniOut, net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, *,
                 unique_scans: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     ll = out.e.spec_ll.float()
@@ -291,6 +326,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  per_formula: bool = False, workers: int = 2, max_units: int = 2,
                  compile_iso: bool = True, compare: Path | None = None, native_parity: bool = False,
                  guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None,
+                 library_sidecar: Path | None = None, library_inputs: Path | None = None,
+                 library_sha: str | None = None, library_query_key: str = "qid",
                  graph_backbone: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
@@ -299,6 +336,10 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     """
     if (guarded_evidence is None) != (guarded_evidence_sha is None):
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
+    if (library_sidecar, library_inputs, library_sha).count(None) not in (0, 3):
+        raise ValueError("library evidence requires a sidecar, signed input directory and trusted manifest SHA-256")
+    if library_sidecar is not None and per_formula:
+        raise ValueError("library evidence requires whole-query units")
     model_identity = checkpoint_digest(ckpt)
     use_expandable_segments()
     torch._dynamo.config.recompile_limit = 32
@@ -329,6 +370,16 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             raise ValueError("the checkpoint has no candidate evidence head")
         evidence, evidence_proof = load_guarded_evidence(guarded_evidence, guarded_evidence_sha,
                                                         table, slate, cfg.n_ev_channels)
+    library = library_proof = query_to_bag = None
+    if library_sidecar is not None:
+        if not cfg.library_analog or with_evidence:
+            raise ValueError("library evidence requires a library-enabled IsoFormer without scalar candidate evidence")
+        manifest = library_sidecar / "manifest.json"
+        library_proof = receipt.file_digest(manifest)
+        if library_proof["sha256"] != library_sha:
+            raise ValueError("library evidence does not match the trusted sidecar manifest SHA-256")
+        library = LibrarySidecar.open(library_sidecar, library_inputs, table / "spectra", table / "packed")
+        query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
     names = SCORE_NAMES + (ABSENT_NAMES if absent else ())
     backbone = _same_backbone(recorded_bb, backbone, backbone_sha)
@@ -361,7 +412,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
 
     def collate(i):
         bucket = int(buckets[i])
-        cpu = collators[bucket](rs, i)["buf"]
+        collated = collators[bucket](rs, i, include_physical_slots=library is not None)
+        cpu = collated["buf"]
         pre = precompute_peak_bag_cpu(cpu, shapes[bucket], p_max=cfg.p_max, s_max=cfg.s_max,
                                       peak_dropout=0.0, compute_ann=cfg.use_subformula_ann,
                                       adduct_carrier=masses, layout=layouts[bucket],
@@ -369,9 +421,13 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         pinned = PrecomputedBagCPU(*(x.pin_memory() if isinstance(x, torch.Tensor) else x for x in pre))
         ci, gi = rs.cells_of(i)
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
+        features = None
+        if library is not None:
+            features = LibraryEvidence(*(x.pin_memory() for x in project_library(
+                library, rs, i, query_to_bag, collated["slot_spec"], pre)))
         width = views(cpu, layouts[bucket])["q_n"]
         active = torch.nonzero((width > 0) & pre.bag_valid.any(-1)).flatten().pin_memory()
-        return bucket, cpu.pin_memory(), pinned, ci, torch.from_numpy(gi).pin_memory(), grid, active
+        return bucket, cpu.pin_memory(), pinned, ci, torch.from_numpy(gi).pin_memory(), grid, active, features
 
     n = rows.height
     ids, iso, omni, rc, rl, raw_ll, mol_ids, priors, timing = [], [], [], [], [], [], [], [], []
@@ -390,7 +446,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         pending = deque(pool.submit(collate, i) for i in range(depth))
         for i in range(len(rs.ends)):
             wait_at = time.perf_counter()
-            bk, cpu, pre_cpu, ci, gi, grid, active_cpu = pending.popleft().result()
+            bk, cpu, pre_cpu, ci, gi, grid, active_cpu, features = pending.popleft().result()
             loader_wait_s += time.perf_counter() - wait_at
             if i + depth < len(rs.ends):
                 pending.append(pool.submit(collate, i + depth))
@@ -404,11 +460,12 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 device_buf = cpu.to(dev, non_blocking=True)
                 pre = transfer_precomputed(pre_cpu, dev)
                 gpu_meta = grid.to(dev) if grid is not None else None
+                gpu_library = move_library(features, dev)
                 active_rows = active_cpu.to(dev, non_blocking=True)
                 pos = gi.to(dev, non_blocking=True)
             compute = torch.cuda.current_stream(dev)
             compute.wait_stream(copy_stream)
-            for tensor in (device_buf, *pre, *(gpu_meta or ()), active_rows, pos):
+            for tensor in (device_buf, *pre, *(gpu_meta or ()), *(gpu_library or ()), active_rows, pos):
                 if isinstance(tensor, torch.Tensor):
                     tensor.record_stream(compute)
             v = views(device_buf, layouts[bk])
@@ -419,7 +476,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
                 midpoint.record()
                 limit = int(edge_limits[i])
-                out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit)
+                out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
+                               library_features=gpu_library)
                 valid = v["q_prior"].reshape(out.score.shape)
                 if absent or native_parity:
                     valid = valid.bool()
@@ -446,7 +504,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
                     ref = extract_backbone(net, v, shape, hits, read=True)
-                    answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta)
+                    answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
+                                      library_features=gpu_library)
                     diffs = {}
                     for name, actual, expected in zip(names, columns, _iso_columns(answer, valid), strict=True):
                         actual, expected = actual[valid], expected[valid]
@@ -460,6 +519,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                     parity_wall_s += time.perf_counter() - parity_at
                     del ref, answer
             del read, a, b, c, out, columns, v, device_buf, pre, pre_cpu, cpu, grid, gpu_meta, active_rows
+            del features, gpu_library
             fence.record(compute)
             if (i + 1) % 128 == 0:
                 release_random()
@@ -513,6 +573,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "edge_count": receipt.file_digest(table / "count.json"),
         "slate": receipt.file_digest(slate) if slate else None,
         "guarded_evidence": evidence_proof,
+        "library_sidecar": library_proof,
+        "library_query_key": library_query_key if library_proof is not None else None,
     }
 
 
@@ -543,6 +605,11 @@ def main() -> None:
     parser.add_argument("--backbone-sha256")
     parser.add_argument("--guarded-evidence", type=Path, help="directory containing trusted evidence.json and channels.parquet")
     parser.add_argument("--guarded-evidence-sha256", help="guard audit's independently pinned evidence.json SHA-256")
+    parser.add_argument("--library-sidecar", type=Path, help="directory containing the signed library evidence arrays")
+    parser.add_argument("--library-inputs", type=Path, help="the sidecar's signed bags and candidate lists")
+    parser.add_argument("--library-sha256", help="independently pinned library sidecar manifest SHA-256")
+    parser.add_argument("--library-query-key", choices=("qid", "bag_id"), default="qid",
+                        help="signed input column used as the packed table's query ID")
     parser.add_argument("--compare", type=Path, help="native fp16 eval scores on the exact same units")
     parser.add_argument("--native-parity", action="store_true",
                         help="check each bucket against a separate native forward, preferring captured replays")
@@ -556,7 +623,9 @@ def main() -> None:
                               backbone_sha=args.backbone_sha256, per_formula=args.per_formula,
                               compare=args.compare, workers=args.workers, max_units=args.max_units,
                               native_parity=args.native_parity, guarded_evidence=args.guarded_evidence,
-                              guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone)
+                              guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone,
+                              library_sidecar=args.library_sidecar, library_inputs=args.library_inputs,
+                              library_sha=args.library_sha256, library_query_key=args.library_query_key)
     print(json.dumps({**report, "usage": scope.report()}, indent=2))
 
 

@@ -5,7 +5,7 @@ arm: stage2-eager-w1-throughput
 status: running
 topics: kaggle-serving, speed, compute-infra
 code: src/casmi/isoformer/serve.py
-result: "The 128-query eager FP16 profile is registered after the trainer comparison; GPU 25623 pending."
+result: "GPU 25623 hit the 12.25 GiB allocator cap on a 1.92 GiB eager FP16 cut gather before writing the W1 scores. Measured process VRAM 11.9 GiB."
 ---
 
 ## 2026-11-25: stage2-eager-w1-throughput (iso-kaggle)
@@ -21,3 +21,19 @@ GPU 25621 uses snapshot `68fcced39c66` and the existing sealed shadow package ru
 Cancel unstarted 25621 to move its dependency to the trainer comparison that covers both changes. The GPU command, runtime package, W1 input cohort, resource forecast, and 265 s cap are identical.
 
 GPU 25623 reuses snapshot `68fcced39c66` and queues after 25622 reaches any terminal state.
+
+## 2026-11-25 · Memory failure at the cut gather
+
+GPU 25623 failed inside `FragmentEncoding.fragment_states`, where an eager fp16 call materializes the float32 `(fragment slots, 3, hidden)` directed-cut gather before reducing across the three cuts. It requested 1.92 GiB at 11.83 GiB resident under the 12.25 GiB PyTorch cap. No W1 output was issued. The attempt used 21.2 wall s, 23.11 CPU-s, 2.66 GiB RSS (2.43 GiB anonymous), 11.9 GiB process VRAM and zero MemoryHigh. Wrapper busy was 11%, gpulog busy 8.3% across 30 sampled seconds. Keep the same roster and contraction order. Bound the eager temporary in destination-row tiles before repeating the same performance read.
+
+## 2026-11-25 · Bound the eager cut temporary
+
+Tile only eager no-grad FP16 fragment accumulation in destination rows. Keep the same GEMM, table reads, three-cut reduction dimension and FP32 addition order before converting to the original activation dtype. Bound the cut index-select tensor to 256 MiB and use one FP32 output for the epilogue. Other execution modes retain their existing implementations. CPU tests compare the output's bit representation over multiple tile sizes. Forecast 7–30 s wall, 7–31 CPU-s, .55–1.3 GiB RSS, zero VRAM and 0% GPU busy, with a 4 CPU-s and .4 GiB lower bound for imports and fixtures. Use two CPUs, 3 GiB and 65 s. Score and rank parity on the real eager FP16 runtime is the GPU gate.
+
+### Bounded temporary GPU receipts
+
+Clone the frozen runtime source by reflink and substitute the single tested forward model module (SHA-256 `c2c5cdc832e2f55726dada008ba5b184b0f0e1850f5d0fb77131290cd71bb16d`). Use the same staged weights and the archived H1 eight-query exact score receipt. Match every FP32 score bit and hence physical ranks. A prior H1 allocation attempted a 1.38 GiB cut intermediate, so tiled code is exercised at real sizes. Forecast 20–48 wall s, 19–57 CPU-s, 2.1–3.6 GiB RSS, 8.5–11.3 GiB process VRAM and 17–52% whole-lease busy. The minimum is 6 GPU-s, 4 CPU-s, .8 GiB host and 6.5 GiB device. Use 5 GiB host, 11.75 GiB VRAM, an 11.0 GiB allocator cap, two CPUs, priority 2 and 95 s. [H1 comparison driver](../../data/tmp/iso_kaggle_20261124/qualify-bounded-cuts.py)
+
+After exact H1 parity, repeat the same 128-query W1 workload, eager stage settings and reservations from 25623, with this single source change. W1 stays at the 12.25 GiB allocator cap and 13.5 GiB admission declaration. Forecast 75–210 wall s, 64–225 CPU-s, 2.3–4.4 GiB RSS, 8.5–12.7 GiB total VRAM and 25–70% busy. The original compute and memory floors apply. Establish fit before comparing throughput.
+
+CPU 25716 passed 15 tests, with four GPU cases skipped, 8.09 wall s, 7.43 CPU-s and .55 GiB peak RSS. Zero MemoryHigh, VRAM and GPU busy. GPU 25718 depends on this gate; GPU 25719 waits for exact H1 parity. Both use frozen snapshot `2412e2ca8957` and the reflinked runtime with only the bounded forward module changed.
