@@ -1,14 +1,18 @@
 import json
+import sys
 
 import numpy as np
 import polars as pl
 import pytest
 
 from casmi import receipt
+from scripts.iso_unfreeze import held
 from scripts.iso_unfreeze.held import (
     ARMS,
+    FIT_STEPS,
     _cap_full,
     _clean_keys,
+    _final_fit_contract,
     _fit_contract,
     _label_clean_aliases,
     _projection,
@@ -16,6 +20,15 @@ from scripts.iso_unfreeze.held import (
     query_rr,
     shard,
 )
+
+
+def test_layout_cli_binds_prepared_input_and_output(tmp_path, monkeypatch):
+    seen = []
+    prepared, out = tmp_path / "sealed", tmp_path / "layout.json"
+    monkeypatch.setattr(sys, "argv", ["held", "layout", "--prepared", str(prepared), "--out", str(out)])
+    monkeypatch.setattr(held, "layout", lambda source, target: seen.append((source, target)))
+    held.main()
+    assert seen == [(prepared, out)]
 
 
 def test_projection_matches_native_drawing_and_geometry(tmp_path):
@@ -90,6 +103,12 @@ def test_fit_contract_only_ignores_the_registered_backbone_treatment():
     assert control[1] == treatment[1] != unequal_budget[1]
     with pytest.raises(ValueError, match="strict Stage 3"):
         _fit_contract({"fit_binding": {"plan": {}}})
+
+    final = checkpoint("top-gnn", .15, FIT_STEPS) | {"val": {"val_ce": .3}}
+    assert _final_fit_contract(final)[1]["step"] == FIT_STEPS
+    for invalid in (final | {"step": FIT_STEPS - 1}, final | {"val": None}):
+        with pytest.raises(ValueError, match="requires the final"):
+            _final_fit_contract(invalid)
 
 
 def test_sharding_preserves_whole_query_membership_and_balances_acquisitions(tmp_path):

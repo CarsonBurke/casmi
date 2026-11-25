@@ -37,6 +37,7 @@ PANELS = ("np500", "h1", "clean_z", "w1")
 ARMS = ("frozen", "unfrozen")
 CAP = 128
 SHARD_ROWS = 64_000
+FIT_STEPS = 3423
 TREATMENT = {"unfreeze_backbone_mode", "backbone_lr_scale", "backbone_l2_sp_weight", "backbone_grad_checkpoint"}
 
 
@@ -388,9 +389,50 @@ def _context_mode(part: Path) -> str:
     return "fixed-formula-ctx" if "formula" in schema else "fixed-ctx"
 
 
+def _final_fit_contract(saved: dict) -> tuple[str, dict]:
+    mode, fit = _fit_contract(saved)
+    if saved["step"] != FIT_STEPS or not saved.get("val"):
+        raise ValueError(f"held scoring requires the final {FIT_STEPS}-update EMA with development results")
+    return mode, fit
+
+
+def layout(prepared: Path, out: Path) -> None:
+    from casmi.isoformer.eval import _prepare_table_units, _select_fixed_context
+    from casmi.omni.evaluate import CostTables, load_table
+
+    manifest = prepared / "manifest.json"
+    inputs: dict = {"prepared": manifest}
+    parts = {}
+    with usage.Scope() as scope:
+        for name in _json(manifest)["config"]["parts"]:
+            part, _, _ = _part(prepared, name)
+            edges = part / "edges.npz"
+            table, _, queries, store, spectra, _, _ = load_table(part)
+            counts = CostTables(store, spectra, edges)
+            anchors = pl.read_parquet(part / "proposal.parquet", columns=[*ID, "score"])
+            selected = _select_fixed_context(table.with_row_index("orig_idx"), anchors,
+                                             by_formula=_context_mode(part) == "fixed-formula-ctx")
+            _, rs, shapes, bucket = _prepare_table_units(
+                part, selected, queries, store, spectra, counts, 64, 1,
+            )
+            exact_edges = counts.inst(rs.i_mol, rs.i_spec)[:, 4].sum(dtype=np.int64)
+            work = []
+            for idx, shape in enumerate(shapes):
+                work.append({"batches": int((bucket == idx).sum()), "instances": shape.spectra,
+                             "edges": shape.edges, "input_bytes": shape.layout()[1], "formulas": shape.item_rows,
+                             "pairs": shape.pairs, "query_peaks": shape.upeaks})
+            parts[name] = {"drawings": table.height, "primary": int(selected["is_primary"].sum()),
+                           "instances": len(rs.i_mol), "edges": int(exact_edges), "buckets": work}
+            inputs[name] = [edges, part / "count.json"]
+            del counts, rs, spectra, store
+    out.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write(out, receipt.receipt(inputs, {"parts": parts, "usage": scope.report()}))
+
+
 def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path) -> None:
     import torch
 
+    from casmi.isoformer.checkpoints import require_checkpoint
     from casmi.isoformer.eval import score_table
     from casmi.omni.evaluate import count_basis
 
@@ -401,7 +443,8 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
     saved = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
     if saved.get("backbone_sha256") != base_hash["sha256"]:
         raise ValueError(f"{checkpoint}: expected the sealed Omni-np EMA")
-    mode, fit = _fit_contract(saved)
+    require_checkpoint(saved, checkpoint)
+    mode, fit = _final_fit_contract(saved)
     del saved
     base = torch.load(backbone, map_location="cpu", mmap=True, weights_only=False)
     adducts = tuple(base["omni"]["adducts"])
@@ -553,23 +596,26 @@ def main() -> None:
     p.add_argument("--data", type=Path, required=True)
     h = sub.add_parser("shard")
     h.add_argument("--shard-rows", type=int, default=SHARD_ROWS)
+    batch_layout = sub.add_parser("layout")
     s = sub.add_parser("score")
     s.add_argument("--part", required=True)
     s.add_argument("--checkpoint", type=Path, required=True)
     r = sub.add_parser("read")
     for arm in ARMS:
         r.add_argument(f"--{arm}", type=Path, required=True)
-    for cmd in (h, s, r):
+    for cmd in (h, batch_layout, s, r):
         cmd.add_argument("--prepared", type=Path, required=True)
     for cmd in (p, s):
         cmd.add_argument("--backbone", type=Path, required=True)
-    for cmd in (p, h, s, r):
+    for cmd in (p, h, batch_layout, s, r):
         cmd.add_argument("--out", type=Path, required=True)
     a = parser.parse_args()
     if a.cmd == "prepare":
         prepare(a.panel, a.data, a.out, a.backbone)
     elif a.cmd == "shard":
         shard(a.prepared, a.out, a.shard_rows)
+    elif a.cmd == "layout":
+        layout(a.prepared, a.out)
     elif a.cmd == "score":
         score(a.prepared, a.part, a.checkpoint, a.backbone, a.out)
     else:

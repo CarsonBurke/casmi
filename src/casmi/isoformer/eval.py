@@ -385,6 +385,34 @@ def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 
     return _build_full_ctx_selection(order, ctx_k=ctx_k, cands=cands, by_formula=by_formula)
 
 
+def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max_units):
+    """Pack the selected physical cells using the same geometry on CPU and in native scoring."""
+    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
+    # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
+    sel = sel.with_row_index("sel_cell")
+    q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
+    uq_stats = (
+        sel.group_by("unit_q")
+        .agg(pl.col("qid").first().alias("qid"), pl.len().alias("_nc"))
+        .join(q_nonempty.select("qid", pl.col("spectra").list.len().alias("_ns")), on="qid", how="inner")
+        .sort(["_ns", "_nc", "unit_q"])
+        .select("unit_q")
+        .with_row_index("q_compact")
+    )
+    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_stats, on="unit_q", how="inner")
+    terms = sel_q.join(q_nonempty, on="qid", how="inner").explode("spectra", empty_as_null=False)
+    cells = odata.QueryCells.of_terms(
+        terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
+    )
+    # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
+    # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
+    eff_units = 1 if cands > 64 else max_units
+    eff_pairs = 750_000 if cands > 64 else 1_100_000
+    rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
+    shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs, n_buckets=3)
+    return sel, rs, shapes, bucket
+
+
 @torch.no_grad()
 def score_table(
     ckpt_path: Path,
@@ -512,29 +540,7 @@ def score_table(
         )
         cands = min(64, max(1, sel.group_by("unit_q").len()["len"].max() or 0))
 
-    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
-    # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
-    sel = sel.with_row_index("sel_cell")
-    q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
-    uq_stats = (
-        sel.group_by("unit_q")
-        .agg(pl.col("qid").first().alias("qid"), pl.len().alias("_nc"))
-        .join(q_nonempty.select("qid", pl.col("spectra").list.len().alias("_ns")), on="qid", how="inner")
-        .sort(["_ns", "_nc", "unit_q"])
-        .select("unit_q")
-        .with_row_index("q_compact")
-    )
-    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_stats, on="unit_q", how="inner")
-    terms = sel_q.join(q_nonempty, on="qid", how="inner").explode("spectra", empty_as_null=False)
-    cells = odata.QueryCells.of_terms(
-        terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
-    )
-    # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
-    # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
-    eff_units = 1 if cands > 64 else max_units
-    eff_pairs = 750_000 if cands > 64 else 1_100_000
-    rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
-    shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs, n_buckets=3)
+    sel, rs, shapes, bucket = _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max_units)
     colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
     layouts = [sh.layout()[0] for sh in shapes]
 

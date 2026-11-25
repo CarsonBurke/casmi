@@ -136,3 +136,25 @@ physical acquisitions, batch geometry, loss and update budget are unchanged. Bot
 remapped truth positions and exact candidate permutations. The earlier device declarations apply,
 with the same reserved staging margin. Code verification uses the existing shuffle, checkpoint and
 native gradient fixtures under the registered CPU test budget.
+
+### 2026-11-24 · Held batch geometry before scoring
+
+Fit jobs 25434 and 25435 share corrected snapshot `6b41f1388ace`. The premature frozen log
+is archived under `data/tmp/iso_unfreeze_20261124/fit-before-shuffle`; the corrected outputs
+start empty. Job 25433 passed 68 targeted tests in 11.49 s, .85 GiB peak anon.
+
+Compute each held part's exact one-unit native read geometry once on CPU before admitting its
+score jobs. Reuse the scorer's context selection, cached edge counts and batch packer. Record
+real and padded candidate–scan work, padded edge slots and peak input capacity. The old
+[whole-query production read](2026-11-24_iso-unified_serve-shared.md) observed 9.38 GiB GPU
+and 2.67 GiB anon on 24,787 rows, with different context shape and weights. It cannot size each
+held shard on its own. Forecast 6–40 CPU-s for the four layout jobs together (floor 4 s for
+loading CPU libraries, projecting exact physical rows and summing the counts), ≤1.4 GiB peak
+anon (floor .4 GiB), two slots and a 2.5 GiB cap per job, zero GPU. Scoring still waits for both
+sealed final endpoints. Each score receipt must use a final EMA with its complete development
+read and step 3,423.
+
+The first CPU layout submissions (25437–25440) exited during argument parsing before opening a
+table. Bind the missing layout output flag and rerun the same read with a dispatch regression,
+same compute estimates and 2 GiB per job. The four rejected attempts consumed 28 lease-s total
+and peaked below .50 GiB anon.
