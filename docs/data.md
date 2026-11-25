@@ -183,6 +183,19 @@ evaluation packs. The two missing `omni-v4-mle` H1 and z_np score bindings are p
 unchanged control checkpoint.
 [Capacity experiment](experiments/2026-11-25_omni-np_capacity-at-dose.md)
 
+`data/tmp/omni_engine_a_20261125/folds/` (13 MiB) is the signed four-fold recipient route from
+`scripts/omni_np/engine_a_folds.py`. `routes.parquet` maps all 1,601,698 eligible V4 acquisitions
+to normalized key, physical owner, registered copy root and complement fold. `keys.parquet` maps
+240,400 keys to their transitive component representative and fold. The manifest binds every input
+and certifies zero external holdout overlap and zero key/root crossings. `fold-strata.json`
+reports the existing V4 condition strata by that route. The route is a fold assignment for future
+out-of-fold teachers.
+`runs/omni/omni-np/engine-a-frozen/ema_15528.pt` (26.9 MiB) is the fixed score variant from
+`scripts/omni_np/engine_a_arm.py`; its binding signs the original terminal V4 tensors and the .5
+conserving intensity coefficient. No new weights are fit. The `omni-a-bilateral` scores use the
+existing seven packed evaluation tables.
+[Engine A experiment](experiments/2026-11-25_omni-np_engine-a-conserved.md)
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.

@@ -30,6 +30,7 @@ RUNS = {
     "control": ("omni-v5-control", SEALED / "v5-control/ema_5176.pt"),
     "challengers": ("omni-v5-challengers", SEALED / "v5-challengers/ema_5176.pt"),
     "intensity": ("omni-v5-intensity", SEALED / "v5-intensity/ema_3072.pt"),
+    "bilateral": ("omni-a-bilateral", SEALED / "engine-a-frozen/ema_15528.pt"),
 }
 POSITION = ("spec_mean", "spec_min", "spec_max", "n_spec")
 
@@ -38,7 +39,7 @@ def attach(rows, pack, arm, inputs, *, kin_name=None):
     name, checkpoint = RUNS[arm]
     score, meta = score_path(pack, kin_name or name, checkpoint)
     inputs.extend((score, meta, checkpoint))
-    exported = ("score", "ll", "r_cell", "r_list", *(() if arm in ("kin", "intensity") else POSITION))
+    exported = ("score", "ll", "r_cell", "r_list", *(() if arm in ("kin", "intensity", "bilateral") else POSITION))
     read = pl.read_parquet(score, columns=[*ID, *exported]).with_columns(
         (pl.col("r_cell") + pl.col("r_list")).alias("r"), pl.lit(True).alias("found"),
     ).rename({k: f"{arm}_{k}" for k in (*exported, "r", "found")})
@@ -51,7 +52,7 @@ def attach(rows, pack, arm, inputs, *, kin_name=None):
 def check_channels(rows, arms):
     result = {}
     for arm in arms:
-        shared = ("r_cell", "r_list") if arm == "intensity" else POSITION
+        shared = ("r_cell", "r_list") if arm in ("intensity", "bilateral") else POSITION
         cols = [(k, pl.col(f"{arm}_{k}"), pl.col(f"v4_{k}")) for k in shared]
         checks = rows.select(
             **{f"{k}_changed": a.ne_missing(b).sum() for k, a, b in cols},
@@ -93,11 +94,14 @@ def native_read(rows, queries, groups, arms):
     result = {"invariants": invariants, "cells": len(rows),
               "groups": summaries(ranks, groups, scores, comparisons),
               "v4_own_ll_rivals": fixed_pairs(rows, queries, groups, roles)}
-    if "intensity" in arms:
-        by_role = rows.with_columns(mark=pl.col("intensity_ll") - pl.col("v4_ll"))
+    for a in ("intensity", "bilateral"):
+        if a not in arms:
+            continue
+        by_role = rows.with_columns(mark=pl.col(f"{a}_ll") - pl.col("v4_ll"))
         truths = by_role.filter(pl.col("is_true") & pl.col("v4_ll").is_finite()).sort(
             ["qid", "v4_ll", "ik14"], descending=[False, True, False])
-        result["v4_reconstructed_mark"] = {
+        name = "v4_reconstructed_mark" if a == "intensity" else "v4_reconstructed_bilateral"
+        result[name] = {
             "v4_ll_selected_truth_mark_median": truths.unique("qid", keep="first")["mark"].median(),
             "all_finite_mark_median": by_role.select(pl.col("mark").filter(pl.col("mark").is_finite()).median()).item(),
             "groups": summaries(query_rr(queries, by_role, ("mark",)), groups, ("mark",)),
@@ -185,11 +189,11 @@ def z_np(data, arms, inputs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fit", choices=("readout", "intensity"), required=True)
+    ap.add_argument("--fit", choices=("readout", "intensity", "bilateral"), required=True)
     ap.add_argument("--set", choices=("nph1", "w1z"), required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    arms = ("control", "challengers") if args.fit == "readout" else ("intensity",)
+    arms = ("control", "challengers") if args.fit == "readout" else (args.fit,)
     data = Path("data")
     inputs = []
     with usage.Scope() as scope:
