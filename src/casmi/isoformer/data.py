@@ -24,13 +24,14 @@ from casmi.batchbuf import views
 from casmi.chem import ELEMENT_MASSES
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
-from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups, keys_of
+from casmi.e2s.ktrain import CostTables, Groups, held_groups, keys_of
 from casmi.forward.kinetics import adduct_tables
 from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.model import PeakBag
 from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape, Units, units as decode_units
+from casmi.omni.contracts import OmniShape, Units
+from casmi.omni.contracts import units as decode_units
 
 
 class PrecomputedBagCPU(NamedTuple):
@@ -246,7 +247,14 @@ def pack_unit_batches(
         seed=seed,
     )
     items = odata.epoch_items(g_use, lists, ct, ucfg, epoch, solos=False)
-    us = items["units"]
+    return fit_unit_batches(items["units"], lists, ct, max_units=max_units, rank_pairs=rank_pairs, cands=cands,
+                            members=members, n_buckets=n_buckets)
+
+
+def fit_unit_batches(us: odata.UnitStream, lists: odata.Lists, ct: CostTables, *, max_units: int, rank_pairs: int,
+                     cands: int, members: int, n_buckets: int = 3, require_geometry: bool = False
+                     ) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
+    """Fit the shared physical batch buffers to a preselected unit stream."""
     # Pack units greedily into batches of at most `max_units` units while staying within `rank_pairs`
     i_mol, i_spec, item_off, _, _ = odata.unit_instances(us, lists)
     pairs_per_inst = ct.frags[i_mol].astype(np.int64)
@@ -283,6 +291,8 @@ def pack_unit_batches(
     inst_keys = keys_of(i_mol, i_spec)
     pos = np.minimum(np.searchsorted(ct.keys, inst_keys), len(ct.keys) - 1)
     matched = ct.keys[pos] == inst_keys
+    if require_geometry and not matched.all():
+        raise ValueError(f"sealed unit stream lacks {int((~matched).sum())} physical edge counts")
     all_edges = np.where(matched, ct.edges[pos].astype(np.int64), all_peaks * 16)
 
     def _inst_sum(arr: np.ndarray) -> np.ndarray:
@@ -390,6 +400,7 @@ def precompute_peak_bag_cpu(
     compute_ann: bool = False,
     adduct_carrier: np.ndarray | None = None,
     layout: dict | None = None,
+    rng: np.random.Generator | None = None,
 ) -> PrecomputedBagCPU:
     """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
     lay = layout if layout is not None else shape.layout()[0]
@@ -424,7 +435,8 @@ def precompute_peak_bag_cpu(
     all_slots_per_q: list[list[int]] = []
     bag_slots_per_q: list[list[int]] = []
     bag_peaks_per_q: list[list[tuple[int, int, int]]] = []
-    rng = np.random.default_rng() if peak_dropout > 0.0 else None
+    if rng is None and peak_dropout > 0.0:
+        rng = np.random.default_rng()
 
     for b in range(B_q):
         if not q_active_cpu[b]:

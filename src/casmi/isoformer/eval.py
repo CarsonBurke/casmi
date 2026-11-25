@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +29,7 @@ from casmi.device import amp_dtype as device_amp_dtype
 from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
 from casmi.isoformer.data import (
     KMINE2,
     ROOT,
@@ -43,21 +44,69 @@ from casmi.metric import grouped_rr
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import OmniShape
+from casmi.omni.model import OmniModel
+from casmi.receipt import file_digest
 
 NP500 = ROOT / "data/tmp/verifier_20261122/np500"
 W1 = ROOT / "data/e2s/omni/w1"
 
 
-def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+def _load_axial(ck: Mapping, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig]:
     mcfg = IsoFormerConfig(**ck["model_config"])
     model = IsoFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
-    bb_path = Path(ck["backbone_ckpt"])
-    if not bb_path.is_absolute():
-        bb_path = ROOT / bb_path
-    return model, mcfg, bb_path
+    return model, mcfg
+
+
+def _backbone_path(ck: Mapping) -> Path:
+    return ROOT / Path(ck["backbone_ckpt"])
+
+
+def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
+    """Load the axial model and its base checkpoint path for callers that only inspect the axial model."""
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    model, cfg = _load_axial(ck, device)
+    return model, cfg, _backbone_path(ck)
+
+
+def load_scoring_models(
+    ckpt_path: Path,
+    device: torch.device,
+    *,
+    backbone_ckpt: Path | None = None,
+) -> tuple[IsoFormer, IsoFormerConfig, OmniModel]:
+    """Load the axial and kinetic weights as a matched pair, including the trained Omni overlay."""
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    base_path = backbone_ckpt if backbone_ckpt is not None else _backbone_path(ck)
+    mode = ck.get("train_config", {}).get("unfreeze_backbone_mode", "none")
+    overlay = ck.get("backbone_state")
+    digest = ck.get("backbone_sha256")
+    if mode != "none" and (not isinstance(overlay, Mapping) or not overlay or digest is None):
+        raise ValueError(f"{ckpt_path}: unfrozen checkpoint lacks its backbone overlay or base digest")
+    if mode == "none" and overlay is not None:
+        raise ValueError(f"{ckpt_path}: frozen checkpoint unexpectedly contains a backbone overlay")
+    if digest is not None and (not isinstance(digest, str) or file_digest(base_path)["sha256"] != digest):
+        raise ValueError(f"{ckpt_path}: backbone checkpoint digest differs from the trained base: {base_path}")
+
+    if overlay is None:
+        backbone = load_frozen_omni(base_path, device)
+    else:
+        backbone = load_frozen_omni(base_path, torch.device("cpu"))
+        params = dict(backbone_trainable_parameters(backbone, mode))
+        if params.keys() != overlay.keys():
+            raise ValueError(f"{ckpt_path}: backbone overlay has different parameter names from mode {mode}")
+        for name, param in params.items():
+            value = overlay[name]
+            if not isinstance(value, torch.Tensor) or value.shape != param.shape or value.dtype != param.dtype:
+                raise ValueError(f"{ckpt_path}: incompatible backbone overlay tensor for {name}")
+            if not torch.isfinite(value).all():
+                raise ValueError(f"{ckpt_path}: nonfinite backbone overlay tensor for {name}")
+            param.copy_(value)
+        backbone.to(device)
+
+    model, cfg = _load_axial(ck, device)
+    return model, cfg, backbone
 
 
 def _pack_read_batches(
@@ -288,6 +337,7 @@ def score_table(
     max_units: int = 2,
     hits: int = 32,
     seed: int = 0,
+    backbone_ckpt: Path | None = None,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -399,10 +449,9 @@ def score_table(
     colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
     layouts = [sh.layout()[0] for sh in shapes]
 
-    model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    model, mcfg, backbone = load_scoring_models(ckpt_path, device, backbone_ckpt=backbone_ckpt)
     if device.type == "cuda":
         model.compile_hot_blocks()
-    backbone = load_frozen_omni(bb_path, device)
     b_summary = ", ".join(
         f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
     )
@@ -859,6 +908,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
     sp.add_argument("--proposal", default="")
     sp.add_argument("--partner-proposal", default="")
+    sp.add_argument("--backbone-ckpt", type=Path)
     sp.add_argument("--topk", type=int, default=64)
     sp.add_argument("--extra-random", type=int, default=0)
     sp.add_argument("--max-units", type=int, default=2)
@@ -895,6 +945,7 @@ def main(argv: list[str] | None = None) -> None:
             max_units=args.max_units,
             hits=args.hits,
             seed=args.seed,
+            backbone_ckpt=args.backbone_ckpt,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
