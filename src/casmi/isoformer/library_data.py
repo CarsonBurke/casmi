@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +73,74 @@ def _lookup(keys: np.ndarray, requests: np.ndarray, *, required: str = "") -> tu
 
 
 @dataclass(frozen=True)
+class LibraryTopologySidecar:
+    """Native candidate rows and physical donor slots of one checked parent."""
+
+    loss_is_neutral_shift: np.ndarray
+    neutral_delta: np.ndarray
+    mcs_core: np.ndarray
+    mcs_modified: np.ndarray
+    mcs_valid: np.ndarray
+    exact_scan_score: np.ndarray
+    exact_scan_valid: np.ndarray
+
+    @classmethod
+    def open(cls, path: Path, base_sha: str, *, fit: bool) -> LibraryTopologySidecar:
+        manifest = json.loads((path / "manifest.json").read_text())
+        if manifest.get("format") != "iso-rag-topology-v1" or manifest.get("base_sha256") != base_sha:
+            raise ValueError("library topology manifest must bind the exact parent library sidecar")
+        purpose = manifest.get("purpose")
+        if purpose not in ("fit", "evaluation", "diagnostic") or (fit and purpose != "fit"):
+            raise ValueError("library topology sidecar has an incompatible purpose")
+        arrays = {}
+        for field in fields(cls):
+            name = f"{field.name}.npy"
+            if manifest["outputs"].get(name) != receipt.file_digest(path / name):
+                raise ValueError(f"library topology array changed: {path / name}")
+            arrays[field.name] = np.load(path / name, mmap_mode="r", allow_pickle=False)
+        return cls(**arrays)
+
+    def validate(self, base: LibrarySidecar) -> None:
+        count = len(base.candidate_keys)
+        pair_shape = (count, base.peak.shape[1])
+        for name, shape, dtype in (
+            ("loss_is_neutral_shift", base.peak_valid.shape, bool),
+            ("neutral_delta", base.peak_valid.shape, np.float32),
+            ("mcs_core", (*pair_shape, 2), np.int64),
+            ("mcs_modified", (*pair_shape, 2), np.int64),
+            ("mcs_valid", pair_shape, bool),
+            ("exact_scan_score", (count,), np.float32),
+            ("exact_scan_valid", (count,), bool),
+        ):
+            arr = getattr(self, name)
+            if arr.shape != shape or arr.dtype != dtype:
+                raise ValueError(f"{name} must have shape {shape} and dtype {np.dtype(dtype)}")
+        if (self.loss_is_neutral_shift & (~base.peak_valid | (base.peak[..., 5] <= 0)
+                                          | (base.peak[..., 3] > 0))).any():
+            raise ValueError("a same-carrier neutral shift requires an unambiguous physical loss match")
+        if not np.isfinite(self.neutral_delta).all() or (
+            (self.neutral_delta != 0)
+            & ~(base.peak_valid & ((base.peak[..., 3] > 0) | self.loss_is_neutral_shift))
+        ).any() or (self.loss_is_neutral_shift & (self.neutral_delta == 0)).any():
+            raise ValueError("neutral precursor deltas require a qualified physical shift")
+        core, modified, valid = self.mcs_core, self.mcs_modified, self.mcs_valid
+        if (core & modified).any() or ((core != 0) & ~valid[..., None]).any() or (
+            (modified != 0) & ~valid[..., None]
+        ).any() or (valid & ~(core != 0).any(axis=-1)).any():
+            raise ValueError("library topology contains overlapping or inactive atom words")
+        if base.same_metric_key is None or (valid & base.same_metric_key[:, :pair_shape[1]]).any():
+            raise ValueError("library topology requires v3 literal non-own-key donors")
+        if base.donor_present is not None:
+            indices, _ = _lookup(base.bag_ids.reshape(-1, 1), base.candidate_keys[:, :1], required="bag")
+            if (valid & ~base.donor_present[indices, :pair_shape[1]]).any():
+                raise ValueError("library topology references an unavailable donor slot")
+        scores, exact = self.exact_scan_score, self.exact_scan_valid
+        if (not np.isfinite(scores).all() or (scores < 0).any() or (scores > 1).any()
+                or ((scores != 0) & ~exact).any() or (exact & ~base.same_key.any(axis=-1)).any()):
+            raise ValueError("full-scan scores require guarded exact owners and finite [0, 1] values")
+
+
+@dataclass(frozen=True)
 class LibrarySidecar:
     """Read-only arrays bound to one certified slate and its PackedSpectra store.
 
@@ -98,12 +166,14 @@ class LibrarySidecar:
     donor_present: np.ndarray | None = None  # [Q, R], omitted by v1 when W = R
     flash_entropy: np.ndarray | None = None   # [Q, R], optional v3 spectral similarity
     same_metric_key: np.ndarray | None = None  # [C, R], optional v3 literal identity
+    topology: LibraryTopologySidecar | None = None
 
     @classmethod
     def open(
         cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path, *,
         donor_readout: bool | None = None,
         flash_analog: bool | None = None,
+        topology: bool = False, topology_fit: bool = False,
     ) -> LibrarySidecar:
         manifest = json.loads((path / "manifest.json").read_text())
         format_name = manifest["format"]
@@ -112,6 +182,8 @@ class LibrarySidecar:
         flash = format_name == "iso-rag-sidecar-v3"
         if flash_analog is True and not flash:
             raise ValueError("library_flash_analog requires a v3 library sidecar")
+        if topology and not flash:
+            raise ValueError("native library topology requires a v3 library sidecar")
         if flash_analog is False and flash:
             raise ValueError("v3 library sidecar requires a model with library_flash_analog")
         wide = format_name == "iso-rag-sidecar-v2"
@@ -124,7 +196,7 @@ class LibrarySidecar:
         if (flash or wide) and donor_readout is False:
             kind = "v3" if flash else "wide"
             raise ValueError(f"{kind} library sidecar requires a model with library_donor_readout")
-        optional = {"donor_present": wide, "flash_entropy": flash, "same_metric_key": flash}
+        optional = {"donor_present": wide, "flash_entropy": flash, "same_metric_key": flash, "topology": False}
         outputs = manifest["outputs"]
         if wide != ("donor_present.npy" in outputs):
             raise ValueError("library sidecar donor presence mask does not match its format")
@@ -154,6 +226,12 @@ class LibrarySidecar:
                 declared = manifest.get(name)
                 if type(declared) is not int or declared != width:
                     raise ValueError(f"library sidecar {name} differs from its declared width")
+
+        if topology:
+            native = LibraryTopologySidecar.open(path / "topology", receipt.file_digest(path / "manifest.json")["sha256"],
+                                                 fit=topology_fit)
+            native.validate(sidecar)
+            sidecar = replace(sidecar, topology=native)
         return sidecar
 
     def __post_init__(self):
@@ -242,6 +320,13 @@ class LibrarySidecar:
         if self.flash_entropy is not None:
             flash = {"flash_entropy": np.zeros((batch, width), dtype=self.flash_entropy.dtype),
                      "same_metric_key": np.zeros((batch, candidates, width), dtype=bool)}
+        peak_topology = {"loss_is_neutral_shift", "neutral_delta"}
+        topology = {}
+        if self.topology is not None:
+            for field in fields(self.topology):
+                arr = getattr(self.topology, field.name)
+                shape = (batch, peaks if field.name in peak_topology else candidates, *arr.shape[1:])
+                topology[field.name] = np.zeros(shape, dtype=arr.dtype)
         output = LibraryEvidence(
             np.zeros((batch, peaks, peak_width, PEAK_FEATURES), dtype=self.peak.dtype),
             np.zeros((batch, peaks, peak_width), dtype=bool),
@@ -250,7 +335,7 @@ class LibrarySidecar:
             np.zeros((batch, candidates, width, PAIR_FEATURES), dtype=self.pair.dtype),
             np.zeros((batch, candidates, width), dtype=bool),
             np.zeros((batch, width), dtype=bool) if self.donor_present is not None else None,
-            **flash,
+            **flash, **topology,
         )
 
         active = bag_ids >= 0
@@ -267,6 +352,10 @@ class LibrarySidecar:
         output.same_key[b, k] = self.same_key[candidate_index]
         if self.same_metric_key is not None:
             output.same_metric_key[b, k] = self.same_metric_key[candidate_index]
+
+        for name, array in topology.items():
+            if name not in peak_topology:
+                array[b, k] = getattr(self.topology, name)[candidate_index]
 
         # Authorize every active acquisition, even if peak sampling dropped it.
         all_b, all_s = np.nonzero(pre.all_valid.numpy())
@@ -288,6 +377,9 @@ class LibrarySidecar:
         out_b, out_p, indexes = b[on_record], p[on_record], peak_index[on_record]
         output.peak[out_b, out_p] = self.peak[indexes]
         output.peak_valid[out_b, out_p] = self.peak_valid[indexes]
+        if self.topology is not None:
+            for name in peak_topology:
+                topology[name][out_b, out_p] = getattr(self.topology, name)[indexes]
         output.direct[out_b, out_p] = self.direct[indexes]
         return LibraryEvidence(*(None if array is None else torch.from_numpy(array) for array in output))
 

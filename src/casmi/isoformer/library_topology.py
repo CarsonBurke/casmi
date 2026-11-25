@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import torch
+from torch import nn
+
+from casmi.chem import ELEMENT_MASSES
+from casmi.isoformer.library import LibraryEvidence
+from casmi.isoformer.library_peaks import TOL_DA
 
 
 class SiteFractions(NamedTuple):
@@ -44,3 +49,57 @@ def marginal_site_fractions(
     fractions = counts / torch.where(expected_size > 0, expected_size, 1.0)
     width = pair_valid.shape[-1]
     return SiteFractions(fractions[..., :width], fractions[..., width:])
+
+
+class LibraryTopologyReadout(nn.Module):
+    """Score guarded ion/site agreement and the independent exact-scan comparator."""
+
+    def __init__(self):
+        super().__init__()
+        self.sites = nn.Linear(4, 1, bias=False)
+        self.exact = nn.Linear(1, 1, bias=False)
+        nn.init.zeros_(self.sites.weight)
+        nn.init.zeros_(self.exact.weight)
+        self.register_buffer("element_mass", torch.tensor(ELEMENT_MASSES, dtype=torch.float32), persistent=False)
+
+    def forward(
+        self, membership: torch.Tensor, evidence: LibraryEvidence,
+        peak_valid: torch.Tensor, candidate_valid: torch.Tensor,
+    ) -> torch.Tensor:
+        core, modified, pairs = evidence.mcs_core, evidence.mcs_modified, evidence.mcs_valid
+        exact, exact_valid = evidence.exact_scan_score, evidence.exact_scan_valid
+        flash, metric = evidence.flash_entropy, evidence.same_metric_key
+        loss_shift, observed_delta = evidence.loss_is_neutral_shift, evidence.neutral_delta
+        if any(x is None for x in (core, modified, pairs, exact, exact_valid, flash, metric, loss_shift, observed_delta)):
+            raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
+        width = evidence.peak.shape[2]
+        pairs = pairs & candidate_valid[..., None] & ~metric[..., :width]
+        if evidence.donor_valid is not None:
+            pairs = pairs & evidence.donor_valid[:, None, :width]
+        sites = marginal_site_fractions(membership, core, modified, pairs)
+        measured = peak_valid[..., None] & evidence.peak_valid
+        q, direct, neutral, loss = (evidence.peak[..., i].float() for i in (0, 1, 3, 5))
+        shifted = torch.where(loss_shift, loss, neutral)
+        # Direct and displacement matches at the same query ion are ambiguous.
+        q = torch.where(measured, q, 0.0)
+        direct_only = measured & evidence.direct & (direct > 0) & (shifted == 0)
+        shift_only = measured & (direct == 0) & (shifted > 0)
+        direct = q * torch.where(direct_only, direct, 0.0)
+        shifted = q * torch.where(shift_only, shifted, 0.0)
+
+        confidence = torch.where(pairs, flash[:, None, :width].float().pow(4), 0.0)
+        norm = confidence.sum(-1, keepdim=True)
+        confidence = confidence / torch.where(norm > 0, norm, 1.0)
+        invariant = direct[:, None] * confidence[:, :, None, :]
+        delta = evidence.pair[:, :, :width, 1:].float() @ self.element_mass
+        mass_compatible = ((observed_delta[:, None] - delta[:, :, None]).abs() <= 2 * TOL_DA)
+        mass_compatible = mass_compatible & (observed_delta[:, None].abs() > 2 * TOL_DA)
+        displaced = shifted[:, None] * confidence[:, :, None, :] * mass_compatible
+        features = torch.stack((
+            (invariant * sites.core).sum((-1, -2)),
+            (invariant * sites.modified).sum((-1, -2)),
+            (displaced * sites.modified).sum((-1, -2)),
+            (displaced * sites.core).sum((-1, -2)),
+        ), dim=-1)
+        exact = torch.where(exact_valid & candidate_valid, exact.float(), 0.0)
+        return self.sites(features).squeeze(-1) + self.exact(exact[..., None]).squeeze(-1)

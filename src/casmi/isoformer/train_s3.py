@@ -166,6 +166,7 @@ class Stage3TrainConfig:
     library_donor_readout: bool = False
     library_flash_analog: bool = False
     library_direct_logit: bool = False
+    library_topology: bool = False
     lib_aux_weight: float = 0.0
     axial_peak_atom: bool = False
     frag_atom_bind: bool = True
@@ -261,6 +262,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_donor_readout=cfg.library_donor_readout,
             library_flash_analog=cfg.library_flash_analog,
             library_direct_logit=cfg.library_direct_logit,
+            library_topology=cfg.library_topology,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
             frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
             mol_contrastive=cfg.mol_contrastive or base_cfg.mol_contrastive,
@@ -317,6 +319,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_donor_readout=cfg.library_donor_readout,
         library_flash_analog=cfg.library_flash_analog,
         library_direct_logit=cfg.library_direct_logit,
+        library_topology=cfg.library_topology,
         axial_peak_atom=cfg.axial_peak_atom,
         frag_atom_mask=cfg.frag_atom_mask,
         mol_contrastive=cfg.mol_contrastive,
@@ -504,6 +507,8 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
     if not cfg.library_direct_logit:
         optimizer_config.pop("library_direct_logit", None)
+    if not cfg.library_topology:
+        optimizer_config.pop("library_topology", None)
     if cfg.lib_aux_weight == 0.0:
         optimizer_config.pop("lib_aux_weight", None)
     if not cfg.intensity_physics:
@@ -576,6 +581,8 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
             or any(stage_inputs[role] != digests[name] for role, name in s2_inputs.items())):
         raise ValueError("the signed donor/S3 plan differs from its exact CPU coverage and packing receipt")
     optimizer_config = _stage3_optimizer_config(cfg)
+    if cfg.library_topology:
+        digests["library_topology"] = receipt.file_digest(Path(cfg.library_sidecar) / "topology" / "manifest.json")
     return {
         "format": "stage3-kinetic-axial-v1", "config": optimizer_config, "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),
@@ -670,6 +677,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("Flash analog training requires a signed library sidecar and library donor readout")
     if cfg.library_direct_logit and (not cfg.library_sidecar or not cfg.library_donor_readout):
         raise ValueError("direct library logit readout requires a signed library sidecar and library donor readout")
+    if cfg.library_topology and (not cfg.library_flash_analog or not cfg.backbone_sha256):
+        raise ValueError("library topology training requires signed Flash evidence and a counted backbone fit")
     if cfg.lib_aux_weight < 0.0:
         raise ValueError("lib_aux_weight must be nonnegative")
     if cfg.lib_aux_weight > 0.0 and not cfg.library_direct_logit:
@@ -716,6 +725,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         del model_config["library_flash_analog"]  # Older serving archives accept the unchanged architecture.
     if not mcfg.library_direct_logit:
         model_config.pop("library_direct_logit", None)
+    if not mcfg.library_topology:
+        model_config.pop("library_topology", None)
     if not mcfg.intensity_physics:
         model_config.pop("intensity_physics", None)
     if not mcfg.frag_atom_mask:
@@ -756,7 +767,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         bags_dir = Path(cfg.s3_dir)
         stores = json.loads((bags_dir / "manifest.json").read_text())["stores"]
         sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]),
-                                      donor_readout=mcfg.library_donor_readout, flash_analog=mcfg.library_flash_analog)
+                                      donor_readout=mcfg.library_donor_readout, flash_analog=mcfg.library_flash_analog,
+                                      topology=mcfg.library_topology, topology_fit=True)
         library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
     print(
         f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "
@@ -1226,6 +1238,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="read Flash-Entropy features and exclude literal self-matches from donor analogs")
         sp.add_argument("--library-direct-logit", action="store_true",
                         help="add direct gated r_lib skip + neighbor_analog aggregates + C1/C3 absent split")
+        sp.add_argument("--library-topology", action="store_true",
+                        help="read signed native ion/site masks and the full-scan exact comparator")
         sp.add_argument("--lib-aux-weight", type=float, default=0.0,
                         help="auxiliary zero-prior CE weight on s_lib_analog / s_lib_exact (requires --library-direct-logit)")
         sp.add_argument("--axial-peak-atom", action="store_true")
@@ -1301,6 +1315,7 @@ def main(argv: list[str] | None = None) -> None:
         library_donor_readout=args.library_donor_readout,
         library_flash_analog=args.library_flash_analog,
         library_direct_logit=args.library_direct_logit,
+        library_topology=args.library_topology,
         lib_aux_weight=args.lib_aux_weight,
         axial_peak_atom=args.axial_peak_atom,
         graph_adapter_layers=args.graph_adapter_layers,

@@ -49,6 +49,14 @@ class LibraryEvidence(NamedTuple):
     flash_entropy: torch.Tensor | None = None  # (B, R_donor), raw retrieval score, zero if unavailable
     same_metric_key: torch.Tensor | None = None  # (B, K, R_donor), literal identity before exact-use eligibility
 
+    loss_is_neutral_shift: torch.Tensor | None = None  # (B, P, R_peak), signed same-carrier physical match
+    neutral_delta: torch.Tensor | None = None  # (B, P, R_peak), measured carrier-corrected Da
+    mcs_core: torch.Tensor | None = None       # (B, K, R_peak, 2), signed native atom words
+    mcs_modified: torch.Tensor | None = None   # (B, K, R_peak, 2)
+    mcs_valid: torch.Tensor | None = None      # (B, K, R_peak), guarded non-own-key pair
+    exact_scan_score: torch.Tensor | None = None  # (B, K), full admissible scan comparator
+    exact_scan_valid: torch.Tensor | None = None  # (B, K), measured exact score
+
 
 class LibraryAnalogFusion(nn.Module):
     """Candidate peak states read compact, shared evidence at the same ions.

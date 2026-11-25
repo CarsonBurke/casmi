@@ -217,3 +217,54 @@ def test_v3_binds_flash_scores_and_projects_literal_identity_before_padding(tmp_
     np.save(pack / "same_metric_key.npy", ~literal, allow_pickle=False)
     with pytest.raises(ValueError, match="array changed.*same_metric_key"):
         LibrarySidecar.open(pack, tmp_path, spectra, graph)
+
+
+def test_topology_companion_binds_parent_and_projects_both_native_axes(tmp_path):
+    legacy = _sidecar()
+    pad = ((0, 0), (0, 2))
+    peak = np.pad(legacy.peak, (*pad, (0, 0)))
+    peak[1, 0, 3] = 0
+    same_key = np.pad(legacy.same_key, pad)
+    base = dataclasses.replace(
+        legacy, donor=np.pad(legacy.donor, (*pad, (0, 0))),
+        pair=np.pad(legacy.pair, (*pad, (0, 0))), peak=peak,
+        peak_valid=np.pad(legacy.peak_valid, pad), direct=np.pad(legacy.direct, pad),
+        same_key=same_key, flash_entropy=np.ones((2, 4), np.float32), same_metric_key=same_key,
+    )
+    pack, spectra, graph, _ = _signed(base, tmp_path, 3)
+    companion = pack / "topology"
+    companion.mkdir()
+    words = np.zeros((3, 4, 2), dtype=np.int64)
+    words[1, 0, 0] = 1
+    loss = np.zeros((3, 4), dtype=bool)
+    loss[1, 0] = True
+    arrays = {
+        "mcs_core": words, "mcs_modified": 2 * words,
+        "mcs_valid": words[..., 0] != 0, "loss_is_neutral_shift": loss, "neutral_delta": 14 * loss.astype(np.float32),
+        "exact_scan_score": np.array([.5, 0., .25], dtype=np.float32),
+        "exact_scan_valid": np.array([True, False, True]),
+    }
+    for name, values in arrays.items():
+        np.save(companion / f"{name}.npy", values, allow_pickle=False)
+    seal = companion / "manifest.json"
+    manifest = {"format": "iso-rag-topology-v1", "purpose": "diagnostic",
+                "base_sha256": receipt.file_digest(pack / "manifest.json")["sha256"],
+                "outputs": {p.name: receipt.file_digest(p) for p in companion.glob("*.npy")}}
+    receipt.write(seal, manifest)
+    legacy_loaded = LibrarySidecar.open(pack, tmp_path, spectra, graph)
+    assert _assemble(legacy_loaded).mcs_core is None
+    loaded = LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
+    out = move_library(_assemble(loaded), "cpu")
+    assert out.mcs_core[:, :, 0, 0].tolist() == [[0, 1], [0, 0], [0, 0]]
+    assert out.exact_scan_score.tolist() == [[.25, 0.], [.5, 0.], [0., 0.]]
+    assert out.loss_is_neutral_shift[:, :, 0].tolist() == [[True, False, False], [False] * 3, [False] * 3]
+    assert out.neutral_delta[:, :, 0].sum().item() == 14
+    with pytest.raises(ValueError, match="incompatible purpose"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True, topology_fit=True)
+    receipt.write(seal, manifest | {"base_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="exact parent"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
+    receipt.write(seal, manifest)
+    np.save(companion / "mcs_core.npy", ~words, allow_pickle=False)
+    with pytest.raises(ValueError, match="array changed.*mcs_core"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
