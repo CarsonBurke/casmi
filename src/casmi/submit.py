@@ -53,7 +53,13 @@ from casmi import compile_cache
 from casmi.analogs import analog_features, build_index, search_analogs
 from casmi.data import curated
 from casmi.data.library import reference_store, reference_structures
-from casmi.eval.candidates import build_candidates, dedupe_tautomers, library_structures, query_masses
+from casmi.eval.candidates import (
+    build_candidates,
+    dedupe_tautomers,
+    drawing_variants,
+    library_structures,
+    query_masses,
+)
 from casmi.eval.extend import extend
 from casmi.eval.library import library_features
 from casmi.eval.pool import merge_generated, merge_guided
@@ -432,6 +438,9 @@ def main() -> None:
                          "the served score fused with the writer's likelihood")
     ap.add_argument("--writer-weight", type=float, default=None,
                     help="the writer's weight in that fusion (z-scores within a formula group); required with --writer")
+    companion = ap.add_mutually_exclusive_group()
+    companion.add_argument("--drawing-variants", type=Path, help="signed alternate drawing catalogue")
+    companion.add_argument("--no-drawing-variants", action="store_true", help="replay the primary catalogue only")
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     ap.add_argument("--exclusions", type=Path, default=None,
                     help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
@@ -462,7 +471,8 @@ def main() -> None:
     qstore = SpectrumStore(args.test / "spectra_store")
     exclusions = None if args.exclusions is None else Exclusions.read(args.exclusions, queries)
     masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
-    cands = build_candidates(masses, library_structures(), args.ppm, exclusions=exclusions)
+    variants = None if args.no_drawing_variants else drawing_variants(args.drawing_variants)
+    cands = build_candidates(masses, library_structures(), args.ppm, threads=args.workers, exclusions=exclusions, variants=variants)
     print(f"candidates: {cands.height} rows for {cands['qid'].n_unique()} of {queries.height} queries")
     if args.mode == "ranker":
         cands = ranker_scores(queries, qstore, cands, inverse, args.unseen_lib,

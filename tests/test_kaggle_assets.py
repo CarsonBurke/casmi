@@ -1294,3 +1294,32 @@ def test_a_harvest_that_is_not_its_manifests_is_refused(builder, tmp_path, extra
     with pytest.raises(ValueError, match=error):
         builder.stage_compile_cache("compile-cache", _harvest(tmp_path, extra, wrong), data_root=tmp_path)
     assert not (tmp_path / "kaggle/compile-cache").exists()
+
+
+def test_live_release_drawing_variants_follow_selected_primary(builder, tmp_path):
+    import polars as pl
+
+    from casmi import receipt
+    from casmi.data.catalogue_variants import FORMAT, publish
+
+    base, overlay = tmp_path / "base", tmp_path / "overlay"
+    database = "data/db/structures.parquet"
+    primary = base / database
+    primary.parent.mkdir(parents=True)
+    primary.write_bytes(b"original database")
+    variants = base / builder.VARIANT_DATA
+    frame = pl.DataFrame({
+        "source_ik14": ["PRIMARYKEYONLY"], "primary_smiles": ["CCO"], "smiles": ["CCCCCO"],
+        "formula": ["C5H12O"], "mono": [90.0],
+        "provenance": [[{"source": "coconut", "accession": "CNP1", "structure_id": "CNP1"}]],
+    })
+    publish(variants, frame, {
+        "inputs": {"database": receipt.file_digest(primary)},
+        "config": {"format": FORMAT, "scope": "complete"},
+    })
+    assert builder.require_variant_data([base]) == [builder.VARIANT_DATA]
+    replacement = overlay / database
+    replacement.parent.mkdir(parents=True)
+    replacement.write_bytes(b"replacement database")
+    with pytest.raises(ValueError, match="another catalogue"):
+        builder.require_variant_data([base, overlay])

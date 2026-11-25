@@ -63,3 +63,79 @@ def test_eval_masses_give_exact_precursor_pools_measured_errors():
     m = eval_masses(queries, meta).sort("qid")
     ppm = (m["query_mass"].to_numpy() - np.array(mass)) / np.array(mass) * 1e6
     assert np.allclose(ppm, 2.0, atol=0.01)  # np kept as measured, pub drawn from np's errors
+
+
+def test_alternate_drawings_retrieve_and_issue_by_own_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi import receipt, submit
+    from casmi.chem import PROTON, formula_mass, parse_formula
+    from casmi.data import curated
+    from casmi.data.catalogue_variants import FILENAME, FORMAT, publish
+    from casmi.eval import candidates
+    from casmi.exclusions import Exclusions
+
+    primary, variant = "CCCC(=O)OC", "CCOC(=O)CC"
+    old_key, new_key = metric_key(primary), metric_key(variant)
+    formula = "C5H10O2"
+    mass = formula_mass(parse_formula(formula))
+    db = tmp_path / "structures.parquet"
+    pl.DataFrame({
+        "ik14": [old_key], "smiles": [primary], "formula": [formula], "mono": [mass],
+        "in_pubchem": [True], "in_coconut": [False], "in_lotus": [False],
+        "cid": [1], "pc_n_cids": [2], "pc_literature": [7], "pc_patents": [1], "pc_synonyms": [3],
+    }).write_parquet(db)
+    path = tmp_path / FILENAME
+    publish(path, pl.DataFrame({
+        "source_ik14": [old_key], "smiles": [variant], "primary_smiles": [primary], "formula": [formula], "mono": [mass],
+        "provenance": [[{"source": "chebi", "accession": "CHEBI:2", "structure_id": "23"}]],
+    }), {"inputs": {"database": receipt.file_digest(db)}, "config": {"format": FORMAT, "scope": "complete"}})
+    library = pl.DataFrame({
+        "smiles": [variant], "formula": [formula], "mono": [mass], "lib_mol_id": [11],
+        "train_ik14s": [[old_key]], "lib_metric_key": [new_key],
+    })
+    masses = pl.DataFrame({"qid": [1, 2, 3], "query_mass": [mass, mass, mass + 1.]})
+    monkeypatch.setattr(candidates, "DB", db)
+    reader = candidates.drawing_variants()
+    retrieved = candidates.build_candidates(masses, library, 10.0, threads=1, variants=reader)
+    assert retrieved["qid"].to_list().count(3) == 0
+    alt = retrieved.filter(pl.col("variant_provenance").is_not_null())
+    assert alt.height == 2
+    assert alt["ik14"].to_list() == ["v0000000000000"] * 2
+    assert alt["source_ik14"].to_list() == [old_key] * 2 and alt["metric_key"].to_list() == [new_key] * 2
+    assert alt["lib_mol_id"].to_list() == [11] * 2
+    assert alt["pc_literature"].to_list() == [0] * 2
+    assert retrieved.filter(pl.col("ik14") == old_key)["in_library"].to_list() == [False] * 2
+
+    member_path = tmp_path / "curated.parquet"
+    pl.DataFrame({"ik14": [old_key], "in_hmdb": [True], "in_chebi": [False],
+                  "in_lipidmaps": [False], "in_npatlas": [False]}).write_parquet(member_path)
+    alt_flags = curated.flags(retrieved, member_path).filter(pl.col("ik14").str.starts_with("v"))
+    assert alt_flags["in_chebi"].all() and not alt_flags["in_hmdb"].any()
+    exclusions = Exclusions(
+        pl.DataFrame(), pl.DataFrame(schema={"qid": pl.Int64, "mol_id": pl.Int64}),
+        pl.DataFrame({"qid": [2], "key": [new_key], "smiles": [variant], "formula": [formula]}), pl.DataFrame(),
+    )
+    strict = candidates.build_candidates(masses, library, 10.0, threads=1, variants=reader, exclusions=exclusions)
+    assert strict.filter(pl.col("variant_provenance").is_not_null())["qid"].to_list() == [1]
+    assert strict.filter(pl.col("qid") == 2)["lib_mol_id"].null_count() == 1
+
+    scored = retrieved.filter(pl.col("qid") == 1).with_columns(score=pl.lit(1.0))
+    duplicate = scored.filter(pl.col("variant_provenance").is_not_null()).with_columns(
+        ik14=pl.lit(new_key), score=pl.lit(2.0),
+    )
+    answers = submit.top_answers(pl.concat([scored, duplicate]), "score", workers=1)
+    assert answers["smiles"].to_list() == [[variant, primary]]
+
+    monkeypatch.setattr(submit, "read_queries", lambda _: pl.DataFrame(
+        {"qid": [1], "molecule_id": ["sample1"], "spectra": [[0]]},
+    ))
+    monkeypatch.setattr(submit, "SpectrumStore", lambda _: SimpleNamespace(meta=pl.DataFrame(
+        {"adduct": ["[M+H]+"], "precursor_mz": [mass + PROTON]},
+    )))
+    monkeypatch.setattr(submit, "library_structures", lambda: library)
+    sample, out = tmp_path / "sample.csv", tmp_path / "out.csv"
+    sample.write_text("molecule_id,smiles\nsample1,\n")
+    monkeypatch.setattr("sys.argv", ["submit", "--mode", "prior", "--sample", str(sample), "--out", str(out), "--workers", "1"])
+    submit.main()
+    assert set(pl.read_csv(out)["smiles"][0].split(";")) == {primary, variant}

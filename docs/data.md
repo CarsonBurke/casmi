@@ -1542,6 +1542,15 @@ to the production sidecar. The builder reuses the shared
 worktree descriptor rows, recorded in `catalogue-descriptor-reuse.json`).
 [Catalogue preservation record](experiments/2026-11-25_iso-rag_catalogue-variant-preservation.md)
 
+The live candidate CLI opens the matching catalogue companion and
+assigns a release-local physical drawing handle. The drawing's own
+provenance and exact key flow into the candidate ledger, and library
+matching for drawing variants uses exact identity.
+`data/tmp/iso_rag_20261125/variant-nomination/` (24 KiB) seals 26
+alternate candidates on the guarded 204-qid z_np production mass
+window replay. Build with `scripts.iso_rag.catalogue_variant_nomination`.
+[Variant nomination record](experiments/2026-11-25_iso-rag_catalogue-variant-nomination.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
