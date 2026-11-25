@@ -147,3 +147,12 @@ CPU 26391 halted before staging. The signed writer release names the
 umbrella C3 manifest while the physical guards and ISO-RAG roster bind its
 nested panel receipt. Resolve and verify the nested receipt explicitly
 before applying the V3 closure, then retry the same CPU stage.
+
+CPU 26393 froze 512 distinct fit-derived bags, including 448 training
+and 64 development copy components, and 12,085 native candidate
+drawings. All bags have guarded donor context and no component crosses
+the split. It used 11 lease-s and 1.19 GB peak anonymous. CPU 26395
+built 31,756 distinct physical pairs with 1,340 acquisitions, and GPU
+26396 took the fit-only verifier reward stage.
+[Fit cohort](../../data/tmp/c3_iterate_20261125/dispatch/preference/cohort/fit-cohort.json)
+· [Verifier geometry](../../data/tmp/c3_iterate_20261125/dispatch/preference/verifier/stage.json).

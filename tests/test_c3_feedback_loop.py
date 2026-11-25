@@ -183,3 +183,16 @@ def test_matched_round_ledger_preserves_invalid_attempts_and_inactive_queries(mo
     assert len(pl.read_parquet(final / "candidates.parquet")) == 2
     assert len(pl.read_parquet(final / "parents.parquet")) == 2
     assert read_json(final / "draws.json")["config"]["round2_draws"] == 3
+
+
+def test_v3_release_refuses_the_old_measured_donor_tape(tmp_path):
+    guard = tmp_path / "fit_guard.json"
+    release = tmp_path / "release.json"
+    proof = {"v3_proof": {"sha256": "closed"}}
+    receipt.write(guard, {"inputs": {"v3_copy_closure": proof}})
+    receipt.write(release, {"checkpoint": "sealed"})
+    stamp = {"config": {"v3_copy_closure": proof},
+             "inputs": {"writer_release": receipt.file_digest(release)}}
+    loop._check_context_closure(stamp, {"fit_guard": guard}, release)
+    with pytest.raises(ValueError, match="V3 copy closure"):
+        loop._check_context_closure({"config": {}, "inputs": {}}, {"fit_guard": guard}, release)

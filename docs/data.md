@@ -3478,3 +3478,8 @@ beside the directories.
 per-query attribution for the two matched writer policies. It records
 formula allocation, exact raw generation, nomination, finite score and
 stable Top-25 rank for truths outside the frozen direct alternatives.
+
+`data/tmp/c3_iterate_20261125/dispatch/guarded-context/` (25 MiB)
+projects the supplied-formula two-round inputs onto the V3-closed measured
+donor bank with slot four empty. The receipt binds the original physical
+queries, exact writer release and guard.

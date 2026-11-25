@@ -11,7 +11,7 @@ cd "$tree"
 release=$(realpath -- "$1")
 out=$(realpath -m -- "$2")
 inputs=$(realpath data/tmp/c3_search_20261124/inputs)
-context=$(realpath data/tmp/c3_iterate_20261124/measured-context)
+context=$(realpath "${C3_FEEDBACK_CONTEXT:-data/tmp/c3_iterate_20261124/measured-context}")
 round1="$out/round1"
 tape=()
 if (( $# == 3 )); then

@@ -16,8 +16,8 @@ from casmi.aligned.wdata import hypothesis_rows
 from casmi.aligned.writer import ABSENT, LOSSLESS_PEAKS, WriterConfig
 from casmi.denovo.tokens import Vocab
 from casmi.inverse.annotate import formula_counts
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.omni.startup import file_identity
+from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from scripts.editsearch.c3_evolve_inputs import load_seed_pools
 from scripts.editsearch.c3_inputs import ROOT
 from scripts.iso_rag.c1_census import checked, output, read
@@ -192,6 +192,46 @@ def stage(inputs: Path, rag: Path, data: Path, out: Path) -> None:
     print(json.dumps(stats), flush=True)
 
 
+def install_guarded_context(base: Path, parents: Path, release: Path, out: Path) -> None:
+    """Pack the V3-closed first three measured slots and leave the rewrite slot empty."""
+    from casmi.aligned.feedback_contract import read_json, require_digest, verify_writer_release
+    from scripts.editsearch.c3_evolve import _sealed_directory
+    from scripts.editsearch.c3_mixed_held import open_context
+
+    fit = verify_writer_release(release)
+    guard = read_json(fit["fit_guard"])["inputs"].get("v3_copy_closure")
+    parent = read_json(parents / "meta.json")
+    original = read_json(base / "context.json")
+    if (not guard or parent["config"]["copy_closure"] != guard
+            or original["inputs"]["c3"] != receipt.file_digest(fit["c3"])):
+        raise ValueError("The measured context and writer release require the same full copy closure")
+    queries = require_digest(fit["c3"].with_name("queries.parquet"), original["inputs"]["queries"])
+    vocab = Vocab(tuple(original["config"]["vocab"]))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as dest, usage.Scope() as scope:
+        held = pl.read_parquet(queries, columns=["qid", "panel", "pool"]).filter(panel="clean_z").sort("qid")
+        arrays = open_context(parents, base, "measured")
+        if not np.array_equal(held["qid"].to_numpy(), arrays["qids"]) or arrays["c_tok"].shape[1] != CONTEXT_WIDTH:
+            raise ValueError("The guarded donor context addresses another clean-z roster or slot width")
+        arrays["c_tok"][:, -1] = vocab.pad
+        arrays["c_formula"][:, -1] = 0
+        arrays["c_feat"][:, -1] = 0
+        arrays["p_analog"][:, :, -1] = 0
+        arrays["lib_rows"][:, -1] = -1
+        bound = held.select("pool").with_columns(
+            measured=pl.Series((arrays["lib_rows"] >= 0).any(axis=1)),
+            slots=pl.Series((arrays["lib_rows"] >= 0).sum(axis=1)),
+        ).group_by("pool").agg(pl.len(), pl.col("measured", "slots").sum()).sort("pool").to_dicts()
+        payload = dest / "context.npz"
+        np.savez(payload, **arrays)
+        inputs = {"base": base / "context.json", "parents": parents / "meta.json", "c3": fit["c3"],
+                  "queries": queries, "writer_release": release}
+        config = original["config"] | {"output": receipt.file_digest(payload), "coverage": bound,
+                                       "v3_copy_closure": guard, "scope": scope.report()}
+        receipt.write(dest / "context.json", receipt.receipt(inputs, config))
+    print(json.dumps(bound), flush=True)
+
+
 def context_for_lane(
     root: Path, parent_root: Path, vocab: Vocab, lane: str, *,
     fit_admission: Path | None = None, development: bool = False,
@@ -238,7 +278,16 @@ def main() -> None:
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--iso-rag", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--closed-parents", type=Path)
+    parser.add_argument("--base", type=Path)
+    parser.add_argument("--release", type=Path)
     a = parser.parse_args()
+    closed = (a.closed_parents, a.base, a.release)
+    if any(path is not None for path in closed):
+        if not all(path is not None for path in closed):
+            parser.error("guarded context requires --closed-parents, --base and --release")
+        install_guarded_context(a.base, a.closed_parents, a.release, a.out)
+        return
     with usage.Scope() as scope:
         stage(a.inputs or a.data / "tmp/c3_search_20261124/inputs",
               a.iso_rag or a.data / "tmp/iso_rag_20261124", a.data, a.out)

@@ -111,6 +111,13 @@ def sample(model, vocab, context, indices, draws: int, *, pass_number: int):
     return ids, logp, done
 
 
+def _check_context_closure(stamp: dict, live: dict, release: Path) -> None:
+    closure = read_json(live["fit_guard"])["inputs"].get("v3_copy_closure")
+    if closure is not None and (stamp["config"].get("v3_copy_closure") != closure
+                                or stamp["inputs"].get("writer_release") != receipt.file_digest(release)):
+        raise ValueError("The measured donor tape must bind the released V3 copy closure")
+
+
 def check(a) -> None:
     """Resolve both signed releases before the dispatcher acquires a GPU."""
     from casmi.aligned.writer import WriterConfig
@@ -121,6 +128,7 @@ def check(a) -> None:
     live = verify_writer_release(a.release)
     context_path = a.context / "context.json"
     stamp = read_json(context_path)
+    _check_context_closure(stamp, live, a.release)
     require_digest(a.inputs / "manifest.json", receipt.file_digest(live["c3"]))
     require_digest(a.inputs / "queries.parquet", stamp["inputs"]["queries"])
     require_digest(a.context / "context.npz", stamp["config"]["output"])
@@ -150,6 +158,7 @@ def decode(a) -> None:
     live = verify_writer_release(a.release)
     context_path = a.context / "context.json"
     context_meta = read_json(context_path)
+    _check_context_closure(context_meta, live, a.release)
     if receipt.file_digest(live["c3"]) != context_meta["inputs"]["c3"]:
         raise ValueError("Writer fit admission does not bind the scoring roster")
     require_digest(a.inputs / "queries.parquet", context_meta["inputs"]["queries"])
