@@ -28,10 +28,10 @@ ARCHIVE = Path("tmp/c3_neighbor_20261125")
 PAIR = ["qid", "mkey", "smiles"]
 
 
-def _read(data):
+def _read(data, portfolio):
     panel = data / C3 / "manifest.json"
     c3 = receipt.file_digest(panel)
-    site, port = (data / name / "proposals.json" for name in (SITE, PORTFOLIO))
+    site, port = data / SITE / "proposals.json", portfolio / "proposals.json"
     signed_site, signed_port = read_json(site), read_json(port)
     parent = signed_port["config"]["parents"]["site_admission"]
     if (signed_site["inputs"]["c3"] != c3 or signed_port["inputs"]["panel"] != c3
@@ -130,9 +130,9 @@ def _composition(row):
             "composition_reachable": delta == ZERO or delta in DIRECT or delta in COMPOSED}
 
 
-def measure(data: Path, out: Path) -> None:
+def measure(data: Path, out: Path, portfolio: Path) -> None:
     with usage.Scope() as scope:
-        population, founders, chosen, support, pmi, inputs = _read(data)
+        population, founders, chosen, support, pmi, inputs = _read(data, portfolio)
         jobs = (({"panel": "clean_z", "qid": qid, "mkey": rows["truth_key"][0], "smiles": rows["target_smiles"][0]},
                  rows.select("qid", "mkey", "smiles", "archived", "edit_distance", "pair_id", "position").to_dicts())
                 for (qid,), rows in founders.group_by("qid", maintain_order=True))
@@ -210,8 +210,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--portfolio", type=Path)
     args = parser.parse_args()
-    measure(args.data.resolve(), args.out.resolve())
+    data = args.data.resolve()
+    measure(data, args.out.resolve(), args.portfolio.resolve() if args.portfolio else data / PORTFOLIO)
 
 
 if __name__ == "__main__":
