@@ -383,7 +383,8 @@ class ItemPrice(Protocol):
     row_spec the instance, row_formula the structure table's row, row_mass, row_h, row_o, row_lattice; with
     sampled normaliser rows their norm_* alike), the views `v` and the shape. Returns {"row_price": (rows, ITEMS)
     float32}, and with materialised normaliser rows in `b` (norm_spec) also "norm_price" (norm rows, ITEMS): a
-    priced item row over an unpriced partition is refused. An enumerated normaliser (`StructureOut.norm`) takes no
+    priced item row over an unpriced partition is refused. Priced columns may instead have shape (rows, 1),
+    supplying one shared scalar per formula/acquisition row. An enumerated normaliser (`StructureOut.norm`) takes no
     price, so the hook and it are exclusive."""
 
     def __call__(self, s: StructureOut, q: QueryOut | None, b: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
@@ -491,6 +492,7 @@ class EmissionOut(NamedTuple):
     logit_cap: torch.Tensor | None = None
     gate_cap: torch.Tensor | None = None
     bilateral: PeakMass | None = None
+    bright_absence: torch.Tensor | None = None
 
 
 class Scores(NamedTuple):

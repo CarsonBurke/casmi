@@ -31,3 +31,31 @@ def test_adverse_margins_use_common_coverage_after_selecting_native_rivals():
     assert counts["common_finite_pairs"] == 1
     assert counts["treatment_r_adverse"] == 1
     assert counts["v4_r_adverse"] == 0
+
+
+def test_pathway_read_can_change_both_native_ll_and_r_with_identical_scan_counts():
+    from scripts.omni_np.v5_evaluate import PATHWAY_ARMS, pairings
+
+    rows = pl.DataFrame({
+        "v4_ll": [-2.0, None], "early_ll": [-1.0, None], "late_ll": [-1.5, None],
+        "v4_n_spec": [2, None], "early_n_spec": [2, None], "late_n_spec": [2, None],
+    })
+    inv = check_channels(rows, PATHWAY_ARMS)
+    assert inv["early"]["max_abs_ll_difference"] == 1.0
+    assert inv["late"]["max_abs_ll_difference"] == .5
+    assert inv["early"]["unchanged_head_columns"]["n_spec_changed"] == 0
+    assert ("early", "late") in pairings(PATHWAY_ARMS)
+
+
+def test_energy_strata_use_the_physical_bag_and_drop_unreported_ce(tmp_path):
+    import numpy as np
+
+    from scripts.omni_np.v5_evaluate import energy_strata
+
+    path = tmp_path / "ce.npy"
+    np.save(path, np.array([[float("nan"), float("nan")], [21., float("nan")], [21., 49.]]))
+    bags = pl.DataFrame({"qid": [8, 2, 4], "spectra": [[0], [1, 0], [2, 1]]})
+    queries, groups = energy_strata(bags.select("qid").sort("qid"), bags, path, [])
+    assert queries.filter(groups["no_reported_energy"])["qid"].to_list() == [8]
+    assert queries.filter(groups["one_reported_value"])["qid"].to_list() == [2]
+    assert queries.filter(groups["raw_energy_span_ge20"])["qid"].to_list() == [4]

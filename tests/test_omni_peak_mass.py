@@ -1,6 +1,7 @@
 import math
 from dataclasses import replace
 
+import pytest
 import torch
 
 from casmi.forward.model import ForwardConfig
@@ -69,3 +70,55 @@ def test_bilateral_option_keeps_parameter_state_and_legacy_draws():
     assert native.emission.bilateral is False and marked.emission.bilateral is True
     assert native.state_dict().keys() == marked.state_dict().keys()
     assert all(torch.equal(value, marked.state_dict()[key]) for key, value in native.state_dict().items())
+
+
+def test_bright_veto_distinguishes_concentrated_from_diffuse_missing_mass():
+    from casmi.forward.peak_mass import bright_absence
+
+    weights = torch.tensor([[.50, .45, .05], [.50, .25, .25], [.10, .80, .10]], requires_grad=True)
+    logits = weights.log()
+    projected = project(torch.tensor([.50, .50, .0, .0]).log())
+    observed = projected._replace(observed=torch.tensor([.5, .5, 0.]))
+    z = torch.zeros(3)
+    result = bright_absence(logits, torch.tensor([7, 7, 5]), torch.arange(3), z,
+                            torch.tensor([0, 0, 3, 2, 4]), torch.tensor(3), observed,
+                            torch.tensor([0, 1, 2]), torch.ones(3, dtype=torch.bool),
+                            torch.zeros(3, dtype=torch.bool))
+    expected = -torch.tensor([.61, .81, 1.]).log()
+    torch.testing.assert_close(result, expected)
+    result.sum().backward()
+    assert weights.grad.isfinite().all()
+    assert weights.grad[0, 1] > 0
+    assert weights.grad[0, 0] == weights.grad[0, 2] == 0
+    censored = bright_absence(logits, torch.tensor([7, 7, 5]), torch.arange(3), z,
+                              torch.tensor([0, 0, 3]), torch.tensor(3), observed,
+                              torch.tensor([0, 1, 2]), torch.ones(3, dtype=torch.bool),
+                              torch.tensor([True, False, True]))
+    torch.testing.assert_close(censored, torch.tensor([0., expected[1], 0.]))
+
+
+@pytest.mark.gpu
+def test_active_item_words_ignore_aliased_padding_on_cuda():
+    from casmi.kernels.item_presence import item_presence
+
+    ids = torch.tensor([0, 41, 43, 43, 81, 42, 41], dtype=torch.int32)
+    n = torch.tensor(5, dtype=torch.int32)
+    cpu = item_presence(ids, n, 3, 42)
+    gpu = item_presence(ids.cuda(), n.cuda(), 3, 42).cpu()
+    expect = torch.tensor([(1 << 41) | 1, (1 << 39) | 2, 0])
+    assert torch.equal(cpu, expect)
+    assert torch.equal(gpu, expect)
+
+
+def test_bright_veto_through_native_normalizer_penalizes_the_absent_ion():
+    from casmi.forward.peak_mass import bright_absence
+
+    logits = torch.tensor([[0., 1.4]], requires_grad=True)
+    peaks = project(torch.tensor([.3, .3, .0, .0]).log())
+    penalty = bright_absence(logits, torch.tensor([3]), torch.tensor([0]), logits.logsumexp(1),
+                             torch.tensor([0]), torch.tensor(1), peaks, torch.zeros(3, dtype=torch.long),
+                             torch.tensor([True]), torch.tensor([False]))
+    penalty.sum().backward()
+    assert logits.grad[0, 1] > 0
+    assert logits.grad[0, 0] < 0
+    torch.testing.assert_close(logits.grad.sum(), torch.tensor(0.))

@@ -1,4 +1,4 @@
-"""Fit only an intensity head on one pass through the sealed V4 positive tape."""
+"""Fit a new spectral head on one pass through the sealed V4 positive tape."""
 from __future__ import annotations
 
 import argparse
@@ -35,6 +35,7 @@ BETAS, WEIGHT_DECAY, EMA_DECAY = (.9, .98), .01, .995
 LOG_EVERY = 100
 PROFILE_UPDATES = 304
 MARK = ("intensity.",)
+PATHWAYS = ("emission.price.",)
 REMOVED = ("query.", "readout.")
 GATE = ("emission.cond.", "emission.peak_noise.")
 CORPUS_OUTPUTS = ("blocked-copy-scans.npy", "blocked-keys.parquet", "blocked-owners.npy",
@@ -142,22 +143,24 @@ def ancestors(data: Path, runs: Path) -> tuple[dict, dict, dict, np.ndarray, sta
     return ck, parent, meta, prefix, steps, binding
 
 
-def projected_model(ck: dict, parent: dict, device: torch.device) -> OmniModel:
+def projected_model(ck: dict, parent: dict, device: torch.device, *, pathways: str = "") -> OmniModel:
     """Project whole named modules, freezing V4 S/E as well as the precursor's unused Q-off peak gate."""
     cfg = OmniConfig(ck["model_config"], **ck["omni"])
     if (cfg.emission != "kinetics" or not (cfg.query and cfg.readout and cfg.neutral_domain)
-            or cfg.lattice or cfg.edit or cfg.inverse or cfg.prior != "none" or cfg.intensity_scale):
-        raise ValueError("expected the full V4 kinetic readout without intensity or other auxiliary heads")
+            or cfg.lattice or cfg.edit or cfg.inverse or cfg.prior != "none" or cfg.intensity_scale
+            or cfg.bilateral_scale or cfg.fragment_pathways):
+        raise ValueError("expected the unmodified full V4 kinetic readout")
     full_state = ck["model"]
     with torch.device("meta"):
         full = OmniModel(cfg)
     check_tensors(full.state_dict(), full_state)
-    fit_cfg = replace(cfg, query=False, readout=False, readout_list=False, matching="list", intensity_scale=1.0)
+    fit_cfg = replace(cfg, query=False, readout=False, readout_list=False, matching="list",
+                      intensity_scale=0.0 if pathways else 1.0, fragment_pathways=pathways)
     net = OmniModel(fit_cfg)
     auxiliary = net.state_dict()
     shared = {k: v for k, v in full_state.items() if not k.startswith(REMOVED)}
     gate = {k: parent["model"]["f." + k.removeprefix("emission.")] for k in auxiliary if k.startswith(GATE)}
-    mark = {k: v for k, v in auxiliary.items() if k.startswith(MARK)}
+    mark = {k: v for k, v in auxiliary.items() if k.startswith(PATHWAYS if pathways else MARK)}
     if not gate or not mark or not shared or any(not k.startswith(("structure.", "emission.")) for k in shared):
         raise ValueError("unexpected V4 projection roles")
     projected = shared | gate | mark
@@ -166,9 +169,10 @@ def projected_model(ck: dict, parent: dict, device: torch.device) -> OmniModel:
     check_tensors(auxiliary, projected)
     net.load_state_dict(projected)
     net.requires_grad_(False)
-    net.intensity.requires_grad_(True)
+    head = net.emission.price if pathways else net.intensity
+    head.requires_grad_(True)
     if {k for k, v in net.named_parameters() if v.requires_grad} != set(mark):
-        raise ValueError("only the complete intensity head may update")
+        raise ValueError("only the complete new spectral head may update")
     return net.to(device)
 
 
@@ -183,33 +187,40 @@ def check_tensors(expected: dict, actual: dict) -> None:
 
 def export(out: Path, source: dict, net: OmniModel, ema: EMA, fit: dict) -> Path:
     if ema.n.item() != UPDATES:
-        raise ValueError("cannot export an incomplete intensity fit")
+        raise ValueError("cannot export an incomplete spectral head fit")
+    pathways = net.cfg.fragment_pathways
+    head = net.emission.price if pathways else net.intensity
+    prefix, = PATHWAYS if pathways else MARK
     with ema.applied():
-        marked = {f"intensity.{k}": v.detach().to("cpu", copy=True) for k, v in net.intensity.state_dict().items()}
+        marked = {prefix + k: v.detach().to("cpu", copy=True) for k, v in head.state_dict().items()}
     if not all(torch.isfinite(v).all() for v in marked.values()):
-        raise ValueError("the completed mark head contains nonfinite weights")
-    config = source["omni"] | {"intensity_scale": 1.0}
+        raise ValueError("the completed spectral head contains nonfinite weights")
+    config = source["omni"] | ({"fragment_pathways": pathways} if pathways else {"intensity_scale": 1.0})
     model = source["model"] | marked
     with torch.device("meta"):
         full = OmniModel(OmniConfig(source["model_config"], **config))
     check_tensors(full.state_dict(), model)
     path = out / f"ema_{UPDATES}.pt"
-    save_atomic(source | {"model": model, "omni": config, "format": FORMAT, "step": UPDATES,
-                          "parent_step": source["step"], "intensity_fit": fit}, path)
+    role = "pathways_fit" if pathways else "intensity_fit"
+    save_atomic(source | {"model": model, "omni": config, "format": fit.get("format", FORMAT), "step": UPDATES,
+                          "parent_step": source["step"], role: fit}, path)
     return path
 
 
 def fit_head(args, source: dict, net: OmniModel, meta: dict, prefix: np.ndarray,
              steps: startup.Steps, binding: dict, scope: usage.Scope) -> None:
     out = args.run_dir
-    params = list(net.intensity.parameters())
+    pathways = net.cfg.fragment_pathways
+    params = [p for p in net.parameters() if p.requires_grad]
+    metric, sign = ("nll", 1) if pathways else ("mark_gain", -1)
     schedule = SimpleNamespace(lr=LR, min_lr_frac=MIN_LR / LR)
     lr = torch.tensor(lr_at(0, UPDATES - 1, WARMUP, schedule), device="cuda")
     opt = torch.optim.AdamW(params, lr=lr, betas=BETAS, weight_decay=WEIGHT_DECAY, fused=True, capturable=True)
     ema = EMA(params, EMA_DECAY)
     shape = OmniShape(**meta["shape"])
     nll_per = float(prefix[-1, 0]) / UPDATES
-    step = ktrain.KStep(SimpleNamespace(f=net), compile_static(OmniLoss(net, shape, meta["hits"], intensity_only=True)),
+    loss = OmniLoss(net, shape, meta["hits"], intensity_only=not pathways)
+    step = ktrain.KStep(SimpleNamespace(f=net), compile_static(loss),
                         ([opt], []), [ema], StaticBatch(shape, lr.device), nll_per, 0, torch.zeros_like(lr))
     workers = min(args.workers, grant())
     stop = PROFILE_UPDATES if args.profile else UPDATES
@@ -241,9 +252,9 @@ def fit_head(args, source: dict, net: OmniModel, meta: dict, prefix: np.ndarray,
             dose = mle.summary(prefix[done] - prefix[begin])
             if (totals["nonfinite"] or totals["edge_overflow"] or totals["hit_overflow"]
                     or totals["n_nll"] != dose["scans"] or totals["steps"] != window):
-                raise ValueError(f"invalid intensity fit step {done}: {totals}, signed window {dose}")
+                raise ValueError(f"invalid spectral head fit step {done}: {totals}, signed window {dose}")
             record = {"step": done, "window": window, "startup": begin == 0, "counts": dose,
-                      "lr": rate, "mark_gain": -totals["nll"] / totals["n_nll"],
+                      "lr": rate, metric: sign * totals["nll"] / totals["n_nll"],
                       "grad_norm": totals["grad_norm"] / window, "gpu_seconds": gpu, "wall_seconds": wall,
                       "gpu_busy": min(1.0, gpu / wall), "loader_wait_seconds": waiting}
             print(line := json.dumps(record), flush=True)
@@ -256,14 +267,14 @@ def fit_head(args, source: dict, net: OmniModel, meta: dict, prefix: np.ndarray,
                 steady_steps += window
             window, begun = 0, time.monotonic()
         if done != stop or int(ema.n.item()) != stop:
-            raise ValueError(f"the intensity lease ended at {done}, expected {stop} independent EMA updates")
+            raise ValueError(f"the spectral head lease ended at {done}, expected {stop} independent EMA updates")
         tape_dir = steps.path
         require_digest(tape_dir / "manifest.json", binding["tape_manifest"])
         for name, identity in binding["tape"]["identity"].items():
             if startup.file_identity(tape_dir / name) != identity:
                 raise ValueError(f"the tape changed during fitting: {name}")
-    result = {"format": FORMAT, "step": done, "counts": mle.summary(prefix[done]),
-              "mark_gain": -nll_sum / int(prefix[done, 0]), "fit": binding,
+    result = {"format": binding["format"], "step": done, "counts": mle.summary(prefix[done]),
+              metric: sign * nll_sum / int(prefix[done, 0]), "fit": binding,
               "peak_vram_gib": torch.cuda.max_memory_reserved() / 1024**3, "usage": scope.report(),
               "steady_wall_seconds": wall_sum, "steady_gpu_seconds": gpu_sum, "steady_steps": steady_steps,
               "steady_gpu_busy": gpu_sum / wall_sum}
@@ -278,6 +289,10 @@ def run(args, scope: usage.Scope) -> None:
     if not args.check and args.run_dir.exists():
         raise FileExistsError(args.run_dir)
     source, parent, meta, prefix, steps, binding = ancestors(args.v4_data, args.v4_runs)
+    pathways = "" if args.head == "intensity" else args.head
+    if pathways:
+        binding["format"] = "omni-fragment-pathways-v1"
+        binding["pathways"] = pathways
     binding |= {"optimization": {"algorithm": "AdamW", "seed": meta["seed"], "peak_lr": LR,
                                   "min_lr": MIN_LR, "warmup_updates": WARMUP, "betas": list(BETAS),
                                   "weight_decay": WEIGHT_DECAY, "ema_decay": EMA_DECAY},
@@ -288,11 +303,12 @@ def run(args, scope: usage.Scope) -> None:
         use_expandable_segments()
         use_blocking_sync()
         _Bypasses.installed()
-    net = projected_model(source, parent, device)
+    net = projected_model(source, parent, device, pathways=pathways)
     del parent
     if args.check:
         print(json.dumps({"checkpoint": binding["checkpoint"], "updates": UPDATES,
-                          "counts": binding["counts"], "params": sum(p.numel() for p in net.intensity.parameters())}),
+                          "counts": binding["counts"], "params": sum(p.numel() for p in net.parameters()
+                                                                       if p.requires_grad)}),
               flush=True)
         return
     fit_head(args, source, net, meta, prefix, steps, binding, scope)
@@ -304,6 +320,7 @@ def main() -> None:
     ap.add_argument("--v4-data", type=Path, default=V4_DATA)
     ap.add_argument("--v4-runs", type=Path, default=V4_RUNS)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--head", choices=("intensity", "early", "late"), default="intensity")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Verify all input roles and the named projection on CPU.")
     mode.add_argument("--profile", action="store_true", help=f"Profile the first {PROFILE_UPDATES} signed updates.")

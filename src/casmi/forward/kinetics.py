@@ -54,7 +54,7 @@ from casmi.e2s.gpumatch import (
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
-from casmi.forward.peak_mass import retained_peak_mass
+from casmi.forward.peak_mass import bright_absence, retained_peak_mass
 from casmi.kernels import kinetic_rows
 from casmi.kernels.gather import gather, segment_amax, segment_pool
 from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
@@ -560,7 +560,7 @@ class Emission(nn.Module):
     def forward(self, terms: torch.Tensor, spec: SpectrumTerms, gate: torch.Tensor,
                 measure: tuple[torch.Tensor, torch.Tensor, torch.Tensor], b: dict[str, torch.Tensor],
                 edges: int, hits: int, table: bool = False, norm=None, *,
-                bilateral: bool = False) -> dict[str, torch.Tensor]:
+                bilateral: bool = False, veto: bool = False) -> dict[str, torch.Tensor]:
         """`match_likelihood`'s outputs ("spec_ll" (instances,) the log-likelihoods) for row terms `terms`, `spec`,
         the bounded per-peak noise logits `gate` (the batch's peaks,) and the measurement model's (offset_ppm,
         log_sigma_ppm, log_sigma_abs); plus "noise_gate" (instances,), each instance's weight-averaged gate logit,
@@ -575,18 +575,22 @@ class Emission(nn.Module):
         res = {k: out[k] for k in ("spec_ll", "explained", "noise_gate", "edges", "edge_overflow", "hit_overflow")}
         res |= {"noise_gate": noise, "logit_absmax": absmax, "logit_cap": cap}
         if table or bilateral:
-            t = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
+            t, z = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
             if table:
                 res["table"] = t
             if bilateral:
                 res["bilateral"] = retained_peak_mass(out["e_item"], t["peak"], t["log_share"], t["dmz"], t["n"],
                                                        b["peak_mz"], b["peak_spec"], b["spec_valid"], b["peak_w"])
+                if veto:
+                    res["bright_absence"] = bright_absence(logits, out["item_valid"], rows["row_spec"].long(), z,
+                                                           out["e_item"], t["n"], res["bilateral"],
+                                                           b["peak_spec"], b["spec_valid"], b["veto_cut"])
         return res
 
     def edge_table(self, b: dict[str, torch.Tensor], rows: dict[str, torch.Tensor], logits: torch.Tensor,
                    extra: torch.Tensor | None, gate: torch.Tensor,
                    measure: tuple[torch.Tensor, torch.Tensor, torch.Tensor], out: dict[str, torch.Tensor],
-                   table_rows: int) -> dict[str, torch.Tensor]:
+                   table_rows: int) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
         """Per edge of the matching (`match_likelihood`'s `edge_table` fields: `edges` entries grouped by peak,
         ascending; the first `n` real), what a readout reads of it:
           "peak"       (E,) int64 the instance peak (Q, the peak capacity, on padding edges)
@@ -644,7 +648,7 @@ class Emission(nn.Module):
                 "iso": torch.where(real, orig // R1, 0), "col": torch.where(real, col, 0),
                 "log_share": torch.where(real, share, zero), "ppm": torch.where(real, ppm, zero),
                 "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak, presorted=True)[:, 0], zero),
-                "n": n}
+                "n": n}, z
 
     def rows(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """The batch's isotope sub-rows (`isotope_rows`)."""
@@ -656,7 +660,7 @@ class Emission(nn.Module):
             return None
         nb = {"row_spec": b["norm_spec"], "row_mass": b["norm_mass"], "row_h": b["norm_h"], "row_o": b["norm_o"],
               "row_formula": b["norm_formula"], "row_lattice": torch.ones_like(b["norm_spec"], dtype=torch.bool)}
-        if "norm_price" in b:  # the item prices of the materialised rows, as `row_price` the item rows'
+        if "norm_price" in b:  # the materialised normaliser rows use the same price layout as the item rows
             nb["row_price"] = b["norm_price"]
         return NormaliserRows(self, b, nb, b["norm_logw"])
 
@@ -684,7 +688,7 @@ class Emission(nn.Module):
         if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):
             # Priced item rows over an unpriced partition would not be one distribution: materialised normaliser rows
             # need their own prices (norm_price), and an enumerated normaliser (`LatticeNorm`) never materialises its
-            # rows, so no (row, item) price can reach them.
+            # rows, so row prices cannot reach them.
             raise ValueError("row prices need priced normaliser rows (norm_price), not unpriced or enumerated ones")
         if norm is None and self.fused and terms.is_cuda:
             return self._fused_row_logits(terms, per_u, cls, b)
@@ -757,10 +761,9 @@ class Emission(nn.Module):
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
         row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
-        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row a term added to each
-        item's soft-capped logit at every energy (a log factor on the item's share, which the cap does not bound),
-        before the validity mask, so it reaches every normaliser (the energy z, the normaliser rows' kinetic mass,
-        the item share, the isotope sub-items, detection and the detected mass) as the row's own logits do."""
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) or (n, 1) is added to the items'
+        soft-capped logits at every energy, with a single column shared by all items. This addition comes before
+        the validity mask so it reaches every normaliser, the isotope sub-items, detection and the detected mass."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -800,7 +803,9 @@ class Emission(nn.Module):
         absmax = raw.detach().abs().amax()
         capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
         if "row_price" in r:
-            capped = capped + r["row_price"].float()[..., None]
+            price = r["row_price"]
+            kinetic_rows.check_price_shape(price, rs.shape[0])
+            capped = capped + price.float()[..., None]
         return _RowKinetics(rs, fidx, capped, valid, lpi, lf, ld, lt1, lt2, absmax,
                             cap_stats(raw, LOGIT_CAP, valid[..., None]))
 

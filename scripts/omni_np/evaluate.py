@@ -270,21 +270,24 @@ def spearman(rows: pl.DataFrame, cols: tuple[str, str]) -> dict:
             "iqr": [per.quantile(p, interpolation="linear") for p in (.25, .75)]}
 
 
+def np500_query_metadata(root: Path, roster: Path) -> tuple[pl.DataFrame, list[Path]]:
+    query_path, nearest_path = root / "query_list.parquet", root / "nn.parquet"
+    queries = pl.read_parquet(query_path, columns=["qid", "formula", "stratum"]).join(
+        pl.read_parquet(roster, columns=["qid"]), on="qid", validate="1:1")
+    mass = {f: formula_mass(parse_formula(f)) for f in queries["formula"].unique()}
+    nearest = pl.read_parquet(nearest_path).filter(pl.col("pool") == "db").select("qid", "nn_tanimoto")
+    return (queries.with_columns(mass=pl.col("formula").replace_strict(mass))
+            .join(nearest, on="qid", how="left", validate="1:1")), [query_path, nearest_path]
+
+
 def np500_read(args) -> tuple[dict, list[Path]]:
     root = args.data / NP500
     frozen, query_roster = frozen_panel(args.data / SIMDATA / "np500-native")
     rows = pl.read_parquet(frozen, columns=[*ID, "mkey", "is_true"])
-    query_path, nearest_path = root / "query_list.parquet", root / "nn.parquet"
-    queries = pl.read_parquet(query_path, columns=["qid", "formula", "stratum"]).join(
-        pl.read_parquet(query_roster).select("qid"), on="qid", validate="1:1")
+    queries, metadata = np500_query_metadata(root, query_roster)
     if len(rows) != NP500_ROWS or len(queries) != 500:
         raise ValueError("unexpected NP500 DB roster")
-    mass = {f: formula_mass(parse_formula(f)) for f in queries["formula"].unique()}
-    nearest = (pl.read_parquet(nearest_path).filter(pl.col("pool") == "db")
-               .select("qid", "nn_tanimoto"))
-    queries = (queries.with_columns(mass=pl.col("formula").replace_strict(mass))
-               .join(nearest, on="qid", how="left", validate="1:1"))
-    inputs = [frozen, query_roster, query_path, nearest_path]
+    inputs = [frozen, query_roster, *metadata]
     archive = (root / "table", root / "table_perm")
     packs = tuple(args.pack) if args.pack else archive
     comparisons = [("omni_np_right", "kin2_right"), ("omni_np_perm", "kin2_perm")]
@@ -363,19 +366,18 @@ def h1_groups(q: pl.DataFrame) -> dict[str, pl.Expr]:
     }
 
 
-def h1_read(args) -> tuple[dict, list[Path]]:
-    frozen, query_path = frozen_panel(args.data / SIMDATA / "h1-compact")
+def h1_panel(data: Path, pack: Path) -> tuple[pl.DataFrame, pl.DataFrame, list[Path]]:
+    frozen, query_path = frozen_panel(data / SIMDATA / "h1-compact")
     rows = pl.read_parquet(frozen)
     queries = pl.read_parquet(query_path)
-    pack, = args.pack
     view = pack / "table.parquet"
     keys = pl.read_parquet(view, columns=[*ID, "mkey", "is_true"])
     columns = [*ID, "mkey", "is_true"]
     if not keys.sort(ID).equals(rows.select(columns).sort(ID)):
         raise ValueError("H1 pack is not the complete matched candidate roster")
-    spectra = args.data / H1 / "tree/data/test/spectra_store"
+    spectra = data / H1 / "tree/data/test/spectra_store"
     bags = acquisitions_match(queries, pl.read_parquet(pack / "queries.parquet"), spectra)
-    incumbent = args.data / H1 / "stage2/3308800-0.parquet"
+    incumbent = data / H1 / "stage2/3308800-0.parquet"
     scan_meta = spectra / "meta.parquet"
     archive = pl.read_parquet(incumbent, columns=[*ID, "smiles", "query_mass", "formula", "omni_total"])
     queries = h1_query_conditions(queries, pl.read_parquet(scan_meta, columns=["mol_id", "adduct"]), archive)
@@ -386,6 +388,13 @@ def h1_read(args) -> tuple[dict, list[Path]]:
                         on=[*ID, "smiles"], validate="1:1")
     if len(matched) != len(rows):
         raise ValueError("H1 archive omits a frozen physical candidate")
+    return matched, queries, [frozen, query_path, incumbent, scan_meta, view, pack / "queries.parquet",
+                              pack / "build.json"]
+
+
+def h1_read(args) -> tuple[dict, list[Path]]:
+    pack, = args.pack
+    matched, queries, inputs = h1_panel(args.data, pack)
     new = score_path(pack, args.score_name, args.checkpoint)
     rows = join_score(matched, new[0], "omni_np")
     names = ("kin2", "omni_np")
@@ -411,9 +420,7 @@ def h1_read(args) -> tuple[dict, list[Path]]:
             "mrr_at_25": {name: sf_group[name].mean() for name in names},
             "mrr_at_25_on_recalled": {name: sf_recalled[name].mean() for name in names},
         }
-    return {"groups": result, "candidates": len(rows)}, [
-        frozen, query_path, incumbent, scan_meta, view, pack / "queries.parquet", pack / "build.json", *new,
-    ]
+    return {"groups": result, "candidates": len(rows)}, [*inputs, *new]
 
 
 def exact_frontier(rows: pl.DataFrame, store, column: str = "omni_np",
