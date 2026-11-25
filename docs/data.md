@@ -3354,6 +3354,12 @@ Build with `scripts/editsearch/c3_site_benchmark.py` and
 consumed by the site comparison and historical beam diagnosis.
 [Site posterior](experiments/2026-11-25_c3-iterate_site-posterior.md)
 
+`data/tmp/c3_formula_portfolio_20261125/archive/` (520 KiB) combines
+the fixed K25 guarded K1 slate with up to five distinct candidates from
+each fixed-menu site arm. The signed output and held read are built by
+`scripts/editsearch/c3_formula_site_archive.py`.
+[Fixed-width replay](experiments/2026-11-25_c3-iterate_formula-site-archive.md)
+
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
 ledger (13 MiB) gives one selected pivot and native/full-catalogue
