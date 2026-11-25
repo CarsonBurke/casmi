@@ -281,6 +281,7 @@ class OmniServer:
         `work` holds the call's edge count alone, deleted once read. `self.last`: the call's seconds by stage, what
         it compiled, and the window's bytes."""
         from casmi.e2s.ktrain import count_universe, keys_of
+        from casmi.molstore import mol_cache
         from casmi.omni import data as odata
         from casmi.omni import shapes as oshapes
         from casmi.omni import train as otrain
@@ -298,7 +299,13 @@ class OmniServer:
         work.mkdir(parents=True, exist_ok=True)
         layout, waited, pinned, served, refused, check = None, 0.0, 0, None, None, None
         c0 = otrain.compile_record()
+        cache = mol_cache() if counted_pack is not None else None
+        before = cache.generation() if cache is not None else None
         p = ev.prepare(t, q, self.spectra, SimpleNamespace(**FWD_V2_PACKING), self.workers, self.log)
+        generation = cache.generation() if cache is not None else None
+        if before is not None and before != generation:
+            self.log("could not retain Omni's counted pack: molecule cache rebuilt while preparing candidates")
+            counted_pack = None
         lap("prepare")
         cells = ev.read_cells(p.t, p.q)
         if not len(cells.cell):  # no cell to read: every row unscored
@@ -342,7 +349,7 @@ class OmniServer:
                 if counted_pack is not None:
                     try:
                         prepared = replace(p, t=p.t.with_columns(table["formula"]))
-                        retain_counted_pack(counted_pack, prepared, edges, raw, counted, self.net.cfg.adducts)
+                        retain_counted_pack(counted_pack, prepared, edges, raw, counted, self.net.cfg.adducts, generation)
                     except (OSError, ValueError) as error:
                         self.log(f"could not retain Omni's counted pack: {error}")
                     lap("retain")
@@ -361,17 +368,23 @@ class OmniServer:
 
 
 def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.ndarray,
-                        count: dict, adducts: tuple[str, ...]) -> None:
-    """Export the exact record order, raw peaks and edge counts used by the incumbent reader."""
-    from casmi.e2s.kpack import pack_store
+                        count: dict, adducts: tuple[str, ...], generation: str | None) -> None:
+    """Retain cache row identities, raw peaks and counts in the incumbent reader's row order."""
+    from casmi.cache import generation_of
+    from casmi.receipt import file_digest
 
+    root = prepared.mols.root
+    if root is None or generation is None or generation_of(root) != generation:
+        raise ValueError("retention needs the molecule cache generation used for preparation")
     out.mkdir(parents=True)
-    pack_store([(prepared.mols, int(i)) for i in prepared.rows], out / "packed")
+    refs = out / "row_refs.npy"
+    np.save(refs, prepared.rows)
     prepared.t.write_parquet(out / "table.parquet")
     prepared.q.write_parquet(out / "queries.parquet")
     prepared.spectra.save(out / "spectra")
     np.save(out / "raw_peaks.npy", raw)
-    (out / "build.json").write_text(json.dumps(prepared.summary) + "\n")
+    source = {"root": str(root.resolve()), "generation": generation, "rows": file_digest(refs)}
+    (out / "build.json").write_text(json.dumps({**prepared.summary, "graph_cache": source}) + "\n")
     edges.rename(out / "edges.npz")
     (out / "count.json").write_text(json.dumps({**count, "basis": ev.count_basis(out, adducts)}) + "\n")
 

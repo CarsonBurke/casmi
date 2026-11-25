@@ -203,6 +203,9 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
             baseline = submit.rerank(*arguments, Path('iso-baseline'), omni=release)['score'].to_list()
         finally:
             header.write_text(staged)
+        stale = Path('iso-test/iso-counted')
+        stale.mkdir(parents=True)
+        (stale / 'table.parquet').write_text('left by an interrupted attempt')
         result = submit.rerank(*arguments, Path('iso-test'), omni=Path('data/models/omni'))['score'].to_list()
         assert Path('iso-test/iso-scores.parquet').is_file()
         assert not Path('iso-test/iso-counted').exists()
