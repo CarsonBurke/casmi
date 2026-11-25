@@ -2593,3 +2593,9 @@ union rank for downstream proposal ordering. `kin2` carries
 the original raw score. `scripts.setrank.union_w1` builds both
 files from current Kin2 scores and bound archive channels.
 [Multi-reader nomination](experiments/2026-11-24_setrank_multi-reader-nomination.md)
+
+The completed frozen 1B read adds `current.parquet` (175,824
+verified nominees, 8.6 MiB), `read.json`, and the three immutable
+`*-scores.parquet` source exports (~16 MiB). The receipt binds
+the original proposals, sources, scorer snapshot and checkpoint.
+[Frozen 1B read](experiments/2026-11-24_setrank_iso1b-current-read.md)

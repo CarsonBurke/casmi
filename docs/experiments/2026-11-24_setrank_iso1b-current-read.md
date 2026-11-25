@@ -2,9 +2,9 @@
 date: 2026-11-24
 line: setrank
 arm: iso1b-current-read
-status: running
+status: completed
 topics: neural-ranker, dev-panels, shortcut-leakage, metric-key
-result: unknown
+result: "current Kin2 top64 W1 frozen 1B .3580 vs .3462 (+.0117 [.0021,.0207], n=2,750); pub +.0267, np -.0011, np/pub >=650 Da +.0392 [.0142,.0593]; 175,824 verified rows; 21.2% GPU busy."
 parent: 2026-11-24_setrank_current-w1-roster.md
 scratch: data/tmp/setrank_20261124/
 ---
@@ -53,3 +53,41 @@ CPU collector job 24985 depends on successful completion of 24957
 and writes `iso1b-current/read.json` and the verified current score
 parquet. At the handoff both jobs were queued, with GPU admission
 waiting for VRAM. No comparative result is available yet.
+
+### 2026-11-24 · Paired read registration
+
+Jobs 24957 and 24985 delivered verified scores on all physical nominees.
+Read the previously predicted heavy regime at mass ≥650 Da in np/pub,
+and report the unweighted paired difference on all queries. Use 4,000
+family-cluster resamples for percentile intervals. This only re-reads
+the frozen logits and labels, requiring one key-rank pass per reader.
+Expect under .005 CPU-h, 0 GPU-s and 0.5 GiB anon.
+
+### 2026-11-24 · Completed read
+
+Job 24957 scored the complete 175,824-row slate. Job 24985 verified
+every nominated physical site and finite score, then published the
+joined cache. No truth was added and the shared exact-key reach
+remains 1,931/2,750.
+
+| Panel | n | Kin2 | Frozen 1B | Paired Δ, 95% family bootstrap |
+|---|---:|---:|---:|---:|
+| All W1 | 2,750 | .3462 | .3580 | +.0117 [+.0021, +.0207] |
+| np | 250 | .2846 | .2835 | −.0011 [−.0368, +.0314] |
+| pub | 1,500 | .2645 | .2911 | +.0267 [+.0142, +.0387] |
+| e180 | 1,000 | .4843 | .4768 | −.0075 [−.0190, +.0043] |
+| np/pub ≥650 Da | 242 | .1642 | .2035 | +.0392 [+.0142, +.0593] |
+
+MRR@25 uses expected ties and unique metric keys. The gain confirms
+the heavy-regime prediction on the current slate. The aggregate lift
+comes from pub, with np unresolved and e180 slightly down. This
+frozen score comparison uses the Kin2 64-slot proposal. The 128-slot
+union changes the candidate population and needs a fresh read.
+
+The scorer took 235 s, 308 CPU-s, 3.1 GiB peak anon and 7.5 GiB peak
+VRAM. Gpulog measured 21.2% GPU busy, below the shared utilization
+target. The native three-pack executor still takes a GPU lease
+across CPU-side setup.
+The CPU verifier used 681 MiB peak anon.
+
+[Verified cache receipt](../../data/tmp/setrank_20261124/iso1b-current/read.json)
