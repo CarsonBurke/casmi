@@ -695,6 +695,7 @@ def score_bags(
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
     bag_lane: str | None = None,
+    fixed_anchors: bool = False,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -741,6 +742,7 @@ def score_bags(
 
     ev_cols = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_xe")[: mcfg.n_ev_channels]
     has_any_ev = mcfg.use_cand_ev and any(c in lists_df.columns for c in ev_cols)
+    anchor_slots = torch.arange(cands, device=device) < ctx_k if fixed_anchors else None
 
     n_total = lists_df.height
     out_score = np.full(n_total, np.nan, dtype=np.float64)
@@ -928,7 +930,9 @@ def score_bags(
                     # For chunked >cands bags, pin ctx_mask strictly to the repeated top-ctx_k anchor prefix so tail rows
                     # cannot displace global anchors across chunks.
                     u_a, u_e = int(starts_u[b]), int(rs.ends[b])
-                    if any(uq_is_chunked[u_a:u_e]):
+                    if anchor_slots is not None:
+                        bag = bag._replace(ctx_mask=bag.cand_valid & anchor_slots[None, :])
+                    elif any(uq_is_chunked[u_a:u_e]):
                         pinned = bag.ctx_mask.clone()
                         for loc_u, u_idx in enumerate(range(u_a, u_e)):
                             if uq_is_chunked[u_idx]:

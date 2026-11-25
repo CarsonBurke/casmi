@@ -120,3 +120,23 @@ CPU 25653 passed all 35 focused tests in 8.95 s, including joint raw and
 EMA weights and recovery of the terminal marker. Peak anonymous memory
 was .67 GiB. The existing native gradient fixture used 305 MB against
 its 300 MB advisory budget.
+
+### Native Stage 3 held view
+
+The first held read reuses the completed experiment's guarded NP500
+nomination, exactly 43,359 physical right/perm drawings and 482/500
+supported truths. The inherited V1 proposal channel had no discovered
+NP500 exposure within the signed audit and neither fitted endpoint
+affects nomination. Keep the exact lists and their externally ranked
+top 32 anchors even when a list fits in one 64-wide chunk. Read through
+the native Stage 3 bag adapter with formula IDs and its signed joint
+EMA support. Right and wrong acquisitions must share identical candidate
+order and anchor membership. Read MRR and residual permutation dependence.
+The chunked ABSENT tensors are diagnostics outside the promotion gate.
+CPU staging needs one projection, two exact edge-index checks, and
+existing graph references. Forecast 2–12 CPU-s (floor 1), .8 GiB peak
+anon (floor .35), a 2 GiB cap, two slots and zero GPU.
+
+CPU 25659 built the two Stage 3 NP500 views and verified complete native
+edge coverage. It used eight lease-s and .55 GiB peak anon. The matched
+GPU counter for the donor fit is 25657 under snapshot `85d4a6ae066d`.

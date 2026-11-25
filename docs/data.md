@@ -160,6 +160,14 @@ both final EMA receipts before submitting a held score. Each scored shard is sig
 `data/tmp/iso_unfreeze_20261124/scores/` for the paired rank read.
 [Matched fit and read protocol](experiments/2026-11-24_iso-unfreeze_joint-kinetic-axial.md)
 
+The donor-centred continuation uses `data/tmp/iso_unfreeze_donor_20261125/`. Its
+`geometry/` records the 3,124-update donor cycle, shared Stage 3 geometry and exact count
+deficit. `count/` stages the 208,896 uncovered physical pairs (1.38 GB mmap) for the
+GPU counter. Its final exact `edges.npz` and `exact/` plan feed both co-trainer arms.
+`np500/` binds the same two 43,359-row held views to the clean Omni-NP V2 initializer
+and the native Stage 3 bag adapter. Molecular and spectrum arrays are shared by reference.
+[`donor_plan.py` workflow](experiments/2026-11-25_iso-unfreeze_donor-centred-joint.md)
+
 ## Guarded Spec2FP inputs
 
 `data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)
