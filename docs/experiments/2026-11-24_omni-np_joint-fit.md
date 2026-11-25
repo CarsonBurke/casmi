@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: omni-np
 arm: joint-fit
-status: running
-result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The 50-update profile passed at 98.7% steady GPU-event busy and 5.46/10.04 GiB host/device peaks. Full fit pending."
+status: completed
+result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The fixed fit completed 3,209 updates with zero overflows at 4.36/10.06 GiB host/device peaks. Fixed-panel scores pending."
 topics: omni, np-chemistry, eval-protocol, metric-key, spectrum-density, domain-token, speed
 ---
 
@@ -110,3 +110,13 @@ GPU job `25162` passed all 50 updates across the three staged shapes. Every wind
 ### 2026-11-24 · Full CPU stage I/O correction
 
 The full stage has written 2.01 GB under cold, randomized graph gathers. Its cgroup shows 38% full I/O pressure over ten seconds, ~8% full memory pressure and 193 CPU-s used, of which 154 were system time. The first 50 units substantially underpredicted cold file refaults across the full draw. Allow the same running stage up to 24m wall so it keeps the bytes already written. At the observed progress rate, budget .20–.32 CPU-h and the same 4 GiB cap, four CPUs and zero VRAM. Keeping the process and buffering policy fixed preserves the signed schedule and avoids a duplicate pass.
+
+### 2026-11-24 · Completed fixed-step training
+
+CPU job `25196` staged the complete 3,209-step stream in 8,543,963,443 compressed bytes. It took 764 s wall, 740 CPU-s (.206 CPU-h), 1.63 GiB peak anon and 3.80 GiB including cache. The .206 CPU-h landed in the original CPU forecast. Wall time exceeded the original limit because of cold graph refaults.
+
+GPU job `25222` completed all 3,209 updates with finite losses and gradients and zero match overflows, yielding the fixed final EMA. Prewarm reported all 28 FX and 25 autograd lookups hitting. The lease took 427.0 s and 294.0 CPU-s. Peak anon was 4.36 GiB, inclusive memory 5.70 GiB and device memory 10.06 GiB. Mean update time was 118.2 ms at 97.0% GPU-event busy and 0.38 ms loader wait. Whole-lease process-attributed GPU busy was 50.5%, below the prediction. The training lease overlapped another GPU trainer and sustained updates took longer than the profile. The final log window reports NLL −.0179, CE .8151 and gradient norm 1.98. This is optimization evidence; the independent read decides promotion. [Final checkpoint](../../runs/omni/omni-np/sealed-v1/ema_3209.pt) · [Fit result](../../runs/omni/omni-np/sealed-v1/result.json) · [Profile windows](../../data/tmp/omni_np_20261124/startup-v2/profile-gpu.json)
+
+CPU job `25231` loaded the checkpoint through IsoFormer and reached the mode check. The one-off verification referenced the domain flag by the wrong field name. Repeat the same native API read with the actual `neutral_domain` field and verify that the shared view replaces both sample input domain labels by `DOMAIN_UNKNOWN`. Expect the registered 2–5 CPU-s and no GPU with the same two slots and 3 GiB cap.
+
+The corrected verification, CPU job `25238`, loaded all 7,019,756 parameters through `casmi.isoformer.backbone.load_frozen_omni`. It confirmed finite frozen weights, eval mode, and identical unknown-domain routing for two distinct original domain inputs. The exact input manifest digest is carried by the step-3,209 EMA and matches the reverified on-disk fit. The checkpoint is 28,157,357 bytes. Verification used .55 GiB peak anon and .97 GiB with cache, within the bound. [Frozen-backbone receipt](../../data/tmp/omni_np_20261124/read/frozen-backbone.json)
