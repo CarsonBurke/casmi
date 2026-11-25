@@ -137,6 +137,15 @@ The `omni-v3-matched` score channels from `casmi.omni.evaluate` span the seven f
 z_np packs (79 MiB). Signed native, transfer and nomination reads in the V3 experiment directory consume
 these scores. The checkpoint is a research artifact after the fixed promotion read.
 
+`data/tmp/omni_np_v4_20261125/corpus/` (39 MiB) holds the V4 signed positive corpus from
+`scripts/omni_np/v4_corpus.py`. It binds the 1,601,698 eligible acquisitions, the 1,591,561-acquisition
+source-pure donor view, blocked identity and acquisition lists, and retained acquisition-component map.
+`data/tmp/omni_np_v4_20261125/mle-plan/` (6.7 GiB) is the 3,072-update compressed native
+precursor tape and signed replay schedule. `scripts/omni_np/v4_likelihood.py` plans, packs and consumes it.
+The fixed 16,477-update fit uses `runs/omni/omni-np/v4-mle/`. Its terminal EMA and ancestry receipt,
+along with the signed precursor plan, are required to initialize the V4 comparative fit.
+[V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.

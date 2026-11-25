@@ -280,6 +280,7 @@ class OConfig(KConfig):
     unit_coverage: str = ""  # fixed physical sampling table for a sealed fit
     unit_donors: str = ""  # signed positive/positive, matched-acquisition units in a sealed fit
     donor_readout_weight: float = 0.0
+    blocker_readout_weight: float = 0.0  # centred R-only margin on the highest native LL rival
     unit_dataset: bool = False  # every unit one dataset class, e180 or not (`data.UnitConfig.single_dataset`)
     members: int = 6
     delete_share: float = 0.55
@@ -416,6 +417,9 @@ class OConfig(KConfig):
                 self.unit_donors and self.unit_coverage and self.readout and self.matching == "donor"
                 and self.donor_readout_weight > 0):
             raise ValueError("the auxiliary readout loss requires audited matched donors and native donor matching")
+        if self.blocker_readout_weight < 0 or (self.blocker_readout_weight and not (
+                self.sealed_fit and self.readout and self.matching == "donor")):
+            raise ValueError("likelihood-rival readout supervision requires a sealed donor fit with readout")
         if self.acquire_target and not self.acquire:
             raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
         if self.acquire and self.lattice:
@@ -443,7 +447,7 @@ class OConfig(KConfig):
             raise ValueError("warm_lr_mult is 0 (off) or at least 1 (the checkpoint's own rate); warm_lr_warmup a step or more")
         if self.schedule not in SCHEDULES or not 0 < self.decay_share <= 1:
             raise ValueError(f"schedule in {SCHEDULES}; decay_share in (0, 1]")
-        if self.warm_lr_mult and not self.init:
+        if self.warm_lr_mult and not (self.init or self.sealed_fit):
             raise ValueError("warm_lr_mult schedules what --init loads: give --init")
         if self.fast_params and self.fast_lr_mult <= 0:
             raise ValueError("fast_lr_mult is a positive factor")
@@ -648,16 +652,21 @@ def kinetics_lr(path: Path) -> dict[str, float]:
     """The learning rates the rung 2 run of checkpoint `path` (`ktrain`'s ema_<step>.pt in its run directory) took
     its last step at: its schedule (`lr_at` over its config.json's steps and train fields, warmup in its plan's
     phase-A epochs) at the checkpoint's step. {"lr": AdamW's, "muon_lr": NorMuon's, "scale": of its peak}."""
-    from types import SimpleNamespace
-
     run = path.parent
     conf = json.loads((run / "config.json").read_text())
-    t = SimpleNamespace(**conf["train"])
     epoch = json.loads((run / "plan.json").read_text())["nll"]["steps_per_epoch_a"]
     step = torch.load(path, map_location="cpu", mmap=True, weights_only=False)["step"]
+    return kinetics_rates(conf, epoch, step)
+
+
+def kinetics_rates(conf: dict, steps_per_epoch: int, step: int) -> dict[str, float]:
+    """Compute both last-step optimizer rates from the precursor's schedule."""
+    from types import SimpleNamespace
+
     if step < 1:
-        raise ValueError(f"{path}: a checkpoint before any step has no last learning rate")
-    scale = lr_at(step - 1, conf["steps"], max(1, round(t.warmup_epochs * epoch)), t) / t.lr
+        raise ValueError("a checkpoint before any step has no last learning rate")
+    t = SimpleNamespace(**conf["train"])
+    scale = lr_at(step - 1, conf["steps"], max(1, round(t.warmup_epochs * steps_per_epoch)), t) / t.lr
     return {"lr": t.lr * scale, "muon_lr": t.muon_lr * scale, "scale": scale}
 
 
@@ -1936,17 +1945,23 @@ def prepare_startup(cfg: OConfig, root: Path, cursor: int | None = None, stop: i
 class Run:
     """The network, its optimiser sets and averages, and one step graph per shape (shared pool), over a plan."""
 
-    def __init__(self, cfg: OConfig, inp: Inputs, device: torch.device, stored: startup.Steps | None = None):
+    def __init__(self, cfg: OConfig, inp: Inputs, device: torch.device, stored: startup.Steps | None = None,
+                 *, sealed_parent: Path | None = None, sealed_parent_lr: dict[str, float] | None = None):
         """`stored`: the plan's steps collated ahead (`prepare-startup`), read in place of collating them."""
         self.cfg, self.inp, self.device, self.stored = cfg, inp, device, stored
         assert len(inp.plan.nll.ends) == cfg.steps, "a configuration the plan has not sized (`Inputs.cfg`)"
+        if sealed_parent is not None and (not inp.fit or cfg.init or sealed_parent_lr is None):
+            raise ValueError("a verified sealed initializer requires its audited rates, a sealed plan and no other initializer")
+        if cfg.warm_lr_mult and cfg.sealed_fit and sealed_parent is None:
+            raise ValueError("the sealed warm learning rate requires a verified initializer")
         torch.manual_seed(cfg.seed)  # rung 1's: the trunk first, the prior after it, new parts from forks
         self.net = OmniModel(inp.omni_cfg).to(device)
         # Loaded in place (no draw): the averages and optimiser states start from the loaded weights.
-        self.init = load_kinetics(self.net, Path(cfg.init)) if cfg.init else None
+        init_path = sealed_parent or (Path(cfg.init) if cfg.init else None)
+        self.init = load_kinetics(self.net, init_path) if init_path is not None else None
         self.param_sets = self.net.param_sets()  # in checkpoint order (core first, prior last: rung 1's)
         if self.init is not None and cfg.warm_lr_mult:
-            self.init["lr"] = kinetics_lr(Path(cfg.init))
+            self.init["lr"] = sealed_parent_lr if sealed_parent is not None else kinetics_lr(init_path)
         fast = {n.strip(): cfg.fast_lr_mult for n in cfg.fast_params.split(",") if n.strip()}
         self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None,
                                         fast, tuple(self.init["fresh"]) if self.init else ())
@@ -1994,12 +2009,16 @@ class Run:
         return {"model": self.net.state_dict(), "opts": [o.state_dict() for o in self.all_opts],
                 "emas": [e.state_dict() for e in self.emas.values()], "state": dict(state), "config": asdict(self.cfg)}
 
+    def loss(self, shape: OmniShape) -> OmniLoss:
+        return OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight,
+                        self.cfg.blocker_readout_weight)
+
     def step_graph(self, key: tuple, shape: OmniShape):
         """The step graph of `shape` and (shapes with units, `diag_every` > 0) its gradient-cosine graph."""
         if key not in self.graphs:
             plan, cfg = self.inp.plan, self.cfg
             batch = StaticBatch(shape, self.device)
-            fwd = compile_static(OmniLoss(self.net, shape, self.inp.hits, cfg.donor_readout_weight), cfg.compile_mode)
+            fwd = compile_static(self.loss(shape), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
             step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
@@ -2020,7 +2039,7 @@ class Run:
             return None
         key, (step, _) = next(iter(self.graphs.items()))
         shape = self.inp.plan.comb_shapes[key[1]] if key[0] == "comb" else self.inp.plan.nll_shape
-        loss = OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight)
+        loss = self.loss(shape)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             ent = depth_entropy(self.net, lambda: loss(step.batch.views))
         return {"graph": "/".join(map(str, key)), **ent}
@@ -2031,7 +2050,7 @@ class Run:
         value cannot size it: at `gauge_share` of L0 it is that share of the loss once R's member mean reaches
         about 1 nat RMS over the columns). Fixed after."""
         step.batch.load(buf)
-        loss = OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight)
+        loss = self.loss(shape)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             out = loss(step.batch.views)
         l0 = float((out["ce"] + self.cfg.qce_weight * out["qce"]) / out["units"].clamp(min=1))
@@ -2078,7 +2097,8 @@ class Run:
 
     def warm_scale(self, step: int) -> float:
         """The loaded parameters' rate at `step` over the checkpoint's last (`warm_lr_scale`)."""
-        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult, decay_steps(self.cfg))
+        return warm_lr_scale(step, self.schedule_steps, self.cfg.warm_lr_warmup,
+                             self.cfg.warm_lr_mult, self.schedule.decay)
 
     def set_lrs(self, step: int) -> None:
         """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
@@ -2189,7 +2209,7 @@ class Run:
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
                 rec = {"step": step + 1, "phase": phase, "lr": lr_at(schedule_step, self.schedule_steps, self.warmup, self.schedule)}
                 if self.init is not None and cfg.warm_lr_mult:
-                    rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
+                    rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(schedule_step)
                 rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / tot["n_nll"] if tot["n_nll"] else math.nan,
                        "ce": tot["ce"] / units, "qce": tot["qce"] / units, "prior_ce": tot["prior_ce"] / units,
                        "train_top1": tot["top1"] / units, "grad_norm": tot["grad_norm"] / n,
@@ -2296,7 +2316,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
         same = ("seed", "cond_dropout", "drop_domain", "neutral_domain", "acquire", "acquire_target",
                 "acquire_broad", "qce_weight", "alphas", "likelihood", "sealed_fit", "unit_coverage", "unit_donors",
-                "donor_readout_weight")
+                "donor_readout_weight", "blocker_readout_weight")
         if run_cfg.get("fit_binding") != inp.fit:
             raise ValueError("a resumed run keeps its audited fit roster")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
@@ -3004,7 +3024,7 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
     def step_of(b):
         if b not in steps:
             sets = step_sets(run.param_sets, run.opt_sets, shapes[b])
-            steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits, cfg.donor_readout_weight),
+            steps[b] = OmniStep(run.loss(shapes[b]),
                                 sets, [run.emas[s] for s, _, _ in sets],
                                 StaticBatch(shapes[b], run.device), plan.nll_per_batch, plan.units_per_batch,
                                 run.alpha, qce_weight=cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))

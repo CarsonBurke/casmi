@@ -28,6 +28,7 @@ from scripts.omni_np.fitrows import CORE_FEATURES, NOVEL, half_core_holds, packe
 GROUPS = "e2s/kgroups"
 SUPPORT = "e2s/kmine2"
 SEL = "e2s/ksel"
+SCAN_META = "corpus/spectra_store/meta.parquet"
 OLD_S2 = "tmp/gemini_20261124/stage2/lists_s2.parquet"
 NP_PALETTE = "tmp/simdata_20261124/pool-v2"
 FORMAT = 1
@@ -42,13 +43,13 @@ DIRECT_LIST_KINDS = (NEAREST, NP_KIND, UNIFORM)
 POOL_FIELDS = ("group", "row", "kind", "key", "src", "owner", "krow", "prow", "smiles", "featurised", "drawn")
 
 
-def loads_fit(out: Path) -> tuple[pl.DataFrame, pl.Series, np.ndarray]:
+def loads_fit(out: Path, donor: bool = False) -> tuple[pl.DataFrame, pl.Series, np.ndarray]:
     manifest = json.loads((out / "manifest.json").read_text())
 
     def path(name: str) -> Path:
         return signed(out / name, manifest["outputs"][name])
 
-    return (pl.read_parquet(path("members.parquet")),
+    return (pl.read_parquet(path("donor-members.parquet" if donor else "members.parquet")),
             pl.read_parquet(path("blocked-keys.parquet"))["metric_key"],
             np.load(path("blocked-owners.npy"), allow_pickle=False))
 
@@ -134,24 +135,53 @@ def truth_projection(base_cands: pl.DataFrame, packed: pl.DataFrame, active: pl.
     return out.with_columns(key=pl.col("metric_key")).select(base_cands.columns).sort("group", "owner")
 
 
+def physical_lanes(data: Path, members: pl.DataFrame) -> pl.DataFrame:
+    """Count public and Enveda-180 lane availability from the signed physical member scans."""
+    meta = pl.read_parquet(data / SCAN_META, columns=["mol_id", "lib"])
+    scans = members["spectra"].explode(empty_as_null=False).to_numpy()
+    at = np.repeat(np.arange(len(members)), members["spectra"].list.len().to_numpy())
+    if not len(scans) or (scans < 0).any() or scans.max() >= len(meta):
+        raise ValueError("expanded rival roles require valid physical spectra")
+    scan_meta = meta[scans]
+    if not np.array_equal(scan_meta["mol_id"].to_numpy(), members["mol_id"].to_numpy()[at]):
+        raise ValueError("expanded training scans do not address their certified owners")
+    e180 = (scan_meta["lib"] == "enveda-180").to_numpy()
+    has_e180 = np.bincount(at[e180], minlength=len(members)) > 0
+    has_public = np.bincount(at[~e180], minlength=len(members)) > 0
+    if not np.array_equal(has_e180, members["e180"].to_numpy()) or not np.array_equal(has_public, ~has_e180):
+        raise ValueError("the signed donor role mixes public and Enveda-180 acquisitions")
+    return members.with_columns(pl.Series("has_e180", has_e180), pl.Series("has_public", has_public))
+
+
 def measured_bank(active: pl.DataFrame, groups: pl.DataFrame, packed: pl.DataFrame,
-                  blocked: pl.Series) -> pl.DataFrame:
+                  blocked: pl.Series, prior: pl.DataFrame | None = None) -> pl.DataFrame:
     """Offer already packed independent measured rivals to other fit groups of the same formula."""
-    bank = active.select("formula", "np_member", "metric_key", "row").unique(
+    available = (active.group_by("formula", "metric_key", "row", maintain_order=True)
+                 .agg(pl.col("np_member").any()))
+    bank = available.unique(
         ["formula", "metric_key"], keep="first", maintain_order=True)
     bank = (bank.sort("formula", "np_member", "metric_key").with_columns(
         at=pl.int_range(pl.len()).over("formula", "np_member"))
         .filter(pl.col("at") < pl.when(pl.col("np_member")).then(NP_QUOTA + OWNER_ROOM)
-                .otherwise(MEASURED_QUOTA + OWNER_ROOM)))
+                .otherwise(MEASURED_QUOTA + OWNER_ROOM)).drop("at"))
+    eligible_groups = groups.select("group", "formula")
+    bank = bank.join(eligible_groups, on="formula")
+    if prior is not None:
+        # Keep the previous measured candidates only where they now also have an independently active
+        # physical owner. This restores rows displaced from the per-formula prefix after corpus expansion.
+        roles = ["row", "metric_key", "formula"]
+        retained = (prior.join(available, on=roles, how="inner", validate="m:1")
+                    .join(eligible_groups, on=["group", "formula"], how="semi"))
+        bank = pl.concat((bank, retained.select(bank.columns))).unique(["group", "row"])
     bank = bank.join(packed, on=["row", "metric_key"], how="inner", validate="m:1").filter(
         ~pl.col("metric_key").is_in(blocked.implode()))
-    return bank.join(groups.select("group", "formula"), on="formula").with_columns(
+    return bank.with_columns(
         src=pl.lit("measured"), kind=pl.lit(MINED, pl.Int64), owner=pl.lit(-1, pl.Int64),
         catalogue_np=pl.col("np_member"), drawn=pl.lit(False),
     ).select("group", "row", "metric_key", "smiles", "src", "kind", "owner", "catalogue_np", "drawn")
 
 
-def nominate(candidates: pl.DataFrame, limit: int = RIVALS, reserve_extra: bool = False) -> pl.DataFrame:
+def nominate(candidates: pl.DataFrame, limit: int | pl.Expr = RIVALS, reserve_extra: bool = False) -> pl.DataFrame:
     """Allocate independent NP and measured opportunities before other same-formula isomers."""
     rows = candidates.with_columns(
         bucket=(pl.when(pl.col("np_member")).then(pl.lit("np"))
@@ -159,16 +189,21 @@ def nominate(candidates: pl.DataFrame, limit: int = RIVALS, reserve_extra: bool 
         hard=(pl.col("src") == "near") | (pl.col("kind") == NEAREST),
     )
     # Prefer evidenced NP, measured, and chemically close candidates before the cache pointer.
-    rows = (rows.sort("group", "np_member", "measured", "hard", "cached", "row", "owner", "src",
-                      descending=[False, True, True, True, True, False, False, False])
+    priority_columns = ["np_member", "measured", "hard", "cached"]
+    if "prior_group" in rows.columns:
+        priority_columns.insert(0, "prior_group")
+    rows = (rows.sort("group", *priority_columns, "row", "owner", "src",
+                      descending=[False, *([True] * len(priority_columns)), False, False, False])
             .unique(["group", "metric_key"], keep="first", maintain_order=True)
             .with_columns(within=pl.int_range(pl.len()).over("group", "bucket")))
     quotas = {"np": NP_QUOTA, "measured": MEASURED_QUOTA, "other": 0}
     if reserve_extra:
         quotas = quotas | {"np": NP_QUOTA + 4, "measured": MEASURED_QUOTA + 2}
     quota = pl.col("bucket").replace_strict(quotas)
+    previous = pl.col("prior_group") if "prior_group" in rows.columns else pl.lit(False)
     rows = rows.with_columns(
-        priority=(pl.when((pl.col("bucket") == "np") & (pl.col("within") < quota)).then(0)
+        priority=(pl.when(previous).then(-1)
+                  .when((pl.col("bucket") == "np") & (pl.col("within") < quota)).then(0)
                   .when((pl.col("bucket") == "measured") & (pl.col("within") < quota)).then(1)
                   .when(pl.col("hard")).then(2).otherwise(3)))
     rows = (rows.sort("group", "priority", "cached", "row", descending=[False, False, True, False])
@@ -182,8 +217,10 @@ def nominate(candidates: pl.DataFrame, limit: int = RIVALS, reserve_extra: bool 
     )
 
 
-def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[dict, list[Path]]:
-    members, blocked, blocked_owners = loads_fit(fit)
+def build(data: Path, fit: Path, out: Path, workers: int, limit: int, *,
+          prior: pl.DataFrame | None = None) -> tuple[dict, list[Path]]:
+    """Build lists with a rival cap, or with a full-context width if a checked prior proof is supplied."""
+    members, blocked, blocked_owners = loads_fit(fit, donor=prior is not None)
     base, source, sel = (data / p for p in (GROUPS, SUPPORT, SEL))
     store = json.loads((source / "store.json").read_text())
     n_base, n_rows = store["base_records"], store["records"]
@@ -217,17 +254,22 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
     distinct = (listed.with_columns(usable_scans=pl.col("spectra").list.len())
                 .sort("group", "metric_key", "usable_scans", "mol_id", descending=[False, False, True, False])
                 .unique(["group", "metric_key"], keep="first", maintain_order=True))
+    if prior is not None:
+        distinct = physical_lanes(data, distinct)
+    else:
+        distinct = distinct.with_columns(has_e180=pl.col("e180"), has_public=~pl.col("e180"))
     group_cells = (distinct.group_by("group").agg(
         formula=pl.col("formula").first(), formula_count=pl.col("formula").n_unique(),
-        n_members=pl.len(), n_e180=pl.col("e180").sum(), n_np=pl.col("np_member").sum(),
-        n_scans=pl.col("spectra").list.len().sum(), mass=pl.col("mass").first())
-        .filter((pl.col("n_e180") >= 2) | (pl.col("n_members") - pl.col("n_e180") >= 2)))
-    if group_cells["formula_count"].ne(1).any():
-        raise ValueError("a fit group contains different formulas")
+        n_members=pl.len(), n_e180=pl.col("has_e180").sum(), n_public=pl.col("has_public").sum(),
+        n_np=pl.col("np_member").sum(), n_scans=pl.col("spectra").list.len().sum(),
+        mass=pl.col("mass").first())
+        .filter((pl.col("n_e180") >= 2) | (pl.col("n_public") >= 2)))
+    if group_cells.is_empty() or group_cells["formula_count"].ne(1).any():
+        raise ValueError("the fit requires nonempty same-formula donor support")
     groups = group_cells.drop("formula_count").with_columns(
         mass_band=(pl.when(pl.col("mass") >= 650).then(pl.lit(">=650"))
                    .when(pl.col("mass") >= 500).then(pl.lit("500-649")).otherwise(pl.lit("<500"))),
-        cell=(pl.when(pl.col("n_e180") == pl.col("n_members")).then(pl.lit("e180"))
+        cell=(pl.when(pl.col("n_public") == 0).then(pl.lit("e180"))
               .when(pl.col("n_e180") == 0).then(pl.lit("public")).otherwise(pl.lit("mixed"))),
     )
     packed = (pl.read_parquet(base / "smiles.parquet").join(
@@ -259,7 +301,7 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
         (provenance >= 0) & ((flags[np.maximum(provenance, 0)] & (COCONUT | LOTUS)) != 0)))
     rows = rows.with_columns(catalogue_np=pl.col("catalogue_np") | (pl.col("kind") == NP_KIND))
     rows = pl.concat((rows.select("group", "row", "metric_key", "smiles", "src", "kind", "owner", "catalogue_np", "drawn"),
-                      measured_bank(active, groups, packed, blocked)))
+                      measured_bank(active, groups, packed, blocked, prior)))
     del packed
     alias = (rows.select("row", "metric_key", "smiles").unique().group_by("row").len()
              .filter(pl.col("len") != 1))
@@ -282,28 +324,50 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
         cached=pl.col("cached").fill_null(False), np_member=pl.col("metric_key").is_in(known_np.implode()),
         measured=pl.col("metric_key").is_in(known_measured.implode())))
     supply = len(rows)
+    cap: int | pl.Expr = limit
+    rows = rows.join(groups.select("group", "formula", "n_members"), on="group", validate="m:1")
+    if prior is not None:
+        cap = limit - pl.col("n_members").cast(pl.Int64)
+        if groups["n_members"].max() >= limit:
+            raise ValueError("no same-formula rival room in a full-context group")
+        proof = ["row", "metric_key", "formula"]
+        rows = (rows.join(prior.select(proof).unique().with_columns(prior_drawing=pl.lit(True)),
+                          on=proof, how="left", validate="m:1")
+                .join(prior.with_columns(prior_group=pl.lit(True)), on=["group", *proof],
+                      how="left", validate="m:1")
+                .with_columns(pl.col("prior_drawing", "prior_group").fill_null(False)))
+        # The positive receipt verifies exact half-cores for both physical spellings for these owners.
+        certified_core = pl.concat((active.select("row", "metric_key"),
+                                    active.select(row="list_row", metric_key="metric_key"))).unique()
+        rows = (rows.join(certified_core.with_columns(member_core=pl.lit(True)),
+                          on=["row", "metric_key"], how="left", validate="m:1")
+                .with_columns(pl.col("member_core").fill_null(False)))
+    else:
+        rows = rows.with_columns(prior_drawing=pl.lit(False), member_core=pl.lit(False))
     # Audit a bounded prefix so held-out screening never needs the entire source pool re-featured.
-    rows = nominate(rows, limit + GUARD_SLACK, reserve_extra=True).drop(
+    rows = nominate(rows, cap + GUARD_SLACK, reserve_extra=True).drop(
         "bucket", "hard", "within", "priority", "near", "logw")
     before_series = len(rows)
-    cut_held, missing_cuts, cut_inputs = half_core_holds(data, rows.select("smiles", "metric_key").unique())
+    pending = rows.filter(~(pl.col("prior_drawing") | pl.col("member_core"))).select("smiles", "metric_key").unique()
+    cut_held, missing_cuts, cut_inputs = half_core_holds(data, pending)
     rows = rows.filter(~pl.col("metric_key").is_in(cut_held.implode()))
     after_cuts = len(rows)
     scaffold_path, sha = PANELS[SERIES].scaffolds[0]
     scaffold_file = bound(data / "bench" / scaffold_path.relative_to(BENCH), sha)
     held_scaffolds = pl.read_parquet(scaffold_file, columns=["scaffold"])["scaffold"]
-    drawings = rows["smiles"].unique().to_list()
+    check = rows.filter(~pl.col("prior_drawing")).select("smiles", "metric_key").unique()
+    drawings = check["smiles"].unique().to_list()
     fields = cached_values(data / "cache" / CACHE.name / "murcko_stereo_free_v1", drawings, structure_chunk,
                            {"parsed_scaffold": pl.String, "parsed_hill": pl.String}, workers, chunk=512)
     rejected = (fields.filter(pl.col("parsed_scaffold").is_null() | pl.col("parsed_hill").is_null() |
                               pl.col("parsed_scaffold").is_in(held_scaffolds.implode()))
-                .join(rows.select("smiles", "metric_key").unique(), on="smiles")["metric_key"].unique())
+                .join(check, on="smiles")["metric_key"].unique())
     rows = (rows.filter(~pl.col("metric_key").is_in(rejected.implode()))
-            .join(fields.select("smiles", "parsed_hill"), on="smiles", validate="m:1")
-            .join(groups.select("group", "formula"), on="group", validate="m:1"))
-    formula_out = rows["parsed_hill"].ne(rows["formula"]).sum()
-    rows = rows.filter(pl.col("parsed_hill") == pl.col("formula")).drop("parsed_hill", "formula")
-    chosen = nominate(rows, limit)
+            .join(fields.select("smiles", "parsed_hill"), on="smiles", how="left", validate="m:1"))
+    resolved_formula = pl.col("prior_drawing") | (pl.col("parsed_hill") == pl.col("formula")).fill_null(False)
+    formula_out = rows.filter(~resolved_formula).height
+    rows = rows.filter(resolved_formula).drop("parsed_hill", "formula")
+    chosen = nominate(rows, cap)
     if chosen.is_empty():
         raise ValueError("no safe same-formula rivals available")
     overlap = {
@@ -318,7 +382,8 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
     }
     if any(overlap.values()):
         raise ValueError(f"an embargoed identity, parent or exact truth entered a rival list: {overlap}")
-    appended = chosen.filter(pl.col("row") >= n_base).select("metric_key", "smiles").unique()
+    appended = (chosen.filter((pl.col("row") >= n_base) & ~pl.col("prior_drawing"))
+                .select("metric_key", "smiles").unique())
     computed = np.char.decode(metric_keys(appended["smiles"], workers), "ascii")
     if not np.array_equal(computed, appended["metric_key"].to_numpy()):
         raise ValueError("an appended rival's packed spelling disagrees with its canonical metric key")
@@ -337,7 +402,13 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
                    rejected_held_group_pooled_near_rows=removed_near,
                    equivalent_truth_columns_pruned=len(listed) - len(distinct),
                    initial_supply=supply, before_series=before_series, preaudit_limit=limit + GUARD_SLACK,
-                   exact_appended_drawings_verified=len(appended),
+                   exact_appended_drawings_verified=len(appended), candidate_drawings_cut_audited=len(pending),
+                   candidate_drawings_scaffold_audited=len(drawings),
+                   prior_certified_rows=int(chosen["prior_drawing"].sum()),
+                   previous_group_rows_restored=(int(chosen["prior_group"].sum()) if prior is not None else 0),
+                   candidate_width_max=int(by_group.select((pl.col("n_rivals") + pl.col("n_members")).max()).item()),
+                   full_context_groups=int(by_group.filter(pl.col("n_rivals") + pl.col("n_members") == limit).height)
+                   if prior is not None else None,
                    cut_or_unknown_rows=before_series - after_cuts, missing_cut_drawings=missing_cuts,
                    scaffold_or_unknown_rows=after_cuts - len(rows) - int(formula_out),
                    different_formula_rows=int(formula_out), selected=len(chosen), audit_groups=len(groups),
@@ -366,6 +437,8 @@ def build(data: Path, fit: Path, out: Path, workers: int, limit: int) -> tuple[d
              corpus_path, structures, masks / "anchors/own.npy", masks / "flags.npy",
              scaffold_file, palette / "manifest.json", np_file, data / OLD_S2, data / CORE_FEATURES,
              data / NOVEL, *cut_inputs]
+    if prior is not None:
+        paths.extend((data / SCAN_META, fit / "donor-members.parquet"))
     return summary, paths
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from scripts.omni_np.assemble import recipe
 CUMULATIVE = [[.60, .83, .94], [.34, .55, .78], [.24, .48, .75]]
 
 
-def build(source: Path, out: Path) -> None:
+def build(source: Path, out: Path, *, epochs: float = 5.) -> None:
     base = recipe(source)
     fit = fit_binding(base)
     structures = Path("data/corpus/structures.parquet")
@@ -40,7 +41,9 @@ def build(source: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=False)
     policy = out / "coverage.npz"
     np.savez(policy, tier=tier, adduct=adduct, minor=minor, cumulative=CUMULATIVE)
-    cfg = replace(base, unit_coverage=str(policy), unit_epochs=5., edges=str(out / "edges.npz"), edges_base=str(base.edges_path()))
+    manifest = json.loads(Path(base.sealed_fit).read_text())
+    edge_base = base.edges_base if "likelihood_parent" in manifest else str(base.edges_path())
+    cfg = replace(base, unit_coverage=str(policy), unit_epochs=epochs, edges=str(out / "edges.npz"), edges_base=edge_base)
     receipt.write(out / "recipe.json", asdict(cfg))
     receipt.write(out / "coverage.json", {"fit_binding": fit, "policy": receipt.file_digest(policy),
                                           "inputs": {str(p): receipt.file_digest(p) for p in (source, structures, anchor_path, flag_path, ions)},
@@ -51,9 +54,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--recipe", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--epochs", type=float, default=5.)
     args = ap.parse_args()
     with usage.Scope() as scope:
-        build(args.recipe, args.out)
+        build(args.recipe, args.out, epochs=args.epochs)
     receipt.write(args.out / "coverage-usage.json", scope.report())
 
 

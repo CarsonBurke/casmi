@@ -152,6 +152,21 @@ def matched_readout(r: torch.Tensor, u: Units, matched: torch.Tensor) -> torch.T
     return 2 * torch.where(matched, torch.nn.functional.softplus(-margin), 0).sum()
 
 
+def blocker_readout(sc: Scores, u: Units, ordinary: torch.Tensor) -> torch.Tensor:
+    """Supervise centred R on the native likelihood's strongest nontruth in each live donor query."""
+    ll, r = sc.ll.detach(), sc.r
+    col = torch.arange(ll.shape[-1], device=ll.device)
+    own = u.truth[..., None]
+    rivals = u.live & (col != own)
+    other = torch.where(rivals, ll, -torch.inf).argmax(-1, keepdim=True)
+    active = u.member & (u.k >= 2)[:, None] & ordinary[:, None] & rivals.any(-1)
+    ell = (ll.gather(-1, other) - ll.gather(-1, own)).squeeze(-1)
+    weight = torch.sigmoid(ell / 2.0)
+    rr = r - _others_mean(r, u)
+    margin = (rr.gather(-1, own) - rr.gather(-1, other)).squeeze(-1)
+    return torch.where(active, weight * torch.nn.functional.softplus(-margin), 0).sum()
+
+
 def gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     """`matching`'s "gauge" and "gauge_spread" of R's logits r (U, K, C): sums over the units of k >= 2, each unit
     weighing k (its terms) times its mean over the list's columns, so the step's division by the term count makes

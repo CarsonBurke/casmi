@@ -389,6 +389,21 @@ def test_matched_readout_cancels_offsets_and_skips_ordinary_units():
     assert torch.count_nonzero(scores.r.grad[matched]) == 4
 
 
+def test_likelihood_blocker_readout_is_centred_and_independent_of_likelihood():
+    u, scores, _ = grid(3)
+    ordinary = torch.arange(len(u.k)) == 2
+    value = objective.blocker_readout(scores, u, ordinary)
+    row_bias = torch.arange(scores.r.shape[1])[None, :, None].to(scores.r)
+    column_bias = torch.arange(scores.r.shape[2])[None, None, :].to(scores.r)
+    shifted_scores = Scores(scores.ll + row_bias, scores.w, scores.r + row_bias + column_bias)
+    torch.testing.assert_close(objective.blocker_readout(shifted_scores, u, ordinary), value)
+    assert torch.isfinite(value) and value > 0
+    value.backward()
+    assert scores.ll.grad is None
+    assert torch.count_nonzero(scores.r.grad[~ordinary]) == 0
+    assert torch.count_nonzero(scores.r.grad[ordinary]) > 0
+
+
 @pytest.mark.parametrize("readout", [True, False])
 def test_any_f_of_c_leaves_both_matching_directions_unchanged(readout):
     """C1: structure-only terms (a per-spectrum f(c), entering ll weighted by each member's spectra; a per-cell f(c);

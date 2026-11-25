@@ -72,3 +72,20 @@ def test_final_owner_copies_use_physical_rows_and_frozen_policy(tmp_path, monkey
     assert report["additional_corpus_scans"] == 1
     with pytest.raises(ValueError, match="different registered mirror graph"):
         fitrows.close_owner_copies(tmp_path, meta, held, {"outer_mirrors": binding | {"n_min": 4}})
+
+
+def test_spectrum_lists_project_subsets_without_changing_member_order():
+    from scripts.omni_np.fitrows import spectrum_lists
+
+    members = pl.DataFrame({"mol_id": [10, 20, 30, 40], "spectra": [[2, 0], [], [4], [1, 3]]})
+    raw = pl.DataFrame({"mol_id": [10, 40, 10, 40, 30]})
+    scans, positions = scan_rows(members, raw)
+    keep = scans != 1
+    counts = np.bincount(positions[keep], minlength=len(members))
+    projected = members.with_columns(spectrum_lists(scans[keep], counts))
+
+    assert projected.schema == members.schema
+    assert projected["spectra"].to_list() == [[2, 0], [], [4], [3]]
+    projected_scans, projected_positions = scan_rows(projected, raw)
+    np.testing.assert_array_equal(projected_scans, scans[keep])
+    np.testing.assert_array_equal(projected_positions, positions[keep])
