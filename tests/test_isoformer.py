@@ -880,3 +880,55 @@ def test_stage3_audit_ev_channels_blocks_degenerate_lib():
     assert "ana_wmean" in en
     assert "lib_sim_max" not in en
     assert "writer_pmi" not in en
+
+
+def test_row_context_ignores_zero_padded_formula_mol():
+    """Regression test for the gpumatch `formula_mol == 0` padding leak in `RowContextBlock`.
+
+    `gpumatch._rows` sets `formula_mol = 0` and `formula_vec = 0` on all padding formula rows.
+    Adding arbitrary numbers of zero-padded formula rows with `formula_mol == 0` must NEVER alter
+    molecule 0's `RowContextBlock` output or break molecule/candidate permutation equivariance.
+    """
+    from casmi.isoformer.model import RowContextBlock
+
+    torch.manual_seed(123)
+    M, F_live, F_pad, d = 6, 18, 200, 32
+    rc = RowContextBlock(d, heads=4, n_slots=4, dropout=0.0).eval()
+    _randomize_zero_inits(rc)
+
+    live_fmol = torch.arange(F_live) % M
+    live_h = torch.randn(F_live, d)
+    # Exact gpumatch._rows layout: padding rows have formula_mol == 0 and non-zero/constant row_state!
+    pad_fmol = torch.zeros(F_pad, dtype=torch.int64)
+    pad_h = torch.randn(F_pad, d) * 2.0 + 1.5
+
+    fmol_full = torch.cat([live_fmol, pad_fmol], dim=0)
+    row_h_full = torch.cat([live_h, pad_h], dim=0)
+    fvalid_full = torch.cat([torch.ones(F_live, dtype=torch.bool), torch.zeros(F_pad, dtype=torch.bool)], dim=0)
+
+    with torch.no_grad():
+        out_live = rc(live_h, live_fmol, M, formula_valid=torch.ones(F_live, dtype=torch.bool))
+        out_padded = rc(row_h_full, fmol_full, M, formula_valid=fvalid_full)
+        # Molecule 0 rows must be bit-identical regardless of 200 padding rows with formula_mol == 0!
+        assert torch.allclose(out_live, out_padded[:F_live], atol=1e-6)
+        # Padding rows must remain untouched (masked residual = 0).
+        assert torch.allclose(out_padded[F_live:], pad_h, atol=1e-6)
+
+        # Also test full IsoFormer fallback (when bb.formula_valid is None, derived from bb.formula_vec > 0):
+        bb, bag = _toy_stage2_inputs(B_q=2, K=6, P=8)
+        F0 = bb.row_state.shape[0]
+        F_extra = 64
+        pad_rs = torch.randn(F_extra, bb.row_state.shape[1]) * 3.0 + 2.0
+        bb_pad = bb._replace(
+            row_state=torch.cat([bb.row_state, pad_rs], dim=0),
+            formula_mol=torch.cat([bb.formula_mol, torch.zeros(F_extra, dtype=torch.int64)], dim=0),
+            formula_vec=torch.cat([bb.formula_vec, torch.zeros(F_extra, bb.formula_vec.shape[1])], dim=0),
+            formula_valid=None,
+        )
+        m = IsoFormer(_tiny_stage2_cfg()).eval()
+        _randomize_zero_inits(m)
+        o_base = m(bb, bag)
+        o_pad = m(bb_pad, bag)
+        assert torch.allclose(o_base.r_iso, o_pad.r_iso, atol=1e-5)
+        assert torch.allclose(o_base.score, o_pad.score, atol=1e-5)
+

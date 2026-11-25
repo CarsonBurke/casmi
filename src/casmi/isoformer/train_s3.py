@@ -631,7 +631,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             l3_tot.backward()
 
             gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm).item())
-            lrs = lr_at(opt_step, total_steps, warmup_steps, cfg.min_lr_frac, cfg.schedule)
+            lrs = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
             set_lr_scale(opts, lrs)
             for o in opts:
                 o.step()

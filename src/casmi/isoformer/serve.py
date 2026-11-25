@@ -93,8 +93,9 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
     batch, index = inputs[0]
     fmol = index["formula_mol"].long()
     fvec = batch["formula_vec"]
+    fvalid = (fvec > 0).any(dim=-1)
     n_mols, n_elements = out.s.glob.size(0), fvec.size(1)
-    valid = (fmol >= 0) & (fmol < n_mols)
+    valid = fvalid & (fmol >= 0) & (fmol < n_mols)
     # Mask padding values before reducing, avoiding dynamic indexing and host sync.
     mol_fvec = torch.zeros((n_mols, n_elements), dtype=torch.int16, device=fvec.device)
     mol_fvec.scatter_reduce_(0, fmol.clamp(0, n_mols - 1)[:, None].expand_as(fvec),
@@ -109,7 +110,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
         mol_formula_vec=mol_fvec, slot_formula=index["slot_formula"].long(), frag_lo=batch["frag_lo"],
         frag_hi=batch["frag_hi"], frag_base=batch["frag_base"].long(), chunk_row=batch["chunk_row"].long(),
         frag_mol=batch["frag_mol"].long(), tok_mol=batch["tok_mol"].long(), tok_kind=batch["tok_kind"].long(),
-        edge_overflow=out.e.edge_overflow, adduct_carrier=carrier,
+        edge_overflow=out.e.edge_overflow, adduct_carrier=carrier, formula_valid=fvalid,
     )
     return SharedRead(out, bb)
 
