@@ -97,3 +97,12 @@ coefficients and the ship gate remain open pending held inputs.
 [Previous supply audit](../../data/tmp/ranker_20261121/supply/NOTES.md) ·
 [Cross-fit protocol](../bench-crossfit.md) ·
 [Board mixture evidence](../model.md)
+
+### 2026-11-24 · Lead decision
+
+The lead superseded the 40k complementary-refit proposal. Keep the
+supply census as evidence of the cost and exposure problem. Use
+current guarded W1 reader caches for the first family-held five-fold
+proof and certified Stage 2 caches for promotion. The revised input
+audit documents eligibility and the remaining writer blockers.
+[Cache qualification](2026-11-24_setrank_cache-qualification.md)
