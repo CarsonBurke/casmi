@@ -2606,3 +2606,16 @@ verified nominees, 8.6 MiB), `read.json`, and the three immutable
 `*-scores.parquet` source exports (~16 MiB). The receipt binds
 the original proposals, sources, scorer snapshot and checkpoint.
 [Frozen 1B read](experiments/2026-11-24_setrank_iso1b-current-read.md)
+
+`data/tmp/setrank_20261124/cv/` holds the guarded five-fold read
+(about 136 MiB). `scripts.setrank.prep_cv` writes the packed feature
+arrays and query/slot sidecars for 500 np500 and 2,750 W1 queries,
+and the shared-channel packs for 491 np500 and 154 held H1 queries.
+It reuses the same fingerprint and scaffold stores. The H1 transfer
+guard binds the local scan arrays and both transfer packs.
+`scripts.setrank.fit_cv` writes row/set fold logits with one extra
+omission column. `scripts.setrank.read_cv` reads those logits and
+sidecars, fits the CPU controls and held calibration, and saves the
+three `*-read.json` receipts. Class flags are confined to the W1
+decision read. The `prep-*.json` files list the original inputs.
+[Guarded five-fold record](experiments/2026-11-24_setrank_guarded-fivefold.md)
