@@ -18,6 +18,7 @@ import polars as pl
 from casmi import receipt
 from casmi.absent.evolve import Parent, prepare_parents
 from casmi.absent.live_beam import BeamPolicy, BeamRequest, nominate_batch
+from casmi.aligned.serve import top_formulas
 from casmi.analogs import _clean
 from casmi.chem import metric_keys
 from casmi.compile_cache import pool_size
@@ -62,15 +63,25 @@ def observations(store: SpectrumStore, scans: list[int]) -> list[tuple[str, np.n
 
 
 def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, bags: pl.DataFrame,
-           founders: pl.LazyFrame, store: SpectrumStore, *, budget_pct: int, workers: int
+           founders: pl.LazyFrame, store: SpectrumStore, *, budget_pct: int, workers: int,
+           incumbent: pl.LazyFrame | None = None
            ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Return the gated requests and only the changed mixed bags. Founders are already copy-screened."""
     gate = route(scores, slate, bags, budget_pct)
-    metadata = gate.join(bags.select("qid", "formula", "spectra"), on="qid", validate="1:1", maintain_order="left")
-    if gate.is_empty():
+    if incumbent is None:
+        acquisitions = bags.select("qid", "formula", "spectra")
+    else:
+        # Rank the full pre-IsoFormer pool, including drawings outside the nominated slate.
+        pool = (incumbent.select(*KEYS, "score", "formula").cast({"qid": gate.schema["qid"]})
+                .join(gate.select("qid").lazy(), on="qid", how="semi").collect())
+        acquisitions = bags.select("qid", "spectra").join(top_formulas(pool), on="qid", how="left", validate="1:1")
+    metadata = gate.join(acquisitions.select("qid", "formula", "spectra"),
+                         on="qid", validate="1:1", maintain_order="left")
+    ready = metadata.filter(pl.col("formula").str.len_bytes() > 0)
+    if ready.is_empty():
         return metadata, pl.DataFrame(schema=ROW)
     workers = pool_size(workers)
-    qids = gate.select(pl.col("qid").cast(pl.Int64)).lazy()
+    qids = ready.select(pl.col("qid").cast(pl.Int64)).lazy()
     shortlist = (slate.lazy().select(*KEYS, "nomination_rank").cast({"qid": pl.Int64})
                  .join(qids, on="qid", how="semi")
                  .join(candidates.select(*KEYS, "row", "formula", "smiles").cast({"qid": pl.Int64}),
@@ -109,9 +120,9 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
     }
     incumbents = shortlist.partition_by("qid", as_dict=True)
     requests = [
-        BeamRequest(prob, formula or "", observations(store, scans), by_query.get(qid, ()),
+        BeamRequest(prob, formula, observations(store, scans), by_query.get(qid, ()),
                     incumbents[(qid,)]["key"].to_list())
-        for qid, prob, formula, scans in metadata.select("qid", "p_absent", "formula", "spectra").iter_rows()
+        for qid, prob, formula, scans in ready.select("qid", "p_absent", "formula", "spectra").iter_rows()
     ]
     waves = batched(requests, WAVE)
     read = partial(nominate_batch, policy=POLICY)
@@ -122,7 +133,7 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
             results = [bag for wave in pool.map(read, waves) for bag in wave]
 
     mixed = []
-    for qid, request, result in zip(metadata["qid"], requests, results, strict=True):
+    for qid, request, result in zip(ready["qid"], requests, results, strict=True):
         if not result.nominees:
             continue
         incumbent = incumbents[(qid,)].select(*ROW)
@@ -159,6 +170,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ("scores", "slate", "candidates", "bags", "founders", "spectra", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
+    ap.add_argument("--incumbent", type=Path, help="Full pre-IsoFormer ranking used to choose the beam formula")
     ap.add_argument("--input-manifest", type=Path, required=True)
     ap.add_argument("--input-sha256", required=True, help="Trusted digest of the pre-injection input manifest")
     ap.add_argument("--budget-pct", type=int, default=5)
@@ -167,6 +179,8 @@ def main() -> None:
     if a.out.exists():
         raise FileExistsError(a.out)
     sources = {name: getattr(a, name) for name in ("scores", "slate", "candidates", "bags", "founders")}
+    if a.incumbent is not None:
+        sources["incumbent"] = a.incumbent
     manifest = a.input_manifest.read_bytes()
     digest = {"bytes": len(manifest), "sha256": hashlib.sha256(manifest).hexdigest()}
     actual = input_binding(sources, a.spectra)
@@ -176,8 +190,9 @@ def main() -> None:
         pl.read_parquet(a.scores, columns=[*KEYS, "p_absent"]),
         pl.read_parquet(a.slate, columns=[*KEYS, "nomination_rank"]),
         pl.scan_parquet(a.candidates),
-        pl.read_parquet(a.bags, columns=["qid", "formula", "spectra"]),
+        pl.read_parquet(a.bags, columns=["qid", "spectra"] if a.incumbent is not None else ["qid", "formula", "spectra"]),
         pl.scan_parquet(a.founders), SpectrumStore(a.spectra), budget_pct=a.budget_pct, workers=a.workers,
+        incumbent=pl.scan_parquet(a.incumbent) if a.incumbent is not None else None,
     )
     if _store_stamp(a.spectra) != actual["spectra"]:
         raise ValueError("the physical spectrum store changed during nomination")
