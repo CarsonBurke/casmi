@@ -1823,6 +1823,16 @@ with 9,576 fixed updates. Independent selection and calibration
 still use the signed outer packs.
 [Counted plan record](experiments/2026-11-25_iso-rag_v4-counted-donor-plan.md)
 
+`data/tmp/iso_rag_20261125/e2e-full-scan-c1-overlay/` contains
+the signed retrospective W1 exact-scan replay built by
+`scripts.iso_rag.c1_multiscan`. Its `exact-features.parquet`
+is 38.6 kB with 1,056 scored native candidate rows indexed by bag,
+corrected key and graph row. It provides three comparison values
+with explicit nulls for absent measurements. The report binds the
+copy closure, donor inputs and E2E v1 score receipt. It is diagnostic
+input for the native E2E library comparator.
+[Full-scan C1 record](experiments/2026-11-25_iso-rag_e2e-full-scan-c1.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

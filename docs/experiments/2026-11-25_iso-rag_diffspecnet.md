@@ -125,3 +125,26 @@ focused tests, including the charged ambiguity, the atom-word
 boundary, ineligible NaN/Inf padding and empty-input backward.
 It peaked at 0.46 GiB anon with zero GPU. No held rankings were
 scored and the native reader has not adopted the prototype.
+
+### E2E atom-marginal interface
+
+The fast hook in `casmi.isoformer.library_topology` projects the
+trunk's native fragment-to-atom marginals onto guarded donor site
+masks in one batched contraction. Its inputs are
+`membership[B,K,P,A]`, signed `mcs_core[B,K,R,2]` and
+`mcs_modified[B,K,R,2]` words, and `mcs_valid[B,K,R]`. Heavy
+atom bit a indexes membership token a+1. Slot zero is global.
+The helper returns two `[B,K,P,R]` expected atom fractions.
+Use the aligned donor width for this hook until tail peak alignments
+are signed. Mask literal self-key matches and inadmissible donors
+before projection. Unresolved atoms remain in the denominator.
+
+This is a marginal feature. The exact probability of an ion
+remaining wholly inside the core or containing any edit site is a
+joint event and belongs to the sparse fragment path. The current
+E2E membership producer detaches its kinetic posterior. The helper
+preserves gradient to its input when that input carries gradient.
+The proposed topology fields remain optional and the signed producer
+and native trunk wiring are pending. Three focused CPU tests checked
+the atom-word boundary, invalid pairs, null peaks, empty donors and
+the gradient. Lint and records passed.
