@@ -99,13 +99,23 @@ for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed
 and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
 `scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
 `runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
-`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
-IsoFormer frozen-load compatibility.
+`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the original fit audit and its tested
+IsoFormer frozen-load compatibility. A subsequent exact containment audit found W1 and reserve acquisition
+links outside that audit's copy census.
 The fixed metric receipts in `data/tmp/omni_np_20261124/read/` (under 100 KiB) bind the NP500, H1, W1
 and clean-z results to their exact score files and input rosters. The three late clean-z count tables
 add 42.7 MB across their existing packs, with their geometry manifests under `eval/z-other-geometry/`.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
+
+`data/tmp/omni_np_v2_20261124/clean-coverage/` (67 MiB) records the containment closure from
+`scripts/omni_np/reclose.py`, the 26 vetoed scans, and the coverage masks for 888,205 scans and 86,543 owners.
+`clean-geometry/` (458 MiB) supplies 4,082,597 exact candidate–spectrum counts, of which 142,600 required
+new counts. `clean-startup/` (6.9 GiB) stores the one-cycle, 3,077-update native archive consumed by
+`scripts/omni_np/fresh.py`. The unchanged-stream continuation's two native EMA checkpoints plus their replay
+receipt live under `runs/omni/omni-np/v2-continuation/` (55 MiB). They inherit the V1 acquisition exposure.
+[Fresh fit](experiments/2026-11-24_omni-np_v2-clean-restart.md) ·
+[Continuation](experiments/2026-11-24_omni-np_v2-continuation.md)
 
 ## Unified IsoFormer Stage 3 inputs
 

@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: omni-np
 arm: v2-coverage
-status: running
-result: unknown
+status: completed
+result: "Five guarded coverage epochs add 12.7–12.9% multiscan bags and nearly double heavy public NP and heavy minor exposure per pass. Exact Stage 3 Kin2 plus AnalogCtx roster reproduced. Matched continuation superseded by fresh training after new copy evidence."
 topics: omni, np-chemistry, instrument-shift, spectrum-density, eval-protocol, speed
 ---
 
@@ -30,3 +30,9 @@ The staged matcher used 24.9 s and 27.3 CPU-s at 1.41 GiB anon, 2.03 GiB with ca
 **Nomination protocol check.** Reproduce the exact signed guarded Stage 3 slate from Kin2 + AnalogCtx on all 1,370,803 current W1 physical candidates. The archived key reach is 2,032/2,750, versus Kin2 standalone 2,057 at top 128 and full support 2,218. Also compare literal exact 64+64 unions using the same AnalogCtx contribution without refilling overlap. In a legacy V1 pre-read, predict weaker top-128 reach than Kin2 given its lower top-64 and paired MRR, and only small union rescue in sparse NP. CPU prediction 10–30 CPU-s (minimum 5), about 2.8 GiB anon (minimum 1.2), 5 GiB cap with two slots, 0 GPU-s. The newer checkpoint uses this same read.
 
 The 50-step GPU profile was queued as `25362` and the full bounded CPU stage as `25361`. The actual W1 nomination-control job is `25360`. Source-reviewed coverage digests now apply at fit admission, in addition to the native packed-row and spectrum-file identities.
+
+The nomination check in `25360` rebuilt the exact guarded Stage 3 keys, including all 2,750 queries and the 2,218 present truths. V1's standalone top-128 reached 2,028 versus Kin2's 2,057. Under the signed two-reader algorithm the gap shrank to 2,030 versus 2,032, with 62 rescues and 64 losses. V1 lost three guarded heavy NP hits (26 versus 29 over 33 ≥550 Da NP queries). The literal 64+64 unions reached 2,002 versus 2,011 with 107.16 versus 106.58 keys/query. The alternate literal-union rule never refills overlap; the guarded 128-key result uses the actual Stage 3 rule. CPU time was 10.71 s, 1.58 GiB scope anon and 1.88 GiB inclusive. [Nomination witness](../../data/tmp/omni_np_v2_20261124/nomination-v1.json)
+
+Full CPU stage `25361` wrote 3,080 updates in 7,173,983,239 compressed bytes. It took 154 s with 1.20 GiB peak anon and 3.80 GiB including file cache. Before the replay, preflight the exact manifest `49d460f5…`, all stored batches and the native fit digest against the same signed live parent as the unchanged arm. Forecast 3–10 CPU-s, minimum 2, .9 GiB anon (minimum .6), 3 GiB cap and two slots, zero GPU.
+
+The original continuation plan is superseded for a strict fit. Its 50-update profile passed with finite losses and zero matching overflows, at 99.7% GPU-event busy across the steady 40 updates. The lease took about 210 s (186.4 s cold prewarm), peak 5.2 GiB anon and 9.2 GiB device. Those code-only graph and resource observations inform the fresh run. No checkpoint from those trial updates is used. [Clean restart registration](2026-11-24_omni-np_v2-clean-restart.md)
