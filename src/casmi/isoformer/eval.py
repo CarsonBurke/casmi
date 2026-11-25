@@ -59,8 +59,13 @@ def _pack_read_batches(
     *,
     max_units: int = 2,
     eval_pairs: int = 1_500_000,
-) -> OmniShape:
-    """Pack `QueryReadSet` units into batches of at most `max_units` and return a tight `OmniShape`."""
+    n_buckets: int = 3,
+) -> tuple[tuple[OmniShape, ...], np.ndarray]:
+    """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
+
+    Bucketing batches into `n_buckets` tight `OmniShape`s (by per-batch instance/edge volume) eliminates 5-10x padding
+    waste on small 1-3 scan queries while keeping exact `QueryReadSet` unit ordering.
+    """
     pairs_per_inst = ct.frags[rs.i_mol].astype(np.int64)
     unit_pairs = np.add.reduceat(pairs_per_inst, rs.item_off[:-1]) if len(rs) else np.zeros(0, np.int64)
 
@@ -91,17 +96,16 @@ def _pack_read_batches(
     all_frags = ct.frags[rs.i_mol].astype(np.int64)
     all_peaks = ct.npk[rs.i_spec].astype(np.int64)
 
-    def _inst_max(arr: np.ndarray) -> int:
+    def _inst_sum(arr: np.ndarray) -> np.ndarray:
         cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
-        return int((cs[inst_ends] - cs[inst_starts]).max())
+        return cs[inst_ends] - cs[inst_starts]
 
-    max_inst = int((inst_ends - inst_starts).max())
-    max_item_rows = _inst_max(all_forms)
-    max_pairs = _inst_max(all_frags)
-    max_peaks = _inst_max(all_peaks)
-    max_edges = _inst_max(all_edges)
+    b_inst = (inst_ends - inst_starts).astype(np.int64)
+    b_item_rows = _inst_sum(all_forms)
+    b_pairs = _inst_sum(all_frags)
+    b_peaks = _inst_sum(all_peaks)
+    b_edges = _inst_sum(all_edges)
 
-    # Distinct molecules per batch bounded tightly by cells in batch (each cell in a query is a distinct candidate row)
     c_starts = rs.u_off[starts]
     c_ends = rs.u_off[rs.ends]
     m_atoms = ct.atoms[rs.row].astype(np.int64)
@@ -110,25 +114,21 @@ def _pack_read_batches(
     m_frags = ct.frags[rs.row].astype(np.int64)
     m_forms = ct.formulas[rs.row].astype(np.int64)
 
-    def _cell_max(arr: np.ndarray) -> int:
+    def _cell_sum(arr: np.ndarray) -> np.ndarray:
         cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
-        return int((cs[c_ends] - cs[c_starts]).max())
+        return cs[c_ends] - cs[c_starts]
 
-    max_mols = int((c_ends - c_starts).max())
-    max_atoms = _cell_max(m_atoms)
-    max_bonds = _cell_max(m_bonds)
-    max_codes = _cell_max(m_codes)
-    max_frags = _cell_max(m_frags)
-    max_forms = _cell_max(m_forms)
-    cs_tok = np.r_[0, np.cumsum(m_atoms + 1, dtype=np.int64)]
-    cs_chk = np.r_[0, np.cumsum((m_frags + chunk_len - 1) // chunk_len, dtype=np.int64)]
-    max_rows = int(np.ceil((cs_tok[c_ends] - cs_tok[c_starts]).max() / (row_len * 0.65))) + 8
-    max_chunks = int((cs_chk[c_ends] - cs_chk[c_starts]).max()) + 4
+    b_mols = (c_ends - c_starts).astype(np.int64)
+    b_atoms = _cell_sum(m_atoms)
+    b_bonds = _cell_sum(m_bonds)
+    b_codes = _cell_sum(m_codes)
+    b_frags = _cell_sum(m_frags)
+    b_forms = _cell_sum(m_forms)
+    b_tok = _cell_sum(m_atoms + 1)
+    b_rows = np.ceil(b_tok / (row_len * 0.65)).astype(np.int64) + 8
+    b_chunks = _cell_sum((m_frags + chunk_len - 1) // chunk_len) + 4
 
-    # Distinct (query, spec) slots per batch: upper-bounded by sum of spectra counts of units in batch
-    # (each unit is 1 query -> its first cell's spectra count = unit's distinct spectra!)
     u_n_spec = rs.cell_k[rs.u_off[:-1]].astype(np.int64)
-    # Peak sum per unit = sum of peaks of its first cell's spectra
     u_first_inst = rs.item_off[:-1]
     u_peak_sum = np.array(
         [int(ct.npk[rs.i_spec[int(fi) : int(fi + ns)]].sum()) for fi, ns in zip(u_first_inst, u_n_spec, strict=True)],
@@ -136,43 +136,63 @@ def _pack_read_batches(
     )
     cs_sp = np.r_[0, np.cumsum(u_n_spec)]
     cs_up = np.r_[0, np.cumsum(u_peak_sum)]
-    max_queries = int((rs.ends - starts).max())
-    max_uspec = int((cs_sp[rs.ends] - cs_sp[starts]).max())
-    max_upeaks = int((cs_up[rs.ends] - cs_up[starts]).max())
+    b_queries = (rs.ends - starts).astype(np.int64)
+    b_uspec = cs_sp[rs.ends] - cs_sp[starts]
+    b_upeaks = cs_up[rs.ends] - cs_up[starts]
 
-    caps = {
-        "mols": max(max_mols, 1),
-        "tokens": max(max_atoms + max_mols, 1),
-        "bonds": max(max_bonds, 1),
-        "codes": max(max_codes, 1),
-        "frags": max(max_frags, 1),
-        "formulas": max(max_forms, 1),
-        "uspectra": max(max_uspec, 1),
-        "upeaks": max(max_upeaks, 1),
-        "spectra": max(max_inst + 1, 2),
-        "item_rows": max(max_item_rows + 1, 2),
-        "pairs": max(max_pairs, 1),
-        "peaks": max(max_peaks, 1),
-        "edges": max(max_edges, 1),
-    }
-    shape = OmniShape.from_caps(caps, row_len, chunk_len, units=max_units, cands=cands, members=1)
-    rows = max(shape.rows, max_rows)
-    chunks = max(shape.chunks, max_chunks)
-    shape = OmniShape(
-        **{
-            **shape.__dict__,
-            "rows": rows,
-            "atoms": rows * row_len,
-            "codes": rows * row_len * row_len,
-            "chunks": chunks,
-            "frags": chunks * chunk_len,
-            "queries": max(max_queries, 1),
-            "raw_peaks": True,
-            "drop": False,
-            "weighted": False,
+    # Assign each batch to a tight quantile bucket by combined cost (edges + 20 * inst + 2 * pairs)
+    eff_k = min(max(1, n_buckets), n_batches)
+    if eff_k == 1 or n_batches < 16:
+        bucket = np.zeros(n_batches, dtype=np.int64)
+    else:
+        score_cost = b_edges + 20 * b_inst + 2 * b_pairs
+        qs = np.linspace(0.0, 1.0, eff_k + 1)[1:-1]
+        # Bias splits toward smaller buckets (e.g., 55% / 88% for k=3) so the vast majority of small batches stay tiny
+        if eff_k == 3:
+            qs = np.array([0.55, 0.88])
+        cuts = np.unique(np.quantile(score_cost, qs))
+        bucket = np.searchsorted(cuts, score_cost, side="right").astype(np.int64)
+
+    shapes: list[OmniShape] = []
+    uniq_b = np.unique(bucket)
+    remap = np.zeros(int(uniq_b.max()) + 1, dtype=np.int64)
+    for new_id, old_id in enumerate(uniq_b):
+        remap[old_id] = new_id
+        m = bucket == old_id
+        caps = {
+            "mols": max(int(b_mols[m].max()), 1),
+            "tokens": max(int((b_atoms[m] + b_mols[m]).max()), 1),
+            "bonds": max(int(b_bonds[m].max()), 1),
+            "codes": max(int(b_codes[m].max()), 1),
+            "frags": max(int(b_frags[m].max()), 1),
+            "formulas": max(int(b_forms[m].max()), 1),
+            "uspectra": max(int(b_uspec[m].max()), 1),
+            "upeaks": max(int(b_upeaks[m].max()), 1),
+            "spectra": max(int(b_inst[m].max()) + 1, 2),
+            "item_rows": max(int(b_item_rows[m].max()) + 1, 2),
+            "pairs": max(int(b_pairs[m].max()), 1),
+            "peaks": max(int(b_peaks[m].max()), 1),
+            "edges": max(int(b_edges[m].max()), 1),
         }
-    )
-    return canonical(shape)
+        sh = OmniShape.from_caps(caps, row_len, chunk_len, units=max_units, cands=cands, members=1)
+        rows = max(sh.rows, int(b_rows[m].max()))
+        chunks = max(sh.chunks, int(b_chunks[m].max()))
+        sh = OmniShape(
+            **{
+                **sh.__dict__,
+                "rows": rows,
+                "atoms": rows * row_len,
+                "codes": rows * row_len * row_len,
+                "chunks": chunks,
+                "frags": chunks * chunk_len,
+                "queries": max(int(b_queries[m].max()), 1),
+                "raw_peaks": True,
+                "drop": False,
+                "weighted": False,
+            }
+        )
+        shapes.append(canonical(sh))
+    return tuple(shapes), remap[bucket]
 
 
 def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
@@ -319,12 +339,19 @@ def score_table(
         sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
         cands = 64
 
-    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1)
+    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
+    # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
     sel = sel.with_row_index("sel_cell")
     q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
-    # Map unique `unit_q` values to compact 0..n_uq-1 ids for QueryCells
-    uq_map = sel.select("unit_q").unique(maintain_order=True).with_row_index("q_compact")
-    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_map, on="unit_q", how="left")
+    uq_stats = (
+        sel.group_by("unit_q")
+        .agg(pl.col("qid").first().alias("qid"), pl.len().alias("_nc"))
+        .join(q_nonempty.select("qid", pl.col("spectra").list.len().alias("_ns")), on="qid", how="inner")
+        .sort(["_ns", "_nc", "unit_q"])
+        .select("unit_q")
+        .with_row_index("q_compact")
+    )
+    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_stats, on="unit_q", how="inner")
     terms = sel_q.join(q_nonempty, on="qid", how="inner").explode("spectra", empty_as_null=False)
     cells = odata.QueryCells.of_terms(
         terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
@@ -334,15 +361,20 @@ def score_table(
     eff_units = 1 if cands > 64 else max_units
     eff_pairs = 750_000 if cands > 64 else 1_100_000
     rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
-    shape = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs)
-    coll = odata.QueryReadCollator(store, spectra, shape, raw_peaks=raw_peaks)
+    shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs, n_buckets=3)
+    colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
+    layouts = [sh.layout()[0] for sh in shapes]
 
     model, mcfg, bb_path = load_isoformer(ckpt_path, device)
     if device.type == "cuda":
         model.compile_hot_blocks()
     backbone = load_frozen_omni(bb_path, device)
+    b_summary = ", ".join(
+        f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
+    )
     print(
-        f"Scoring {table_dir.name} ({sel.height:,} rows, {len(rs)} units in {len(rs.ends)} batches, cands={cands}, mode={mode})...",
+        f"Scoring {table_dir.name} ({sel.height:,} rows, {len(rs)} units in {len(rs.ends)} batches, "
+        f"cands={cands}, mode={mode}) buckets=[{b_summary}]...",
         flush=True,
     )
 
@@ -352,27 +384,29 @@ def score_table(
     out_r = np.full(n_sel, np.nan, dtype=np.float64)
     out_wll = np.full(n_sel, np.nan, dtype=np.float64)
 
-    layout, _ = shape.layout()
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     n_batches = len(rs.ends)
 
     # Prefetch CPU collation 4 batches ahead on 2 threads to overlap CPU packing with GPU scoring
-    def _collate(bi: int) -> torch.Tensor:
-        return coll(rs, bi)["buf"]
+    def _collate(bi: int) -> tuple[int, torch.Tensor]:
+        bk = int(bucket[bi])
+        return bk, colls[bk](rs, bi)["buf"]
 
     with ThreadPoolExecutor(max_workers=2) as pool_ex:
         futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
         for b in range(n_batches):
-            buf = futs.pop(0).result().to(device, non_blocking=True)
+            bk, buf_cpu = futs.pop(0).result()
+            buf = buf_cpu.to(device, non_blocking=True)
             if b + 4 < n_batches:
                 futs.append(pool_ex.submit(_collate, b + 4))
-            v = views(buf, layout)
+            sh = shapes[bk]
+            v = views(buf, layouts[bk])
             with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
-                bb = extract_backbone(backbone, v, shape, hits, read=True)
+                bb = extract_backbone(backbone, v, sh, hits, read=True)
                 bag, _u = build_peak_bag(
                     v,
                     bb,
-                    shape,
+                    sh,
                     p_max=mcfg.p_max,
                     s_max=mcfg.s_max,
                     ctx_k=mcfg.ctx_k,
