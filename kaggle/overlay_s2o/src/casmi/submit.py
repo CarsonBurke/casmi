@@ -570,6 +570,8 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
             if iso_mode not in {"shadow", "rerank"} or not iso_binding:
                 raise ValueError("IsoFormer requires a staged head and a shadow or rerank mode")
             counted = work / "iso-counted"
+            if counted.exists():
+                shutil.rmtree(counted)
             table = sub.select("qid", "ik14", "smiles", "formula")
     except (OSError, ValueError, AttributeError, pl.exceptions.ColumnNotFoundError) as error:
         counted = None
