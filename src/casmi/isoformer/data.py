@@ -111,8 +111,8 @@ def load_kmine2_splits(
     lists_path: Path | None = None,
     edges_path: Path | None = None,
 ) -> SplitData:
-    """Load `kmine2` with `series-guard-v2` exclusion and carve out `n_val_groups` disjoint formula val groups."""
-    excl = exclusion((SERIES,))
+    """Load `kmine2` (applying `series-guard-v2` exclusion) or a pre-sealed `omni-np` groups dir and carve out `n_val_groups`."""
+    excl = exclusion((SERIES,)) if (groups_dir / "smiles.parquet").exists() else None
     base_held = held_groups(sel_dir, groups_dir)
     g_all = Groups.load(base_held, groups_dir, excl)
     key_all, vocab = odata.list_keys(groups_dir, g_all)
