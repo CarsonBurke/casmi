@@ -234,7 +234,8 @@ def _view_features(values, mz, weights):
 @njit(cache=True, parallel=True)
 def spectral_scores(formulas, query, order, view_off, view_arm,
                     groups_off, charge, precursor, channels, n_channels, mz, intensity, n_peaks,
-                    parent_ids=None, loss_ids=None, details=False, calibration=None):
+                    parent_ids=None, loss_ids=None, details=False, calibration=None,
+                    peak_out=None, peak_off=None):
     """Return raw, density, complement and matched right/foreign scores per hypothesis.
 
     The same carrier, likelihood and recipient window are used for each
@@ -310,6 +311,8 @@ def spectral_scores(formulas, query, order, view_off, view_arm,
                 for i in range(n_peaks[vi]):
                     weight = intensity[vi, i]
                     values = spec_mz[local, i]
+                    if peak_out is not None:
+                        peak_out[peak_off[row] + vi - view_off[groups_off[qid]], i] = values[3]
                     paired = np.log1p(SIGNAL * (values[2] - 1))
                     if lane == 0:
                         scores[0] += weight * values[0]
