@@ -8,11 +8,9 @@ Warm-starts cleanly from Stage 2 (`ema_best.pt`) with bit-exact step-0 parity:
     learning calibrated `P(ABSENT)` C3 detection, multi-formula arbitration, and provenance-free `cand_ev` fusion.
 
 Commands:
-    python -m casmi.isoformer.train_s3 profile --s3-dir data/tmp/iso_unified_20261124/lists-s3 \
-        --init-stage2 runs/isoformer/stage2-full/ema_best.pt --steps 20
+    python -m casmi.isoformer.train_s3 profile --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --steps 20
     python -m casmi.isoformer.train_s3 train --run-dir runs/isoformer/stage3-v1 \
-        --s3-dir data/tmp/iso_unified_20261124/lists-s3 \
-        --init-stage2 runs/isoformer/stage2-full/ema_best.pt --epochs 2
+        --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --epochs 2
 """
 
 from __future__ import annotations
@@ -36,6 +34,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
 from casmi.isoformer.data import (
     KSEL,
     ROOT,
@@ -192,7 +191,7 @@ class _S3Prefetcher:
 def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:
     """Build Stage 3 model + frozen backbone: either strict fresh fit from sealed `omni-np` OR warm-start from Stage 2."""
     if cfg.init_stage2:
-        ck = torch.load(Path(cfg.init_stage2), map_location="cpu", weights_only=False)
+        ck = load_checkpoint(Path(cfg.init_stage2))
         base_cfg = IsoFormerConfig(**ck["model_config"])
         mcfg = replace(
             base_cfg,
@@ -213,6 +212,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         model.load_stage2_weights(ck["model"], anchor_trunk=True)
         return model, mcfg, bb_path, backbone
 
+    row_context_metadata(True)
     bb_path = Path(cfg.backbone_ckpt)
     if not bb_path.is_absolute():
         bb_path = ROOT / bb_path
@@ -397,6 +397,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
 def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     if cfg.library_sidecar and cfg.use_cand_ev:
         raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
+    rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -412,6 +413,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     t_wall0 = time.monotonic()
 
     model, mcfg, bb_path, backbone = _build_stage3_model(cfg, device)
+    checkpoint_metadata = row_context_metadata(mcfg.row_context)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -481,8 +483,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     start_epoch = 0
     start_batch = 0
     best_metric = float("inf")
-    if cfg.resume and profile_steps == 0:
-        rck = torch.load(Path(cfg.resume), map_location="cpu", weights_only=False)
+    if rck is not None:
         if rck.get("library_receipt") != library_receipt:
             raise ValueError("the library sidecar changed since the checkpoint was written")
         if IsoFormerConfig(**rck["model_config"]) != mcfg:
@@ -496,6 +497,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         start_batch = int(rck.get("batch_idx", 0))
         best_metric = float(rck.get("best_metric", float("inf")))
         print(f"Resumed Stage 3 from {cfg.resume}: step={opt_step}/{total_steps}, ep={start_epoch}, b={start_batch}", flush=True)
+        del rck
 
     if profile_steps == 0:
         (run_dir / "config.json").write_text(json.dumps({"train": asdict(cfg), "model": asdict(mcfg)}, indent=2) + "\n")
@@ -505,6 +507,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         with ema.applied():
             ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
         payload = {
+            **checkpoint_metadata,
             "step": opt_step,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
@@ -520,6 +523,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             save_atomic(payload, run_dir / "ema_best.pt")
         save_atomic(
             {
+                **checkpoint_metadata,
                 "step": opt_step,
                 "epoch": ep_c,
                 "batch_idx": b_c,

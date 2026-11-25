@@ -27,6 +27,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
 from casmi.isoformer.data import (
     KMINE2,
     KSEL,
@@ -416,6 +417,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     """Measure exact per-step latency, loader wait, peak VRAM, and peak host RSS on real kmine2 batches."""
     import resource
 
+    row_context_metadata(cfg.row_context)
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -584,6 +586,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 
 
 def run_train(cfg: TrainConfig) -> None:
+    checkpoint_metadata = row_context_metadata(cfg.row_context)
+    rck = load_checkpoint(Path(cfg.resume)) if cfg.resume else None
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -670,9 +674,7 @@ def run_train(cfg: TrainConfig) -> None:
     micro_in_step = 0
     best_val_ce = float("inf")
 
-    if cfg.resume:
-        rpath = Path(cfg.resume)
-        rck = torch.load(rpath, map_location="cpu", weights_only=False)
+    if rck is not None:
         model.load_state_dict(rck["model"])
         for o, osd in zip(opts, rck["optimizers"], strict=True):
             o.load_state_dict(osd)
@@ -683,10 +685,11 @@ def run_train(cfg: TrainConfig) -> None:
         gauge_weight = float(rck["gauge_weight"])
         best_val_ce = float(rck["best_val_ce"])
         print(
-            f"Resumed from {rpath}: step={opt_step}/{total_steps}, epoch={start_epoch}, batch_idx={start_batch_idx}, "
+            f"Resumed from {cfg.resume}: step={opt_step}/{total_steps}, epoch={start_epoch}, batch_idx={start_batch_idx}, "
             f"gauge_weight={gauge_weight:.5f}, best_val_ce={best_val_ce:.4f}",
             flush=True,
         )
+        del rck
 
     acc = {"ce": 0.0, "qce": 0.0, "hard_ce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
 
@@ -695,6 +698,7 @@ def run_train(cfg: TrainConfig) -> None:
         with ema.applied():
             ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
         ckpt_payload = {
+            **checkpoint_metadata,
             "step": opt_step,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
@@ -710,6 +714,7 @@ def run_train(cfg: TrainConfig) -> None:
         # Full resumable trainer state
         save_atomic(
             {
+                **checkpoint_metadata,
                 "step": opt_step,
                 "epoch": ep_cur,
                 "batch_idx": b_cur,

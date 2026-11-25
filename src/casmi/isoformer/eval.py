@@ -30,6 +30,7 @@ from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoint import load_checkpoint
 from casmi.isoformer.data import (
     KMINE2,
     ROOT,
@@ -50,7 +51,7 @@ W1 = ROOT / "data/e2s/omni/w1"
 
 
 def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ck = load_checkpoint(ckpt_path)
     mcfg = IsoFormerConfig(**ck["model_config"])
     model = IsoFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])
