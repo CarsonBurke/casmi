@@ -203,3 +203,10 @@ CPU 25691 validated the complete runtime binding against the real cached
 plan and store roots in nine lease-s at .72 GiB anonymous peak. The
 admitted layout and Stage 3 plan digests are `83dba6f152d8…` and
 `529579712a26…`. Both profile attempts wait under ordinary admission.
+
+Frozen profile 25678 passed all 50 updates, measuring 282.21 ms median
+warm-step wall, 10.34 GiB device peak, 4.03 GiB peak anon, 52.1 lease-s
+and 65.64 CPU-s. Initial score hashes are `de9691f7eb78…` (S2) and
+`3b43f39810b5…` (S3). The donor plan hash is `5705a9edea0c…` and the
+S3 fit geometry hash is `dd73c8259449…`. The top-GNN counterpart
+remains queued with the original 18.5 GiB device declaration.
