@@ -369,3 +369,19 @@ coverage at one common positive-only training cycle.
 The verdict leaves distinct objectives with explicit ion
 supervision and alternate spectral support unresolved.
 The experimental switch remains opt-in.
+
+The final main integration combines the existing guarded library
+sidecar read with carrier metadata in shared and native scoring.
+Rerun the 154-test focused suite plus the current checkpoint and
+forward fixtures and the joint carrier/library parity case. It
+exercises a nonzero carrier head. Expect 18–65 CPU-s (18 s
+fixture/import floor), 1.2 GiB anon, 4G inclusive at two CPUs,
+zero VRAM and 110 s wall. The measured gate keeps its immutable
+original scorer snapshot.
+
+Final integration CPU job 25830 passed 181 tests and
+skipped four CUDA-only forward fixtures. It measured
+.84 GB anon, 1.54 GB inclusive and 21 wall-s. Both
+carrier and guarded library features share the serving
+backbone and agree exactly with the independent native
+fixture read.

@@ -60,6 +60,26 @@ def one_unit(g, lists, ct, **kw):
     return us, counts
 
 
+def test_appended_matched_donors_preserve_the_likelihood_stream(tmp_path):
+    from casmi.omni import data as odata
+
+    g, lists, ct = hand()
+    base = odata.epoch_items(g, lists, ct, UnitConfig(), 0, True)
+    tape = tmp_path / "pairs.npz"
+    np.savez(tape, owner=[[10, 11]], scan=[[1, 4]], stratum=[0], quota=[1, 1, 1])
+    treated = odata.epoch_items(g, lists, ct, UnitConfig(donors=str(tape)), 0, True)
+    for before, after in zip(base["solo"], treated["solo"], strict=True):
+        np.testing.assert_array_equal(before, after)
+    unit = treated["units"]
+    assert unit.matched.tolist() == [True, False]
+    assert unit.slice(1, 2).group.tolist() == base["units"].group.tolist()
+    pair = unit.slice(0, 1)
+    assert pair.matched.tolist() == [True]
+    assert pair.spec.tolist() == [1, 4]
+    assert pair.truth.tolist() == [0, 1]
+    assert lists.owner[pair.col].tolist() == [10, 11]
+
+
 @pytest.mark.parametrize(("share", "near", "kept"), [
     (1.0, 1, [0, 1, 2, 4, 6, 9]),      # 10's first NEAREST and 11's go; 12 (database form) is never deleted
     (1.0, 2, [0, 1, 2, 6, 9]),         # both of 10's

@@ -831,6 +831,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
         sp.add_argument("--r-only-weight", type=float, default=0.0)
+        sp.add_argument("--gauge-weight", type=float, default=0.03)
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -866,6 +867,7 @@ def main(argv: list[str] | None = None) -> None:
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
         r_only_weight=args.r_only_weight,
+        gauge_weight=args.gauge_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
