@@ -3,7 +3,7 @@ date: 2026-11-24
 line: c3-search
 arm: switch-guided-beam
 status: running
-result: unknown
+result: "round 1 nominates 0/204 new z_np, 7/534 z_other and 26/500 np500 exact truths; z_np 46 one-step paths have eligible parents but 2 survive per-parent pruning and 0 survive the global slate; ranked multi-round benchmark pending"
 topics: generation, editsearch-guided, c3-absent-truth, inverse, writer
 ---
 
@@ -124,3 +124,28 @@ Stage the writer/catalogue baseline concurrently with round-one CPU nomination. 
 uses the same per-round CPU packer and switch weights. Forecast .19 CPU-h for those pairs (minimum .13),
 plus .035 CPU-h for cold shared drawing features. Peak anon 2.5 GiB and floor 1.2, zero GPU during this
 stage. The output is reused by the final comparison.
+
+### First-round nomination result
+
+Selective certification jobs 24976 and 24977 finished in 418 and 364 CPU-s, with anon peaks 2.47 and
+1.56 GiB. They emitted 69,981 unique clean-z candidates and 47,363 np500 candidates before the formula
+cut, reducing the cold-key work considerably. On target formula, the 41,651 clean-z nominees contain
+7 z_other and 0 z_np truths absent from the unguided/catalogue base. The 26,065 np500 nominees contain
+26 new truths. The read uses the same exact metric-key endpoint as the two-edit audit. These are raw
+nominations before the switch verifier or final spectral score.
+
+For diagnosis, replay the actual first-round proxy only on the known one-edit successful z_np parents
+from the registered witness audit. Count target matches among each parent's first 12 candidates and
+after the full blind 96-slated nomination. This is a read-only attribution. Predictions: the parent
+quota / proxy identifies fewer than 15 of 46 one-edit reachable queries, and the global slate keeps
+fewer than half. Estimate 0.02 CPU-h (minimum .012), 0.75 GiB peak anon and .35 minimum, zero GPU.
+
+Job 24986 replayed the blind first-round proxy on the witnessed one-step z_np parent rows. All 46 witnessed
+queries still had an eligible parent. Two truths entered a parent's first 12 children (parent ranks 6 and 8),
+and neither entered the combined 96-candidate slate. This isolates the principal first-round loss before
+inverse scoring. The run cost 2.1 CPU-s with .637 GiB peak anon.
+[Nomination diagnosis](../../data/tmp/c3_search_20261124/nomination_diagnosis.json).
+
+The verified support is 68/204 z_np when direct writer draws and two-edit witnesses are unioned. More
+accurate ranking of the 96 emitted rows cannot restore candidates that the graph proxy already discarded.
+The next proposal mechanism needs spectral evidence when selecting moves.
