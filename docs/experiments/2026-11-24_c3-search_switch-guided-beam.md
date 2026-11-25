@@ -170,3 +170,12 @@ The baseline and round-one inverse packs retained 116,755 and 117,344 candidate 
 24984 used 171 and 197 CPU-s and peaked at 3.36 and 3.35 GiB anonymous. The original .22 CPU-h estimate
 overstated this packed path's compute. The packs occupy 1.6 and 1.9 GiB. Job 24987 is the first guarded
 GPU lease (snapshot `d065e914ee57`). It is queued under the shared GPU admission controller.
+
+### Lower-memory compiled inference lease
+
+Job 24916 from hwopt read the identical inverse architecture and matched control checkpoint with bounded
+compiled blocks and no CUDA graph capture. Its measured peak was 6.93 GiB VRAM, substantially below the
+captured yardstick. Use the same compiled scorer without capture for the staged C3 read, with 16,384-pair block
+caps and pinned input lookahead. Reserve 10 GiB VRAM and keep 6 GiB host. Estimated necessary model memory
+is 5–7 GiB. Measure GPU busy and peak directly. The seed, evidence, model and metric inputs are unchanged.
+Cancel the earlier 24 GiB lease before it starts and reuse the complete CPU preparation.
