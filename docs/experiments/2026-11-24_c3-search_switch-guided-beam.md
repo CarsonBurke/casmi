@@ -318,3 +318,19 @@ per query. It lowers MRR@25 relative to beam + guided under switch and writer PM
 z_np ceiling is 12/204, including both writer arms. That rules out the reach gate on this candidate set.
 [Switch and writer metrics](../../data/tmp/c3_search_20261124/benchmark/read_inverse_writer/read.json) ·
 [Writer replay receipt](../../data/tmp/c3_search_20261124/benchmark/writer.json).
+
+### Bounded forward batch replay
+
+The guarded cuts-only checkpoint uses a 1.9M-pair training batch. The shared admission controller has
+repeatedly had only 9–15 GiB free while the declared 16 GiB forward job waits. Set the forward inference
+batch cap to 950k pairs. Existing `fit_batch_shape` still fits all supported candidate/acquisition units
+and the likelihood and reduction are unchanged. Predict 8–10 GiB VRAM peak from the training recipe's
+6.8 GiB/M pair slope and the fixed model/buffer allocation, a 6.5 GiB working minimum. Declare 11 GiB VRAM,
+retain 6 GiB host (predicted 4.6, floor 1.5), and charge 50–125 useful GPU-s (floor 40–85) for the same
+315,916 rows, with potentially more launches. The model/checkpoint and candidate digests are fixed.
+Replace the queued larger-batch job before it starts.
+
+The native OmniServer split-path profile reached 3.58 GiB VRAM on the H1 inputs. The np500 replay packs a
+larger slate and can fit new count/read shapes, so allow 12 GiB and retain the 6 GiB host cap. Update the
+still-queued np500 job 25052. The useful GPU and minimum compute estimates remain unchanged.
+[Split-path scope log](../../data/tmp/hwopt_20261124/local-stage-leases/split/rss.jsonl).
