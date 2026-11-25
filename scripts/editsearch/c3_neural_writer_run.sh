@@ -21,15 +21,7 @@ CASMI_CACHE_ROOT=$(realpath "${CASMI_CACHE_ROOT:-data/cache}")
 
 source "$tree/scripts/editsearch/c3_feedback_jobs.sh"
 
-while true; do
-    touch -- "$snapshot"
-    if mlq follow --no-hooks --timeout 55s "$writer_job"; then
-        break
-    else
-        rc=$?
-        [[ $rc == 124 ]] || exit "$rc"
-    fi
-done
+wait_for_job "$writer_job"
 while [[ ! -s "$release" ]]; do
     touch -- "$snapshot"
     sleep 5
@@ -44,8 +36,17 @@ release = Path(sys.argv[1])
 fit = verify_writer_release(release)
 Path(sys.argv[2]).write_text(str(fit["checkpoint"]) + "\n")
 ' "$release" "$out/jobs/writer-released.txt"
-gpu neural-writer-decode 13m 4300M 7.25 "$out/tape/draws.json" "${writer[@]}" decode \
-    --data "$data" --prompts "$out/prompts" --release "$release" --out "$out/tape"
+if [[ ! -s "$out/tape/draws.json" ]]; then
+    parts="$out/tape-parts"
+    for ((lease=0; ; lease++)); do
+        marker="$parts/lease-$lease.json"
+        gpu "neural-writer-decode-$lease" 10m 3200M 2.5 "$marker" "${writer[@]}" decode \
+            --data "$data" --prompts "$out/prompts" --release "$release" --out "$parts" --lease "$lease"
+        [[ $(jq -r .more "$marker") == true ]] || break
+    done
+    cpu neural-writer-assemble 75s 1500M "$out/tape/draws.json" "${writer[@]}" assemble \
+        --prompts "$out/prompts" --release "$release" --parts "$parts" --out "$out/tape"
+fi
 cpu neural-writer-ledger 6m 3500M "$out/writer/ledger.json" "${writer[@]}" ledger \
     --portfolio "$out/portfolio" --prompts "$out/prompts" --tape "$out/tape" --out "$out/writer"
 cpu neural-writer-read 100s 2400M "$out/writer-read/read.json" "${writer[@]}" read \

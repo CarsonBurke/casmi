@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import os
 from concurrent.futures import ThreadPoolExecutor
-from itertools import batched
+from itertools import batched, pairwise
 from multiprocessing import get_context
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -34,6 +35,75 @@ PARENTS = Path("tmp/c3_mixed_parent_20261125/held-catalogue-order-closed")
 WIDTH = BUDGET // FORMULA_CAP
 MENUS = ("precursor", "fitted")
 ID = ("qid", "formula")
+BLOCK_ROUNDS = 40
+BLOCKS_PER_LEASE = 5
+DRAW_FIELDS = ("ids", "score_cond", "done")
+SNAPSHOT = Path(__file__).resolve().parents[2] / "WORKTREE.json"
+
+
+class Wave(NamedTuple):
+    prompts: tuple[int, ...]
+    offsets: tuple[int, ...]
+    repeats: int
+
+
+def decode_blocks(requests: pl.DataFrame, q_batch: int) -> list[list[Wave]]:
+    """Split the original waves at RNG boundaries without renumbering prompt rows."""
+    if q_batch < 2:
+        raise ValueError("the shared decode needs at least two prompt rows per device batch")
+    if requests["offset"].to_list() != (requests["quanta"].cum_sum() - requests["quanta"]).to_list():
+        raise ValueError("prompt requests must occupy contiguous quanta")
+    blocks, block, rounds = [], [], 0
+    for part in requests.with_row_index("prompt").partition_by("quanta", maintain_order=True):
+        repeats = int(part["quanta"][0])
+        if not 1 <= repeats <= FORMULA_CAP:
+            raise ValueError("invalid decode repetition count")
+        for wave in batched(part.select("prompt", "offset").iter_rows(), q_batch):
+            indices, offsets = zip(*wave, strict=True)
+            if rounds + repeats > BLOCK_ROUNDS:
+                blocks.append(block)
+                block, rounds = [], 0
+            block.append(Wave(indices, offsets, repeats))
+            rounds += repeats
+    if block:
+        blocks.append(block)
+    spans = [_span(b) for b in blocks]
+    if spans and (spans[0][0] != 0 or spans[-1][1] != requests["quanta"].sum()
+                  or any(end != following for (_, end), (following, _) in pairwise(spans))):
+        raise ValueError("decode blocks must occupy the original contiguous order")
+    return blocks
+
+
+def _span(block: list[Wave]) -> tuple[int, int]:
+    stop = block[0].offsets[0]
+    for wave in block:
+        if wave.offsets != tuple(range(stop, stop + len(wave.offsets) * wave.repeats, wave.repeats)):
+            raise ValueError("wave quanta are reordered or overlap")
+        stop += len(wave.offsets) * wave.repeats
+    return block[0].offsets[0], stop
+
+
+def _checkpoint_path(parts: Path, block: int) -> Path:
+    return parts / f"block-{block:04d}"
+
+
+def _block_binding(meta: dict, number: int, block: list[Wave]) -> dict:
+    return {"run": meta, "block": number, "span": list(_span(block))}
+
+
+def _read_block(path: Path, binding: dict, length: int) -> tuple[np.ndarray, ...]:
+    seal = read_json(path / "block.json")
+    if seal["config"] != binding:
+        raise ValueError(f"decode checkpoint belongs to a different schedule: {path}")
+    start, stop = binding["span"]
+    shape = (stop - start, WIDTH)
+    require_digest(path / "draws.npz", seal["outputs"]["draws.npz"])
+    with np.load(path / "draws.npz", allow_pickle=False) as payload:
+        draws = tuple(payload[field] for field in DRAW_FIELDS)
+    expected = ((shape + (length,), np.uint8), (shape, np.float32), (shape, np.bool_))
+    if any(array.shape != dims or array.dtype != dtype for array, (dims, dtype) in zip(draws, expected, strict=True)):
+        raise ValueError(f"invalid checkpoint arrays: {path}")
+    return draws
 
 
 def shared_requests(plan: pl.DataFrame) -> pl.DataFrame:
@@ -127,55 +197,54 @@ def _signed(root: Path, receipt_name: str) -> dict:
     return signed
 
 
-def sample(model, vocab, prompts: dict, requests: pl.DataFrame, q_batch: int) -> tuple[np.ndarray, ...]:
+def sample(model, vocab, prompts: dict, blocks, q_batch: int):
+    """Yield finished blocks while sharing one compiled workspace over the lease."""
     import torch
 
     from casmi.aligned.preference import QueryEncoder
     from casmi.denovo.fast_decode import GuidedDecodeWorkspace
     from casmi.device import cuda_autocast, inference_autocast_dtype
 
-    if q_batch < 2:
-        raise ValueError("the shared decode needs at least two prompt rows per device batch")
     device = next(model.parameters()).device
     amp = inference_autocast_dtype(device, fp32=False)
-    n = requests["quanta"].sum()
     length = model.config.max_len
-    ids = np.empty((n, WIDTH, length), dtype=np.uint8)
-    scores = np.empty((n, WIDTH), dtype=np.float32)
-    done = np.empty((n, WIDTH), dtype=bool)
-    fields = (*QueryEncoder(model).fields, *FIELDS)
     encode = QueryEncoder(model)
+    fields = (*encode.fields, *FIELDS)
     workspace = None
-    with torch.inference_mode():
-        for part in requests.with_row_index("prompt").partition_by("quanta", maintain_order=True):
-            repeats = int(part["quanta"][0])
-            for wave in batched(part.select("prompt", "offset").iter_rows(), q_batch):
-                indices, offsets = zip(*wave, strict=True)
-                padded = list(indices) + [indices[-1]] * (q_batch - len(indices))
-                counts = torch.as_tensor(prompts["formula"][padded], device=device)
-                evidence = {field: torch.as_tensor(prompts[field][padded], device=device) for field in fields}
-                with cuda_autocast(device, amp):
-                    mem, mask, cmem, cmask = encode(counts, evidence)
-                if workspace is None:
-                    workspace = GuidedDecodeWorkspace(
-                        model, vocab, mem, mask, None, None, model.token_atoms, width=WIDTH, length=length,
-                        graph_chunk=23, ctx_mem=cmem, ctx_mask=cmask, use_prior=False, compact_cross=True,
-                    )
-                else:
-                    workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
-                workspace.rng.manual_seed(int(indices[0]))
-                sequences, logp, _, completed = workspace.sample_rounds(model.heavy(counts), repeats)
-                for j, offset in enumerate(offsets):
-                    sl = slice(offset, offset + repeats)
-                    ids[sl] = sequences[j].numpy().reshape(repeats, WIDTH, length)
-                    scores[sl] = logp[j].numpy().reshape(repeats, WIDTH)
-                    done[sl] = completed[j].numpy().reshape(repeats, WIDTH)
-    if workspace is not None:
-        workspace.close()
-    return ids, scores, done
+    try:
+        with torch.inference_mode():
+            for number, block in blocks:
+                start, stop = _span(block)
+                ids = np.empty((stop - start, WIDTH, length), dtype=np.uint8)
+                scores = np.empty((stop - start, WIDTH), dtype=np.float32)
+                done = np.empty((stop - start, WIDTH), dtype=bool)
+                for indices, offsets, repeats in block:
+                    padded = list(indices) + [indices[-1]] * (q_batch - len(indices))
+                    counts = torch.as_tensor(prompts["formula"][padded], device=device)
+                    evidence = {field: torch.as_tensor(prompts[field][padded], device=device) for field in fields}
+                    with cuda_autocast(device, amp):
+                        mem, mask, cmem, cmask = encode(counts, evidence)
+                    if workspace is None:
+                        workspace = GuidedDecodeWorkspace(
+                            model, vocab, mem, mask, None, None, model.token_atoms, width=WIDTH, length=length,
+                            graph_chunk=23, ctx_mem=cmem, ctx_mask=cmask, use_prior=False, compact_cross=True,
+                        )
+                    else:
+                        workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
+                    workspace.rng.manual_seed(indices[0])
+                    sequences, logp, _, completed = workspace.sample_rounds(model.heavy(counts), repeats)
+                    for j, offset in enumerate(offsets):
+                        sl = slice(offset - start, offset - start + repeats)
+                        ids[sl] = sequences[j].numpy().reshape(repeats, WIDTH, length)
+                        scores[sl] = logp[j].numpy().reshape(repeats, WIDTH)
+                        done[sl] = completed[j].numpy().reshape(repeats, WIDTH)
+                yield number, (ids, scores, done)
+    finally:
+        if workspace is not None:
+            workspace.close()
 
 
-def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int) -> None:
+def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int, lease: int) -> None:
     import torch
 
     from casmi.aligned.writer import Writer, config_of
@@ -214,14 +283,72 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int) ->
     requests = pl.read_parquet(prompts / "requests.parquet")
     with np.load(prompts / "prompts.npz", allow_pickle=False) as source:
         prompt = dict(source)
-    ids, scores, done = sample(model, vocab, prompt, requests, q_batch)
+    blocks = decode_blocks(requests, q_batch)
+    first = lease * BLOCKS_PER_LEASE
+    if not 0 <= first < len(blocks):
+        raise ValueError("decode lease does not belong to the signed schedule")
+    indices = range(first, min(first + BLOCKS_PER_LEASE, len(blocks)))
+    out.mkdir(parents=True, exist_ok=True)
+    run = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__),
+                           "snapshot": SNAPSHOT},
+                          {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
+                           "length": cfg.max_len, "device": torch.cuda.get_device_name(),
+                           "blocks": len(blocks), "leases": (len(blocks) + BLOCKS_PER_LEASE - 1) // BLOCKS_PER_LEASE})
+    # Each run uses the same frozen source snapshot. The explicit input fields
+    # and runtime versions are stable across cold and warm compiler caches.
+    run.pop("source")
+    receipt.require(out / "run.json", run)
+    todo = []
+    for i in indices:
+        path = _checkpoint_path(out, i)
+        if path.exists():
+            _read_block(path, _block_binding(run, i, blocks[i]), cfg.max_len)
+        else:
+            todo.append((i, blocks[i]))
+    for i, draws in sample(model, vocab, prompt, todo, q_batch):
+        with _sealed_directory(_checkpoint_path(out, i)) as dest:
+            payload = dest / "draws.npz"
+            np.savez(payload, **dict(zip(DRAW_FIELDS, draws, strict=True)))
+            receipt.write(dest / "block.json", {"config": _block_binding(run, i, blocks[i]),
+                                               "outputs": {payload.name: receipt.file_digest(payload)}})
+        print(f"sealed block {i + 1}/{len(blocks)} quanta={_span(blocks[i])}", flush=True)
+    receipt.write(out / f"lease-{lease}.json",
+                  {"blocks": list(indices), "peak_vram": torch.cuda.max_memory_allocated(),
+                   "more": indices.stop < len(blocks)})
+
+
+def assemble(prompts: Path, release: Path, parts: Path, out: Path) -> None:
+    meta = _signed(prompts, "prompts.json")
+    run = read_json(parts / "run.json")
+    for field, path in (("prompts", prompts / "prompts.json"), ("release", release),
+                        ("code", Path(__file__)), ("snapshot", SNAPSHOT)):
+        require_digest(path, run["inputs"][field])
+    cfg = run["config"]
+    if (cfg["format"] != FORMAT or cfg["width"] != WIDTH or cfg["vocab"] != meta["config"]["vocab"]
+            or cfg["length"] != meta["config"]["context_config"]["max_len"]):
+        raise ValueError("decode runtime has a different signed prompt geometry")
+    requests = pl.read_parquet(prompts / "requests.parquet")
+    blocks = decode_blocks(requests, cfg["q_batch"])
+    if len(blocks) != cfg["blocks"]:
+        raise ValueError("decode checkpoints do not cover the requested tape")
+    n = requests["quanta"].sum()
+    shape = (n, WIDTH)
+    arrays = (np.empty((*shape, cfg["length"]), dtype=np.uint8),
+              np.empty(shape, dtype=np.float32), np.empty(shape, dtype=bool))
+    for i, block in enumerate(blocks):
+        binding = _block_binding(run, i, block)
+        start, stop = binding["span"]
+        for full, chunk in zip(arrays, _read_block(_checkpoint_path(parts, i), binding, cfg["length"]), strict=True):
+            full[start:stop] = chunk
     out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(out) as dest:
         payload = dest / "draws.npz"
-        np.savez(payload, ids=ids, score_cond=scores, done=done)
-        seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__)},
-                               {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
-                                "attempts": len(ids) * WIDTH, "peak_vram": torch.cuda.max_memory_allocated()})
+        np.savez(payload, **dict(zip(DRAW_FIELDS, arrays, strict=True)))
+        peak = max(read_json(parts / f"lease-{i}.json")["peak_vram"] for i in range(cfg["leases"]))
+        seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release,
+                                "code": Path(__file__), "decode": parts / "run.json",
+                                "blocks": [_checkpoint_path(parts, i) / "block.json" for i in range(len(blocks))]},
+                               cfg | {"attempts": n * WIDTH, "peak_vram": peak})
         seal["outputs"] = {payload.name: receipt.file_digest(payload)}
         receipt.write(dest / "draws.json", seal)
 
@@ -374,16 +501,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     for action, paths in (("stage", ("data", "portfolio")), ("decode", ("data", "prompts", "release")),
-                          ("ledger", ("portfolio", "prompts", "tape")), ("read", ("data", "portfolio", "ledger"))):
+                          ("assemble", ("prompts", "release", "parts")), ("ledger", ("portfolio", "prompts", "tape")),
+                          ("read", ("data", "portfolio", "ledger"))):
         child = sub.add_parser(action)
         for name in (*paths, "out"):
             child.add_argument(f"--{name}", type=Path, required=True)
         if action == "decode":
             child.add_argument("--q-batch", type=int, default=6)
+            child.add_argument("--lease", type=int, required=True)
     args = parser.parse_args()
     action = args.action
     del args.action
-    {"stage": stage, "decode": decode, "ledger": ledger, "read": read}[action](**vars(args))
+    {"stage": stage, "decode": decode, "assemble": assemble, "ledger": ledger, "read": read}[action](**vars(args))
 
 
 if __name__ == "__main__":
