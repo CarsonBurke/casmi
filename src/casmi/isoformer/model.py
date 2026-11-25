@@ -50,7 +50,7 @@ from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.carrier_product import CarrierProduct
-from casmi.isoformer.library import LibraryAnalogFusion, LibraryEvidence
+from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
@@ -101,6 +101,7 @@ class IsoFormerConfig:
     library_analog: bool = False
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
+    library_donor_readout: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -931,6 +932,8 @@ class IsoFormer(nn.Module):
             raise ValueError(f"d_model {d} must be divisible by n_heads {H}")
         if cfg.library_separate_alignments and not cfg.library_analog:
             raise ValueError("separate library alignments require the library evidence head")
+        if cfg.library_donor_readout and not cfg.library_analog:
+            raise ValueError("library donor readout requires the library evidence head")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1050,6 +1053,9 @@ class IsoFormer(nn.Module):
         self.library = LibraryAnalogFusion(
             d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
         ) if cfg.library_analog else None
+        self.library_donor = (
+            LibraryDonorReadout(d, dropout=cfg.library_dropout) if cfg.library_donor_readout else None
+        )
 
         self.carrier_product = None
         if cfg.use_carrier_product:
@@ -1063,6 +1069,7 @@ class IsoFormer(nn.Module):
             "absent_head",
             "library.",
             "carrier_product.",
+            "library_donor.",
         )
         self._trunk_anchors: dict[str, str] = {}
         self._inherited_carrier = False
@@ -1088,6 +1095,8 @@ class IsoFormer(nn.Module):
             out_layers.append(self.library.out)
         if self.carrier_product is not None:
             out_layers.extend((self.carrier_product.cut, self.carrier_product.retention, self.carrier_product.out))
+        if self.library_donor is not None:
+            out_layers.extend(self.library_donor.output_layers)
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def load_stage2_weights(self, state_dict: dict[str, torch.Tensor], *, anchor_trunk: bool = False) -> tuple[list[str], list[str]]:
@@ -1681,6 +1690,10 @@ class IsoFormer(nn.Module):
             ev_emb = self._compute_ev_embed(bag)
             if ev_emb is not None:
                 pooled = pooled + ev_emb
+            if self.library_donor is not None and library_features is not None:
+                pooled = pooled + self.library_donor(
+                    library_features, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w,
+                )
             if self.post_cand is not None:
                 pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask, struct_bias=struct_bias)
             r_iso = self.readout_head(pooled).squeeze(-1)

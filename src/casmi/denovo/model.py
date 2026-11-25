@@ -50,9 +50,12 @@ class DecodeCache:
     ctx: list[tuple[torch.Tensor, torch.Tensor]] | None = None
     ctx_mask: torch.Tensor | None = None
     ctx_some: torch.Tensor | None = None
+    cross_draws: int = 1
 
     def index_select(self, indices: torch.Tensor) -> DecodeCache:
         """Reorder/duplicate beam ancestry, retaining the populated self-attention prefix."""
+        if self.cross_draws > 1:
+            raise ValueError("fixed query-group caches do not support beam reordering")
         def cross_select(t):
             # All beams for one query share encoder projections. Preserve the
             # broadcast view instead of materialising B copies after every top-k.
@@ -67,6 +70,25 @@ class DecodeCache:
                            [v.index_select(0, indices) for v in self.values],
                            [(cross_select(k), cross_select(v)) for k, v in self.cross],
                            cross_select(self.mask), self.position, ctx, ctx_mask, ctx_some)
+
+
+def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Tensor], mask: torch.Tensor,
+                           dropout: float = 0.0, *, draws: int = 1) -> torch.Tensor:
+    if draws == 1:
+        return F.scaled_dot_product_attention(q, *cross, attn_mask=mask[:, None, None, :], dropout_p=dropout)
+
+    # The compact cache owns one K/V per physical query. Keep the single-token
+    # attention geometry by broadcasting it over that query's contiguous draws.
+    k, v = cross
+    return torch.cat([
+        F.scaled_dot_product_attention(
+            q[i * draws:(i + 1) * draws],
+            k[i:i + 1].expand(draws, -1, -1, -1),
+            v[i:i + 1].expand(draws, -1, -1, -1),
+            attn_mask=mask[i:i + 1, None, None, :], dropout_p=dropout,
+        )
+        for i in range(mask.shape[0])
+    ], dim=0)
 
 
 class DecoderBlock(nn.Module):
@@ -119,7 +141,7 @@ class DecoderBlock(nn.Module):
         x = x + F.dropout(self.out(a.transpose(1, 2).reshape(b, n, d)), p=p, training=self.training)
         q = self.cross_q(self.ln_cross(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2)
         q = F.rms_norm(q, (q.shape[-1],))
-        a = F.scaled_dot_product_attention(q, *cross, attn_mask=mask[:, None, None, :], dropout_p=p)
+        a = cached_cross_attention(q, cross, mask, p, draws=cache.cross_draws if cache is not None else 1)
         x = x + F.dropout(self.cross_out(a.transpose(1, 2).reshape(b, n, d)), p=p, training=self.training)
         return x + F.dropout(self.ffn(self.ln2(x)), p=p, training=self.training)
 

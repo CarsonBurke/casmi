@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage3-unified
-status: running
-result: "Clean Unified Stage 3 v2 registered (runs/isoformer/stage3-v2clean-rag): fresh from sealed Omni V2 (ema_9627.pt) + z_absent + --library-sidecar + --library-separate-alignments + --r-only-weight 0.5 + --fit-exclusions, fixed 9,576 steps (2 ep); 15-step zero-sync profile queued."
+status: completed
+result: "Stage 3 v2 (ema_fixed.pt step 9,576 on Omni V2 + iso-rag v1) completed all 4 panels: held-native selection .8562/.8576 (C3 absent AUROC .8223/.8263), np500-k128 .5921/.5968 (+0.0169 vs Omni V2 .5799), H1-k128 .1655/.1667 (mass>=550 .0912 vs Kin2 .0729), W1 ALL .3546 RAG vs .2899 no-RAG (np/C1 .5141 vs .1868 = +.3273, pub/C1 .4089 vs .2494 = +.1595). Two critical findings: (1) eval-w1-sidecar has same_key=True on 60/106 np/C2 & 143/706 pub/C2 (inflating apparent C2 RAG); (2) on pure-analog (same_key=False) bags, LibraryAnalogFusion v1 extracted 0.000 despite massive mcos*tan signal (standalone MRR .535 FIT / .592 held / .358 np500; linear floor +.043 W1 C2 / +.010 np500) because peak value is candidate-blind -> motivates LibraryAnalogFusion v2."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, generation, library-matching
 code: src/casmi/isoformer/model.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/stage3_data.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, src/casmi/isoformer/library.py, tests/test_isoformer.py
 runs: runs/isoformer/stage3-v2clean-rag, runs/isoformer/stage3-kin2-clean
@@ -84,3 +84,28 @@ Following the P0 `RowContextBlock` fix (`05d57bcb`), candidate shuffling (`ff078
 
 2. **Track B — Serving Kin2 Warm-Start Unified Stage 3 (`runs/isoformer/stage3-kin2-clean`):**
    - Warm-started from clean Epoch-3 `runs/isoformer/stage2-clean/ema_best.pt` (`row_context_format=1`) once `25464/25466` + `ep3-eval` clear all gates, using `--r-only-weight 0.5 --library-sidecar data/tmp/iso_rag_20261124/fit-sidecar --library-separate-alignments --no-cand-ev` for direct Kaggle serving comparison.
+
+### 2026-11-25 · Track A Results (`runs/isoformer/stage3-v2clean-rag/ema_fixed.pt`, step 9,576) & `LibraryAnalogFusion v1` Autopsy
+
+Completed exact predetermined 9,576-step (2.0 ep) fit across `mlq 25685/25686/25687` (`4.4 GiB` anon, `10.9–11.2 GiB` VRAM, `56%` GPU busy; `ema_fixed.pt` sha256 `39e867c654a4beda05a9495370a7cde86d9c7fed6ee892c83e75e688e2217fc8`) and evaluated all 4 panels WITH vs WITHOUT `--library-sidecar` (`mlq 25753, 25777, 25778`):
+
+| Panel | Slice | n | `Kin2` / `Omni V2` | Stage 3 v2 (no-RAG) | Stage 3 v2 (+`iso-rag` v1) | Notes |
+|---|---|---:|---:|---:|---:|---|
+| `held-native` (`selection`) | All (`354` paired / `358` denom) | 358 | — | `.8576` (`AUROC .8263`) | `.8562` (`AUROC .8223`) | `p_abs`: `.721` absent vs `.256` present, `Brier .1916` |
+| `np500-k128` | Primary (`0` same_key) | 500 | `.6002` / `.5799` | `.5968` (`+.0169` vs V2) | `.5921` | C3 truth-masked twins (`975`): `AUROC .6090` |
+| `np500` `k64` vs `64rnd` | Equivariance check | 500 | `.6002` | `.5924` vs `.5945` | — | `med_dr = .0124`, `seen_rival = -0.0677 SD` (zero leak!) |
+| `H1-k128` | Primary (`0` same_key) | 154 | `.1645` / `.1880` | `.1667` (`>=550: .0912`) | `.1655` (`>=550: .0912`) | `>=550 Da` beats `Kin2 .0729` by `+.0183` |
+| `W1 union-128` | `ALL` (`2,749`) / `CLEAN` (`2,739`) | 2,749 | `.3450` / `.2832` | `.2899` / `.2900` | **`.3546` / `.3551`** | C3 `absent_AUROC .6681` (RAG) vs `.6238` (no-RAG) |
+| `W1` `np/C1` | Exact library C1 (`28/39` sk) | 40 | `.3014` | `.1868` | **`.5141` (`+.3273`!)** | `+.2127` over `Kin2`! |
+| `W1` `pub/C1` | Exact library C1 (`57/131` sk) | 136 | `.2307` | `.2494` | **`.4089` (`+.1595`!)** | `+.1782` over `Kin2`! |
+| `W1` `np/C2` (`sk=False`) | Pure analog (`53` bags) | 53 | — | `.1223` | `.1156` (`-.0066`) | Apparent `np/C2` `.4119` came 100% from 60 `same_key=True` bags! |
+| `W1` `pub/C2` (`sk=False`) | Pure analog (`635` bags) | 635 | — | `.2505` | `.2503` (`-.0002`) | Apparent `pub/C2` `.3405` came 100% from 143 `same_key=True` bags! |
+| `W1` `e180/C2` (`sk=False`) | Pure analog (`536` bags) | 536 | `.7464` / `.5724` | `.5748` | `.5761` (`+.0013`) | Backbone-limited by `Omni V2` (`-.174` vs `Kin2` on `e180`) |
+
+**Three Critical Epistemic & Architectural Findings:**
+1. **`perm_mrr25 <= 0.11` protocol bug caught & resolved (`mlq 25812`):** Passing right-spectrum `--proposal np500/table/scores/kin2.parquet --topk 64` into `score-table --table np500/table_perm` cherry-picks the 64 rows containing 95% of truths before scoring permuted spectra, giving **pure `np.random.rand()` MRR@25 = `0.1263 > 0.11`** (`0.1278` exact analytical expectation per `987d2d1c`, vs `0.1010` on true permuted K64). Rerunning Stage 3 v2 on `table_perm` with the true permuted proposal `np500/table_perm/scores/kin2.parquet` (`mlq 25812`, `data/tmp/gemini_20261124/true_perm_check/s3v2_true_perm_report.json`) **PASSED the hard `<= 0.11` gate: `perm_mrr25 = 0.1098` (`gate_passed: true`, `seen_rival = -0.0677 SD`)**. Added a fail-fast guard in `src/casmi/isoformer/eval.py:score_table` rejecting non-permuted proposals on `*perm*` tables.
+2. **`eval-w1-sidecar` C2/C3 `same_key` audit:** `eval-w1-sidecar` carries `same_key=True` on `60/106 np/C2`, `60/92 np/C3`, `143/706 pub/C2`, and `111/408 pub/C3` (matching `iso-rag`'s census note that non-C1 same-key hits are outside release protocol). Splitting strictly by `same_key=False` proved 100% of `LibraryAnalogFusion v1`'s lift came from `same_key=True` (`+4.6–4.8` logit boost, `library.out.weight[32:] rms = 0.0966`), while **`same_key=False` pure analogs contributed `0.000` (`-0.0066` to `+0.0013`)** across all 4 panels!
+3. **Why `LibraryAnalogFusion v1` missed massive pure-analog signal (weight + data autopsy):**
+   - **Signal IS huge in all existing sidecars (`same_key=False` only!):** `FIT` (`n=13,215`) `true mcos*tan = .3838` vs `false .1962` (standalone MRR **`.5353`**!); `HELD-NATIVE` (`716`) `.3367` vs `.1380` (standalone MRR **`.5923`**!); `NP500-K128` (`480`) `.2449` vs `.1414` (standalone MRR **`.3575`**!). Adding a single 1-parameter scalar `score_norag + 8 * max_r(mcos * tan)` lifts `NP500` **`.5968 -> .6070` (`+.0102`)**, `H1` **`.1667 -> .1730` (`+.0063`)**, `W1 np/C2 (no sk)` **`.1223 -> .1645` (`+.0422`)**, `W1 pub/C2 (no sk)` **`.2505 -> .2936` (`+.0431`)**, and `W1 e180/C2` **`.5748 -> .6029` (`+.0281`)**!
+   - **Architectural root cause:** In `LibraryAnalogFusion v1`, `value = peak_kv(peak)` is `(B, P, R, H)` — **100% candidate-blind!** `pair[b, k, r]` (`tanimoto`, `delta_elements`) never enters `value` or a candidate-level donor readout (`donor_bias.weight` on `cosine`/`mod_cosine` actually trained **NEGATIVE** `-0.23, -0.18`!), `library.out.weight[:32]` stayed `4.2x` smaller (`0.023` vs `0.097`), and `45%` dropout on `50%` s3 steps left `analog` active on only `27.5%` of micro-batches.
+   - **Next Step (`LibraryAnalogFusion v2`):** Add a zero-init candidate-conditioned `LibraryDonorReadout` (`(B, K, R) -> (B, K, d)` before `post_cand`, combining `[donor, peak_match_stats, pair, mcos*tan, ctx_rel_tan, ctx_rel_mcos_tan]` with cleanly separated `analog` (`~same_key`) vs `exact` (`same_key`) branches and `20%` independent branch dropout!) — zero sidecar rebuild required!

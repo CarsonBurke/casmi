@@ -139,6 +139,7 @@ class Stage3TrainConfig:
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
     use_carrier_product: bool = False
+    library_donor_readout: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -219,6 +220,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_dropout=cfg.library_dropout,
             library_separate_alignments=cfg.library_separate_alignments,
             use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
+            library_donor_readout=cfg.library_donor_readout,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if not bb_path.is_absolute():
@@ -264,6 +266,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_dropout=cfg.library_dropout,
         library_separate_alignments=cfg.library_separate_alignments,
         use_carrier_product=cfg.use_carrier_product,
+        library_donor_readout=cfg.library_donor_readout,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -838,6 +841,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-dropout", type=float, default=0.45)
         sp.add_argument("--library-separate-alignments", action="store_true")
         sp.add_argument("--use-carrier-product", action="store_true")
+        sp.add_argument("--library-donor-readout", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -874,6 +878,7 @@ def main(argv: list[str] | None = None) -> None:
         library_dropout=args.library_dropout,
         library_separate_alignments=args.library_separate_alignments,
         use_carrier_product=args.use_carrier_product,
+        library_donor_readout=args.library_donor_readout,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

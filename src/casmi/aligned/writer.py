@@ -45,7 +45,7 @@ from torch import nn
 
 from casmi.aligned.annotate import ALTS, ISO_KINDS
 from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.denovo.model import DecodeCache, DecoderBlock, count_features
+from casmi.denovo.model import DecodeCache, DecoderBlock, cached_cross_attention, count_features
 from casmi.denovo.tokens import HEAVY, Vocab
 from casmi.inverse.annotate import MAX_MATCHES
 from casmi.spectra import MAX_CE_VALUES
@@ -164,12 +164,15 @@ class ContextAttention(nn.Module):
         return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
 
     def step(self, x: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], safe_mask: torch.Tensor,
-             some: torch.Tensor) -> torch.Tensor:
+             some: torch.Tensor, *, draws: int = 1) -> torch.Tensor:
         b, n, d = x.shape
         k, v = kv
         q = F.rms_norm(self.q(self.ln(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2), (d // self.heads,)).to(v.dtype)
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_mask[:, None, None, :])
-        return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
+        a = cached_cross_attention(q, (k, v), safe_mask, draws=draws)
+        out = self.out(a.transpose(1, 2).reshape(b, n, d))
+        if draws > 1:
+            return (out.reshape(some.shape[0], draws, n, d) * some[:, None, None, None]).reshape(b, n, d)
+        return out * some[:, None, None]
 
 
 @dataclass
@@ -619,7 +622,8 @@ class Writer(nn.Module):
             x = block(x, cache.cross[i], cache.mask, cache, i)
             if cache.ctx is not None and i in self.ctx_layer_map:
                 j = self.ctx_layer_map[i]
-                x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some).to(x.dtype)
+                x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some,
+                                             draws=cache.cross_draws).to(x.dtype)
         cache.position.add_(1)
         return self.output(self.decoder_norm(x))[:, 0]
 
