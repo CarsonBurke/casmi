@@ -14,7 +14,7 @@ from scripts.editsearch.c3_feedback_loop import draw_id
 from scripts.editsearch.c3_formula_reach import FORMAT as DIRECT_FORMAT
 from scripts.editsearch.c3_macro_inputs import _guarded_catalogue
 from scripts.editsearch.c3_neighbor_beam import _slates
-from scripts.editsearch.c3_site_benchmark import C3, DIRECT, POOLS, _formulas, _late
+from scripts.editsearch.c3_site_benchmark import C3, DIRECT, FIT, POOLS, _formulas, _late
 
 FORMAT = "c3-neural-formula-catalogue-v1"
 SLATES = Path("tmp/c3_macro_20261125/slates")
@@ -78,7 +78,38 @@ def _frozen(path: Path, signed: dict) -> Path:
     return require_digest(path, signed["outputs"][path.name])
 
 
-def stage(data: Path, out: Path) -> None:
+def _inferred(data: Path, paths: tuple[Path, Path], queries: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    from scripts.editsearch.c3_feedback_verify import snapshot
+    from scripts.editsearch.c3_formula_predict import FORMAT as PREDICTION_FORMAT
+
+    root, roster = paths
+    seal = root / "prediction.json"
+    info = read_json(seal)
+    if (info["config"]["format"] != PREDICTION_FORMAT
+            or info["config"]["physical"] != snapshot(data / "corpus/spectra_store")):
+        raise ValueError("the fitted menu requires predictions from the signed physical scan store")
+    require_digest(roster, info["inputs"]["query_roster"])
+    require_digest(data / FIT / "fit/manifest.json", info["inputs"]["fit"])
+    q = pl.read_parquet(roster, columns=["qid", "spectra"]).sort("qid").cast(queries.select("qid", "spectra").schema)
+    if not q.equals(queries.select("qid", "spectra")):
+        raise ValueError("formula predictions were derived from different physical queries")
+    masses = pl.read_parquet(_frozen(root / "queries.parquet", info)).sort("qid")
+    if not masses.equals(queries.select("qid", "query_mass").cast(masses.schema)):
+        raise ValueError("formula predictions were derived from different measured neutral masses")
+    ranks = _frozen(root / "ranks.parquet", info)
+    menu = (pl.scan_parquet(ranks).filter(pl.col("rank") <= FORMULA_CAP)
+            .select("qid", "formula", "rank", "posterior").collect()
+            .join(queries.select("qid", "pool"), on="qid", how="left", validate="m:1")
+            .sort("qid", "rank"))
+    if (menu.select("qid", "formula").is_duplicated().any() or menu["pool"].null_count()
+            or not menu["posterior"].is_between(0., 1., closed="right").all()
+            or menu.filter(pl.col("rank") != pl.col("formula").cum_count().over("qid")).height):
+        raise ValueError("the fitted formula prediction has an invalid top-five menu")
+    return menu, {"predictions": receipt.file_digest(seal), "model": info["inputs"]["fit"],
+                  "formula_ranks": info["outputs"]["ranks.parquet"]}
+
+
+def stage(data: Path, out: Path, prediction: tuple[Path, Path] | None = None) -> None:
     official = data / C3 / "manifest.json"
     c3 = receipt.file_digest(official)
     registry = read_json(official)
@@ -94,7 +125,8 @@ def stage(data: Path, out: Path) -> None:
             or dict(clean.group_by("pool").len().iter_rows()) != POOLS):
         raise ValueError("the blind formula slate must cover the exact signed clean-z acquisitions")
     with usage.Scope() as scope:
-        fitted, formula_binding = _formulas(data, clean, c3)
+        fitted, formula_binding = (_inferred(data, prediction, blind) if prediction is not None
+                                   else _formulas(data, clean, c3))
         formula_menu = formulas_for(blind, fitted)
         requests = draw_plan(formula_menu, blind)
         direct_seal = data / DIRECT / "nomination.json"
@@ -177,10 +209,11 @@ def main() -> None:
     parser.add_argument("mode", choices=("stage", "read"))
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--portfolio", type=Path)
+    parser.add_argument("--prediction", nargs=2, metavar=("PREDICTION_DIR", "INPUT_ROSTER"), type=Path)
     parser.add_argument("--out", type=Path, required=True)
     opts = parser.parse_args()
     if opts.mode == "stage":
-        stage(opts.data.resolve(), opts.out)
+        stage(opts.data.resolve(), opts.out, opts.prediction)
     elif opts.portfolio is not None:
         read(opts.data.resolve(), opts.portfolio, opts.out)
     else:

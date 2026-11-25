@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -101,7 +102,85 @@ def canonical_bags(bags: pl.DataFrame, rows: pl.DataFrame) -> pl.DataFrame:
     return bags.with_columns(native_bag_id=pl.Series(native, dtype=bags.schema["bag_id"]))
 
 
-def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None) -> None:
+def _reuse_inputs(geometry: Path, scored: Path, inputs: dict) -> tuple[dict, dict]:
+    geom, source = read_json(geometry / "geometry.json"), read_json(scored / "native.json")
+    if (geom["config"]["format"] != FORMAT or source["config"]["format"] != FORMAT
+            or source["inputs"]["geometry"] != receipt.file_digest(geometry / "geometry.json")
+            or any(geom["inputs"][role] != receipt.file_digest(inputs[role])
+                   for role in ("portfolio", "c3", "panel", "physical"))):
+        raise ValueError("cached counts and scores come from another portfolio or physical store")
+    for root, meta in ((geometry, geom), (scored, source)):
+        for name, digest in meta["outputs"].items():
+            require_digest(root / name, digest)
+    if geom["config"]["packed"] != snapshot(geometry / "packed") or geom["config"]["spectra"] != snapshot(geometry / "spectra"):
+        raise ValueError("cached native input was replaced after its original score")
+    return geom, source
+
+
+def _extend_table(source: pl.DataFrame, q: pl.DataFrame, before: Path, dest: Path) -> tuple[pl.DataFrame, object]:
+    from casmi.e2s.kgroups import records
+    from casmi.e2s.kpack import PackedSpectra, PackedStore, pack_store
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.omni.evaluate import UNSCORED
+    from scripts.iso_unified.pack_w1 import gather_graphs
+
+    q_old = pl.read_parquet(before / "queries.parquet")
+    if not q_old.sort("qid").equals(q.sort("qid")):
+        raise ValueError("cached comparison addressed another readable acquisition roster")
+    base = PackedStore(before / "packed")
+    known = pl.read_parquet(before / "table.parquet", columns=["ik14", "row"]).unique()
+    if known["ik14"].is_duplicated().any():
+        raise ValueError("cached drawing identity has multiple native graph rows")
+    new = (source.select("ik14", "smiles").unique()
+           .join(known.select("ik14"), on="ik14", how="anti").sort("ik14"))
+    packed = dest / "packed"
+    if new.height:
+        if new["ik14"].is_duplicated().any():
+            raise ValueError("multiple drawings share a native candidate identifier")
+        located = new.join(records(new["smiles"], grant(), print), on="smiles", validate="1:1", maintain_order="left")
+        rows = located["idx"].to_numpy()
+        mols = MolStore(mol_cache())
+        scratch = dest.parent / "added-graphs"
+        pack_store([(mols, int(i)) for i in rows], scratch, chunk=1024, threads=min(grant(), 4))
+        pieces = pl.DataFrame({"source": ["writer"] * len(rows), "source_row": np.arange(len(rows), dtype=np.int64)})
+        prefix = receipt.file_digest(before / "geometry.json")["sha256"]
+        suffix = "".join(new["ik14"])
+        row_id = hashlib.sha256((prefix + suffix).encode()).hexdigest()[:32]
+        gather_graphs(packed, pieces, {"writer": PackedStore(scratch)}, row_id, prefix=base)
+        known = pl.concat([known, new.select("ik14").with_columns(row=pl.Series(len(base) + np.arange(len(rows))))])
+    else:
+        packed.symlink_to((before / "packed").resolve(), target_is_directory=True)
+    for name in ("spectra", "raw_peaks.npy"):
+        (dest / name).symlink_to((before / name).resolve())
+    t = source.select(*IDENTITY).join(known, on="ik14", validate="m:1", maintain_order="left")
+    statuses = PackedStore(packed).status[t["row"].to_numpy()]
+    t = (t.join(q.select("qid", readable=pl.col("spectra").list.len() > 0), on="qid",
+                validate="m:1", maintain_order="left")
+         .with_columns(ok=pl.col("readable") & pl.Series(statuses != UNSCORED)).drop("readable"))
+    return t, PackedSpectra.load(dest / "spectra")
+
+
+def _bag_signatures(rows: pl.DataFrame) -> dict:
+    columns = ("ik14", "formula", "row", "ok")
+    return {(part["qid"][0], tuple(part.select(columns).iter_rows())): bag
+            for (bag,), part in rows.sort("bag_id", "rank").group_by("bag_id", maintain_order=True)}
+
+
+def reuse_bag_scores(rows: pl.DataFrame, old_rows: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
+    before = _bag_signatures(old_rows)
+    after = _bag_signatures(rows)
+    matches = [(native, before[ident]) for ident, native in after.items() if ident in before]
+    pairs = pl.DataFrame(matches, schema={"bag_id": rows.schema["bag_id"], "prev_bag": old_rows.schema["bag_id"]}, orient="row")
+    cached = (pairs.join(scores.rename({"bag_id": "prev_bag"}), on="prev_bag", validate="1:m", maintain_order="left")
+              .drop("prev_bag").select(scores.columns))
+    expected = rows.join(pairs.select("bag_id"), on="bag_id", how="semi").select(*SCORE_ID).sort(*SCORE_ID)
+    if not cached.select(*SCORE_ID).sort(*SCORE_ID).equals(expected):
+        raise ValueError("cached comparative results omit an ordered matched candidate")
+    return cached
+
+
+def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None,
+            reuse: tuple[Path, Path] | None = None) -> None:
     from casmi.e2s.kpack import PackedStore, pack_store, rows_id
     from casmi.e2s.ktrain import KConfig, keys_of
     from casmi.omni import evaluate as ev
@@ -127,6 +206,13 @@ def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None) 
         raise ValueError("invalid exact key, rank or bag capacity in the comparative slate")
     drawing = arms.select(*IDENTITY, "smiles", "formula", "mkey").unique().sort(*IDENTITY)
     cfg = SimpleNamespace(**FWD_V2_PACKING)
+    previous = None
+    if reuse is not None:
+        if writer is None:
+            raise ValueError("reuse expects an augmented writer arm")
+        previous, parent = reuse
+        _, reuse_binding = _reuse_inputs(previous, parent, paths)
+        paths.update(previous=previous / "geometry.json", previous_scores=parent / "native.json")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(out) as dest, usage.Scope() as scope:
@@ -134,28 +220,41 @@ def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None) 
         validate_owners(queries.with_columns(mol_id=pl.col("qid")), physical)
         spectrum = SpectrumStore(spectra_dir)
         source, q = checked(drawing, queries, spectrum)
-        prepared = ev.prepare(source, q, spectrum, cfg, min(grant(), 4))
         packed = dest / "packed"
-        pack_store([(prepared.mols, int(idx)) for idx in prepared.rows], packed, chunk=1024, threads=min(grant(), 4))
-        prepared.spectra.save(dest / "spectra")
-        np.save(dest / "raw_peaks.npy", store_peak_counts(prepared.spectra, spectra_dir), allow_pickle=False)
-        prepared.t.write_parquet(dest / "table.parquet")
-        prepared.q.write_parquet(dest / "queries.parquet")
-        terms = (prepared.t.filter("ok").select("qid", "row").join(prepared.q, on="qid", validate="m:1")
+        if previous is None:
+            prepared = ev.prepare(source, q, spectrum, cfg, min(grant(), 4))
+            pack_store([(prepared.mols, int(idx)) for idx in prepared.rows], packed, chunk=1024, threads=min(grant(), 4))
+            acquired = prepared.spectra
+            acquired.save(dest / "spectra")
+            np.save(dest / "raw_peaks.npy", store_peak_counts(acquired, spectra_dir), allow_pickle=False)
+            table = prepared.t
+            q = prepared.q
+        else:
+            table, acquired = _extend_table(source, q, previous, dest)
+        table.write_parquet(dest / "table.parquet")
+        q.write_parquet(dest / "queries.parquet")
+        terms = (table.filter("ok").select("qid", "row").join(q, on="qid", validate="m:1")
                  .explode("spectra", empty_as_null=False))
         keys = np.unique(keys_of(terms["row"].to_numpy(), terms["spectra"].to_numpy()))
         if not len(keys):
             raise ValueError("no readable physical pairs in comparative score geometry")
+        total = len(keys)
+        if previous is not None:
+            with np.load(parent / "table/edges.npz", allow_pickle=False) as old:
+                keep = np.isin(old["keys"], keys, assume_unique=True)
+                np.savez(dest / "inherited.npz", keys=old["keys"][keep], edges=old["edges"][keep],
+                         widest=old["widest"], hits=old["hits"])
+                keys = np.setdiff1d(keys, old["keys"], assume_unique=True)
         np.save(dest / "pair_keys.npy", keys, allow_pickle=False)
-        count = stage_missing(dest, keys, PackedStore(packed), prepared.spectra, KConfig(count_pairs=1_500_000))
+        count = stage_missing(dest, keys, PackedStore(packed), acquired, KConfig(count_pairs=1_500_000))
         if stores != snapshot(spectra_dir):
             raise ValueError("spectrum store changed during the build")
 
         bags = (queries.select("qid").join(pl.DataFrame({"arm": arms["arm"].unique().sort()}), how="cross")
                 .sort("arm", "qid").with_row_index("bag_id").with_columns(pl.col("bag_id").cast(pl.Int64))
-                .join(prepared.q, on="qid", how="left", validate="m:1", maintain_order="left"))
+                .join(q, on="qid", how="left", validate="m:1", maintain_order="left"))
         rows = (arms.join(bags.select("qid", "arm", "bag_id"), on=["qid", "arm"], validate="m:1")
-                .join(prepared.t.select(*IDENTITY, "row", "ok"), on=list(IDENTITY), how="left", validate="m:1")
+                .join(table.select(*IDENTITY, "row", "ok"), on=list(IDENTITY), how="left", validate="m:1")
                 .sort("bag_id", "rank"))
         if rows.select("bag_id", "row", "ok").null_count().row(0) != (0, 0, 0):
             raise ValueError("comparative roster lost a graph or its native bag")
@@ -164,19 +263,33 @@ def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None) 
         native.select("bag_id", "spectra").write_parquet(dest / "bags.parquet")
         bags.select("bag_id", "qid", "arm", "native_bag_id").write_parquet(dest / "bag-map.parquet")
         rows = rows.join(native.select("bag_id"), on="bag_id", how="semi", maintain_order="left")
-        rows.select(*SCORE_ID, "row", "ok", "formula", "rank").write_parquet(dest / "lists_s3.parquet")
+        rows = rows.select(*SCORE_ID, "row", "ok", "formula", "rank")
+        n_reused = 0
+        if previous is not None:
+            rows.write_parquet(dest / "complete.parquet")
+            old = pl.read_parquet(previous / "lists_s3.parquet")
+            prior = pl.read_parquet(parent / "scores.parquet")
+            cached = reuse_bag_scores(rows, old, prior)
+            cached.write_parquet(dest / "cached-scores.parquet")
+            n_reused = len(cached)
+            rows = rows.join(cached.select("bag_id").unique(), on="bag_id", how="anti", maintain_order="left")
+        rows.write_parquet(dest / "lists_s3.parquet")
         receipt.write(dest / "build.json", {"rows_id": rows_id(packed), "store": str(spectra_dir.resolve()),
                                             "portfolio": receipt.file_digest(paths["portfolio"])})
         config = {"format": FORMAT, "adducts": spectrum.adducts.names, "count": count,
                   "packed": snapshot(packed), "spectra": snapshot(dest / "spectra"),
-                  "pairs": len(keys), "drawings": len(drawing), "rows": len(rows), "scope": scope.report()}
+                                    "pairs": total, "missing_pairs": len(keys), "drawings": len(drawing), "rows": len(rows),
+                  "reused_rows": n_reused, "scope": scope.report()}
+        if previous is not None:
+            config["reuse_model"] = {name: reuse_binding["inputs"][name] for name in ("checkpoint", "backbone", "gate")}
+            config["reuse_units"] = reuse_binding["config"]["max_units"]
         seal = receipt.receipt(paths, config)
         buffers = ("count-batches.npy", "count-ends.npy")
-        seal["file_identity"] = {n: file_identity(dest / n) for n in buffers}
+        seal["file_identity"] = {n: file_identity(dest / n) for n in buffers if (dest / n).exists()}
         seal["outputs"] = {p.name: receipt.file_digest(p) for p in sorted(dest.iterdir())
                            if p.is_file() and p.name not in buffers}
         receipt.write(dest / "geometry.json", seal)
-    print({k: config[k] for k in ("pairs", "drawings", "rows", "count")}, flush=True)
+    print({k: config[k] for k in ("pairs", "missing_pairs", "drawings", "rows", "reused_rows", "count")}, flush=True)
 
 
 def score(geometry: Path, checkpoint: Path, admission: Path, out: Path, units: int = 2) -> None:
@@ -215,6 +328,11 @@ def score(geometry: Path, checkpoint: Path, admission: Path, out: Path, units: i
     if (not mc["comparative"] or not mc["use_absent_head"] or mc.get("use_cand_ev") or "backbone_state" not in state
             or adducts != tuple(cfg["adducts"])):
         raise ValueError("the comparative E2E scorer must use the matched physical adduct vocabulary")
+    if "reuse_model" in cfg:
+        current = {"checkpoint": receipt.file_digest(checkpoint), "backbone": receipt.file_digest(bb),
+                   "gate": receipt.file_digest(admission)}
+        if cfg["reuse_model"] != current or cfg["reuse_units"] != units:
+            raise ValueError("cached bag scores require the same exact model, admission and batch policy")
     ctx_k = mc["ctx_k"]
     del state
     use_expandable_segments()
@@ -222,13 +340,25 @@ def score(geometry: Path, checkpoint: Path, admission: Path, out: Path, units: i
     out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(out) as dest, usage.Scope() as scope:
         keys = np.load(geometry / "pair_keys.npy", allow_pickle=False)
-        loader = CountInputs(geometry, meta, workers=1)
-        shape = CountShape(RaggedShape(**cfg["count"]["shape"]))
-        if loader.ends[-1] != len(keys) or loader.buffers.shape[1] != shape.layout()[1]:
-            raise ValueError("staged count batches describe different physical pairs")
-        edges, widest = count_pass(shape, loader, len(keys), print, "c3-portfolio",
-                                   lambda _: isotope_counter(torch.device("cuda"), adducts))
-        del loader
+        edges, widest = np.empty(0, np.int32), 0
+        if len(keys):
+            loader = CountInputs(geometry, meta, workers=1)
+            shape = CountShape(RaggedShape(**cfg["count"]["shape"]))
+            if loader.ends[-1] != len(keys) or loader.buffers.shape[1] != shape.layout()[1]:
+                raise ValueError("staged count batches describe different physical pairs")
+            isotope = isotope_counter(torch.device("cuda"), adducts)
+            edges, widest = count_pass(shape, loader, len(keys), print, "c3-portfolio", lambda _: isotope)
+            del loader
+        if "inherited.npz" in meta["outputs"]:
+            with np.load(geometry / "inherited.npz", allow_pickle=False) as old:
+                if int(old["hits"]) != COUNT_HITS:
+                    raise ValueError("cached edge counts use a different hit cap")
+                keys, edges = np.r_[keys, old["keys"]], np.r_[edges, old["edges"]]
+                widest = max(int(old["widest"]), widest)
+            order = np.argsort(keys)
+            keys, edges = keys[order], edges[order]
+        if len(keys) != cfg["pairs"] or (keys[1:] <= keys[:-1]).any():
+            raise ValueError("native edge counts do not cover the exact physical pairs")
         if widest > COUNT_HITS:
             raise ValueError("counted windows exceed the registered edge cap")
         table = dest / "table"
@@ -236,12 +366,25 @@ def score(geometry: Path, checkpoint: Path, admission: Path, out: Path, units: i
         for name in ("packed", "spectra", "table.parquet", "queries.parquet", "build.json", "raw_peaks.npy"):
             (table / name).symlink_to((geometry / name).resolve())
         np.savez(table / "edges.npz", keys=keys, edges=edges, widest=widest, hits=COUNT_HITS)
-        score_bags(checkpoint, geometry, {"default": table}, dest / "scores.parquet",
-                   cands=K, ctx_k=ctx_k, max_units=units)
+        score_file = dest / "scores.parquet"
+        if "cached-scores.parquet" in meta["outputs"]:
+            cached = pl.read_parquet(geometry / "cached-scores.parquet")
+            expected = pl.read_parquet(geometry / "complete.parquet", columns=list(SCORE_ID))
+            if cfg["rows"]:
+                suffix = dest / "changed.parquet"
+                score_bags(checkpoint, geometry, {"default": table}, suffix, cands=K, ctx_k=ctx_k, max_units=units)
+                cached = pl.concat([cached, pl.read_parquet(suffix)])
+            joined = expected.join(cached, on=list(SCORE_ID), how="left", validate="1:1", maintain_order="left")
+            if joined.height != cached.height or cached.join(expected, on=list(SCORE_ID), how="anti").height:
+                raise ValueError("combined scores differ from the exact complete native slate")
+            joined.write_parquet(score_file)
+        else:
+            score_bags(checkpoint, geometry, {"default": table}, score_file, cands=K, ctx_k=ctx_k, max_units=units)
         values = receipt.receipt({"geometry": stamp, "checkpoint": checkpoint, "backbone": bb, "gate": admission},
                                  {"format": FORMAT, "max_candidates": K, "max_units": units, "scope": scope.report()})
         values["outputs"] = {name: receipt.file_digest(dest / name) for name in
-                             ("scores.parquet", "scores.receipt.json", "table/edges.npz")}
+                             ("scores.parquet", "scores.receipt.json", "changed.parquet", "changed.receipt.json",
+                              "table/edges.npz") if (dest / name).is_file()}
         receipt.write(dest / "native.json", values)
 
 
@@ -282,7 +425,8 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
         truth, truth_path = _late(data, queries)
         lookup = pl.read_parquet(require_digest(geometry / "bag-map.parquet", g["outputs"]["bag-map.parquet"]))
         scored = pl.read_parquet(require_digest(scores / "scores.parquet", s["outputs"]["scores.parquet"]))
-        needed = pl.read_parquet(require_digest(geometry / "lists_s3.parquet", g["outputs"]["lists_s3.parquet"]))
+        name = "complete.parquet" if "complete.parquet" in g["outputs"] else "lists_s3.parquet"
+        needed = pl.read_parquet(require_digest(geometry / name, g["outputs"][name]))
         if not scored.select(*SCORE_ID).equals(needed.select(*SCORE_ID)):
             raise ValueError("score tape does not cover the ordered native physical shortlist")
         if not scored["score"].is_finite().fill_null(False).equals(needed["ok"], check_names=False):
@@ -406,6 +550,8 @@ def main() -> None:
             child.add_argument(f"--{name}", type=Path, required=True)
         if action in ("prepare", "read"):
             child.add_argument("--writer", type=Path)
+        if action == "prepare":
+            child.add_argument("--reuse", nargs=2, type=Path)
         if action == "score":
             child.add_argument("--units", type=int, default=2)
     opts = parser.parse_args()
