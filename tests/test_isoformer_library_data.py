@@ -268,3 +268,64 @@ def test_topology_companion_binds_parent_and_projects_both_native_axes(tmp_path)
     np.save(companion / "mcs_core.npy", ~words, allow_pickle=False)
     with pytest.raises(ValueError, match="array changed.*mcs_core"):
         LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
+
+
+def test_wide_topology_reopens_tail_only_ions_and_uses_sparse_candidate_slots(tmp_path):
+    legacy = _sidecar()
+    pad_donor = ((0, 0), (0, 23))
+    pad_peak = ((0, 0), (0, 2))
+    same = np.pad(legacy.same_key, pad_donor)
+    present = np.ones((2, 25), dtype=bool)
+    base = dataclasses.replace(
+        legacy, donor=np.pad(legacy.donor, (*pad_donor, (0, 0))),
+        pair=np.pad(legacy.pair, (*pad_donor, (0, 0))),
+        peak=np.pad(legacy.peak, (*pad_peak, (0, 0))),
+        peak_valid=np.pad(legacy.peak_valid, pad_peak), direct=np.pad(legacy.direct, pad_peak),
+        same_key=same, flash_entropy=np.ones((2, 25), dtype=np.float32),
+        same_metric_key=same, donor_present=present,
+    )
+    pack, spectra, graph, _ = _signed(base, tmp_path, 3)
+    companion = pack / "topology"
+    companion.mkdir()
+    site = np.array([[0, 2], [1, 22], [1, 24]], dtype=np.int64)
+    ions = np.array([[3, 17, 2, 2], [BIG, 17, 2, 22], [BIG, 27, 1, 24]], dtype=np.int64)
+    columns = {
+        "site_keys": site, "mcs_core": np.array([[4, 0], [16, 0], [0, 1]], dtype=np.int64),
+        "mcs_modified": np.array([[8, 0], [2, 0], [0, 2]], dtype=np.int64),
+        "ion_keys": ions, "ion": np.array([[.25, 0., 0.], [.5, 0., 0.], [0., .75, -14.]], dtype=np.float32),
+        "exact_scan_score": np.array([.5, 0., .25], dtype=np.float32),
+        "exact_scan_valid": np.array([True, False, True]),
+    }
+    seal_path = companion / "manifest.json"
+
+    def seal():
+        for name, values in columns.items():
+            np.save(companion / f"{name}.npy", values, allow_pickle=False)
+        receipt.write(seal_path, {"format": "iso-rag-topology-v2", "purpose": "diagnostic",
+                                  "base_sha256": receipt.file_digest(pack / "manifest.json")["sha256"],
+                                  "outputs": {p.name: receipt.file_digest(p) for p in companion.glob("*.npy")}})
+
+    seal()
+    loaded = LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
+    out = _assemble(loaded)
+    assert out.peak.shape[2] == 4 and out.topology_ion.shape == (3, 3, 25, 3)
+    assert out.mcs_slot.tolist() == [[[-1, -1], [22, 24]], [[2, -1], [-1, -1]], [[-1, -1], [-1, -1]]]
+    assert out.mcs_core[0, 1].tolist() == [[16, 0], [0, 1]]
+    assert out.topology_ion[0, 0, 22].tolist() == [.5, 0., 0.]
+    assert out.topology_ion[0, 2, 24].tolist() == [0., .75, -14.]
+    assert out.exact_scan_score.tolist() == [[.25, 0.], [.5, 0.], [0., 0.]]
+    with pytest.raises(ValueError, match="incompatible purpose"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True, topology_fit=True)
+
+    columns["ion_keys"] = ions.copy()
+    columns["ion_keys"][2, 2] = 3
+    seal()
+    with pytest.raises(ValueError, match="outside its signed physical acquisition"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)
+
+    columns["ion_keys"] = ions
+    columns["site_keys"] = site.copy()
+    columns["site_keys"][0, 1] = 0
+    seal()
+    with pytest.raises(ValueError, match="literal non-own-key donors"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, topology=True)

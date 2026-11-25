@@ -121,3 +121,37 @@ def test_native_e2e_topology_preserves_absent_logit_and_score_accounting():
     torch.testing.assert_close(after.r_iso - scores.r_iso, expected_delta)
     torch.testing.assert_close(after.score, after.ll_weighted + after.r_iso)
     torch.testing.assert_close(after.z_absent, scores.z_absent, atol=0, rtol=0)
+
+
+def test_sparse_topology_matches_prefix_readout_at_physical_tail_slot():
+    from casmi.isoformer.library_topology import LibraryTopologyReadout
+
+    rd = LibraryTopologyReadout()
+    ev = _evidence(1, 2, 4)
+    valid = torch.tensor([[True, True]])
+    peak_valid = torch.tensor([[True, True, True, False]])
+    membership = torch.zeros((1, 2, 4, 3))
+    membership[:, :, 0, 1] = 1
+    membership[:, :, 1:3, 2] = 1
+    with torch.no_grad():
+        rd.sites.weight.copy_(torch.tensor([[1., -1., 2., -2.]]))
+        rd.exact.weight.fill_(.25)
+    prefix = rd(membership, ev, peak_valid, valid)
+
+    rank = 24
+    ion = torch.zeros((1, 4, 25, 3))
+    ion[0, 0, rank, 0] = .2
+    ion[0, 1, rank, 1:] = torch.tensor([.3, ev.neutral_delta[0, 1, 0]])
+    pair = ev.pair.new_zeros((1, 2, 25, ev.pair.shape[-1]))
+    pair[..., rank, :] = ev.pair[..., 0, :]
+    wide = ev._replace(
+        pair=pair, flash_entropy=torch.ones((1, 25)), same_metric_key=torch.zeros((1, 2, 25), dtype=torch.bool),
+        mcs_core=ev.mcs_core[:, :, :1], mcs_modified=ev.mcs_modified[:, :, :1],
+        mcs_valid=ev.mcs_valid[:, :, :1], mcs_slot=torch.full((1, 2, 1), rank), topology_ion=ion,
+        loss_is_neutral_shift=None, neutral_delta=None,
+    )
+    torch.testing.assert_close(rd(membership, wide, peak_valid, valid), prefix, atol=0, rtol=0)
+    occupied = wide.same_metric_key.clone()
+    occupied[..., rank] = True
+    wide = wide._replace(same_metric_key=occupied)
+    torch.testing.assert_close(rd(membership, wide, peak_valid, valid), torch.tensor([[.2, 0.]]))

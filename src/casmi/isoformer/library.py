@@ -57,6 +57,9 @@ class LibraryEvidence(NamedTuple):
     exact_scan_score: torch.Tensor | None = None  # (B, K), full admissible scan comparator
     exact_scan_valid: torch.Tensor | None = None  # (B, K), measured exact score
 
+    mcs_slot: torch.Tensor | None = None   # (B, K, L), native donor slot for each sparse site, -1 when absent
+    topology_ion: torch.Tensor | None = None  # (B, P, R_donor, 3), direct strength, shifted strength, neutral Da
+
 
 class LibraryAnalogFusion(nn.Module):
     """Candidate peak states read compact, shared evidence at the same ions.

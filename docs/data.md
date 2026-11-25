@@ -1831,6 +1831,18 @@ manifest, companion outputs and shape contracts before the E2E
 head can read it. The fit path rejects its diagnostic purpose.
 [Native topology record](experiments/2026-11-25_iso-rag_e2e-library-topology.md)
 
+
+`data/tmp/iso_rag_20261125/e2e-wide-topology/w1-r25/topology/`
+is the 2.6 MiB sparse R25 diagnostic companion for the same W1
+parent, built by `scripts.iso_rag.topology_wide`. Its signed
+`site_keys.npy` indexes the candidate ordinal and physical
+donor rank for 597 MCS rows. `ion_keys.npy` indexes bag,
+acquisition, native peak and physical donor rank for 18,538
+alignments. The existing full-scan comparator stays byte-identical.
+The native E2E reader gathers at most two certified slots per
+candidate in this pack and rejects it for fitting.
+[Sparse R25 record](experiments/2026-11-25_iso-rag_e2e-wide-topology.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
