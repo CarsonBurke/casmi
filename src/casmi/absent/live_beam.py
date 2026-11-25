@@ -35,10 +35,12 @@ class BeamPolicy:
     limit: int = 25
     founder_limit: int = _MAX_FOUNDERS
     complete_open: bool = False
+    terminal_only: bool = False
 
     def __post_init__(self) -> None:
         if (not 0 <= self.threshold <= 1 or not 1 <= self.width <= 128 or not 0 <= self.preserve <= self.width
-                or not 1 <= self.limit <= 25 or not 1 <= self.founder_limit <= _MAX_FOUNDERS):
+                or not 1 <= self.limit <= 25 or not 1 <= self.founder_limit <= _MAX_FOUNDERS
+                or (self.complete_open and self.terminal_only)):
             raise ValueError("invalid live beam threshold or budget")
 
     def trigger(self, p_absent: float | None) -> bool:
@@ -194,7 +196,7 @@ def _prepare(request: BeamRequest, policy: BeamPolicy) -> BeamResult | _Draft:
     closed, opened = [], []
     for graph in graphs:
         terminals, continuations = [], []
-        for item in neighbours(graph, target, 2, refs, no_sites, _CHILDREN):
+        for item in neighbours(graph, target, 1 if policy.terminal_only else 2, refs, no_sites, _CHILDREN):
             delta = subtract(target, graph_counts(item.graph))
             if delta == ZERO:
                 terminals.append(item)

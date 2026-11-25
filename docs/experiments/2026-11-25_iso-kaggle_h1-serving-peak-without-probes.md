@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: h1-serving-peak-without-probes
-status: running
-result: unknown
+status: completed
+result: "Local H1 worst-tail FP16 read reserved 11.14 GiB without diagnostic probes versus 13.01 GiB with them, with byte-identical scores on 896 candidates."
 topics: kaggle-serving, compute-infra
 scratch: data/tmp/iso_kaggle_20261125/h1-serving-peak-without-probes
 ---
@@ -19,3 +19,9 @@ A measures the normal shared reader without diagnostics. B repeats with native p
 In CPU 25979, the bucket with 2,883,584 allocated edges selected five bags with 640 candidates in 10 wall s, .24 in-scope CPU-s and .55 GiB peak RSS. Its 1,179,648 item rows and 4,348,672 fragment pairs are smaller than the maxima in the full plan. Add the highest-cost bag from each other original bucket to cover all three fitted shapes. Use the same CPU forecast and reservation. The GPU forecast still covers two reads of up to seven bags.
 
 CPU 25983 sealed seven bags and 896 candidates in 7 wall s, .17 in-scope CPU-s and .56 GiB peak RSS. The three original shapes include up to 2,883,584 edges, 2,883,584 item rows and 19,159,872 fragment pairs. Device job 25985 uses snapshot `38b0b8b574bb` and one collation worker in both arms. [CPU sample](../../data/tmp/iso_kaggle_20261125/h1-serving-peak-without-probes/sample.json) · [Device comparison](../../data/tmp/iso_kaggle_20261125/h1-serving-peak-without-probes/compare_native_probe_memory.py)
+
+### 2026-11-25 · Device read
+
+Job 25985 finished in 53 attempt wall s and 53 scoped CPU-s. It used 2.5 GiB peak anon memory, 4.3 GiB with page cache, and 13.7 GiB peak process VRAM at 36% lease busy across both arms. The regular reader reserved 11.14 GiB and allocated 9.70 GiB in PyTorch. The parity arm reserved 13.01 GiB and allocated 11.32 GiB. The diagnostic increased reserved memory by 1.87 GiB and allocation by 1.61 GiB. The six output channels had zero bit mismatches, the two output Parquet files had the same SHA-256, and native probe errors were zero in all three original shapes.
+
+The regular read was cold-first at 25.66 s. The subsequent diagnostic read was 19.94 s, including 4.91 s in native probes. The order confounds elapsed time. This is an R4, seven-bag local memory read on the 5090 with only the IsoFormer head forced to SM75 attention. The rest of the stack ran on native dispatch. Physical T4 and trained R25 results are pending. [Device receipt](../../data/tmp/iso_kaggle_20261125/h1-serving-peak-without-probes/comparison.json)

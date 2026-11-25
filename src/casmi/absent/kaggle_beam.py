@@ -18,6 +18,7 @@ import polars as pl
 from casmi import receipt
 from casmi.absent.evolve import Parent, prepare_parents
 from casmi.absent.live_beam import BeamPolicy, BeamRequest, nominate_batch
+from casmi.aligned.serve import top_formulas
 from casmi.analogs import _clean
 from casmi.chem import metric_keys
 from casmi.compile_cache import pool_size
@@ -31,6 +32,8 @@ ROW = {"qid": pl.Int64, "ik14": pl.String, "rank": pl.UInt32, "row": pl.Int64, "
        "smiles": pl.String, "formula": pl.String, "generated": pl.Boolean}
 WAVE = 16
 INPUT_FORMAT = "casmi.c3.kaggle-beam-input.v1"
+LIVE_FORMAT = "casmi.c3.served-only-shadow.v1"
+FOUNDER_COLUMNS = ("qid", "source", "rank", "mkey", "smiles")
 
 
 def route(scores: pl.DataFrame, slate: pl.DataFrame, bags: pl.DataFrame, budget_pct: int) -> pl.DataFrame:
@@ -61,16 +64,58 @@ def observations(store: SpectrumStore, scans: list[int]) -> list[tuple[str, np.n
             for i in scans[:9] if store.adduct_id[i] >= 0 and np.isfinite(store.precursor_mz[i])]
 
 
+def served_founders(incumbent: pl.LazyFrame, qids: pl.LazyFrame, workers: int) -> pl.DataFrame:
+    """Take eight distinct eligible DB keys in the full incumbent rank order."""
+    eligible = (incumbent.filter(pl.col("db_eligible").fill_null(False) & pl.col("score").is_finite()
+                                 & (pl.col("smiles").str.len_bytes() > 0))
+                .cast({"qid": pl.Int64}).join(qids, on="qid", how="semi"))
+    columns = [*KEYS, "score", "smiles"]
+    signed_keys = "mkey" in eligible.collect_schema()
+    rows = (eligible.select(*columns, *(["mkey"] if signed_keys else []))
+            .sort("qid", "score", "ik14", descending=[False, True, False]).collect())
+    valid = pl.col("mkey").str.contains(r"^[A-Z]{14}$")
+    cap = LANE_LIMITS["db_w1_historical"]
+    if not signed_keys:
+        def keyed(frame: pl.DataFrame) -> pl.DataFrame:
+            return frame.with_columns(mkey=pl.Series(metric_keys(frame["smiles"], workers), dtype=pl.Binary).cast(pl.String))
+
+        # Resolve the common prefix first. Only bags with fewer than eight valid keys need any tail keys.
+        position = pl.col("ik14").cum_count().over("qid")
+        ordered = rows.with_columns(position=position)
+        head = keyed(ordered.filter(pl.col("position") <= 2 * cap))
+        needs_tail = head.group_by("qid").agg(pl.col("mkey").filter(valid).n_unique()).filter(pl.col("mkey") < cap)
+        tail = ordered.filter(pl.col("position") > 2 * cap).join(needs_tail.select("qid"), on="qid", how="semi")
+        rows = pl.concat([head, keyed(tail)]).sort("qid", "position") if tail.height else head
+    return (rows.filter(valid)
+            .unique(["qid", "mkey"], keep="first", maintain_order=True)
+            .group_by("qid", maintain_order=True).head(cap)
+            .with_columns(source=pl.lit("db_w1_historical"),
+                          rank=pl.col("mkey").cum_count().over("qid").cast(pl.Int64))
+            .select(*FOUNDER_COLUMNS))
+
+
 def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, bags: pl.DataFrame,
-           founders: pl.LazyFrame, store: SpectrumStore, *, budget_pct: int, workers: int
+           founders: pl.LazyFrame, store: SpectrumStore, *, budget_pct: int, workers: int,
+           incumbent: pl.LazyFrame | None = None, served_only: bool = False,
            ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Return the gated requests and only the changed mixed bags. Founders are already copy-screened."""
+    if served_only and incumbent is None:
+        raise ValueError("served-only founders require the full permitted incumbent ranking")
     gate = route(scores, slate, bags, budget_pct)
-    metadata = gate.join(bags.select("qid", "formula", "spectra"), on="qid", validate="1:1", maintain_order="left")
-    if gate.is_empty():
+    if incumbent is None:
+        acquisitions = bags.select("qid", "formula", "spectra")
+    else:
+        # Rank the full pre-IsoFormer pool, including drawings outside the nominated slate.
+        pool = (incumbent.select(*KEYS, "score", "formula").cast({"qid": gate.schema["qid"]})
+                .join(gate.select("qid").lazy(), on="qid", how="semi").collect())
+        acquisitions = bags.select("qid", "spectra").join(top_formulas(pool), on="qid", how="left", validate="1:1")
+    metadata = gate.join(acquisitions.select("qid", "formula", "spectra"),
+                         on="qid", validate="1:1", maintain_order="left")
+    ready = metadata.filter(pl.col("formula").str.len_bytes() > 0)
+    if ready.is_empty():
         return metadata, pl.DataFrame(schema=ROW)
     workers = pool_size(workers)
-    qids = gate.select(pl.col("qid").cast(pl.Int64)).lazy()
+    qids = ready.select(pl.col("qid").cast(pl.Int64)).lazy()
     shortlist = (slate.lazy().select(*KEYS, "nomination_rank").cast({"qid": pl.Int64})
                  .join(qids, on="qid", how="semi")
                  .join(candidates.select(*KEYS, "row", "formula", "smiles").cast({"qid": pl.Int64}),
@@ -92,8 +137,12 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
             or shortlist.select("qid", "key").is_duplicated().any()):
         raise ValueError("the incumbent nominee rows must resolve to distinct exact keys")
 
-    founders = (founders.select("qid", "source", "rank", "mkey", "smiles").cast({"qid": pl.Int64})
+    founders = (founders.select(*FOUNDER_COLUMNS).cast({"qid": pl.Int64, "rank": pl.Int64})
                 .join(qids, on="qid", how="semi").collect())
+    if served_only:
+        if not (founders["source"] == "spectral").fill_null(False).all():
+            raise ValueError("served-only founders accept only guarded spectral rows alongside the live DB lane")
+        founders = pl.concat([served_founders(incumbent, qids, workers), founders])
     if (founders.select("qid", "source", "rank").is_duplicated().any()
             or not founders.select((pl.col("rank").is_between(1, pl.col("source").replace_strict(
                 LANE_LIMITS, default=0, return_dtype=pl.Int64))
@@ -109,9 +158,9 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
     }
     incumbents = shortlist.partition_by("qid", as_dict=True)
     requests = [
-        BeamRequest(prob, formula or "", observations(store, scans), by_query.get(qid, ()),
+        BeamRequest(prob, formula, observations(store, scans), by_query.get(qid, ()),
                     incumbents[(qid,)]["key"].to_list())
-        for qid, prob, formula, scans in metadata.select("qid", "p_absent", "formula", "spectra").iter_rows()
+        for qid, prob, formula, scans in ready.select("qid", "p_absent", "formula", "spectra").iter_rows()
     ]
     waves = batched(requests, WAVE)
     read = partial(nominate_batch, policy=POLICY)
@@ -122,7 +171,7 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
             results = [bag for wave in pool.map(read, waves) for bag in wave]
 
     mixed = []
-    for qid, request, result in zip(metadata["qid"], requests, results, strict=True):
+    for qid, request, result in zip(ready["qid"], requests, results, strict=True):
         if not result.nominees:
             continue
         incumbent = incumbents[(qid,)].select(*ROW)
@@ -155,10 +204,86 @@ def input_binding(sources: dict[str, Path], spectra: Path) -> dict:
             "spectra": _store_stamp(spectra)}
 
 
+def counted_generation(pack: Path) -> dict:
+    from casmi.omni.startup import file_identity
+
+    return {name: file_identity(pack / name) for name in ("table.parquet", "queries.parquet", "row_refs.npy", "build.json")}
+
+
+def publish_live_inputs(out: Path, pack: Path, proposals: pl.DataFrame, scores: Path, slate: Path,
+                        incumbent: Path, queries: Path, spectra: Path, reference_root: Path, hybrid_manifest: Path,
+                        library: dict, generation: dict) -> str:
+    """Export the scored slate and guarded donors before their temporary pack closes."""
+    metadata = library["library_sidecar"] / "manifest.json"
+    raw = metadata.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != library["library_sha"]:
+        raise ValueError("beam donors do not bind the scored library manifest")
+    binding = json.loads(raw)["inputs"]
+    if binding["nomination"] != receipt.file_digest(slate):
+        raise ValueError("beam slate differs from the scored library nomination")
+    reference_store = reference_root / "spectra_store"
+    hybrid = json.loads(hybrid_manifest.read_text())
+    if (binding["retrieval"]["hybrid_manifest"] != receipt.file_digest(hybrid_manifest)
+            or hybrid["queries"] != receipt.file_digest(queries)
+            or hybrid["query"] != _store_stamp(spectra) or hybrid["reference"] != _store_stamp(reference_store)):
+        raise ValueError("beam founders or acquisitions differ from the guarded hybrid search")
+    tables = {}
+    for name in ("bags.parquet", "donors.parquet", "reference_structures.parquet"):
+        path = library["library_inputs"] / name
+        if binding[name] != receipt.file_digest(path):
+            raise ValueError(f"beam reference does not bind {name}")
+        tables[name] = pl.read_parquet(path)
+    donors = tables["donors.parquet"].filter(pl.col("rank") < LANE_LIMITS["spectral"]).rename({"bag_id": "qid"})
+    owners = (pl.scan_parquet(reference_store / "meta.parquet", row_index_name="lib_row")
+              .select(pl.col("lib_row", "mol_id").cast(pl.Int64))
+              .filter(pl.col("lib_row").is_in(donors["lib_row"].cast(pl.Int64).implode())).collect())
+    refs = tables["reference_structures.parquet"].select(pl.col("mol_id").cast(pl.Int64),
+                                                         "formula", "smiles", key="metric_key")
+    founders = (donors.cast({"lib_row": pl.Int64}).join(owners, on="lib_row", how="left", validate="m:1")
+                .join(refs, on=["mol_id", "key", "formula"], how="left", validate="m:1")
+                .select(pl.col("qid").cast(pl.Int64), source=pl.lit("spectral"),
+                        rank=pl.col("rank").cast(pl.Int64) + 1, mkey="key", smiles="smiles"))
+    if founders["smiles"].null_count():
+        raise ValueError("beam donor drawing does not match its physical reference owner")
+
+    keys = pl.read_parquet(slate, columns=list(KEYS))
+    rows = pl.read_parquet(pack / "table.parquet", columns=[*KEYS, "row", "formula", "ok"])
+    candidates = (keys.cast(rows.select(KEYS).schema).join(rows, on=KEYS, how="left", validate="1:1")
+                  .join(proposals.select(*KEYS, "smiles").cast(rows.select(KEYS).schema), on=KEYS, how="left",
+                        validate="1:1", maintain_order="left"))
+    if not candidates["ok"].fill_null(False).all() or candidates["smiles"].null_count():
+        raise ValueError("beam candidates differ from the scoring geometry")
+    queries = pl.read_parquet(queries, columns=["qid"])
+    counted = pl.read_parquet(pack / "queries.parquet", columns=["qid", "spectra"])
+    bags = queries.join(counted.cast(queries.schema), on="qid", how="left", validate="1:1")
+    scored = bags.join(keys.select("qid").cast(queries.schema).unique(), on="qid", how="semi")
+    signed = tables["bags.parquet"].rename({"bag_id": "qid"}).select("qid", "spectra").cast(bags.schema).sort("qid")
+    if not scored.with_columns(pl.col("spectra").list.sort()).sort("qid").equals(signed):
+        raise ValueError("beam acquisitions differ from the scored library bags")
+    files = {"scores": scores, "slate": slate, "incumbent": incumbent}
+    with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as scratch:
+        staged = Path(scratch) / "export"
+        staged.mkdir()
+        for name, frame in (("bags", bags), ("candidates", candidates.drop("ok")), ("founders", founders)):
+            files[name] = staged / f"{name}.parquet"
+            frame.write_parquet(files[name])
+        write_to = staged / "input.json"
+        sealed = input_binding(files, spectra)
+        if (sealed["spectra"] != hybrid["query"] or _store_stamp(reference_store) != hybrid["reference"]
+                or counted_generation(pack) != generation):
+            raise ValueError("physical inputs changed during beam export")
+        receipt.write(write_to, sealed)
+        sha = receipt.file_digest(write_to)["sha256"]
+        staged.rename(out)
+    return sha
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ("scores", "slate", "candidates", "bags", "founders", "spectra", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
+    ap.add_argument("--incumbent", type=Path, help="Full pre-IsoFormer ranking used to choose the beam formula")
+    ap.add_argument("--served-only", action="store_true", help="Derive K8 DB founders from the incumbent; founders supplies K4 spectral")
     ap.add_argument("--input-manifest", type=Path, required=True)
     ap.add_argument("--input-sha256", required=True, help="Trusted digest of the pre-injection input manifest")
     ap.add_argument("--budget-pct", type=int, default=5)
@@ -167,6 +292,8 @@ def main() -> None:
     if a.out.exists():
         raise FileExistsError(a.out)
     sources = {name: getattr(a, name) for name in ("scores", "slate", "candidates", "bags", "founders")}
+    if a.incumbent is not None:
+        sources["incumbent"] = a.incumbent
     manifest = a.input_manifest.read_bytes()
     digest = {"bytes": len(manifest), "sha256": hashlib.sha256(manifest).hexdigest()}
     actual = input_binding(sources, a.spectra)
@@ -176,12 +303,14 @@ def main() -> None:
         pl.read_parquet(a.scores, columns=[*KEYS, "p_absent"]),
         pl.read_parquet(a.slate, columns=[*KEYS, "nomination_rank"]),
         pl.scan_parquet(a.candidates),
-        pl.read_parquet(a.bags, columns=["qid", "formula", "spectra"]),
+        pl.read_parquet(a.bags, columns=["qid", "spectra"] if a.incumbent is not None else ["qid", "formula", "spectra"]),
         pl.scan_parquet(a.founders), SpectrumStore(a.spectra), budget_pct=a.budget_pct, workers=a.workers,
+        incumbent=pl.scan_parquet(a.incumbent) if a.incumbent is not None else None, served_only=a.served_only,
     )
     if _store_stamp(a.spectra) != actual["spectra"]:
         raise ValueError("the physical spectrum store changed during nomination")
-    binding = receipt.receipt({}, {"format": "casmi.c3.kaggle-shadow.v1", "budget_pct": a.budget_pct, "wave": WAVE})
+    binding = receipt.receipt({}, {"format": "casmi.c3.kaggle-shadow.v1", "budget_pct": a.budget_pct, "wave": WAVE,
+                                   "served_only": a.served_only})
     binding["inputs"]["manifest"] = digest
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=a.out.parent, prefix=f".{a.out.name}-") as scratch:
@@ -189,6 +318,7 @@ def main() -> None:
         staged.mkdir()
         gate.write_parquet(staged / "gate.parquet")
         mixed.write_parquet(staged / "mixed.parquet")
+        (staged / "input.json").write_bytes(manifest)
         binding["outputs"] = {name: receipt.file_digest(staged / name) for name in ("gate.parquet", "mixed.parquet")}
         receipt.write(staged / "beam.json", binding)
         staged.rename(a.out)

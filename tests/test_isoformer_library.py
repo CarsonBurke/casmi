@@ -380,3 +380,98 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
         donor_model(evidence, peak_valid, cand_valid, ctx_mask, w_peak),
         atol=1e-6, rtol=1e-6,
     )
+
+
+def test_flash_analog_keeps_legacy_parameters_and_zero_initial_scores():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    d = h.shape[-1]
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(123)
+        old = LibraryDonorReadout(d, d_lib=8, n_heads=2, dropout=0.0)
+        next_random = torch.rand(4)
+        torch.manual_seed(123)
+        new = LibraryDonorReadout(d, d_lib=8, n_heads=2, dropout=0.0, flash_analog=True)
+        assert torch.equal(torch.rand(4), next_random)
+    contrast = new.state_dict()
+    assert set(contrast) - set(old.state_dict()) == {"analog_flash_proj.weight"}
+    assert all(torch.equal(value, contrast[name]) for name, value in old.state_dict().items())
+
+    old = _trained_donor_readout(d=d).eval()
+    missing, unexpected = new.load_state_dict(old.state_dict(), strict=False)
+    assert missing == ["analog_flash_proj.weight"] and not unexpected
+    flash = torch.tensor([[0.4, 0.7], [0.5, 0.0]])
+    augmented = evidence._replace(flash_entropy=flash, same_metric_key=evidence.same_key)
+    ctx, w_peak = cand_valid, peak_valid.float()
+    expected = old(evidence, peak_valid, cand_valid, ctx, w_peak)
+    assert torch.equal(old(augmented, peak_valid, cand_valid, ctx, w_peak), expected)
+    assert torch.equal(new(augmented, peak_valid, cand_valid, ctx, w_peak), expected)
+
+    for invalid in (
+        evidence, augmented._replace(same_metric_key=None), augmented._replace(flash_entropy=flash[:, :1]),
+        augmented._replace(same_metric_key=evidence.same_key.float()),
+    ):
+        with pytest.raises(ValueError, match="flash_entropy.*same_metric_key"):
+            new(invalid, peak_valid, cand_valid, ctx, w_peak)
+
+
+@pytest.mark.parametrize("width", [2, 25])
+def test_flash_analog_features_exclude_literal_self_without_changing_exact_branch(width):
+    h, legacy, peak_valid, cand_valid = _fixture()
+    b, k, _, d = h.shape
+    r_peak = legacy.peak.shape[2]
+    tail = width - r_peak
+    donor = torch.nn.functional.pad(legacy.donor, (0, 0, 0, tail))
+    pair = torch.nn.functional.pad(legacy.pair, (0, 0, 0, tail))
+    same_key = torch.nn.functional.pad(legacy.same_key, (0, tail))
+    donor_valid = torch.zeros((b, width), dtype=torch.bool)
+    donor_valid[:, :r_peak] = True
+    flash = torch.zeros((b, width))
+    flash[:, :2] = torch.tensor([0.6, 0.3])
+    if tail:
+        donor_valid[:, -1] = True
+        donor[:, -1, :2] = torch.tensor([0.5, 0.7])
+        flash[:, -1] = 0.9
+        pair[:, :, -1, 0] = 0.9
+    own = same_key.clone()
+    own[:, 1, -1] = True
+    evidence = legacy._replace(
+        donor=donor, pair=pair, same_key=same_key, donor_valid=donor_valid,
+        flash_entropy=flash, same_metric_key=own,
+    )
+    model = LibraryDonorReadout(d, d_lib=8, n_heads=2, dropout=0.0, flash_analog=True).eval()
+    model.load_state_dict(_trained_donor_readout(d=d).state_dict(), strict=False)
+    with torch.no_grad():
+        model.analog_flash_proj.weight.fill_(0.15)
+    captured = []
+    handle = model.analog_flash_proj.register_forward_pre_hook(lambda _, args: captured.append(args[0].detach()))
+    w_peak = peak_valid.float()
+    expected = model(evidence, peak_valid, cand_valid, cand_valid, w_peak)
+    handle.remove()
+    features, = captured
+    admitted = donor_valid[0] & ~own[0, 1]
+    admissible_flash = flash[0, admitted]
+    tan = pair[0, 1, admitted, 0]
+    weights = admissible_flash.pow(4)
+    ref_features = torch.stack((
+        admissible_flash, torch.ones_like(tan), tan * admissible_flash, tan * weights,
+        ((tan * weights).sum() / weights.sum()).expand_as(tan),
+    ), dim=-1)
+    torch.testing.assert_close(features[0, 1, admitted], ref_features)
+    assert not features[0, 1, ~admitted].count_nonzero()
+
+    poisoned = pair.clone()
+    poisoned[:, 1, -1] = torch.nan
+    assert torch.equal(model(evidence._replace(pair=poisoned), peak_valid, cand_valid, cand_valid, w_peak), expected)
+    absent = model(evidence._replace(flash_entropy=torch.zeros_like(flash)), peak_valid, cand_valid, cand_valid, w_peak)
+    assert (expected[:, 1] - absent[:, 1]).abs().max() > 1e-5
+    expected.sum().backward()
+    assert model.analog_flash_proj.weight.grad.count_nonzero()
+
+    # The unsupported literal own donor never enters exact readout. The authorized donor keeps its old read.
+    with torch.no_grad():
+        model.analog_out.weight.zero_()
+    exact = model(evidence, peak_valid, cand_valid, cand_valid, w_peak)
+    assert exact[:, 0].count_nonzero()
+    assert not exact[:, 1].count_nonzero()
+    changed = evidence._replace(flash_entropy=torch.zeros_like(flash), same_metric_key=~own)
+    assert torch.equal(model(changed, peak_valid, cand_valid, cand_valid, w_peak), exact)

@@ -184,7 +184,7 @@ def test_live_entropy_search_preserves_the_incumbents_per_scan_cut_at_ties(tree)
 @pytest.mark.slow(reason="runs frozen Stage 2 and the optional scorer in separate processes")
 @pytest.mark.parametrize("mode", [
     "shadow", "shadow-bad-roster", "rerank", "live-rerank", "wide-live-rerank",
-    "bad-roster", "ambiguous", "tie", "foreign-draw",
+    "bad-roster", "ambiguous", "tie", "foreign-draw", "beam-live-shadow", "beam-fail-live-shadow",
 ])
 def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree, mode):
     release = tree / "data/models/omni"
@@ -194,17 +194,18 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
     source = release / metadata["src"] / "casmi/isoformer/kaggle_serve.py"
     source.parent.mkdir(exist_ok=True)
     source.write_text(textwrap.dedent("""
-        import argparse, os
+        import argparse, json, os
         from pathlib import Path
 
         import polars as pl
 
         p = argparse.ArgumentParser()
         for name in ('release', 'pack', 'proposals', 'output', 'workers', 'query-store', 'counted-query-store',
-                     'reference-root', 'hybrid-hits', 'hybrid-queries', 'hybrid-manifest'):
+                     'reference-root', 'hybrid-hits', 'hybrid-queries', 'hybrid-manifest',
+                     'beam-incumbent', 'beam-inputs'):
             p.add_argument('--' + name)
         a = p.parse_args()
-        if os.environ['TEST_MODE'].endswith('live-rerank'):
+        if os.environ['TEST_MODE'].endswith(('live-rerank', 'live-shadow')):
             assert Path(a.query_store) == Path(a.counted_query_store) == Path('store')
             assert Path(a.reference_root).name == 'corpus'
             wanted = 'iso-analogs.parquet' if os.environ['TEST_MODE'] == 'wide-live-rerank' else 'analogs.parquet'
@@ -226,11 +227,34 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
         if os.environ['TEST_MODE'].endswith('bad-roster'):
             scores = scores.reverse()
         scores.write_parquet(out)
+        if a.beam_inputs is not None:
+            ranking = pl.read_parquet(a.beam_incumbent)
+            expected = json.loads(Path('iso-baseline/beam-rank.json').read_text())
+            assert ranking['ik14'].to_list() == ['A', 'BB', 'CCC'] and ranking['score'].to_list() == expected
+            assert ranking['db_eligible'].to_list() == [False, True, True]
+            target = Path(a.beam_inputs)
+            target.mkdir()
+            (target / 'input.json').write_text('{}')
     """))
-    metadata["isoformer"] = {"mode": "shadow" if mode.startswith("shadow") else "rerank",
-                            "requires_library": mode.endswith("live-rerank")}
+    beam = source.parents[1] / "absent/kaggle_beam.py"
+    if mode.startswith("beam-"):
+        beam.parent.mkdir(exist_ok=True)
+        beam.write_text(textwrap.dedent("""
+            import os, sys
+            from pathlib import Path
+
+            assert os.environ['CUDA_VISIBLE_DEVICES'] == '' and '--served-only' in sys.argv
+            assert Path(sys.argv[sys.argv.index('--scores') + 1]).is_file()
+            if os.environ['TEST_MODE'].startswith('beam-fail'):
+                raise ValueError('simulated beam failure')
+            Path(sys.argv[sys.argv.index('--out') + 1]).mkdir()
+        """))
+    metadata["isoformer"] = {"mode": "shadow" if mode.startswith(("shadow", "beam-")) else "rerank",
+                            "requires_library": mode.endswith(("live-rerank", "live-shadow"))}
     if mode == "wide-live-rerank":
         metadata["isoformer"]["live_donor_width"] = 25
+    if mode.startswith("beam-"):
+        metadata["isoformer"]["beam_shadow"] = "casmi.c3.served-only-shadow.v1"
     header.write_text(json.dumps(metadata))
     program = f"""
         import os
@@ -244,7 +268,8 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
 
         os.environ['TEST_MODE'] = {mode!r}
         pool = pl.DataFrame({{'qid': [0, 0, 0], 'ik14': ['A', 'BB', 'CCC'], 'smiles': ['C', 'CC', 'CCC'],
-                             'formula': ['CH4', 'C2H6', 'C3H8'], 'score': [3., 2., 1.]}})
+                             'formula': ['CH4', 'C2H6', 'C3H8'], 'score': [3., 2., 1.], 'in_pubchem': [False, True, False],
+                             'in_lotus': [False, False, True], 'in_coconut': [None, False, False]}})
         queries = pl.DataFrame({{'qid': [0], 'spectra': [[0]]}})
         score.forward_scores = lambda _, table, *a, **k: table.select('qid', 'ik14').with_columns(fwd_ll=pl.lit(0.))
         submit.visible_gpus = lambda: ['0']
@@ -262,25 +287,31 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
             baseline = submit.rerank(*arguments, Path('iso-baseline'), omni=release)['score'].to_list()
         finally:
             header.write_text(staged)
+        (Path('iso-baseline') / 'beam-rank.json').write_text(json.dumps(baseline))
         stale = Path('iso-test/iso-counted')
         stale.mkdir(parents=True)
         (stale / 'table.parquet').write_text('left by an interrupted attempt')
+        previous = set(Path('iso-test').glob('iso-beam-shadow-*'))
         result = submit.rerank(*arguments, Path('iso-test'), omni=Path('data/models/omni'))['score'].to_list()
         assert Path('iso-test/iso-scores.parquet').is_file()
         assert not Path('iso-test/iso-counted').exists()
         if {mode!r} == 'ambiguous':
             assert result[2] == baseline[0] and result[0] == baseline[2] and result[1] < result[0]
         else:
-            assert result == (baseline[::-1] if {mode!r} in ('rerank', 'live-rerank', 'wide-live-rerank') else baseline)
+            assert result == (baseline[::-1] if {mode!r}.endswith('rerank') else baseline)
+        created = set(Path('iso-test').glob('iso-beam-shadow-*')) - previous
+        assert len(created) == int({mode!r} == 'beam-live-shadow')
     """
     try:
         done = run(tree, program)
     finally:
         header.write_text(original)
         source.unlink()
+        beam.unlink(missing_ok=True)
     assert done.returncode == 0, done.stderr
     assert ("FALLBACK: isoformer" in done.stdout) == (mode in {"bad-roster", "foreign-draw"})
     assert ("IsoFormer shadow failed" in done.stdout) == (mode == "shadow-bad-roster")
+    assert ("C3 beam shadow failed" in done.stdout) == (mode == "beam-fail-live-shadow")
 
 
 def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):

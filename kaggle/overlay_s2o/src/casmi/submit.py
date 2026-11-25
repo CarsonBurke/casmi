@@ -57,6 +57,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -94,6 +95,7 @@ FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
 INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
 OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
 ISOFORMER_MODE = "CASMI_ISOFORMER_MODE"  # shadow writes the replay; rerank also applies the replay's order
+C3_BEAM_SHADOW = "casmi.c3.served-only-shadow.v1"
 # The run's ledger, a JSON-lines file the kernel names (unset: none kept). Each line is an event:
 # - `reached`: a ranking level whose submission this process wrote (`interim`);
 # - `fell_back`: a stage that raised, replaced by the level before it (`fell_back`).
@@ -719,7 +721,16 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     score = above_shortlist(pool["score"].to_numpy(), short, stage2)
     if counted is not None:
         try:
-            iso = isoformer_scores(iso_release, sub, counted, workers, work, qstore=qstore)
+            beam_incumbent = None
+            if iso_mode == "shadow" and iso_binding.get("beam_shadow") == C3_BEAM_SHADOW:
+                try:
+                    beam_incumbent = pool.select(*KEYS, "smiles", "formula", pl.Series("score", score),
+                                                 db_eligible=pl.any_horizontal(
+                                                     pl.col("in_pubchem", "in_coconut", "in_lotus").fill_null(False)))
+                except pl.exceptions.PolarsError as error:
+                    note("shadow_failed", "isoformer_beam", error=str(error)[:2000])
+            iso = isoformer_scores(iso_release, sub, counted, workers, work, qstore=qstore,
+                                   beam_incumbent=beam_incumbent)
             if iso_mode == "rerank":
                 score[short] = isoformer_order(sub, score[short], iso)
         except Exception as error:
@@ -833,7 +844,7 @@ def omni_command(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qsto
 
 
 def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: int, work: Path, *,
-                     qstore: SpectrumStore | None = None) -> pl.DataFrame:
+                     qstore: SpectrumStore | None = None, beam_incumbent: pl.DataFrame | None = None) -> pl.DataFrame:
     import torch
 
     cols = ("qid", "ik14", "smiles", "omni_total", "joint_mean", "anb_wmean", "lib_sim_max", "fwd_ll")
@@ -852,14 +863,46 @@ def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: i
         library_args = ["--query-store", qstore.path, "--counted-query-store", query_path,
                         "--reference-root", ROOT / "data/corpus", "--hybrid-hits", work / hits,
                         "--hybrid-queries", work / "analog-queries.parquet", "--hybrid-manifest", work / "analog-input.json"]
-    subprocess.run([sys.executable, "-m", "casmi.isoformer.kaggle_serve", "--release", release, "--pack", counted,
-                    "--proposals", proposals, "--output", out, "--workers", str(min(2, workers)), *library_args],
-                   check=True, cwd=ROOT, timeout=900, env={**os.environ, "PYTHONPATH": str(ROOT / "src-omni")})
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src-omni")}
+    with contextlib.ExitStack() as scratch:
+        beam_args = []
+        if beam_incumbent is not None:
+            try:
+                directory = Path(scratch.enter_context(tempfile.TemporaryDirectory(dir=work, prefix="c3-shadow-")))
+                incumbent, export = directory / "incumbent.parquet", directory / "inputs"
+                beam_incumbent.write_parquet(incumbent)
+                beam_args = ["--beam-incumbent", incumbent, "--beam-inputs", export]
+            except (OSError, pl.exceptions.PolarsError) as error:
+                note("shadow_failed", "isoformer_beam", error=str(error)[:2000])
+        subprocess.run([sys.executable, "-m", "casmi.isoformer.kaggle_serve", "--release", release, "--pack", counted,
+                        "--proposals", proposals, "--output", out, "--workers", str(min(2, workers)),
+                        *library_args, *beam_args], check=True, cwd=ROOT, timeout=900, env=env)
+        if beam_args:
+            isoformer_beam_shadow(export, incumbent, out, work, qstore, workers, env)
     scores = pl.read_parquet(out, columns=[*KEYS, "score"])
     expected = pl.read_parquet(out.with_name("iso-slate.parquet"), columns=[*KEYS, "draws"])
     if not scores.select(KEYS).equals(expected.select(KEYS).cast(scores.select(KEYS).schema)):
         raise ValueError("IsoFormer scores do not cover the exact nominated roster in order")
     return scores.with_columns(expected["draws"])
+
+
+def isoformer_beam_shadow(export: Path, incumbent: Path, scores: Path, work: Path, qstore: SpectrumStore,
+                          workers: int, env: dict) -> None:
+    try:
+        manifest = export / "input.json"
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        output = work / f"iso-beam-shadow-{export.parent.name.removeprefix('c3-shadow-')}"
+        subprocess.run([sys.executable, "-m", "casmi.absent.kaggle_beam", "--served-only",
+                        "--scores", scores, "--slate", scores.with_name("iso-slate.parquet"),
+                        "--candidates", export / "candidates.parquet", "--bags", export / "bags.parquet",
+                        "--founders", export / "founders.parquet", "--incumbent", incumbent,
+                        "--spectra", qstore.path, "--input-manifest", manifest, "--input-sha256", digest,
+                        "--out", output, "--workers", str(min(2, workers))],
+                       check=True, cwd=ROOT, timeout=150, env={**env, "CUDA_VISIBLE_DEVICES": ""})
+        note("shadow_complete", "isoformer_beam", input_sha256=digest, output=str(output))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"C3 beam shadow failed ({error!r})", flush=True)
+        note("shadow_failed", "isoformer_beam", error=str(error)[:2000])
 
 
 def isoformer_failure(mode: str | None, error: Exception) -> None:

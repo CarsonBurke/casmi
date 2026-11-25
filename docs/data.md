@@ -1688,6 +1688,34 @@ zero issued-lane copy witnesses and zero held donor conflicts
 under the combined copy closure.
 [Production pack record](experiments/2026-11-25_iso-rag_wide-donor-materialize.md)
 
+`data/tmp/iso_rag_20261125/v4-preflight/` contains the
+R4/R25 strict-fit views and held R25 mask bound to the
+Omni V4 copy embargo. The 2.1 GiB logical array directory
+shares extents with the original signed packs. It certifies
+six excluded fit bags, two held ledger slots sharing one
+vetoed donor, native fit and validation geometry, all
+existing eval lanes and a separate S2 counted-pair census.
+Build with `scripts.iso_rag.v4_preflight`. The W1 comparison
+uses the same 2,736-query quarantine as the wide packs.
+
+`data/tmp/iso_rag_20261125/donor-signal-audit/` (104 KiB) holds
+the same-slot Flash⁴ and ModCos⁴ donor weighting audit and
+per-bag RR@25 results for W1, H1 and np500. Reproduce it
+with `scripts.iso_rag.donor_signal_audit`.
+[V4 and donor audit record](experiments/2026-11-25_iso-rag_v4-preflight-donor-completeness.md)
+
+`data/tmp/iso_rag_20261125/v4-flash-sidecars/` contains 24
+signed v3 fit/eval packs with a raw Flash-Entropy scalar and
+a literal candidate/donor metric-key mask for 12 paired
+R4/R25 views. Its 3.3 GiB logical size shares extents
+with the original alignment and pair arrays. Build with
+`scripts.iso_rag.flash_sidecars` and read with
+`--library-flash-analog`. The fit views bind the same
+six exclusions as `v4-preflight/`. The W1 source receipt
+records which aligned Flash scores are available at the
+selected physical rows.
+[Flash readout record](experiments/2026-11-25_iso-rag_v4-flash-analog-readout.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
@@ -3190,3 +3218,32 @@ existing score and structure archives without duplicating candidate tensors.
 reference. `scripts/editsearch/c3_w1_live_profile.py --served-only` and
 `scripts/editsearch/c3_w1_served_read.py` build the results.
 [Served founder experiment](experiments/2026-11-25_c3-iterate_w1-served-founders.md)
+
+`data/tmp/iso_kaggle_20261125/served-only-beam-rendezvous/cached/` (3.3 MiB)
+holds the archived-runtime replay of the same 137 W1 requests. `incumbent.parquet`
+projects the signed issued ranking to the gate and `spectral.parquet` points to
+the guarded treatment. `shadow/` contains the retained input manifest and 17,024
+mixed slot rows. The experiment's `replay.py` extracts the source and runs
+`casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
+shadow uses the same reader with the live incumbent and signed first-four donors.
+[Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
+
+`data/tmp/foundations_20261125/msg-structure-audit/` (80 KiB) contains 431
+blind z_np mass-window structure nominees, the late exact support join and
+3,454 per-query MSG release and train-fold exposure flags across W1,
+NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
+metadata-only MSG structure ledger and sealed production query masses.
+[Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
+
+`data/tmp/c3_macro_20261125/` holds the guarded macro study. `slates/` (436 KiB)
+seals 470 masked W1 and 738 clean-z query bags with served structural founders and
+a precursor-derived clean-z formula. `baseline/`, `terminal/`, `macro/`, and
+`exchange/` are independent exact drawing tapes, totalling about 1.8 MiB.
+`bank/` (1.3 MiB) seals 29,144 distinct typed rooted motifs harvested from the
+guarded measured-only fit. `read-*/` holds the late exact-support comparisons.
+`autopsy*/` contains retrospective certificate reports with no persisted held
+motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
+`c3_macro_benchmark.py`, `c3_macro_bank.py`, and `c3_macro_autopsy.py`.
+[Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
+[Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
+[Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)
