@@ -138,3 +138,36 @@ The earlier 24,787-cell native IsoFormer read used 65.4 lease-s, with 15 GiB pea
 This replay uses one unit and fixed 32-anchor contexts. The first shard's lease includes kinetic count
 shape fitting and compilation. Use measured peak and timing before widening any declaration. Every
 GPU attempt is capped below twenty minutes and submitted at priority 2.
+
+Read the exact two-parent mechanical opportunity at the unchanged seed cap. Intersect each measured
+truth's rooted cut signatures with fixed donor slices of complementary formulas, enforce distinct
+allowed parent keys, and rebuild only witness routes for exact metric-key confirmation. The
+truth decomposition is ephemeral. The result is a lower bound for the observed neutral Kekulé drawing
+and one bridge. Other tautomers, alternative Kekulé drawings and three-parent routes are outside this
+diagnostic. Predict more opportunities than the emitted round-one hits, especially for z_np, if the
+nomination gap persists. Forecast .035–.09 CPU-h (floor .025 for the frozen keyed bridge lookups)
+and 1.4 GiB peak anonymous (floor .55), four CPUs with 3 GiB reserved, zero GPU.
+
+### 2026-11-24 · Bridge witness diagnosis and fixed fallback
+
+Job 25186 used 54.7 CPU-s and 1.05 GiB peak anonymous. Under the exact observed-drawing two-parent
+bridge grammar, z_np has 13 confirmed witnesses, of which six are outside the direct slate. Crossover
+retains three of those six. The matched rows for z_other and np500 are 83/31/16 and 153/86/55
+(confirmed / outside direct / outside direct and nominated). Of the 46 earlier one-edit z_np witness
+queries, this single-bridge multi-parent grammar supports ten and the crossover slate retains two.
+The current donor pool supplies few new two-parent bridge answers to z_np. Search order loses part
+of that available support as well. This diagnostic does not count the three-parent grammar and does
+not upper-bound broader donor or tautomer support.
+[Bridge witness receipt](../../data/tmp/c3_evolve_20261124/witness_round1/audit.json).
+
+Independent verification caught four nonempty queries without query-specific base anchors. For any
+missing normalization head, use the fixed pool of baseline rows from that panel for its moments, with
+an uncentered unit-scale default if the whole panel lacks support. This keeps adding candidates from
+changing the fallback scale. The sole np500 query without anchor members uses the model's native
+self context. All score receipts bind the frozen anchor source, and the paired output explicitly
+compares with the direct guide and the previous beam.
+
+Job 25182 passed all 45 cases in the focused pre-fallback suite. CUDA visibility was disabled in the
+CPU fixture job, because the existing optimizer test's TorchDynamo setup queries the device RNG when
+it sees a GPU. No CUDA work was used in those tests. The later fallback and witness tests are checked
+separately.

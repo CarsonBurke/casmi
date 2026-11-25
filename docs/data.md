@@ -2692,3 +2692,8 @@ anchor IDs. `round1.parquet` holds 109,683 exact-formula offspring across the fi
 the distinct donor keys. `support_round1/` holds exact per-query reach and links the earlier C3
 witness files. `stage*/` contains temporary verifier preparations and new score tables. The driver
 is `scripts/editsearch/c3_evolve_benchmark.sh`. [Protocol](experiments/2026-11-24_c3-evolve_fragment-complement-selection.md)
+
+`witness_round1/` holds the 1,238-query same-drawing bridge proof and its evidence receipt. Its
+builder `scripts/editsearch/c3_evolve_witness.py` reads the fixed parent cache, intersects rooted
+complement signatures and verifies rebuilt metric keys. Truth fragments exist only inside the
+audit workers. The retained table contains query IDs, counts and witness donor keys.
