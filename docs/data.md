@@ -114,6 +114,11 @@ add 42.7 MB across their existing packs, with their geometry manifests under `ev
 new counts. `clean-startup/` (6.9 GiB) stores the one-cycle, 3,077-update native archive consumed by
 `scripts/omni_np/fresh.py`. The unchanged-stream continuation's two native EMA checkpoints plus their replay
 receipt live under `runs/omni/omni-np/v2-continuation/` (55 MiB). They inherit the V1 acquisition exposure.
+`runs/omni/omni-np/v2-clean/` (about 164 MiB) contains the three fixed fresh EMAs, durable live state and
+archive receipt. Its final native export is `ema_9627.pt` (26.9 MiB) and its external validation receipt is
+`data/tmp/omni_np_v2_20261124/clean-frozen-backbone.json`.
+The small JSON reports in the V2 root bind the fixed panel reads, both exact W1 nomination comparisons
+and the H1 native-channel and same-ion donor analysis from `scripts/omni_np/readout_transfer.py`.
 [Fresh fit](experiments/2026-11-24_omni-np_v2-clean-restart.md) ·
 [Continuation](experiments/2026-11-24_omni-np_v2-continuation.md)
 
