@@ -185,22 +185,33 @@ def test_compact_per_query_cache_preserves_draws_and_rebound_context(use_prior):
                    ctx_mem=cm, ctx_mask=cmk, use_prior=use_prior)
     dense = GuidedDecodeWorkspace(model, vocab, mc, mkc, mp, mkp, model.token_atoms, **options)
     compact = GuidedDecodeWorkspace(model, vocab, mc, mkc, mp, mkp, model.token_atoms, **options, compact_cross=True)
+    grouped = GuidedDecodeWorkspace(model, vocab, mc, mkc, mp, mkp, model.token_atoms,
+                                    **options, compact_cross=True, grouped_cross=True)
+    assert grouped.cond_cache.cross[0][0].shape[2] == 16
+    assert grouped.cond_cache.ctx[0][0].shape[2] == 16
     assert dense.cond_cache.cross[0][0].shape[0] == 8
     assert compact.cond_cache.cross[0][0].shape[0] == 2
     assert compact.cond_cache.ctx[0][0].shape[0] == 2
     with pytest.raises(ValueError, match="beam reordering"):
         compact.cond_cache.index_select(torch.arange(8))
-    for ws in (dense, compact):
+    for ws in (dense, compact, grouped):
         ws.rng.manual_seed(7)
 
     for bound in (None, memories(0)):
-        for ws in (dense, compact):
+        for ws in (dense, compact, grouped):
             if bound is not None:
                 ws.update_memory(*bound)
             ws.reset(heavy)
         for _ in range(8):
             dense._body()
             compact._body()
+            grouped._body()
+            torch.testing.assert_close(grouped.ids, dense.ids)
+            torch.testing.assert_close(grouped.score_cond, dense.score_cond, atol=1.e-5, rtol=1.e-5)
+            torch.testing.assert_close(grouped.score_prior, dense.score_prior, atol=1.e-5, rtol=1.e-5)
+            torch.testing.assert_close(grouped.done, dense.done)
+            assert not grouped.cond_cache.mask[:, 12:].any()
+            assert not grouped.cond_cache.ctx_mask[:, 10:].any()
             assert torch.equal(dense.ids, compact.ids)
             assert torch.equal(dense.score_cond.view(torch.int32), compact.score_cond.view(torch.int32))
             assert torch.equal(dense.score_prior.view(torch.int32), compact.score_prior.view(torch.int32))
