@@ -77,3 +77,10 @@ The five-file focused suite passed 37 tests (job 25271). It includes native back
 finite nonzero final graph, cleavage and emission gradients, exact checkpointed values and gradients,
 and trained-backbone loading under the frozen scoring API. The existing optimizer fixture was slightly
 over its 2 CPU-s and 300 MB advisory budgets. No CUDA was visible in the fixture lease.
+
+The producer sealed 2,313,136 physical counts at widest match width 16 using the registered cap 32.
+CPU job 25274 fitted 6,846 training microbatches and 404 development batches from those counts.
+The planner used 2.43 CPU-s and 0.97 GiB scope peak anonymous memory. Both arms load this same plan.
+The two GPU profiles share one source snapshot. Admit the frozen control at 13.5 GiB VRAM and
+5 GiB host, then the checkpointed treatment at 19.5 GiB VRAM and 6 GiB host after control success.
+Keep the first common optimizer order, no initial validation, and one issued-score list CE.

@@ -39,7 +39,10 @@ if [[ "$mode" == top-gnn ]]; then
 fi
 queue=()
 if [[ -n "${ISO_UNFREEZE_DEPENDENCY:-}" ]]; then
-    queue=(--after-terminal "$ISO_UNFREEZE_DEPENDENCY")
+    queue=(--after-success "$ISO_UNFREEZE_DEPENDENCY")
+fi
+if [[ -n "${ISO_UNFREEZE_SNAPSHOT:-}" ]]; then
+    queue+=(--snapshot "$ISO_UNFREEZE_SNAPSHOT")
 fi
 
 case "$stage" in
