@@ -307,3 +307,23 @@ SM overlapped another GPU job. Standalone steady utilization has no passing meas
 NP500 frozen right 25507, unfrozen right 25508, frozen wrong 25509 and unfrozen wrong
 25510 bind the same sealed rosters and score snapshot `df916690b448`. All four jobs
 use the registered one-unit capacity and priority 2.
+
+### 2026-11-25 · Held admission from the NP500 runtime
+
+Frozen right job 25507 scored all 43,359 drawings and completed in 109.0 lease-s
+with 120 CPU-s, 10.32 GiB peak device and 2.88 GiB peak anon. Its 1,107-batch
+native read took 102.0 s inclusive of setup. The first 200 batches reached the
+log at 35.6 s, and the remaining 907 used 66.4 s. Keep the NP500 device cap
+because the same cover geometry peaks at 2,621,440 edges. Read no MRR until
+the matched dependencies finish.
+
+Admit the independent H1, W1 and clean-z pairs using the existing sealed
+layouts and score snapshot. At the measured .073 s/batch post-startup average,
+H1's two physical parts each need roughly 88–94 s before heavier edge-work
+adjustment. Keep the 130–240 GPU-s envelope for H1. W1's four main parts have
+391–412 batches, and the two rest parts 1,031–1,079. Its input slabs peak at
+51.1 MB versus NP500's 15.8 MB, so allow a 5 GiB host cap there. Keep the earlier
+device budgets and attempt limits. Tighten H1 host memory to 4.5 GiB and
+clean-z to 4 GiB based on the NP500 anonymous peak and smaller input
+projection. These parts remain priority 2 with three CPU slots, and need
+no different score or context recipe.
