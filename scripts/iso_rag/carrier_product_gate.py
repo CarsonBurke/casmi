@@ -194,6 +194,30 @@ def paired_part(prepared: Path, part_name: str, scores: Path, gate_input: Path
     return rows, witnesses, score_files
 
 
+def matched_fit(arms: list[dict], prior: list[dict] | None = None) -> None:
+    common = []
+    for arm in arms:
+        fit = arm["common"]
+        if not fit["plan"].get("strict_inputs") or not fit["config"].get("strict_pack"):
+            raise ValueError("the matched gate requires the sealed Stage 3 fit path")
+        # Legacy fallback paths are resolved per snapshot and unused by the strict loader.
+        common.append(fit | {"config": {k: v for k, v in fit["config"].items() if k not in {"groups", "sel"}}})
+    control, carrier = arms
+    if (common[0] != common[1] or control["backbone"] != carrier["backbone"]
+            or any(arm["step"] != FIT_STEPS for arm in arms) or control["checkpoint"] == carrier["checkpoint"]
+            or (prior is not None and arms != prior)):
+        raise ValueError("A/B outputs come from different initializer, update counts or fit recipes")
+
+
+def bootstrap_queries(queries: pl.DataFrame) -> pl.DataFrame:
+    if queries.filter(pl.col("family").is_null() & pl.col("formula").is_null()).height:
+        raise ValueError("each held owner needs either a certified family or a formula for resampling")
+    # Exact formula conservatively groups the few owners without a certified family.
+    return queries.with_columns(family=pl.coalesce(
+        pl.lit("family:") + pl.col("family"), pl.lit("formula:") + pl.col("formula"),
+    ))
+
+
 def compare(data: Path, run: Path) -> dict:
     """Join both treatments before reading truth or choosing any evaluation cohorts."""
     gate_input = run / "gate-input.json"
@@ -219,15 +243,13 @@ def compare(data: Path, run: Path) -> dict:
         else:
             groups = {"all": pl.lit(True), "tan_ge_08": pl.col("nn_tanimoto") >= .8,
                       "heavy_ge_40": pl.col("heavy") >= 40}
+        queries = bootstrap_queries(queries)
         blocks = {}
         for part in config["parts"]:
             rows, seen, score_logs = paired_part(prepared, part, run / "scores" / name, gate_input)
             blocks[part] = rows
             sources.extend(score_logs)
-            if (seen[0]["common"] != seen[1]["common"] or seen[0]["backbone"] != seen[1]["backbone"]
-                    or any(arm["step"] != FIT_STEPS for arm in seen) or seen[0]["checkpoint"] == seen[1]["checkpoint"]
-                    or (fit is not None and seen != fit)):
-                raise ValueError("A/B outputs come from different initializer, update counts or fit recipes")
+            matched_fit(seen, fit)
             fit = seen
         sources.append(manifest)
         right_rows = pl.concat(list(blocks.values())) if name == "h1" else blocks["right"]

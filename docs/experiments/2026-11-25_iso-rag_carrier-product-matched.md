@@ -234,3 +234,99 @@ under the same CPU declaration and cost bounds.
 
 The compatibility suite 25713 passed 154 tests, with
 .74 GB anon and 2.45 GB inclusive.
+
+Fit 25667 completed all 3,424 updates and final inner
+validation at .36585 CE and .3246 residual CE. It used
+741 wall-s, 1,267 CPU-s, 4.3 GiB anon, 6.1 GiB inclusive,
+and 5.3 GiB device. Whole-lease GPU busy was .39 with
+.06 host memory stall and page reclaims near the declared
+6.4G cap. The steady device event fraction in the profile
+does not represent whole-lease hardware utilization.
+
+NP500 right treatment job 25682 completed all 43,359 rows
+using 125 wall-s, 2.9 GiB anon and 10.7 GiB device
+(+.4 GiB compared with right control). Correct the H1
+outstanding declarations using the existing signed
+`data/tmp/iso_unfreeze_20261124/held/h1-formula-sharded-layout.json`.
+At one unit the unread h1-00 maximum has .852M edges,
+.721M formula rows and 6.47M pairs versus h1-01
+1.57M, 1.44M and 9.49M across its buckets. The control
+already measured 7.7 GiB on h1-01. Predict <=7.8 GiB on
+h1-00 control and <=8.5 GiB on H1 treatment, and use
+9.75/10.75 GiB respective declarations. Keep the original
+score snapshot, 5m wall, 6G host and three CPUs unchanged.
+These replacements cancel queued attempts before any work.
+
+H1 replacements 25720, 25721 and 25722 use the tightened
+declared VRAM. H1-00 control 25720 scored all 38,492 draws
+at 5.3 GiB VRAM and 4.0 GiB inclusive host peak over 160 s.
+The treatment's NP500 memory increment was .4 GiB and the
+h1-00 edge geometry has no larger tensor than the NP500
+largest bucket. Expect at most 6.0 GiB VRAM and 4.2 GiB
+inclusive on the matching h1-00 treatment. Replace queued
+25722 at 7.5 GiB VRAM and 5.25G host, same source and scoring
+settings, three CPUs and 5m.
+
+H1-01 treatment 25721 scored all 38,108 drawings in 195 s
+with 2.9 GiB anon and 7.8 GiB device. H1-00 treatment 25724
+uses the measured tighter declaration. The unused larger
+H1 declarations were canceled before start. The queued
+NP500 perm jobs need a 19.5 GiB admission each, behind
+active Stage 3 and Omni V3 fits. Once both H1 arms are
+complete, emit the already registered right-acquisition
+paired metrics before perm admits. Use the same signed
+pairs, metric-key dedup, fixed strata, and family
+bootstrap. The final gate still requires both NP500
+perm arms and the fixed interaction. This partial
+aggregation needs one read of each final right table,
+estimated 4–14 CPU-s (3 CPU-s floor), .8 GiB anon,
+3G inclusive, two CPUs and 60 s wall.
+
+H1-00 treatment 25724 completed all 38,492 draws at
+5.1 GiB device and 4.1 GiB inclusive in 240 wall-s.
+Right-only CPU aggregation 25733 stopped at its fit
+receipt comparison before reading any rank metric. The
+two receipts differ only in `groups` and `sel`, unused
+legacy paths resolved inside the different snap roots.
+Check equality after removing just those fallback paths,
+only for the strict fit path. Keep full receipts stable
+within arms and match actual roster hashes, plan, optimizer
+configuration and step. Retry the same partial read at the
+same compute declaration.
+
+Retry 25734 passed the strict fit match and stopped before
+emitting metrics. The H1 roster has 33 missing family
+certificates across 31 formulas; NP500 has none. Retain all
+owners and bootstrap unresolved H1 by exact formula as a
+conservative fallback cluster, with a distinct namespace
+from certified families. This changes interval resampling
+and leaves point ranks fixed. Retry within the same
+registered CPU budget.
+
+### Matched right-acquisition read
+
+CPU 25735 completed the paired reads on all 154 H1 and
+500 NP500 owners. The exact-key truth reach was 145/154
+and 482/500. Each arm scored every physical drawing from
+the signed right acquisitions. Bootstraps resample certified
+families and use the registered exact-formula fallback for
+the 33 unresolved H1 families. The fallback does not change
+ranks or eligibility.
+
+| Right-acquisition cohort | Owners | Control | Product/carrier | Delta [paired 95% interval] |
+|---|---:|---:|---:|---:|
+| H1 all | 154 | .16273 | .16200 | −.00073 [−.01949, +.01676] |
+| H1 ≥550 Da | 49 | .07093 | .07789 | +.00695 [−.00435, +.01889] |
+| H1 ≥550 Da, minor modal adduct | 34 | .08601 | .09730 | +.01129 [+.00069, +.02580] |
+| H1 <550 Da, minor modal adduct | 41 | .11122 | .08691 | −.02431 [−.08024, +.01719] |
+| NP500 all | 500 | .59858 | .60161 | +.00303 [−.00941, +.01575] |
+| NP500 nearest Tanimoto ≥.8 | 96 | .43288 | .43836 | +.00548 [−.01731, +.02665] |
+| NP500 ≥40 heavy atoms | 162 | .61965 | .61177 | −.00788 [−.02599, +.00874] |
+
+The two all-owner deltas fall below the preregistered +.02
+promotion threshold. The diagnostic inner validation CE
+improved without a comparable transfer lift. The heavy/minor
+H1 increase is local to the native blend; the standalone
+residual falls .00561 [−.05534, +.02411] in the same slice.
+The NP500 wrong-spectrum control remains the registered
+acquisition-dependence check.
