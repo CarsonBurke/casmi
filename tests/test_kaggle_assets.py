@@ -62,6 +62,26 @@ def test_isoformer_release_rejects_a_renamed_retracted_head(builder, tmp_path, m
         builder.isoformer_binding(copied, tmp_path / "omni.pt")
 
 
+def test_isoformer_release_requires_padding_safe_weights_and_frozen_backbone(builder, tmp_path):
+    import torch
+
+    backbone = tmp_path / "omni.pt"
+    backbone.write_bytes(b"Omni base")
+    head = tmp_path / "head.pt"
+    model = {"model_config": {"row_context": True}, "model": {"row_context.weight": torch.ones(1)},
+             "backbone_ckpt": str(backbone)}
+    torch.save(model, head)
+    with pytest.raises(ValueError, match="predates the padding fix"):
+        builder.isoformer_binding(head, backbone)
+    model["row_context_format"] = 1
+    torch.save(model, head)
+    assert builder.isoformer_binding(head, backbone)["row_context_format"] == 1
+    model["train_config"] = {"unfreeze_backbone_mode": "partial"}
+    torch.save(model, head)
+    with pytest.raises(ValueError, match="requires a frozen Omni backbone"):
+        builder.isoformer_binding(head, backbone)
+
+
 def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp_path):
     base = staged_base(builder, tmp_path / "base", [])
     overlay = tmp_path / "overlay"

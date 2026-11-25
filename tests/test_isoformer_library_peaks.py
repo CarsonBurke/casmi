@@ -29,3 +29,31 @@ def test_carrier_correction_is_distinct_from_neutral_loss_and_respects_mode():
     assert (aligned.peak[:, 5] > 0).tolist() == [False, True]
     opposite = align_reference(q_mz, q_weight, q, d_mz, d_weight, Ion(190.0, -1, -1.0, True))
     assert not opposite.valid.any() and not opposite.peak.any()
+
+
+@pytest.mark.parametrize("delta", [14.01565, 15.99491, -18.01056, 162.05282])
+def test_measured_losses_shift_at_heavy_precursor_and_keep_invariant_fragments(delta):
+    query_precursor = Ion(650.0, 1, 1.0, True)
+    donor_precursor = Ion(650.0 - delta, 1, 1.0, True)
+    query = np.array([81.0, 250.0])
+    donor = np.array([81.0, 250.0 - delta])
+    aligned = align_reference(query, np.ones(2), query_precursor, donor, np.ones(2), donor_precursor)
+    assert aligned.direct.tolist() == [True, False]
+    assert (aligned.peak[:, 3] == 0).all()
+    assert (aligned.peak[:, 5] > 0).tolist() == [False, True]
+    assert aligned.matched_ions == 2
+
+
+def test_shift_hypotheses_with_overlapping_windows_are_not_double_counted():
+    q = Ion(650.0, 1, 1.0, True)
+    d = Ion(649.99, 1, 1.0, True)
+    peaks = np.array([250.0])
+    direct = align_reference(peaks, np.ones(1), q, peaks, np.ones(1), d)
+    assert direct.direct.all()
+    assert (direct.peak[:, [3, 5]] == 0).all()
+
+    d = Ion(636.0, 1, 1.01, True)
+    shifted = align_reference(peaks, np.ones(1), q, peaks - 14.0, np.ones(1), d)
+    assert not shifted.direct.any()
+    assert shifted.peak[0, 5] > 0
+    assert shifted.peak[0, 3] == 0

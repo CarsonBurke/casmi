@@ -55,6 +55,7 @@ class PrecomputedBagCPU(NamedTuple):
     max_atoms: int
     ann_table: torch.Tensor | None = None
     cand_ann_idx: torch.Tensor | None = None
+    cell_slot_inst: torch.Tensor | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -83,6 +84,7 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         max_atoms=pre.max_atoms,
         ann_table=pre.ann_table.to(device, non_blocking=True) if pre.ann_table is not None else None,
         cand_ann_idx=pre.cand_ann_idx.to(device, non_blocking=True) if pre.cand_ann_idx is not None else None,
+        cell_slot_inst=pre.cell_slot_inst.to(device, non_blocking=True) if pre.cell_slot_inst is not None else None,
     )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -401,6 +403,7 @@ def precompute_peak_bag_cpu(
     adduct_carrier: np.ndarray | None = None,
     layout: dict | None = None,
     rng: np.random.Generator | None = None,
+    precompute_cell_slots: bool = False,
 ) -> PrecomputedBagCPU:
     """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
     lay = layout if layout is not None else shape.layout()[0]
@@ -622,6 +625,13 @@ def precompute_peak_bag_cpu(
         ann_table_t = torch.from_numpy(np.concatenate(ann_chunks, axis=0))
         cand_ann_idx_t = torch.from_numpy(cand_ann_idx)
 
+    cell_slot_inst = None
+    if precompute_cell_slots:
+        cells, slots = v["i_cell"][:n_inst].numpy(), v["i_spec"][:n_inst].numpy()
+        live = cells < shape.cells
+        lookup = np.full((shape.cells, shape.uspectra), -1, dtype=np.int64)
+        lookup[cells[live], slots[live]] = np.flatnonzero(live)
+        cell_slot_inst = torch.from_numpy(lookup)
     return PrecomputedBagCPU(
         bag_up=torch.from_numpy(bag_up),
         bag_valid=torch.from_numpy(bag_valid),
@@ -638,6 +648,7 @@ def precompute_peak_bag_cpu(
         max_atoms=max_atoms,
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,
+        cell_slot_inst=cell_slot_inst,
     )
 
 
@@ -835,14 +846,15 @@ def build_peak_bag(
         cand_ann_idx_t = None
 
     # Map (cell, spectrum_slot) -> instance index (and instance peak start) on GPU
-    i_cell = v["i_cell"][:n_inst].long()
-    i_spec = v["i_spec"][:n_inst].long()
     cells = shape.cells
-    live_inst = i_cell < cells
-
-    cell_slot_inst = torch.full((cells, Su), -1, dtype=torch.int64, device=dev)
-    inst_ids = torch.arange(n_inst, device=dev)
-    cell_slot_inst[i_cell[live_inst], i_spec[live_inst]] = inst_ids[live_inst]
+    cell_slot_inst = pre.cell_slot_inst if pre is not None else None
+    if cell_slot_inst is None:
+        i_cell = v["i_cell"][:n_inst].long()
+        i_spec = v["i_spec"][:n_inst].long()
+        live_inst = i_cell < cells
+        cell_slot_inst = torch.full((cells, Su), -1, dtype=torch.int64, device=dev)
+        inst_ids = torch.arange(n_inst, device=dev)
+        cell_slot_inst[i_cell[live_inst], i_spec[live_inst]] = inst_ids[live_inst]
 
     inst_npk = torch.where(torch.arange(shape.spectra, device=dev) < n_inst, npk[bb.inst_spec], 0)
     inst_pstart = torch.cumsum(inst_npk, 0) - inst_npk  # (S,)

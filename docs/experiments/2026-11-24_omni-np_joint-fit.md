@@ -3,7 +3,7 @@ date: 2026-11-24
 line: omni-np
 arm: joint-fit
 status: completed
-result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The fixed fit completed 3,209 updates with zero overflows at 4.36/10.06 GiB host/device peaks. Frozen IsoFormer load passes. The fixed ranking read misses promotion."
+result: "Sealed 86,543 fit owners and 248,678 rivals under the original audit. A later containment check found ten training draws on newly vetoed scans. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The fixed fit completed 3,209 updates with zero overflows at 4.36/10.06 GiB host/device peaks. Frozen IsoFormer load passes. The fixed ranking read misses promotion."
 topics: omni, np-chemistry, eval-protocol, metric-key, spectrum-density, domain-token, speed
 ---
 
@@ -124,3 +124,7 @@ The corrected verification, CPU job `25238`, loaded all 7,019,756 parameters thr
 ### 2026-11-24 · Fixed checkpoint decision
 
 The fixed EMA loads through the frozen IsoFormer interface and yields a certified zero-exposure clean-z reference. It misses the registered ranking thresholds. Across the final two 400-step log blocks, mean training CE fell from 1.034 to .870 while top-1 moved from .701 to .751. The training stream and learning rate change over these windows, and there is no fixed internal held read. The logged progress cannot attribute the external losses to training budget. [Complete fixed-panel read](2026-11-24_omni-np_fixed-panels.md)
+
+### 2026-11-24 · Added containment-copy witnesses
+
+A later independent containment replay found 14 eligible V1 acquisitions linked to W1 and 14 linked to the quarantined calibration reserve, with 26 distinct scans across both. Seven of those scans were used in the V1 plan across ten training draws. Nine W1 source bags and three directly scored W1 acquisitions are implicated in that audit. This expands the earlier registered-copy scope and disqualifies the original fit and descendants from claiming full W1 zero exposure. The scoped replay found no corresponding evidence on NP500, H1 or clean z. [Component closure](2026-11-24_omni-np_v2-clean-restart.md)

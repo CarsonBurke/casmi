@@ -1937,6 +1937,7 @@ class Run:
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
         self.warmup = max(1, round(inp.tcfg.warmup_epochs * inp.plan.steps_per_epoch))
         self.schedule = run_schedule(cfg, inp.tcfg)
+        self.schedule_steps = cfg.steps
         self.alpha = torch.tensor(cfg.alphas[0], device=device)
         self.gauge_weight = torch.tensor(cfg.gauge_weight, device=device)
         # Without R, or without donor matching (whose objective is the only one with the pin), there is none to weigh.
@@ -2064,7 +2065,7 @@ class Run:
     def set_lrs(self, step: int) -> None:
         """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
         their own (`warm_scale`) over their base, the checkpoint's last rates."""
-        fresh = lr_at(step, self.cfg.steps, self.warmup, self.schedule) / self.schedule.lr
+        fresh = lr_at(step, self.schedule_steps, self.warmup, self.schedule) / self.schedule.lr
         set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
 
     def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
@@ -2118,7 +2119,7 @@ class Run:
         return startup.phases(self.cfg)
 
     def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None,
-              closes: frozenset[int] = frozenset()) -> None:
+              closes: frozenset[int] = frozenset(), *, schedule_offset: int = 0) -> None:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
         the phase's end, where a gradient cosine was taken, and after each step count in `closes`: the reads, so a
         checkpoint there leaves no window's totals unread) `on_log(step, record, totals, (idle, wall), norms)`,
@@ -2146,7 +2147,8 @@ class Run:
             graph, diag = self.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
             if with_rank and not self.gauge_sized:
                 self.size_gauge(shapes[b], graph, batch["buf"])
-            self.set_lrs(step)
+            schedule_step = step + schedule_offset
+            self.set_lrs(schedule_step)
             cos = None
             if n_marked < len(marks):
                 marks[n_marked][0].record()
@@ -2167,7 +2169,7 @@ class Run:
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
                 n_marked = 0
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
-                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, self.schedule)}
+                rec = {"step": step + 1, "phase": phase, "lr": lr_at(schedule_step, self.schedule_steps, self.warmup, self.schedule)}
                 if self.init is not None and cfg.warm_lr_mult:
                     rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
                 rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / tot["n_nll"] if tot["n_nll"] else math.nan,

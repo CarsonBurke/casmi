@@ -31,6 +31,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
 from casmi.isoformer.data import (
     KMINE2,
     KSEL,
@@ -342,7 +343,6 @@ class UnitBatchDataset(Dataset):
         peak_dropout: float = 0.0,
         compute_ann: bool = False,
         adduct_carrier: np.ndarray | None = None,
-        shuffle_cands: bool = True,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -369,8 +369,8 @@ class UnitBatchDataset(Dataset):
         b_idx = int(self.order[idx])
         b = int(self.bucket[b_idx])
         us_b = self.us.batch(b_idx)
-        if getattr(self, "shuffle_cands", False) and isinstance(us_b, odata.UnitStream):
-            us_b = shuffle_unit_stream_candidates(us_b, np.random.default_rng((self.seed, b_idx)))
+        if getattr(self, "shuffle_cands", True):
+            us_b = shuffle_unit_stream_candidates(us_b, np.random.default_rng([self.seed, b_idx]))
         buf = self.collators[b](EMPTY_NLL, us_b, step=b_idx)["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
@@ -672,6 +672,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     """Profile scheduled optimizer updates on the same ordered, compiled batches as training."""
     if steps < 1 or cfg.resume:
         raise ValueError("profile requires a positive number of updates and a fresh initializer")
+    row_context_metadata(cfg.row_context)
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -779,6 +780,8 @@ def _resume_config(cfg: TrainConfig) -> dict:
 
 
 def run_train(cfg: TrainConfig) -> None:
+    checkpoint_metadata = row_context_metadata(cfg.row_context)
+    resume_state = load_checkpoint(Path(cfg.resume)) if cfg.resume else None
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -818,8 +821,9 @@ def run_train(cfg: TrainConfig) -> None:
     gauge_weight = 0.0 if cfg.strict_pack else cfg.gauge_weight
     opt_step, start_epoch, start_batch_idx, micro_in_step = 0, 0, 0, 0
     best_val_ce = float("inf")
-    if cfg.resume:
-        state = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+    if resume_state is not None:
+        state = resume_state
+        del resume_state
         if (cfg.strict_pack or parts.selected) and state.get("fit_binding") != binding:
             raise ValueError("resume must use the same optimizer recipe, initializers and packed roster")
         require_saved_order(model, list(model.parameters()), state["model"])
@@ -839,6 +843,7 @@ def run_train(cfg: TrainConfig) -> None:
             if use_cuda:
                 torch.cuda.set_rng_state(state["cuda_rng"], device)
         print(f"Resumed {cfg.resume} at step {opt_step}/{total_steps}, epoch {start_epoch}, batch {start_batch_idx}", flush=True)
+        del state
 
     (run_dir / "config.json").write_text(json.dumps({"train": asdict(cfg), "model": mcfg, "fit_binding": binding}, indent=2) + "\n")
     print(json.dumps({"mode": cfg.unfreeze_backbone_mode, "comparative": cfg.comparative, "epochs": cfg.epochs,
@@ -853,7 +858,7 @@ def run_train(cfg: TrainConfig) -> None:
 
     def publish(vm: dict | None, ep: int, batch: int) -> None:
         nonlocal best_val_ce
-        shared = {"step": opt_step, "row_context_format": 1, "train_config": asdict(cfg), "model_config": mcfg,
+        shared = {**checkpoint_metadata, "step": opt_step, "train_config": asdict(cfg), "model_config": mcfg,
                   "backbone_ckpt": cfg.backbone_ckpt, "gauge_weight": gauge_weight, "fit_binding": binding}
         with ema.applied():
             averaged = shared | _backbone_payload(parts) | {

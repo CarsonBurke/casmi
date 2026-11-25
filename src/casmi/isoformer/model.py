@@ -99,6 +99,7 @@ class IsoFormerConfig:
     use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
     library_analog: bool = False
     library_dropout: float = 0.45
+    library_separate_alignments: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -588,7 +589,6 @@ def _compiled_flex_peak(
     sb = scan_bias.to(torch.float32)
     si = scan_idx.to(torch.int32)
     qb_map = q_of_b.to(torch.int32)
-    neg = _neg_mask(q.dtype)
 
     def score_mod(score, b, h, q_idx, kv_idx):
         qb = qb_map[b]
@@ -596,7 +596,7 @@ def _compiled_flex_peak(
         sk = si[qb, kv_idx]
         ok = valid[qb, kv_idx]
         keep = ok | (q_idx == kv_idx)
-        return torch.where(keep, score + sb[qb, h, sq, sk], neg)
+        return torch.where(keep, score + sb[qb, h, sq, sk], float("-inf"))
 
     return flex_attention(q, k, v, score_mod=score_mod)
 
@@ -608,11 +608,11 @@ def _compiled_flex_atom(
     v: torch.Tensor,
     av_c: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    neg = _neg_mask(q.dtype)
-
     def score_mod(score, b, h, q_idx, kv_idx):
         ok = av_c[b, kv_idx] | (kv_idx == 0)
-        return torch.where(ok, score, neg)
+        # FlexAttention can lower the modifier in the autocast dtype, which
+        # need not match the Q tensor's dtype when the closure is made.
+        return torch.where(ok, score, float("-inf"))
 
     return flex_attention(q, k, v, score_mod=score_mod, return_lse=True)
 
@@ -628,12 +628,11 @@ def _compiled_flex_cand(
 ) -> torch.Tensor:
     sb = struct_bias.to(torch.float32)
     qb_map = q_of_b.to(torch.int32)
-    neg = _neg_mask(q.dtype)
 
     def score_mod(score, b, h, q_idx, kv_idx):
         qb = qb_map[b]
         ok = kv_ok[qb, q_idx, kv_idx]
-        return torch.where(ok, score + sb[qb, h, q_idx, kv_idx], neg)
+        return torch.where(ok, score + sb[qb, h, q_idx, kv_idx], float("-inf"))
 
     return flex_attention(q, k, v, score_mod=score_mod)
 
@@ -928,6 +927,8 @@ class IsoFormer(nn.Module):
         d, H = cfg.d_model, cfg.n_heads
         if d % H != 0:
             raise ValueError(f"d_model {d} must be divisible by n_heads {H}")
+        if cfg.library_separate_alignments and not cfg.library_analog:
+            raise ValueError("separate library alignments require the library evidence head")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1044,7 +1045,9 @@ class IsoFormer(nn.Module):
         if self.absent_head is not None:
             nn.init.zeros_(self.absent_head[-1].weight)
             nn.init.zeros_(self.absent_head[-1].bias)
-        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
+        self.library = LibraryAnalogFusion(
+            d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
+        ) if cfg.library_analog else None
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
@@ -1126,6 +1129,8 @@ class IsoFormer(nn.Module):
             layer.ffn.compile(dynamic=True)
         if self.post_cand is not None:
             self.post_cand.compile(dynamic=True)
+        if self.cfg.library_separate_alignments:
+            self.library.compile(dynamic=True)
 
     def _compute_struct_bias(
         self,
@@ -1273,7 +1278,8 @@ class IsoFormer(nn.Module):
         return q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
-        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor
+        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor,
+        edge_limit: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Reduce exact kinetic `EdgeTable` messages into `(B_q, K, P, d)` + `(explained, log_mass)` `(B_q, K, P)`.
 
@@ -1286,8 +1292,9 @@ class IsoFormer(nn.Module):
         T_rows = row_h.shape[0]
         B_q, K, P_bag = bag.inst_peak.shape
 
-        # Slice to real edges only (1-word host read; eliminates ~2M zero-padded edges!)
-        E_real = max(1, min(int(t.n.item()), t.peak.shape[0]))
+        # A counted serving batch supplies a checked upper bound from the host.
+        # The emitted count still masks unused rows inside the selected prefix.
+        E_real = max(1, min(int(t.n.item()) if edge_limit is None else edge_limit, t.peak.shape[0]))
         t_live = t._replace(
             peak=t.peak[:E_real],
             table_row=t.table_row[:E_real],
@@ -1474,6 +1481,7 @@ class IsoFormer(nn.Module):
     def forward(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
@@ -1482,9 +1490,12 @@ class IsoFormer(nn.Module):
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
-        active_q = bag.cand_valid.any(dim=1) & bag.valid.any(dim=1)
-        if not active_q.all():
-            idx = torch.nonzero(active_q, as_tuple=False).squeeze(-1)
+        if active_rows is None:
+            active_q = bag.cand_valid.any(dim=1) & bag.valid.any(dim=1)
+            if not active_q.all():
+                active_rows = torch.nonzero(active_q, as_tuple=False).squeeze(-1)
+        if active_rows is not None and active_rows.numel() != B_q:
+            idx = active_rows
             if idx.numel() == 0:
                 z = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
@@ -1502,7 +1513,8 @@ class IsoFormer(nn.Module):
             sub_library = None if library_features is None else LibraryEvidence(
                 *(field.index_select(0, idx) for field in library_features)
             )
-            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding, library_features=sub_library)
+            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
+                                           library_features=sub_library, edge_limit=edge_limit)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1523,11 +1535,13 @@ class IsoFormer(nn.Module):
                 za[idx] = sub_out.z_absent.float()
             return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za)
 
-        return self._forward_active(bb, bag, return_grounding=return_grounding, library_features=library_features)
+        return self._forward_active(bb, bag, return_grounding=return_grounding,
+                                    library_features=library_features, edge_limit=edge_limit)
 
     def _forward_active(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        edge_limit: int | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
@@ -1541,7 +1555,7 @@ class IsoFormer(nn.Module):
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
-        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h)
+        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h, edge_limit)
         stream_b = self.peak_atom(q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid)
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b

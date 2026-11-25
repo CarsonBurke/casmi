@@ -99,13 +99,23 @@ for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed
 and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
 `scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
 `runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
-`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
-IsoFormer frozen-load compatibility.
+`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the original fit audit and its tested
+IsoFormer frozen-load compatibility. A subsequent exact containment audit found W1 and reserve acquisition
+links outside that audit's copy census.
 The fixed metric receipts in `data/tmp/omni_np_20261124/read/` (under 100 KiB) bind the NP500, H1, W1
 and clean-z results to their exact score files and input rosters. The three late clean-z count tables
 add 42.7 MB across their existing packs, with their geometry manifests under `eval/z-other-geometry/`.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
+
+`data/tmp/omni_np_v2_20261124/clean-coverage/` (67 MiB) records the containment closure from
+`scripts/omni_np/reclose.py`, the 26 vetoed scans, and the coverage masks for 888,205 scans and 86,543 owners.
+`clean-geometry/` (458 MiB) supplies 4,082,597 exact candidate–spectrum counts, of which 142,600 required
+new counts. `clean-startup/` (6.9 GiB) stores the one-cycle, 3,077-update native archive consumed by
+`scripts/omni_np/fresh.py`. The unchanged-stream continuation's two native EMA checkpoints plus their replay
+receipt live under `runs/omni/omni-np/v2-continuation/` (55 MiB). They inherit the V1 acquisition exposure.
+[Fresh fit](experiments/2026-11-24_omni-np_v2-clean-restart.md) ·
+[Continuation](experiments/2026-11-24_omni-np_v2-continuation.md)
 
 ## Unified IsoFormer Stage 3 inputs
 
@@ -116,6 +126,10 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 `w1-packed/` (13 GiB) projects 351,632 frozen union nominations into a single counted store through `scripts/iso_unified/pack_w1.py`. It preserves original acquisition IDs, maps every candidate to its source packed drawing, and reuses byte-identical graph aliases and existing edge counts. It supplies whole-query shared Omni/IsoFormer serving and matched Stage 3 evaluation. [Projection](experiments/2026-11-24_iso-unified_w1-packed.md)
 
 `serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys and the original FP16 profile receipts. `RETRACTED.json` marks the 24,787 joint scores and the serving qualification as withdrawn after the Stage 2 padding audit. The sealed candidate keys can be reused for a fresh read. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
+
+`serve/w1-k128-qual.parquet` and its receipt bind 65,416 frozen nominees over 512 counted W1 queries for whole-query K128 profiling. `w1-recovery/` holds the exact 2,750-query reach and loss-stage audit (193 KB). `scripts/iso_unified/w1_recovery.py` replays fixed-budget and append-only nomination and binds catalogue, historical pool and writer witnesses. [K128 profile](experiments/2026-11-24_iso-unified_serve-k128-throughput.md) · [Recovery audit](experiments/2026-11-24_iso-unified_w1-recovery.md)
+
+`w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
 
 ### IsoFormer Stage 3 kinetic unfreezing
 
@@ -1410,6 +1424,75 @@ diagnostic. Blind spectral retrieval must choose the actual reference roster. [O
 `c1-w1-cross-adduct/` (880 KiB) holds the same W1 bag/candidate schema under a same-polarity,
 carrier-adjusted 20 mDa neutral-precursor comparison, with its freshly replayed containment
 copy ledger. [Cross-adduct census](experiments/2026-11-24_iso-rag_c1-cross-adduct-opportunity.md)
+
+`data/tmp/iso_rag_20261124/selection/` (492 KiB) contains 358 selection and 358 calibration owners,
+1,923 issued acquisitions, replayed copy witnesses, the full reserved physical/key veto, all 2,417
+inherited fit candidate veto rows, and the native shape reuse census. `scripts/iso_rag/selection.py`
+builds the signed role inputs for future independent Stage 3 scoring and calibration.
+[Independent roster record](experiments/2026-11-24_iso-rag_independent-selection.md)
+
+The production `eval-np500-k128-input/` (2.4 MiB) and `eval-h1-k128-input/`
+(1.1 MiB) bind the existing guarded donor tables to the native candidate,
+graph and acquisition rows, including present and ABSENT twins. The corresponding
+`eval-np500-k128-sidecar/` (34 MiB) and `eval-h1-k128-sidecar/` (17 MiB) carry
+sparse peak alignments and candidate/donor features for 975 bags with 83,678
+rows and 308 bags with 38,540 rows, respectively. `clean-z-stage/` (4.4 MiB)
+binds 68,104 candidates to seven native views, with a signed 738-query
+denominator and 685 verified scoreable queries. `clean-z-sidecars/` (24 MiB)
+holds the seven matching donor-evidence packs. Exact identity is disabled in all
+three panel families. `scripts/iso_rag/stage_eval.py` and
+`scripts/iso_rag/stage_clean_z.py` stage inputs. `scripts/iso_rag/pack.py`
+assembles the typed payloads consumed by IsoFormer Stage 3 `score-bags`.
+[Production inputs](experiments/2026-11-24_iso-rag_production-inputs.md) · [Native sidecars](experiments/2026-11-24_iso-rag_native-sidecars.md)
+
+`eval-w1-window-count/` (4 KiB) records the exact independent precursor-window
+geometry for the W1 lane, used to allocate the streamed retrieval workload.
+[W1 window count](experiments/2026-11-24_iso-rag_production-inputs.md)
+
+`fit-input/` (6.3 MiB) contains 82,616 donor slots for the strict Stage 3
+slate, two contained-copy ledgers and the signed three-bag fit exclusion.
+`fit-sidecar/` (363 MiB) assembles peak and pair evidence on those 20,658
+native bag slots and 861,758 candidate rows. It binds the fit exclusion
+digest. Build with `scripts/iso_rag/stage_fit.py` and `scripts/iso_rag/pack.py`.
+Use the signed exclusion with both paired Stage 3 training commands.
+[Fit input and containment](experiments/2026-11-24_iso-rag_production-inputs.md) · [Fit sidecar](experiments/2026-11-24_iso-rag_native-sidecars.md)
+
+`fit-impact/` (60 KiB) holds the signed 2,750-query W1 denominator
+and the source-level and scored-acquisition quarantine flags. It
+also binds the corresponding fit and held copy witnesses and attestations
+that all 39 witnessed reserve scans are outside both issued roles.
+`scripts/iso_rag/fit_impact.py` builds it for exposure-qualified Stage 3
+reporting and any backbone refit that reuses these outer panels.
+[Inherited exposure flags](experiments/2026-11-24_iso-rag_production-inputs.md#signed-inherited-exposure-flags)
+
+`eval-w1-input/` (12 MiB) holds the signed 2,750-bag union-128
+input with 351,632 candidates, 10,917 guarded donor slots and
+1,963 raw and carrier-aware copy witnesses. Its matching
+`eval-w1-sidecar/` (117 MiB) supplies 215,948 aligned native peak
+positions. One bag has no nominees and stays in the denominator.
+Build with `scripts/iso_rag/stage_eval.py` and `scripts/iso_rag/pack.py`.
+The native Stage 3 score path consumes the sidecar and the signed
+input's native read table.
+[W1 input](experiments/2026-11-24_iso-rag_production-inputs.md) · [W1 sidecar](experiments/2026-11-24_iso-rag_native-sidecars.md#w1-sidecar-and-output-verification)
+
+`held-roster/` (1.9 MiB) freezes 358 selection and 358 calibration
+owners and their constructed present/ABSENT twins. `held-native/`
+(1.9 GiB) contains 42,223 native graph rows, 1,923 physical scans,
+86,733 candidate rows and 119,175 counted graph/acquisition keys.
+`held-reference/` (176 KiB) binds 2,860 guarded blind slots by owner.
+`held-library-input/` (96 KiB) binds those donors to the two native
+views. `held-sidecar/` (34 MiB) contains their 110,625 aligned peak
+positions with identity disabled. Builders are
+`scripts/iso_rag/{held_roster,held_geometry,held_donors,pack}.py`.
+Use `score-bags --bag-lane` and `scripts.iso_rag.held_read` for separate
+selection and absence calibration under the constructed pair protocol.
+[Native held record](experiments/2026-11-24_iso-rag_held-native.md)
+
+`shift-audit.json` (16 KiB) binds the signed production arrays to
+invariant, shifted-only and mixed-acquisition coverage across W1
+C2/C3, np500, clean-z and H1 mass bands. Build with
+`scripts/iso_rag/shift_audit.py`.
+[Shifted alignment audit](experiments/2026-11-24_iso-rag_shifted-support.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 

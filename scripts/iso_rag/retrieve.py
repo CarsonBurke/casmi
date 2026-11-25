@@ -8,7 +8,8 @@ import numpy as np
 import polars as pl
 
 from casmi.analogs import K_SPECTRA, AnalogIndex, search_analogs
-from casmi.spectra import SpectrumStore
+from casmi.chem import parse_adduct
+from casmi.spectra import LIB_ALIASES, SpectrumStore
 
 
 def _physical(rows, size: int, name: str) -> np.ndarray:
@@ -48,15 +49,32 @@ def _group_bags(bags, copy_exclusions, query_size, library_size, same_store):
     return queries, members
 
 
-def _exact_eligible(hits, query_store, reference_store, exact, tolerance):
+def _exact_eligible(hits, query_store, reference_store, exact, tolerance, cross_adduct):
     qrows, rows = (hits[name].to_numpy() for name in ("query_row", "lib_row"))
-    independent = exact[rows] & reference_store.high_res[rows] & (query_store.lib_id[qrows] != reference_store.lib_id[rows])
-    delta = np.abs(query_store.precursor_mz[qrows] - reference_store.precursor_mz[rows])
+    certified = exact[rows] & reference_store.high_res[rows]
     qad, rad = query_store.adduct_id[qrows], reference_store.adduct_id[rows]
-    consider = np.flatnonzero(independent & (delta <= tolerance) & (qad >= 0) & (rad >= 0))
     eligible = np.zeros(len(rows), dtype=bool)
+    consider = np.flatnonzero(certified & (qad >= 0) & (rad >= 0))
+    if not len(consider):
+        return eligible
+    qrow, rrow = qrows[consider], rows[consider]
+    # Native query and library stores may number the same collection differently.
+    qlib = query_store.meta["lib"].gather(qrow).replace(LIB_ALIASES)
+    rlib = reference_store.meta["lib"].gather(rrow).replace(LIB_ALIASES)
+    independent = qlib.is_not_null() & rlib.is_not_null() & (qlib != rlib)
+    same_polarity = query_store.meta["mode"].gather(qrow) == reference_store.meta["mode"].gather(rrow)
     qnames, rnames = np.asarray(query_store.adducts.names), np.asarray(reference_store.adducts.names)
-    eligible[consider] = qnames[qad[consider]] == rnames[rad[consider]]
+    qi, ri = qad[consider], rad[consider]
+    delta = query_store.precursor_mz[qrow] - reference_store.precursor_mz[rrow]
+    consistent = (qnames[qi] == rnames[ri]) & (np.abs(delta) <= tolerance)
+    if cross_adduct:
+        def offsets(names):
+            ions = [parse_adduct(name) for name in names]
+            return np.array([ion.neutral_mass(0) if ion and ion.n_mol == 1 and abs(ion.charge) == 1
+                             else np.nan for ion in ions])
+
+        consistent |= np.abs(delta + offsets(qnames)[qi] - offsets(rnames)[ri]) <= tolerance
+    eligible[consider] = consistent & (independent & same_polarity).fill_null(False).to_numpy()
     return eligible
 
 
@@ -74,6 +92,7 @@ def retrieve_donors(
     search_depth: int = 32,
     workers: int = 1,
     precursor_da: float = .02,
+    cross_adduct: bool = False,
 ) -> pl.DataFrame:
     """Measured retrieval over signed sources, with no candidate or truth inputs.
 
@@ -81,7 +100,9 @@ def retrieve_donors(
     authorized row allowlists and complete copy closures per bag. Exact rows
     must already belong to the authorized donor universe. Restrictions that
     depend on the query belong in its exclusion list. The exact bit then
-    requires a cross-collection compatible winning acquisition. Ties use
+    requires a cross-collection compatible winning acquisition. The optional
+    carrier correction compares reported singly charged monomer adducts in
+    the same polarity. Ties use
     physical rows and candidates never influence rank, deduplication, or
     membership. The paired present/absent bags of one acquisition share all
     the same slots even if their supplied veto lists are different.
@@ -130,7 +151,8 @@ def retrieve_donors(
               .group_by("qid", maintain_order=True).head(width)
               .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
     ranked = unique.with_columns(
-        exact_eligible=pl.Series(_exact_eligible(unique, query_store, reference_store, exact, precursor_da)),
+        exact_eligible=pl.Series(_exact_eligible(unique, query_store, reference_store, exact, precursor_da,
+                                                  cross_adduct)),
     )
     return (members.join(ranked, on="qid", how="inner", validate="m:m")
             .select("bag_id", "lib_row", "key", "formula", "rank", "exact_eligible", "query_row", "sim")

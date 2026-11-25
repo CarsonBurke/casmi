@@ -49,7 +49,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     rs.ends = np.array([1], np.int64)
     base = holding_shape(store, spectra, rs.i_mol, rs.i_spec)
     # Kinetic isotope rows can yield more matches than the fwd-v2 pair count on this fixture.
-    sh = OmniShape(**(asdict(base) | {"units": 1, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024,
+    sh = OmniShape(**(asdict(base) | {"units": 2, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024,
                                     "formulas": base.formulas + 8}))
     counts = np.diff(spectra.off).astype(np.int32)
     buf = QueryReadCollator(store, spectra, sh, counts)(rs, 0)["buf"]
@@ -67,6 +67,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     iso = IsoFormer(cfg).eval()
     with torch.no_grad():
         iso.readout_head[-1].weight.fill_(0.01)
+        if list_head:
+            net.readout.lists.h[-1].weight.fill_(0.025)
         if stage3:
             iso.ev_proj[-1].weight[0, :].fill_(0.3)
     carrier = adduct_carrier_array(net)
@@ -81,11 +83,12 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         evidence = pl.DataFrame({"qid": [1, 1], "ik14": ["b", "a"], "lib_sim_max": [None, 0.8]})
         meta = batch_metadata(candidate_metadata(rows, evidence, cfg.n_ev_channels), sh, *rs.cells_of(0))
         # Native score-bags uses arbitrary formula vocab IDs and finite channel cells.
-        values = torch.zeros((1, 3, 4))
+        values = torch.zeros((2, 3, 4))
         observed = torch.zeros_like(values, dtype=torch.bool)
         values[0, 0, 1] = 0.8
         observed[0, 0, 1] = True
-        bag = bag._replace(cand_formula_id=torch.tensor([[18, 15, -1]]), cand_ev=values, cand_ev_valid=observed)
+        bag = bag._replace(cand_formula_id=torch.tensor([[18, 15, -1], [-1, -1, -1]]),
+                           cand_ev=values, cand_ev_valid=observed)
     ref = iso(ref_bb, bag)
     native_omni = QueryRead(net, sh, 4)(v)
 
@@ -97,8 +100,11 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         handles.append(module.register_forward_hook(called))
     try:
         actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
-        iso_score = iso_head(iso, actual.backbone, v, sh, pre, meta)
-        pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh)
+        planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
+                                          adduct_carrier=carrier, precompute_cell_slots=True)
+        iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
+                             active_rows=torch.tensor([0]), edge_limit=int(actual.backbone.table.n))
+        pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh, unique_scans=True)
     finally:
         for handle in handles:
             handle.remove()
@@ -116,9 +122,9 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     if stage3:
         torch.testing.assert_close(iso_score.z_absent, ref.z_absent, atol=0, rtol=0)
         z, prob = _iso_columns(iso_score, bag.cand_valid)[-2:]
-        expected = torch.sigmoid(ref.z_absent - torch.logsumexp(ref.score[:, :2], dim=-1))
-        torch.testing.assert_close(z, ref.z_absent.expand_as(z), atol=0, rtol=0)
-        torch.testing.assert_close(prob, expected.expand_as(prob), atol=0, rtol=0)
+        expected = torch.sigmoid(ref.z_absent[0] - torch.logsumexp(ref.score[0, :2], dim=-1))
+        torch.testing.assert_close(z[0], ref.z_absent[0].expand_as(z[0]), atol=0, rtol=0)
+        torch.testing.assert_close(prob[0], expected.expand_as(prob[0]), atol=0, rtol=0)
         no_ev = meta._replace(evidence=None, evidence_valid=None)
         fallback = iso_head(iso, actual.backbone, v, sh, pre, no_ev)
         native_missing = iso(ref_bb, bag._replace(cand_ev=None, cand_ev_valid=None))
@@ -130,6 +136,10 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     assert r_list.isfinite().all()
     if not list_head:
         assert not r_list.count_nonzero()
+    else:
+        native_list = _omni_batch(actual.omni, net, v, sh)[2]
+        assert native_list.count_nonzero()
+        torch.testing.assert_close(r_list, native_list, atol=1e-6, rtol=1e-6)
 
 
 def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path, monkeypatch):
@@ -149,6 +159,30 @@ def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path
     with pytest.raises(ValueError, match="retracted IsoFormer Stage 2"):
         _build_stage3_model(Stage3TrainConfig(init_stage2=str(checkpoint)), torch.device("cpu"))
     assert not output.exists()
+
+
+def test_flex_score_modifiers_allow_half_under_float_inputs(monkeypatch):
+    from casmi.isoformer import model
+
+    def lower_in_half(q, k, v, *, score_mod, **kwargs):
+        i = torch.tensor(0)
+        score = torch.tensor(0.75, dtype=torch.float16)
+        keep = score_mod(score, i, i, i, i)
+        drop = score_mod(score, i, i, i, torch.tensor(1))
+        assert keep == score
+        assert torch.isneginf(drop)
+
+    monkeypatch.setattr(model, "flex_attention", lower_in_half)
+    qkv = torch.zeros((1, 1, 2, 2))
+    valid = torch.tensor([[True, False]])
+    idx = torch.tensor([0])
+    model._compiled_flex_atom.__wrapped__(qkv, qkv, qkv, valid)
+    model._compiled_flex_peak.__wrapped__(
+        qkv, qkv, qkv, valid, torch.zeros((1, 2), dtype=torch.long), torch.zeros((1, 1, 1, 1)), idx,
+    )
+    model._compiled_flex_cand.__wrapped__(
+        qkv, qkv, qkv, torch.eye(2, dtype=torch.bool)[None], torch.zeros((1, 1, 2, 2)), idx,
+    )
 
 
 def test_slate_preserves_order_and_formula_units():
@@ -178,6 +212,28 @@ def test_score_parity_checks_physical_keys_after_ordering():
         score_parity(a, a.with_columns(qid=pl.Series([2, 3])))
     with pytest.raises(AssertionError):
         score_parity(a, a.with_columns(score=pl.col("score") + 1))
+
+
+def test_kaggle_parity_receipt_checks_fp32_bits_and_both_routing_channels():
+    import importlib.util
+    from pathlib import Path
+
+    runner = Path(__file__).resolve().parents[1] / "scripts/kaggle/isoformer_fp16_parity.py"
+    spec = importlib.util.spec_from_file_location("isoformer_fp16_parity", runner)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    compare = module.compare
+
+    scores = pl.DataFrame({"qid": [1, 1], "ik14": ["a", "b"], "score": [1., 2.], "ll_weighted": [1., 2.],
+                           "r_iso": [0., -0.], "w_ll": [1., 1.], "z_absent": [0., 0.], "p_absent": [0.25, 0.25]})
+    assert list(compare(scores, scores.reverse())["bit_mismatches"].values()) == [0] * 6
+    changed = scores.with_columns(r_iso=pl.lit(0.), p_absent=pl.lit(0.3))
+    report = compare(scores, changed)
+    assert report["bit_mismatches"]["r_iso"] == 1
+    assert report["bit_mismatches"]["p_absent"] == 2
+    assert report["rank_mismatch_queries"] == 0
+    with pytest.raises(ValueError, match="both routing channels"):
+        compare(scores.drop("p_absent"), scores)
 
 
 def test_guarded_evidence_is_bound_to_exact_slate_acquisitions_and_channel_file(tmp_path):

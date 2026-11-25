@@ -570,6 +570,8 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
             if iso_mode not in {"shadow", "rerank"} or not iso_binding:
                 raise ValueError("IsoFormer requires a staged head and a shadow or rerank mode")
             counted = work / "iso-counted"
+            if counted.exists():
+                shutil.rmtree(counted)
             table = sub.select("qid", "ik14", "smiles", "formula")
     except (OSError, ValueError, AttributeError, pl.exceptions.ColumnNotFoundError) as error:
         counted = None
@@ -661,16 +663,16 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
               f"unscored; fused at a = {fusion['a']}, b = {fusion['b']}", flush=True)
         stage2 = fused_scores(omni["qid"].to_numpy(), stage2, omni["novel"].to_numpy(), omni["omni_score"].fill_null(float("nan")).to_numpy(),
                               fusion["a"], fusion["b"], TOP)
+    score = above_shortlist(pool["score"].to_numpy(), short, stage2)
     if counted is not None:
         try:
             iso = isoformer_scores(iso_release, sub, counted, workers, work)
             if iso_mode == "rerank":
-                stage2 = isoformer_order(sub, stage2, iso)
+                score[short] = isoformer_order(sub, score[short], iso)
         except Exception as error:
             isoformer_failure(iso_mode, error)
         finally:
             shutil.rmtree(counted, ignore_errors=True)
-    score = above_shortlist(pool["score"].to_numpy(), short, stage2)
     print(f"[{time.time() - t0:7.0f}s] reranked", flush=True)
     return pool.with_columns(pl.Series("score", score))
 
@@ -790,10 +792,10 @@ def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: i
                     "--proposals", proposals, "--output", out, "--workers", str(min(2, workers))],
                    check=True, cwd=ROOT, timeout=900, env={**os.environ, "PYTHONPATH": str(ROOT / "src-omni")})
     scores = pl.read_parquet(out, columns=[*KEYS, "score"])
-    expected = pl.read_parquet(out.with_name("iso-slate.parquet"), columns=[*KEYS, "ambiguous_draw"])
+    expected = pl.read_parquet(out.with_name("iso-slate.parquet"), columns=[*KEYS, "draws"])
     if not scores.select(KEYS).equals(expected.select(KEYS).cast(scores.select(KEYS).schema)):
         raise ValueError("IsoFormer scores do not cover the exact nominated roster in order")
-    return scores.with_columns(expected["ambiguous_draw"])
+    return scores.with_columns(expected["draws"])
 
 
 def isoformer_failure(mode: str | None, error: Exception) -> None:
@@ -805,26 +807,36 @@ def isoformer_failure(mode: str | None, error: Exception) -> None:
 
 
 def isoformer_order(sub: pl.DataFrame, stage2: np.ndarray, iso: pl.DataFrame) -> np.ndarray:
-    """Apply IsoFormer's order to the incumbent rank slots occupied by its nominees."""
+    """Reassign the nominated metric keys' incumbent rank slots to the drawings IsoFormer read."""
     iso = iso.cast({k: sub.schema[k] for k in KEYS})
-    if iso.select(KEYS).is_duplicated().any() or not iso["score"].is_finite().fill_null(False).all():
+    if not np.isfinite(stage2).all() or not iso["score"].is_finite().fill_null(False).all():
+        raise ValueError("IsoFormer ordering requires finite incumbent and nominee scores")
+    if iso.select(KEYS).is_duplicated().any():
         raise ValueError("IsoFormer returned repeated keys or nonfinite scores")
-    cells = sub.select(KEYS).with_row_index("row").with_columns(incumbent=pl.Series(stage2)).join(
-        iso, on=KEYS, how="inner", validate="1:1")
-    if cells.height != iso.height:
-        raise ValueError("IsoFormer scored keys outside the incumbent shortlist")
-    # Skip groups with tied incumbent slots instead of changing other candidates' tie order.
-    tied = (sub.select("qid").with_columns(incumbent=pl.Series(stage2))
-            .filter(pl.struct("qid", "incumbent").is_duplicated()).select("qid", "incumbent").unique())
-    unsafe = pl.concat([cells.join(tied, on=["qid", "incumbent"], how="semi")["qid"],
-                        cells.filter(pl.col("ambiguous_draw").fill_null(True))["qid"]]).unique()
+    candidates = sub.select(KEYS).with_row_index("row").with_columns(incumbent=pl.Series(stage2))
+    draws = iso.explode("draws").rename({"draws": "draw"}).join(
+        candidates.rename({"ik14": "draw"}), on=["qid", "draw"], how="left", validate="1:1")
+    cells = draws.group_by(*KEYS).agg(pl.col("score").first(), pl.col("incumbent").max(),
+                                      row=pl.col("row").filter(pl.col("ik14") == pl.col("draw")).first())
+    if draws["row"].null_count() or cells["row"].null_count():
+        raise ValueError("IsoFormer drew aliases outside the incumbent shortlist or omitted a nominated drawing")
+    # A key's incumbent slot is its best drawing. A tie with another key has no unique slot to reassign.
+    rank_slots = ["qid", "incumbent"]
+    outsiders = candidates.join(draws.select("row"), on="row", how="anti")
+    all_slots = pl.concat([cells.select(rank_slots), outsiders.select(rank_slots)])
+    tied = all_slots.filter(pl.struct(rank_slots).is_duplicated()).unique()
+    unsafe = cells.join(tied, on=rank_slots, how="semi").select("qid").unique()
     if len(unsafe):
-        print(f"IsoFormer kept the incumbent order for {len(unsafe)} queries with tied slots or multiple draws", flush=True)
-        cells = cells.join(unsafe.to_frame(), on="qid", how="anti")
+        print(f"IsoFormer kept the incumbent order for {len(unsafe)} queries with tied slots", flush=True)
+        cells = cells.join(unsafe, on="qid", how="anti")
     slots = cells.sort("qid", "incumbent", descending=[False, True])["incumbent"].to_numpy()
     order = cells.sort("qid", "score", "incumbent", descending=[False, True, True])["row"].to_numpy()
     result = stage2.copy()
     result[order] = slots
+    # Keep redundant drawings below the query's distinct keys so top_answers sees the scored representative.
+    floors = candidates.group_by("qid").agg(floor=pl.col("incumbent").min() - 1)
+    alternates = draws.filter(pl.col("ik14") != pl.col("draw")).join(unsafe, on="qid", how="anti").join(floors, on="qid")
+    result[alternates["row"].to_numpy()] = alternates["floor"].to_numpy()
     return result
 
 

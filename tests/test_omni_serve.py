@@ -55,28 +55,73 @@ def test_the_cli_hands_every_path_to_serve_resolved(tmp_path, monkeypatch):
     assert all(got[k].is_absolute() for k in ("table", "queries", "store", "ckpt", "work", "out"))
 
 
-def test_retained_pack_keeps_the_incumbent_geometry_and_count(tmp_path, monkeypatch):
-    from casmi.e2s import kpack
-
+def test_retained_pack_keeps_the_incumbent_geometry_and_count(tmp_path, cache):
+    from casmi.cache import generation_of
     table = pl.DataFrame({"qid": [3], "ik14": ["A"], "row": [0], "formula": ["CH4"], "ok": [True]})
     queries = pl.DataFrame({"qid": [3], "spectra": [[2]]})
-    mols = object()
-    seen = []
-    monkeypatch.setattr(kpack, "pack_store", lambda refs, path: seen.extend(refs) or path.mkdir())
     spectra = SimpleNamespace(save=lambda path: path.mkdir())
-    prepared = serve.ev.Prepared(table, queries, mols, np.array([17]), spectra, {"store": "temporary"})
+    prepared = serve.ev.Prepared(table, queries, cache, np.array([2]), spectra, {"store": "temporary"})
     count = {"widest": 5}
     edges = tmp_path / "edges.npz"
     np.savez(edges, keys=np.array([2]), edges=np.array([10]), widest=5, hits=32)
     original = edges.read_bytes()
     out = tmp_path / "retained"
-    serve.retain_counted_pack(out, prepared, edges, np.array([11, 23, 513]), count, ("[M+H]+",))
-    assert seen == [(mols, 17)]
+    serve.retain_counted_pack(out, prepared, edges, np.array([11, 23, 513]), count, ("[M+H]+",),
+                              generation_of(cache.root))
+    assert np.load(out / "row_refs.npy").tolist() == [2]
+    assert not (out / "packed").exists()
     assert pl.read_parquet(out / "table.parquet").equals(table)
     assert pl.read_parquet(out / "queries.parquet").equals(queries)
     assert np.load(out / "raw_peaks.npy").tolist() == [11, 23, 513]
     assert (out / "edges.npz").read_bytes() == original and not edges.exists()
     assert json.loads((out / "count.json").read_text()) == {**count, "basis": serve.ev.count_basis(out, ("[M+H]+",))}
+
+
+def test_projected_union_has_the_same_graph_and_count_arrays_as_the_full_pack(tmp_path, cache, monkeypatch):
+    from casmi import molstore
+    from casmi.cache import CSRCache, generation_of
+    from casmi.e2s.kpack import PackedStore, pack_store
+    from casmi.e2s.ktrain import keys_of
+    from casmi.isoformer.kaggle_serve import materialize_nominees
+
+    # Source rows and served rows differ. The selected rows share a molecule across queries.
+    source_rows = np.array([4, 1, 5, 0], np.int64)
+    table = pl.DataFrame({"qid": [1, 1, 1, 2, 2], "ik14": list("abcde"), "row": [0, 1, 2, 2, 3],
+                          "formula": ["C"] * 5, "ok": [True] * 5})
+    queries = pl.DataFrame({"qid": [1, 2], "spectra": [[0, 2], [3]]})
+    prepared = serve.ev.Prepared(table, queries, cache, source_rows, SimpleNamespace(save=lambda p: p.mkdir()), {})
+    keys = keys_of([0, 0, 1, 1, 2, 2, 2, 3], [0, 2, 0, 2, 0, 2, 3, 3])
+    original = tmp_path / "source_edges.npz"
+    np.savez(original, keys=keys, edges=np.arange(1, 9), widest=5, hits=32)
+    retained = tmp_path / "retained"
+    serve.retain_counted_pack(retained, prepared, original, np.array([9, 0, 23, 513]), {"widest": 5}, ("[M+H]+",),
+                              generation_of(cache.root))
+    monkeypatch.setattr(molstore, "mol_cache", lambda: CSRCache(cache.root, None, molstore.GROUPS))
+    union = tmp_path / "union"
+    union.mkdir()
+    slate = table[[3, 1, 2, 4]].select("qid", "ik14")
+    materialize_nominees(retained, union, slate, workers=1)
+
+    full = tmp_path / "full"
+    pack_store([(cache, row) for row in source_rows], full, threads=1)
+    expected, actual = PackedStore(full), PackedStore(union / "packed")
+    assert actual.status.tobytes() == expected.status[1:].tobytes()
+    for (original, offsets), (picked, picked_offsets) in zip(expected._record_columns(), actual._record_columns(), strict=True):
+        assert picked_offsets.tolist() == (offsets[1:] - offsets[1]).tolist()
+        assert picked.tobytes() == original[offsets[1]:].tobytes()
+    chosen = pl.read_parquet(union / "table.parquet")
+    assert chosen.select("qid", "ik14").equals(slate)
+    assert chosen["row"].to_list() == [1, 0, 1, 2]
+    with np.load(union / "edges.npz") as picked:
+        np.testing.assert_array_equal(picked["keys"], keys_of([0, 0, 1, 1, 1, 2], [0, 2, 0, 2, 3, 3]))
+        np.testing.assert_array_equal(picked["edges"], [3, 4, 5, 6, 7, 8])
+        assert int(picked["widest"]) == 5
+    assert (union / "raw_peaks.npy").samefile(retained / "raw_peaks.npy")
+
+    with (retained / "row_refs.npy").open("ab") as refs:
+        refs.write(b"changed")
+    with pytest.raises(ValueError, match="no longer bind the molecule cache"):
+        materialize_nominees(retained, union, slate, workers=1)
 
 
 @pytest.mark.parametrize(("q", "message"), [
