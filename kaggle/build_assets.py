@@ -685,6 +685,33 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
     return binding
 
 
+def _check_omni_archive(release: Path, imports: str, checkpoint: Path | None) -> None:
+    """Exercise the staged source with the exact head before publishing the release."""
+    args = []
+    if checkpoint is not None:
+        imports += """
+import sys
+from pathlib import Path
+import torch
+from casmi.isoformer.eval import load_isoformer
+
+model, cfg, _ = load_isoformer(Path(sys.argv[1]), torch.device("cpu"), frozen_only=True)
+if getattr(cfg, "library_donor_readout", False):
+    from casmi.isoformer.library import LibraryDonorReadout
+    if not isinstance(getattr(model, "library_donor", None), LibraryDonorReadout):
+        raise ValueError("the archived runtime cannot construct the enabled LibraryDonorReadout")
+"""
+        args.append(str(checkpoint.resolve()))
+    imported = subprocess.run(
+        [sys.executable, "-c", imports, *args], cwd=release.parent, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(release / "src")},
+    )
+    if imported.returncode:
+        raise ValueError(
+            f"omni's serve call does not import or load the checkpoint from its own tree:\n{imported.stderr[-2000:]}"
+        )
+
+
 def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None, *,
               isoformer_checkpoint: Path | None = None, isoformer_mode: str = "shadow",
               isoformer_backbone: Path | None = None) -> dict:
@@ -775,10 +802,7 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                 check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
                                  f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
                                  "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
-        imported = subprocess.run([sys.executable, "-c", check_import], cwd=scratch, capture_output=True,
-                                  text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
-        if imported.returncode:
-            raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
+        _check_omni_archive(release, check_import, isoformer_checkpoint)
         (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
         for f in sorted(S2O_PATCH.rglob("*.py")):  # a file not cut from the frozen tree is new to it
             rel = Path("src") / f.relative_to(S2O_PATCH)
