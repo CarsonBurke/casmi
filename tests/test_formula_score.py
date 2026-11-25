@@ -1,8 +1,8 @@
 import numpy as np
 import polars as pl
 
-from casmi.chem import formula_mass, formula_vector, parse_adduct, parse_formula
-from casmi.generate.formula_score import NOMINAL, _ion_geometry, ion_channels, spectral_scores
+from casmi.chem import ELECTRON, ELEMENT_MASSES, formula_mass, formula_vector, parse_adduct, parse_formula
+from casmi.generate.formula_score import N_FEATURES, NOMINAL, _ion_geometry, ion_channels, spectral_scores
 from scripts.editsearch.c3_formula_rank import ARMS, _rank_members, assign_foreign
 
 
@@ -28,6 +28,19 @@ def test_fragments_and_complements_use_the_correct_carrier_balance():
                            no_links, no_links)
     np.testing.assert_array_equal(loss[:, :5], result)
     np.testing.assert_array_equal(loss[:, 5:], result[:, 2:])
+    detailed = spectral_scores(formulas, np.array([0, 0]), np.array([0, 1]), *groups,
+                               np.array([[mz], [mz], [mz + 0.2]]), np.ones((3, 1)), np.ones(3, dtype=np.int64),
+                               no_links, no_links, True)
+    np.testing.assert_array_equal(detailed[:, :8], loss)
+    assert detailed.shape == (2, 8 + 3 * N_FEATURES)
+    assert detailed[1, 8 + N_FEATURES + 3] > detailed[1, 8 + 2 * N_FEATURES + 3]
+    observed, shift = 90., .001
+    scale = 1 + shift / (observed + precursor @ ELEMENT_MASSES - charge * ELECTRON)
+    calibrated = spectral_scores(formulas, np.array([0, 0]), np.array([0, 1]), *groups,
+                                 np.array([[mz], [mz], [mz + 0.2]]) / scale, np.ones((3, 1)),
+                                 np.ones(3, dtype=np.int64), no_links, no_links, True,
+                                 np.array([[observed, shift], [observed, shift]]))
+    np.testing.assert_allclose(calibrated, detailed, rtol=1e-8, atol=1e-8)
 
 
 def test_foreign_assignment_respects_guard_and_distance():

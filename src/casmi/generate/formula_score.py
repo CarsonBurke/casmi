@@ -15,7 +15,7 @@ from casmi.chem import (
     formula_vector,
     parse_adduct,
 )
-from casmi.generate.formula_loss import loss_evidence
+from casmi.generate.formula_loss import LOSS_COUNTS, LOSS_MASS, loss_evidence
 from casmi.inverse.annotate import I_H, M_H, RDBE_WEIGHT
 from casmi.omni.lattice import _heavy, _tables
 
@@ -31,6 +31,10 @@ SIGMA_PPM = 6.
 SIGMA_ABS = .0005
 BELOW_PRECURSOR = 1.6
 PEAK_CAP = 40
+FEATURES = ("share", "density", "complement", "graph", "graph_uniform", "graph_linear", "dominant",
+            "veto_top2", "root_share", "root_signal", "ppm_mean", "ppm_spread", "support_linear",
+            "graph_low", "graph_high")
+N_FEATURES = len(FEATURES)
 
 
 @cache
@@ -160,17 +164,84 @@ def _peak_support(mz, shift, raw, paired, nominal, density, b_off, residue, inde
     return matched, spec, complement, best_index, best_h, best_mz, best_evidence
 
 
+@njit(cache=True)
+def _root_products(formula, precursor, carrier, charge):
+    """Exact masses after common neutral products leave the recorded precursor ion."""
+    ion = formula + precursor
+    result = np.empty(len(LOSS_MASS), dtype=np.float64)
+    count = 0
+    if np.any(ion < 0):
+        return result[:count]
+    root = np.sum(ion * ELEMENT_MASSES) - charge * ELECTRON
+    for i in range(len(LOSS_MASS)):
+        ion_fragment = ion - LOSS_COUNTS[i]
+        neutral = ion_fragment - carrier
+        if (np.all(ion_fragment >= 0) and np.all(neutral >= 0) and np.all(neutral <= formula)
+                and np.sum(neutral * VALENCE) >= -4):
+            result[count] = root - LOSS_MASS[i]
+            count += 1
+    return result[:count]
+
+
+@njit(cache=True)
+def _root_ratio(mz, products):
+    width = max(SIGMA_ABS, SIGMA_PPM * 1e-6 * mz)
+    density = 0.
+    for p in products:
+        residual = abs(mz - p)
+        if residual <= 3 * width:
+            density += np.exp(-.5 * (residual / width) ** 2)
+    if density > 0:
+        return density / (len(products) * SQRT_2PI * width)
+    return 0.
+
+
+@njit(cache=True)
+def _view_features(values, mz, weights):
+    """Fixed scan features, with the log-likelihood separated from its intensity powers."""
+    terms = np.zeros(N_FEATURES, np.float64)
+    linear = np.sum(weights ** 2)
+    center, square, supported = 0., 0., 0.
+    for i in range(len(mz)):
+        w = weights[i]
+        w1 = w * w / linear
+        graph = np.log1p(SIGNAL * (values[i, 3] - 1))
+        terms[0] += w * values[i, 0]
+        terms[1] += w * np.log1p(SIGNAL * (values[i, 1] - 1))
+        terms[2] += w * np.log1p(SIGNAL * (values[i, 2] - 1))
+        terms[3] += w * graph
+        terms[4] += graph / len(mz)
+        terms[5] += w1 * graph
+        if i == 0:
+            terms[6] = graph
+        if i < 2 and values[i, 2] == 0.:
+            terms[7] += 1.
+        if values[i, 6] > 0.:
+            terms[8] += w
+            terms[9] += w * np.log1p(values[i, 6])
+        if values[i, 4] > 0.:
+            ppm = (mz[i] - values[i, 5]) / mz[i] * 1e6
+            center += w * ppm
+            square += w * ppm * ppm
+            supported += w
+            terms[12] += w1
+    if supported:
+        terms[10] = center / supported
+        terms[11] = np.sqrt(max(0., square / supported - terms[10] * terms[10]))
+    return terms
+
+
 @njit(cache=True, parallel=True)
 def spectral_scores(formulas, query, order, view_off, view_arm,
                     groups_off, charge, precursor, channels, n_channels, mz, intensity, n_peaks,
-                    parent_ids=None, loss_ids=None):
+                    parent_ids=None, loss_ids=None, details=False, calibration=None):
     """Return raw, density, complement and matched right/foreign scores per hypothesis.
 
     The same carrier, likelihood and recipient window are used for each
     paired view. A ranker mode uses the mean across its physical scans.
     """
     with_losses = parent_ids is not None and loss_ids is not None
-    n_scores = 8 if with_losses else 5
+    n_scores = (8 if with_losses else 5) + (3 * N_FEATURES if details else 0)
     result = np.zeros((len(formulas), n_scores), np.float64)
     for work in prange(len(order)):
         row = order[work]
@@ -181,14 +252,25 @@ def spectral_scores(formulas, query, order, view_off, view_arm,
             formula, atoms, size, ELEMENT_MASSES, M_H)
         scores = np.zeros(n_scores, np.float64)
         counts = np.zeros(3, np.int64)
+        detail = np.zeros((3, N_FEATURES), np.float64)
+        detail[:, -2] = np.inf
+        detail[:, -1] = -np.inf
         for group in range(groups_off[qid], groups_off[qid + 1]):
-            spec_mz = np.zeros((view_off[group + 1] - view_off[group], mz.shape[1], 4), np.float64)
+            begin, end = view_off[group], view_off[group + 1]
+            views = mz[begin:end]
+            if calibration is not None:
+                observed, delta_mass = calibration[row]
+                observed_ion = observed + np.sum(precursor[group] * ELEMENT_MASSES) - charge[group] * ELECTRON
+                views = views * (1 + delta_mass / observed_ion)
+            spec_mz = np.zeros((end - begin, mz.shape[1], 7 if details else 4), np.float64)
             for channel in range(n_channels[group]):
                 delta = channels[group, channel]
                 shift = np.dot(delta.astype(np.float64), ELEMENT_MASSES) - charge[group] * ELECTRON
                 raw, compatible, nominal, density = _ion_geometry(formula, atoms, digits, precursor[group], delta)
-                for vi in range(view_off[group], view_off[group + 1]):
-                    local = vi - view_off[group]
+                products = (_root_products(formula, precursor[group], delta, charge[group]) if details
+                            else np.empty(0, np.float64))
+                for vi in range(begin, end):
+                    local = vi - begin
                     n = n_peaks[vi]
                     best_rows = np.empty(n, np.int64)
                     best_h = np.empty(n, np.int64)
@@ -197,24 +279,34 @@ def spectral_scores(formulas, query, order, view_off, view_arm,
                     prior = np.empty(n, np.float64)
                     for i in range(n):
                         found, evidence, paired, ca, h, peak, amount = _peak_support(
-                            mz[vi, i], shift, raw, compatible, nominal, density, b_off, residue, index, heavy_mass)
+                            views[local, i], shift, raw, compatible, nominal, density, b_off, residue, index, heavy_mass)
                         if found:
                             spec_mz[local, i, 0] = 1.
                         spec_mz[local, i, 1] += evidence / n_channels[group]
                         spec_mz[local, i, 2] += paired / n_channels[group]
                         if with_losses:
                             best_rows[i], best_h[i], best_mz[i], best_evidence[i], prior[i] = ca, h, peak, amount, paired
+                        if details:
+                            if amount > spec_mz[local, i, 4]:
+                                spec_mz[local, i, 4], spec_mz[local, i, 5] = amount, peak
+                            spec_mz[local, i, 6] += _root_ratio(views[local, i], products) / n_channels[group]
                     if with_losses:
-                        conditional = loss_evidence(mz[vi, :n], parent_ids[vi, :n], loss_ids[vi, :n], best_rows,
+                        conditional = loss_evidence(views[local, :n], parent_ids[vi, :n], loss_ids[vi, :n], best_rows,
                                                     best_h, best_mz, best_evidence, atoms, digits, formula,
                                                     precursor[group], delta, VALENCE, SIGMA_PPM, SIGMA_ABS,
                                                     SIGNAL, prior)
                         spec_mz[local, :n, 3] += conditional / n_channels[group]
-            for vi in range(view_off[group], view_off[group + 1]):
+            for vi in range(begin, end):
                 if n_peaks[vi] == 0:
                     continue
                 lane = view_arm[vi]
-                local = vi - view_off[group]
+                local = vi - begin
+                if details:
+                    n = n_peaks[vi]
+                    local_features = _view_features(spec_mz[local, :n], views[local, :n], intensity[vi, :n])
+                    detail[lane, :-2] += local_features[:-2]
+                    detail[lane, -2] = min(detail[lane, -2], local_features[3])
+                    detail[lane, -1] = max(detail[lane, -1], local_features[3])
                 for i in range(n_peaks[vi]):
                     weight = intensity[vi, i]
                     values = spec_mz[local, i]
@@ -237,4 +329,10 @@ def spectral_scores(formulas, query, order, view_off, view_arm,
             for lane in range(3):
                 if counts[lane]:
                     result[row, 5 + lane] = scores[5 + lane] / counts[lane]
+        if details:
+            for lane in range(3):
+                if counts[lane]:
+                    start = n_scores - (3 - lane) * N_FEATURES
+                    result[row, start : start + N_FEATURES - 2] = detail[lane, :-2] / counts[lane]
+                    result[row, start + N_FEATURES - 2 : start + N_FEATURES] = detail[lane, -2:]
     return result
