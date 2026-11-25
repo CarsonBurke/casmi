@@ -152,7 +152,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pack", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--steps", type=int, default=1792)
+    p.add_argument("--steps", type=int, default=2048)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--width", type=int, default=32)
     args = p.parse_args()

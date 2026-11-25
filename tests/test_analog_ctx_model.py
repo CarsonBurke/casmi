@@ -39,6 +39,11 @@ def test_analog_reader_masks_self_and_empty_context_and_backpropagates():
     assert states.shape == (2, 8)
     assert torch.count_nonzero(states[1]) == 0
     assert torch.count_nonzero(states[0]) > 0
+    atoms = model.graphs(graph)
+    encoded_peaks = model.encode_peaks(batch.peaks, batch.delta_formula)
+    cached_scores, cached_states = model.read(atoms, graph.valid, batch, peak_state=encoded_peaks)
+    torch.testing.assert_close(cached_scores, scores)
+    torch.testing.assert_close(cached_states, states)
     scores.sum().backward()
     assert model.queries.weight.grad is not None
     none, empty = model(graph, batch, torch.tensor([[False]]))
