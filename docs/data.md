@@ -109,9 +109,15 @@ IsoFormer frozen-load compatibility.
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
 to 13,637 positive fit and 807 formula-disjoint development bags, with a 31-row development-key
 veto on fit rivals. `casmi.isoformer.stage3` builds the receipt and reads the original graph and
-spectrum stores. `one-epoch-plan.pt` will hold the shared CPU-built native batch plan, signed to the
-strict roster and its edge geometry. `scripts/iso_unfreeze/matched.sh` passes the same plan to the
+spectrum stores. `one-epoch-plan.pt` (6.4 MiB) holds 6,846 fit and 404 development native batches, signed
+to the strict roster and its edge geometry. `scripts/iso_unfreeze/matched.sh` passes the same plan to the
 frozen and unfreeze arms. [Profile protocol](experiments/2026-11-24_iso-unfreeze_matched-bf16-profile.md)
+
+`held/` under the same experiment root stores the fixed np500, W1, H1 and clean-z candidate and
+acquisition joins built by `scripts/iso_unfreeze/held.py`. The native graph, spectra and kinetic
+geometry arrays are shared by reference. Large source tables use query-intact batches. The stage
+manifests bind the original candidate roster and each shard's physical list.
+[Matched fit and read protocol](experiments/2026-11-24_iso-unfreeze_joint-kinetic-axial.md)
 
 ## Guarded Spec2FP inputs
 
