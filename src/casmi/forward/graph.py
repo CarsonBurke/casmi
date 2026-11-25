@@ -22,7 +22,8 @@ class TrainStep(GraphedStep):
     """
 
     def __init__(self, model: torch.nn.Module, fwd, opts: list[torch.optim.Optimizer], ema, batch: StaticBatch,
-                 spectra_per_batch: float, max_grad_norm: float = 1.0, warmup: int = 3):
+                 spectra_per_batch: float, max_grad_norm: float = 1.0, warmup: int = 3, *,
+                 acquisition_augmentation: bool = False, initial_step: int = 0):
         super().__init__(batch, warmup)  # gradients are allocated inside the graph's own pool and stay there
         self.model, self.fwd, self.opts, self.ema = model, fwd, opts, ema
         self.spectra_per_batch, self.max_grad_norm = spectra_per_batch, max_grad_norm
@@ -31,6 +32,7 @@ class TrainStep(GraphedStep):
         self.diag_names = self.grad_norms.names + [
             "diag/noise_gate_mean", "diag/noise_gate_min", "diag/noise_gate_max", "diag/logit_absmax"]
         device = self.params[0].device
+        self.aug_step = torch.tensor(initial_step, device=device) if acquisition_augmentation else None
         self.grad_norm = torch.zeros((), device=device)
         self.diag = torch.zeros(len(self.diag_names), device=device)
         self.totals = torch.zeros(2, device=device, dtype=torch.float64)
@@ -40,8 +42,14 @@ class TrainStep(GraphedStep):
             opt.zero_grad(set_to_none=True)
 
     def _body(self) -> None:
+        batch = self.batch.views
+        if self.aug_step is not None:
+            from casmi.forward.acquisition import augment
+
+            batch = augment(batch, self.aug_step)
+            self.aug_step.add_(1)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            out = self.fwd(self.batch.views)
+            out = self.fwd(batch)
         spec_ll = out["spec_ll"]
         (-spec_ll.sum() / self.spectra_per_batch).backward()
         with torch.no_grad():

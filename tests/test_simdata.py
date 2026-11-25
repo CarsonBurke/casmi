@@ -2,14 +2,17 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 
 from casmi import receipt
 from casmi.chem import ELEMENTS, ELEMENT_MASSES
 from casmi.forward.data import I_H, I_O, M_H
 from scripts.simdata import prepare
+from scripts.simdata.compact_eval import shard_queries
 from scripts.simdata.compact_fit import acquisition_sample, cluster_sample
 from scripts.simdata.evaluate import report
 from scripts.simdata.palette import annotated_residual, palette_counts
+from scripts.simdata.readout import read
 
 
 def test_compact_sample_prefers_distinct_conditions_and_keeps_acyclic_owners():
@@ -82,3 +85,31 @@ def test_matched_read_collapses_aliases_and_counts_absent_truths(tmp_path):
     receipt.write(scores / "manifest.json", {"prep": receipt.file_digest(stage / "manifest.json"),
                                              "scores": receipt.file_digest(scores / "scores.parquet")})
     assert report(stage, scores)["mrr25"] == {"cut_only": .75 / 3, "fwd_ll": .5 / 3}
+
+
+def test_held_shards_keep_queries_whole_and_count_empty_candidates():
+    queries = pl.DataFrame({"qid": [1, 3, 9, 11]})
+    candidates = pl.DataFrame({"qid": [1] * 8 + [3] * 4 + [9] * 4})
+    parts = [shard_queries(queries, candidates, i, 2)["qid"].to_list() for i in range(2)]
+    assert sorted(parts[0] + parts[1]) == queries["qid"].to_list()
+    assert all(candidates["qid"].is_in(part).sum() == 8 for part in parts)
+
+
+def test_matched_rollup_requires_each_declared_shard(tmp_path):
+    parts = []
+    for i in range(2):
+        stage, run = (tmp_path / f"{label}-{i}" for label in ("stage", "run"))
+        stage.mkdir()
+        run.mkdir()
+        qs, scores = stage / "queries.parquet", run / "scores.parquet"
+        pl.DataFrame({"qid": [i]}).write_parquet(qs)
+        pl.DataFrame({"qid": [i], "ik14": ["key"], "mkey": ["key"], "is_true": [True],
+                      "rearrangement": [0.0]}).write_parquet(scores)
+        receipt.write(stage / "manifest.json", {"panel": "np500", "shard": [i, 2], "queries": 1,
+                      "candidates": 1, "inputs": {"queries.parquet": receipt.file_digest(qs)}})
+        receipt.write(run / "manifest.json", {"prep": receipt.file_digest(stage / "manifest.json"),
+                      "scores": receipt.file_digest(scores), "checkpoints": {"rearrangement": "bound"}})
+        parts.append((stage, run))
+    with pytest.raises(ValueError, match="complete held shard partition"):
+        read(parts[:1])
+    assert read(parts)["mrr25"] == {"rearrangement": 1.0}
