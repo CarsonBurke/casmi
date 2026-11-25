@@ -7,6 +7,9 @@ output_root=$(realpath -m "${2:?expected a new benchmark output directory}")
 prebuilt_clean_z=${3:-}
 prebuilt_np500=${4:-}
 prebuilt_baseline=${5:-}
+if [[ -n "$prebuilt_baseline" ]]; then
+    prebuilt_baseline=$(realpath "$prebuilt_baseline")
+fi
 resume=${C3_RESUME:-0}
 if [[ "$resume" != 1 && -d "$output_root" && -n $(ls -A "$output_root") ]]; then
     printf 'Use a fresh output directory: %s\n' "$output_root" >&2
@@ -68,7 +71,6 @@ beam=scripts.editsearch.c3_beam
 if [[ -e "$output_root/base.parquet" && "$resume" == 1 ]]; then
     :
 elif [[ -n "$prebuilt_baseline" ]]; then
-    prebuilt_baseline=$(realpath "$prebuilt_baseline")
     for item in base.parquet base.sources.parquet base.json; do
         ln -s "$prebuilt_baseline/$item" "$output_root/$item"
     done
@@ -126,6 +128,9 @@ for part in round1 base round2 rewrite; do
             --previous "$output_root/round1.parquet" --scores "$output_root/round1_inv.parquet" \
             --seen "$output_root/round1.parquet" --out "$output_root/round2.parquet"
     elif [[ "$part" == rewrite && ( "$resume" != 1 || ! -e "$output_root/rewrite.json" ) ]]; then
+        cpu inverse-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
+            --edits "$output_root"/{round1,round2}.parquet --inverse "$output_root"/{base,round1,round2}_inv.parquet \
+            --out "$output_root/read_inverse"
         cpu rewrite 8m 3G -m "$beam" propose --inputs "$input_root" --depth 3 --rounds 3 --rewrite \
             --previous "$output_root/round2.parquet" --scores "$output_root/round2_inv.parquet" \
             --prior-scores "$output_root/round1_inv.parquet" --beam 3 --child-cap 8 --slate 22 \
@@ -139,7 +144,7 @@ for part in round1 base round2 rewrite; do
         :
     elif [[ "$part" == base && -n "$prebuilt_baseline" ]]; then
         test -f "$prebuilt_baseline/base_packed/prepare.json"
-        ln -s "$prebuilt_baseline/base_packed" "$output_root/base_packed"
+        ln -sfn "$prebuilt_baseline/base_packed" "$output_root/base_packed"
     else
         cpu "${part}-inverse-pack" 15m 5G -m "$beam" prepare --inputs "$input_root" --ckpt "$switch_weights" \
             --candidates "$output_root/$part.parquet" --out "$output_root/${part}_packed"
@@ -147,6 +152,7 @@ for part in round1 base round2 rewrite; do
     if [[ "$resume" == 1 && -e "$output_root/${part}_inv.json" ]]; then
         continue
     fi
+    test -f "$output_root/${part}_packed/prepare.json"
     gpu "${part}-inverse" 8m 5G 7.5 -m "$beam" inverse --inputs "$input_root" \
         --candidates "$output_root/$part.parquet" --prepared "$output_root/${part}_packed" \
         --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet"
