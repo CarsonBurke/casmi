@@ -278,6 +278,8 @@ class OConfig(KConfig):
     unit_spectra: int = 0  # a unit member's spectra at most (0: `spectra_per_mol`, the NLL items')
     unit_spectra_counts: tuple[float, ...] = ()  # else drawn from these weights over 1, 2, ... (`data.UnitConfig`)
     unit_coverage: str = ""  # fixed physical sampling table for a sealed fit
+    unit_donors: str = ""  # signed positive/positive, matched-acquisition units in a sealed fit
+    donor_readout_weight: float = 0.0
     unit_dataset: bool = False  # every unit one dataset class, e180 or not (`data.UnitConfig.single_dataset`)
     members: int = 6
     delete_share: float = 0.55
@@ -410,6 +412,10 @@ class OConfig(KConfig):
         if self.unit_coverage and not (self.sealed_fit and self.unit_dataset and self.units == "group"
                                        and self.unit_spectra_counts == (4., 1.)):
             raise ValueError("coverage policy requires a sealed one-source fit and the original synthetic scan mix")
+        if (self.unit_donors or self.donor_readout_weight) and not (
+                self.unit_donors and self.unit_coverage and self.readout and self.matching == "donor"
+                and self.donor_readout_weight > 0):
+            raise ValueError("the auxiliary readout loss requires audited matched donors and native donor matching")
         if self.acquire_target and not self.acquire:
             raise ValueError("acquire_target calibrates the augmentation: give its count curves (`acquire`)")
         if self.acquire and self.lattice:
@@ -1769,6 +1775,7 @@ def fit_binding(cfg: OConfig) -> dict | None:
         raise ValueError(f"{path}: molecule rows refer to a different store")
     verified = receipt.file_digest(path)
     coverage_binding(cfg, verified)
+    donor_binding(cfg, verified)
     return verified
 
 
@@ -1780,6 +1787,17 @@ def coverage_binding(cfg: OConfig, fit: dict | None) -> dict | None:
     identity = receipt.file_digest(path)
     if record["fit_binding"] != fit or record["policy"] != identity:
         raise ValueError("coverage bytes or their audited positive membership changed")
+    return identity
+
+
+def donor_binding(cfg: OConfig, fit: dict | None) -> dict | None:
+    if not cfg.unit_donors:
+        return None
+    path = Path(cfg.unit_donors)
+    info = json.loads(path.with_suffix(".json").read_text())
+    identity = receipt.file_digest(path)
+    if info.get("fit_binding") != fit or info.get("policy") != identity:
+        raise ValueError("matched donor rows differ from their signed fit and acquisition audit")
     return identity
 
 
@@ -1815,7 +1833,7 @@ def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage
     stale_rows(edges, groups / "packed")
     if cfg.unit_coverage:
         count = json.loads(edges.with_suffix(".json").read_text())
-        if count.get("coverage") != coverage_binding(cfg, fit):
+        if count.get("coverage") != coverage_binding(cfg, fit) or count.get("donors") != donor_binding(cfg, fit):
             raise ValueError("sealed counts do not bind the exact acquisition coverage used by the planner")
 
     def build_plan():
@@ -1981,7 +1999,7 @@ class Run:
         if key not in self.graphs:
             plan, cfg = self.inp.plan, self.cfg
             batch = StaticBatch(shape, self.device)
-            fwd = compile_static(OmniLoss(self.net, shape, self.inp.hits), cfg.compile_mode)
+            fwd = compile_static(OmniLoss(self.net, shape, self.inp.hits, cfg.donor_readout_weight), cfg.compile_mode)
             sets = step_sets(self.param_sets, self.opt_sets, shape)
             emas = [self.emas[s] for s, _, _ in sets]
             step = OmniStep(fwd, sets, emas, batch, plan.nll_per_batch, plan.units_per_batch, self.alpha,
@@ -2002,7 +2020,7 @@ class Run:
             return None
         key, (step, _) = next(iter(self.graphs.items()))
         shape = self.inp.plan.comb_shapes[key[1]] if key[0] == "comb" else self.inp.plan.nll_shape
-        loss = OmniLoss(self.net, shape, self.inp.hits)
+        loss = OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             ent = depth_entropy(self.net, lambda: loss(step.batch.views))
         return {"graph": "/".join(map(str, key)), **ent}
@@ -2013,7 +2031,7 @@ class Run:
         value cannot size it: at `gauge_share` of L0 it is that share of the loss once R's member mean reaches
         about 1 nat RMS over the columns). Fixed after."""
         step.batch.load(buf)
-        loss = OmniLoss(self.net, shape, self.inp.hits)
+        loss = OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             out = loss(step.batch.views)
         l0 = float((out["ce"] + self.cfg.qce_weight * out["qce"]) / out["units"].clamp(min=1))
@@ -2277,7 +2295,8 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
         same = ("seed", "cond_dropout", "drop_domain", "neutral_domain", "acquire", "acquire_target",
-                "acquire_broad", "qce_weight", "alphas", "likelihood", "sealed_fit", "unit_coverage")
+                "acquire_broad", "qce_weight", "alphas", "likelihood", "sealed_fit", "unit_coverage", "unit_donors",
+                "donor_readout_weight")
         if run_cfg.get("fit_binding") != inp.fit:
             raise ValueError("a resumed run keeps its audited fit roster")
         default = OConfig.__dataclass_fields__  # a field newer than the run's config: the run had its default
@@ -2985,7 +3004,8 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
     def step_of(b):
         if b not in steps:
             sets = step_sets(run.param_sets, run.opt_sets, shapes[b])
-            steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits), sets, [run.emas[s] for s, _, _ in sets],
+            steps[b] = OmniStep(OmniLoss(run.net, shapes[b], run.inp.hits, cfg.donor_readout_weight),
+                                sets, [run.emas[s] for s, _, _ in sets],
                                 StaticBatch(shapes[b], run.device), plan.nll_per_batch, plan.units_per_batch,
                                 run.alpha, qce_weight=cfg.qce_weight, gauge_weight=run.gauge_weight, nll_terms=nll_terms(cfg))
         return steps[b]
