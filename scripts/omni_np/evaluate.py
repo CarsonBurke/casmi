@@ -202,7 +202,8 @@ def score_path(pack: Path, name: str, checkpoint: str | Path) -> tuple[Path, Pat
     score = pack / "scores" / f"{name}_channels.parquet"
     metadata = pack / "scores" / f"{name}.json"
     m = json.loads(metadata.read_text())
-    seen = m["network"]["ckpt"]
+    net = m["network"]
+    seen = net["path"] if net.get("read_as") == "omni-control" else net["ckpt"]
     if isinstance(checkpoint, Path):
         matches = Path(seen).resolve() == checkpoint.resolve()
     else:
