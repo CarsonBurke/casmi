@@ -210,3 +210,20 @@ and 65.64 CPU-s. Initial score hashes are `de9691f7eb78…` (S2) and
 `3b43f39810b5…` (S3). The donor plan hash is `5705a9edea0c…` and the
 S3 fit geometry hash is `dd73c8259449…`. The top-GNN counterpart
 remains queued with the original 18.5 GiB device declaration.
+
+### Frozen fit admission while the treatment waits
+
+The completed frozen profile sizes the control fit. Its prescribed recipe,
+3,423 updates, sealed donor/S3 batch plans and holdout inputs are already
+committed. Admit that fit independently within its measured envelope.
+The treatment continues to require its own profile. Do not open any held
+score until both fixed endpoints publish. The two arms retain the same
+source snapshot, seeds, model, and loss objectives.
+
+At 282 ms/warm update the control reference is 965 update-window seconds.
+Forecast 720–1,280 useful GPU-s (floor 610 across the two exact forward and
+backward streams), and .24–.52 CPU-h (floor .16 for all physical batch
+collation, copies and optimizer dispatch). The 10.34 GiB measured process
+peak implies a 12.93 GiB charge. Declare 13 GiB device, 6 GiB host with
+4.0–4.8 GiB anon expected and a 2.6 GiB floor, four CPUs, priority 2.
+Use 24-minute resumable attempts with the 1,260 s stop guard.
