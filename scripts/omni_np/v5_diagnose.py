@@ -124,13 +124,18 @@ def np500(data: Path):
     }, paths
 
 
-def w1(data: Path):
-    q, roster, known, _ = current_w1.current_rows(data)
+def strict_w1_copies(data: Path) -> tuple[set[int], Path]:
     exposure = data / "tmp/omni_np_kin2_gap_20261125/exposure.json"
     lineage = json.loads(exposure.read_text())["fit"]
     copies = set(lineage["omni_kin2"]["ancestry"]["w1_copy"]["source"]["queries"])
     copies.update(qid for arm in ("v1", "v2", "v3") for stream in ("solo", "donor")
                   for qid in lineage[arm][stream]["w1_copy"]["source"]["queries"])
+    return copies, exposure
+
+
+def w1(data: Path):
+    q, roster, known, _ = current_w1.current_rows(data)
+    copies, exposure = strict_w1_copies(data)
     inputs = [*known.values(), exposure]
     parts = []
     for source in current_w1.SOURCES:
