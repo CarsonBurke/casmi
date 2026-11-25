@@ -1671,6 +1671,22 @@ zero issued-lane copy witnesses and zero held donor conflicts
 under the combined copy closure.
 [Production pack record](experiments/2026-11-25_iso-rag_wide-donor-materialize.md)
 
+`data/tmp/iso_rag_20261125/v4-preflight/` contains the
+R4/R25 strict-fit views and held R25 mask bound to the
+Omni V4 copy embargo. The 2.1 GiB logical array directory
+shares extents with the original signed packs. It certifies
+six excluded fit bags, two held ledger slots sharing one
+vetoed donor, native fit and validation geometry, all
+existing eval lanes and a separate S2 counted-pair census.
+Build with `scripts.iso_rag.v4_preflight`. The W1 comparison
+uses the same 2,736-query quarantine as the wide packs.
+
+`data/tmp/iso_rag_20261125/donor-signal-audit/` (104 KiB) holds
+the same-slot Flash⁴ and ModCos⁴ donor weighting audit and
+per-bag RR@25 results for W1, H1 and np500. Reproduce it
+with `scripts.iso_rag.donor_signal_audit`.
+[V4 and donor audit record](experiments/2026-11-25_iso-rag_v4-preflight-donor-completeness.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

@@ -463,7 +463,7 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
               pack.cell_fid, pack.cell_is_true, pack.cell_ev, pack.cell_ev_valid)
     for values in arrays:
         hasher.update(f"{values.dtype.str}:{values.shape}".encode())
-        hasher.update(memoryview(np.ascontiguousarray(values)).cast("B"))
+        hasher.update(memoryview(np.ascontiguousarray(values).reshape(-1)).cast("B"))
     return {"sha256": hasher.hexdigest(), "shapes": [asdict(shape) for shape in pack.shapes]}
 
 

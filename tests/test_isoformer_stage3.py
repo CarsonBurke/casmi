@@ -65,8 +65,13 @@ def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(
         return (), np.zeros(len(rs.ends), dtype=np.int64)
 
     monkeypatch.setattr(stage3_data, "_pack_read_batches", pack)
-    a = stage3_data.build_stage3_pack("test", bags, rows, None, None, None, seed=11)
-    b = stage3_data.build_stage3_pack("test", bags.reverse(), rows.reverse(), None, None, None, seed=11)
+    a = stage3_data.build_stage3_pack("test", bags, rows, None, None, None, seed=11, n_ev_channels=0)
+    b = stage3_data.build_stage3_pack("test", bags.reverse(), rows.reverse(), None, None, None,
+                                    seed=11, n_ev_channels=0)
+    from casmi.isoformer.train_s3 import _s3_geometry
+
+    assert a.cell_ev.shape[-1] == 0
+    assert _s3_geometry(a) == _s3_geometry(b)
     for field in ("query_to_bag", "cell_fid", "cell_is_true", "bucket"):
         np.testing.assert_array_equal(getattr(a, field), getattr(b, field))
     for field in ("i_mol", "i_spec", "i_cell", "ends"):
