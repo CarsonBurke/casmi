@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: simdata
 arm: matched-forward-read
-status: running
-result: "Clean-z NP fidelity is .3281 cosine and .2955 entropy for rearrangement vs .3326 and .3026 for acquisition; held ranking pending."
+status: completed
+result: "Stage 1 fails: rearrangement np500 .5348 vs Omni .5627 (−.0279, paired 95% CI [−.0565,−.0004]) and archival fwd .7280; H1 .1452 vs fwd .1625 and Omni .1568. Clean-z NP cosine .3281 vs acquisition .3326."
 topics: forward-model, eval-protocol, np-chemistry, dev-panels, speed
 ---
 
@@ -94,3 +94,39 @@ Unified np500 jobs `24863`–`24867` share snapshot `583a579867ca`. They replace
 | z_other | 517 | .4727 / .4247 | .4677 / .4232 | .4626 / .4170 |
 
 Across all clean-z owners, rearrangement versus acquisition median cosine changes +.0032 (.4835 vs .4804) and median entropy −.0055 (.4161 vs .4216), below the preregistered +.02 and +.01 respectively. On z_np, mean cosine changes −.0045 and mean entropy −.0071 versus the matched acquisition arm. The natural-product gap to z_other persists for all arms. The internal likelihood gain is unaccompanied by a clean-z fidelity gain over the matched arm. This is a truth-only read bound to measured owners. [Clean-z read](../../data/tmp/simdata_20261124/clean-z-read.json)
+
+### 2026-11-24 · H1 replay and aggregation
+
+`24852` completed the H1 candidate and truth-acquisition replay. The lease took 172 s and 171 CPU-s, with 2.6 GiB peak anon, 4.8 GiB inclusive, 12.1 GiB VRAM, and 44% GPU busy. This corresponds to roughly 76 GPU-s at the scope's measured busy fraction versus 80 useful GPU-s predicted. Aggregate H1 independently using the registered paired RR@25 and fidelity protocol. Cost forecast below 15 CPU-s (minimum ~2), with 1.0 GiB peak anon/minimum .5 GiB, two CPUs, 3 GiB cap and zero GPU.
+
+`24882` aggregated 995,899 candidate/acquisition scores on all 154 queries (145 truths present), CPU 0.38 s and .55 GiB peak anon. Matching split 703 planned batches into 1,131 physical batches; repeated fixed-shape work is a serving cost on this pack.
+
+| H1 arm | MRR@25 | Rearrangement minus arm (paired 95% CI) | Cosine / entropy on 145 truths |
+| --- | ---: | ---: | ---: |
+| Archived forward-v2 | .16248 | −.01729 [−.06708,+.03204] | — |
+| Archived Omni | .15679 | −.01160 [−.05914,+.03411] | — |
+| Fresh cuts-only | .11468 | +.03051 [−.00998,+.07261] | .4560 / .3827 |
+| Acquisition-only | .10773 | +.03746 [+.00672,+.07057] | .4540 / .3892 |
+| Rearrangement | .14519 | — | .4642 / .3971 |
+
+Rearrangement helps the matched library-free model on H1, but the absolute held score misses both incumbents. The H1 promotion requirement fails irrespective of the pending np500 replay. The confidence intervals leave uncertainty about the incumbent gap. No simulation or GeMS assignment uses this checkpoint. [H1 read](../../data/tmp/simdata_20261124/h1-read.json)
+
+The first unified np500 shard `24863` passed with 245,091 candidate/acquisition scores and no batch splitting (106/106). Peak VRAM 11.8 GiB, anon 2.7 GiB, lease 88 s and 13% busy. The remaining shards use the same batch shape and at most an extra .06 GB of packed input or 70 residual slots per spectrum. Set the untouched `24865`–`24867` declarations to 15 GiB from the measured peak and that margin. The 4 GiB host cap remains above the measured 3.8 GiB inclusive peak. The final rollup still requires all five shards.
+
+### 2026-11-24 · np500 result and Stage 1 decision
+
+Jobs `24863`–`24867` covered 303,162 candidate rows and 1,632,027 candidate/acquisition scores per arm across the same 658 physical batches with no splits. The aggregate `24883` required all five shards, identical checkpoint digests, unique query bags, and one physical row per query/candidate ID. It took 0.78 CPU-s and 0.68 GiB peak anon.
+
+| np500 arm | MRR@25 | Rearrangement minus arm (paired 95% CI) | Cosine / entropy on 500 truths |
+| --- | ---: | ---: | ---: |
+| Archived forward-v2 | .72798 | −.19316 [−.22414,−.16229] | .5442 / .4824 |
+| Archived Omni kinetics | .56272 | −.02790 [−.05650,−.00039] | — |
+| Fresh cuts-only | .53195 | +.00287 [−.02187,+.02676] | .4420 / .3856 |
+| Acquisition-only | .50971 | +.02512 [+.00354,+.04841] | .4699 / .4040 |
+| Rearrangement | .53482 | — | .4737 / .4039 |
+
+Median np500 cosine changes −.0002 (.5188 vs .5190) and median entropy −.0077 (.4396 vs .4473) versus matched acquisition. The gain versus that arm in RR is accompanied by neither a gain versus fresh cuts-only in RR nor the forecast held fidelity gain. The archived forward-v2 score measures the served benchmark under its historical training recipe. The [fit audit](2026-11-24_simdata_compact-np-fit.md) found 496 np500 owners eligible in the F0 stream, so the .193 gap to archived forward-v2 does not estimate a clean retraining effect. The treatment also falls .0279 below the verified Omni likelihood and misses both H1 incumbents. [np500 read](../../data/tmp/simdata_20261124/np500-read.json)
+
+**Decision.** Stage 1 fails for this compact, library-free implementation. The residual head improves the matched acquisition arm's internal likelihood and held rank on both panels. On np500 its absolute score is within .003 of fresh cuts-only, while on H1 both historical incumbents are ahead. Realism did not improve consistently across the held fidelity panels. Those reads leave the general data-engine hypothesis open while rejecting promotion of these weights. Keep the guarded 391,095-structure pool and GeMS precursor index. No Stage 2 spectra, GeMS labels, reader fit, or full K1 ranking replay was produced.
+
+**Compute.** The five np500 leases total 324.3 s and 342.41 CPU-s with 2.70 GiB peak anon, 11.77 GiB max VRAM and 13–24% per-lease GPU busy, or 53.4 busy-equivalent GPU-s across the leases. The two training arms and H1/clean-z likewise missed the 80% target. Separate shard startup and compilation repeatedly charged the lease, and H1 repacked 703 planned batches into 1,131 launches. The two fit first-validation times consumed 53–56% of their leases, and their validation cadence was every 16 steps. Those observations identify costs to eliminate before any scale work. The remaining shards' scheduler declarations were lowered to 15 GiB, while the frozen gpuscope wrapper continued to show its original 16 GiB declarations.
