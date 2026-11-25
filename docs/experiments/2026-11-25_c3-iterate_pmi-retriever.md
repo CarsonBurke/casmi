@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: pmi-retriever
 status: running
-result: "Measured-only complement seals 218,669 owners and 1,324,581 scans disjoint from all 19,004 recipients. Native score inputs contain 466,138 physical pairs. Fit in queue."
+result: "Rebuilt full-copy complement seals 218,669 measured owners and 1,324,581 scans disjoint from 18,997 recipients; 465,186 score pairs. Replacement first slice 25994 queued."
 topics: c3-absent-truth, writer, training-recipe, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_parent_pmi_fit.py
 scratch: data/tmp/c3_parent_pmi_20261125/
@@ -139,3 +139,54 @@ The active `c3-parent-pmi-after-25849.service` follows the first accepted reserv
 score/pack snapshot `3d5c942916df`. CPU regression 25841 passed 62 tests with two GPU-marked
 cases skipped. At handoff the first fit slice was queued for shared VRAM admission, with no
 trained retriever or ranked outputs yet.
+
+## 2026-11-25 · Rebuilt base-pack recipient and copy audit
+
+The producer completed the full V3 copy embargo in 25923. Its writer cohort changes,
+while the separately trained recipient-complement cohort remains distinct. Verify that
+the rebuilt pack and measured carrier bind the same complete copy closure as the sealed
+complement. Replay only the fit recipient projection and compare the exact qid, owner,
+formula, role, and ordered acquired scans with the registered 19,004 bags. This determines
+whether the old sealed recipient geometry and fit complement can serve the new carrier.
+Predict identical recipients since the existing projection already applied the full
+copy veto. Do not rebuild candidate pairs or touch held labels. Estimate 6–22 CPU-s
+(floor 4), 0.7–1.7 GiB peak anon (floor .55), four CPUs, 3 GiB cap, 90 seconds via
+cpujob with zero GPU.
+
+CPU 25987 found 18,997 current recipients, seven fewer than the old signed tape.
+One shared bag has different bound scan rows. No new recipient key appeared. The
+full copy root proof matched the rebuilt writer, measured carrier, and old complement.
+The projection used 3.65 scoped CPU-s and .98 GiB peak anon.
+[Recipient comparison](../../data/tmp/c3_parent_pmi_20261125/base-rebuild-parity.json)
+
+Before the first real update, 25849 failed during experimental Inductor event timing
+with `Both events must be completed before calculating elapsed time`. Retire that attempt
+and its old downstream tape. Freeze a fresh catalogue-control recipient view, complement,
+and native score geometry under `data/tmp/c3_parent_pmi_20261125/full-copy/` using the
+rebuilt pack. Keep the previous signed inputs for the historical read. Use one CPU lease
+each for the three stages, reusing cached physical arrays and token spellings. Forecast
+10–55, 8–35 and 30–70 CPU-s (floors 8, 6 and 30), with .8–2.4 GiB peak anon each
+(floor .6). Use four CPUs, 4 GiB, three minutes per stage, and zero GPU.
+
+After the three updated receipts seal, retry the same 3,000 update slice and native
+graphs from scratch. Select the installed Triton timer using
+`TORCHINDUCTOR_USE_EXPERIMENTAL_BENCHMARKER=0` for the same compiler and shapes. Use the
+existing reservation, analytical floor, time budget, 9,000-update plan, and 80% duty gate.
+Carry the timer selection to continuation slices. The alternative timer may select
+different compiled kernels, so use fresh performance measurements.
+
+Jobs 25988–25990 sealed 16,622 fit bags and 2,375 selection bags. The newly bound
+complement still contains 218,669 measured owners and 1,324,581 measured acquisitions.
+Score geometry includes 455,964 fit and 9,222 clean-z physical pairs, with all 738 held
+queries retained. It uses 422 MiB for the staged arrays. Recipient preparation took
+13.10 scoped CPU-s at 1.10 GiB peak anon. Complement staging took 8 s attempt wall
+at 1.01 GiB peak anon. Score preparation took 43.65 CPU-s at 2.19 GiB peak anon.
+[Updated fit guard](../../data/tmp/c3_parent_pmi_20261125/full-copy/fit/fit_guard.json) ·
+[Native score geometry](../../data/tmp/c3_parent_pmi_20261125/full-copy/score-inputs/meta.json)
+
+MLQ 25994 is the new first slice. A CPU import verified that the timer selection
+resolves to `TritonBenchmarker`. The active `c3-parent-pmi-after-25994.service` passes
+that selection to downstream submissions and waits for the existing production
+profile gate. The obsolete 25849 received a cancellation request after its model
+process exited. Its monitor remained in a blocked driver syscall at verification.
+No GPU profile and no model release exist at this read.

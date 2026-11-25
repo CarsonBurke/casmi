@@ -60,3 +60,13 @@ denominator uses 1–20 CPU-s, .4–1.2 GiB, four CPUs, 3 GiB and three minutes.
 The `c3-mixed-pmi-writer-after-retriever.service` dispatcher is active with training and
 evaluation snapshot `ecf9c4293480`. It waits for the immutable paired tapes to come from the
 retriever producer. CPU job 25953 passed 38 focused runtime, gate, lineage and held-reader tests.
+
+## 2026-11-25 · Replace queued parents after the full-copy rebuild
+
+The [recipient audit](2026-11-25_c3-iterate_pmi-retriever.md) found seven removed recipients
+and one updated acquisition list. The rebuilt parent fit uses 16,622 measured fit bags
+and 2,375 selection bags. It preserves the separately sealed 738-query clean-z denominator.
+Keep the original recipes, attempt budgets and three matched lanes. The previous watcher
+was stopped before any prompt tape or model fit released. The active
+`c3-mixed-pmi-writer-after-full-copy.service` waits on the rebuilt PMI producer for 25994
+and writes under `data/tmp/c3_mixed_pmi_writer_20261125/full-copy/`.

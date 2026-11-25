@@ -3115,6 +3115,13 @@ tokens and lossless physical acquisition features. `scripts/editsearch/c3_parent
 builds it and projects the pinned final writer into exact catalogue ranks for the mixed writer.
 [PMI experiment](experiments/2026-11-25_c3-iterate_pmi-retriever.md)
 
+`data/tmp/c3_parent_pmi_20261125/full-copy/` is the active PMI rebuild. It holds
+`recipients/` (26 MiB, 18,997 bags), `fit/` (5.8 MiB plus shared arrays), and
+`score-inputs/` (422 MiB, 465,186 candidate pairs). The same builders use the updated
+writer pack with its full V3 embargo and seal the unchanged held clean-z roster.
+`base-rebuild-parity.json` in the parent directory measures the transition from the old recipients.
+[Rebuilt complement record](experiments/2026-11-25_c3-iterate_pmi-retriever.md)
+
 `data/tmp/c3_w1_inject_20261125/` holds the W1 control and bridge/edit replacement slates
 (`stage/`, 15 MiB), paired truth-support read (`support/`, 40 KiB) and shared counted geometry
 (`geometry/`, 397 MiB exclusive with the incumbent graph prefix reflinked). The builders are

@@ -180,3 +180,19 @@ Its dependent terminal job 25579 skipped. The producer restored the guarded sele
 12,000-step release gate and signed release path. It was active at verification. Both registered runners still
 have their original inputs and matching plans. The controller uses no GPU and starts neither runner before
 the successful terminal job and arrival of the signed release.
+
+### 2026-11-25 · Full V3 copy embargo replacement
+
+Writer build 25923 replaced the base pack and analog carrier with the full V3 physical-copy
+embargo. The same measured-only recipe runs in 25963 through 25966. The 12,000-update
+endpoint and exact signed release replace 25701 for both matched-round and offline preference
+dispatch. The replacement controller requires cohort `9d905f2a…` and the admitted
+copy-closure proof `19d354df…` before either runner can start. Keep the preregistered
+queries, attempts, source snapshot, fit rewards, and compute forecasts. This controller
+uses no lease, checks three small receipt digests and consumes less than .1 CPU-s per
+release check. There is no rerun of old writer draws.
+
+`c3-iterate-after-writer-25966.service` is active with snapshot `407d42f95506`.
+It requires the terminal success and the rebuilt fit and carrier digests in the
+writer release. The matched rewrite and preference runners retain their original
+admission checks and start only after that gate.
