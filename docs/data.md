@@ -1494,6 +1494,28 @@ C2/C3, np500, clean-z and H1 mass bands. Build with
 `scripts/iso_rag/shift_audit.py`.
 [Shifted alignment audit](experiments/2026-11-24_iso-rag_shifted-support.md)
 
+`source-structures/` (111 MiB) holds source accessions, drawings and
+standard and corrected keys from six structure release families,
+with October and November COCONUT and both LIPID MAPS views.
+`source-spectra-fast/` (23 MiB) and `source-spectra-hmdb/` (676 KiB)
+bind normalized acquisition metadata, allowed origin and corpus
+copy checks. Builders are `scripts/iso_rag/{source_structures,source_spectra}.py`.
+New raw inputs are the COCONUT November CSV lite ZIP (190 MiB),
+MassSpecGym v1 TSV (251 MiB), the dated LIPID MAPS CC0 structure TSV
+(7.6 MiB) and its CC BY experimental standards JSON (15 MiB).
+The source manifests bind their exact paths, versions and bytes.
+
+`open-source-c3/` (428 KiB) holds the first DB and source-projection
+read. `open-source-c3-exact/` (432 KiB) holds the formula-independent
+final read. The `source_audit.py` builder signs 1,504 panel queries,
+32,015 exact source witnesses, global standard-key coverage and
+panel counts under the declared source unions. The earlier read
+supplies the signed standard DB projection reused by the final read.
+`open-source-c3-refcheck/` (40 KiB) contains the `source_refcheck.py`
+copy-screen receipts, 67 targeted W1 records, and the links and groups
+binding them to held and serving acquisitions.
+[Open-source coverage record](experiments/2026-11-24_iso-rag_open-source-c3.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
