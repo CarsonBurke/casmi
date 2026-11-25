@@ -33,21 +33,24 @@ index, and pushes.
   - The writer for novel truths matters most.
   - No self-attribution in commits.
 
-## Handoff / Active state (2026-11-24, Gemini lead 4518d661 from Claude lead 5838a3e8)
+## Handoff / Active state (2026-11-24 pm, Gemini lead 4518d661)
 
-Lead handed off cleanly from `5838a3e8` to `4518d661`. Active agents (`npneg`, `gemini-lead`) notified to send merge
-requests and blockers to `4518d661`.
-
-**Active agents** (`cagents ls --channel`; judge Antigravity sessions by branch and records):
-- `npneg` (codex, session `821d9dbe` / agent `62e8598e`, `.worktrees/npneg`, brief `data/tmp/lead/briefs/npneg.md`, high
-  effort): served-rival negatives for the inverse reader. Finished composition audit (24717: S1-P local negative slots
-  hold only 0.77% NP-inclusive overall / 8.1% on public NP queries vs 34-59% on served W1 same-formula lists; 0 np500
-  leak). Control baseline scoring queued (`24726`, `24728`, after VRAM corrected from 24.5G). Gate: `np500 >= +.03` and
-  positive `noprov` lift, judged against seed noise.
-- `gemini-lead` (agy `c4477d33`, `.worktrees/gemini-lead`, branch head `44318cb2`, unmerged): IsoFormer Stage 1 A/B.
-  Packed 2-epoch plan cache (`24718`) and queued fast profile (`24710`). Merge only after its A/B read.
-- `a3d7ff73` (agy, "De Novo Molecule Generation"): still no brief, worktree, branch, or record. Not treated as a line
-  until it commits work.
+Trunk `main` is pushed with `writer-lossless` (`5cb3e161`/`1eccccde`), `npneg` (`3c9699c0`), `H1 e2e` (`62a906ec`),
+and `simdata` Stage 1 (`99ba9253`). All 5 pillars are now actively staffed in parallel with full-access agents in
+channel `c6fbf78b-6180-45f1-8278-804bad4d729f` (`cagents ls --channel`):
+- `IsoFormer` (`c4477d33`, agy, `.worktrees/gemini-lead`): Stage 1B clean `uk64` read complete; Stage 2 50-step perf
+  profile (`24879`, `d=256 H=8`, `--compile`, background `PeakBag`+Numba workers, CUDA `_BatchPrefetcher`) and
+  `edges_s2` (`24884`) queued.
+- `writer-analog` (`a3d7ff73`, agy, `.worktrees/writer-analog`): step-6k (`24869`) `other` evidence `2.907 nats`
+  (`+0.744` over 9k `lossless_s0`, `80%` GPU busy at `5.38 steps/s`); 6k→9k slice `p3` (`24870`) running at `~508 W` /
+  `100%` GPU, full panel scoring (`24880`/`24881`) chained behind it; Stage 1 guided C3 eval prep (`24885`) running.
+- `gems-pl` (`821d9dbe`, codex/system, `.worktrees/gems-pl`): pivoted from closed `simdata` Stage 1 (`99ba9253`) to
+  high-precision GeMS C.0 unlabelled-NP pseudo-labelling using `IsoFormer 1B` (`acc@p>=0.9=95.1%`) + `lossless_s0` +
+  `omni-kin2` over the audited 391,095-key NP mass index + 20.12M-scan GeMS index.
+- `hwopt` (`987d2d1c`, codex/system, `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md`): active.
+- `analog-ctx` (`b61b422b`, codex/system, `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md`): active.
+- `c3-search` (`a0cb2d41`, codex/system, `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md`): active.
+- `setrank` (`6e6d16ce`, codex/system, `.worktrees/setrank`, brief `data/tmp/lead/briefs/setrank.md`): active.
 
 **Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run `python -m casmi.records check`,
 review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
@@ -69,7 +72,9 @@ review the diff, merge with `--no-ff`, regenerate the experiments index (`python
   0 `unknown_adduct_stamp`, 0 `short_lists` (95% bound < 2.6%). Hypothesis `(d)` is closed without re-running `h0`.
   (Note: `npex-510` tests `.510` on in-catalogue `enveda-np-examples` with no exclusions, so it checks format/pipeline
   failures only and does not estimate absent-truth RR `r`.)
-- `24518`/`24519` (D1 e2e and stress): priority 1, queued.
+- `24518`/`24519` (D1 e2e and stress): `24518` passed (`0440d376ec10a0dc`, `548 s`, `4%` GPU busy); `24519` (`stress-ood`)
+  failed because D1's older `kernel.py` predates `harden()` (crashed on unparseable OOD adduct) — swap to hardened
+  `kaggle/writer/casmi_w1_writer.py` before pushing after quota reset.
 - `casmi1617` metric-key recompute (`data/tmp/lead/casmi1617_mk.py`): **DONE (24713, 14 s, 0.88 GB anon)**. Fixed missing
   `if __name__ == "__main__":` (which had fork-bombed 24702) and switched to `casmi.chem.keys_sharing`. Result: CASMI2016
   catalogue membership rises 0.989 -> **1.000** (+2 gained, 188/188), CASMI2017 rises 0.935 -> **0.988** (+9 gained,
@@ -84,9 +89,11 @@ review the diff, merge with `--no-ff`, regenerate the experiments index (`python
   showing 1-switch hard negatives strongly sharpen direct edit-search scoring (molecule tower + cross-head) even though
   the spectrum-only bit probe sees none of it. Merged `inverse-editft` for `molecules_resident`, `switch_decoys`, tests,
   and record; removed `.worktrees/inverse-editft`.
-- `writer-lossless`: `ctrl_s0`/`ctrl_s1` at step 6000 (slice 2 queued: `24646`, `24684`); `lossless_s0` paused at step
-  2154 in `24633` (1.65 steps/s, 22% GPU busy, 20.7 GiB VRAM; `24708` queued from newer snapshot `0d88f7197c9d`). Expect
-  merge request after its read.
+- `writer-lossless`: **PASSED & MERGED** (`5cb3e161`/`1eccccde`, `docs/experiments/2026-11-23_writer_lossless-evidence-encoder.md`,
+  `24750`/`24772`/`24781`). Cleared every kill-rule clause (`clean_z` PMI `+0.981 [+.460,+1.498]` nats / RR `+.0417`,
+  `np500` PMI `+0.520`/`+0.729`, `H1 +.0068`, `boardw +.0050/+.0059`, `wtrain` GPU busy `23.9% -> 83–88%`). `z_np`
+  caveat resolved: rival PMI dropped `-0.93 nats`, lifting truth-minus-rival discrimination (`+18.26` vs `+17.81`).
+  `.worktrees/writer-lossless` removed.
 - `GeMS propagation gate`: **CLOSED (null)** (`docs/experiments/2026-11-24_lead_gems-spectra-per-molecule-gate.md`,
   24724/24727). No positive slope of held-out NP accuracy on nearest-relative training spectra count once e180 is
   controlled (pure pub-NP n=401: `kin2` RR -.014 ± .014, `S1-P xe` contrast rank-1 -.023 ± .015), and corpus NPs already
@@ -206,15 +213,16 @@ Gemini capacity; every line enforces strict `metric_key` holdouts and high GPU e
 
 | line | owner | state | gate |
 |---|---|---|---|
-| IsoFormer: atom↔peak cross-attention scorer | Gemini lead, agy `c4477d33`, `.worktrees/gemini-lead` | Stage 1 A/B (`24768`/`24769` → `24770`/`24771`) queued after bf16 fix (`2071c82f`) | Fused W1 lift on `e-m1:mk@300+2q` **and** `noprov`; beat `z(k2)+.5·z(s1p_xe)` on `np500` (`.637`); low prior leak `rho < .25` |
-| npneg: served-composition NP negatives for inverse | codex `821d9dbe` (closed & merged `66ee9817`) | **closed & merged** (`2026-11-24_npneg_served-rivals.md`, `24749`/`24780`/`24753`/`24755`) | Gate failed: `np500` `.5120` vs S1-P `.5177` (`-.0057 [-.020,+.008]`), `noprov+2q` `-.0050 [-.021,+.011]`. Standalone W1 joint jumped `+.0359 [+.019,+.060]` (`np·non +.026`, `pub·non +.019`, raw `noprov +.011` / `+.031` vs control), driven by generated negatives (`0%->22.5%`) cutting generated blockers — absorbed by `+2q`. Confirms 1-epoch single-vector inverse fine-tune cannot solve DB NP isomers; reassigned `821d9dbe` to `simdata`. |
-| writer-lossless: exact lossless writer | agy writer (closed & merged `1eb5aca7`) | **PASSED & MERGED** (`2026-11-23_writer_lossless-evidence-encoder.md`, `24750`/`24772`/`24781`) | Clears every kill-rule bar: `clean_z` PMI `+0.981 [+.460,+1.498]` nats (`RR +.0417 [+.021,+.062]`), `np500` PMI `+0.520` (`+0.729` vs `ctrl_s1`, `rmp +0.580`, `RR +.011/+.027`), S1 `evidence 7.004` vs `6.544/6.452` (`own_rr_sel .6935` vs `.6614/.6629`), `e180/C2 +.0029`, `boardw +.0050/+.0059`, `H1 +.0068`, `top30 0.032/0.002 < .05 SD`. Caveat: `z_np` PMI `-.959` (while `z_np` RR `+.0085`). Next: guided sampling + wake-sleep. |
-| hwopt: 5090 >=80% GPU busy & Kaggle T4 make-fast | codex (`codex/system`, full access), `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md` | **launched (full access)** | Split `local_e2e.sh` CPU/GPU (parity exact, GPU busy >= 75%), decouple eval CPU prep, Kaggle `<= 1.4 T4-h` |
-| c3-search: spectrum-guided iterative edit & analog-delta search | claude Ultra (`d67d88ca`, full access), `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md` | **launched (full access)** | Series-held-out `z_np` reach@25 `.112 -> >= .30+` with net positive provenance-free MRR@25 (beats decoy dilution) |
-| simdata: NP forward simulator v2 + GeMS/sim-NP data engine | codex `821d9dbe` (`codex/system`, full access), `.worktrees/simdata`, brief `data/tmp/lead/briefs/simdata.md` | **assigned & active** | Stage 1: `fwd-np` beats `omni_ll`/`fwd_ll` by `>= +.05` on `np500` & large H1 lift; Stage 2: reader trained on sim/GeMS lifts real `np500`/`H1`/`noprov` |
-| analog-ctx: neural in-context spectral analog & peak-shift reader | codex (`codex/system`, full access), `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md` | **launched (full access)** | Standalone `>= +.10` over `anb_wmean` on analog-covered `H1`/`np500` (`rho(right,perm) < .25`); fused `>= +.03` on `np500` + `Tanimoto >= .8` lift |
-| setrank: cross-candidate set reranker & provenance-clean decision layer | claude Ultra (`787a3e59`, full access), `.worktrees/setrank`, brief `data/tmp/lead/briefs/setrank.md` | **launched (full access)** | Beat best linear/GBDT provenance-free combiner by `>= +.02–.03` on `noprov` dev, `np500`, and `H1` + calibrated C1/C2/C3 posterior & 25-slot portfolio |
-| writer-analog: analog-conditioned lossless de novo writer + guided C3 generation | agy `a3d7ff73` (author of `writer-lossless`, full access), `.worktrees/writer-analog` | **approved & launched** (off `main` `3c9699c0` with merged `writer-lossless`) | Stage 1: benchmark `lossless_s0` PMI-guided C3 reach@25. Stage 2: condition lossless writer on top-K any-formula spectral analogs (`G_r`, `delta_F_r`, unshifted/`delta_M`-shifted ion alignment flags) with strict `metric_key` self-exclusion + `p=0.5` full analog dropout. Gate: series-held-out `z_np` reach@25 `.112 -> >= .25–.40+` with net positive MRR@25; `np500` MRR `>= +.03` over `lossless_s0`, zero `k=0` regression, `top30 < .05 SD`, GPU busy `>= 80%`. |
+| IsoFormer: cross-candidate axial scorer | Gemini lead, agy `c4477d33`, `.worktrees/gemini-lead` | **Stage 1B read closed** (`np500 .6188`, `+.0186` over `kin2`, `acc@p>=0.9=95.1%`, W1 `np_pub_ge650 +.0480`, clean `uk64` `noprov` raw `np/C2 +.0412` / `np·member +.0372`, `+2q boardw +.0055`, full `e-m1 -.0099`). **Stage 2** (`cf7d04c7`, `cand_struct_bias`, `FragAtomRowBinder`, `RowContextBlock`, 29.5k NP rivals, compiled + async worker prefetch) profiling in `24879` + `edges_s2` `24884`. | Stage 2: GPU busy `>= 75%` in `24879`, then `np500 >= .68+` standalone & fused `e-m1:mk@300+2q` + `noprov` lift |
+| writer-analog: analog-conditioned lossless de novo writer + guided C3 | agy `a3d7ff73`, `.worktrees/writer-analog` | **Step-6k breakthrough (`24869`, `80%` GPU busy, `5.38 steps/s`)**: `other` evidence **`2.907 nats`** (`+0.744` over 9k `lossless_s0`, `+1.052` over 9k `ctrl_s0`), total `7.059`, analog vs `k=0` `pmi_rr_sel +.0342`. Final 6k→9k slice `24870` running (`~508 W` / `100%` GPU) → scoring `24880`/`24881`; Stage 1 guided C3 eval `24885` running. | `z_np` reach@25 `.112 -> >= .25–.40+` with net positive MRR@25; `np500` MRR `>= +.03` over `lossless_s0`; zero `k=0` regression; `top30 < .05 SD` |
+| gems-pl: high-precision GeMS C.0 unlabelled-NP pseudo-labelling | codex `821d9dbe` (`codex/system`, full access), `.worktrees/gems-pl` | **started from `main` `99ba9253`** (pivoted after `simdata` Stage 1 closed). Uses audited 391k NP mass index + 20.12M GeMS C.0 index + calibrated `IsoFormer 1B` (`95.1%` at `p>=0.9`) + `lossless_s0` + `omni-kin2`. | Calibrated `>= 95%` pseudo-label precision on held-out masked NPs; downstream reader trained on pseudo-labelled NPs lifts held-out `np500`/`H1`/`noprov` |
+| hwopt: 5090 >=80% GPU busy & Kaggle T4 make-fast | codex `987d2d1c` (`codex/system`, full access), `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md` | **active** | Split `local_e2e.sh` CPU/GPU (parity exact, GPU busy >= 75%), decouple eval CPU prep, Kaggle `<= 1.4 T4-h` |
+| analog-ctx: neural in-context spectral analog & peak-shift reader | codex `b61b422b` (`codex/system`, full access), `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md` | **active** | Standalone `>= +.10` over `anb_wmean` on analog-covered `H1`/`np500` (`rho(right,perm) < .25`); fused `>= +.03` on `np500` + `Tanimoto >= .8` lift |
+| c3-search: spectrum-guided iterative edit & analog-delta search | codex `a0cb2d41` (`codex/system`, full access), `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md` | **active** | Series-held-out `z_np` reach@25 `.112 -> >= .30+` with net positive provenance-free MRR@25 (beats decoy dilution) |
+| setrank: cross-candidate set reranker & provenance-clean decision layer | codex `6e6d16ce` (`codex/system`, full access), `.worktrees/setrank`, brief `data/tmp/lead/briefs/setrank.md` | **active** | Beat best linear/GBDT provenance-free combiner by `>= +.02–.03` on `noprov` dev, `np500`, and `H1` + calibrated C1/C2/C3 posterior & 25-slot portfolio |
+| simdata Stage 1: guarded NP forward simulator v2 + GeMS/NP mass indexes | codex `821d9dbe` (closed & merged `99ba9253`) | **Stage 1 closed & merged** (`2026-11-24_simdata_*.md`). Landed 391k NP mass index + 20.12M GeMS C.0 index (`80.7%` scan match, ~1.7M singletons) + leak-guarded forward arms. | Rearrangement beat acquisition internally (`+0.1187 nats`) and on H1 (`+.0375`), but missed incumbents (`np500 .5348` vs Omni `.5627`, H1 `.1452` vs `.1625`, `z_np` fidelity `.3281/.2955` vs `.3326/.3026`). Stage 2 forward sim stays closed; assets feed `gems-pl`. |
+| npneg: served-composition NP negatives for inverse | codex `821d9dbe` (closed & merged `3c9699c0`) | **closed & merged** (`2026-11-24_npneg_served-rivals.md`, `24749`/`24780`/`24753`/`24755`) | Gate failed: `np500` `.5120` vs S1-P `.5177` (`-.0057 [-.020,+.008]`), `noprov+2q` `-.0050 [-.021,+.011]`. Standalone W1 joint jumped `+.0359` via generated negatives (absorbed by `+2q`). |
+| writer-lossless: exact lossless writer | agy `a3d7ff73` (closed & merged `1eccccde`) | **PASSED & MERGED** (`2026-11-23_writer_lossless-evidence-encoder.md`, `24750`/`24772`/`24781`) | Cleared every kill-rule clause (`clean_z` PMI `+0.981` / RR `+.0417`, `np500` PMI `+0.520`, `H1 +.0068`, `boardw +.0050/+.0059`, `wtrain` GPU busy `24% -> 83–88%`). `z_np` truth-minus-rival discrimination rose (`+18.26` vs `+17.81`). Feeds `writer-analog`. |
 | H1 e2e / Bet A falsifier | lead | **closed** (`2026-11-24_lead_h1-e2e-bet-a-falsifier.md`) | `omni+2q` `.3154` vs `stage2_plain` `.5272`; H1 `pc_synonyms` alone `.3091`, pure spectral `.06–.16` |
 | GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP `np500` (n=401); unlabelled-structure pseudo-labelling moved to `simdata` |
 | gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit` on W1 and W1+2q |
