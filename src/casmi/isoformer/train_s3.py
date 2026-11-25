@@ -53,6 +53,7 @@ from casmi.isoformer.data import (
 from casmi.isoformer.library_data import LibrarySidecar
 from casmi.isoformer.loss import isoformer_loss, stage3_bag_loss
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
+from casmi.isoformer.stage3 import stage3_binding
 from casmi.isoformer.stage3_data import (
     Stage3BagDataset,
     Stage3MetaBatch,
@@ -475,6 +476,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     fit, development = _s3_geometry(train), _s3_geometry(val)
     if (stage_cfg["donor_missing"] or stage_cfg["steps"] != cfg.fixed_steps
             or stage_cfg["s3_units"] != cfg.s3_max_units
+            or stage_cfg["s3_inputs"] != stage3_binding(s3, s3 / "edges.npz")
             or max(stage_cfg["donor_widest"], stage_cfg["s3_widest"]) > cfg.hits
             or stage_cfg["s3_fit"] != fit or stage_cfg["s3_val"] != development
             or stage_inputs["blocked_bags"] != exclusion
@@ -483,7 +485,8 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     return {
         "format": "stage3-kinetic-axial-v1", "config": _resume_config(cfg), "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),
-        "fit_exclusions": exclusion, "library": library, "fit": fit, "val": development,
+        "s3_plan": stage_inputs["s3_plan"], "fit_exclusions": exclusion, "library": library,
+        "fit": fit, "val": development,
     }
 
 
@@ -547,6 +550,13 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     (val_us, val_shapes, val_bucket), s2_epochs = _load_or_pack_plan(
         splits, s2_cfg, require_cached=backbone_sha is not None,
     )
+    s3_plan = None
+    if backbone_sha is not None:
+        witness = Path(cfg.donor_plan_receipt)
+        s3_plan = witness.with_name("s3-plan.pt")
+        expected = json.loads(witness.read_text())["inputs"]["s3_plan"]
+        if receipt.file_digest(s3_plan) != expected:
+            raise ValueError("the shared Stage 3 CPU plan does not match its exact packing receipt")
     # Open Stage 3 receipt stores independently (uses switch-pack/packed with appended switch rows, never legacy prefix!)
     s3_tr_pack, s3_val_pack, s3_store, s3_spectra, s3_raw_peaks = load_stage3_splits(
         Path(cfg.s3_dir), splits.val_groups,
@@ -554,6 +564,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         require_sealed_edges=(profile_steps == 0 or backbone_sha is not None),
         require_inherited_val=cfg.strict_split or bool(cfg.library_sidecar) or cfg.fixed_steps > 0,
         blocked_bags=blocked_bags,
+        plan=s3_plan,
     )
     sidecar = None
     library_receipt = None

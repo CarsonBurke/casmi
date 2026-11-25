@@ -56,7 +56,7 @@ def test_stage3_rejects_a_truth_alias_marked_negative():
         _present_lists(bags, corrupted)
 
 
-def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(monkeypatch):
+def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(monkeypatch, tmp_path):
     bags, rows, _ = _roster()
     rows = rows.with_columns(formula=pl.when(pl.col("row") == 3).then(pl.lit("C3H8O")).otherwise(pl.lit("C2H6O")))
 
@@ -71,6 +71,15 @@ def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(
         np.testing.assert_array_equal(getattr(a, field), getattr(b, field))
     for field in ("i_mol", "i_spec", "i_cell", "ends"):
         np.testing.assert_array_equal(getattr(a.rs, field), getattr(b.rs, field))
+    # Native graphs and acquisitions are mmap stores. The saved plan must never pickle them.
+    store = lambda: None  # noqa: E731
+    a.rs.store = a.rs.spectra = store
+    path = tmp_path / "stage3.pt"
+    stage3_data.save_stage3_plan(path, a, b)
+    saved, _ = torch.load(path, map_location="cpu", weights_only=False)
+    assert saved.rs.store is None and saved.rs.spectra is None
+    assert a.rs.store is store and a.rs.spectra is store
+    np.testing.assert_array_equal(a.rs.i_spec, saved.rs.i_spec)
 
 
 def test_singleton_loss_propagates_to_both_heads_and_ignores_padding():

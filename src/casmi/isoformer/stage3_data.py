@@ -15,7 +15,8 @@ Key safety invariants:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,6 +26,7 @@ import torch
 from torch.utils.data import Dataset
 
 from casmi.cache import release_random
+from casmi.checkpoint import save_atomic
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.data import (
@@ -76,6 +78,15 @@ class Stage3Pack:
     n_bags: int
     n_present: int
     n_absent: int
+
+
+def save_stage3_plan(path: Path, train: Stage3Pack, val: Stage3Pack) -> None:
+    packs = []
+    for pack in (train, val):
+        rows = copy(pack.rs)
+        rows.store = rows.spectra = None
+        packs.append(replace(pack, rs=rows))
+    save_atomic(tuple(packs), path)
 
 
 def audit_ev_channels(lists_df: pl.DataFrame, channels: tuple[str, ...] = EV_CHANNELS) -> tuple[str, ...]:
@@ -210,6 +221,7 @@ def load_stage3_splits(
     require_sealed_edges: bool = True,
     require_inherited_val: bool = False,
     blocked_bags: pl.Series | None = None,
+    plan: Path | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -231,8 +243,14 @@ def load_stage3_splits(
     edges_p = s3_dir / "edges.npz"
     if require_sealed_edges and not edges_p.exists():
         raise FileNotFoundError(f"Missing sealed {edges_p} (wait for edge count seal before fitting)")
-    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
     raw_peaks = odata.store_peak_counts(spectra)
+    if plan is not None:
+        tr_pack, val_pack = torch.load(plan, map_location="cpu", weights_only=False)
+        for pack in (tr_pack, val_pack):
+            pack.rs.store, pack.rs.spectra = store, spectra
+        return tr_pack, val_pack, store, spectra, raw_peaks
+
+    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
 
     bags = pl.read_parquet(s3_dir / "bags.parquet")
     lists = pl.read_parquet(s3_dir / "lists_s3.parquet")

@@ -163,7 +163,9 @@ both final EMA receipts before submitting a held score. Each scored shard is sig
 The donor-centred continuation uses `data/tmp/iso_unfreeze_donor_20261125/`. Its
 `geometry/` records the 3,124-update donor cycle, shared Stage 3 geometry and exact count
 deficit. `count/` stages the 208,896 uncovered physical pairs (1.38 GB mmap) for the
-GPU counter. Its final exact `edges.npz` and `exact/` plan feed both co-trainer arms.
+GPU counter. Its final exact `edges.npz`, 3.6 MiB donor plan and 114 MiB Stage 3
+plan in `exact/` feed both co-trainer arms. The Stage 3 plan excludes mapped molecular
+and spectrum stores from serialization.
 `np500/` binds the same two 43,359-row held views to the clean Omni-NP V2 initializer
 and the native Stage 3 bag adapter. Molecular and spectrum arrays are shared by reference.
 [`donor_plan.py` workflow](experiments/2026-11-25_iso-unfreeze_donor-centred-joint.md)

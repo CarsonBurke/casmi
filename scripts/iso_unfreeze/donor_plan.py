@@ -15,7 +15,7 @@ from casmi.e2s.ktrain import keys_of
 from casmi.forward.refit import signed
 from casmi.isoformer.data import load_kmine2_splits
 from casmi.isoformer.stage3 import stage3_binding
-from casmi.isoformer.stage3_data import load_stage3_splits
+from casmi.isoformer.stage3_data import load_stage3_splits, save_stage3_plan
 from casmi.isoformer.train import TrainConfig, _load_or_pack_plan
 from casmi.isoformer.train_s3 import _s3_geometry
 from casmi.omni.data import unit_keys
@@ -78,7 +78,9 @@ def plan(data: Path, out: Path, steps: int, s3_units: int, edges: Path | None = 
                   _read(data / VETO / "input.json")["outputs"]["blocked-fit-bags.parquet"])
     s3 = data / S3
     strict_inputs = stage3_binding(s3, s3 / "edges.npz")
-    if (out / "layout.json").exists():
+    previous = _read(out / "layout.json") if (out / "layout.json").exists() else None
+    if previous is not None and ("s3_plan" in previous["inputs"] or previous["inputs"]["edges"] != receipt.file_digest(counts)
+                                 or previous["config"]["steps"] != steps or previous["config"]["s3_units"] != s3_units):
         raise FileExistsError(out)
     out.mkdir(parents=True, exist_ok=True)
     native = out / "donor-plan.pt"
@@ -117,10 +119,16 @@ def plan(data: Path, out: Path, steps: int, s3_units: int, edges: Path | None = 
                   "s3_fit": _s3_geometry(tr3), "s3_val": _s3_geometry(va3),
             "s3_bags": [tr3.n_present, tr3.n_absent], "s3_batches": len(tr3.rs.ends),
             "donor_cycle_sha256": train[0].digest()}
+        if previous is not None and (config["s3_fit"] != previous["config"]["s3_fit"]
+                                     or config["s3_val"] != previous["config"]["s3_val"]):
+            raise ValueError("cached Stage 3 packing differs from its previously signed geometry")
+        s3_plan = out / "s3-plan.pt"
+        if not len(missing):
+            save_stage3_plan(s3_plan, tr3, va3)
     bound = receipt.receipt({
         "donor_manifest": manifest, "members": members, "candidates": candidates, "selection": sel, "lists": lists,
         "spectra_offsets": offsets, "edges": counts, "blocked_bags": veto, "plan": native, "missing": out / "donor-missing.npy",
-    }, config | {"usage": scope.report()})
+    } | ({"s3_plan": s3_plan} if s3_plan.exists() else {}), config | {"usage": scope.report()})
     receipt.write(out / "layout.json", bound)
     print(json.dumps({k: config[k] for k in ("steps", "donor_keys", "donor_missing", "donor_widest",
                                               "s3_widest", "s3_bags", "s3_batches")}), flush=True)

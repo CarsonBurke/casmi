@@ -140,3 +140,54 @@ anon (floor .35), a 2 GiB cap, two slots and zero GPU.
 CPU 25659 built the two Stage 3 NP500 views and verified complete native
 edge coverage. It used eight lease-s and .55 GiB peak anon. The matched
 GPU counter for the donor fit is 25657 under snapshot `85d4a6ae066d`.
+
+GPU 25657 counted all 208,896 pairs across 113 batches. It used 19 lease-s,
+25 CPU-s, 1.44 GiB anon and 1.72 GiB device. The 10% whole-lease utilization
+is a startup-inclusive count-stage measure. Seal the exact pair index and
+compare the frozen donor cycle digest before and after fitting exact capacities.
+Run that CPU read under the registered cap and step budget.
+
+CPU 25663 verified zero missing donor keys and identical physical donor
+cycle bytes after rebuilding capacity from the counted index. Preserve
+the exact Stage 3 bucket plan on CPU so no GPU lease repacks its
+19,054 fitted bags. Write only the compact plan arrays, with the large
+native graph and spectrum mappings removed before serialization.
+Verify fit and validation geometry hashes against the earlier exact
+layout and bind the cached file digest. Expect 10–28 CPU-s (floor 6)
+and 2.1 GiB anon (floor .9), within a 3 GiB, two-slot CPU lease.
+
+### Matched BF16 profile
+
+Freeze the signed 3,423-update schedule and compare the first 50 real
+optimizer updates. Use the all-zero initial axial evidence heads, fixed
+`r_only_weight=.5` and seed 0 in both arms, with no scalar/donor features
+beyond each batch's native spectral and structural inputs. The warmup is
+the first five updates. Compare first-score bytes on both routes, exact
+plan digests, warm wall time, gradient norms, nonfinite failures, and
+peak device and host usage. Expect all three backbone gradient groups
+nonzero in the top-GNN arm, with no initial score difference. Zero
+physical edge overflow is required.
+
+Exact S2 buckets peak at 1,441,792 edge slots and 1,792 candidate–scan
+instances. Exact S3 peaks are 589,824 edge slots and 320 instances,
+with width 64 on both routes. The prior independent 25617 native frozen
+profile used different sidecar and donor inputs and 8.5 GiB device,
+4.3 GiB anonymous host, 338 ms/update after warmup, and 69 lease-s for
+15 updates. Use this only as a cost anchor. The two first 50-update runs
+forecast 9–25 frozen and 12–37 top-GNN useful GPU-s (floors 8 and 10),
+45–175 lease-s including cold compile, 4.3–5.0 GiB host anon (3.0 floor),
+8.5 GiB frozen or 13–15 GiB top-GNN device (floors 5.9 and 8.2).
+Declare frozen 11 GiB device / 6 GiB host, top-GNN 18.5 / 6.5, four CPUs
+and priority 2. Use the same snapshot, 5m45s frozen and 7m top-GNN.
+Establish these measured caps before admitting fixed fits.
+
+CPU 25669 wrote the 114 MiB Stage 3 fit/development cache in 17 lease-s
+at 1.80 GiB anon. Its two geometry digests match the first exact layout.
+The focused test job 25674 passed 42 fixtures and exposed that the
+synthetic joint endpoint had no cached-plan witness file. Supply the
+fixture with signed plan bytes and repeat the same CPU test budget.
+
+CPU 25676 passed all 43 focused profile and held-contract tests in
+9.35 s at .72 GiB peak anon. The existing native gradient fixture
+used 324 MB against its 300 MB advisory limit. The shared Stage 3
+plan omits its native store references and retains exact spectrum slots.

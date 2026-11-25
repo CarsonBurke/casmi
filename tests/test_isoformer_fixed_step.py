@@ -7,6 +7,7 @@ import pytest
 import torch
 from torch import nn
 
+from casmi import receipt
 from casmi.isoformer import train_s3
 from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
@@ -28,6 +29,9 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
 
     model = Model()
     kinetic = nn.Parameter(torch.tensor(0.0))
+    plan_path, witness_path = tmp_path / "s3-plan.pt", tmp_path / "receipt.json"
+    plan_path.write_bytes(b"CPU packing fixture")
+    receipt.write(witness_path, {"inputs": {"s3_plan": receipt.file_digest(plan_path)}})
     shape = Value(units=1, members=1, cands=1, layout=lambda: ({}, 0))
     split = Value(store=None, spectra=None, g_train=None, lists_train=None, raw_peaks=None,
                   val_groups=np.array([1]), ct=None)
@@ -42,6 +46,7 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
 
     def stage3_split(*_args, require_inherited_val, **_kwargs):
         assert require_inherited_val
+        assert _kwargs["plan"] == (plan_path if joint else None)
         return pack, pack, Value(atom_off=np.zeros(2)), None, None
 
     def optim(m, _backbone, selected, _cfg, **_kwargs):
@@ -81,7 +86,7 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
                                        ema_epochs=0.5,
                                        unfreeze_backbone_mode="top-gnn" if joint else "none",
                                        backbone_sha256="b" * 64 if joint else "", plan_s2_cache="test-plan",
-                                       donor_plan_receipt="test-receipt")
+                                       donor_plan_receipt=str(witness_path))
     train_s3.run_train_s3(config)
     final = load_checkpoint(tmp_path / "ema_fixed.pt")
     assert final["step"] == final["fixed_steps"] == 2
