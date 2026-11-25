@@ -136,6 +136,7 @@ class Stage3TrainConfig:
     use_absent_head: bool = True
     library_sidecar: str = ""
     library_dropout: float = 0.45
+    library_separate_alignments: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -214,6 +215,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             use_fit_summary=cfg.use_fit_summary,
             library_analog=bool(cfg.library_sidecar),
             library_dropout=cfg.library_dropout,
+            library_separate_alignments=cfg.library_separate_alignments,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if not bb_path.is_absolute():
@@ -257,6 +259,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         use_fit_summary=cfg.use_fit_summary,
         library_analog=bool(cfg.library_sidecar),
         library_dropout=cfg.library_dropout,
+        library_separate_alignments=cfg.library_separate_alignments,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -412,6 +415,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         raise ValueError("a throughput profile cannot issue a fixed-update checkpoint")
     if cfg.library_sidecar and cfg.use_cand_ev:
         raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
+    if cfg.library_separate_alignments and not cfg.library_sidecar:
+        raise ValueError("separate library alignments require a signed library sidecar")
     rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
     excluded = Path(cfg.fit_exclusions) if cfg.fit_exclusions else None
     exclusion_receipt = receipt.file_digest(excluded) if excluded is not None else None
@@ -822,6 +827,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
         sp.add_argument("--library-dropout", type=float, default=0.45)
+        sp.add_argument("--library-separate-alignments", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -854,6 +860,7 @@ def main(argv: list[str] | None = None) -> None:
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
         library_dropout=args.library_dropout,
+        library_separate_alignments=args.library_separate_alignments,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

@@ -99,6 +99,7 @@ class IsoFormerConfig:
     use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
     library_analog: bool = False
     library_dropout: float = 0.45
+    library_separate_alignments: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -928,6 +929,8 @@ class IsoFormer(nn.Module):
         d, H = cfg.d_model, cfg.n_heads
         if d % H != 0:
             raise ValueError(f"d_model {d} must be divisible by n_heads {H}")
+        if cfg.library_separate_alignments and not cfg.library_analog:
+            raise ValueError("separate library alignments require the library evidence head")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1044,7 +1047,9 @@ class IsoFormer(nn.Module):
         if self.absent_head is not None:
             nn.init.zeros_(self.absent_head[-1].weight)
             nn.init.zeros_(self.absent_head[-1].bias)
-        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
+        self.library = LibraryAnalogFusion(
+            d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
+        ) if cfg.library_analog else None
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
@@ -1126,6 +1131,8 @@ class IsoFormer(nn.Module):
             layer.ffn.compile(dynamic=True)
         if self.post_cand is not None:
             self.post_cand.compile(dynamic=True)
+        if self.cfg.library_separate_alignments:
+            self.library.compile(dynamic=True)
 
     def _compute_struct_bias(
         self,
