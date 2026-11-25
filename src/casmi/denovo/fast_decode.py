@@ -58,6 +58,9 @@ class DecodeWorkspace:
     def _project_memory(self, memory):
         return [block.project_cached_memory(memory) for block in self.model.decoder]
 
+    def _project_context(self, ctx_mem):
+        return [attn.project_context(ctx_mem) for attn in self.model.ctx_attn]
+
     def _probabilities(self, logits: torch.Tensor):
         allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
         allowed[:, self.vocab.pad] = False
@@ -248,3 +251,272 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
         states.move_to_end(key)
         result.update_memory(memory, mask)
     return result
+
+
+class GuidedDecodeWorkspace:
+    """Dual-cache (or cond-only when `use_prior=False`) CUDA-graph workspace for PMI-guided formula-constrained
+    sampling over `q_batch` queries simultaneously (`batch = q_batch * width`):
+
+        p_w(y_t | y_{<t}, S, F) proportional to p(y_t | y_{<t}, S, F)^(1+w) / p(y_t | y_{<t}, F)^w
+
+    Runs both the conditional memory (Q, M, d) and (when `use_prior=True`) the formula-only prior memory (Q, 1, d) in
+    lockstep on the exact same sampled token sequence, returning exact `score_cond = log p(y|S,F)` and `score_prior =
+    log p(y|F)` for every draw at zero extra scoring passes. `guidance` is a mutable GPU scalar so one captured graph
+    serves all `w >= 0`."""
+
+    def __init__(self, model: Generator, vocab: Vocab, memory_cond: torch.Tensor, mask_cond: torch.Tensor,
+                 memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
+                 length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
+                 fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
+                 use_prior: bool = True):
+        _validate_graph_chunk(graph_chunk, length)
+        if not use_prior and guidance != 0.0:
+            raise ValueError('use_prior=False requires guidance == 0.0')
+        self.model, self.vocab = model, vocab
+        self.q_batch = int(memory_cond.shape[0])
+        self.width, self.length = width, length
+        self.total = self.q_batch * width
+        self.temperature = temperature
+        self.graph_chunk = graph_chunk
+        self.use_prior = bool(use_prior)
+        device = memory_cond.device
+        self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
+        self.rng = torch.Generator(device=device)
+        self.dtype = inference_autocast_dtype(device, fp32=fp32)
+        use_compile = device.type == "cuda"
+        self.project = compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_memory
+        self.project_ctx = (compiled(self._project_context, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_context) if ctx_mem is not None else None
+        with cuda_autocast(device, self.dtype):
+            cross_c = self.project(memory_cond)
+            cross_p = self.project(memory_prior) if self.use_prior else None
+            ctx_kv = self.project_ctx(ctx_mem) if ctx_mem is not None else None
+        shape = (self.total, model.config.heads, length, model.config.d // model.config.heads)
+
+        def _tile(t: torch.Tensor) -> torch.Tensor:
+            if self.q_batch == 1:
+                return t.clone().expand(self.total, *t.shape[1:])
+            return t[:, None].expand(self.q_batch, width, *t.shape[1:]).reshape(self.total, *t.shape[1:]).contiguous()
+
+        if ctx_kv is not None:
+            ctx_some = ctx_mask.any(1)
+            ctx_safe_mask = _tile(ctx_mask | ~ctx_some[:, None])
+            ctx_some_exp = _tile(ctx_some)
+            ctx_kv_exp = [(_tile(k), _tile(v)) for k, v in ctx_kv]
+        else:
+            ctx_kv_exp = ctx_safe_mask = ctx_some_exp = None
+        self.cond_cache = DecodeCache(
+            [k.new_zeros(shape) for k, _ in cross_c],
+            [v.new_zeros(shape) for _, v in cross_c],
+            [(_tile(k), _tile(v)) for k, v in cross_c],
+            _tile(mask_cond),
+            torch.zeros((), device=device, dtype=torch.long),
+            ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp,
+        )
+        if self.use_prior:
+            self.prior_cache = DecodeCache(
+                [k.new_zeros(shape) for k, _ in cross_p],
+                [v.new_zeros(shape) for _, v in cross_p],
+                [(_tile(k), _tile(v)) for k, v in cross_p],
+                _tile(mask_prior),
+                torch.zeros((), device=device, dtype=torch.long),
+            )
+        else:
+            self.prior_cache = None
+        self.atoms = atoms
+        self.token = torch.full((self.total,), vocab.bos, device=device, dtype=torch.long)
+        self.remaining = torch.zeros(self.total, atoms.shape[-1], device=device, dtype=torch.float32)
+        self.done = torch.zeros(self.total, device=device, dtype=torch.bool)
+        self.score_cond = torch.zeros(self.total, device=device, dtype=torch.float32)
+        self.score_prior = torch.zeros(self.total, device=device, dtype=torch.float32)
+        self.ids = torch.full((self.total, length), vocab.pad, device=device, dtype=torch.long)
+        self.forward_cond = compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step
+        self.forward_prior = (compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step) if self.use_prior else None
+        self.guided_probs = compiled(self._guided_probs, variants=8, fullgraph=True, dynamic=None) if use_compile else self._guided_probs
+        self.cond_probs = (compiled(self._cond_probs, variants=8, fullgraph=True, dynamic=None) if use_compile else self._cond_probs) if not self.use_prior else None
+        self.finish_sample = compiled(self._finish_sample, variants=8, fullgraph=True, dynamic=None) if use_compile else self._finish_sample
+        self.graph = None
+        self.remainder_graph = None
+
+    def _project_memory(self, memory):
+        return [block.project_cached_memory(memory) for block in self.model.decoder]
+
+    def _project_context(self, ctx_mem):
+        return [attn.project_context(ctx_mem) for attn in self.model.ctx_attn]
+
+    def _cond_probs(self, logits_cond: torch.Tensor):
+        allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
+        allowed[:, self.vocab.pad] = False
+        allowed[:, self.vocab.bos] = False
+        allowed[:, self.vocab.eos] = (self.remaining == 0).all(-1)
+        inactive = self.done | ~self.score_cond.isfinite()
+        invalid = ~allowed | inactive[:, None]
+        lc = logits_cond.float().masked_fill(invalid, -torch.inf)
+        lc[:, self.vocab.eos] = torch.where(inactive, 0.0, lc[:, self.vocab.eos])
+        logp_cond = F.log_softmax(lc, -1)
+        probs = F.softmax(lc / self.temperature, -1)
+        return logp_cond, torch.zeros_like(logp_cond), probs
+
+    def _guided_probs(self, logits_cond: torch.Tensor, logits_prior: torch.Tensor):
+        allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
+        allowed[:, self.vocab.pad] = False
+        allowed[:, self.vocab.bos] = False
+        allowed[:, self.vocab.eos] = (self.remaining == 0).all(-1)
+        inactive = self.done | ~self.score_cond.isfinite()
+        invalid = ~allowed | inactive[:, None]
+
+        lc = logits_cond.float().masked_fill(invalid, -torch.inf)
+        lp = logits_prior.float().masked_fill(invalid, -torch.inf)
+        lc[:, self.vocab.eos] = torch.where(inactive, 0.0, lc[:, self.vocab.eos])
+        lp[:, self.vocab.eos] = torch.where(inactive, 0.0, lp[:, self.vocab.eos])
+        logp_cond = F.log_softmax(lc, -1)
+        logp_prior = F.log_softmax(lp, -1)
+
+        # Safe linear combination avoiding (-inf) - (-inf) = NaN on disallowed tokens.
+        safe_c = torch.where(invalid, 0.0, logp_cond)
+        safe_p = torch.where(invalid, 0.0, logp_prior)
+        w = self.guidance
+        guided = (1.0 + w) * safe_c - w * safe_p
+        guided = guided.masked_fill(invalid, -torch.inf)
+        guided[:, self.vocab.eos] = torch.where(inactive, 0.0, guided[:, self.vocab.eos])
+        probs = F.softmax(guided / self.temperature, -1)
+        return logp_cond, logp_prior, probs
+
+    def _finish_sample(self, logp_cond: torch.Tensor, logp_prior: torch.Tensor, next_token: torch.Tensor):
+        idx = next_token[:, None]
+        self.score_cond.add_(logp_cond.gather(1, idx)[:, 0])
+        self.score_prior.add_(logp_prior.gather(1, idx)[:, 0])
+        self.token.copy_(next_token)
+        self.ids.index_copy_(1, self.cond_cache.position.reshape(1), idx)
+        self.remaining.sub_(self.atoms[next_token])
+        self.done.logical_or_(next_token == self.vocab.eos)
+
+    def _body(self):
+        with cuda_autocast(self.token.device, self.dtype, cache_enabled=False):
+            logits_cond = self.forward_cond(self.token, self.remaining, self.cond_cache)
+            if self.use_prior:
+                logits_prior = self.forward_prior(self.token, self.remaining, self.prior_cache)
+                logp_cond, logp_prior, probs = self.guided_probs(logits_cond, logits_prior)
+            else:
+                logp_cond, logp_prior, probs = self.cond_probs(logits_cond)
+            token = torch.multinomial(probs, 1, generator=self.rng)[:, 0]
+            self.finish_sample(logp_cond, logp_prior, token)
+
+    def set_guidance(self, guidance: float) -> None:
+        if not self.use_prior and guidance != 0.0:
+            raise ValueError('use_prior=False requires guidance == 0.0')
+        self.guidance.fill_(float(guidance))
+
+    def reset(self, heavy: torch.Tensor):
+        self.cond_cache.position.zero_()
+        if self.prior_cache is not None:
+            self.prior_cache.position.zero_()
+        self.token.fill_(self.vocab.bos)
+        if self.q_batch == 1:
+            self.remaining.copy_(heavy.expand(self.total, -1))
+        else:
+            self.remaining.view(self.q_batch, self.width, -1).copy_(heavy[:, None, :])
+        self.done.zero_()
+        self.score_cond.zero_()
+        self.score_prior.zero_()
+        self.ids.fill_(self.vocab.pad)
+        self.ids[:, 0] = self.vocab.bos
+
+    def _new_graph(self) -> torch.cuda.CUDAGraph:
+        graph = torch.cuda.CUDAGraph()
+        graph.register_generator_state(self.rng)
+        return graph
+
+    def capture(self, heavy: torch.Tensor):
+        if self.graph is not None:
+            return
+        if self.dtype is None:
+            require_fp32_matmul(self.token.device)
+        rng_state = self.rng.get_state()
+        side = torch.cuda.Stream(device=self.token.device)
+        side.wait_stream(torch.cuda.current_stream(self.token.device))
+        try:
+            with torch.cuda.stream(side):
+                for _ in range(2):
+                    self.reset(heavy)
+                    self._body()
+            torch.cuda.current_stream(self.token.device).wait_stream(side)
+            self.reset(heavy)
+            graph = self._new_graph()
+            with torch.cuda.graph(graph, capture_error_mode='thread_local'):
+                for _ in range(self.graph_chunk):
+                    self._body()
+            remainder = (self.length - 1) % self.graph_chunk
+            remainder_graph = None
+            if remainder:
+                self.reset(heavy)
+                remainder_graph = self._new_graph()
+                with torch.cuda.graph(remainder_graph, capture_error_mode='thread_local'):
+                    for _ in range(remainder):
+                        self._body()
+            self.graph, self.remainder_graph = graph, remainder_graph
+        finally:
+            self.rng.set_state(rng_state)
+            self.reset(heavy)
+
+    def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor) -> None:
+        if self.q_batch == 1:
+            dst[:1].copy_(src)
+        else:
+            dst.view(self.q_batch, self.width, *src.shape[1:]).copy_(src[:, None])
+
+    def update_memory(self, memory_cond: torch.Tensor, mask_cond: torch.Tensor,
+                      memory_prior: torch.Tensor | None = None, mask_prior: torch.Tensor | None = None,
+                      ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None):
+        if self.dtype is None:
+            require_fp32_matmul(memory_cond.device)
+        with cuda_autocast(memory_cond.device, self.dtype):
+            for (new_k, new_v), (k, v) in zip(self.project(memory_cond), self.cond_cache.cross, strict=True):
+                self._copy_tiled(k, new_k)
+                self._copy_tiled(v, new_v)
+            if self.use_prior and self.prior_cache is not None:
+                for (new_k, new_v), (k, v) in zip(self.project(memory_prior), self.prior_cache.cross, strict=True):
+                    self._copy_tiled(k, new_k)
+                    self._copy_tiled(v, new_v)
+                self._copy_tiled(self.prior_cache.mask, mask_prior)
+            if ctx_mem is not None and self.cond_cache.ctx is not None:
+                for (new_k, new_v), (k, v) in zip(self.project_ctx(ctx_mem), self.cond_cache.ctx, strict=True):
+                    self._copy_tiled(k, new_k)
+                    self._copy_tiled(v, new_v)
+                some = ctx_mask.any(1)
+                self._copy_tiled(self.cond_cache.ctx_mask, ctx_mask | ~some[:, None])
+                self._copy_tiled(self.cond_cache.ctx_some, some)
+        self._copy_tiled(self.cond_cache.mask, mask_cond)
+
+    def sample_rounds(self, heavy: torch.Tensor, rounds: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        self.capture(heavy)
+        ids, sc, sp, done = [], [], [], []
+        for _ in range(rounds):
+            self.reset(heavy)
+            for _ in range((self.length - 1) // self.graph_chunk):
+                self.graph.replay()
+                if bool(self.done.all()):
+                    break
+            if self.remainder_graph is not None and not bool(self.done.all()):
+                self.remainder_graph.replay()
+            if self.q_batch == 1:
+                ids.append(self.ids.to(torch.uint8).cpu())
+                sc.append(self.score_cond.cpu())
+                sp.append(self.score_prior.cpu())
+                done.append(self.done.cpu())
+            else:
+                ids.append(self.ids.view(self.q_batch, self.width, self.length).to(torch.uint8).cpu())
+                sc.append(self.score_cond.view(self.q_batch, self.width).cpu())
+                sp.append(self.score_prior.view(self.q_batch, self.width).cpu())
+                done.append(self.done.view(self.q_batch, self.width).cpu())
+        dim = 0 if self.q_batch == 1 else 1
+        return torch.cat(ids, dim), torch.cat(sc, dim), torch.cat(sp, dim), torch.cat(done, dim)
+
+    def close(self):
+        self.graph = None
+        self.remainder_graph = None
+        self.rng = None
+        self.forward_cond = self.forward_prior = self.project = self.project_ctx = None
+        self.guided_probs = self.cond_probs = self.finish_sample = None
+        self.cond_cache = self.prior_cache = None
+        self.token = self.remaining = self.done = self.score_cond = self.score_prior = self.ids = None
+        self.model = None

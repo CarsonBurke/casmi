@@ -1,0 +1,197 @@
+"""Unit tests for Stage 2 `writer-analog`: carrier-class ModiFinder alignment, zero-init/blind invariance,
+packed active-row context forward/backward, and incremental `GuidedDecodeWorkspace` parity."""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from casmi.aligned.analog_store import N_CARRIERS, carrier_of_adduct, fill_peak_analog
+from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig, context_fields, evidence_fields
+from casmi.denovo.fast_decode import GuidedDecodeWorkspace
+from casmi.denovo.tokens import Vocab
+
+
+def _tiny_analog_writer(context: int = 3):
+    vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "N", "O", "(", ")", "1", "="))
+    cfg = WriterConfig(
+        vocab=len(vocab.tokens), pad=0, adducts=8, d=32, heads=4, enc_layers=2, dec_layers=4,
+        ffn_mult=2, max_len=20, spectra=3, peaks=10, alts=2, d_alt=16, mass_bands=8,
+        sources=2, energies=2, lossless=True, context=context, context_layers=2,
+    )
+    torch.manual_seed(0)
+    return Writer(cfg, vocab).eval(), vocab
+
+
+def _fake_evidence(cfg: WriterConfig, B: int, seed: int = 0):
+    g = torch.Generator().manual_seed(seed)
+    ev = {
+        "source": torch.zeros(B, dtype=torch.uint8),
+        "s_adduct": torch.tensor([[0, 1, -1]] * B, dtype=torch.int16),
+        "s_ce": torch.tensor([[[20.0, 40.0], [30.0, float("nan")], [float("nan"), float("nan")]]] * B),
+        "s_pmz": torch.tensor([[301.1, 323.08, 0.0]] * B),
+        "p_slot": torch.tensor([[0, 0, 1, ABSENT, ABSENT, ABSENT, ABSENT, ABSENT, ABSENT, ABSENT]] * B, dtype=torch.uint8),
+        "p_mz": torch.tensor([[120.05, 180.08, 202.06, 0, 0, 0, 0, 0, 0, 0]] * B),
+        "p_w": torch.tensor([[0.9, 0.5, 0.7, 0, 0, 0, 0, 0, 0, 0]] * B),
+        "p_sw": torch.zeros(B, cfg.peaks, cfg.spectra),
+        "p_n": torch.zeros(B, cfg.peaks, dtype=torch.uint8),
+        "p_alt": torch.zeros(B, cfg.peaks, cfg.alts, N_ELEMENTS, dtype=torch.uint8),
+        "p_err": torch.zeros(B, cfg.peaks, cfg.alts, dtype=torch.int16),
+        "p_kind": torch.zeros(B, cfg.peaks, cfg.alts, dtype=torch.uint8),
+    }
+    ev["p_sw"][:, 0, 0] = 0.9
+    ev["p_sw"][:, 1, 0] = 0.5
+    ev["p_sw"][:, 2, 1] = 0.7
+    formula = torch.zeros(B, N_ELEMENTS, dtype=torch.int16)
+    formula[:, 0] = 10  # C10
+    formula[:, 1] = 14  # H14
+    formula[:, 2] = 2   # O2
+    return formula, ev
+
+
+def test_carrier_class_modifinder_exact_and_isobaric():
+    assert carrier_of_adduct("[M+H]+") == 0
+    assert carrier_of_adduct("[M+NH4]+") == 0
+    assert carrier_of_adduct("[M+Na]+") == 1
+    assert carrier_of_adduct("[M+K]+") == 2
+    assert carrier_of_adduct("[M-H]-") == 3
+    assert carrier_of_adduct("[M+CH2O2-H]-") == 3
+
+    # Query has 3 peaks: slot 0 = pos_H (adduct 0), slot 1 = pos_Na (adduct 1).
+    # Analog 0 (mol 0): delta_M = +14.01565 (+CH2) -> peak 0 direct match in pos_H, peak 1 shifted match in pos_H,
+    # peak 2 is in pos_Na where analog 0 has NO pos_Na peaks (must NOT cross-match pos_H!).
+    # Analog 1 (mol 1): isobaric delta_M = +0.03639 (CH4 <-> O) -> shift match MUST fire!
+    adduct_carrier = np.array([0, 1], dtype=np.int8)
+    s_adduct = np.array([[0, 1]], dtype=np.int16)
+    p_slot = np.array([[0, 0, 1]], dtype=np.uint8)
+    p_mz = np.array([[150.050, 214.11565, 150.050]], dtype=np.float32)
+    p_w = np.array([[0.6, 0.4, 0.5]], dtype=np.float32)
+
+    # Analog 0 (pos_H: 150.051, 200.100; pos_Na: empty)
+    # Analog 1 (pos_H: 214.07926 = 214.11565 - 0.03639)
+    cc_off = np.zeros(2 * N_CARRIERS + 1, dtype=np.int64)
+    cc_off[1] = 2  # mol 0 pos_H has 2 peaks
+    cc_off[2:] = 2
+    cc_off[1 * N_CARRIERS + 1 :] = 3  # mol 1 pos_H has 1 peak
+    cc_mz = np.array([150.051, 200.100, 214.07926], dtype=np.float32)
+    cc_w = np.array([0.8, 0.9, 0.7], dtype=np.float32)
+
+    out_pa = np.zeros((1, 3, 2, 4), dtype=np.float32)
+    out_fr = np.zeros((1, 2, 2), dtype=np.float32)
+    fill_peak_analog(
+        0, 0, 3, p_slot, p_mz, p_w, s_adduct, adduct_carrier,
+        314.01565, np.array([0, 1], dtype=np.int64), np.array([300.0, 313.97926], dtype=np.float64),
+        cc_off, cc_mz, cc_w, out_pa, out_fr,
+    )
+    # Analog 0: peak 0 direct match (pos_H)
+    assert np.isclose(out_pa[0, 0, 0, 0], 0.8)
+    assert abs(out_pa[0, 0, 0, 1]) < 0.3
+    # Analog 0: peak 1 shifted match (214.11565 - 14.01565 = 200.100)
+    assert np.isclose(out_pa[0, 1, 0, 2], 0.9)
+    # Analog 0: peak 2 is pos_Na -> MUST NOT match mol 0's pos_H peak at 150.051!
+    assert out_pa[0, 2, 0, 0] == 0.0 and out_pa[0, 2, 0, 2] == 0.0
+    # Analog 1: isobaric 36.39 mDa shift MUST fire on peak 1!
+    assert np.isclose(out_pa[0, 1, 1, 2], 0.7)
+    assert abs(out_pa[0, 1, 1, 3]) < 0.1
+    assert np.isclose(out_fr[0, 0, 0], 0.6 / 1.5, atol=1e-4)
+    assert np.isclose(out_fr[0, 0, 1], 0.4 / 1.5, atol=1e-4)
+
+
+def test_analog_zero_init_blind_identity_and_active_slice_isolation():
+    model, vocab = _tiny_analog_writer(context=3)
+    cfg = model.config
+    B = 4  # 2 queries + 2 alone
+    formula, ev = _fake_evidence(cfg, 2)
+    formula_all = torch.cat([formula, formula], 0)
+    tokens = torch.tensor([[1, 3, 3, 4, 2, 0, 0, 0]] * B)
+
+    # At init (zero-init peak_analog_out & ctx_attn.out), logits WITH analogs MUST equal logits WITHOUT analogs!
+    with torch.inference_mode():
+        logits_blind = model(tokens[:, :-1], formula_all, ev)
+
+        ctx_ev = dict(ev)
+        ctx_ev["c_idx"] = torch.tensor([0], dtype=torch.long)  # only row 0 active!
+        ctx_ev["p_analog"] = torch.randn(1, cfg.peaks, cfg.context, 4).abs()
+        ctx_ev["c_tok"] = torch.tensor([[[1, 3, 4, 2, 0, 0], [1, 3, 5, 2, 0, 0], [0, 0, 0, 0, 0, 0]]], dtype=torch.uint8)
+        ctx_ev["c_formula"] = formula[:1, None, :].expand(1, cfg.context, -1).clone()
+        ctx_ev["c_feat"] = torch.tensor([[[0.7, 0.5, 0.4, 0.3], [0.4, 0.2, 0.1, 0.2], [0.0, 0.0, 0.0, 0.0]]])
+        logits_ctx_init = model(tokens[:, :-1], formula_all, ctx_ev)
+        assert torch.allclose(logits_blind, logits_ctx_init, atol=1e-5)
+
+        # Now perturb zero-init output weights -> row 0 changes, rows 1, 2, 3 remain BIT-IDENTICAL to blind!
+        for attn in model.ctx_attn:
+            attn.out.weight.normal_(0, 0.05)
+        model.peak_analog_out.weight.normal_(0, 0.05)
+        logits_ctx_on = model(tokens[:, :-1], formula_all, ctx_ev)
+        assert not torch.allclose(logits_ctx_on[0], logits_blind[0], atol=1e-4)
+        assert torch.allclose(logits_ctx_on[1:], logits_blind[1:], atol=1e-5)
+
+        # With all-pad c_tok (k=0) even with non-zero weights, row 0 equals blind with zero NaNs!
+        ctx_empty = dict(ctx_ev)
+        ctx_empty["c_tok"] = torch.zeros_like(ctx_ev["c_tok"])
+        ctx_empty["p_analog"] = torch.zeros_like(ctx_ev["p_analog"])
+        logits_k0 = model(tokens[:, :-1], formula_all, ctx_empty)
+        assert torch.isfinite(logits_k0).all()
+        assert torch.allclose(logits_k0, logits_blind, atol=1e-5)
+
+
+def test_analog_guided_decode_matches_teacher_forcing():
+    model, vocab = _tiny_analog_writer(context=2)
+    # Enable non-zero context weights to prove incremental step uses ctx_attn identically to decode!
+    with torch.no_grad():
+        for attn in model.ctx_attn:
+            attn.out.weight.normal_(0, 0.1)
+        model.peak_analog_out.weight.normal_(0, 0.1)
+
+    cfg = model.config
+    formula, ev = _fake_evidence(cfg, 1)
+    c_tok = torch.tensor([[[1, 3, 5, 2, 0, 0], [1, 3, 4, 2, 0, 0]]], dtype=torch.uint8)
+    p_analog = torch.rand(1, cfg.peaks, cfg.context, 4)
+    c_formula = formula[:, None, :].expand(1, cfg.context, -1).clone()
+    c_feat = torch.tensor([[[0.8, 0.6, 0.5, 0.4], [0.3, 0.2, 0.1, 0.1]]])
+
+    with torch.inference_mode():
+        c_present = (c_tok != cfg.pad).any(-1)
+        mc, mkc = model.encode(formula, **ev, p_analog=p_analog, c_present=c_present)
+        ctx_mem, ctx_mask = model.encode_context(formula, mc[:, 1 + cfg.spectra :], c_tok, c_formula, c_feat, p_analog)
+        mp, mkp = model.encode_formula(formula)
+
+        gws = GuidedDecodeWorkspace(
+            model, vocab, mc, mkc, mp, mkp, model.token_atoms,
+            width=4, length=cfg.max_len, guidance=0.5, ctx_mem=ctx_mem, ctx_mask=ctx_mask,
+        )
+        heavy = torch.zeros(1, model.token_atoms.shape[-1])
+        heavy[0, 0] = 2.0  # C2
+        gws.rng.manual_seed(7)
+        gws.reset(heavy)
+        for _ in range(5):
+            gws._body()
+
+        # Verify exact parity with teacher-forced Writer.decode on the sampled prefix!
+        ids = gws.ids[:, :6]
+        rem = heavy.expand(4, -1)[:, None, :] - model.token_atoms[ids[:, :-1]].cumsum(1)
+        # Note: Writer.decode expects remaining AFTER each input token (`tokens` includes BOS at 0, atoms[BOS]=0).
+        logits_c = model.decode(ids[:, :-1], rem, mc.expand(4, -1, -1), mkc.expand(4, -1),
+                                ctx_mem, ctx_mask, None, torch.zeros(4, dtype=torch.long))
+        logits_p = model.decode(ids[:, :-1], rem, mp.expand(4, -1, -1), mkp.expand(4, -1))
+        sc_ref = torch.zeros(4)
+        sp_ref = torch.zeros(4)
+        done = torch.zeros(4, dtype=torch.bool)
+        for t in range(5):
+            r_t = rem[:, t]
+            allowed = (model.token_atoms[None] <= r_t[:, None]).all(-1)
+            allowed[:, vocab.pad] = False
+            allowed[:, vocab.bos] = False
+            allowed[:, vocab.eos] = (r_t == 0).all(-1)
+            inv = ~allowed | done[:, None]
+            lc = logits_c[:, t].float().masked_fill(inv, -torch.inf)
+            lp = logits_p[:, t].float().masked_fill(inv, -torch.inf)
+            lc[:, vocab.eos] = torch.where(done, 0.0, lc[:, vocab.eos])
+            lp[:, vocab.eos] = torch.where(done, 0.0, lp[:, vocab.eos])
+            nxt = ids[:, t + 1]
+            sc_ref += F.log_softmax(lc, -1).gather(1, nxt[:, None])[:, 0]
+            sp_ref += F.log_softmax(lp, -1).gather(1, nxt[:, None])[:, 0]
+            done = done | (nxt == vocab.eos)
+        assert torch.allclose(gws.score_cond, sc_ref, atol=1e-4)
+        assert torch.allclose(gws.score_prior, sp_ref, atol=1e-4)

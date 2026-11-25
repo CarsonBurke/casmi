@@ -1105,3 +1105,82 @@ def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, c
     result = json.loads(capsys.readouterr().out)["primary"]["overall"]
     assert result["n"] == 2
     assert result["iso_mrr25"] == result["r_only_mrr25"] == 0.0
+
+
+def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
+    """Standalone `r_only_weight` eliminates in-sample `ll_weighted` gradient starvation while preserving exact prior cancellation."""
+    from casmi.isoformer.loss import stage3_bag_loss
+
+    U, K, C = 2, 3, 6
+    g = torch.Generator().manual_seed(13)
+    w_eff = torch.tensor([[[1.5], [2.5], [3.0]], [[1.0], [4.0], [2.0]]]).expand(U, K, C)
+    # Saturated in-sample backbone: truth column gets +50.0 logit margin over all rivals
+    ll = torch.zeros(U, K, C)
+    truth = torch.tensor([[0, 1, 2], [0, 1, 0]])
+    for ui in range(U):
+        for ki in range(K):
+            ll[ui, ki, truth[ui, ki]] = 50.0
+    u = Units(
+        k=torch.tensor([3, 2]),
+        n=torch.tensor([6, 5]),
+        truth=truth,
+        mol=torch.arange(U * C).view(U, C),
+        member=torch.tensor([[True, True, True], [True, True, False]]),
+        live=torch.tensor([[[True] * 6] * 3, [[True] * 5 + [False], [True] * 5 + [False], [False] * 6]]),
+        prior_den=torch.ones(U, K, C, dtype=torch.bool),
+        logw=torch.zeros(U, C),
+        query=None,
+    )
+
+    # 1. Exact candidate-prior invariance with r_only_weight > 0
+    r0 = torch.randn(U, K, C, generator=g) * 0.1
+    b_c = torch.randn(U, 1, C, generator=g) * 7.0
+    f_c = torch.randn(U, 1, C, generator=g) * 3.0
+    base = isoformer_loss(ll, w_eff, r0, u, gauge_weight=0.0, r_only_weight=0.5)
+    shifted = isoformer_loss(ll + w_eff * f_c, w_eff, r0 + b_c, u, gauge_weight=0.0, r_only_weight=0.5)
+    assert base.r_only_ce is not None and shifted.r_only_ce is not None
+    assert math.isclose(base.r_only_ce.item(), shifted.r_only_ce.item(), rel_tol=1e-5, abs_tol=1e-5)
+    assert math.isclose(base.total.item(), shifted.total.item(), rel_tol=1e-5, abs_tol=1e-5)
+
+    # 2. Non-vanishing gradient under saturated ll_weighted
+    r_starved = torch.zeros(U, K, C, requires_grad=True)
+    isoformer_loss(ll, w_eff, r_starved, u, gauge_weight=0.0, r_only_weight=0.0).total.backward()
+    assert float(r_starved.grad.abs().max().item()) < 1e-10
+
+    r_fed = torch.zeros(U, K, C, requires_grad=True)
+    isoformer_loss(ll, w_eff, r_fed, u, gauge_weight=0.0, r_only_weight=0.5).total.backward()
+    assert torch.isfinite(r_fed.grad).all()
+    assert float(r_fed.grad.abs().max().item()) > 0.1
+
+    # 3. Stage 3 bag loss: r_only_weight feeds present-bag r_iso gradient despite saturated ll_weighted
+    cand_valid = torch.ones(2, 6, dtype=torch.bool)
+    truth_idx = torch.tensor([2, -1], dtype=torch.int64)
+    has_truth = torch.tensor([True, False])
+    active = torch.tensor([True, True])
+    ll3 = torch.zeros(2, 6)
+    ll3[0, 2] = 50.0
+    z_abs = torch.tensor([0.0, 5.0])
+
+    r3_starved = torch.zeros(2, 6, requires_grad=True)
+    l3_0 = stage3_bag_loss(ll3 + r3_starved, z_abs, cand_valid, truth_idx, has_truth, active, r_iso=r3_starved, r_only_weight=0.0)
+    assert l3_0.r_only_rank_ce is None
+    l3_0.total.backward()
+    assert float(r3_starved.grad[0].abs().max().item()) < 1e-10
+
+    r3_fed = torch.zeros(2, 6, requires_grad=True)
+    l3_1 = stage3_bag_loss(ll3 + r3_fed, z_abs, cand_valid, truth_idx, has_truth, active, r_iso=r3_fed, r_only_weight=0.5)
+    assert l3_1.r_only_rank_ce is not None and torch.isfinite(l3_1.total)
+    l3_1.total.backward()
+    assert torch.isfinite(r3_fed.grad).all()
+    assert float(r3_fed.grad[0].abs().max().item()) > 0.1
+
+
+def test_unit_batch_dataset_accepts_shuffle_cands():
+    """Guard against signature/attribute drift in UnitBatchDataset.__init__ (`shuffle_cands`)."""
+    import inspect
+
+    from casmi.isoformer.train import UnitBatchDataset
+
+    sig = inspect.signature(UnitBatchDataset.__init__)
+    assert "shuffle_cands" in sig.parameters
+    assert sig.parameters["shuffle_cands"].default is True

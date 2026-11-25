@@ -102,6 +102,7 @@ class TrainConfig:
     ctx_k: int = 32
     hard_k: int = 8
     hard_aux_weight: float = 0.0
+    r_only_weight: float = 0.0
     p_max: int = 256
     s_max: int = 12
     scan_sat: float = 8.0
@@ -345,6 +346,7 @@ class UnitBatchDataset(Dataset):
         peak_dropout: float = 0.0,
         compute_ann: bool = False,
         adduct_carrier: np.ndarray | None = None,
+        shuffle_cands: bool = True,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -619,11 +621,11 @@ def _training_loss(out, bag, unit, shape, cfg: TrainConfig, gauge_weight: float)
     return isoformer_loss(
         out.ll_weighted.view(U, K, C), out.w_eff.view(U, K, C), out.r_iso.view(U, K, C), unit,
         qce_weight=cfg.qce_weight, gauge_weight=gauge_weight, hard_cols=hc, hard_aux_weight=cfg.hard_aux_weight,
-        single_query=bool(cfg.strict_pack),
+        r_only_weight=cfg.r_only_weight, single_query=bool(cfg.strict_pack),
     )
 
 
-_MEAN_STATS = ("ce", "qce", "hard_ce", "raw_ce", "gauge", "gauge_spread")
+_MEAN_STATS = ("ce", "qce", "hard_ce", "r_only_ce", "raw_ce", "gauge", "gauge_spread")
 _LOSS_STATS = (*_MEAN_STATS, "top1", "raw_top1", "units")
 
 
@@ -635,10 +637,12 @@ def _loss_totals(out) -> torch.Tensor:
 
 
 def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool,
-                  extract=extract_backbone, pack=build_peak_bag):
+                  extract=extract_backbone, pack=build_peak_bag, backbone_done: torch.cuda.Event | None = None):
     bb = extract(backbone, v, shape, cfg.hits)
     if cfg.assert_no_edge_overflow and bb.edge_overflow is not None:
         torch._assert_async((bb.edge_overflow == 0).all(), "IsoFormer kinetic edge overflow")
+    if backbone_done is not None:
+        backbone_done.record()
     bag, units = pack(
         v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
         peak_dropout=cfg.peak_dropout if training else 0.0, compute_ann=cfg.use_subformula_ann, pre=pre,
@@ -740,7 +744,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
         if use_cuda:
             torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
-        norm_rows, timings, norm_names = [], [], ()
+        norm_rows, timings, micro_timings, update_timings = [], [], [], []
+        norm_names = ()
         gauge_weight = 0.0 if cfg.strict_pack else cfg.gauge_weight
         gpu_start = None
         window_start = start
@@ -773,10 +778,19 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
 
             shape = shapes[b_id]
             v = _dev_buf_to_views(buf, layouts[b_id])
+            markers = (tuple(torch.cuda.Event(enable_timing=True) for _ in range(5))
+                       if use_cuda and warm <= opt_step < plain_steps else None)
+            if markers is not None:
+                markers[0].record()
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
-                bb, bag, u = _batch_inputs(parts.backbone, v, shape, cfg, pre, training=True, **stage_ops)
+                bb, bag, u = _batch_inputs(parts.backbone, v, shape, cfg, pre, training=True,
+                                          backbone_done=markers[1] if markers else None, **stage_ops)
+                if markers is not None:
+                    markers[2].record()
                 with stage_scope("axial-forward"):
                     out = parts.model(bb, bag)
+            if markers is not None:
+                markers[3].record()
             if i == 0:
                 score_digest = hashlib.sha256(out.score.detach().float().contiguous().cpu().numpy()).hexdigest()
             with stage_scope("loss"):
@@ -788,6 +802,9 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
                 torch._assert_async(torch.isfinite(step_loss), "nonfinite IsoFormer profile loss")
             with stage_scope("backward"):
                 (step_loss / cfg.grad_accum).backward()
+            if markers is not None:
+                markers[4].record()
+                micro_timings.append(markers)
             if (i + 1) % cfg.grad_accum == 0:
                 with stage_scope("optimizer"):
                     scale = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
@@ -798,6 +815,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
                     gpu_end = torch.cuda.Event(enable_timing=True)
                     gpu_end.record()
                     timings.append((gpu_start, gpu_end))
+                    if markers is not None:
+                        update_timings.append((markers[-1], gpu_end))
                 if trace_out is not None and opt_step + 1 == plain_steps:
                     torch.cuda.synchronize(device)
                     elapsed = time.perf_counter() - window_start
@@ -830,6 +849,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
         samples = torch.stack(norm_rows).cpu().numpy()
         gpu_ms = [a.elapsed_time(b) for a, b in timings[warm:]]
         measured = plain_steps - warm
+        phases = (np.array([[a.elapsed_time(b) for a, b in zip(markers[:-1], markers[1:], strict=True)]
+                            for markers in micro_timings]) if micro_timings else None)
         report = {
             "backbone_mode": cfg.unfreeze_backbone_mode,
             "backbone_sha256": parts.sha256,
@@ -839,6 +860,11 @@ def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = N
             "batch_order_sha256": receipt.frame_digest(pl.DataFrame({"batches": orders[0][:wanted]})),
             "initial_issued_score_sha256": score_digest,
             "median_device_window_ms": float(np.median(gpu_ms)) if gpu_ms else None,
+            "mean_microbatch_stream_ms": dict(zip(
+                ("backbone", "peak_bag", "isoformer_forward", "loss_backward"), phases.mean(axis=0).tolist(),
+                strict=True)) if phases is not None else None,
+            "mean_optimizer_stream_ms": (float(np.mean([a.elapsed_time(b) for a, b in update_timings]))
+                                         if update_timings else None),
             "wall_ms_per_update": 1000 * elapsed / measured,
             "initial_loader_wait_s": first_wait,
             "prefetch_wait_ms_per_update": 1000 * plain_wait / measured,
@@ -1080,6 +1106,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--ctx-k", type=int, default=32)
         sp.add_argument("--hard-k", type=int, default=8)
         sp.add_argument("--hard-aux-weight", type=float, default=0.0)
+        sp.add_argument("--r-only-weight", type=float, default=0.0)
         sp.add_argument("--p-max", type=int, default=256)
         sp.add_argument("--s-max", type=int, default=12)
         sp.add_argument("--epochs", type=int, default=2)
@@ -1140,6 +1167,7 @@ def main(argv: list[str] | None = None) -> None:
         ctx_k=args.ctx_k,
         hard_k=args.hard_k,
         hard_aux_weight=args.hard_aux_weight,
+        r_only_weight=args.r_only_weight,
         p_max=args.p_max,
         s_max=args.s_max,
         epochs=args.epochs,

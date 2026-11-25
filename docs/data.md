@@ -114,6 +114,11 @@ add 42.7 MB across their existing packs, with their geometry manifests under `ev
 new counts. `clean-startup/` (6.9 GiB) stores the one-cycle, 3,077-update native archive consumed by
 `scripts/omni_np/fresh.py`. The unchanged-stream continuation's two native EMA checkpoints plus their replay
 receipt live under `runs/omni/omni-np/v2-continuation/` (55 MiB). They inherit the V1 acquisition exposure.
+`runs/omni/omni-np/v2-clean/` (about 164 MiB) contains the three fixed fresh EMAs, durable live state and
+archive receipt. Its final native export is `ema_9627.pt` (26.9 MiB) and its external validation receipt is
+`data/tmp/omni_np_v2_20261124/clean-frozen-backbone.json`.
+The small JSON reports in the V2 root bind the fixed panel reads, both exact W1 nomination comparisons
+and the H1 native-channel and same-ion donor analysis from `scripts/omni_np/readout_transfer.py`.
 [Fresh fit](experiments/2026-11-24_omni-np_v2-clean-restart.md) ·
 [Continuation](experiments/2026-11-24_omni-np_v2-continuation.md)
 
@@ -476,6 +481,7 @@ stores (maintenance.md), which is why they are separate.
 | path | size | rows, key | contents | builder | consumers |
 |---|---|---|---|---|---|
 | `db/structures.parquet` | 2.5G | 91,048,415, one per standard ik14, sorted by mass **V** | ik14, smiles, formula, mono, source flags, cid, PubChem counts, coconut_id, np_likeness | `casmi.data.structure_db` | candidates, generate, e2s/isomers, denovo, data/*, kaggle/build_assets **I** |
+| `db/drawing_variants.parquet` | 35.4 MiB | 805,663 COCONUT/ChEBI drawings with source spellings distinct from their standard-key primary representatives, sorted by computed neutral mass **V** | source ik14, physical and primary SMILES, neutral formula/mass, exact source accessions, input SHA in footer | `casmi.data.structure_db --data data --variants-only` or standard full ingest | `casmi.data.catalogue_variants.DrawingVariants.window` resolves exact competition keys in precursor windows **V** |
 | `tmp/aligned_20261116/agents/collection-prior/taxa.parquet` (scratch-derived) | 21M | 479,944, one per ik14 (any structure with a LOTUS or COCONUT organism or a COCONUT collection) | ik14; `species`, `genus`, `family`, `coll` (sorted unique string lists). LOTUS taxonomy (species falls back to `organism_name`) plus COCONUT `organisms`, whose genus is the first capitalised word and whose family is LOTUS's most frequent family for that genus; COCONUT `collections`. Coverage: genus 188,967 (12,450 genera), family 181,103, species 73,382 distinct strings (~20% are subspecies or author variants), collections 479,690 | `agents/collection-prior/taxa.py` (from `raw/lotus/260413_frozen_metadata.csv.gz`, `raw/coconut/coconut_csv-10-2026.csv`) | collection-prior's analysis (ABLATIONS 2026-11-18); nothing in `src/`. The store's `coconut_organisms`, `lotus_organisms`, `coconut_collections` are only counts |
 | `db/pc_sids.parquet`, `curated_flags.parquet` | 845M, 3M | 91.03M **V** | ik14 → pc_sids; curated flags | structure_db, `casmi.data.curated` | kaggle kernel (flags) **I** |
 | `corpus/structures.parquet` | 12M | 274,194 by mol_id **V** | mol_id, **key** (metric key), smiles, formula, mass, charge, n_heavy, train_ik14s, libs | `python -m casmi.data.corpus` | about 60 modules **I** |
@@ -1502,6 +1508,48 @@ invariant, shifted-only and mixed-acquisition coverage across W1
 C2/C3, np500, clean-z and H1 mass bands. Build with
 `scripts/iso_rag/shift_audit.py`.
 [Shifted alignment audit](experiments/2026-11-24_iso-rag_shifted-support.md)
+
+`source-structures/` (111 MiB) holds source accessions, drawings and
+standard and corrected keys from six structure release families,
+with October and November COCONUT and both LIPID MAPS views.
+`source-spectra-fast/` (23 MiB) and `source-spectra-hmdb/` (676 KiB)
+bind normalized acquisition metadata, allowed origin and corpus
+copy checks. Builders are `scripts/iso_rag/{source_structures,source_spectra}.py`.
+New raw inputs are the COCONUT November CSV lite ZIP (190 MiB),
+MassSpecGym v1 TSV (251 MiB), the dated LIPID MAPS CC0 structure TSV
+(7.6 MiB) and its CC BY experimental standards JSON (15 MiB).
+The source manifests bind their exact paths, versions and bytes.
+
+`open-source-c3/` (428 KiB) holds the first DB and source-projection
+read. `open-source-c3-exact/` (432 KiB) holds the formula-independent
+final read. The `source_audit.py` builder signs 1,504 panel queries,
+32,015 exact source witnesses, global standard-key coverage and
+panel counts under the declared source unions. The earlier read
+supplies the signed standard DB projection reused by the final read.
+`open-source-c3-refcheck/` (40 KiB) contains the `source_refcheck.py`
+copy-screen receipts, 67 targeted W1 records, and the links and groups
+binding them to held and serving acquisitions.
+[Open-source coverage record](experiments/2026-11-24_iso-rag_open-source-c3.md)
+
+`data/tmp/iso_rag_20261125/h1-adduct-physics/` (4.0 MiB) binds the
+154 frozen H1 owner ranks and 995,899 native edge counts in `slate/`,
+exact peak selection and annotations for 1,997 acquisitions in `peaks/`,
+and paired truth and same-formula rival edge masks in `edges/` and
+`edges-tight/`. Builders are
+`scripts/iso_rag/h1_{slate,peak,edge}_physics.py`. The two
+`mechanisms*.json` reports join the masks on physical peak ordinals via
+`scripts/iso_rag/h1_physics_report.py`. These are evaluation artifacts.
+[H1 physics record](experiments/2026-11-25_iso-rag_h1-adduct-physics.md)
+
+`data/tmp/iso_rag_20261125/catalogue-variant-*/` holds the initial
+exact witness (20 KiB), deferred witness (28 KiB), complete cold index
+(35.4 MiB) and complete-index exact window verification (16 KiB).
+`catalogue-variant-cost.json` (4 KiB) records the source collision
+census. `catalogue-variant-canonical.json` binds logical row parity
+to the production sidecar. The builder reuses the shared
+`corpus_structure_info_v1` store (44 MiB after appending 845,042
+worktree descriptor rows, recorded in `catalogue-descriptor-reuse.json`).
+[Catalogue preservation record](experiments/2026-11-25_iso-rag_catalogue-variant-preservation.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
@@ -2887,3 +2935,36 @@ The corrected artifacts are `fit-clean/` (two checkpoints, 0.7 MiB),
 `localization-audit.json` records parent-local exact action ranks.
 The learner and evaluator consume the sealed data; superseded early
 checkpoints are outside the final read.
+
+### Guarded C3 writer feedback
+
+`data/tmp/c3_iterate_20261124/v2-admission.json` binds the writer carrier-bank admission audit.
+`data/tmp/c3_iterate_20261124/lossless-sealed/{parents.parquet,parents.json,proximity.json}` binds the
+guarded lossless feedback pilot on the 738 clean-z and 500 np500 queries. The parquet holds up to
+one writer and one verifier parent per query and is keyed by (panel, qid, lane). It is built and
+read by `scripts/editsearch/c3_feedback.py` and consumes the signed C3 and score ledgers. The
+receipt and payload total about 150 KiB. [Protocol](experiments/2026-11-24_c3-iterate_guarded-feedback.md)
+
+`data/tmp/c3_iterate_20261124/measured-context/{context.npz,context.json}` binds all 738
+signed clean-z bags to the measured Iso-RAG context in the lossless writer's peak order.
+`scripts/editsearch/c3_feedback_context.py` prepares it and opens matched inputs for the three
+decode lanes. The fourth slot is reserved for feedback. The bundle is 25 MiB.
+
+`data/tmp/c3_iterate_20261125/verifier-admission.json` (10 KiB) binds the completed 9,627-step
+fresh Omni-V2 and guarded cut verifier to the 204-bag z_np prompt.
+`data/tmp/c3_iterate_20261125/preference-source-audit/audit.json` binds the independent
+signed Stage 3 preference-fit source census. The builder is
+`scripts/editsearch/c3_preference_pack.py audit`. The same module stages and attaches fit rewards
+into the resident `packed.npz` and `pack.json` used by `scripts/editsearch/c3_preference.py`.
+
+The held runner `scripts/editsearch/c3_feedback_run.sh` writes each signed token tape,
+exact-drawing ledger, scorer stage, common independent score table and paired read below
+its experiment output directory. Each tape for the initial z_np comparison holds at most
+51,968 attempts. `scripts/editsearch/c3_feedback_loop.py` binds all draw and parent stages.
+`scripts/editsearch/c3_feedback_verify.py` builds the native graph/count packs and scores
+the exact drawing union. The evaluator `scripts/editsearch/c3_feedback_eval.py` opens the
+official truths only after its label-free stage has signed the comparison.
+
+`data/tmp/c3_iterate_20261125/geometry-profile.json` records the capacity-only replay of
+8,096 historical C3 writer drawings through the new native verifier CPU geometry path.
+The payload was temporary. No held labels or scores entered the capacity read.

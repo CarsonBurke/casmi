@@ -122,6 +122,7 @@ class Stage3TrainConfig:
     absent_bce_weight: float = 0.5
     qce_weight: float = 1.0
     hard_aux_weight: float = 0.5
+    r_only_weight: float = 0.0
     gauge_weight: float = 0.03
     ema_epochs: float = 0.25
     val_every_steps: int = 0
@@ -307,7 +308,7 @@ def evaluate_s3_val(
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
-            absent_bce_weight=cfg.absent_bce_weight,
+            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.r_only_weight,
         )
         nb = float(lo.n_bags.item())
         np_ = float(lo.n_present.item())
@@ -397,6 +398,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
         ctx_k=cfg.ctx_k,
         hard_k=cfg.hard_k,
         hard_aux_weight=cfg.hard_aux_weight,
+        r_only_weight=cfg.r_only_weight,
         p_max=cfg.p_max,
         s_max=cfg.s_max,
         epochs=max(cfg.epochs, 3),
@@ -637,11 +639,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         s2_it = iter(_BatchPrefetcher(s2_loader, device))
         s3_layouts = [sh.layout()[0] for sh in s3_tr_pack.shapes]
 
-        acc = {"s2_ce": 0.0, "s3_ce": 0.0, "abs_bce": 0.0, "top1_p": 0.0, "abs_acc": 0.0, "cnt": 0}
+        # Match the original Python float sums, in update order, without reading back every step.
+        acc = torch.zeros(5, dtype=torch.float64, device=device)
+        acc_count = 0
         b_offset = start_batch if ep == start_epoch else 0
 
         for loc_i, (bk3, buf3, pre3, meta3) in enumerate(_S3Prefetcher(s3_loader, device)):
-            t_s0 = time.perf_counter()
+            if profile_steps:
+                t_s0 = time.perf_counter()
             try:
                 bk2, buf2, pre2 = next(s2_it)
             except StopIteration:
@@ -663,6 +668,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             lo2 = isoformer_loss(
                 out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
                 qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight,
+                r_only_weight=cfg.r_only_weight,
             )
             (0.5 * cfg.s2_loss_weight * lo2.total).backward()
 
@@ -684,7 +690,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
-                absent_bce_weight=cfg.absent_bce_weight,
+                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.r_only_weight,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
             if cfg.init_stage2 and cfg.trunk_l2_sp_weight > 0.0:
@@ -693,7 +699,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                 l3_tot = l3_tot + cfg.l2_sp_weight * model.l2_sp_loss()
             l3_tot.backward()
 
-            gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm).item())
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             lrs = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
             set_lr_scale(opts, lrs)
             for o in opts:
@@ -702,20 +708,16 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             ema.update()
             opt_step += 1
 
-            if device.type == "cuda" and profile_steps > 0:
-                torch.cuda.synchronize()
-            dt_ms = (time.perf_counter() - t_s0) * 1000.0
-            if loc_i >= 5:
-                step_times.append(dt_ms)
-
-            acc["s2_ce"] += float(lo2.ce.item())
-            acc["s3_ce"] += float(lo3.bag_ce.item())
-            acc["abs_bce"] += float(lo3.absent_bce.item())
-            acc["top1_p"] += float(lo3.top1_present.item())
-            acc["abs_acc"] += float(lo3.absent_acc.item())
-            acc["cnt"] += 1
+            acc.add_(torch.stack((lo2.ce.detach(), lo3.bag_ce.detach(), lo3.absent_bce.detach(),
+                                  lo3.top1_present.detach(), lo3.absent_acc.detach())))
+            acc_count += 1
 
             if profile_steps > 0:
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                dt_ms = (time.perf_counter() - t_s0) * 1000.0
+                if loc_i >= 5:
+                    step_times.append(dt_ms)
                 if loc_i in (0, 4, 9, profile_steps - 1):
                     vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
                     print(
@@ -739,23 +741,24 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                     return
 
             if opt_step % cfg.log_every == 0:
-                c = max(acc["cnt"], 1)
+                s2_ce, s3_ce, abs_bce, top1_p, abs_acc, norm = torch.cat((acc, gnorm.reshape(1))).tolist()
                 rec = {
                     "step": opt_step,
                     "epoch": ep,
                     "lr_scale": round(lrs, 4),
-                    "s2_ce": round(acc["s2_ce"] / c, 4),
-                    "s3_ce": round(acc["s3_ce"] / c, 4),
-                    "abs_bce": round(acc["abs_bce"] / c, 4),
-                    "top1_p": round(acc["top1_p"] / c, 4),
-                    "abs_acc": round(acc["abs_acc"] / c, 4),
-                    "grad_norm": round(gnorm, 3),
+                    "s2_ce": round(s2_ce / acc_count, 4),
+                    "s3_ce": round(s3_ce / acc_count, 4),
+                    "abs_bce": round(abs_bce / acc_count, 4),
+                    "top1_p": round(top1_p / acc_count, 4),
+                    "abs_acc": round(abs_acc / acc_count, 4),
+                    "grad_norm": round(norm, 3),
                     "elapsed_s": round(time.monotonic() - t_wall0, 1),
                 }
                 print(f"step {opt_step}/{total_steps}: {json.dumps(rec)}", flush=True)
                 with log_path.open("a") as f:
                     f.write(json.dumps({"kind": "train", **rec}) + "\n")
-                acc = {"s2_ce": 0.0, "s3_ce": 0.0, "abs_bce": 0.0, "top1_p": 0.0, "abs_acc": 0.0, "cnt": 0}
+                acc.zero_()
+                acc_count = 0
 
             if cfg.fixed_steps and opt_step == cfg.fixed_steps:
                 _save_all({}, ep, b_offset + loc_i + 1)
@@ -823,6 +826,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-lr-scale", type=float, default=0.15)
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
+        sp.add_argument("--r-only-weight", type=float, default=0.0)
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -856,6 +860,7 @@ def main(argv: list[str] | None = None) -> None:
         trunk_lr_scale=args.trunk_lr_scale,
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
+        r_only_weight=args.r_only_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
