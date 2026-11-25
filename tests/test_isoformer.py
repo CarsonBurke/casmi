@@ -202,6 +202,57 @@ def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
     assert not torch.equal(measured.z_absent[2], reference.z_absent[2])
 
 
+@torch.no_grad()
+def test_library_donor_readout_stage2_warmstart_parity_and_effect():
+    cfg = replace(_tiny_cfg(comparative=True), use_absent_head=True)
+    s2 = IsoFormer(cfg).eval()
+    _randomize_zero_inits(s2)
+    s3 = IsoFormer(
+        replace(cfg, library_analog=True, library_separate_alignments=True, library_donor_readout=True)
+    ).eval()
+    missing, unexpected = s3.load_stage2_weights(s2.state_dict(), anchor_trunk=True)
+    assert not unexpected
+    assert any(k.startswith("library_donor.") for k in missing)
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=5)
+    peak = torch.full((2, 5, 2, PEAK_FEATURES), 0.4)
+    valid = torch.ones((2, 5, 2), dtype=torch.bool)
+    donor = torch.full((2, 2, DONOR_FEATURES), 0.6)
+    pair = torch.zeros((2, 4, 2, PAIR_FEATURES))
+    pair[:, 0, :, 0] = 0.85
+    pair[:, 1, :, 0] = 0.20
+    same_key = torch.zeros((2, 4, 2), dtype=torch.bool)
+    evidence = LibraryEvidence(peak, valid, valid, donor, pair, same_key)
+
+    # Zero-init step-0 parity with Stage 2
+    base = s2(bb, bag)
+    step0 = s3(bb, bag, library_features=evidence)
+    torch.testing.assert_close(step0.score, base.score, atol=0, rtol=0)
+    torch.testing.assert_close(step0.z_absent, base.z_absent, atol=0, rtol=0)
+
+    # Non-zero library_donor weights strictly affect pure-analog score and z_absent even with peak library zeroed
+    _randomize_zero_inits(s3)
+    s3.library.out.weight.zero_()
+    ablated = s3(bb, bag)
+    with_lib = s3(bb, bag, library_features=evidence)
+    assert torch.isfinite(with_lib.score).all()
+    assert not torch.allclose(with_lib.score, ablated.score)
+    assert not torch.allclose(with_lib.z_absent, ablated.z_absent)
+
+
+def test_score_table_rejects_unpermuted_proposal_on_perm_table(tmp_path):
+    from casmi.isoformer.eval import score_table
+
+    with pytest.raises(ValueError, match="non-permuted proposal"):
+        score_table(
+            tmp_path / "ckpt.pt",
+            tmp_path / "table_perm",
+            tmp_path / "out.parquet",
+            mode="topk",
+            proposal_path=tmp_path / "table/scores/kin2.parquet",
+        )
+
+
 def _randomize_zero_inits(model: IsoFormer) -> None:
     """Perturb zero-init residual projections so equivariance & invariance tests exercise non-trivial weights."""
     g = torch.Generator().manual_seed(42)
