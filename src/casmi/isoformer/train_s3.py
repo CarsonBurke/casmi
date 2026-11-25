@@ -140,6 +140,7 @@ class Stage3TrainConfig:
     library_separate_alignments: bool = False
     use_carrier_product: bool = False
     library_donor_readout: bool = False
+    axial_peak_atom: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -221,8 +222,13 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_separate_alignments=cfg.library_separate_alignments,
             use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
             library_donor_readout=cfg.library_donor_readout,
+            axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
+        if ".snap" in bb_path.parts and "runs" in bb_path.parts:
+            cand_rel = ROOT / Path(*bb_path.parts[bb_path.parts.index("runs") :])
+            if cand_rel.exists():
+                bb_path = cand_rel
         if not bb_path.is_absolute():
             bb_path = ROOT / bb_path
         backbone = load_frozen_omni(bb_path, device)
@@ -267,6 +273,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_separate_alignments=cfg.library_separate_alignments,
         use_carrier_product=cfg.use_carrier_product,
         library_donor_readout=cfg.library_donor_readout,
+        axial_peak_atom=cfg.axial_peak_atom,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -842,6 +849,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-separate-alignments", action="store_true")
         sp.add_argument("--use-carrier-product", action="store_true")
         sp.add_argument("--library-donor-readout", action="store_true")
+        sp.add_argument("--axial-peak-atom", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -879,6 +887,7 @@ def main(argv: list[str] | None = None) -> None:
         library_separate_alignments=args.library_separate_alignments,
         use_carrier_product=args.use_carrier_product,
         library_donor_readout=args.library_donor_readout,
+        axial_peak_atom=args.axial_peak_atom,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

@@ -109,6 +109,7 @@ class IsoFormerConfig:
     n_ev_channels: int = 4  # number of external chemistry evidence channels
     ev_dropout: float = 0.25  # training modality dropout on cand_ev (all-channel + per-channel)
     use_fit_summary: bool = False  # per-candidate spectral-fit summary + same_formula pairwise bias
+    axial_peak_atom: bool = False  # candidate- & rival-aware Peak->Atom refresh inside each AxialLayer
     use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
 
 
@@ -799,9 +800,20 @@ class CandComparativeBlock(nn.Module):
 
 
 class AxialLayer(nn.Module):
-    """One IsoFormer axial layer: Peak-axis self-attention -> [optional Candidate-axis comparative attn] -> FFN."""
+    """One IsoFormer axial layer: Peak-axis self-attention -> [Candidate-axis comparative] -> [Peak->Atom refresh] -> FFN."""
 
-    def __init__(self, d: int, heads: int, ffn_mult: int, comparative: bool, dropout: float):
+    def __init__(
+        self,
+        d: int,
+        heads: int,
+        ffn_mult: int,
+        comparative: bool,
+        dropout: float,
+        *,
+        d_mol: int = 0,
+        cross_heads: int = 0,
+        axial_peak_atom: bool = False,
+    ):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
@@ -809,6 +821,11 @@ class AxialLayer(nn.Module):
         self.qkv_p = nn.Linear(d, 3 * d)
         self.out_p = nn.Linear(d, d)
         self.cand = CandComparativeBlock(d, heads, dropout) if comparative else None
+        self.atom_cross = (
+            PeakAtomCross(d, d_mol, cross_heads or heads, zero_init_lse=True)
+            if axial_peak_atom
+            else None
+        )
         self.ln_f = nn.LayerNorm(d)
         self.ffn = nn.Sequential(nn.Linear(d, ffn_mult * d), ReLU2(), nn.Dropout(dropout), nn.Linear(ffn_mult * d, d))
         self.drop = nn.Dropout(dropout)
@@ -829,6 +846,10 @@ class AxialLayer(nn.Module):
         cand_valid: torch.Tensor,  # (B_q, K)
         ctx_mask: torch.Tensor,  # (B_q, K)
         struct_bias: torch.Tensor | None = None,  # optional (B_q, H, K, K)
+        mol_tokens: torch.Tensor | None = None,
+        mol_valid: torch.Tensor | None = None,
+        mol_n_tok: torch.Tensor | None = None,
+        cand_mol: torch.Tensor | None = None,
     ) -> torch.Tensor:
         B_q, K, P, d = h.shape
         H, hd = self.heads, self.hd
@@ -841,6 +862,8 @@ class AxialLayer(nn.Module):
         h = h + self.drop(self.out_p(a.transpose(1, 2).reshape(B_q, K, P, d)))
         if self.cand is not None:
             h = self.cand(h, cand_valid, ctx_mask, struct_bias=struct_bias)
+        if self.atom_cross is not None and mol_tokens is not None:
+            h = h + self.drop(self.atom_cross(h, mol_tokens, mol_valid, mol_n_tok, cand_mol, cand_valid))
         h = h + self.drop(self.ffn(self.ln_f(h)))
         return h * (cand_valid[:, :, None, None] & peak_valid[:, None, :, None]).to(h.dtype)
 
@@ -848,11 +871,12 @@ class AxialLayer(nn.Module):
 class PeakAtomCross(nn.Module):
     """Stream B: Peak->Atom cross-attention over `[glob, atom_1..atom_A]` with exact size-normalised `atom_lse`.
 
-    Projects K, V ONCE per distinct batch molecule (`O(M)`), then attends from `(B_q, P)` queries to each
-    candidate's molecule `[glob, atoms]` using fused `flex_attention(..., return_lse=True)` on CUDA.
+    Projects K, V ONCE per distinct batch molecule (`O(M)`), then attends from either shared `(B_q, P, d)`
+    or candidate-conditioned `(B_q, K, P, d)` peak queries to each candidate's molecule `[glob, atoms]`
+    using fused `flex_attention(..., return_lse=True)` on CUDA.
     """
 
-    def __init__(self, d_model: int, d_mol: int, heads: int):
+    def __init__(self, d_model: int, d_mol: int, heads: int, *, zero_init_lse: bool = False):
         super().__init__()
         if d_model % heads != 0:
             raise ValueError(f"d_model {d_model} not divisible by cross_heads {heads}")
@@ -867,32 +891,41 @@ class PeakAtomCross(nn.Module):
         self.lse_proj = nn.Linear(heads, d_model)
         nn.init.zeros_(self.out_proj.weight)
         nn.init.zeros_(self.out_proj.bias)
+        if zero_init_lse:
+            nn.init.zeros_(self.lse_proj.weight)
+            nn.init.zeros_(self.lse_proj.bias)
 
     def forward(
         self,
-        q_peak: torch.Tensor,  # (B_q, P, d)
+        q_peak: torch.Tensor,  # (B_q, P, d) or (B_q, K, P, d)
         mol_tokens: torch.Tensor,  # (M, A_batch, d_mol)
         mol_valid: torch.Tensor,  # (M, A_batch) bool
         mol_n_tokens: torch.Tensor,  # (M,) float32 = n_atoms + 1
         cand_mol: torch.Tensor,  # (B_q, K) int64
         cand_valid: torch.Tensor,  # (B_q, K) bool
     ) -> torch.Tensor:
-        B_q, P, d = q_peak.shape
         K = cand_mol.shape[1]
         M, A, _ = mol_tokens.shape
         H, hd = self.heads, self.hd
 
-        # O(M) projection for molecules; O(B_q * P) for peaks
-        q = self.q_proj(self.q_ln(q_peak)).view(B_q, P, H, hd).permute(0, 2, 1, 3)  # (B_q, H, P, hd)
+        # O(M) projection for molecules
         kv = self.kv_proj(self.kv_ln(mol_tokens)).view(M, A, 2, H, hd).permute(2, 0, 3, 1, 4)
         k_mol, v_mol = kv[0], kv[1]  # (M, H, A, hd)
-        q = F.rms_norm(q, (hd,))
         k_mol = F.rms_norm(k_mol, (hd,))
+
+        if q_peak.dim() == 3:
+            B_q, P, d = q_peak.shape
+            q = self.q_proj(self.q_ln(q_peak)).view(B_q, P, H, hd).permute(0, 2, 1, 3)  # (B_q, H, P, hd)
+            q = F.rms_norm(q, (hd,))
+            q_c = q.repeat_interleave(K, dim=0)  # (B_q * K, H, P, hd)
+        else:
+            B_q, _, P, d = q_peak.shape
+            q_c = self.q_proj(self.q_ln(q_peak)).view(B_q * K, P, H, hd).permute(0, 2, 1, 3)  # (B_q*K, H, P, hd)
+            q_c = F.rms_norm(q_c, (hd,))
 
         cm = cand_mol.clamp(0, M - 1).reshape(-1)  # (B_q * K,)
         k_c = k_mol.index_select(0, cm)  # (B_q * K, H, A, hd)
         v_c = v_mol.index_select(0, cm)
-        q_c = q.repeat_interleave(K, dim=0)  # (B_q * K, H, P, hd)
         av_c = mol_valid.index_select(0, cm)  # (B_q * K, A)
         n_tok_c = mol_n_tokens.index_select(0, cm).clamp(min=1.0)  # (B_q * K,)
 
@@ -905,10 +938,10 @@ class PeakAtomCross(nn.Module):
             h_atom = out.transpose(1, 2).reshape(B_q, K, P, d)
         else:
             # Exact dense path (SM75 T4 fallback, CPU unit tests, or tiny P/A); keep logits/LSE in fp32 under fp16 autocast
-            with torch.autocast(q.device.type, enabled=False):
+            with torch.autocast(q_c.device.type, enabled=False):
                 scale = 1.0 / math.sqrt(hd)
                 logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale  # (N, H, P, A)
-                keep = av_c[:, None, None, :] | (torch.arange(A, device=q.device)[None, None, None, :] == 0)
+                keep = av_c[:, None, None, :] | (torch.arange(A, device=q_c.device)[None, None, None, :] == 0)
                 logits = logits.masked_fill(~keep, -1e9)
                 lse = torch.logsumexp(logits, dim=-1)  # (N, H, P)
                 attn = torch.softmax(logits, dim=-1)
@@ -1013,7 +1046,17 @@ class IsoFormer(nn.Module):
         if self.same_formula_bias is not None:
             nn.init.zeros_(self.same_formula_bias.weight)
         self.ax_layers = nn.ModuleList(
-            AxialLayer(d, H, cfg.ffn_mult, cfg.comparative, cfg.dropout) for _ in range(cfg.ax_layers)
+            AxialLayer(
+                d,
+                H,
+                cfg.ffn_mult,
+                cfg.comparative,
+                cfg.dropout,
+                d_mol=cfg.d_mol,
+                cross_heads=cfg.cross_heads,
+                axial_peak_atom=cfg.axial_peak_atom,
+            )
+            for _ in range(cfg.ax_layers)
         )
         self.ax_ln = nn.LayerNorm(d)
 
@@ -1070,6 +1113,7 @@ class IsoFormer(nn.Module):
             "library.",
             "carrier_product.",
             "library_donor.",
+            *(f"ax_layers.{i}.atom_cross." for i in range(cfg.ax_layers)),
         )
         self._trunk_anchors: dict[str, str] = {}
         self._inherited_carrier = False
@@ -1097,6 +1141,9 @@ class IsoFormer(nn.Module):
             out_layers.extend((self.carrier_product.cut, self.carrier_product.retention, self.carrier_product.out))
         if self.library_donor is not None:
             out_layers.extend(self.library_donor.output_layers)
+        for layer in self.ax_layers:
+            if layer.atom_cross is not None:
+                out_layers.extend((layer.atom_cross.out_proj, layer.atom_cross.lse_proj))
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def load_stage2_weights(self, state_dict: dict[str, torch.Tensor], *, anchor_trunk: bool = False) -> tuple[list[str], list[str]]:
@@ -1631,6 +1678,10 @@ class IsoFormer(nn.Module):
                     bag.cand_valid,
                     bag.ctx_mask,
                     ax_struct_bias,
+                    mol_tokens if layer.atom_cross is not None else None,
+                    mol_valid if layer.atom_cross is not None else None,
+                    mol_n_tok if layer.atom_cross is not None else None,
+                    bag.cand_mol if layer.atom_cross is not None else None,
                     use_reentrant=False,
                 )
             else:
@@ -1645,6 +1696,10 @@ class IsoFormer(nn.Module):
                     bag.cand_valid,
                     bag.ctx_mask,
                     ax_struct_bias,
+                    mol_tokens=mol_tokens if layer.atom_cross is not None else None,
+                    mol_valid=mol_valid if layer.atom_cross is not None else None,
+                    mol_n_tok=mol_n_tok if layer.atom_cross is not None else None,
+                    cand_mol=bag.cand_mol if layer.atom_cross is not None else None,
                 )
         h = self.ax_ln(h)
 
